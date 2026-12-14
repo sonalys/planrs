@@ -7,7 +7,6 @@
   import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
   import { groupSubject, INHERIT_SUBJECT } from '@/lib/models/ids'
-  import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
   import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
   import {
     canCreateFolderKey,
@@ -36,7 +35,6 @@
   import { loadShareUsers, membersState } from '@/lib/app/workspace/members.svelte'
   import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/core/offline.svelte'
   import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
-  import { pageTitle } from '@/lib/app/core/documents.svelte'
   import {
     canRemoveEmojiForTarget,
     chooseEmoji,
@@ -81,24 +79,6 @@
     startPageRename,
     workspaceTreeState,
   } from '@/lib/app/workspace/workspaceTree.svelte'
-
-  function contextEmojiFallbackOpener(target: EmojiTarget): HTMLElement | null {
-    if (typeof document === 'undefined') return null
-    const escapeSelector =
-      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape
-        : (value: string) => value.replace(/["\\]/g, '\\$&')
-    if (target.kind === 'folder') {
-      return document.querySelector<HTMLElement>(
-        `.sidebar [data-sidebar-folder-id="${escapeSelector(target.folderId)}"]`,
-      )
-    }
-    return (
-      document.querySelector<HTMLElement>(
-        `.sidebar [data-sidebar-page-id="${escapeSelector(target.pageId)}"]`,
-      ) ?? document.querySelector<HTMLElement>('.main .page-title-input')
-    )
-  }
 </script>
 
 {#if authState.session && (sidebarSelectionState.selectedPageIds.length > 0 || sidebarSelectionState.selectedFolderIds.length > 0)}
@@ -137,11 +117,8 @@
     {canSharePage}
     {isFavorited}
     {offlinePolicyFor}
-    {pageTitle}
     onClose={closeContextMenu}
     onStartPageRename={startPageRename}
-    onOpenIconPicker={(x, y, target) =>
-      emojiDrawer.openAt(x, y, target, contextEmojiFallbackOpener(target))}
     onNewPageInFolder={newPageInFolder}
     onOpenSettings={openSettings}
     onSetOfflinePolicy={setOfflinePolicy}

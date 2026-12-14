@@ -230,4 +230,82 @@ describe('FolderView', () => {
     ).toBeVisible()
     expect(screen.getByRole('button', { name: '+ Add rule' })).toBeVisible()
   })
+
+  it('searches and filters documents and subfolders, focuses search when opened via Show more, and paginates >100 manual documents', async () => {
+    const onSearchFocused = vi.fn()
+    const alpha = {
+      ...firstPage,
+      properties: { title: 'Roadmap Q4', Status: 'Active' },
+    }
+    const beta = {
+      ...secondPage,
+      properties: { title: 'Billing Notes', Status: 'Archived' },
+    }
+
+    const { container, unmount } = setup(
+      folder({
+        blockId: 'ws-block',
+        pages: [alpha, beta],
+        children: [childFolder],
+      }),
+      {
+        pageTitle: (id: DocumentId) =>
+          id === alpha.id ? 'Roadmap Q4' : 'Billing Notes',
+        discoveredProperties: [
+          { name: 'Status', kind: 'string', samples: ['Active', 'Archived'] },
+        ],
+        focusSearchTargetBlockId: 'ws-block',
+        focusSearchNonce: 1,
+        onSearchFocused,
+      },
+    )
+
+    const searchInput = screen.getByRole('searchbox')
+    expect(container.querySelector('search')).not.toBeNull()
+    await vi.waitFor(() => {
+      expect(searchInput).toHaveFocus()
+      expect(onSearchFocused).toHaveBeenCalledWith('ws-block')
+    })
+
+    await fireEvent.input(searchInput, { target: { value: 'billing' } })
+    expect(screen.getByText('Billing Notes')).toBeVisible()
+    expect(screen.queryByText('Roadmap Q4')).toBeNull()
+    expect(screen.queryByText('🚀 Projects')).toBeNull()
+
+    await fireEvent.keyDown(searchInput, { key: 'Escape' })
+    expect(screen.getByText('Roadmap Q4')).toBeVisible()
+    expect(screen.getByText('🚀 Projects')).toBeVisible()
+
+    const filterBtn = screen.getByRole('button', { name: /^Filter/ })
+    await fireEvent.click(filterBtn)
+    expect(filterBtn).toHaveAttribute('aria-expanded', 'true')
+    const valueInput = screen.getByLabelText('Rule 1 value')
+    await fireEvent.input(valueInput, { target: { value: 'Active' } })
+    await vi.waitFor(() => {
+      expect(screen.getByText('Roadmap Q4')).toBeVisible()
+      expect(screen.queryByText('Billing Notes')).toBeNull()
+    })
+
+    unmount()
+
+    const manyDocs = Array.from({ length: 125 }, (_, i) =>
+      summary(
+        `0190a000-0000-7000-8000-000000002${String(i).padStart(3, '0')}`,
+      ),
+    )
+    const paged = setup(folder({ blockId: 'big-folder', pages: manyDocs }), {
+      pageTitle: (id: DocumentId) => `Doc ${id.slice(-3)}`,
+    })
+    expect(
+      paged.container.querySelectorAll('table.folder-table tbody tr'),
+    ).toHaveLength(100)
+    const loadMoreBtn = screen.getByRole('button', {
+      name: 'Load more (100 of 125)',
+    })
+    await fireEvent.click(loadMoreBtn)
+    expect(
+      paged.container.querySelectorAll('table.folder-table tbody tr'),
+    ).toHaveLength(125)
+    expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull()
+  })
 })

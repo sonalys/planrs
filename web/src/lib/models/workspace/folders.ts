@@ -4,13 +4,20 @@ import {
   type DocumentId,
   type FolderKey,
 } from '@/lib/models/ids'
-import { matchesCollectionFilter } from './collectionRules'
+import {
+  matchesCollectionFilter,
+  normalizeSortName,
+} from './collectionRules'
 import {
   isCollectionNode,
   type IndexNode,
   type ResolvedFolder,
 } from './indexTree'
-import type { DocumentSummary } from '@/lib/models/types'
+import type {
+  DocumentSortBy,
+  DocumentSummary,
+  SortDirection,
+} from '@/lib/models/types'
 
 export type { ResolvedFolder }
 
@@ -243,6 +250,8 @@ export function findFolderByFilterKey(
   return null
 }
 
+export const SIDEBAR_ENTRY_LIMIT = 10
+
 export type SidebarRow =
   | {
       kind: 'folder'
@@ -261,6 +270,14 @@ export type SidebarRow =
       hidden?: boolean
     }
   | {
+      kind: 'show-more'
+      id: string
+      depth: number
+      folder: ResolvedFolder
+      remaining: number
+      hidden?: boolean
+    }
+  | {
       kind: 'new-folder'
       id: string
       depth: number
@@ -275,6 +292,189 @@ export type SidebarRow =
       hidden?: boolean
     }
 
+export type WorkspaceSortBy = 'manual' | 'type' | 'name' | 'activity'
+
+export interface FolderViewSort {
+  sortBy: DocumentSortBy
+  sortDir: SortDirection
+}
+
+export interface WorkspaceSortOptions {
+  sortBy: WorkspaceSortBy
+  sortDir: SortDirection
+  titleOf?: (id: DocumentId) => string
+  viewSortOf?: (folder: ResolvedFolder) => FolderViewSort | null | undefined
+}
+
+function pageDisplayName(
+  page: DocumentSummary,
+  titleOf?: (id: DocumentId) => string,
+): string {
+  if (titleOf) return titleOf(page.id)
+  const raw = page.properties?.title
+  return typeof raw === 'string' ? raw : ''
+}
+
+function compareDisplayNames(left: string, right: string): number {
+  const leftNorm = normalizeSortName(left)
+  const rightNorm = normalizeSortName(right)
+  if (leftNorm !== rightNorm) {
+    return leftNorm < rightNorm ? -1 : 1
+  }
+  return left.localeCompare(right)
+}
+
+function timestampMs(iso: string | null | undefined): number {
+  if (!iso) return 0
+  const parsed = Date.parse(iso)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function computeFolderActivityMap(
+  folders: readonly ResolvedFolder[],
+): Map<string, number> {
+  const out = new Map<string, number>()
+  const visit = (folder: ResolvedFolder): number => {
+    let latest = 0
+    for (const page of folder.pages) {
+      const ms = timestampMs(page.updated_at)
+      if (ms > latest) latest = ms
+    }
+    if (!isCollectionNode(folder)) {
+      for (const child of folder.children) {
+        const childMs = visit(child)
+        if (!isCollectionNode(child) && childMs > latest) {
+          latest = childMs
+        }
+      }
+    }
+    out.set(folder.blockId, latest)
+    return latest
+  }
+  for (const folder of folders) {
+    visit(folder)
+  }
+  return out
+}
+
+function nodeTypeRank(folder: ResolvedFolder): number {
+  return isCollectionNode(folder) ? 0 : 1
+}
+
+function sortFoldersForDisplay(
+  folders: readonly ResolvedFolder[],
+  sort: WorkspaceSortOptions,
+  activityMap: ReadonlyMap<string, number> | null,
+): ResolvedFolder[] {
+  if (sort.sortBy === 'manual' || folders.length <= 1) return [...folders]
+  const dir = sort.sortDir === 'desc' ? -1 : 1
+  return [...folders].sort((left, right) => {
+    if (sort.sortBy === 'type') {
+      const rankDiff = (nodeTypeRank(left) - nodeTypeRank(right)) * dir
+      if (rankDiff !== 0) return rankDiff
+      return compareDisplayNames(left.name, right.name)
+    }
+    if (sort.sortBy === 'name') {
+      return compareDisplayNames(left.name, right.name) * dir
+    }
+    const leftMs = activityMap?.get(left.blockId) ?? 0
+    const rightMs = activityMap?.get(right.blockId) ?? 0
+    if (leftMs !== rightMs) return (leftMs - rightMs) * dir
+    return compareDisplayNames(left.name, right.name)
+  })
+}
+
+function sortPagesForDisplay(
+  pages: readonly DocumentSummary[],
+  sort: WorkspaceSortOptions,
+): DocumentSummary[] {
+  if (sort.sortBy === 'manual' || pages.length <= 1) return [...pages]
+  const dir = sort.sortDir === 'desc' ? -1 : 1
+  return [...pages].sort((left, right) => {
+    if (sort.sortBy === 'activity') {
+      const diff =
+        (timestampMs(left.updated_at) - timestampMs(right.updated_at)) * dir
+      if (diff !== 0) return diff
+      return compareDisplayNames(
+        pageDisplayName(left, sort.titleOf),
+        pageDisplayName(right, sort.titleOf),
+      )
+    }
+    const nameDiff = compareDisplayNames(
+      pageDisplayName(left, sort.titleOf),
+      pageDisplayName(right, sort.titleOf),
+    )
+    return sort.sortBy === 'name' ? nameDiff * dir : nameDiff
+  })
+}
+
+function sortPagesByViewPreference(
+  pages: readonly DocumentSummary[],
+  pref: FolderViewSort | null | undefined,
+  titleOf?: (id: DocumentId) => string,
+): DocumentSummary[] {
+  if (!pref || pref.sortBy === 'manual' || pages.length <= 1) {
+    return [...pages]
+  }
+  const dir = pref.sortDir === 'asc' ? 1 : -1
+  return [...pages].sort((left, right) => {
+    if (pref.sortBy === 'name') {
+      const lt = normalizeSortName(pageDisplayName(left, titleOf))
+      const rt = normalizeSortName(pageDisplayName(right, titleOf))
+      if (lt !== rt) return lt < rt ? -dir : dir
+    } else if (pref.sortBy === 'created_at') {
+      const diff = timestampMs(left.created_at) - timestampMs(right.created_at)
+      if (diff !== 0) return diff * dir
+    } else {
+      const diff = timestampMs(left.updated_at) - timestampMs(right.updated_at)
+      if (diff !== 0) return diff * dir
+    }
+    return left.id < right.id ? -dir : left.id > right.id ? dir : 0
+  })
+}
+
+type FolderSiblingEntry =
+  | { kind: 'folder'; folder: ResolvedFolder }
+  | { kind: 'page'; page: DocumentSummary }
+
+function sortFolderSiblings(
+  folder: ResolvedFolder,
+  sort: WorkspaceSortOptions,
+  activityMap: ReadonlyMap<string, number> | null,
+): FolderSiblingEntry[] {
+  const entries: FolderSiblingEntry[] = [
+    ...folder.pages.map((page): FolderSiblingEntry => ({ kind: 'page', page })),
+    ...folder.children.map(
+      (child): FolderSiblingEntry => ({ kind: 'folder', folder: child }),
+    ),
+  ]
+  if (sort.sortBy === 'manual' || entries.length <= 1) return entries
+  const dir = sort.sortDir === 'desc' ? -1 : 1
+  const rankOf = (entry: FolderSiblingEntry): number =>
+    entry.kind === 'page' ? 2 : nodeTypeRank(entry.folder)
+  const nameOf = (entry: FolderSiblingEntry): string =>
+    entry.kind === 'page'
+      ? pageDisplayName(entry.page, sort.titleOf)
+      : entry.folder.name
+  const activityOf = (entry: FolderSiblingEntry): number =>
+    entry.kind === 'page'
+      ? timestampMs(entry.page.updated_at)
+      : (activityMap?.get(entry.folder.blockId) ?? 0)
+  return entries.sort((left, right) => {
+    if (sort.sortBy === 'type') {
+      const rankDiff = (rankOf(left) - rankOf(right)) * dir
+      if (rankDiff !== 0) return rankDiff
+      return compareDisplayNames(nameOf(left), nameOf(right))
+    }
+    if (sort.sortBy === 'name') {
+      return compareDisplayNames(nameOf(left), nameOf(right)) * dir
+    }
+    const diff = (activityOf(left) - activityOf(right)) * dir
+    if (diff !== 0) return diff
+    return compareDisplayNames(nameOf(left), nameOf(right))
+  })
+}
+
 export function buildSidebarRows(
   folders: ResolvedFolder[],
   creatingFolderParentId: string | null,
@@ -282,15 +482,22 @@ export function buildSidebarRows(
   collapsedFolderIds: ReadonlySet<string> = new Set(),
   includeHidden = false,
   creatingCollectionParentId: string | null = null,
+  sort: WorkspaceSortOptions = { sortBy: 'manual', sortDir: 'asc' },
+  maxItemsPerFolder = SIDEBAR_ENTRY_LIMIT,
 ): SidebarRow[] {
+  const activityMap =
+    sort.sortBy === 'activity' ? computeFolderActivityMap(folders) : null
   return buildSidebarRowsFrom(
-    folders,
+    sortFoldersForDisplay(folders, sort, activityMap),
     creatingFolderParentId,
     creatingCollectionParentId,
     topLevel,
     collapsedFolderIds,
     includeHidden,
     false,
+    sort,
+    activityMap,
+    maxItemsPerFolder,
   )
 }
 
@@ -302,6 +509,9 @@ function buildSidebarRowsFrom(
   collapsedFolderIds: ReadonlySet<string>,
   includeHidden: boolean,
   parentHidden: boolean,
+  sort: WorkspaceSortOptions,
+  activityMap: ReadonlyMap<string, number> | null,
+  maxItemsPerFolder: number,
 ): SidebarRow[] {
   const rows: SidebarRow[] = []
   if (topLevel && creatingFolderParentId === 'root') {
@@ -318,6 +528,21 @@ function buildSidebarRowsFrom(
       id: 'new-collection:root',
       depth: 0,
       parentId: 'root',
+    })
+  }
+  const pushShowMore = (
+    folder: ResolvedFolder,
+    remaining: number,
+    hidden: boolean,
+  ): void => {
+    if (remaining <= 0) return
+    rows.push({
+      kind: 'show-more',
+      id: `show-more:${folder.blockId}`,
+      depth: folder.depth + 1,
+      folder,
+      remaining,
+      hidden: hidden || undefined,
     })
   }
   for (const folder of folders) {
@@ -349,30 +574,131 @@ function buildSidebarRowsFrom(
     }
     const hidden = parentHidden || collapsedFolderIds.has(folder.id)
     if (!includeHidden && hidden) continue
-    for (const page of folder.pages) {
-      rows.push({
-        kind: 'page',
-        id: collection ? `collection:${folder.blockId}:${page.id}` : page.id,
-        depth: folder.depth + 1,
-        folderId: folder.id,
-        page,
-        ...(collection ? { fromCollection: true } : {}),
-        hidden: hidden || undefined,
-      })
+    if (collection) {
+      const sortedPages =
+        sort.sortBy === 'manual'
+          ? sortPagesByViewPreference(
+              folder.pages,
+              sort.viewSortOf?.(folder),
+              sort.titleOf,
+            )
+          : sortPagesForDisplay(folder.pages, sort)
+      const visiblePages =
+        maxItemsPerFolder > 0
+          ? sortedPages.slice(0, maxItemsPerFolder)
+          : sortedPages
+      const remaining = sortedPages.length - visiblePages.length
+      for (const page of visiblePages) {
+        rows.push({
+          kind: 'page',
+          id: `collection:${folder.blockId}:${page.id}`,
+          depth: folder.depth + 1,
+          folderId: folder.id,
+          page,
+          fromCollection: true,
+          hidden: hidden || undefined,
+        })
+      }
+      pushShowMore(folder, remaining, hidden)
+      continue
     }
-    if (!collection) {
+    if (sort.sortBy === 'manual') {
+      const orderedPages = sortPagesByViewPreference(
+        folder.pages,
+        sort.viewSortOf?.(folder),
+        sort.titleOf,
+      )
+      const visiblePages =
+        maxItemsPerFolder > 0
+          ? orderedPages.slice(0, maxItemsPerFolder)
+          : orderedPages
+      const hiddenPages = orderedPages.length - visiblePages.length
+      const visibleChildren =
+        maxItemsPerFolder > 0
+          ? folder.children.slice(0, maxItemsPerFolder)
+          : folder.children
+      const hiddenChildren = folder.children.length - visibleChildren.length
+      for (const page of visiblePages) {
+        rows.push({
+          kind: 'page',
+          id: page.id,
+          depth: folder.depth + 1,
+          folderId: folder.id,
+          page,
+          hidden: hidden || undefined,
+        })
+      }
+      if (hiddenPages > 0 && hiddenChildren === 0) {
+        pushShowMore(folder, hiddenPages, hidden)
+      }
       rows.push(
         ...buildSidebarRowsFrom(
-          folder.children,
+          visibleChildren,
           creatingFolderParentId,
           creatingCollectionParentId,
           false,
           collapsedFolderIds,
           includeHidden,
           hidden,
+          sort,
+          activityMap,
+          maxItemsPerFolder,
         ),
       )
+      if (hiddenChildren > 0) {
+        pushShowMore(folder, hiddenPages + hiddenChildren, hidden)
+      }
+      continue
     }
+    const sortedPages = sortPagesForDisplay(folder.pages, sort)
+    const visiblePages =
+      maxItemsPerFolder > 0
+        ? sortedPages.slice(0, maxItemsPerFolder)
+        : sortedPages
+    const hiddenPages = sortedPages.length - visiblePages.length
+    const sortedChildren = sortFoldersForDisplay(
+      folder.children,
+      sort,
+      activityMap,
+    )
+    const visibleChildren =
+      maxItemsPerFolder > 0
+        ? sortedChildren.slice(0, maxItemsPerFolder)
+        : sortedChildren
+    const hiddenChildren = sortedChildren.length - visibleChildren.length
+    const siblings = sortFolderSiblings(
+      { ...folder, pages: visiblePages, children: visibleChildren },
+      sort,
+      activityMap,
+    )
+    for (const entry of siblings) {
+      if (entry.kind === 'page') {
+        rows.push({
+          kind: 'page',
+          id: entry.page.id,
+          depth: folder.depth + 1,
+          folderId: folder.id,
+          page: entry.page,
+          hidden: hidden || undefined,
+        })
+      } else {
+        rows.push(
+          ...buildSidebarRowsFrom(
+            [entry.folder],
+            creatingFolderParentId,
+            creatingCollectionParentId,
+            false,
+            collapsedFolderIds,
+            includeHidden,
+            hidden,
+            sort,
+            activityMap,
+            maxItemsPerFolder,
+          ),
+        )
+      }
+    }
+    pushShowMore(folder, hiddenPages + hiddenChildren, hidden)
   }
   return rows
 }

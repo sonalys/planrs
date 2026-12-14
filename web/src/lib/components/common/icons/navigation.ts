@@ -160,6 +160,15 @@ export const navigationIcons = {
       { type: 'path', d: 'm16.5 16.5 4 4' },
     ],
   },
+  filter: {
+    viewBox: '0 0 24 24',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M3 5h18l-7 8v5l-4 2v-7L3 5z' }],
+  },
   menu: {
     viewBox: '0 0 24 24',
     width: 16,
@@ -372,6 +381,20 @@ export const navigationIcons = {
     shapes: [
       { type: 'path', d: 'M8 3v10' },
       { type: 'path', d: 'M4.25 9.25 8 13l3.75-3.75' },
+    ],
+  },
+  'arrow-up-down': {
+    viewBox: '0 0 16 16',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M5.25 12.75v-9.5' },
+      { type: 'path', d: 'M2.75 5.75 5.25 3.25l2.5 2.5' },
+      { type: 'path', d: 'M10.75 3.25v9.5' },
+      { type: 'path', d: 'M8.25 10.25 10.75 12.75l2.5-2.5' },
     ],
   },
 } satisfies Record<string, IconDefinition>

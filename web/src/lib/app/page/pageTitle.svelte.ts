@@ -122,19 +122,6 @@ export function openPageIconPicker(
   )
 }
 
-export function openSidebarPageEmojiPicker(
-  event: Event,
-  pageId: DocumentId,
-  fallbackOpener?: HTMLElement | null,
-): void {
-  if (!canWritePageTitle(pageId)) return
-  openPageIconPicker(event.currentTarget as HTMLElement, {
-    pageId,
-    mode: 'leading',
-    fallbackOpener,
-  })
-}
-
 export function openFolderIconPicker(
   anchorOrEvent: Event | HTMLElement,
   folderId: string,

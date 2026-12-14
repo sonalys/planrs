@@ -1491,6 +1491,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
                             value: Some("backend".to_string()),
                         },
                     ],
+                    refine: Vec::new(),
                 }),
                 ordering: QueryOrdering::resolve(
                     DocumentGroupBy::None,
@@ -1573,6 +1574,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
                             value: Some(String::new()),
                         },
                     ],
+                    refine: Vec::new(),
                 }),
                 ordering: QueryOrdering::resolve(
                     DocumentGroupBy::None,
@@ -1589,6 +1591,50 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
             vec![d_edge.id]
         );
         assert!(!edge_hits.iter().any(|d| d.id == d_empty_folder.id));
+
+        let refined_any = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: None,
+                filter: Some(CollectionFilterGroup {
+                    match_mode: CollectionMatchMode::Any,
+                    rules: vec![
+                        CollectionFilterRule {
+                            id: "ra1".to_string(),
+                            property: "Status".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some("active".to_string()),
+                        },
+                        CollectionFilterRule {
+                            id: "ra2".to_string(),
+                            property: "Status".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some("special".to_string()),
+                        },
+                    ],
+                    refine: vec![CollectionFilterRule {
+                        id: "rf1".to_string(),
+                        property: "title".to_string(),
+                        property_type: None,
+                        operator: CollectionFilterOperator::Contains,
+                        value: Some("edge".to_string()),
+                    }],
+                }),
+                ordering: QueryOrdering::resolve(
+                    DocumentGroupBy::None,
+                    DocumentSortBy::Name,
+                    SortDirection::Asc,
+                ),
+                cursor: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            refined_any.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![d_edge.id]
+        );
 
         let mut explain_tx = database.pool.begin().await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan = off")

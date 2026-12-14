@@ -202,6 +202,8 @@ pub struct CollectionFilterGroup {
     pub match_mode: CollectionMatchMode,
     #[serde(default)]
     pub rules: Vec<CollectionFilterRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refine: Vec<CollectionFilterRule>,
 }
 
 impl CollectionFilterGroup {
@@ -213,12 +215,12 @@ impl CollectionFilterGroup {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.rules.len() > MAX_COLLECTION_RULES {
+        if self.rules.len().saturating_add(self.refine.len()) > MAX_COLLECTION_RULES {
             return Err(format!(
                 "Collection filter may contain at most {MAX_COLLECTION_RULES} rules"
             ));
         }
-        for rule in &self.rules {
+        for rule in self.rules.iter().chain(&self.refine) {
             let prop = rule.property.trim();
             if prop.is_empty() || prop.len() > MAX_FILTER_PROPERTY_LEN {
                 return Err("Filter rule property name is invalid".to_string());
@@ -1176,10 +1178,11 @@ pub fn matches_collection_filter(
         }
     };
 
-    match group.match_mode {
-        CollectionMatchMode::All => group.rules.iter().all(eval_rule),
-        CollectionMatchMode::Any => group.rules.iter().any(eval_rule),
-    }
+    let base_match = match group.match_mode {
+        CollectionMatchMode::All => group.rules.iter().all(&eval_rule),
+        CollectionMatchMode::Any => group.rules.iter().any(&eval_rule),
+    };
+    base_match && group.refine.iter().all(&eval_rule)
 }
 
 #[must_use]
@@ -1390,8 +1393,50 @@ mod tests {
                     value: Some("workspace".into()),
                 },
             ],
+            refine: Vec::new(),
         };
         assert!(matches_collection_filter(&props, now, now, &group));
+
+        let any_with_refine_hit = CollectionFilterGroup {
+            match_mode: CollectionMatchMode::Any,
+            rules: vec![
+                CollectionFilterRule {
+                    id: "a1".into(),
+                    property: "status".into(),
+                    property_type: None,
+                    operator: CollectionFilterOperator::Equals,
+                    value: Some("archived".into()),
+                },
+                CollectionFilterRule {
+                    id: "a2".into(),
+                    property: "Priority".into(),
+                    property_type: None,
+                    operator: CollectionFilterOperator::Equals,
+                    value: Some("2".into()),
+                },
+            ],
+            refine: vec![CollectionFilterRule {
+                id: "rf1".into(),
+                property: "title".into(),
+                property_type: None,
+                operator: CollectionFilterOperator::Contains,
+                value: Some("launch".into()),
+            }],
+        };
+        assert!(matches_collection_filter(
+            &props,
+            now,
+            now,
+            &any_with_refine_hit
+        ));
+        let mut any_with_refine_miss = any_with_refine_hit;
+        any_with_refine_miss.refine[0].value = Some("billing".into());
+        assert!(!matches_collection_filter(
+            &props,
+            now,
+            now,
+            &any_with_refine_miss
+        ));
 
         let exact_ts = "2026-12-13T12:00:00Z";
         for (op, expected) in [
@@ -1411,6 +1456,7 @@ mod tests {
                     operator: op,
                     value: Some(exact_ts.into()),
                 }],
+                refine: Vec::new(),
             };
             assert_eq!(matches_collection_filter(&props, now, now, &g), expected);
         }
@@ -1453,6 +1499,7 @@ mod tests {
                         value: None,
                     },
                 ],
+                refine: Vec::new(),
             }
         ));
 

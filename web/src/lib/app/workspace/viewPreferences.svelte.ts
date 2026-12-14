@@ -1,5 +1,14 @@
 import type { UserViewPreference } from '@/lib/models/types'
-import { sanitizeViewPreference } from '@/lib/models/workspace/viewPreferences'
+import type {
+  FolderViewSort,
+  ResolvedFolder,
+} from '@/lib/models/workspace/folders'
+import { isCollectionNode } from '@/lib/models/workspace/indexTree'
+import {
+  collectionScopeKey,
+  folderScopeKey,
+  sanitizeViewPreference,
+} from '@/lib/models/workspace/viewPreferences'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
 
@@ -88,6 +97,15 @@ export function getViewPreference(
     viewPreferencesState.byScope[scopeKey],
     isCollection,
   )
+}
+
+export function folderViewSort(folder: ResolvedFolder): FolderViewSort {
+  const collection = isCollectionNode(folder)
+  const scopeKey = collection
+    ? collectionScopeKey(folder.blockId)
+    : folderScopeKey(folder.blockId)
+  const pref = getViewPreference(scopeKey, collection)
+  return { sortBy: pref.sort_by, sortDir: pref.sort_dir }
 }
 
 export async function updateViewPreference(

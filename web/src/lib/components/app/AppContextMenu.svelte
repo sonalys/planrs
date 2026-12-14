@@ -2,12 +2,11 @@
   import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
   import {
     getContextMenuAnchor,
+    getContextMenuAnchorRect,
     getContextMenuEnter,
   } from '@/lib/app/core/dialogs.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
-  import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
-  import { leadingEmoji } from '@/lib/models/page/pageModel'
   import {
     findFolderById,
     findNodeByBlockId,
@@ -48,14 +47,8 @@
       targetId: string,
     ) => boolean
     offlinePolicyFor: (id: DocumentId) => OfflinePagePolicy
-    pageTitle: (id: DocumentId) => string
     onClose: () => void
     onStartPageRename: (id: DocumentId) => void
-    onOpenIconPicker: (
-      x: number,
-      y: number,
-      target: EmojiTarget,
-    ) => void
     onNewPageInFolder: (folderId: string) => void
     onOpenSettings: (tab: SettingsTab) => void
     onSetOfflinePolicy: (pageId: string, value: string) => void
@@ -105,10 +98,8 @@
     canSharePage,
     isFavorited,
     offlinePolicyFor,
-    pageTitle,
     onClose,
     onStartPageRename,
-    onOpenIconPicker,
     onNewPageInFolder,
     onOpenSettings,
     onSetOfflinePolicy,
@@ -191,6 +182,7 @@
   y={menu.y}
   right={menu.right}
   anchor={getContextMenuAnchor()}
+  anchorFallbackRect={getContextMenuAnchorRect()}
   enter={getContextMenuEnter()}
   title={title}
   onclose={onClose}
@@ -232,22 +224,6 @@
       >
         <Icon name="pencil" />
         Rename page
-      </button>
-    {/if}
-    {#if pageWritable}
-      {@const hasPageEmoji = leadingEmoji(pageTitle(target.pageId)) !== null}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const pageId = target.pageId
-          const x = menu.x
-          const y = menu.y
-          onClose()
-          onOpenIconPicker(x, y, { kind: 'page', pageId })
-        }}
-      >
-        <Icon name="palette" />
-        {hasPageEmoji ? 'Change emoji' : 'Add emoji'}
       </button>
     {/if}
     {#if canCreatePageHere}
@@ -419,11 +395,13 @@
     <button
       role="menuitem"
       onclick={() => {
+        const { targetType, targetId } = target
+        const node = targetNode
         onClose()
-        if (target.targetType === 'document' && isDocumentId(target.targetId)) {
-          onOpenFavoriteDocument?.(target.targetId)
-        } else if (targetNode) {
-          onOpenFavoriteFolder?.(targetNode)
+        if (targetType === 'document' && isDocumentId(targetId)) {
+          onOpenFavoriteDocument?.(targetId)
+        } else if (node) {
+          onOpenFavoriteFolder?.(node)
         }
       }}
     >
@@ -491,9 +469,10 @@
       <button
         role="menuitem"
         onclick={() => {
+          const type = favoriteType
           const blockId = folder.blockId
           onClose()
-          onToggleFavorite(favoriteType, blockId)
+          onToggleFavorite(type, blockId)
         }}
       >
         <Icon name={folderFavorited ? 'star-filled' : 'star'} />
@@ -512,22 +491,6 @@
       >
         <Icon name="pencil" />
         Rename {itemKindLabel}
-      </button>
-    {/if}
-    {#if isAdmin}
-      {@const hasFolderEmoji = leadingEmoji(folder?.name ?? '') !== null}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderId = target.folderId
-          const x = menu.x
-          const y = menu.y
-          onClose()
-          onOpenIconPicker(x, y, { kind: 'folder', folderId })
-        }}
-      >
-        <Icon name="palette" />
-        {hasFolderEmoji ? 'Change emoji' : 'Add emoji'}
       </button>
     {/if}
     {#if canNewPage}

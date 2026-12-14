@@ -569,6 +569,7 @@ export interface CollectionFilterRule {
 export interface CollectionFilterGroup {
   match: CollectionMatchMode
   rules: CollectionFilterRule[]
+  refine?: CollectionFilterRule[]
 }
 
 export interface DocumentQueryOptions {

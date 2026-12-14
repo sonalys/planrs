@@ -3,7 +3,6 @@
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
   import { handleFolderArrowKey } from './sidebarKeyboard'
-  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 
@@ -26,11 +25,6 @@
     onSaveRename: (draftName: string) => Promise<void>
     onCancelEdit: () => void
     onToggleCollapsed: (folderId: string) => void
-    onOpenIconPicker: (
-      event: Event,
-      folderId: string,
-      fallbackOpener?: HTMLElement | null,
-    ) => void
     onOpenContextMenu: (event: MouseEvent, folderId: string) => void
   }
 
@@ -53,7 +47,6 @@
     onSaveRename,
     onCancelEdit,
     onToggleCollapsed,
-    onOpenIconPicker,
     onOpenContextMenu,
   }: Props = $props()
 
@@ -61,9 +54,6 @@
   const kindLabel = $derived(isCollection ? 'Collection' : 'Folder')
   const kindLower = $derived(isCollection ? 'collection' : 'folder')
   const hasRows = $derived(folder.pages.length > 0 || folder.children.length > 0)
-  const parts = $derived(splitTitleEmoji(folder.name))
-  const canPickEmoji = $derived(isAdmin && parts.emoji !== null)
-  let mainButton = $state<HTMLButtonElement | null>(null)
 </script>
 
 {#if renaming}
@@ -79,7 +69,6 @@
   <div
     class="folder-row"
     class:collection-row={isCollection}
-    class:has-emoji-trigger={canPickEmoji}
     class:drop-target={dropPosition === 'inside'}
     class:drop-before={dropPosition === 'before'}
     class:drop-after={dropPosition === 'after'}
@@ -116,27 +105,7 @@
     {:else}
       <span class="folder-toggle-spacer" aria-hidden="true"></span>
     {/if}
-    {#if canPickEmoji && parts.emoji}
-      <button
-        type="button"
-        class="sidebar-emoji-btn"
-        title={`Change ${kindLower} emoji`}
-        aria-label={`Change emoji for ${folder.name}`}
-        onclick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          onOpenIconPicker(event, folder.id, mainButton)
-        }}
-        ondblclick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-        }}
-      >
-        {parts.emoji}
-      </button>
-    {/if}
     <button
-      bind:this={mainButton}
       type="button"
       class="page-list-item folder-main"
       data-sidebar-folder-id={folder.id}
@@ -151,19 +120,12 @@
         handleFolderArrowKey(event, folder, expanded, onToggleCollapsed)
       }}
     >
-      {#if isCollection && !parts.emoji}
-        <span class="sidebar-collection-icon" aria-hidden="true">
-          <Icon name="collection" size={13} />
-        </span>
-      {/if}
-      <span class="page-list-title">
-        {canPickEmoji ? parts.text : folder.name}
+      <span class="sidebar-kind-icon" aria-hidden="true">
+        <Icon name={isCollection ? 'collection' : 'folder'} size={13} />
       </span>
-      {#if isCollection && parts.emoji}
-        <span class="sidebar-collection-badge" aria-hidden="true">
-          <Icon name="collection" size={11} />
-        </span>
-      {/if}
+      <span class="page-list-title">
+        {folder.name}
+      </span>
       {#if checked}
         <span class="selection-check" aria-hidden="true">✓</span>
       {/if}

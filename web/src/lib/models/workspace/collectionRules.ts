@@ -374,6 +374,7 @@ function parseTimestampRuleTarget(raw: string): TimestampRuleTarget | null {
 function matchesRule(
   doc: DocumentSummary,
   rule: CollectionFilterRule,
+  titleOverride?: string,
 ): boolean {
   const keyLower = rule.property.trim().toLowerCase()
   const rawVal = rule.value ?? ''
@@ -382,7 +383,12 @@ function matchesRule(
   const props = doc.properties ?? {}
 
   if (keyLower === 'title') {
-    const title = typeof props.title === 'string' ? props.title : ''
+    const title =
+      titleOverride !== undefined
+        ? titleOverride
+        : typeof props.title === 'string'
+          ? props.title
+          : ''
     const titleTrimmed = title.trim()
     const titleLower = title.toLowerCase()
     switch (rule.operator) {
@@ -607,10 +613,29 @@ export function matchesCollectionFilter(
   if (typeof props.folder !== 'string' || props.folder.trim() === '') {
     return false
   }
-  if (group.match === 'all') {
-    return group.rules.every((rule) => matchesRule(doc, rule))
+  const baseMatch =
+    group.match === 'all'
+      ? group.rules.every((rule) => matchesRule(doc, rule))
+      : group.rules.some((rule) => matchesRule(doc, rule))
+  if (!baseMatch) return false
+  if (group.refine && group.refine.length > 0) {
+    return group.refine.every((rule) => matchesRule(doc, rule))
   }
-  return group.rules.some((rule) => matchesRule(doc, rule))
+  return true
+}
+
+export function isCompleteFilterRule(rule: CollectionFilterRule): boolean {
+  if (rule.property.trim() === '') return false
+  if (!operatorNeedsValue(rule.operator)) return true
+  return (rule.value ?? '').trim() !== ''
+}
+
+export function matchesFilterRules(
+  doc: DocumentSummary,
+  rules: readonly CollectionFilterRule[],
+  titleOverride?: string,
+): boolean {
+  return rules.every((rule) => matchesRule(doc, rule, titleOverride))
 }
 
 export function operatorNeedsValue(

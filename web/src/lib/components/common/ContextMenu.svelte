@@ -7,6 +7,10 @@
     y: number
     right?: number
     anchor?: HTMLElement | null
+    anchorFallbackRect?: Pick<
+      DOMRect,
+      'left' | 'right' | 'top' | 'bottom' | 'width' | 'height'
+    > | null
     enter?: boolean
     title?: string
     onclose: () => void
@@ -18,6 +22,7 @@
     y,
     right,
     anchor = null,
+    anchorFallbackRect = null,
     enter = false,
     title = '',
     onclose,
@@ -27,6 +32,7 @@
 
 <FloatingMenu
   {anchor}
+  {anchorFallbackRect}
   point={anchor ? null : { x, y, ...(right !== undefined ? { right } : {}) }}
   placement={right !== undefined ? 'bottom-end' : 'bottom-start'}
   mode="menu"

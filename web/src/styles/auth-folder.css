@@ -784,6 +784,9 @@
 @media (pointer: coarse) {
   .folder-toolbar-icon-btn,
   .folder-fav-btn,
+  .folder-filter-toggle,
+  .folder-filter-reset,
+  .folder-search-clear,
   .collection-rule-remove {
     min-inline-size: 36px;
     min-block-size: 36px;
@@ -792,6 +795,159 @@
   .folder-sort-header {
     min-block-size: 36px;
   }
+
+  .folder-search-input {
+    font-size: max(1rem, 1em);
+    min-block-size: 40px;
+  }
+}
+
+.folder-search-region {
+  margin-bottom: 16px;
+}
+
+.folder-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.folder-search-input-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 240px;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--input-bg);
+  transition: border-color 120ms ease;
+}
+
+.folder-search-input-wrap:focus-within {
+  border-color: var(--accent);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.folder-search-icon {
+  position: absolute;
+  inset-inline-start: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.folder-search-input {
+  width: 100%;
+  min-width: 0;
+  min-block-size: 32px;
+  padding: 5px 30px 5px 30px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.folder-search-input:focus {
+  outline: none;
+}
+
+.folder-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.folder-search-clear {
+  position: absolute;
+  inset-inline-end: 4px;
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.folder-search-clear:hover,
+.folder-search-clear:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.folder-filter-toggle,
+.folder-filter-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.folder-filter-toggle:hover,
+.folder-filter-reset:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  filter: none;
+}
+
+.folder-filter-toggle.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.folder-filter-toggle:focus-visible,
+.folder-filter-reset:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.folder-filter-badge {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 18px;
+  min-block-size: 18px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-quick-filters {
+  margin-top: 10px;
+}
+
+.folder-quick-filters > .collection-rules-panel {
+  margin-bottom: 0;
+}
+
+.folder-subfolders-more {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+
+.folder-view-empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
 }
 
 .folder-load-more {
@@ -824,6 +980,35 @@
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text);
+}
+
+.collection-rules-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.collection-clear-rules {
+  min-block-size: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.collection-clear-rules:hover {
+  background: var(--hover);
+  color: var(--text);
+  filter: none;
+}
+
+.collection-clear-rules:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .collection-add-rule {

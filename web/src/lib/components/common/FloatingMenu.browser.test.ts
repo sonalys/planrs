@@ -279,4 +279,67 @@ describe('FloatingMenu browser behavior', () => {
       wrapper.remove()
     }
   })
+
+  it('keeps an open menu pinned in place when its anchor button becomes display:none or is removed from the DOM', async () => {
+    await page.viewport(900, 600)
+    const { unmount } = render(FloatingMenuHarness, {
+      props: {
+        placement: 'bottom-start',
+        triggerStyle: 'position: fixed; left: 220px; top: 180px;',
+      },
+    })
+
+    const trigger = document.querySelector<HTMLButtonElement>('button')
+    if (!trigger) throw new Error('trigger missing')
+
+    await userEvent.click(trigger)
+    const menu = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-floating-menu-root]',
+      )
+      if (!el?.matches(':popover-open')) throw new Error('menu not open')
+      return el
+    })
+    expect(trigger.hasAttribute('data-floating-anchor-open')).toBe(true)
+
+    const beforeHide = menu.getBoundingClientRect()
+    expect(beforeHide.left).toBeGreaterThanOrEqual(210)
+    expect(beforeHide.top).toBeGreaterThanOrEqual(180)
+
+    trigger.style.display = 'none'
+    await vi.waitFor(() => {
+      expect(menu.dataset.floatingAnchored).toBe('js')
+    })
+    const afterHide = menu.getBoundingClientRect()
+    expect(Math.abs(afterHide.left - beforeHide.left)).toBeLessThanOrEqual(4)
+    expect(Math.abs(afterHide.top - beforeHide.top)).toBeLessThanOrEqual(4)
+
+    await userEvent.keyboard('{Escape}')
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-floating-menu-root]')).toBeNull()
+    })
+    expect(trigger.hasAttribute('data-floating-anchor-open')).toBe(false)
+
+    trigger.style.display = ''
+    await userEvent.click(trigger)
+    const reopened = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-floating-menu-root]',
+      )
+      if (!el?.matches(':popover-open')) throw new Error('menu not reopened')
+      return el
+    })
+    const beforeRemove = reopened.getBoundingClientRect()
+    expect(beforeRemove.left).toBeGreaterThanOrEqual(210)
+
+    trigger.remove()
+    await vi.waitFor(() => {
+      expect(reopened.dataset.floatingAnchored).toBe('js')
+    })
+    const afterRemove = reopened.getBoundingClientRect()
+    expect(Math.abs(afterRemove.left - beforeRemove.left)).toBeLessThanOrEqual(4)
+    expect(Math.abs(afterRemove.top - beforeRemove.top)).toBeLessThanOrEqual(4)
+
+    unmount()
+  })
 })

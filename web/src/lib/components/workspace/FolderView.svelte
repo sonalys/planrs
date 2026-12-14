@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import SegmentedControl, {
@@ -14,7 +15,11 @@
   import {
     defaultCollectionFilter,
     groupDocuments,
+    isCompleteFilterRule,
+    MAX_COLLECTION_RULES,
+    matchesFilterRules,
     normalizeSortName,
+    operatorsForPropertyKind,
     type DiscoveredProperty,
   } from '@/lib/models/workspace/collectionRules'
   import {
@@ -25,6 +30,7 @@
   } from '@/lib/models/workspace/viewPreferences'
   import type {
     CollectionFilterGroup,
+    CollectionFilterRule,
     DocumentGroupBy,
     DocumentSortBy,
     DocumentSummary,
@@ -32,6 +38,10 @@
     UserViewPreference,
     ViewMode,
   } from '@/lib/models/types'
+
+  const CLIENT_PAGE_LIMIT = 100
+  const SUBFOLDER_PAGE_LIMIT = 24
+  const SEARCH_DEBOUNCE_MS = 180
 
   const SYSTEM_PROPERTY_KEYS = new Set([
     'content_type',
@@ -64,11 +74,22 @@
     ondeletefolder?: (folder: ResolvedFolder) => void
     onkeydown: (event: KeyboardEvent, index: number) => void
     documents?: readonly DocumentSummary[]
+    serverFiltered?: boolean
     loadingDocuments?: boolean
     loadingMoreDocuments?: boolean
     hasMoreDocuments?: boolean
     queryError?: string
     onLoadMore?: () => void
+    searchQuery?: string
+    onSearchQueryChange?: (query: string) => void
+    filterRules?: readonly CollectionFilterRule[]
+    onFilterRulesChange?: (rules: CollectionFilterRule[]) => void
+    filterPanelOpen?: boolean
+    onFilterPanelOpenChange?: (open: boolean) => void
+    onClearSearchAndFilters?: () => void
+    focusSearchTargetBlockId?: string | null
+    focusSearchNonce?: number
+    onSearchFocused?: (blockId: string) => void
     viewPreference?: UserViewPreference
     onChangeViewPreference?: (
       patch: Partial<Omit<UserViewPreference, 'scope_key'>>,
@@ -107,11 +128,22 @@
     ondeletefolder,
     onkeydown,
     documents,
+    serverFiltered = false,
     loadingDocuments = false,
     loadingMoreDocuments = false,
     hasMoreDocuments = false,
     queryError = '',
     onLoadMore,
+    searchQuery,
+    onSearchQueryChange,
+    filterRules,
+    onFilterRulesChange,
+    filterPanelOpen,
+    onFilterPanelOpenChange,
+    onClearSearchAndFilters,
+    focusSearchTargetBlockId = null,
+    focusSearchNonce = 0,
+    onSearchFocused,
     viewPreference,
     onChangeViewPreference,
     canFavorite = false,
@@ -129,8 +161,11 @@
 
   const componentId = $props.id()
   const docsHeadingId = `${componentId}-documents-heading`
+  const searchInputId = `${componentId}-search-input`
+  const quickFiltersPanelId = `${componentId}-quick-filters`
 
   let headingEl = $state<HTMLHeadingElement | null>(null)
+  let searchInputEl = $state<HTMLInputElement | null>(null)
   let statusAnnouncement = $state('')
 
   const isCollection = $derived(isCollectionNode(folder))
@@ -146,13 +181,143 @@
     defaultViewPreference('folder:none', false),
   )
   let lastLocalScope = ''
+  let localSearchQuery = $state('')
+  let localFilterRules = $state<CollectionFilterRule[]>([])
+  let localFilterPanelOpen = $state(false)
+  let searchInputDraft = $state('')
+  let clientVisibleLimit = $state(CLIENT_PAGE_LIMIT)
+  let subfolderVisibleLimit = $state(SUBFOLDER_PAGE_LIMIT)
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+  const activeSearchQuery = $derived(
+    searchQuery !== undefined ? searchQuery : localSearchQuery,
+  )
+  const activeFilterRules = $derived(
+    filterRules !== undefined ? filterRules : localFilterRules,
+  )
+  const activeFilterPanelOpen = $derived(
+    filterPanelOpen !== undefined ? filterPanelOpen : localFilterPanelOpen,
+  )
 
   $effect(() => {
     if (scopeKey !== lastLocalScope) {
       lastLocalScope = scopeKey
       localPref = defaultViewPreference(scopeKey, isCollection)
+      localSearchQuery = ''
+      localFilterRules = []
+      localFilterPanelOpen = false
+      clientVisibleLimit = CLIENT_PAGE_LIMIT
+      subfolderVisibleLimit = SUBFOLDER_PAGE_LIMIT
     }
   })
+
+  $effect(() => {
+    const incoming = activeSearchQuery
+    if (searchDebounceTimer === null && searchInputDraft !== incoming) {
+      searchInputDraft = incoming
+    }
+  })
+
+  $effect(() => {
+    return () => {
+      if (searchDebounceTimer !== null) {
+        clearTimeout(searchDebounceTimer)
+        searchDebounceTimer = null
+      }
+    }
+  })
+
+  $effect(() => {
+    const currentId = folder?.blockId ?? null
+    const targetId = focusSearchTargetBlockId
+    const nonce = focusSearchNonce
+    if (!currentId || !targetId || targetId !== currentId || nonce === 0) return
+    void tick().then(() => {
+      searchInputEl?.focus()
+      onSearchFocused?.(currentId)
+    })
+  })
+
+  function commitSearchQuery(next: string, immediate: boolean): void {
+    searchInputDraft = next
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer)
+      searchDebounceTimer = null
+    }
+    if (!onSearchQueryChange) {
+      localSearchQuery = next
+      return
+    }
+    if (immediate || next === '') {
+      onSearchQueryChange(next)
+      return
+    }
+    const callback = onSearchQueryChange
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null
+      callback(next)
+    }, SEARCH_DEBOUNCE_MS)
+  }
+
+  function updateFilterRules(next: CollectionFilterRule[]): void {
+    if (onFilterRulesChange) {
+      onFilterRulesChange(next)
+    } else {
+      localFilterRules = next
+    }
+  }
+
+  function setFilterPanelOpen(open: boolean): void {
+    if (onFilterPanelOpenChange) {
+      onFilterPanelOpenChange(open)
+    } else {
+      localFilterPanelOpen = open
+    }
+  }
+
+  function toggleFilterPanel(): void {
+    const nextOpen = !activeFilterPanelOpen
+    if (nextOpen && activeFilterRules.length === 0) {
+      const nonBoolProp = discoveredProperties.find(
+        (prop) => prop.kind !== 'boolean',
+      )
+      const defaultProperty = nonBoolProp ? nonBoolProp.name : 'title'
+      const defaultOp = nonBoolProp
+        ? (operatorsForPropertyKind(nonBoolProp.kind)[0] ?? 'equals')
+        : 'contains'
+      updateFilterRules([
+        { property: defaultProperty, operator: defaultOp, value: '' },
+      ])
+    }
+    setFilterPanelOpen(nextOpen)
+  }
+
+  function clearSearchOnly(): void {
+    commitSearchQuery('', true)
+    statusAnnouncement = 'Search cleared.'
+    searchInputEl?.focus()
+  }
+
+  function clearQuickFilters(): void {
+    updateFilterRules([])
+    statusAnnouncement = 'Filters cleared.'
+  }
+
+  function clearAllSearchAndFilters(): void {
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer)
+      searchDebounceTimer = null
+    }
+    searchInputDraft = ''
+    if (onClearSearchAndFilters) {
+      onClearSearchAndFilters()
+    } else {
+      localSearchQuery = ''
+      localFilterRules = []
+    }
+    statusAnnouncement = 'Search and filters cleared.'
+    searchInputEl?.focus()
+  }
 
   const activePref = $derived(
     viewPreference
@@ -300,6 +465,86 @@
     })
   })
 
+  const activeCompleteFilterRules = $derived(
+    activeFilterRules.filter(isCompleteFilterRule),
+  )
+
+  const activeTransientRulesList = $derived.by((): CollectionFilterRule[] => {
+    const out: CollectionFilterRule[] = []
+    const trimmed = activeSearchQuery.trim()
+    if (trimmed !== '') {
+      out.push({ property: 'title', operator: 'contains', value: trimmed })
+    }
+    out.push(...activeCompleteFilterRules)
+    return out
+  })
+
+  const hasActiveSearchOrFilter = $derived(
+    searchInputDraft.trim() !== '' || activeTransientRulesList.length > 0,
+  )
+
+  const maxQuickFilterRules = $derived.by(() => {
+    const savedCount = isCollection
+      ? (folder?.collectionFilter?.rules.length ?? 0)
+      : 0
+    const searchSlot = activeSearchQuery.trim() !== '' ? 1 : 0
+    return Math.max(0, MAX_COLLECTION_RULES - savedCount - searchSlot)
+  })
+
+  const filteredDocuments = $derived.by((): readonly DocumentSummary[] => {
+    if (serverFiltered || activeTransientRulesList.length === 0) {
+      return displayDocuments
+    }
+    return displayDocuments.filter((doc) =>
+      matchesFilterRules(doc, activeTransientRulesList, pageTitle(doc.id)),
+    )
+  })
+
+  $effect(() => {
+    void scopeKey
+    void activeSearchQuery
+    void activeCompleteFilterRules.length
+    void activePref.sort_by
+    void activePref.sort_dir
+    void activePref.group_by
+    clientVisibleLimit = CLIENT_PAGE_LIMIT
+  })
+
+  $effect(() => {
+    void scopeKey
+    void searchInputDraft
+    subfolderVisibleLimit = SUBFOLDER_PAGE_LIMIT
+  })
+
+  const hasClientMoreDocuments = $derived(
+    !hasMoreDocuments && filteredDocuments.length > clientVisibleLimit,
+  )
+
+  const pagedDocuments = $derived(
+    hasClientMoreDocuments
+      ? filteredDocuments.slice(0, clientVisibleLimit)
+      : filteredDocuments,
+  )
+
+  const filteredChildren = $derived.by((): readonly ResolvedFolder[] => {
+    if (!folder || isCollection) return []
+    const q = searchInputDraft.trim().toLowerCase()
+    if (q === '') return folder.children
+    return folder.children.filter((child) =>
+      child.name.toLowerCase().includes(q),
+    )
+  })
+
+  const visibleChildren = $derived(
+    filteredChildren.length > subfolderVisibleLimit
+      ? filteredChildren.slice(0, subfolderVisibleLimit)
+      : filteredChildren,
+  )
+
+  const hiddenSubfolderCount = $derived(
+    Math.max(0, filteredChildren.length - visibleChildren.length),
+  )
+
   const VIEW_MODE_OPTIONS: readonly SegmentedOption<ViewMode>[] = [
     { value: 'table', label: 'Table', icon: 'view-table' },
     { value: 'grid', label: 'Grid', icon: 'view-grid' },
@@ -322,7 +567,7 @@
 
   const documentGroups = $derived(
     groupDocuments(
-      displayDocuments,
+      pagedDocuments,
       activePref.group_by,
       new Date(),
       activePref.sort_by,
@@ -333,8 +578,8 @@
 
   const documentIndexById = $derived.by(() => {
     const map = new Map<DocumentId, number>()
-    for (let index = 0; index < displayDocuments.length; index += 1) {
-      map.set(displayDocuments[index].id, index)
+    for (let index = 0; index < pagedDocuments.length; index += 1) {
+      map.set(pagedDocuments[index].id, index)
     }
     return map
   })
@@ -344,8 +589,12 @@
   )
 
   const subtitleText = $derived.by(() => {
-    const count = displayDocuments.length
-    const countLabel = `${count}${hasMoreDocuments ? '+' : ''} ${count === 1 && !hasMoreDocuments ? 'document' : 'documents'}`
+    const count = filteredDocuments.length
+    const noun =
+      count === 1 && !hasMoreDocuments ? 'document' : 'documents'
+    const countLabel = hasActiveSearchOrFilter
+      ? `${count}${hasMoreDocuments ? '+' : ''} matching ${noun}`
+      : `${count}${hasMoreDocuments ? '+' : ''} ${noun}`
     return isCollection ? `Dynamic collection · ${countLabel}` : countLabel
   })
 
@@ -837,9 +1086,110 @@
       {/key}
     {/if}
 
-    {#if !isCollection && folder.children.length > 0}
-      {@const hasChildCollections = folder.children.some((c) => isCollectionNode(c))}
-      {@const hasChildFolders = folder.children.some((c) => !isCollectionNode(c))}
+    <search
+      class="folder-search-region"
+      aria-label={isCollection
+        ? 'Search and filter collection'
+        : 'Search and filter folder'}
+    >
+      <div class="folder-search-bar">
+        <label for={searchInputId} class="visually-hidden">
+          {isCollection
+            ? 'Search documents in collection'
+            : 'Search documents and subfolders'}
+        </label>
+        <div class="folder-search-input-wrap">
+          <Icon name="search" size={14} class="folder-search-icon" />
+          <input
+            bind:this={searchInputEl}
+            id={searchInputId}
+            name="q"
+            type="search"
+            class="folder-search-input"
+            placeholder={isCollection
+              ? 'Search documents in collection…'
+              : 'Search documents and subfolders…'}
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="search"
+            value={searchInputDraft}
+            oninput={(event) =>
+              commitSearchQuery(event.currentTarget.value, false)}
+            onkeydown={(event) => {
+              if (event.isComposing) return
+              if (event.key === 'Enter') {
+                commitSearchQuery(event.currentTarget.value, true)
+              } else if (event.key === 'Escape' && searchInputDraft !== '') {
+                event.preventDefault()
+                clearSearchOnly()
+              }
+            }}
+          />
+          {#if searchInputDraft !== ''}
+            <button
+              type="button"
+              class="folder-search-clear"
+              aria-label="Clear search"
+              onclick={clearSearchOnly}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="folder-filter-toggle"
+          class:active={activeFilterPanelOpen ||
+            activeCompleteFilterRules.length > 0}
+          aria-expanded={activeFilterPanelOpen}
+          aria-controls={quickFiltersPanelId}
+          onclick={toggleFilterPanel}
+        >
+          <Icon name="filter" size={14} />
+          <span>Filter</span>
+          {#if activeCompleteFilterRules.length > 0}
+            <span class="folder-filter-badge">
+              {activeCompleteFilterRules.length}
+            </span>
+          {/if}
+        </button>
+        {#if hasActiveSearchOrFilter}
+          <button
+            type="button"
+            class="folder-filter-reset"
+            onclick={clearAllSearchAndFilters}
+          >
+            Clear
+          </button>
+        {/if}
+      </div>
+
+      {#if activeFilterPanelOpen}
+        <div id={quickFiltersPanelId} class="folder-quick-filters">
+          {#key `${folder.blockId}-quick-filters`}
+            <CollectionRuleBuilder
+              filter={{ match: 'all', rules: [...activeFilterRules] }}
+              canEdit={true}
+              heading="Quick filters"
+              ariaLabel="Quick property filters"
+              showMatchMode={false}
+              maxRules={maxQuickFilterRules}
+              {discoveredProperties}
+              {folderOptions}
+              {userOptions}
+              onclear={clearQuickFilters}
+              onchange={(next) => updateFilterRules(next.rules)}
+            />
+          {/key}
+        </div>
+      {/if}
+    </search>
+
+    {#if !isCollection && filteredChildren.length > 0}
+      {@const hasChildCollections = filteredChildren.some((c) => isCollectionNode(c))}
+      {@const hasChildFolders = filteredChildren.some((c) => !isCollectionNode(c))}
       {@const childSectionHeading =
         hasChildCollections && !hasChildFolders
           ? 'Collections'
@@ -849,7 +1199,7 @@
       <section class="folder-section">
         <h2 class="folder-section-title">{childSectionHeading}</h2>
         <div class="folder-card-grid">
-          {#each folder.children as child (child.id)}
+          {#each visibleChildren as child (child.id)}
             {@const childIsCollection = isCollectionNode(child)}
             <button
               type="button"
@@ -873,6 +1223,19 @@
             </button>
           {/each}
         </div>
+        {#if hiddenSubfolderCount > 0}
+          <div class="folder-subfolders-more">
+            <button
+              type="button"
+              class="folder-view-new"
+              onclick={() => {
+                subfolderVisibleLimit += SUBFOLDER_PAGE_LIMIT * 2
+              }}
+            >
+              Show more ({hiddenSubfolderCount} more)
+            </button>
+          </div>
+        {/if}
       </section>
     {/if}
 
@@ -960,7 +1323,7 @@
         <p class="error">{queryError}</p>
       {/if}
 
-      {#if loadingDocuments && displayDocuments.length === 0}
+      {#if loadingDocuments && pagedDocuments.length === 0}
         <p class="folder-view-empty muted">Loading documents…</p>
       {:else if collectionHasNoRules}
         <p class="folder-view-empty muted">
@@ -968,14 +1331,27 @@
             ? 'Add a property filter rule above to dynamically include matching documents.'
             : 'This collection has no filter rules configured yet.'}
         </p>
-      {:else if displayDocuments.length === 0}
-        <p class="folder-view-empty muted">
-          {isCollection
-            ? 'No readable documents match these filter rules.'
-            : 'No documents in this folder yet.'}
-        </p>
+      {:else if pagedDocuments.length === 0}
+        <div class="folder-view-empty-block">
+          <p class="folder-view-empty muted">
+            {hasActiveSearchOrFilter
+              ? 'No documents match your search or filters.'
+              : isCollection
+                ? 'No readable documents match these filter rules.'
+                : 'No documents in this folder yet.'}
+          </p>
+          {#if hasActiveSearchOrFilter}
+            <button
+              type="button"
+              class="folder-view-new"
+              onclick={clearAllSearchAndFilters}
+            >
+              Clear search and filters
+            </button>
+          {/if}
+        </div>
       {:else if activePref.group_by === 'none'}
-        {@render renderDocumentsCollection(displayDocuments, docsHeadingId)}
+        {@render renderDocumentsCollection(pagedDocuments, docsHeadingId)}
       {:else}
         <div class="folder-groups">
           {#each documentGroups as group, groupIndex (group.key)}
@@ -1007,6 +1383,18 @@
             onclick={onLoadMore}
           >
             {loadingMoreDocuments ? 'Loading…' : 'Load more'}
+          </button>
+        </div>
+      {:else if hasClientMoreDocuments}
+        <div class="folder-load-more">
+          <button
+            type="button"
+            class="folder-view-new"
+            onclick={() => {
+              clientVisibleLimit += CLIENT_PAGE_LIMIT
+            }}
+          >
+            Load more ({pagedDocuments.length} of {filteredDocuments.length})
           </button>
         </div>
       {/if}

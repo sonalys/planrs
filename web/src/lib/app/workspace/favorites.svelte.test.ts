@@ -32,12 +32,14 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import {
+  addFavorites,
   clearFavoritesState,
   favoritesState,
   isFavorited,
   loadFavorites,
   reorderFavorites,
   toggleFavorite,
+  toggleFavoritesCollapsed,
 } from './favorites.svelte'
 
 function page(
@@ -164,5 +166,31 @@ describe('favorites state', () => {
     ])
     await p1
     expect(favoritesState.items).toEqual([])
+  })
+
+  it('adds dragged documents and inserts them at a dropped favorite position while expanding collapsed Favorites', async () => {
+    await toggleFavorite('folder', 'folder-block-1')
+    if (!favoritesState.collapsed) toggleFavoritesCollapsed()
+    expect(favoritesState.collapsed).toBe(true)
+
+    const added = await addFavorites(
+      [{ target_type: 'document', target_id: docReadable }],
+      { targetKey: 'folder:folder-block-1', after: false },
+    )
+    expect(added).toBe(true)
+    expect(favoritesState.collapsed).toBe(false)
+    expect(favoritesState.items.map((item) => item.target_id)).toEqual([
+      docReadable,
+      'folder-block-1',
+    ])
+
+    const duplicate = await addFavorites([
+      { target_type: 'document', target_id: docReadable },
+    ])
+    expect(duplicate).toBe(false)
+    expect(favoritesState.items.map((item) => item.target_id)).toEqual([
+      docReadable,
+      'folder-block-1',
+    ])
   })
 })

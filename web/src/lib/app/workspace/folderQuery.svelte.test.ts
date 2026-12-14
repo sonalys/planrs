@@ -21,10 +21,15 @@ vi.mock('@/lib/app/core/connection.svelte', () => ({
 
 import {
   abortFolderQuery,
+  buildEffectiveQueryFilter,
+  consumeFolderSearchFocus,
   folderQueryState,
   loadMoreFolderQuery,
+  needsIndexedQuery,
+  requestFolderSearchFocus,
   resetFolderQuery,
   runFolderQuery,
+  syncFolderSearchScope,
 } from './folderQuery.svelte'
 
 function doc(id: string, title: string): DocumentSummary {
@@ -117,5 +122,90 @@ describe('folderQuery state', () => {
     abortFolderQuery()
     expect(observedSignal?.aborted).toBe(true)
     expect(folderQueryState.loading).toBe(false)
+  })
+
+  it('applies search and transient property filters via indexed queryDocuments for folders and match-any collections', async () => {
+    const manualPref: UserViewPreference = {
+      scope_key: 'folder:a',
+      view_mode: 'table',
+      sort_by: 'manual',
+      sort_dir: 'asc',
+      group_by: 'none',
+    }
+    const folderA = makeFolder('fa', 'folder-a')
+    expect(needsIndexedQuery(folderA, manualPref)).toBe(false)
+    expect(needsIndexedQuery(folderA, manualPref, 'launch')).toBe(true)
+    expect(
+      needsIndexedQuery(folderA, manualPref, '', [
+        { property: 'Status', operator: 'equals', value: '' },
+      ]),
+    ).toBe(false)
+    expect(
+      needsIndexedQuery(folderA, manualPref, '', [
+        { property: 'Status', operator: 'equals', value: 'Active' },
+      ]),
+    ).toBe(true)
+
+    queryDocumentsMock.mockResolvedValueOnce({ items: [], next_cursor: null })
+    await runFolderQuery(folderA, manualPref, 'launch', [
+      { property: 'Status', operator: 'equals', value: 'Active' },
+      { property: 'Owner', operator: 'equals', value: '' },
+    ])
+    expect(queryDocumentsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        folder: 'folder-a',
+        filter: {
+          match: 'all',
+          rules: [
+            { property: 'title', operator: 'contains', value: 'launch' },
+            { property: 'Status', operator: 'equals', value: 'Active' },
+          ],
+        },
+      }),
+    )
+
+    const anyCollection: ResolvedFolder = {
+      id: 'col-1',
+      blockId: 'col-1',
+      kind: 'collection',
+      name: 'Any collection',
+      depth: 0,
+      filter: {},
+      collectionFilter: {
+        match: 'any',
+        rules: [
+          { property: 'Status', operator: 'equals', value: 'Active' },
+          { property: 'Priority', operator: 'equals', value: '1' },
+        ],
+      },
+      pages: [],
+      children: [],
+    }
+    expect(
+      buildEffectiveQueryFilter(anyCollection, 'billing', [
+        { property: 'Owner', operator: 'is_not_empty' },
+      ]),
+    ).toEqual({
+      match: 'any',
+      rules: [
+        { property: 'Status', operator: 'equals', value: 'Active' },
+        { property: 'Priority', operator: 'equals', value: '1' },
+      ],
+      refine: [
+        { property: 'title', operator: 'contains', value: 'billing' },
+        { property: 'Owner', operator: 'is_not_empty' },
+      ],
+    })
+
+    requestFolderSearchFocus('fa', 'notes')
+    expect(folderQueryState.searchScopeBlockId).toBe('fa')
+    expect(folderQueryState.searchQuery).toBe('notes')
+    expect(folderQueryState.focusSearchTargetBlockId).toBe('fa')
+    syncFolderSearchScope('fa')
+    expect(folderQueryState.searchQuery).toBe('notes')
+    consumeFolderSearchFocus('fa')
+    expect(folderQueryState.focusSearchTargetBlockId).toBeNull()
+    syncFolderSearchScope('fb')
+    expect(folderQueryState.searchQuery).toBe('')
   })
 })

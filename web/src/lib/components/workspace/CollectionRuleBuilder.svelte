@@ -29,6 +29,11 @@
     discoveredProperties: readonly DiscoveredProperty[]
     folderOptions?: ReadonlyArray<{ key: string; label: string }>
     userOptions?: ReadonlyArray<{ id: string; username: string }>
+    heading?: string
+    ariaLabel?: string
+    showMatchMode?: boolean
+    maxRules?: number
+    onclear?: () => void
     onchange: (next: CollectionFilterGroup) => void
   }
 
@@ -38,6 +43,11 @@
     discoveredProperties,
     folderOptions = [],
     userOptions = [],
+    heading = 'Filter rules',
+    ariaLabel = 'Collection filter rules',
+    showMatchMode = true,
+    maxRules = MAX_COLLECTION_RULES,
+    onclear,
     onchange,
   }: Props = $props()
 
@@ -197,7 +207,7 @@
   }
 
   function addRule(): void {
-    if (localRules.length >= MAX_COLLECTION_RULES) return
+    if (localRules.length >= maxRules) return
     const firstProp = discoveredProperties[0]
     const defaultProperty = firstProp ? firstProp.name : 'title'
     const kind = propertyKindFor(defaultProperty)
@@ -279,31 +289,47 @@
 
 <section
   class="collection-rules-panel"
-  aria-label="Collection filter rules"
+  aria-label={ariaLabel}
 >
   {#if canEdit}
     <div class="collection-rules-header">
       <div class="collection-rules-heading">
-        <Icon name="collection" size={14} />
-        <span>Filter rules</span>
-        <div class="collection-match-select">
-          <Select
-            ariaLabel="Match mode"
-            value={localMatch}
-            options={MATCH_MODE_OPTIONS}
-            onchange={(next) =>
-              updateMatchMode(next === 'any' ? 'any' : 'all')}
-          />
-        </div>
+        <Icon name={showMatchMode ? 'collection' : 'filter'} size={14} />
+        <span>{heading}</span>
+        {#if showMatchMode}
+          <div class="collection-match-select">
+            <Select
+              ariaLabel="Match mode"
+              value={localMatch}
+              options={MATCH_MODE_OPTIONS}
+              onchange={(next) =>
+                updateMatchMode(next === 'any' ? 'any' : 'all')}
+            />
+          </div>
+        {/if}
       </div>
-      <button
-        type="button"
-        class="collection-add-rule"
-        onclick={addRule}
-        disabled={localRules.length >= MAX_COLLECTION_RULES}
-      >
-        + Add rule
-      </button>
+      <div class="collection-rules-actions">
+        {#if onclear && localRules.length > 0}
+          <button
+            type="button"
+            class="collection-clear-rules"
+            onclick={() => {
+              localRules = []
+              onclear()
+            }}
+          >
+            Clear
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="collection-add-rule"
+          onclick={addRule}
+          disabled={localRules.length >= maxRules}
+        >
+          + Add rule
+        </button>
+      </div>
     </div>
 
     <datalist id={`${componentId}-props`}>
@@ -329,7 +355,11 @@
           {@const sampleListId = `${componentId}-samples-${rule._key}`}
           <div class="collection-rule-row" role="listitem">
             <span class="collection-rule-conjunction" aria-hidden="true">
-              {index === 0 ? 'Where' : localMatch === 'all' ? 'AND' : 'OR'}
+              {index === 0
+                ? 'Where'
+                : !showMatchMode || localMatch === 'all'
+                  ? 'AND'
+                  : 'OR'}
             </span>
             <input
               type="text"

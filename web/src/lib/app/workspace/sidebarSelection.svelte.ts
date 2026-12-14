@@ -21,6 +21,7 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { openContextMenu } from '@/lib/app/core/dialogs.svelte'
 import { pageTitle } from '@/lib/app/core/documents.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
+import { requestFolderSearchFocus } from './folderQuery.svelte'
 import { pageCreateState } from './pageCreate.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import {
@@ -30,6 +31,8 @@ import {
   selectPage,
 } from '@/lib/app/core/routing.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
+import { folderViewSort } from './viewPreferences.svelte'
+import { workspaceSortState } from './workspaceSort.svelte'
 import { workspaceTreeState } from './workspaceTree.svelte'
 
 const collapsedFolderIdSet = $derived(
@@ -56,6 +59,12 @@ class SidebarSelectionState {
       this.searchActive ? undefined : collapsedFolderIdSet,
       true,
       workspaceTreeState.creatingCollectionParentId,
+      {
+        sortBy: workspaceSortState.current.sortBy,
+        sortDir: workspaceSortState.current.sortDir,
+        titleOf: pageTitle,
+        viewSortOf: folderViewSort,
+      },
     ),
   )
   sidebarRows = $derived(this.sidebarRenderRows.filter((row) => !row.hidden))
@@ -248,6 +257,12 @@ export function openFolder(folder: ResolvedFolder): void {
   sidebarSelectionState.folderSelectionAnchorId = folder.id
   pushRoute(null, folder.id)
   layoutState.mobileSidebarOpen = false
+}
+
+export function openFolderShowMore(folder: ResolvedFolder): void {
+  const initialQuery = sidebarSelectionState.documentSearchQuery.trim()
+  requestFolderSearchFocus(folder.blockId, initialQuery)
+  openFolder(folder)
 }
 
 export function openBreadcrumbPage(pageId: DocumentId): void {

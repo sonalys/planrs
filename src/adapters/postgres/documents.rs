@@ -1506,6 +1506,11 @@ impl DocumentRepository for PostgresRepository {
                 push_collection_rule_sql(&mut qb, rule);
             }
             qb.push(")");
+            for rule in &filter.refine {
+                qb.push(" AND (");
+                push_collection_rule_sql(&mut qb, rule);
+                qb.push(")");
+            }
         }
 
         if let Some(cursor) = &query.cursor {

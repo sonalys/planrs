@@ -20,11 +20,21 @@ class DialogsState {
 
 export const dialogsState = new DialogsState()
 
+type AnchorRectSnapshot = Pick<
+  DOMRect,
+  'left' | 'right' | 'top' | 'bottom' | 'width' | 'height'
+>
+
 let contextMenuAnchor: HTMLElement | null = null
+let contextMenuAnchorRect: AnchorRectSnapshot | null = null
 let contextMenuEnter = false
 
 export function getContextMenuAnchor(): HTMLElement | null {
   return contextMenuAnchor
+}
+
+export function getContextMenuAnchorRect(): AnchorRectSnapshot | null {
+  return contextMenuAnchorRect
 }
 
 export function getContextMenuEnter(): boolean {
@@ -74,6 +84,17 @@ export function openContextMenu(
     ? Math.max(8, Math.round(window.innerWidth - rect.right))
     : undefined
   contextMenuAnchor = anchorToButton ? anchor : null
+  contextMenuAnchorRect =
+    anchorToButton && rect && (rect.width > 0 || rect.height > 0)
+      ? {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        }
+      : null
   contextMenuEnter = event.type === 'click' && event.detail === 0
   dialogsState.contextMenu = {
     x,
@@ -85,6 +106,7 @@ export function openContextMenu(
 
 export function closeContextMenu(): void {
   contextMenuAnchor = null
+  contextMenuAnchorRect = null
   contextMenuEnter = false
   dialogsState.contextMenu = null
 }

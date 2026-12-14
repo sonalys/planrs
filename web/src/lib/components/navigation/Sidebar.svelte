@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Chip from '@/lib/components/common/Chip.svelte'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import SidebarFavorites, {
@@ -15,11 +16,19 @@
   } from './sidebarKeyboard'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import { formatTime } from '@/lib/utils/format'
-  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
-  import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
+  import type {
+    FolderViewSort,
+    ResolvedFolder,
+    SidebarRow,
+    WorkspaceSortBy,
+  } from '@/lib/models/workspace/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
-  import type { DocumentSummary, WhoAmI } from '@/lib/models/types'
+  import type {
+    DocumentSummary,
+    SortDirection,
+    WhoAmI,
+  } from '@/lib/models/types'
   import type { ResolvedTheme } from '@/lib/storage/jsonCache'
 
   const TRASH_RETENTION_DAYS = 30
@@ -121,16 +130,6 @@
     moveSidebarResize: (event: PointerEvent) => void
     openContextMenu: (event: MouseEvent, target: ContextTarget) => void
     openFolderContextMenu: (event: MouseEvent, folderId: string) => void
-    openFolderIconPicker: (
-      event: Event,
-      folderId: string,
-      fallbackOpener?: HTMLElement | null,
-    ) => void
-    openPageIconPicker?: (
-      event: Event,
-      pageId: DocumentId,
-      fallbackOpener?: HTMLElement | null,
-    ) => void
     openPageContextMenu: (
       event: MouseEvent,
       pageId: DocumentId,
@@ -149,9 +148,15 @@
     startCreateFolder: (parentId: string) => void
     startCreateCollection?: (parentId: string) => void
     createCollection?: (parentId: string, draftName: string) => Promise<void>
+    canCreatePage?: boolean
+    creatingPage?: boolean
+    onNewPage?: () => void
+    onShowMoreFolder?: (folder: ResolvedFolder) => void
     favorites?: readonly SidebarFavoriteItem[]
     favoritesCollapsed?: boolean
+    favoritesExpandedKeys?: readonly string[]
     onToggleFavoritesCollapsed?: () => void
+    onToggleFavoriteExpanded?: (key: string) => void
     onOpenFavoriteDocument?: (id: DocumentId) => void
     onOpenFavoriteFolder?: (folder: ResolvedFolder) => void
     onReorderFavorites?: (
@@ -159,10 +164,22 @@
       toKey: string,
       after: boolean,
     ) => void
+    onDragOverFavorites?: () => void
+    onDropIntoFavorites?: (insertAt?: {
+      targetKey: string
+      after: boolean
+    }) => void
     onOpenFavoriteContextMenu?: (
       event: MouseEvent,
       item: SidebarFavoriteItem,
     ) => void
+    workspaceSortBy?: WorkspaceSortBy
+    workspaceSortDir?: SortDirection
+    onChangeWorkspaceSort?: (
+      sortBy: WorkspaceSortBy,
+      sortDir?: SortDirection,
+    ) => void
+    folderViewSort?: (folder: ResolvedFolder) => FolderViewSort | null | undefined
     startFolderRename: (folder: ResolvedFolder) => void
     startPageRename: (id: DocumentId) => void
     toggleFolderCollapsed: (folderId: string) => void
@@ -239,8 +256,6 @@
     moveSidebarResize,
     openContextMenu,
     openFolderContextMenu,
-    openFolderIconPicker,
-    openPageIconPicker,
     openPageContextMenu,
     openSettings,
     onSignOut,
@@ -255,13 +270,25 @@
     startCreateFolder,
     startCreateCollection,
     createCollection,
+    canCreatePage = false,
+    creatingPage = false,
+    onNewPage,
+    onShowMoreFolder,
     favorites = [],
     favoritesCollapsed = false,
+    favoritesExpandedKeys,
     onToggleFavoritesCollapsed,
+    onToggleFavoriteExpanded,
     onOpenFavoriteDocument,
     onOpenFavoriteFolder,
     onReorderFavorites,
+    onDragOverFavorites,
+    onDropIntoFavorites,
     onOpenFavoriteContextMenu,
+    workspaceSortBy = 'manual',
+    workspaceSortDir = 'asc',
+    onChangeWorkspaceSort,
+    folderViewSort,
     startFolderRename,
     startPageRename,
     toggleFolderCollapsed,
@@ -272,11 +299,84 @@
     return `padding-left: ${6 + depth * 20}px`
   }
 
+  function leafIndent(depth: number): string {
+    return `padding-left: ${depth === 0 ? 6 : 5 + depth * 20}px`
+  }
+
+  function isRenamingRow(row: SidebarRow): boolean {
+    if (row.kind === 'folder') return renamingFolderId === row.folder.id
+    if (row.kind === 'page') {
+      return !row.fromCollection && renamingPageId === row.page.id
+    }
+    return false
+  }
+
   function folderExpanded(folderId: string): boolean {
     return !collapsedFolderIds.includes(folderId)
   }
 
+  const uid = $props.id()
+  const connectionPopoverId = `${uid}-connection-popover`
   let sidebar = $state<HTMLElement | null>(null)
+  let sortMenuOpen = $state(false)
+  let sortTrigger = $state<HTMLButtonElement | null>(null)
+  let createMenuOpen = $state(false)
+  let createTrigger = $state<HTMLButtonElement | null>(null)
+  let connectionTrigger = $state<HTMLButtonElement | null>(null)
+  let connectionPopoverEl = $state<HTMLDivElement | null>(null)
+
+  const canShowCreateDocument = $derived(canCreatePage && Boolean(onNewPage))
+  const showCreateButton = $derived(isAdmin || canShowCreateDocument)
+
+  function toggleConnectionMenu(): void {
+    handleConnectionToggle(!connectionMenuOpen)
+  }
+
+  function closeConnectionMenu(): void {
+    if (connectionMenuOpen) {
+      handleConnectionToggle(false)
+    }
+  }
+
+  function handleConnectionTriggerFocusOut(event: FocusEvent): void {
+    if (!connectionMenuOpen) return
+    const next = event.relatedTarget as Node | null
+    if (next && connectionPopoverEl?.contains(next)) return
+    if (next === null) return
+    closeConnectionMenu()
+  }
+
+  const WORKSPACE_SORT_LABELS: Record<WorkspaceSortBy, string> = {
+    manual: 'Manual',
+    type: 'Type',
+    name: 'Name',
+    activity: 'Activity',
+  }
+
+  const sortButtonLabel = $derived(
+    `Sort workspace (${WORKSPACE_SORT_LABELS[workspaceSortBy]})`,
+  )
+
+  const sortDirectionOptions = $derived.by(
+    (): readonly { value: SortDirection; label: string }[] => {
+      if (workspaceSortBy === 'type') {
+        return [
+          { value: 'asc', label: 'Collections, folders, docs' },
+          { value: 'desc', label: 'Docs, folders, collections' },
+        ]
+      }
+      if (workspaceSortBy === 'activity') {
+        return [
+          { value: 'desc', label: 'Recent first' },
+          { value: 'asc', label: 'Oldest first' },
+        ]
+      }
+      return [
+        { value: 'asc', label: 'A to Z' },
+        { value: 'desc', label: 'Z to A' },
+      ]
+    },
+  )
 
   const focusController = createSidebarFocusController({
     getSidebar: () => sidebar,
@@ -316,10 +416,57 @@
   </button>
   <div class="workspace-brand">
     <div class="workspace-mark">p</div>
-    <div>
+    <div class="workspace-brand-text">
       <strong>{workspaceTitle}</strong>
       <span class="workspace-subtitle">Workspace</span>
     </div>
+    {#if session || publicMode}
+      <div class="connection-menu">
+        <button
+          bind:this={connectionTrigger}
+          type="button"
+          class="connection-trigger"
+          title={transportDetail || connectionDetail || connectionLabel}
+          aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
+          aria-haspopup="dialog"
+          aria-expanded={connectionMenuOpen}
+          aria-controls={connectionMenuOpen ? connectionPopoverId : undefined}
+          onclick={toggleConnectionMenu}
+          onfocusout={handleConnectionTriggerFocusOut}
+        >
+          <span
+            class="connection-dot"
+            class:online={connectionOnline}
+            class:syncing={syncRing}
+            style:--sync-progress={syncProgress}
+            aria-hidden="true"
+          ></span>
+        </button>
+        {#if connectionMenuOpen}
+          <FloatingMenu
+            bind:element={connectionPopoverEl}
+            id={connectionPopoverId}
+            class="connection-popover"
+            anchor={connectionTrigger}
+            placement="bottom-end"
+            gap={8}
+            mode="dialog"
+            initialFocus="none"
+            restoreFocus="escape"
+            ariaLabel="Connection status"
+            onclose={closeConnectionMenu}
+          >
+            <div role="status" aria-live="polite">
+              <strong>{connectionLabel}</strong>
+              <p>{pendingSyncStatus}</p>
+              {#if transportDetail || connectionDetail}
+                <p class="muted small">{transportDetail || connectionDetail}</p>
+              {/if}
+            </div>
+          </FloatingMenu>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if session || publicMode}
@@ -353,17 +500,28 @@
       </div>
     {/if}
 
-    {#if session && !searchActive && favorites.length > 0 && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
+    {#if session && !searchActive && (favorites.length > 0 || (dragging !== null && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
       <SidebarFavorites
         items={favorites}
         collapsed={favoritesCollapsed}
+        expandedKeys={favoritesExpandedKeys}
+        externalDragging={dragging !== null}
         {selectedId}
         {selectedFolderId}
+        {pageTitle}
+        {folderViewSort}
         onToggleCollapsed={onToggleFavoritesCollapsed}
+        onToggleItemExpanded={onToggleFavoriteExpanded}
         onOpenDocument={onOpenFavoriteDocument}
         onOpenFolder={onOpenFavoriteFolder}
+        {onShowMoreFolder}
         onReorder={onReorderFavorites}
+        onDragOverExternal={onDragOverFavorites}
+        onDropExternal={onDropIntoFavorites}
         onOpenContextMenu={onOpenFavoriteContextMenu}
+        onOpenSubPageContextMenu={openPageContextMenu}
+        onOpenSubFolderContextMenu={openFolderContextMenu}
+        onCloseContextMenu={closeContextMenu}
         onKeydown={(event) => handleSidebarRowsKeydown(event, sidebar)}
       />
     {/if}
@@ -384,32 +542,142 @@
       <span class="sidebar-section-label">
         {dragging?.kind === 'folders' ? 'Drop for top level' : 'Pages'}
       </span>
-      {#if isAdmin}
-        <div class="sidebar-section-actions">
-          {#if startCreateCollection}
-            <button
-              type="button"
-              class="sidebar-icon-action"
-              title="New collection"
-              aria-label="New collection"
-              onclick={() => startCreateCollection('root')}
-              disabled={!indexReady}
-            >
-              <Icon name="collection" size={13} />
-            </button>
-          {/if}
+      <div class="sidebar-section-actions">
+        {#if onChangeWorkspaceSort}
           <button
+            bind:this={sortTrigger}
             type="button"
             class="sidebar-icon-action"
-            title="New folder"
-            aria-label="New folder"
-            onclick={() => startCreateFolder('root')}
-            disabled={!indexReady}
+            class:active={workspaceSortBy !== 'manual'}
+            title={sortButtonLabel}
+            aria-label={sortButtonLabel}
+            aria-haspopup="menu"
+            aria-expanded={sortMenuOpen}
+            onclick={() => {
+              createMenuOpen = false
+              sortMenuOpen = !sortMenuOpen
+            }}
+          >
+            <Icon name="arrow-up-down" size={13} />
+          </button>
+          {#if sortMenuOpen}
+            <FloatingMenu
+              anchor={sortTrigger}
+              placement="bottom-end"
+              mode="menu"
+              title="Sort workspace"
+              ariaLabel="Sort workspace"
+              onclose={() => (sortMenuOpen = false)}
+            >
+              {#each ['manual', 'type', 'name', 'activity'] as const as mode (mode)}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={workspaceSortBy === mode}
+                  class="menu-radio"
+                  onclick={() => onChangeWorkspaceSort(mode)}
+                >
+                  <span class="context-menu-label">
+                    {WORKSPACE_SORT_LABELS[mode]}
+                  </span>
+                  {#if workspaceSortBy === mode}
+                    <span class="menu-check" aria-hidden="true">✓</span>
+                  {/if}
+                </button>
+              {/each}
+              {#if workspaceSortBy !== 'manual'}
+                <hr />
+                {#each sortDirectionOptions as option (option.value)}
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={workspaceSortDir === option.value}
+                    class="menu-radio"
+                    onclick={() =>
+                      onChangeWorkspaceSort(workspaceSortBy, option.value)}
+                  >
+                    <span class="context-menu-label">{option.label}</span>
+                    {#if workspaceSortDir === option.value}
+                      <span class="menu-check" aria-hidden="true">✓</span>
+                    {/if}
+                  </button>
+                {/each}
+              {/if}
+            </FloatingMenu>
+          {/if}
+        {/if}
+        {#if showCreateButton}
+          <button
+            bind:this={createTrigger}
+            type="button"
+            class="sidebar-icon-action"
+            title="Create new"
+            aria-label="Create new"
+            aria-haspopup="menu"
+            aria-expanded={createMenuOpen}
+            onclick={() => {
+              sortMenuOpen = false
+              createMenuOpen = !createMenuOpen
+            }}
+            disabled={isAdmin ? !indexReady && !canShowCreateDocument : creatingPage}
           >
             +
           </button>
-        </div>
-      {/if}
+          {#if createMenuOpen}
+            <FloatingMenu
+              anchor={createTrigger}
+              placement="bottom-end"
+              mode="menu"
+              title="Create"
+              ariaLabel="Create new"
+              onclose={() => (createMenuOpen = false)}
+            >
+              {#if canShowCreateDocument && onNewPage}
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={creatingPage}
+                  onclick={() => {
+                    createMenuOpen = false
+                    onNewPage()
+                  }}
+                >
+                  <Icon name="page" />
+                  New document
+                </button>
+              {/if}
+              {#if isAdmin}
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!indexReady}
+                  onclick={() => {
+                    createMenuOpen = false
+                    startCreateFolder('root')
+                  }}
+                >
+                  <Icon name="folder-plus" />
+                  New folder
+                </button>
+                {#if startCreateCollection}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!indexReady}
+                    onclick={() => {
+                      createMenuOpen = false
+                      startCreateCollection('root')
+                    }}
+                  >
+                    <Icon name="collection" />
+                    New collection
+                  </button>
+                {/if}
+              {/if}
+            </FloatingMenu>
+          {/if}
+        {/if}
+      </div>
     </div>
     <nav
       class="page-list"
@@ -431,9 +699,12 @@
         </div>
       {:else}
         {#each sidebarRows as row (row.id)}
+          {@const guideDepth = isRenamingRow(row) ? 0 : row.depth}
           <div
             class="sidebar-row-collapse"
+            class:sidebar-tree-guides={guideDepth > 0}
             class:hidden={row.hidden}
+            style={guideDepth > 0 ? `--tree-depth: ${guideDepth}` : undefined}
             inert={row.hidden}
           >
             {#if row.kind === 'folder'}
@@ -459,7 +730,6 @@
                 onSaveRename={saveFolderRename}
                 onCancelEdit={cancelFolderEdit}
                 onToggleCollapsed={toggleFolderCollapsed}
-                onOpenIconPicker={openFolderIconPicker}
                 onOpenContextMenu={openFolderContextMenu}
               />
             {:else if row.kind === 'new-folder'}
@@ -484,6 +754,21 @@
                 onsubmit={(name) => void createCollection?.(row.parentId, name)}
                 oncancel={cancelFolderEdit}
               />
+            {:else if row.kind === 'show-more'}
+              <div class="sidebar-show-more-row" style={leafIndent(row.depth)}>
+                <button
+                  type="button"
+                  class="page-list-item more-pages"
+                  aria-label={`Show more in ${row.folder.name} (${row.remaining} more)`}
+                  onclick={(event) => {
+                    if (onShowMoreFolder) onShowMoreFolder(row.folder)
+                    else handleFolderClick(event, row.folder)
+                  }}
+                >
+                  <span class="more-pages-label">Show more</span>
+                  <span class="more-pages-count">+{row.remaining}</span>
+                </button>
+              </div>
             {:else if !row.fromCollection && renamingPageId === row.page.id}
               <InlineForm
                 initialValue={pageTitle(row.page.id)}
@@ -495,21 +780,14 @@
               />
             {:else}
               {@const title = pageTitle(row.page.id)}
-              {@const parts = splitTitleEmoji(title)}
               {@const fromCollection = Boolean(row.fromCollection)}
               {@const writable =
                 Boolean(session) &&
                 !row.page.deleted_at &&
                 (isAdmin || canWriteReference(row.page.id))}
-              {@const canPickEmoji =
-                !fromCollection &&
-                writable &&
-                parts.emoji !== null &&
-                Boolean(openPageIconPicker)}
               <div
                 class="page-row"
                 class:collection-page-row={fromCollection}
-                class:has-emoji-trigger={canPickEmoji}
                 class:selected={row.page.id === selectedId}
                 class:checked={!fromCollection &&
                   selectedPageIds.includes(row.page.id)}
@@ -522,7 +800,7 @@
                 class:drop-after={!fromCollection &&
                   dropTargetId === row.page.id &&
                   dropPosition === 'after'}
-                style={rowIndent(row.depth)}
+                style={leafIndent(row.depth)}
                 role="group"
                 aria-label={title}
                 ondragover={fromCollection
@@ -534,30 +812,6 @@
                 oncontextmenu={(event) =>
                   openPageContextMenu(event, row.page.id, row.folderId)}
               >
-                {#if canPickEmoji && parts.emoji && openPageIconPicker}
-                  <button
-                    type="button"
-                    class="sidebar-emoji-btn"
-                    title="Change page emoji"
-                    aria-label={`Change emoji for ${title}`}
-                    onclick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      const rowButton = (
-                        event.currentTarget as HTMLElement
-                      ).parentElement?.querySelector<HTMLElement>(
-                        '.page-list-item',
-                      )
-                      openPageIconPicker(event, row.page.id, rowButton ?? null)
-                    }}
-                    ondblclick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                    }}
-                  >
-                    {parts.emoji}
-                  </button>
-                {/if}
                 <button
                   type="button"
                   class="page-list-item page-main"
@@ -579,7 +833,7 @@
                       : handlePageClick(event, row.page.id, row.folderId)}
                 >
                   <span class="page-list-title">
-                    {canPickEmoji ? parts.text : title}
+                    {title}
                   </span>
                   {#if !fromCollection && selectedPageIds.includes(row.page.id)}
                     <span class="selection-check" aria-hidden="true">✓</span>
@@ -686,21 +940,11 @@
     <SidebarFooter
       {session}
       {displayUsername}
-      {connectionDetail}
-      {connectionLabel}
-      {connectionMenuOpen}
-      {connectionOnline}
-      {pendingSyncLabel}
-      {pendingSyncStatus}
-      {syncRing}
-      {syncProgress}
-      {transportDetail}
       {resolvedTheme}
       {onToggleTheme}
       {signOutAvailable}
       {signingOut}
       {signOutError}
-      {handleConnectionToggle}
       {openUserProfile}
       {openSettings}
       {onSignOut}

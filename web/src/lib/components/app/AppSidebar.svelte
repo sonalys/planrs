@@ -19,10 +19,6 @@
   } from '@/lib/app/core/layout.svelte'
   import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
   import {
-    openFolderIconPicker,
-    openSidebarPageEmojiPicker,
-  } from '@/lib/app/page/pageTitle.svelte'
-  import {
     openDocumentReference,
     openUserProfile,
     routingState,
@@ -32,15 +28,23 @@
   import {
     favoritesState,
     reorderFavorites,
+    toggleFavoriteExpanded,
     toggleFavoritesCollapsed,
   } from '@/lib/app/workspace/favorites.svelte'
+  import {
+    canCreateWorkspacePage,
+    newPage,
+    pageCreateState,
+  } from '@/lib/app/workspace/pageCreate.svelte'
   import { openSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
   import {
     beginFolderDrag,
     beginPageDrag,
+    clearSidebarDropTarget,
     dragOverFolder,
     dragOverPage,
     dragOverRoot,
+    dropDraggingIntoFavorites,
     dropOnFolder,
     dropOnPage,
     dropOnRoot,
@@ -54,6 +58,7 @@
     handlePageClick,
     openFolder,
     openFolderContextMenu,
+    openFolderShowMore,
     openPageContextMenu,
     pageMenuVisible,
     sidebarSelectionState,
@@ -66,6 +71,11 @@
     trashState,
   } from '@/lib/app/workspace/trash.svelte'
   import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+  import { folderViewSort } from '@/lib/app/workspace/viewPreferences.svelte'
+  import {
+    setWorkspaceSort,
+    workspaceSortState,
+  } from '@/lib/app/workspace/workspaceSort.svelte'
   import { leavePublicMode } from '@/lib/app/workspace/workspaceLoad'
   import {
     cancelFolderEdit,
@@ -173,8 +183,6 @@
   {moveSidebarResize}
   {openContextMenu}
   {openFolderContextMenu}
-  {openFolderIconPicker}
-  openPageIconPicker={openSidebarPageEmojiPicker}
   {openPageContextMenu}
   {openSettings}
   onSignOut={() => void requestSignOut()}
@@ -189,9 +197,15 @@
   {startCreateFolder}
   {startCreateCollection}
   {createCollection}
+  canCreatePage={canCreateWorkspacePage()}
+  creatingPage={pageCreateState.creatingPage}
+  onNewPage={() => void newPage()}
+  onShowMoreFolder={openFolderShowMore}
   favorites={favoriteItems}
   favoritesCollapsed={favoritesState.collapsed}
+  favoritesExpandedKeys={favoritesState.expandedKeys}
   onToggleFavoritesCollapsed={toggleFavoritesCollapsed}
+  onToggleFavoriteExpanded={toggleFavoriteExpanded}
   onOpenFavoriteDocument={(id) => {
     layoutState.mobileSidebarOpen = false
     void openDocumentReference(id)
@@ -199,6 +213,8 @@
   onOpenFavoriteFolder={(folder) => openFolder(folder)}
   onReorderFavorites={(fromKey, toKey, after) =>
     void reorderFavorites(fromKey, toKey, after)}
+  onDragOverFavorites={clearSidebarDropTarget}
+  onDropIntoFavorites={dropDraggingIntoFavorites}
   onOpenFavoriteContextMenu={(event, item) =>
     openContextMenu(event, {
       kind: 'favorite',
@@ -206,6 +222,10 @@
       targetId: item.targetId,
       label: item.label,
     })}
+  workspaceSortBy={workspaceSortState.current.sortBy}
+  workspaceSortDir={workspaceSortState.current.sortDir}
+  onChangeWorkspaceSort={setWorkspaceSort}
+  {folderViewSort}
   {startFolderRename}
   {startPageRename}
   collapsedFolderIds={workspaceTreeState.sidebarCollapsedFolders}

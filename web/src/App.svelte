@@ -155,10 +155,16 @@
   } from '@/lib/app/workspace/favorites.svelte'
   import {
     abortFolderQuery,
+    clearFolderSearchAndFilters,
+    consumeFolderSearchFocus,
     folderQueryState,
     loadMoreFolderQuery,
     needsIndexedQuery,
     runFolderQuery,
+    setFolderFilterPanelOpen,
+    setFolderFilterRules,
+    setFolderSearchQuery,
+    syncFolderSearchScope,
   } from '@/lib/app/workspace/folderQuery.svelte'
   import {
     getViewPreference,
@@ -281,7 +287,7 @@
     getViewPreference(activeFolderScopeKey, activeFolderIsCollection),
   )
   const discoveredCollectionProperties = $derived(
-    activeFolderIsCollection
+    activeFolder !== null
       ? discoverWorkspaceProperties(documentsState.documents)
       : [],
   )
@@ -297,13 +303,26 @@
     new Map(workspaceFolderOptions.map((item) => [item.key, item.label])),
   )
   const isIndexedFolderQuery = $derived(
-    needsIndexedQuery(activeFolder, activeFolderViewPreference),
+    needsIndexedQuery(
+      activeFolder,
+      activeFolderViewPreference,
+      folderQueryState.searchQuery,
+      folderQueryState.filterRules,
+    ),
   )
   const folderViewDocuments = $derived(
     isIndexedFolderQuery
       ? folderQueryState.items
       : (activeFolder?.pages ?? []),
   )
+
+  $effect(() => {
+    const folder = activeFolder
+    const blockId = folder?.blockId ?? null
+    untrack(() => {
+      syncFolderSearchScope(blockId)
+    })
+  })
 
   $effect(() => {
     if (
@@ -325,6 +344,9 @@
     const _filterKey = folder?.collectionFilter
       ? JSON.stringify(folder.collectionFilter)
       : ''
+    const searchQuery = folderQueryState.searchQuery
+    const filterRules = folderQueryState.filterRules
+    const _transientKey = JSON.stringify(filterRules)
     void _blockId
     void _folderKey
     void _sortBy
@@ -332,8 +354,14 @@
     void _groupBy
     void _docsVersion
     void _filterKey
+    void _transientKey
     untrack(() => {
-      void runFolderQuery(folder, activeFolderViewPreference)
+      void runFolderQuery(
+        folder,
+        activeFolderViewPreference,
+        searchQuery,
+        filterRules,
+      )
     })
   })
 
@@ -593,12 +621,28 @@
           folder={activeFolder}
           indexReady={workspaceIndexState.indexReady}
           documents={folderViewDocuments}
+          serverFiltered={isIndexedFolderQuery}
           loadingDocuments={isIndexedFolderQuery && folderQueryState.loading}
           loadingMoreDocuments={isIndexedFolderQuery && folderQueryState.loadingMore}
           hasMoreDocuments={isIndexedFolderQuery && folderQueryState.nextCursor !== null}
           queryError={isIndexedFolderQuery ? folderQueryState.error : ''}
           onLoadMore={() =>
-            void loadMoreFolderQuery(activeFolder, activeFolderViewPreference)}
+            void loadMoreFolderQuery(
+              activeFolder,
+              activeFolderViewPreference,
+              folderQueryState.searchQuery,
+              folderQueryState.filterRules,
+            )}
+          searchQuery={folderQueryState.searchQuery}
+          onSearchQueryChange={setFolderSearchQuery}
+          filterRules={folderQueryState.filterRules}
+          onFilterRulesChange={setFolderFilterRules}
+          filterPanelOpen={folderQueryState.filterPanelOpen}
+          onFilterPanelOpenChange={setFolderFilterPanelOpen}
+          onClearSearchAndFilters={clearFolderSearchAndFilters}
+          focusSearchTargetBlockId={folderQueryState.focusSearchTargetBlockId}
+          focusSearchNonce={folderQueryState.focusSearchNonce}
+          onSearchFocused={consumeFolderSearchFocus}
           viewPreference={activeFolderViewPreference}
           onChangeViewPreference={(patch) =>
             void updateViewPreference(

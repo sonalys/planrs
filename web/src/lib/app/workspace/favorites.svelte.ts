@@ -1,4 +1,4 @@
-import { cacheJson, readJson } from '@/lib/api/offline'
+import { cacheJson, readJson, readJsonArray } from '@/lib/api/offline'
 import { isDocumentId, type DocumentId } from '@/lib/models/ids'
 import type {
   DocumentSummary,
@@ -20,6 +20,7 @@ import { workspaceIndexState } from './workspaceIndex.svelte'
 
 const MAX_FAVORITES = 200
 const FAVORITES_COLLAPSED_KEY = 'sidebarFavoritesCollapsed'
+const FAVORITES_EXPANDED_KEY = 'sidebarFavoritesExpandedKeys'
 
 export type ResolvedFavorite =
   | {
@@ -41,6 +42,11 @@ class FavoritesState {
   items = $state<UserFavorite[]>([])
   loaded = $state(false)
   collapsed = $state<boolean>(readJson<boolean>(FAVORITES_COLLAPSED_KEY, false))
+  expandedKeys = $state<string[]>(
+    readJsonArray<string>(FAVORITES_EXPANDED_KEY).filter(
+      (entry): entry is string => typeof entry === 'string',
+    ),
+  )
 
   resolved = $derived.by((): ResolvedFavorite[] => {
     if (!authState.session) return []
@@ -171,6 +177,98 @@ export async function toggleFavorite(
   }
 }
 
+export async function addFavorites(
+  entries: readonly UserFavoriteInput[],
+  insertAt?: { targetKey: string; after: boolean },
+): Promise<boolean> {
+  if (!authState.session || entries.length === 0) return false
+  const uniqueIncoming: UserFavoriteInput[] = []
+  const incomingKeys = new Set<string>()
+  for (const entry of entries) {
+    const id = entry.target_id.trim()
+    if (!id) continue
+    const key = `${entry.target_type}:${id}`
+    if (incomingKeys.has(key)) continue
+    incomingKeys.add(key)
+    uniqueIncoming.push({ target_type: entry.target_type, target_id: id })
+  }
+  if (uniqueIncoming.length === 0) return false
+
+  const previous = favoritesState.items
+  const keyOf = (entry: {
+    target_type: UserFavoriteTargetType
+    target_id: string
+  }) => `${entry.target_type}:${entry.target_id}`
+  const existingKeys = new Set(previous.map(keyOf))
+  const addedCount = uniqueIncoming.filter(
+    (entry) => !existingKeys.has(keyOf(entry)),
+  ).length
+
+  if (previous.length + addedCount > MAX_FAVORITES) {
+    noticesState.editorError = `You can favorite at most ${MAX_FAVORITES} items.`
+    return false
+  }
+
+  let nextInputs: UserFavoriteInput[]
+  if (insertAt) {
+    if (uniqueIncoming.length === 1 && keyOf(uniqueIncoming[0]) === insertAt.targetKey) {
+      return false
+    }
+    const remaining = toInputs(previous).filter(
+      (entry) => !incomingKeys.has(keyOf(entry)),
+    )
+    const targetIndex = remaining.findIndex(
+      (entry) => keyOf(entry) === insertAt.targetKey,
+    )
+    if (targetIndex >= 0) {
+      nextInputs = [...remaining]
+      nextInputs.splice(targetIndex + (insertAt.after ? 1 : 0), 0, ...uniqueIncoming)
+    } else {
+      nextInputs = [...remaining, ...uniqueIncoming]
+    }
+  } else {
+    const fresh = uniqueIncoming.filter(
+      (entry) => !existingKeys.has(keyOf(entry)),
+    )
+    if (fresh.length === 0) {
+      showNotice('Already in Favorites.')
+      return false
+    }
+    nextInputs = [...toInputs(previous), ...fresh]
+  }
+
+  const wasCollapsed = favoritesState.collapsed
+  if (wasCollapsed) {
+    favoritesState.collapsed = false
+    cacheJson(FAVORITES_COLLAPSED_KEY, false)
+  }
+
+  loadGeneration += 1
+  const seq = ++mutationSeq
+  favoritesState.items = nextInputs.map((item, position) => ({
+    ...item,
+    position,
+  }))
+  try {
+    const saved = await workspace.setMyFavorites(nextInputs)
+    if (seq !== mutationSeq || !authState.session) return true
+    favoritesState.items = saved
+    if (addedCount > 0) {
+      showNotice(
+        addedCount === 1
+          ? 'Added to Favorites.'
+          : `Added ${addedCount} items to Favorites.`,
+      )
+    }
+    return true
+  } catch {
+    if (seq !== mutationSeq || !authState.session) return false
+    favoritesState.items = previous
+    noticesState.editorError = 'Could not update Favorites.'
+    return false
+  }
+}
+
 export async function reorderFavorites(
   fromKey: string,
   toKey: string,
@@ -211,4 +309,12 @@ export async function reorderFavorites(
 export function toggleFavoritesCollapsed(): void {
   favoritesState.collapsed = !favoritesState.collapsed
   cacheJson(FAVORITES_COLLAPSED_KEY, favoritesState.collapsed)
+}
+
+export function toggleFavoriteExpanded(key: string): void {
+  const exists = favoritesState.expandedKeys.includes(key)
+  favoritesState.expandedKeys = exists
+    ? favoritesState.expandedKeys.filter((entry) => entry !== key)
+    : [...favoritesState.expandedKeys, key]
+  cacheJson(FAVORITES_EXPANDED_KEY, favoritesState.expandedKeys)
 }
