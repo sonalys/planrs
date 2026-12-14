@@ -208,4 +208,33 @@ describe('folderQuery state', () => {
     syncFolderSearchScope('fb')
     expect(folderQueryState.searchQuery).toBe('')
   })
+
+  it('keeps previous items visible while refining search within the same folder', async () => {
+    const folderA = makeFolder('fa', 'folder-a')
+    const d1 = doc('0190a000-0000-7000-8000-000000000001', 'Alpha')
+    const d2 = doc('0190a000-0000-7000-8000-000000000002', 'Alpha Roadmap')
+
+    queryDocumentsMock.mockResolvedValueOnce({
+      items: [d1, d2],
+      next_cursor: 'cur-1',
+    })
+    await runFolderQuery(folderA, SORTED_PREF, 'alpha')
+    expect(folderQueryState.items).toEqual([d1, d2])
+
+    let resolveNext!: (page: Page<DocumentSummary>) => void
+    queryDocumentsMock.mockReturnValueOnce(
+      new Promise<Page<DocumentSummary>>((resolve) => {
+        resolveNext = resolve
+      }),
+    )
+    const pending = runFolderQuery(folderA, SORTED_PREF, 'alpha road')
+    expect(folderQueryState.loading).toBe(true)
+    expect(folderQueryState.items).toEqual([d1, d2])
+    expect(folderQueryState.nextCursor).toBeNull()
+
+    resolveNext({ items: [d2], next_cursor: null })
+    await pending
+    expect(folderQueryState.loading).toBe(false)
+    expect(folderQueryState.items).toEqual([d2])
+  })
 })

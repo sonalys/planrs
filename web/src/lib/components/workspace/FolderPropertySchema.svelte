@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
+  import ListValueEditor from '@/lib/components/properties/ListValueEditor.svelte'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
   import {
@@ -25,7 +26,6 @@
     validateEnumOptionDraft,
     validateNewSchemaEntry,
   } from '@/lib/models/workspace/propertySchemas'
-  import { isImeEnter } from '@/lib/utils/keyboard'
 
   interface DocumentOption {
     id: string
@@ -70,13 +70,10 @@
   const typeSelectId = `${componentId}-type`
   const itemTypeSelectId = `${componentId}-item-type`
   const enumInputId = `${componentId}-enum-option`
-  const enumErrorId = `${componentId}-enum-error`
   const defaultErrorId = `${componentId}-default-error`
 
   let open = $state(false)
   let ownDraft = $state<PropertySchemaEntry[]>([])
-  let ownEnumOptionDrafts = $state<Record<string, string>>({})
-  let ownEnumErrors = $state<Record<string, string>>({})
   let lastSyncedKey = ''
   let lastSyncedSignature = ''
 
@@ -84,15 +81,9 @@
   let newType = $state<PropertyType>('string')
   let newItemType = $state('string')
   let newEnumOptions = $state<string[]>([])
-  let newEnumOptionDraft = $state('')
   let newDefaultValue = $state<unknown>(undefined)
-  let draftErrorField = $state<
-    'name' | 'options' | 'itemType' | 'defaultValue' | null
-  >(null)
-  let draftErrorMessage = $state('')
   let statusAnnouncement = $state('')
   let nameInputEl = $state<HTMLInputElement | null>(null)
-  let enumInputEl = $state<HTMLInputElement | null>(null)
 
   const editorDocuments = $derived([...documents])
   const editorUsers = $derived([...users])
@@ -143,16 +134,11 @@
       lastSyncedKey = key
       lastSyncedSignature = signature
       ownDraft = cloneEntries(schema.own)
-      ownEnumOptionDrafts = {}
-      ownEnumErrors = {}
       newName = ''
       newType = 'string'
       newItemType = 'string'
       newEnumOptions = []
-      newEnumOptionDraft = ''
       newDefaultValue = undefined
-      draftErrorField = null
-      draftErrorMessage = ''
     }
   })
 
@@ -166,7 +152,36 @@
   const canModify = $derived(canEdit && isEmpty)
   const hasPendingComposer = $derived(newName.trim() !== '')
   const isDirty = $derived(!schemaEntriesEqual(ownDraft, schema.own))
-  const canSave = $derived(!saving && (isDirty || hasPendingComposer))
+  const composerValidation = $derived(
+    validateNewSchemaEntry(
+      newName,
+      newType,
+      newItemType,
+      newEnumOptions,
+      schema.inherited,
+      ownDraft,
+      folderNameByKey,
+      newDefaultValue,
+    ),
+  )
+  const canAddProperty = $derived(!saving && composerValidation.ok)
+  const nameError = $derived(
+    hasPendingComposer &&
+      !composerValidation.ok &&
+      composerValidation.problem.field === 'name'
+      ? composerValidation.problem.message
+      : '',
+  )
+  const defaultValueError = $derived(
+    hasPendingComposer &&
+      !composerValidation.ok &&
+      composerValidation.problem.field === 'defaultValue'
+      ? composerValidation.problem.message
+      : '',
+  )
+  const canSave = $derived(
+    !saving && (hasPendingComposer ? composerValidation.ok : isDirty),
+  )
 
   const summaryLabel = $derived.by(() => {
     if (totalCustomCount === 0) return 'No restrictions'
@@ -188,88 +203,66 @@
     return folderNameByKey?.(entry.source_folder_key) ?? entry.source_folder_key
   }
 
-  function clearDraftError(): void {
-    draftErrorField = null
-    draftErrorMessage = ''
-  }
-
-  function addNewEnumOption(): boolean {
-    if (!canModify) return false
-    const check = validateEnumOptionDraft(newEnumOptionDraft, newEnumOptions)
-    if (!check.ok) {
-      draftErrorField = 'options'
-      draftErrorMessage = check.error
-      enumInputEl?.focus()
-      return false
+  function validateEnumOptionsList(next: unknown[]): string | null {
+    const seen: string[] = []
+    for (const raw of next) {
+      const check = validateEnumOptionDraft(String(raw ?? ''), seen)
+      if (!check.ok) return check.error
+      seen.push(check.value)
     }
-    newEnumOptions = [...newEnumOptions, check.value]
-    newEnumOptionDraft = ''
-    if (draftErrorField === 'options') clearDraftError()
-    statusAnnouncement = `Added option "${check.value}".`
-    enumInputEl?.focus()
-    return true
+    return null
   }
 
-  function removeNewEnumOption(option: string): void {
+  function updateNewEnumOptions(next: unknown[]): void {
     if (!canModify) return
-    const next = newEnumOptions.filter((item) => item !== option)
-    newEnumOptions = next
+    const nextOptions = next.map((item) => String(item).trim()).filter(Boolean)
+    newEnumOptions = nextOptions
     const currentDefault = (newDefaultValue as { value?: unknown } | undefined)
       ?.value
-    if (currentDefault === option) {
+    if (
+      typeof currentDefault === 'string' &&
+      !nextOptions.includes(currentDefault)
+    ) {
       newDefaultValue =
-        next.length > 0 ? { type: 'enum', value: next[0] } : undefined
+        nextOptions.length > 0
+          ? { type: 'enum', value: nextOptions[0] }
+          : undefined
     }
-    statusAnnouncement = `Removed option "${option}".`
   }
 
-  function handleNewEnumOptionKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Enter' || isImeEnter(event)) return
-    event.preventDefault()
-    addNewEnumOption()
+  function updateOwnEnumOptions(name: string, next: unknown[]): void {
+    if (!canModify) return
+    const nextOptions = next.map((item) => String(item).trim()).filter(Boolean)
+    if (nextOptions.length === 0) return
+    ownDraft = ownDraft.map((entry) => {
+      if (entry.name !== name) return entry
+      const currentDefault = (
+        entry.default_value as { value?: unknown } | undefined
+      )?.value
+      if (
+        typeof currentDefault === 'string' &&
+        !nextOptions.includes(currentDefault)
+      ) {
+        return {
+          ...entry,
+          options: nextOptions,
+          default_value: { type: 'enum', value: nextOptions[0] },
+        }
+      }
+      return { ...entry, options: nextOptions }
+    })
   }
 
   function commitComposerProperty(focusNameAfter: boolean): boolean {
-    if (!canModify) return false
-    let optionsForSubmit = newEnumOptions
-    if (newType === 'enum' && newEnumOptionDraft.trim() !== '') {
-      const check = validateEnumOptionDraft(newEnumOptionDraft, newEnumOptions)
-      if (!check.ok) {
-        draftErrorField = 'options'
-        draftErrorMessage = check.error
-        enumInputEl?.focus()
-        return false
-      }
-      optionsForSubmit = [...newEnumOptions, check.value]
-      newEnumOptions = optionsForSubmit
-      newEnumOptionDraft = ''
-    }
-    const result = validateNewSchemaEntry(
-      newName,
-      newType,
-      newItemType,
-      optionsForSubmit,
-      schema.inherited,
-      ownDraft,
-      folderNameByKey,
-      newDefaultValue,
-    )
-    if (!result.ok) {
-      draftErrorField = result.problem.field
-      draftErrorMessage = result.problem.message
-      if (result.problem.field === 'name') nameInputEl?.focus()
-      else if (result.problem.field === 'options') enumInputEl?.focus()
-      return false
-    }
-    ownDraft = [...ownDraft, result.entry]
+    if (!canModify || !composerValidation.ok) return false
+    const entry = composerValidation.entry
+    ownDraft = [...ownDraft, entry]
     newName = ''
     newType = 'string'
     newItemType = 'string'
     newEnumOptions = []
-    newEnumOptionDraft = ''
     newDefaultValue = undefined
-    clearDraftError()
-    statusAnnouncement = `Added "${result.entry.name}" to draft schema.`
+    statusAnnouncement = `Added "${entry.name}" to draft schema.`
     if (focusNameAfter) nameInputEl?.focus()
     return true
   }
@@ -282,12 +275,6 @@
   function removeOwnEntry(name: string): void {
     if (!canModify) return
     ownDraft = ownDraft.filter((entry) => entry.name !== name)
-    const nextDrafts = { ...ownEnumOptionDrafts }
-    delete nextDrafts[name]
-    ownEnumOptionDrafts = nextDrafts
-    const nextErrors = { ...ownEnumErrors }
-    delete nextErrors[name]
-    ownEnumErrors = nextErrors
     statusAnnouncement = `Removed "${name}" from draft schema.`
   }
 
@@ -318,14 +305,6 @@
         type: nextType,
       }
     })
-    if (nextType !== 'enum') {
-      const nextDrafts = { ...ownEnumOptionDrafts }
-      delete nextDrafts[name]
-      ownEnumOptionDrafts = nextDrafts
-      const nextErrors = { ...ownEnumErrors }
-      delete nextErrors[name]
-      ownEnumErrors = nextErrors
-    }
   }
 
   function changeOwnListItemType(name: string, nextItemType: string): void {
@@ -338,64 +317,6 @@
         item_type: nextItemType,
       }
     })
-  }
-
-  function addOwnEnumOption(name: string): void {
-    if (!canModify) return
-    const target = ownDraft.find((entry) => entry.name === name)
-    if (!target || target.type !== 'enum') return
-    const existing = target.options ?? []
-    const check = validateEnumOptionDraft(
-      ownEnumOptionDrafts[name] ?? '',
-      existing,
-    )
-    if (!check.ok) {
-      ownEnumErrors = { ...ownEnumErrors, [name]: check.error }
-      return
-    }
-    const nextErrors = { ...ownEnumErrors }
-    delete nextErrors[name]
-    ownEnumErrors = nextErrors
-    ownEnumOptionDrafts = { ...ownEnumOptionDrafts, [name]: '' }
-    ownDraft = ownDraft.map((entry) =>
-      entry.name === name
-        ? { ...entry, options: [...existing, check.value] }
-        : entry,
-    )
-    statusAnnouncement = `Added option "${check.value}" to "${name}".`
-  }
-
-  function removeOwnEnumOption(name: string, option: string): void {
-    if (!canModify) return
-    const target = ownDraft.find((entry) => entry.name === name)
-    if (!target || target.type !== 'enum') return
-    const existing = target.options ?? []
-    if (existing.length <= 1) {
-      ownEnumErrors = {
-        ...ownEnumErrors,
-        [name]: 'An enum property must keep at least one option.',
-      }
-      return
-    }
-    const nextOptions = existing.filter((item) => item !== option)
-    const nextErrors = { ...ownEnumErrors }
-    delete nextErrors[name]
-    ownEnumErrors = nextErrors
-    ownDraft = ownDraft.map((entry) => {
-      if (entry.name !== name) return entry
-      const currentDefault = (
-        entry.default_value as { value?: unknown } | undefined
-      )?.value
-      if (currentDefault === option) {
-        return {
-          ...entry,
-          options: nextOptions,
-          default_value: { type: 'enum', value: nextOptions[0] },
-        }
-      }
-      return { ...entry, options: nextOptions }
-    })
-    statusAnnouncement = `Removed option "${option}" from "${name}".`
   }
 
   function changeOwnDefaultValue(name: string, nextValue: unknown): void {
@@ -419,15 +340,11 @@
 
   function resetDraft(): void {
     ownDraft = cloneEntries(schema.own)
-    ownEnumOptionDrafts = {}
-    ownEnumErrors = {}
     newName = ''
     newType = 'string'
     newItemType = 'string'
     newEnumOptions = []
-    newEnumOptionDraft = ''
     newDefaultValue = undefined
-    clearDraftError()
     statusAnnouncement = 'Schema changes reset.'
   }
 
@@ -607,9 +524,7 @@
           </div>
           <ul class="folder-schema-list">
             {#each ownDraft as entry (entry.name)}
-              {@const ownEnumError = ownEnumErrors[entry.name] ?? ''}
               {@const ownEnumInputId = `${componentId}-own-enum-${entry.name}`}
-              {@const ownEnumErrorId = `${componentId}-own-enum-error-${entry.name}`}
               <li class="folder-schema-row">
                 <div class="folder-schema-own-grid">
                   <span class="folder-schema-name">
@@ -679,77 +594,32 @@
 
                 {#if entry.type === 'enum'}
                   <div class="folder-schema-enum-strip">
-                    <span class="folder-schema-strip-label">Options</span>
-                    <div class="folder-schema-enum-inline">
-                      <ul
-                        class="folder-schema-enum-list"
-                        aria-label={`Options for ${entry.name}`}
-                      >
-                        {#each entry.options ?? [] as option (option)}
-                          <li class="folder-schema-enum-chip">
-                            <span>{option}</span>
-                            <button
-                              type="button"
-                              class="folder-schema-chip-remove"
-                              aria-label={`Remove option ${option} from ${entry.name}`}
-                              disabled={saving || (entry.options?.length ?? 0) <= 1}
-                              onclick={() =>
-                                removeOwnEnumOption(entry.name, option)}
-                            >
-                              ×
-                            </button>
-                          </li>
-                        {/each}
-                      </ul>
-                      <div class="folder-schema-enum-add-row">
-                        <input
-                          id={ownEnumInputId}
-                          type="text"
-                          class="folder-schema-input folder-schema-enum-input"
-                          value={ownEnumOptionDrafts[entry.name] ?? ''}
-                          placeholder="Add option"
-                          aria-label={`Add option to ${entry.name}`}
-                          aria-invalid={ownEnumError ? 'true' : 'false'}
-                          aria-describedby={ownEnumError
-                            ? ownEnumErrorId
-                            : undefined}
-                          autocomplete="off"
-                          autocorrect="off"
-                          autocapitalize="none"
-                          spellcheck="false"
-                          disabled={saving}
-                          oninput={(event) => {
-                            ownEnumOptionDrafts = {
-                              ...ownEnumOptionDrafts,
-                              [entry.name]: event.currentTarget.value,
-                            }
-                            if (ownEnumErrors[entry.name]) {
-                              const nextErrors = { ...ownEnumErrors }
-                              delete nextErrors[entry.name]
-                              ownEnumErrors = nextErrors
-                            }
-                          }}
-                          onkeydown={(event) => {
-                            if (event.key !== 'Enter' || isImeEnter(event)) return
-                            event.preventDefault()
-                            addOwnEnumOption(entry.name)
-                          }}
-                        />
-                        <button
-                          type="button"
-                          class="secondary small"
-                          disabled={saving}
-                          onclick={() => addOwnEnumOption(entry.name)}
-                        >
-                          Add
-                        </button>
-                      </div>
+                    <label for={ownEnumInputId} class="folder-schema-strip-label">
+                      Options
+                    </label>
+                    <div class="folder-schema-enum-editor">
+                      <ListValueEditor
+                        items={entry.options ?? []}
+                        itemType="string"
+                        documents={editorDocuments}
+                        users={editorUsers}
+                        readOnly={saving}
+                        lockedItemType={true}
+                        showItemType={false}
+                        commitInPlace={true}
+                        draftId={ownEnumInputId}
+                        draftPlaceholder="Add option"
+                        draftAriaLabel={`New option for ${entry.name}`}
+                        groupAriaLabel={`Options for ${entry.name}`}
+                        addButtonLabel={`Add option to ${entry.name}`}
+                        minItems={1}
+                        minItemsError="An enum property must keep at least one option."
+                        unique={true}
+                        validateItems={validateEnumOptionsList}
+                        onchange={(next) =>
+                          updateOwnEnumOptions(entry.name, next)}
+                      />
                     </div>
-                    {#if ownEnumError}
-                      <p id={ownEnumErrorId} class="error small">
-                        {ownEnumError}
-                      </p>
-                    {/if}
                   </div>
                 {/if}
               </li>
@@ -791,15 +661,13 @@
                 spellcheck="false"
                 enterkeyhint="next"
                 required
-                aria-invalid={draftErrorField === 'name' ? 'true' : 'false'}
-                aria-describedby={draftErrorField === 'name'
-                  ? nameErrorId
-                  : undefined}
+                aria-invalid={nameError ? 'true' : undefined}
+                aria-describedby={nameError ? nameErrorId : undefined}
                 disabled={saving}
-                oninput={() => {
-                  if (draftErrorField === 'name') clearDraftError()
-                }}
               />
+              {#if nameError}
+                <p id={nameErrorId} class="field-error">{nameError}</p>
+              {/if}
             </div>
 
             <div class="folder-schema-field">
@@ -813,12 +681,10 @@
                     options={SCHEMA_PROPERTY_TYPE_OPTIONS}
                     disabled={saving}
                     onchange={(next) => {
-                      clearDraftError()
                       newType = next as PropertyType
                       newDefaultValue = undefined
                       if (newType !== 'enum') {
                         newEnumOptions = []
-                        newEnumOptionDraft = ''
                       }
                     }}
                   />
@@ -833,7 +699,6 @@
                       options={LIST_ITEM_TYPE_OPTIONS}
                       disabled={saving}
                       onchange={(next) => {
-                        clearDraftError()
                         newItemType = next
                         newDefaultValue = undefined
                       }}
@@ -867,7 +732,6 @@
                     readOnly={saving}
                     onchange={(next) => {
                       newDefaultValue = next
-                      if (draftErrorField === 'defaultValue') clearDraftError()
                     }}
                   />
                   {#if newDefaultValue !== undefined}
@@ -879,13 +743,17 @@
                       disabled={saving}
                       onclick={() => {
                         newDefaultValue = undefined
-                        if (draftErrorField === 'defaultValue') clearDraftError()
                       }}
                     >
                       ×
                     </button>
                   {/if}
                 </div>
+                {#if defaultValueError}
+                  <p id={defaultErrorId} class="field-error">
+                    {defaultValueError}
+                  </p>
+                {/if}
               {/if}
             </div>
           </div>
@@ -895,82 +763,34 @@
               <label for={enumInputId} class="folder-schema-strip-label">
                 Options
               </label>
-              <div class="folder-schema-enum-inline">
-                {#if newEnumOptions.length > 0}
-                  <ul class="folder-schema-enum-list" aria-label="Enum options">
-                    {#each newEnumOptions as option (option)}
-                      <li class="folder-schema-enum-chip">
-                        <span>{option}</span>
-                        <button
-                          type="button"
-                          class="folder-schema-chip-remove"
-                          aria-label={`Remove option ${option}`}
-                          disabled={saving}
-                          onclick={() => removeNewEnumOption(option)}
-                        >
-                          ×
-                        </button>
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-                <div class="folder-schema-enum-add-row">
-                  <input
-                    bind:this={enumInputEl}
-                    id={enumInputId}
-                    name="enum_option_draft"
-                    type="text"
-                    class="folder-schema-input folder-schema-enum-input"
-                    bind:value={newEnumOptionDraft}
-                    placeholder="Add option"
-                    autocomplete="off"
-                    autocorrect="off"
-                    autocapitalize="none"
-                    spellcheck="false"
-                    enterkeyhint="done"
-                    aria-invalid={draftErrorField === 'options'
-                      ? 'true'
-                      : 'false'}
-                    aria-describedby={draftErrorField === 'options'
-                      ? enumErrorId
-                      : undefined}
-                    disabled={saving}
-                    oninput={() => {
-                      if (draftErrorField === 'options') clearDraftError()
-                    }}
-                    onkeydown={handleNewEnumOptionKeydown}
-                  />
-                  <button
-                    type="button"
-                    class="secondary small"
-                    disabled={saving}
-                    onclick={addNewEnumOption}
-                  >
-                    Add option
-                  </button>
-                </div>
+              <div class="folder-schema-enum-editor">
+                <ListValueEditor
+                  items={newEnumOptions}
+                  itemType="string"
+                  documents={editorDocuments}
+                  users={editorUsers}
+                  readOnly={saving}
+                  lockedItemType={true}
+                  showItemType={false}
+                  commitInPlace={true}
+                  draftId={enumInputId}
+                  draftPlaceholder="Add option"
+                  draftAriaLabel="Options"
+                  groupAriaLabel="Enum options"
+                  addButtonLabel="Add option"
+                  unique={true}
+                  validateItems={validateEnumOptionsList}
+                  onchange={updateNewEnumOptions}
+                />
               </div>
             </div>
           {/if}
 
           <div class="folder-schema-composer-footer">
-            <div class="folder-schema-composer-error">
-              {#if draftErrorField === 'name'}
-                <p id={nameErrorId} class="error small">{draftErrorMessage}</p>
-              {:else if draftErrorField === 'options'}
-                <p id={enumErrorId} class="error small">{draftErrorMessage}</p>
-              {:else if draftErrorField === 'defaultValue'}
-                <p id={defaultErrorId} class="error small">
-                  {draftErrorMessage}
-                </p>
-              {:else if draftErrorField === 'itemType'}
-                <p class="error small">{draftErrorMessage}</p>
-              {/if}
-            </div>
             <button
               type="submit"
               class="secondary small folder-schema-add-btn"
-              disabled={saving}
+              disabled={!canAddProperty}
             >
               Add property
             </button>

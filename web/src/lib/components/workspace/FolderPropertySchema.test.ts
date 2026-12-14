@@ -51,31 +51,41 @@ describe('FolderPropertySchema', () => {
     ).toBeVisible()
 
     const nameInput = screen.getByLabelText('Property name')
+    const addButton = screen.getByRole('button', { name: 'Add property' })
+    expect(addButton).toBeDisabled()
+    expect(document.querySelector('.folder-schema-composer .error')).toBeNull()
+
     await fireEvent.input(nameInput, { target: { value: 'Status' } })
-    await fireEvent.click(screen.getByRole('button', { name: 'Add property' }))
+    expect(addButton).toBeDisabled()
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true')
     expect(
       screen.getByText(/inherited from Workspace and cannot be overridden/i),
     ).toBeVisible()
+    expect(document.querySelector('.folder-schema-composer .error')).toBeNull()
 
     await fireEvent.input(nameInput, { target: { value: 'title' } })
-    await fireEvent.click(screen.getByRole('button', { name: 'Add property' }))
+    expect(addButton).toBeDisabled()
     expect(
       screen.getByText(/Workspace \(structural\) and cannot be overridden/i),
     ).toBeVisible()
 
     await fireEvent.input(nameInput, { target: { value: 'Tier' } })
+    expect(addButton).toBeEnabled()
+    expect(nameInput).not.toHaveAttribute('aria-invalid', 'true')
     await fireEvent.change(screen.getByLabelText('Type'), {
       target: { value: 'enum' },
     })
+    expect(addButton).toBeDisabled()
     const optionInput = screen.getByLabelText('Options')
     for (const option of ['a', 'b', 'c']) {
       await fireEvent.input(optionInput, { target: { value: option } })
       await fireEvent.click(screen.getByRole('button', { name: 'Add option' }))
     }
+    expect(addButton).toBeEnabled()
     await fireEvent.change(screen.getByLabelText('Enum value'), {
       target: { value: 'b' },
     })
-    await fireEvent.click(screen.getByRole('button', { name: 'Add property' }))
+    await fireEvent.click(addButton)
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save schema' }))
     expect(onsave).toHaveBeenCalledWith([
@@ -185,5 +195,59 @@ describe('FolderPropertySchema', () => {
     expect(
       screen.queryByRole('button', { name: 'Remove property Owner' }),
     ).toBeNull()
+  })
+
+  it('edits enum options with the shared ListValueEditor chip input and enforces uniqueness and minimum option count', async () => {
+    const onsave = vi.fn()
+    const schema = resolveFolderPropertySchema(CHILD_FOLDER, [
+      {
+        folder_key: CHILD_FOLDER,
+        version: 1,
+        updated_at: '2026-12-14T00:00:00Z',
+        entries: [
+          {
+            name: 'Stage',
+            type: 'enum',
+            options: ['Todo', 'Done'],
+            default_value: { type: 'enum', value: 'Todo' },
+          },
+        ],
+      },
+    ])
+
+    const { container } = render(FolderPropertySchema, {
+      schema,
+      canEdit: true,
+      isEmpty: true,
+      onsave,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Property schema/i }),
+    )
+
+    expect(container.querySelector('.list-editor')).not.toBeNull()
+    expect(screen.queryByLabelText('List item type')).toBeNull()
+
+    const draftInput = screen.getByLabelText(
+      'New option for Stage',
+    ) as HTMLInputElement
+    await fireEvent.input(draftInput, { target: { value: 'Todo' } })
+    await fireEvent.keyDown(draftInput, { key: 'Enter' })
+    expect(draftInput.value).toBe('')
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await fireEvent.input(draftInput, { target: { value: 'Doing' } })
+    await fireEvent.keyDown(draftInput, { key: 'Enter' })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save schema' }))
+    expect(onsave).toHaveBeenCalledWith([
+      {
+        name: 'Stage',
+        type: 'enum',
+        options: ['Todo', 'Done', 'Doing'],
+        default_value: { type: 'enum', value: 'Todo' },
+      },
+    ])
   })
 })

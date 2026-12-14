@@ -471,8 +471,11 @@
     },
   )
 
+  let searchInput = $state<HTMLInputElement | null>(null)
+
   const focusController = createSidebarFocusController({
     getSidebar: () => sidebar,
+    getSearchInput: () => searchInput,
     setMobileOpen: (open) => {
       mobileSidebarOpen = open
     },
@@ -669,18 +672,23 @@
         <div class="sidebar-search">
           <Icon name="search" class="sidebar-search-icon" />
           <input
+            bind:this={searchInput}
             type="text"
             value={documentSearchQuery}
             oninput={(event) => (documentSearchQuery = event.currentTarget.value)}
             onkeydown={(event) => {
-              if (event.key === 'Escape') {
+              if (event.key === 'Escape' && documentSearchQuery !== '') {
                 event.preventDefault()
                 clearDocumentSearch()
               }
             }}
             placeholder="Search…"
             aria-label="Search pages and folders"
+            aria-keyshortcuts="Control+F Meta+F"
             autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
           />
           {#if documentSearchQuery !== ''}
             <button

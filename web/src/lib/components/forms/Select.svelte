@@ -6,6 +6,7 @@
     value: string;
     label: string;
     disabled?: boolean;
+    group?: string;
   }
 
   interface Props {
@@ -40,6 +41,29 @@
     onchange,
   }: Props = $props();
 
+  type SelectRenderBlock =
+    | { kind: "option"; option: SelectOption }
+    | { kind: "group"; label: string; options: SelectOption[] };
+
+  let renderBlocks = $derived.by((): SelectRenderBlock[] => {
+    const blocks: SelectRenderBlock[] = [];
+    const groupsByLabel = new Map<string, SelectOption[]>();
+    for (const option of options) {
+      if (!option.group) {
+        blocks.push({ kind: "option", option });
+        continue;
+      }
+      let groupList = groupsByLabel.get(option.group);
+      if (!groupList) {
+        groupList = [];
+        groupsByLabel.set(option.group, groupList);
+        blocks.push({ kind: "group", label: option.group, options: groupList });
+      }
+      groupList.push(option);
+    }
+    return blocks;
+  });
+
   function isSelectOpen(select: HTMLSelectElement): boolean {
     try {
       return select.matches(":open");
@@ -73,10 +97,20 @@
     {@attach keepOpenEscape}
     onchange={(event) => onchange(event.currentTarget.value)}
   >
-    {#each options as option (option.value)}
-      <option value={option.value} disabled={option.disabled}>
-        {option.label}
-      </option>
+    {#each renderBlocks as block (block.kind === "group" ? `g:${block.label}` : `o:${block.option.value}`)}
+      {#if block.kind === "group"}
+        <optgroup label={block.label}>
+          {#each block.options as option (option.value)}
+            <option value={option.value} disabled={option.disabled}>
+              {option.label}
+            </option>
+          {/each}
+        </optgroup>
+      {:else}
+        <option value={block.option.value} disabled={block.option.disabled}>
+          {block.option.label}
+        </option>
+      {/if}
     {/each}
   </select>
   <Icon name="chevron-down" class="select-chevron" />
@@ -157,6 +191,18 @@
       backdrop-filter: var(--popover-backdrop);
       color: var(--text);
       box-shadow: var(--popover-shadow);
+    }
+
+    .select-control optgroup {
+      padding: 4px 0 2px;
+      color: var(--muted);
+      font-size: var(--text-xs, 11px);
+      font-weight: 600;
+    }
+
+    .select-control optgroup option {
+      font-size: var(--text-sm, 13px);
+      font-weight: 400;
     }
 
     .select-control option {

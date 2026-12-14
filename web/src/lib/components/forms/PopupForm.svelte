@@ -30,16 +30,75 @@
   let panel = $state<HTMLDivElement | null>(null);
   let lastFocused: HTMLElement | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pointerDismissTimer: ReturnType<typeof setTimeout> | null = null;
+  let dismissedByPointer = false;
+  let readyForOutsideClose = false;
+
+  function close(reason: "escape" | "blur"): void {
+    if (closeTimer !== null) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    onclose(reason);
+  }
+
+  function keepsFocus(next: Node | null): boolean {
+    if (!next) return false;
+    const element = next instanceof Element ? next : next.parentElement;
+    if (!element) return false;
+    return keepFocus.some(
+      (selector) =>
+        element.matches(selector) || element.closest(selector) !== null,
+    );
+  }
+
+  function handleWindowPointerDown(event: PointerEvent): void {
+    if (!readyForOutsideClose || !panel) return;
+    const target = event.target as Node | null;
+    if (!target) return;
+    if (panel.contains(target) || keepsFocus(target)) return;
+    dismissedByPointer = true;
+    if (pointerDismissTimer !== null) clearTimeout(pointerDismissTimer);
+    pointerDismissTimer = setTimeout(() => {
+      pointerDismissTimer = null;
+      dismissedByPointer = false;
+    }, 0);
+    close("blur");
+  }
+
+  function handleDocumentFocusIn(event: FocusEvent): void {
+    if (!readyForOutsideClose || dismissedByPointer || !panel) return;
+    const target = event.target as Node | null;
+    if (!target) return;
+    if (panel.contains(target) || keepsFocus(target)) return;
+    const previous = event.relatedTarget as Node | null;
+    if (previous && panel.contains(previous)) return;
+    close("blur");
+  }
 
   onMount(() => {
-    if (!focusPanel) return;
-    const frame = requestAnimationFrame(() => {
-      if (!panel) return;
-      const active = document.activeElement;
-      if (active instanceof Node && panel.contains(active)) return;
-      panel.focus({ preventScroll: true });
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) readyForOutsideClose = true;
     });
-    return () => cancelAnimationFrame(frame);
+    window.addEventListener("pointerdown", handleWindowPointerDown, true);
+    document.addEventListener("focusin", handleDocumentFocusIn, true);
+    let frame = 0;
+    if (focusPanel) {
+      frame = requestAnimationFrame(() => {
+        if (cancelled || !panel) return;
+        const active = document.activeElement;
+        if (active instanceof Node && panel.contains(active)) return;
+        panel.focus({ preventScroll: true });
+      });
+    }
+    return () => {
+      cancelled = true;
+      readyForOutsideClose = false;
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("pointerdown", handleWindowPointerDown, true);
+      document.removeEventListener("focusin", handleDocumentFocusIn, true);
+    };
   });
 
   function float(node: HTMLElement): PositionCleanup {
@@ -51,42 +110,39 @@
     };
   }
 
-  function keepsFocus(next: Node): boolean {
-    if (!(next instanceof HTMLElement)) return false;
-    return keepFocus.some(
-      (selector) => next.matches(selector) || next.closest(selector) !== null,
-    );
-  }
-
   function handleFocusIn(event: FocusEvent): void {
     const target = event.target;
     if (target instanceof HTMLElement) lastFocused = target;
   }
 
   function handleFocusOut(event: FocusEvent): void {
+    if (dismissedByPointer) return;
     const next = event.relatedTarget as Node | null;
     if (next && event.currentTarget instanceof Node) {
       if (event.currentTarget.contains(next)) return;
       if (keepsFocus(next)) return;
-      onclose("blur");
+      close("blur");
       return;
     }
     const current = event.currentTarget as Node;
     if (closeTimer !== null) clearTimeout(closeTimer);
     closeTimer = setTimeout(() => {
       closeTimer = null;
+      if (dismissedByPointer) return;
       const active = document.activeElement;
       if (active instanceof Node && current.contains(active)) return;
+      if (keepsFocus(active)) return;
       if (lastFocused && !lastFocused.isConnected) {
         lastFocused = null;
         return;
       }
-      onclose("blur");
+      close("blur");
     }, 0);
   }
 
   onDestroy(() => {
     if (closeTimer !== null) clearTimeout(closeTimer);
+    if (pointerDismissTimer !== null) clearTimeout(pointerDismissTimer);
   });
 </script>
 
@@ -105,7 +161,7 @@
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      onclose("escape");
+      close("escape");
     }
   }}
 >

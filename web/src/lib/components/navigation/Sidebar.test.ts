@@ -1173,4 +1173,37 @@ describe('Sidebar keyboard', () => {
     expect(expandBtn).toBeDisabled()
     expect(collapseBtn).toBeDisabled()
   })
+
+  it('focuses and selects the sidebar search input on Ctrl+F and restores prior focus on Escape when empty', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Main action'
+    document.body.append(outside)
+    try {
+      render(Sidebar, props({ documentSearchQuery: 'notes' }))
+      const searchInput = screen.getByLabelText(
+        'Search pages and folders',
+      ) as HTMLInputElement
+      expect(searchInput).toHaveAttribute(
+        'aria-keyshortcuts',
+        'Control+F Meta+F',
+      )
+
+      outside.focus()
+      expect(outside).toHaveFocus()
+
+      await fireEvent.keyDown(window, { key: 'f', ctrlKey: true })
+      expect(searchInput).toHaveFocus()
+      expect(searchInput.selectionStart).toBe(0)
+      expect(searchInput.selectionEnd).toBe(5)
+
+      await fireEvent.keyDown(searchInput, { key: 'Escape' })
+      expect(searchInput).toHaveFocus()
+
+      await fireEvent.input(searchInput, { target: { value: '' } })
+      await fireEvent.keyDown(searchInput, { key: 'Escape' })
+      expect(outside).toHaveFocus()
+    } finally {
+      outside.remove()
+    }
+  })
 })

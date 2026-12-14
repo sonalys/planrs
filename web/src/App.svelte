@@ -297,8 +297,25 @@
       : null,
   )
   const discoveredCollectionProperties = $derived(
+    activeFolder === null
+      ? []
+      : activeFolderIsCollection
+        ? discoverWorkspaceProperties(documentsState.documents)
+        : discoverWorkspaceProperties(activeFolder.pages),
+  )
+  const workspaceDocumentOptions = $derived(
     activeFolder !== null
-      ? discoverWorkspaceProperties(documentsState.documents)
+      ? documentsState.documents
+          .filter(
+            (doc) =>
+              !doc.deleted_at &&
+              doc.properties?.content_type === 'page' &&
+              !(
+                typeof doc.properties?.parent === 'string' &&
+                doc.properties.parent !== ''
+              ),
+          )
+          .map((doc) => ({ id: doc.id, title: pageTitle(doc.id) }))
       : [],
   )
   const workspaceFolderOptions = $derived(
@@ -684,6 +701,7 @@
           folderOptions={workspaceFolderOptions}
           folderNameByKey={(key) => (key ? (folderNameMap.get(key) ?? null) : null)}
           userOptions={membersState.userDirectory}
+          documentOptions={workspaceDocumentOptions}
           onSaveCollectionFilter={(target, filter) =>
             void saveCollectionFilter(target, filter)}
           folderPropertySchema={activeFolderPropertySchema}

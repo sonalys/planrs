@@ -8,8 +8,10 @@ import {
   type DocumentSortBy,
   type DocumentSummary,
   type PropertyType,
+  type ResolvedFolderPropertySchema,
   type SortDirection,
 } from '@/lib/models/types'
+import { customEffectiveEntries } from './propertySchemas'
 
 export const MAX_COLLECTION_RULES = 32
 export const MAX_FILTER_VALUE_BYTES = 512
@@ -758,10 +760,11 @@ export function operatorsForPropertyKind(
         'is_not_empty',
         'is_empty',
       ]
+    case 'dict':
+      return ['is_not_empty', 'is_empty', 'exists', 'not_exists']
     case 'string':
     case 'url':
     case 'coordinates':
-    case 'dict':
     default:
       return [
         'equals',
@@ -780,6 +783,14 @@ export interface DiscoveredProperty {
   name: string
   kind: PropertyType
   samples: string[]
+  options?: readonly string[]
+  itemType?: string
+  fromSchema?: boolean
+}
+
+export interface FolderFilterTarget {
+  properties: DiscoveredProperty[]
+  hasSchema: boolean
 }
 
 function inferPropertyKind(raw: unknown): PropertyType {
@@ -797,8 +808,9 @@ function inferPropertyKind(raw: unknown): PropertyType {
   return 'string'
 }
 
-export function discoverWorkspaceProperties(
+function discoverPropertiesFromDocuments(
   documents: readonly DocumentSummary[],
+  requireContentType: boolean,
 ): DiscoveredProperty[] {
   const byLower = new Map<
     string,
@@ -807,7 +819,10 @@ export function discoverWorkspaceProperties(
   for (const doc of documents) {
     if (doc.deleted_at) continue
     const props = doc.properties ?? {}
-    if (props.content_type !== 'page') continue
+    if (requireContentType && props.content_type !== 'page') continue
+    if (!requireContentType && props.content_type !== undefined && props.content_type !== 'page') {
+      continue
+    }
     if (typeof props.parent === 'string' && props.parent !== '') continue
     for (const [key, value] of Object.entries(props)) {
       if (SYSTEM_PROPERTY_KEYS.has(key)) continue
@@ -845,6 +860,76 @@ export function discoverWorkspaceProperties(
       samples: [...entry.samples].sort((a, b) => a.localeCompare(b)),
     }))
     .sort((left, right) => left.name.localeCompare(right.name))
+}
+
+export function discoverWorkspaceProperties(
+  documents: readonly DocumentSummary[],
+): DiscoveredProperty[] {
+  return discoverPropertiesFromDocuments(documents, true)
+}
+
+export function folderFilterProperties(
+  schema: ResolvedFolderPropertySchema | null | undefined,
+  folderDocuments: readonly DocumentSummary[],
+  fallbackProperties: readonly DiscoveredProperty[] = [],
+): FolderFilterTarget {
+  const schemaEntries = schema ? customEffectiveEntries(schema) : []
+  const discovered = discoverPropertiesFromDocuments(folderDocuments, false)
+  const sampleByLower = new Map<string, DiscoveredProperty>()
+  for (const prop of fallbackProperties) {
+    sampleByLower.set(prop.name.toLowerCase(), prop)
+  }
+  for (const prop of discovered) {
+    sampleByLower.set(prop.name.toLowerCase(), prop)
+  }
+
+  if (schemaEntries.length > 0) {
+    const properties: DiscoveredProperty[] = []
+    const seen = new Set<string>()
+    for (const entry of schemaEntries) {
+      const lower = entry.name.toLowerCase()
+      seen.add(lower)
+      const discoveredMatch = sampleByLower.get(lower)
+      const enumOptions =
+        entry.type === 'enum' && entry.options && entry.options.length > 0
+          ? [...entry.options]
+          : undefined
+      properties.push({
+        name: entry.name,
+        kind: entry.type,
+        samples: enumOptions ?? discoveredMatch?.samples ?? [],
+        ...(enumOptions ? { options: enumOptions } : {}),
+        ...(entry.type === 'list' && entry.item_type
+          ? { itemType: entry.item_type }
+          : {}),
+        fromSchema: true,
+      })
+    }
+    for (const prop of discovered) {
+      const lower = prop.name.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      properties.push(prop)
+    }
+    return { properties, hasSchema: true }
+  }
+
+  if (discovered.length > 0) {
+    return { properties: discovered, hasSchema: false }
+  }
+  return { properties: [...fallbackProperties], hasSchema: false }
+}
+
+export function nextDefaultFilterProperty(
+  properties: readonly DiscoveredProperty[],
+  existingRules: readonly Pick<CollectionFilterRule, 'property'>[],
+): string {
+  if (properties.length === 0) return 'title'
+  const used = new Set(
+    existingRules.map((rule) => rule.property.trim().toLowerCase()),
+  )
+  const unused = properties.find((prop) => !used.has(prop.name.toLowerCase()))
+  return (unused ?? properties[0]).name
 }
 
 export interface DocumentGroup {

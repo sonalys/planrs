@@ -108,4 +108,49 @@ describe('PopupForm', () => {
     await new Promise((resolve) => requestAnimationFrame(resolve))
     expect(spy).toHaveBeenCalledWith({ preventScroll: true })
   })
+
+  it('closes once on outside pointerdown even when panel does not hold focus, while ignoring keep-focus targets', async () => {
+    const anchor = document.createElement('button')
+    anchor.className = 'anchor-trigger'
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    anchor.append(icon)
+    const outside = document.createElement('div')
+    document.body.append(anchor, outside)
+    try {
+      const { panel, onclose } = setup({ keepFocus: ['.anchor-trigger'] })
+      await Promise.resolve()
+
+      await fireEvent.pointerDown(icon)
+      expect(onclose).not.toHaveBeenCalled()
+
+      await fireEvent.pointerDown(outside)
+      await fireEvent.focusOut(panel, { relatedTarget: outside })
+      expect(onclose).toHaveBeenCalledOnce()
+      expect(onclose).toHaveBeenCalledWith('blur')
+    } finally {
+      anchor.remove()
+      outside.remove()
+    }
+  })
+
+  it('closes when focus moves from a keep-focus anchor to an outside control', async () => {
+    const anchor = document.createElement('button')
+    anchor.className = 'anchor-trigger'
+    const outside = document.createElement('button')
+    document.body.append(anchor, outside)
+    try {
+      const { onclose } = setup({ keepFocus: ['.anchor-trigger'] })
+      await Promise.resolve()
+
+      anchor.focus()
+      expect(onclose).not.toHaveBeenCalled()
+
+      outside.focus()
+      expect(onclose).toHaveBeenCalledOnce()
+      expect(onclose).toHaveBeenCalledWith('blur')
+    } finally {
+      anchor.remove()
+      outside.remove()
+    }
+  })
 })

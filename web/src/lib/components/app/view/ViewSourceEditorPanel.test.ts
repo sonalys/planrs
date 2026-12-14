@@ -222,4 +222,25 @@ describe('ViewSourceEditorPanel', () => {
     await user.keyboard('{Escape}')
     expect(onclose).toHaveBeenCalledTimes(1)
   })
+  it('closes on outside click even while the page search picker is open', async () => {
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside paragraph'
+    document.body.append(outside)
+    try {
+      const { user, onclose } = setup({ docId: PAGE, block: 'title' })
+      await Promise.resolve()
+
+      await user.click(
+        screen.getByRole('button', { name: 'Search view source pages' }),
+      )
+      expect(
+        screen.getByRole('combobox', { name: 'Search view source pages' }),
+      ).toHaveFocus()
+
+      await user.click(outside)
+      expect(onclose).toHaveBeenCalledOnce()
+    } finally {
+      outside.remove()
+    }
+  })
 })
