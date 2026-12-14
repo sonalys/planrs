@@ -18,6 +18,7 @@ mod property_ids;
 mod property_schema;
 mod registers;
 mod rich_text_bridge;
+mod search_text;
 mod shape;
 mod sync;
 mod traces;
@@ -40,6 +41,9 @@ pub use property_ids::{
 pub use property_schema::PROPERTY_SCHEMA_ROOT;
 pub use registers::{
     COMMENTERS_ROOT, MAX_REFERENCES, MENTIONS_ROOT, REFERENCES_ROOT, ReferenceNeed,
+};
+pub use search_text::{
+    MAX_SEARCH_CHUNK_BYTES, MAX_SEARCH_TEXT_BYTES, SearchTextDelta, SearchTextUpdate,
 };
 pub use shape::{
     CrdtSnapshot, ObjectShape, PAGE_KEYS_BY_NAME, PROPERTIES_ROOT, PROPERTIES_SECTION,
@@ -144,6 +148,8 @@ pub struct CrdtDocument {
     shape_cache: Mutex<Option<ObjectShape>>,
     shape_stale: Arc<AtomicBool>,
     properties_changed: Arc<AtomicBool>,
+    search_dirty: Arc<Mutex<search_text::SearchTextDirty>>,
+    search_chunks: Mutex<Option<BTreeMap<String, String>>>,
     #[cfg(feature = "server")]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
     update_recorder: Option<UpdateRecorder>,
@@ -374,6 +380,99 @@ impl CrdtDocument {
                 }
             }
         });
+        let search_dirty = Arc::new(Mutex::new(search_text::SearchTextDirty::default()));
+        {
+            let observed_search = search_dirty.clone();
+            page_blocks.observe_deep("search_page_blocks", move |txn, events| {
+                let mut dirty = lock(&observed_search);
+                for event in events.iter() {
+                    if let Event::Map(ev) = event
+                        && ev.path().is_empty()
+                    {
+                        dirty
+                            .blocks
+                            .extend(ev.keys(txn).keys().map(ToString::to_string));
+                    } else {
+                        dirty.mark_block_order();
+                    }
+                }
+            });
+        }
+        {
+            let observed_search = search_dirty.clone();
+            fields.observe_deep("search_fields", move |txn, events| {
+                let mut dirty = lock(&observed_search);
+                for event in events.iter() {
+                    if let Event::Map(ev) = event
+                        && ev.path().is_empty()
+                    {
+                        for key in ev.keys(txn).keys() {
+                            if let Some((block_id, _)) = split_field_key(key) {
+                                dirty.blocks.insert(block_id.to_owned());
+                            }
+                        }
+                    } else {
+                        dirty.mark_full();
+                    }
+                }
+            });
+        }
+        {
+            let observed_search = search_dirty.clone();
+            page_block_order.observe_deep("search_page_block_order", move |_txn, _events| {
+                lock(&observed_search).mark_block_order();
+            });
+        }
+        {
+            let observed_search = search_dirty.clone();
+            sections.observe_deep("search_sections", move |txn, events| {
+                let mut dirty = lock(&observed_search);
+                for event in events.iter() {
+                    if let Event::Map(ev) = event
+                        && ev.path().is_empty()
+                    {
+                        dirty
+                            .sections
+                            .extend(ev.keys(txn).keys().map(ToString::to_string));
+                    } else {
+                        dirty.mark_full();
+                    }
+                }
+            });
+        }
+        for (root, key) in [
+            (&properties, "search_properties"),
+            (&property_names, "search_property_names"),
+        ] {
+            let observed_search = search_dirty.clone();
+            root.observe_deep(key, move |_txn, _events| {
+                lock(&observed_search).mark_props();
+            });
+        }
+        {
+            let observed_search = search_dirty.clone();
+            doc.get_or_insert_xml_fragment(LABELS_ROOT).observe_deep(
+                "search_labels",
+                move |txn, events| {
+                    let mut dirty = lock(&observed_search);
+                    for event in events.iter() {
+                        search_text::observe_label_event(&mut dirty, txn, event);
+                    }
+                },
+            );
+        }
+        {
+            let observed_search = search_dirty.clone();
+            doc.get_or_insert_xml_fragment(BODY_ROOT).observe_deep(
+                "search_body",
+                move |_txn, events| {
+                    let mut dirty = lock(&observed_search);
+                    for event in events.iter() {
+                        search_text::observe_body_event(&mut dirty, event);
+                    }
+                },
+            );
+        }
         let properties_changed = Arc::new(AtomicBool::new(false));
         for (root, key) in [
             (&properties, "property_changes"),
@@ -430,6 +529,8 @@ impl CrdtDocument {
             shape_cache: Mutex::new(None),
             shape_stale,
             properties_changed,
+            search_dirty,
+            search_chunks: Mutex::new(None),
             #[cfg(feature = "server")]
             section_changes,
             update_recorder: None,
@@ -457,6 +558,7 @@ impl CrdtDocument {
         let _ = applied;
         document.structure_changed.store(false, Ordering::Relaxed);
         document.traces_changed.store(false, Ordering::Relaxed);
+        lock(&document.search_dirty).clear();
         #[cfg(feature = "server")]
         document.page_blocks_changed.store(false, Ordering::Relaxed);
         #[cfg(feature = "server")]
@@ -496,6 +598,7 @@ impl CrdtDocument {
             let _ = pruned;
         }
         let mut document = document;
+        lock(&document.search_dirty).clear();
         document.forget_tracked();
         document.validate()?;
         Ok(document)

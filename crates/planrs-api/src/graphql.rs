@@ -54,6 +54,15 @@ pub struct DocumentPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct DocumentSearchHit {
+    pub document: Document,
+    pub snippet: Option<String>,
+    pub matched_in_title: bool,
+    pub matched_in_content: bool,
+    pub score: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct AccessRelation {
     pub subject_id: String,
     pub object_type: String,

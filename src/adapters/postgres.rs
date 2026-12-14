@@ -260,7 +260,115 @@ impl PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
-        MIGRATOR.run(&self.pool).await
+        MIGRATOR.run(&self.pool).await?;
+        if let Err(error) = self.backfill_document_search_index().await {
+            tracing::warn!(%error, "Failed to backfill document search index");
+        }
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    pub async fn backfill_document_search_index(&self) -> RepositoryResult<u64> {
+        use crate::ports::repository::DocumentRepository as _;
+
+        sqlx::query(
+            "UPDATE document_search_index s \
+             SET content_indexed = true \
+             FROM documents d \
+             WHERE d.id = s.document_id \
+               AND NOT s.content_indexed \
+               AND (d.deleted_at IS NOT NULL OR d.properties->>'content_type' IS DISTINCT FROM 'page')",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to mark non-page documents as search indexed",
+        ))?;
+
+        let mut indexed = 0u64;
+        loop {
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT d.id \
+                 FROM document_search_index s \
+                 JOIN documents d ON d.id = s.document_id \
+                 WHERE NOT s.content_indexed \
+                   AND d.deleted_at IS NULL \
+                   AND d.properties->>'content_type' = 'page' \
+                 ORDER BY d.id ASC \
+                 LIMIT 100",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load documents pending search indexing",
+            ))?;
+            if ids.is_empty() {
+                break;
+            }
+            let doc_ids: Vec<DocumentId> = ids.iter().copied().map(DocumentId::from).collect();
+            let loaded = self.load_documents(&doc_ids).await?;
+            let mut batch_ids = Vec::with_capacity(doc_ids.len());
+            let mut chunk_doc_ids = Vec::new();
+            let mut chunk_keys = Vec::new();
+            let mut chunk_texts = Vec::new();
+            for id in doc_ids {
+                batch_ids.push(id.as_uuid());
+                if let Some(Ok(doc)) = loaded.get(&id) {
+                    for (chunk_key, chunk_text) in doc.document().extract_search_chunks() {
+                        chunk_doc_ids.push(id.as_uuid());
+                        chunk_keys.push(chunk_key);
+                        chunk_texts.push(chunk_text);
+                    }
+                }
+            }
+            let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+                "Failed to begin document search backfill",
+            ))?;
+            sqlx::query("DELETE FROM document_search_chunks WHERE document_id = ANY($1::uuid[])")
+                .bind(&batch_ids)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to clear stale search chunks during backfill",
+                ))?;
+            if !chunk_doc_ids.is_empty() {
+                sqlx::query(
+                    "INSERT INTO document_search_chunks (document_id, chunk_key, chunk_text) \
+                     SELECT entry.document_id, entry.chunk_key, entry.chunk_text \
+                     FROM unnest($1::uuid[], $2::text[], $3::text[]) \
+                          AS entry(document_id, chunk_key, chunk_text) \
+                     ON CONFLICT (document_id, chunk_key) DO UPDATE SET \
+                         chunk_text = EXCLUDED.chunk_text",
+                )
+                .bind(&chunk_doc_ids)
+                .bind(&chunk_keys)
+                .bind(&chunk_texts)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to persist backfilled document search chunks",
+                ))?;
+            }
+            sqlx::query(
+                "UPDATE document_search_index \
+                 SET content_indexed = true \
+                 WHERE document_id = ANY($1::uuid[])",
+            )
+            .bind(&batch_ids)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to mark backfilled document search index",
+            ))?;
+            transaction
+                .commit()
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to commit document search backfill",
+                ))?;
+            indexed = indexed.saturating_add(u64::try_from(batch_ids.len()).unwrap_or(0));
+        }
+        Ok(indexed)
     }
     #[must_use]
     pub fn with_document_cache_capacity(self, capacity: usize) -> Self {

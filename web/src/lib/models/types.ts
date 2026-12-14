@@ -611,10 +611,31 @@ export interface CollectionFilterGroup {
 export interface DocumentQueryOptions {
   folder?: string | null
   filter?: CollectionFilterGroup | null
+  search?: string | null
   sortBy?: DocumentSortBy
   sortDir?: SortDirection
   groupBy?: DocumentGroupBy
   cursor?: string | null
   limit?: number
   signal?: AbortSignal
+}
+
+export interface DocumentQueryPage extends Page<DocumentSummary> {
+  snippets?: Record<string, string>
+}
+
+export interface DocumentSearchOptions {
+  query: string
+  folder?: string | null
+  includeSubfolders?: boolean
+  limit?: number
+  signal?: AbortSignal
+}
+
+export interface DocumentSearchHit {
+  document: DocumentSummary
+  snippet: string | null
+  matched_in_title: boolean
+  matched_in_content: boolean
+  score: number
 }

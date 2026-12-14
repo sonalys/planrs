@@ -55,6 +55,10 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         query: &RepoDocumentQuery,
     ) -> RepositoryResult<Vec<DocumentSummary>>;
+    async fn search_documents(
+        &self,
+        query: &RepoDocumentSearchQuery,
+    ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>>;
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
     async fn load_documents_since(
         &self,
@@ -425,9 +429,26 @@ pub use planrs_api::{BlobKindFilter, CollectionFilterGroup, DocumentQueryCursor,
 pub struct RepoDocumentQuery {
     pub folder: Option<String>,
     pub filter: Option<CollectionFilterGroup>,
+    pub search: Option<planrs_api::ParsedSearchQuery>,
     pub ordering: QueryOrdering,
     pub cursor: Option<DocumentQueryCursor>,
     pub limit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoDocumentSearchQuery {
+    pub query: planrs_api::ParsedSearchQuery,
+    pub folder: Option<String>,
+    pub include_subfolders: bool,
+    pub exclude_ids: Vec<DocumentId>,
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct RepoDocumentSearchCandidate {
+    pub document: DocumentSummary,
+    pub title_text: String,
+    pub body_text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]

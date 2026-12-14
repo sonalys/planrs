@@ -7,11 +7,11 @@ use serde_json::json;
 use crate::db::{LocalDatabase, normalize_folder_key};
 use crate::{
     AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
-    DocumentAutomationStatus, DocumentInput, DocumentPage, FolderPropertySchema,
+    DocumentAutomationStatus, DocumentInput, DocumentPage, DocumentSearchHit, FolderPropertySchema,
     FolderPropertySchemaInput, GroupSummary, GroupSummaryInput, LocalUploadedBlobMeta,
-    PluginCatalog, RelationInput, ResolvedFolderPropertySchema, ThemeCatalog, UploadedBlobInput,
-    UploadedBlobPage, UserActivityPage, UserAppearance, UserFavorite, UserFavoriteInput,
-    UserViewPreference, UserViewPreferenceInput,
+    PluginCatalog, RelationInput, ResolvedFolderPropertySchema, SearchChunkInput, ThemeCatalog,
+    UploadedBlobInput, UploadedBlobPage, UserActivityPage, UserAppearance, UserFavorite,
+    UserFavoriteInput, UserViewPreference, UserViewPreferenceInput,
 };
 
 pub struct Context {
@@ -48,6 +48,8 @@ impl Query {
         context: &Context,
         folder: Option<String>,
         filter_rules_json: Option<String>,
+        search: Option<String>,
+        offline_only: Option<bool>,
         sort_by: Option<String>,
         sort_dir: Option<String>,
         group_by: Option<String>,
@@ -59,10 +61,32 @@ impl Query {
             .query_documents(
                 folder.as_deref(),
                 filter_rules_json.as_deref(),
+                search.as_deref(),
+                offline_only.unwrap_or(false),
                 sort_by.as_deref(),
                 sort_dir.as_deref(),
                 group_by.as_deref(),
                 cursor.as_deref(),
+                limit,
+            )
+            .map_err(field_error)
+    }
+
+    fn search_documents(
+        context: &Context,
+        query: String,
+        folder: Option<String>,
+        include_subfolders: Option<bool>,
+        offline_only: Option<bool>,
+        limit: Option<i32>,
+    ) -> FieldResult<Vec<DocumentSearchHit>> {
+        let mut database = lock_database(context)?;
+        database
+            .search_documents(
+                &query,
+                folder.as_deref(),
+                include_subfolders.unwrap_or(true),
+                offline_only.unwrap_or(false),
                 limit,
             )
             .map_err(field_error)
@@ -524,6 +548,64 @@ impl Mutation {
             .upsert_folder_property_schema(schema)
             .map_err(field_error)?;
         Ok(true)
+    }
+
+    fn replace_document_search_chunks(
+        context: &Context,
+        document_id: String,
+        title_text: String,
+        chunks: Vec<SearchChunkInput>,
+        offline_available: Option<bool>,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .replace_document_search_chunks_inputs(
+                &document_id,
+                &title_text,
+                chunks,
+                offline_available.unwrap_or(true),
+            )
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn patch_document_search_chunks(
+        context: &Context,
+        document_id: String,
+        title_text: String,
+        upserts: Vec<SearchChunkInput>,
+        deletes: Vec<String>,
+        offline_available: Option<bool>,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .patch_document_search_chunks_inputs(
+                &document_id,
+                &title_text,
+                upserts,
+                &deletes,
+                offline_available.unwrap_or(true),
+            )
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn delete_document_search_index(context: &Context, document_id: String) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .delete_document_search_index(&document_id)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn sync_offline_available_documents(
+        context: &Context,
+        document_ids: Vec<String>,
+    ) -> FieldResult<Vec<String>> {
+        let mut database = lock_database(context)?;
+        database
+            .sync_offline_available_documents(&document_ids)
+            .map_err(field_error)
     }
 
     fn reset(context: &Context) -> FieldResult<bool> {

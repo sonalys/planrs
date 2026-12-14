@@ -11,6 +11,7 @@
     onmobiletoggle: () => void;
     onnavigatebreadcrumb?: (item: BreadcrumbItem) => void;
     onopenbreadcrumbpage: (pageId: DocumentId) => void;
+    onopensearch?: () => void;
 
     presence?: Snippet;
 
@@ -23,6 +24,7 @@
     onmobiletoggle,
     onnavigatebreadcrumb,
     onopenbreadcrumbpage,
+    onopensearch,
     presence,
     actions,
   }: Props = $props();
@@ -32,6 +34,10 @@
     presence ?? viewChrome?.topbarPresence ?? null,
   );
   const activeActions = $derived(actions ?? viewChrome?.topbarActions ?? null);
+  const isApplePlatform =
+    typeof navigator !== "undefined" &&
+    /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+  const searchShortcutHint = isApplePlatform ? "⌘K" : "Ctrl K";
 </script>
 
 <header class="topbar">
@@ -58,6 +64,20 @@
     {/if}
   </div>
   <div class="topbar-actions">
+    {#if onopensearch}
+      <button
+        type="button"
+        class="topbar-search-trigger"
+        aria-label="Search workspace"
+        aria-keyshortcuts="Control+K Meta+K"
+        title={`Search workspace (${searchShortcutHint})`}
+        onclick={onopensearch}
+      >
+        <Icon name="search" size={14} />
+        <span class="topbar-search-label">Search</span>
+        <kbd class="topbar-search-kbd" aria-hidden="true">{searchShortcutHint}</kbd>
+      </button>
+    {/if}
     {#if activeActions}
       {@render activeActions()}
     {/if}

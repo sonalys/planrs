@@ -3327,3 +3327,170 @@ async fn graphql_query_documents_favorites_and_view_preferences_enforce_auth_and
         "{guest_docs}"
     );
 }
+
+#[tokio::test]
+async fn graphql_search_and_directory_fuzzy_search_enforce_auth_and_rebac() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let member_id = UserId::new();
+    let admin_ext = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let member_ext = Some(Extension(AuthenticatedUser {
+        user_id: member_id,
+        username: "alice".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+
+    let folder_a = "0190a000-0000-7000-8000-000000000a01";
+    let folder_a_sub = "0190a000-0000-7000-8000-000000000a01/0190a000-0000-7000-8000-000000000a02";
+    let folder_secret = "0190a000-0000-7000-8000-000000000b01";
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::user(member_id), "folder", folder_a, "viewer")
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(admin_id),
+            "folder",
+            folder_secret,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let doc_visible = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_a,
+            "title": "Q4 Architecture Notes"
+        }))
+        .await
+        .unwrap();
+    let mut visible_crdt = CrdtDocument::new();
+    visible_crdt
+        .add_block(
+            &json!({
+                "id": "b1",
+                "type": "text",
+                "value": "Use Postgres trigram indexing for quarterly budget planning."
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(doc_visible.id, admin_id, &visible_crdt.encode_state())
+        .await
+        .unwrap();
+
+    let doc_nested = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_a_sub,
+            "title": "Quarterly Budget Subfolder"
+        }))
+        .await
+        .unwrap();
+
+    let doc_secret = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_secret,
+            "title": "Secret Quarterly Budget"
+        }))
+        .await
+        .unwrap();
+    let mut secret_crdt = CrdtDocument::new();
+    secret_crdt
+        .add_block(
+            &json!({
+                "id": "b2",
+                "type": "text",
+                "value": "Confidential executive salary quarterly budget numbers."
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(doc_secret.id, admin_id, &secret_crdt.encode_state())
+        .await
+        .unwrap();
+
+    let member_global = graphql_call(
+        &state,
+        member_ext.clone(),
+        "{ searchDocuments(query: \"quaterly budgt\") { document { id } snippet matchedInTitle matchedInContent score } }".to_string(),
+    )
+    .await;
+    let member_hits = member_global["data"]["searchDocuments"].as_array().unwrap();
+    let member_ids: Vec<&str> = member_hits
+        .iter()
+        .map(|hit| hit["document"]["id"].as_str().unwrap())
+        .collect();
+    assert!(member_ids.contains(&doc_visible.id.to_string().as_str()));
+    assert!(member_ids.contains(&doc_nested.id.to_string().as_str()));
+    assert!(!member_ids.contains(&doc_secret.id.to_string().as_str()));
+    let visible_hit = member_hits
+        .iter()
+        .find(|hit| hit["document"]["id"] == doc_visible.id.to_string())
+        .unwrap();
+    assert_eq!(visible_hit["matchedInContent"], true);
+    assert!(
+        visible_hit["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("quarterly budget")
+    );
+
+    let dir_only = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ queryDocuments(folder: \"{folder_a}\", search: \"trigrm\") {{ items {{ id }} }} }}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        dir_only["data"]["queryDocuments"]["items"],
+        json!([{ "id": doc_visible.id.to_string() }])
+    );
+
+    let admin_global = graphql_call(
+        &state,
+        admin_ext,
+        "{ searchDocuments(query: \"executive salary\") { document { id } snippet } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        admin_global["data"]["searchDocuments"][0]["document"]["id"],
+        doc_secret.id.to_string()
+    );
+
+    let guest_search = graphql_call(
+        &state,
+        None,
+        "{ searchDocuments(query: \"quarterly\") { document { id } } }".to_string(),
+    )
+    .await;
+    assert_eq!(guest_search["data"]["searchDocuments"], json!([]));
+}

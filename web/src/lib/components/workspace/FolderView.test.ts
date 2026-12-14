@@ -427,4 +427,22 @@ describe('FolderView', () => {
     await fireEvent.keyDown(searchInput, { key: 'Escape' })
     expect(filterBtn).toHaveAttribute('aria-expanded', 'false')
   })
+
+  it('renders highlighted search snippets and an offline notice when searching offline', () => {
+    setup(folder({ pages: [firstPage] }), {
+      documents: [firstPage],
+      serverFiltered: true,
+      searchQuery: 'budget',
+      searchSnippets: {
+        [firstPage.id]: 'Updated quarterly budget target for engineering.',
+      },
+      networkOnline: false,
+    })
+
+    const mark = document.querySelector('.folder-doc-snippet mark')
+    expect(mark?.textContent).toBe('budget')
+    expect(
+      screen.getByText('Offline · Searching saved pages only'),
+    ).toBeVisible()
+  })
 })

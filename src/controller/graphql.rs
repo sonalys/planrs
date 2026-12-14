@@ -56,8 +56,9 @@ use planrs_api::graphql::{
     DirectoryUser as GraphqlDirectoryUser, Document as GraphqlDocument,
     DocumentActivity as GraphqlDocumentActivity,
     DocumentAutomationStatus as GraphqlDocumentAutomationStatus,
-    DocumentPage as GraphqlDocumentPage, FolderPropertySchema as GraphqlFolderPropertySchema,
-    GroupSummary as GraphqlGroupSummary, PluginCatalog as GraphqlPluginCatalog,
+    DocumentPage as GraphqlDocumentPage, DocumentSearchHit as GraphqlDocumentSearchHit,
+    FolderPropertySchema as GraphqlFolderPropertySchema, GroupSummary as GraphqlGroupSummary,
+    PluginCatalog as GraphqlPluginCatalog,
     ResolvedFolderPropertySchema as GraphqlResolvedFolderPropertySchema,
     ThemeCatalog as GraphqlThemeCatalog, UploadedBlob as GraphqlUploadedBlob,
     UploadedBlobPage as GraphqlUploadedBlobPage, UserActivityEntry as GraphqlUserActivityEntry,
@@ -68,10 +69,11 @@ use planrs_api::graphql::{
 };
 use planrs_api::{
     AccessRelation as ApiAccessRelation, CollectionFilterGroup, DeleteRelationInput,
-    DocumentFilter, DocumentGroupBy, DocumentQuery, DocumentSortBy,
+    DocumentFilter, DocumentGroupBy, DocumentQuery, DocumentSearchQuery, DocumentSortBy,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
     SortDirection, UploadedBlobsQuery, UserFavoriteRecord, UserPageQuery, UserViewPreferenceRecord,
-    WorkspaceBackend, WorkspaceError, clamp_blob_limit, clamp_query_limit, validate_favorites,
+    WorkspaceBackend, WorkspaceError, clamp_blob_limit, clamp_document_search_limit,
+    clamp_query_limit, validate_favorites,
 };
 use serde_json::Value;
 use std::{
@@ -690,6 +692,7 @@ impl GraphqlQuery {
         context: &GraphqlContext,
         folder: Option<String>,
         filter_rules_json: Option<String>,
+        search: Option<String>,
         sort_by: Option<String>,
         sort_dir: Option<String>,
         group_by: Option<String>,
@@ -710,6 +713,7 @@ impl GraphqlQuery {
             .query_documents(DocumentQuery {
                 folder,
                 filter,
+                search,
                 sort_by,
                 sort_dir,
                 group_by,
@@ -719,6 +723,34 @@ impl GraphqlQuery {
             .await
             .map_err(graphql_error)?;
         Ok(graphql_page(page))
+    }
+
+    async fn search_documents(
+        context: &GraphqlContext,
+        query: String,
+        folder: Option<String>,
+        include_subfolders: Option<bool>,
+        limit: Option<i32>,
+    ) -> FieldResult<Vec<GraphqlDocumentSearchHit>> {
+        let hits = graphql_backend(context)
+            .search_documents(DocumentSearchQuery {
+                query,
+                folder,
+                include_subfolders: include_subfolders.unwrap_or(true),
+                limit: Some(clamp_document_search_limit(limit)),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(hits
+            .into_iter()
+            .map(|hit| GraphqlDocumentSearchHit {
+                document: graphql_document(hit.document),
+                snippet: hit.snippet,
+                matched_in_title: hit.matched_in_title,
+                matched_in_content: hit.matched_in_content,
+                score: hit.score,
+            })
+            .collect())
     }
 
     async fn my_favorites(context: &GraphqlContext) -> FieldResult<Vec<GraphqlUserFavorite>> {

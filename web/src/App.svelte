@@ -661,6 +661,8 @@
               folderQueryState.filterRules,
             )}
           searchQuery={folderQueryState.searchQuery}
+          searchSnippets={folderQueryState.searchSnippets}
+          networkOnline={connectionState.networkOnline}
           onSearchQueryChange={setFolderSearchQuery}
           filterRules={folderQueryState.filterRules}
           onFilterRulesChange={setFolderFilterRules}

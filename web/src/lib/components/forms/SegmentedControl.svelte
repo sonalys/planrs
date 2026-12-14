@@ -32,11 +32,17 @@
     fullWidth = false,
     onchange,
   }: Props = $props();
+
+  const componentId = $props.id();
+  const activeAnchor = `--seg-active-${componentId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const hasActive = $derived(options.some((option) => option.value === value));
 </script>
 
 <div
   class="segmented-control"
   class:full-width={fullWidth}
+  class:has-active={hasActive}
+  style:--seg-anchor={activeAnchor}
   role="group"
   aria-label={ariaLabel}
 >
@@ -63,6 +69,8 @@
 
 <style>
   .segmented-control {
+    position: relative;
+    isolation: isolate;
     display: inline-flex;
     flex: none;
     flex-wrap: wrap;
@@ -75,6 +83,24 @@
     backdrop-filter: var(--pill-backdrop, none);
   }
 
+  .segmented-control.has-active::before {
+    content: "";
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+    position-anchor: var(--seg-anchor);
+    inset-block-start: anchor(self-start);
+    inset-block-end: anchor(self-end);
+    inset-inline-start: anchor(self-start);
+    inset-inline-end: anchor(self-end);
+    border-radius: var(--radius-md, 6px);
+    background: var(
+      --pill-active-bg,
+      color-mix(in oklab, var(--accent) 18%, var(--page))
+    );
+    box-shadow: var(--pill-active-shadow, var(--shadow-xs));
+  }
+
   .segmented-control.full-width {
     display: flex;
     flex: 1 1 auto;
@@ -82,13 +108,15 @@
   }
 
   .segmented-btn {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.3rem;
-    padding: 0.24rem 0.6rem;
+    padding: calc(0.24rem + 1px) calc(0.6rem + 1px);
     border-radius: var(--radius-md, 6px);
-    border: 1px solid transparent;
+    border: 0;
     background: transparent;
     color: var(--muted);
     font: inherit;
@@ -99,8 +127,7 @@
     cursor: pointer;
     transition:
       background-color 120ms ease,
-      color 120ms ease,
-      border-color 120ms ease;
+      color 160ms ease;
   }
 
   .segmented-control.full-width .segmented-btn {
@@ -118,14 +145,10 @@
   }
 
   .segmented-btn[aria-pressed="true"] {
-    background: var(
-      --pill-active-bg,
-      color-mix(in oklab, var(--accent) 18%, var(--page))
-    );
-    border-color: color-mix(in oklab, var(--accent) 42%, var(--border-strong));
+    anchor-name: var(--seg-anchor);
+    background: transparent;
     color: var(--text);
     font-weight: 600;
-    box-shadow: var(--pill-active-shadow, var(--shadow-xs));
   }
 
   .segmented-btn[aria-pressed="true"]:hover:not(:disabled) {
@@ -133,8 +156,7 @@
   }
 
   .segmented-btn:focus-visible {
-    position: relative;
-    z-index: 1;
+    z-index: 2;
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
@@ -146,10 +168,30 @@
     opacity: 0.75;
   }
 
+  @supports not (position-anchor: --active) {
+    .segmented-control.has-active::before {
+      content: none;
+    }
+
+    .segmented-btn[aria-pressed="true"] {
+      background: var(
+        --pill-active-bg,
+        color-mix(in oklab, var(--accent) 18%, var(--page))
+      );
+      box-shadow: var(--pill-active-shadow, var(--shadow-xs));
+    }
+  }
+
   @media (pointer: coarse) {
     .segmented-btn {
       min-block-size: 36px;
-      padding: 0.38rem 0.75rem;
+      padding: calc(0.38rem + 1px) calc(0.75rem + 1px);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .segmented-control.has-active::before {
+      transition: inset 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }
   }
 
@@ -160,11 +202,19 @@
   }
 
   @media (forced-colors: active) {
-    .segmented-btn[aria-pressed="true"] {
+    .segmented-control.has-active::before {
       background: SelectedItem;
-      border-color: Highlight;
+    }
+
+    .segmented-btn[aria-pressed="true"] {
       color: SelectedItemText;
       outline: 2px solid Highlight;
+    }
+
+    @supports not (position-anchor: --active) {
+      .segmented-btn[aria-pressed="true"] {
+        background: SelectedItem;
+      }
     }
   }
 </style>

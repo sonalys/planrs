@@ -404,22 +404,6 @@
     }
     return Number.isFinite(minDepth) ? minDepth : null
   })
-  const tailBackdropStyle = $derived.by((): string | undefined => {
-    for (let i = sidebarRows.length - 1; i >= 0; i -= 1) {
-      const row = sidebarRows[i]
-      if (row.hidden) continue
-      const ancestors = row.ancestors ?? []
-      if (ancestors.length === 0) return undefined
-      const kind = ancestors[ancestors.length - 1]
-      const cssVar =
-        kind === 'collection'
-          ? 'var(--sidebar-collection-color)'
-          : 'var(--sidebar-folder-color)'
-      const pct = kind === 'collection' ? 7 : 6
-      return `background: color-mix(in oklab, ${cssVar} ${pct}%, transparent)`
-    }
-    return undefined
-  })
 
   function toggleConnectionMenu(): void {
     handleConnectionToggle(!connectionMenuOpen)
@@ -1047,13 +1031,6 @@
         {/each}
         {#if treeResolving}
           <div class="sidebar-placeholder">Resolving folders…</div>
-        {/if}
-        {#if tailBackdropStyle}
-          <div
-            class="sidebar-tail-fill"
-            style={tailBackdropStyle}
-            aria-hidden="true"
-          ></div>
         {/if}
       {/if}
     </nav>

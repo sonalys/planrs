@@ -26,6 +26,7 @@ import {
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
 vi.mock('./workspaceCore', () => ({
   applyWorkspaceCoreUpdate: vi.fn(async () => {}),
+  ensureOfflineSearchIndexHydrated: vi.fn(async () => {}),
   readOwnedCachedBlob: vi.fn(async () => null),
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreAddBlobReference: vi.fn(async () => {}),
@@ -49,6 +50,7 @@ vi.mock('./workspaceCore', () => ({
   })),
   workspaceCoreReconcileUploadedBlobs: vi.fn(async () => {}),
   workspaceCoreRelations: vi.fn(async () => []),
+  workspaceCoreSearchDocuments: vi.fn(async () => []),
   workspaceCoreReplaceGroups: vi.fn(async () => {}),
   workspaceCoreReplaceMyViewPreferences: vi.fn(async () => {}),
   workspaceCoreReplaceUsers: vi.fn(async () => {}),

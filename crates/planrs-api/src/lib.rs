@@ -8,6 +8,7 @@ pub mod graphql;
 mod ids;
 pub mod property_schema;
 pub mod query;
+pub mod search;
 pub use blobs::{
     BlobKindFilter, DEFAULT_UPLOADED_BLOBS_LIMIT, MAX_BLOB_SEARCH_CHARS, MAX_BLOB_SEARCH_TOKENS,
     MAX_UPLOADED_BLOBS_LIMIT, UploadedBlobSummary, UploadedBlobsQuery, clamp_blob_limit,
@@ -36,6 +37,12 @@ pub use query::{
     UserViewPreferenceRecord, ViewMode, clamp_query_limit, compare_documents, cursor_for_document,
     document_name_group, is_after_cursor, is_standalone_workspace_page, matches_collection_filter,
     normalize_sort_name, parse_timestamp_rule_bounds, project_property_value, validate_favorites,
+};
+pub use search::{
+    DEFAULT_DOCUMENT_SEARCH_LIMIT, DEFAULT_SNIPPET_MAX_CHARS, DocumentSearchHit,
+    DocumentSearchQuery, DocumentSearchScore, MAX_DOCUMENT_SEARCH_CHARS, MAX_DOCUMENT_SEARCH_LIMIT,
+    MAX_DOCUMENT_SEARCH_TOKENS, ParsedSearchQuery, clamp_document_search_limit,
+    extract_search_snippet, extract_trigrams, parse_document_search_query, score_document_search,
 };
 
 pub const CONTRACT_VERSION: u32 = 1;
@@ -146,6 +153,10 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         query: DocumentQuery,
     ) -> Result<Page<DocumentSummary>, WorkspaceError>;
+    async fn search_documents(
+        &self,
+        query: DocumentSearchQuery,
+    ) -> Result<Vec<DocumentSearchHit>, WorkspaceError>;
     async fn document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, WorkspaceError>;
     async fn relations(&self) -> Result<Vec<AccessRelation>, WorkspaceError>;
     async fn object_relations(
