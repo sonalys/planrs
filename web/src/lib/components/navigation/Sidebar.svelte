@@ -187,6 +187,8 @@
     startFolderRename: (folder: ResolvedFolder) => void
     startPageRename: (id: DocumentId) => void
     toggleFolderCollapsed: (folderId: string) => void
+    onCollapseAllFolders?: () => void
+    onExpandNextFolderLevel?: () => void
     toggleTrash: () => Promise<void>
   }
 
@@ -297,6 +299,8 @@
     startFolderRename,
     startPageRename,
     toggleFolderCollapsed,
+    onCollapseAllFolders,
+    onExpandNextFolderLevel,
     toggleTrash,
   }: Props = $props()
 
@@ -376,6 +380,42 @@
     dragging?.kind === 'folders' ||
       (dragging?.kind === 'pages' && Boolean(workspaceRootFolder)),
   )
+  const expandableFolderRows = $derived(
+    sidebarRows.filter(
+      (row): row is Extract<SidebarRow, { kind: 'folder' }> =>
+        row.kind === 'folder' &&
+        (row.folder.pages.length > 0 || row.folder.children.length > 0),
+    ),
+  )
+  const collapsedFolderSet = $derived(new Set(collapsedFolderIds))
+  const canCollapseAllFolders = $derived(
+    expandableFolderRows.some((row) => !collapsedFolderSet.has(row.folder.id)),
+  )
+  const nextExpandFolderDepth = $derived.by(() => {
+    let minDepth = Number.POSITIVE_INFINITY
+    for (const row of expandableFolderRows) {
+      if (collapsedFolderSet.has(row.folder.id) && row.depth < minDepth) {
+        minDepth = row.depth
+      }
+    }
+    return Number.isFinite(minDepth) ? minDepth : null
+  })
+  const tailBackdropStyle = $derived.by((): string | undefined => {
+    for (let i = sidebarRows.length - 1; i >= 0; i -= 1) {
+      const row = sidebarRows[i]
+      if (row.hidden) continue
+      const ancestors = row.ancestors ?? []
+      if (ancestors.length === 0) return undefined
+      const kind = ancestors[ancestors.length - 1]
+      const cssVar =
+        kind === 'collection'
+          ? 'var(--sidebar-collection-color)'
+          : 'var(--sidebar-folder-color)'
+      const pct = kind === 'collection' ? 7 : 6
+      return `background: color-mix(in oklab, ${cssVar} ${pct}%, transparent)`
+    }
+    return undefined
+  })
 
   function toggleConnectionMenu(): void {
     handleConnectionToggle(!connectionMenuOpen)
@@ -518,38 +558,146 @@
     {/if}
   </div>
 
+  {#snippet treeToolbarActions()}
+    {#if expandableFolderRows.length > 0 && onExpandNextFolderLevel}
+      <button
+        type="button"
+        class="sidebar-icon-action"
+        title={searchActive
+          ? 'Clear search to expand by level'
+          : nextExpandFolderDepth !== null
+            ? `Expand level ${nextExpandFolderDepth + 1}`
+            : 'All folders expanded'}
+        aria-label="Expand next level"
+        disabled={searchActive || nextExpandFolderDepth === null}
+        onclick={onExpandNextFolderLevel}
+      >
+        <Icon name="expand-level" size={13} />
+      </button>
+    {/if}
+    {#if expandableFolderRows.length > 0 && onCollapseAllFolders}
+      <button
+        type="button"
+        class="sidebar-icon-action"
+        title={searchActive
+          ? 'Clear search to collapse all'
+          : canCollapseAllFolders
+            ? 'Collapse all'
+            : 'All folders collapsed'}
+        aria-label="Collapse all"
+        disabled={searchActive || !canCollapseAllFolders}
+        onclick={onCollapseAllFolders}
+      >
+        <Icon name="collapse-all" size={13} />
+      </button>
+    {/if}
+    {#if onChangeWorkspaceSort}
+      <button
+        bind:this={sortTrigger}
+        type="button"
+        class="sidebar-icon-action"
+        class:active={workspaceSortBy !== 'manual'}
+        title={sortButtonLabel}
+        aria-label={sortButtonLabel}
+        aria-haspopup="menu"
+        aria-expanded={sortMenuOpen}
+        onclick={() => {
+          createMenuOpen = false
+          sortMenuOpen = !sortMenuOpen
+        }}
+      >
+        <Icon name="arrow-up-down" size={13} />
+      </button>
+      {#if sortMenuOpen}
+        <FloatingMenu
+          anchor={sortTrigger}
+          placement="bottom-end"
+          mode="menu"
+          title="Sort workspace"
+          ariaLabel="Sort workspace"
+          onclose={() => (sortMenuOpen = false)}
+        >
+          {#each ['manual', 'type', 'name', 'activity'] as const as mode (mode)}
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={workspaceSortBy === mode}
+              class="menu-radio"
+              onclick={() => onChangeWorkspaceSort(mode)}
+            >
+              <span class="context-menu-label">
+                {WORKSPACE_SORT_LABELS[mode]}
+              </span>
+              {#if workspaceSortBy === mode}
+                <span class="menu-check" aria-hidden="true">✓</span>
+              {/if}
+            </button>
+          {/each}
+          {#if workspaceSortBy !== 'manual'}
+            <hr />
+            {#each sortDirectionOptions as option (option.value)}
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={workspaceSortDir === option.value}
+                class="menu-radio"
+                onclick={() =>
+                  onChangeWorkspaceSort(workspaceSortBy, option.value)}
+              >
+                <span class="context-menu-label">{option.label}</span>
+                {#if workspaceSortDir === option.value}
+                  <span class="menu-check" aria-hidden="true">✓</span>
+                {/if}
+              </button>
+            {/each}
+          {/if}
+        </FloatingMenu>
+      {/if}
+    {/if}
+  {/snippet}
+
   {#if session || publicMode}
     {#if session}
-      <div class="sidebar-search">
-        <Icon name="search" class="sidebar-search-icon" />
-        <input
-          type="text"
-          value={documentSearchQuery}
-          oninput={(event) => (documentSearchQuery = event.currentTarget.value)}
-          onkeydown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              clearDocumentSearch()
-            }
-          }}
-          placeholder="Search pages and folders"
-          aria-label="Search pages and folders"
-          autocomplete="off"
-        />
-        {#if documentSearchQuery !== ''}
-          <button
-            type="button"
-            class="sidebar-search-clear"
-            aria-label="Clear search"
-            onclick={clearDocumentSearch}
-          >
-            <Icon name="close" size={12} />
-          </button>
+      <div
+        class="sidebar-search-row"
+        class:search-expanded={searchActive}
+      >
+        <div class="sidebar-search">
+          <Icon name="search" class="sidebar-search-icon" />
+          <input
+            type="text"
+            value={documentSearchQuery}
+            oninput={(event) => (documentSearchQuery = event.currentTarget.value)}
+            onkeydown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                clearDocumentSearch()
+              }
+            }}
+            placeholder="Search…"
+            aria-label="Search pages and folders"
+            autocomplete="off"
+          />
+          {#if documentSearchQuery !== ''}
+            <button
+              type="button"
+              class="sidebar-search-clear"
+              aria-label="Clear search"
+              onclick={clearDocumentSearch}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          {/if}
+        </div>
+        {#if onChangeWorkspaceSort || (expandableFolderRows.length > 0 && (onExpandNextFolderLevel || onCollapseAllFolders))}
+          <div class="sidebar-search-actions">
+            {@render treeToolbarActions()}
+          </div>
         {/if}
       </div>
     {/if}
 
-    {#if session && !searchActive && (favorites.length > 0 || (dragging !== null && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
+    {#if session && (favorites.length > 0 || (dragging !== null && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
       <SidebarFavorites
         items={favorites}
         collapsed={favoritesCollapsed}
@@ -575,6 +723,7 @@
       />
     {/if}
 
+    <section class="sidebar-workspace" aria-label={workspaceRootName}>
     <div
       class="sidebar-section-header sidebar-workspace-header"
       class:selected={workspaceRootSelected}
@@ -633,68 +782,8 @@
           </span>
         {/if}
         <div class="sidebar-section-actions">
-        {#if onChangeWorkspaceSort}
-          <button
-            bind:this={sortTrigger}
-            type="button"
-            class="sidebar-icon-action"
-            class:active={workspaceSortBy !== 'manual'}
-            title={sortButtonLabel}
-            aria-label={sortButtonLabel}
-            aria-haspopup="menu"
-            aria-expanded={sortMenuOpen}
-            onclick={() => {
-              createMenuOpen = false
-              sortMenuOpen = !sortMenuOpen
-            }}
-          >
-            <Icon name="arrow-up-down" size={13} />
-          </button>
-          {#if sortMenuOpen}
-            <FloatingMenu
-              anchor={sortTrigger}
-              placement="bottom-end"
-              mode="menu"
-              title="Sort workspace"
-              ariaLabel="Sort workspace"
-              onclose={() => (sortMenuOpen = false)}
-            >
-              {#each ['manual', 'type', 'name', 'activity'] as const as mode (mode)}
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={workspaceSortBy === mode}
-                  class="menu-radio"
-                  onclick={() => onChangeWorkspaceSort(mode)}
-                >
-                  <span class="context-menu-label">
-                    {WORKSPACE_SORT_LABELS[mode]}
-                  </span>
-                  {#if workspaceSortBy === mode}
-                    <span class="menu-check" aria-hidden="true">✓</span>
-                  {/if}
-                </button>
-              {/each}
-              {#if workspaceSortBy !== 'manual'}
-                <hr />
-                {#each sortDirectionOptions as option (option.value)}
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={workspaceSortDir === option.value}
-                    class="menu-radio"
-                    onclick={() =>
-                      onChangeWorkspaceSort(workspaceSortBy, option.value)}
-                  >
-                    <span class="context-menu-label">{option.label}</span>
-                    {#if workspaceSortDir === option.value}
-                      <span class="menu-check" aria-hidden="true">✓</span>
-                    {/if}
-                  </button>
-                {/each}
-              {/if}
-            </FloatingMenu>
-          {/if}
+        {#if !session}
+          {@render treeToolbarActions()}
         {/if}
         {#if showCreateButton}
           <button
@@ -947,8 +1036,16 @@
         {#if treeResolving}
           <div class="sidebar-placeholder">Resolving folders…</div>
         {/if}
+        {#if tailBackdropStyle}
+          <div
+            class="sidebar-tail-fill"
+            style={tailBackdropStyle}
+            aria-hidden="true"
+          ></div>
+        {/if}
       {/if}
     </nav>
+    </section>
 
     {#if session}
       <div class="sidebar-trash" class:expanded={trashOpen}>

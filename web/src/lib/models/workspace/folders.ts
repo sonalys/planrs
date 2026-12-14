@@ -265,6 +265,73 @@ export function findWorkspaceRootFolder(
   return null
 }
 
+interface ExpandableFolderEntry {
+  id: string
+  depth: number
+}
+
+function collectExpandableFolders(
+  folders: readonly ResolvedFolder[],
+  unwrapWorkspaceRoot = false,
+): ExpandableFolderEntry[] {
+  const workspaceRoot = unwrapWorkspaceRoot
+    ? findWorkspaceRootFolder(folders)
+    : null
+  const roots: readonly ResolvedFolder[] = workspaceRoot
+    ? [
+        ...workspaceRoot.children,
+        ...folders.filter((folder) => folder !== workspaceRoot),
+      ]
+    : folders
+  const out: ExpandableFolderEntry[] = []
+  const visit = (nodes: readonly ResolvedFolder[], depth: number): void => {
+    for (const node of nodes) {
+      if (node.pages.length > 0 || node.children.length > 0) {
+        out.push({ id: node.id, depth })
+      }
+      if (node.children.length > 0) {
+        visit(node.children, depth + 1)
+      }
+    }
+  }
+  visit(roots, 0)
+  return out
+}
+
+export function collapsedIdsForCollapseAll(
+  folders: readonly ResolvedFolder[],
+  unwrapWorkspaceRoot = false,
+): string[] {
+  return collectExpandableFolders(folders, unwrapWorkspaceRoot).map(
+    (entry) => entry.id,
+  )
+}
+
+export function collapsedIdsForExpandNextLevel(
+  folders: readonly ResolvedFolder[],
+  currentCollapsedIds: readonly string[],
+  unwrapWorkspaceRoot = false,
+): string[] {
+  const expandable = collectExpandableFolders(folders, unwrapWorkspaceRoot)
+  const collapsedSet = new Set(currentCollapsedIds)
+  let minCollapsedDepth = Number.POSITIVE_INFINITY
+  for (const entry of expandable) {
+    if (collapsedSet.has(entry.id) && entry.depth < minCollapsedDepth) {
+      minCollapsedDepth = entry.depth
+    }
+  }
+  if (!Number.isFinite(minCollapsedDepth)) return [...currentCollapsedIds]
+  const toExpand = new Set(
+    expandable
+      .filter(
+        (entry) =>
+          entry.depth === minCollapsedDepth && collapsedSet.has(entry.id),
+      )
+      .map((entry) => entry.id),
+  )
+  return currentCollapsedIds.filter((id) => !toExpand.has(id))
+}
+
 function shiftFolderDepth(
   folder: ResolvedFolder,
   delta: number,

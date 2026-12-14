@@ -7,6 +7,8 @@ import {
 import {
   buildSidebarRows,
   buildTreeBackdropGradient,
+  collapsedIdsForCollapseAll,
+  collapsedIdsForExpandNextLevel,
   resolveFolderTree,
   flattenFolders,
   SIDEBAR_ENTRY_LIMIT,
@@ -1111,5 +1113,96 @@ describe('collapsible sidebar folders', () => {
       .filter((r) => r.depth === 0)
       .map((r) => (r.kind === 'folder' ? r.folder.blockId : r.id))
     expect(depthZeroKinds).toEqual(['stray-col', 'res', rootDoc.id])
+  })
+
+  it('collapses all expandable folders and expands one depth level at a time', () => {
+    const d0 = page(
+      documentId('0190a000-0000-7000-8000-000000006001'),
+      'Doc 0',
+      PUBLIC_FOLDER,
+    )
+    const d1 = page(
+      documentId('0190a000-0000-7000-8000-000000006002'),
+      'Doc 1',
+      PUBLIC_ARCHIVE_FOLDER,
+    )
+    const d2 = page(
+      documentId('0190a000-0000-7000-8000-000000006003'),
+      'Doc 2',
+      RESTRICTED_CHILD_FOLDER,
+    )
+    const { folders } = resolveFolderTree(
+      [
+        {
+          id: 'ws',
+          name: '🏠 Workspace',
+          filter: { folder: ROOT_FOLDER },
+          children: [
+            {
+              id: 'lvl0-a',
+              name: 'Projects',
+              filter: { folder: PUBLIC_FOLDER },
+              children: [
+                {
+                  id: 'lvl1-a',
+                  name: 'Backend',
+                  filter: { folder: PUBLIC_ARCHIVE_FOLDER },
+                  children: [
+                    {
+                      id: 'lvl2-a',
+                      name: 'API',
+                      filter: { folder: RESTRICTED_CHILD_FOLDER },
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              id: 'lvl0-empty',
+              name: 'Empty',
+              filter: { folder: RESTRICTED_FOLDER },
+              children: [],
+            },
+          ],
+        },
+        {
+          id: 'stray-col',
+          kind: 'collection',
+          name: 'All',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [{ property: 'title', operator: 'is_not_empty' }],
+          },
+          children: [],
+        },
+      ],
+      [d0, d1, d2],
+    )
+
+    const allCollapsed = collapsedIdsForCollapseAll(folders, true)
+    expect(allCollapsed).toEqual(['0.0', '0.0.0', '0.0.0.0', '1'])
+
+    const afterLevel1 = collapsedIdsForExpandNextLevel(
+      folders,
+      allCollapsed,
+      true,
+    )
+    expect(afterLevel1).toEqual(['0.0.0', '0.0.0.0'])
+
+    const afterLevel2 = collapsedIdsForExpandNextLevel(
+      folders,
+      afterLevel1,
+      true,
+    )
+    expect(afterLevel2).toEqual(['0.0.0.0'])
+
+    const afterLevel3 = collapsedIdsForExpandNextLevel(
+      folders,
+      afterLevel2,
+      true,
+    )
+    expect(afterLevel3).toEqual([])
   })
 })

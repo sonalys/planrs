@@ -1063,4 +1063,114 @@ describe('Sidebar keyboard', () => {
     ).toHaveClass('active-folder')
     expect(container.querySelector('.page-row')).toHaveClass('selected')
   })
+
+  it('exposes collapse-all and level-by-level expand controls with accurate disabled states and tooltips', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000009002')
+    const nested = folder({
+      id: '0.0.0',
+      blockId: 'nested',
+      name: 'Nested',
+      depth: 1,
+      pages: [
+        {
+          id: docId,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Deep doc' },
+        },
+      ],
+    })
+    const top = folder({
+      id: '0.0',
+      blockId: 'top',
+      name: 'Projects',
+      depth: 0,
+      children: [nested],
+    })
+    const onCollapseAllFolders = vi.fn()
+    const onExpandNextFolderLevel = vi.fn()
+    const rows = [
+      { kind: 'folder' as const, id: '0.0', depth: 0, folder: top },
+      { kind: 'folder' as const, id: '0.0.0', depth: 1, folder: nested },
+      {
+        kind: 'page' as const,
+        id: docId,
+        depth: 2,
+        folderId: '0.0.0',
+        page: nested.pages[0],
+      },
+    ]
+
+    const { rerender } = render(
+      Sidebar,
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: [],
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+
+    const expandBtn = screen.getByRole('button', { name: 'Expand next level' })
+    const collapseBtn = screen.getByRole('button', { name: 'Collapse all' })
+    expect(expandBtn).toBeDisabled()
+    expect(collapseBtn).toBeEnabled()
+    await userEvent.click(collapseBtn)
+    expect(onCollapseAllFolders).toHaveBeenCalledOnce()
+
+    await rerender(
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: ['0.0', '0.0.0'],
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+    expect(collapseBtn).toBeDisabled()
+    expect(expandBtn).toBeEnabled()
+    expect(expandBtn).toHaveAttribute('title', 'Expand level 1')
+    await userEvent.click(expandBtn)
+    expect(onExpandNextFolderLevel).toHaveBeenCalledOnce()
+
+    await rerender(
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: ['0.0.0'],
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+    expect(collapseBtn).toBeEnabled()
+    expect(expandBtn).toBeEnabled()
+    expect(expandBtn).toHaveAttribute('title', 'Expand level 2')
+
+    await rerender(
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: ['0.0.0'],
+        searchActive: true,
+        favorites: [
+          {
+            key: `document:${docId}`,
+            targetType: 'document',
+            targetId: docId,
+            label: 'Deep doc',
+            documentId: docId,
+          },
+        ],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed: vi.fn(),
+        onOpenFavoriteDocument: vi.fn(),
+        onOpenFavoriteFolder: vi.fn(),
+        onReorderFavorites: vi.fn(),
+        onOpenFavoriteContextMenu: vi.fn(),
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+    expect(screen.getByRole('region', { name: 'Favorites' })).toBeVisible()
+    expect(expandBtn).toBeDisabled()
+    expect(collapseBtn).toBeDisabled()
+  })
 })

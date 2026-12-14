@@ -80,8 +80,10 @@
   import {
     cancelFolderEdit,
     cancelPageRename,
+    collapseAllSidebarFolders,
     createCollection,
     createFolder,
+    expandNextSidebarFolderLevel,
     saveFolderRename,
     savePageRename,
     startCreateCollection,
@@ -231,6 +233,8 @@
   {startPageRename}
   collapsedFolderIds={workspaceTreeState.sidebarCollapsedFolders}
   toggleFolderCollapsed={toggleSidebarFolder}
+  onCollapseAllFolders={collapseAllSidebarFolders}
+  onExpandNextFolderLevel={expandNextSidebarFolderLevel}
   {toggleTrash}
 />
 

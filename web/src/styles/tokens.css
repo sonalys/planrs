@@ -146,8 +146,8 @@
     --pill-bg-opaque: var(--sidebar);
     --pill-border: var(--border);
     --pill-backdrop: none;
-    --pill-active-bg: var(--page);
-    --pill-active-shadow: none;
+    --pill-active-bg: color-mix(in oklab, var(--accent) 18%, var(--page));
+    --pill-active-shadow: var(--shadow-xs);
     --toc-edge: 0px;
     --section-gap: 0.3lh;
     --color-scheme: light;

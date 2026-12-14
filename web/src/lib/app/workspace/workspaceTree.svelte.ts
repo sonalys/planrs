@@ -4,6 +4,8 @@ import { cacheJson, readJson } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import { addFolders, updateFolder } from '@/lib/collab/indexDocument'
 import {
+  collapsedIdsForCollapseAll,
+  collapsedIdsForExpandNextLevel,
   findFolderById,
   findWorkspaceRootFolder,
   firstFolderWithFilter,
@@ -99,6 +101,29 @@ export function toggleSidebarFolder(folderId: string): void {
           (id) => id !== folderId,
         )
       : [...workspaceTreeState.sidebarCollapsedFolders, folderId]
+  cacheJson(
+    'sidebarCollapsedFolders',
+    workspaceTreeState.sidebarCollapsedFolders,
+  )
+}
+
+export function collapseAllSidebarFolders(): void {
+  workspaceTreeState.sidebarCollapsedFolders = collapsedIdsForCollapseAll(
+    workspaceIndexState.pageTree,
+    true,
+  )
+  cacheJson(
+    'sidebarCollapsedFolders',
+    workspaceTreeState.sidebarCollapsedFolders,
+  )
+}
+
+export function expandNextSidebarFolderLevel(): void {
+  workspaceTreeState.sidebarCollapsedFolders = collapsedIdsForExpandNextLevel(
+    workspaceIndexState.pageTree,
+    workspaceTreeState.sidebarCollapsedFolders,
+    true,
+  )
   cacheJson(
     'sidebarCollapsedFolders',
     workspaceTreeState.sidebarCollapsedFolders,
