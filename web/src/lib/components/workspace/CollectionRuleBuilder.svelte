@@ -1,5 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SearchPicker, {
+    type SearchOption,
+  } from '@/lib/components/common/SearchPicker.svelte'
+  import ColorField from '@/lib/components/forms/ColorField.svelte'
   import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import type {
     CollectionFilterGroup,
@@ -11,6 +16,7 @@
     BUILTIN_COLLECTION_PROPERTIES,
     MAX_COLLECTION_RULES,
     MAX_FILTER_VALUE_BYTES,
+    nextDefaultFilterProperty,
     operatorLabel,
     operatorNeedsValue,
     operatorsForPropertyKind,
@@ -23,17 +29,36 @@
     _key: number
   }
 
+  type ValueEditorKind =
+    | 'boolean'
+    | 'enum'
+    | 'folder'
+    | 'user'
+    | 'reference'
+    | 'color'
+    | 'date'
+    | 'integer'
+    | 'float'
+    | 'url'
+    | 'text'
+
   interface Props {
     filter: CollectionFilterGroup
     canEdit: boolean
     discoveredProperties: readonly DiscoveredProperty[]
     folderOptions?: ReadonlyArray<{ key: string; label: string }>
     userOptions?: ReadonlyArray<{ id: string; username: string }>
+    documentOptions?: ReadonlyArray<{ id: string; title: string }>
     heading?: string
     ariaLabel?: string
     showMatchMode?: boolean
+    propertyPickerMode?: 'combobox' | 'select'
+    includeFolderProperty?: boolean
+    schemaTargeted?: boolean
+    embedded?: boolean
     maxRules?: number
     onclear?: () => void
+    onempty?: () => void
     onchange: (next: CollectionFilterGroup) => void
   }
 
@@ -43,11 +68,17 @@
     discoveredProperties,
     folderOptions = [],
     userOptions = [],
+    documentOptions = [],
     heading = 'Filter rules',
     ariaLabel = 'Collection filter rules',
     showMatchMode = true,
+    propertyPickerMode = 'combobox',
+    includeFolderProperty = true,
+    schemaTargeted = false,
+    embedded = false,
     maxRules = MAX_COLLECTION_RULES,
     onclear,
+    onempty,
     onchange,
   }: Props = $props()
 
@@ -59,10 +90,12 @@
   ]
 
   const BOOLEAN_OPTIONS: SelectOption[] = [
+    { value: '', label: 'Choose value…' },
     { value: 'true', label: 'True' },
     { value: 'false', label: 'False' },
   ]
 
+  let panelEl = $state<HTMLElement | null>(null)
   let nextDraftKey = 1
   let localRules = $state<DraftRule[]>([])
   let localMatch = $state<CollectionMatchMode>('all')
@@ -70,6 +103,28 @@
   let pendingPayload: CollectionFilterGroup | null = null
   let pendingCallback: ((next: CollectionFilterGroup) => void) | null = null
   let lastEmittedJson: string | null = null
+
+  const builtinProperties = $derived(
+    includeFolderProperty
+      ? BUILTIN_COLLECTION_PROPERTIES
+      : BUILTIN_COLLECTION_PROPERTIES.filter((prop) => prop.key !== 'folder'),
+  )
+
+  const schemaProperties = $derived(
+    discoveredProperties.filter((prop) => prop.fromSchema),
+  )
+
+  const nonSchemaProperties = $derived(
+    discoveredProperties.filter((prop) => !prop.fromSchema),
+  )
+
+  const unusedSchemaProperties = $derived.by(() => {
+    if (!schemaTargeted) return []
+    const used = new Set(
+      localRules.map((rule) => rule.property.trim().toLowerCase()),
+    )
+    return schemaProperties.filter((prop) => !used.has(prop.name.toLowerCase()))
+  })
 
   function clampUtf8Bytes(input: string, maxBytes: number): string {
     if (utf8ByteLength(input) <= maxBytes) return input
@@ -124,22 +179,141 @@
     }
   })
 
+  function findDiscovered(propertyName: string): DiscoveredProperty | undefined {
+    const lower = propertyName.trim().toLowerCase()
+    return discoveredProperties.find((p) => p.name.toLowerCase() === lower)
+  }
+
   function propertyKindFor(propertyName: string): CollectionPropertyKind {
     const lower = propertyName.trim().toLowerCase()
     const builtin = BUILTIN_COLLECTION_PROPERTIES.find((p) => p.key === lower)
     if (builtin) return builtin.kind
-    const discovered = discoveredProperties.find(
-      (p) => p.name.toLowerCase() === lower,
-    )
-    return discovered?.kind ?? 'string'
+    return findDiscovered(propertyName)?.kind ?? 'string'
+  }
+
+  function enumOptionsFor(propertyName: string): readonly string[] {
+    const discovered = findDiscovered(propertyName)
+    if (!discovered || discovered.kind !== 'enum') return []
+    if (discovered.options && discovered.options.length > 0) {
+      return discovered.options
+    }
+    return discovered.samples
   }
 
   function samplesFor(propertyName: string): string[] {
-    const lower = propertyName.trim().toLowerCase()
+    return findDiscovered(propertyName)?.samples ?? []
+  }
+
+  function valueEditorKindFor(
+    propertyName: string,
+    operator: CollectionFilterOperator,
+  ): ValueEditorKind {
+    const kind = propertyKindFor(propertyName)
+    if (kind === 'list' && (operator === 'includes' || operator === 'not_includes')) {
+      const itemType = findDiscovered(propertyName)?.itemType
+      if (itemType === 'user' && userOptions.length > 0) return 'user'
+      if (itemType === 'reference' && documentOptions.length > 0) {
+        return 'reference'
+      }
+      if (itemType === 'date') return 'date'
+      if (itemType === 'integer') return 'integer'
+      if (itemType === 'float') return 'float'
+      if (itemType === 'boolean') return 'boolean'
+      if (itemType === 'color') return 'color'
+      if (itemType === 'url') return 'url'
+      return 'text'
+    }
+    switch (kind) {
+      case 'boolean':
+        return 'boolean'
+      case 'enum':
+        return enumOptionsFor(propertyName).length > 0 ? 'enum' : 'text'
+      case 'folder':
+        return folderOptions.length > 0 ? 'folder' : 'text'
+      case 'user':
+        return userOptions.length > 0 ? 'user' : 'text'
+      case 'reference':
+        return documentOptions.length > 0 ? 'reference' : 'text'
+      case 'color':
+        return 'color'
+      case 'date':
+      case 'timestamp':
+        return 'date'
+      case 'integer':
+        return 'integer'
+      case 'float':
+        return 'float'
+      case 'url':
+        return 'url'
+      default:
+        return 'text'
+    }
+  }
+
+  function enumSelectOptionsFor(
+    propertyName: string,
+    currentValue: string,
+  ): SelectOption[] {
+    const options = enumOptionsFor(propertyName)
+    const out: SelectOption[] = [
+      { value: '', label: 'Choose option…' },
+      ...options.map((opt) => ({ value: opt, label: opt })),
+    ]
+    if (currentValue !== '' && !options.includes(currentValue)) {
+      out.push({ value: currentValue, label: currentValue })
+    }
+    return out
+  }
+
+  function canonicalPropertyValue(raw: string): string {
+    const trimmed = raw.trim()
+    if (trimmed === '') return ''
+    const lower = trimmed.toLowerCase()
+    const builtin = builtinProperties.find((prop) => prop.key === lower)
+    if (builtin) return builtin.key
     const discovered = discoveredProperties.find(
-      (p) => p.name.toLowerCase() === lower,
+      (prop) => prop.name.toLowerCase() === lower,
     )
-    return discovered?.samples ?? []
+    return discovered ? discovered.name : trimmed
+  }
+
+  function propertySelectOptionsFor(currentValue: string): SelectOption[] {
+    const out: SelectOption[] = []
+    const seen = new Set<string>()
+    if (schemaProperties.length > 0) {
+      for (const prop of schemaProperties) {
+        seen.add(prop.name.toLowerCase())
+        out.push({
+          value: prop.name,
+          label: prop.name,
+          group: 'Property schema',
+        })
+      }
+    }
+    if (nonSchemaProperties.length > 0) {
+      const group =
+        schemaProperties.length > 0 ? 'Other properties' : 'Folder properties'
+      for (const prop of nonSchemaProperties) {
+        const lower = prop.name.toLowerCase()
+        if (seen.has(lower)) continue
+        seen.add(lower)
+        out.push({ value: prop.name, label: prop.name, group })
+      }
+    }
+    for (const prop of builtinProperties) {
+      if (seen.has(prop.key)) continue
+      seen.add(prop.key)
+      out.push({
+        value: prop.key,
+        label: prop.label,
+        group: 'Document fields',
+      })
+    }
+    const canonical = canonicalPropertyValue(currentValue)
+    if (canonical !== '' && !seen.has(canonical.toLowerCase())) {
+      out.unshift({ value: canonical, label: canonical })
+    }
+    return out
   }
 
   function propertyDisplayLabel(propertyName: string): string {
@@ -152,13 +326,24 @@
   function formatRuleValueForSummary(rule: CollectionFilterRule): string {
     if (!operatorNeedsValue(rule.operator)) return ''
     const raw = (rule.value ?? '').trim()
-    if (rule.property.trim().toLowerCase() === 'folder') {
+    if (raw === '') return ''
+    const kind = propertyKindFor(rule.property)
+    const editorKind = valueEditorKindFor(rule.property, rule.operator)
+    if (kind === 'folder') {
       const match = folderOptions.find((f) => f.key === raw)
       if (match) return match.label
     }
-    if (propertyKindFor(rule.property) === 'user') {
+    if (kind === 'boolean' || editorKind === 'boolean') {
+      if (raw === 'true') return 'True'
+      if (raw === 'false') return 'False'
+    }
+    if (kind === 'user' || editorKind === 'user') {
       const match = userOptions.find((u) => u.id === raw)
       if (match) return `@${match.username}`
+    }
+    if (kind === 'reference' || editorKind === 'reference') {
+      const match = documentOptions.find((doc) => doc.id === raw)
+      if (match) return match.title
     }
     return raw
   }
@@ -206,28 +391,82 @@
     emitFilter(nextMatch, localRules, false)
   }
 
-  function addRule(): void {
-    if (localRules.length >= maxRules) return
-    const firstProp = discoveredProperties[0]
-    const defaultProperty = firstProp ? firstProp.name : 'title'
-    const kind = propertyKindFor(defaultProperty)
+  function createDraftRule(propertyName: string): DraftRule {
+    const kind = propertyKindFor(propertyName)
     const defaultOp = operatorsForPropertyKind(kind)[0] ?? 'equals'
-    const nextRule: DraftRule = {
+    return {
       _key: nextDraftKey++,
-      property: defaultProperty,
+      property: propertyName,
       operator: defaultOp,
-      value: kind === 'boolean' ? 'true' : '',
+      ...(operatorNeedsValue(defaultOp) ? { value: '' } : {}),
     }
+  }
+
+  function addRule(propertyName?: string): void {
+    if (localRules.length >= maxRules) return
+    const targetProperty =
+      propertyName ?? nextDefaultFilterProperty(discoveredProperties, localRules)
+    const nextRule = createDraftRule(targetProperty)
     localRules = [...localRules, nextRule]
     emitFilter(localMatch, localRules, false)
+  }
+
+  async function addSchemaRuleAndFocus(propertyName: string): Promise<void> {
+    if (localRules.length >= maxRules) return
+    const nextKey = nextDraftKey
+    addRule(propertyName)
+    await tick()
+    const row = panelEl?.querySelector<HTMLElement>(
+      `[data-rule-key="${nextKey}"]`,
+    )
+    const valueControl = row?.querySelector<HTMLElement>(
+      '.collection-rule-value select, .collection-rule-value input, .collection-rule-value button',
+    )
+    valueControl?.focus()
   }
 
   function removeRule(key: number): void {
     localRules = localRules.filter((rule) => rule._key !== key)
     emitFilter(localMatch, localRules, false)
+    if (localRules.length === 0) {
+      onempty?.()
+    }
   }
 
-  function updateRuleProperty(key: number, nextProperty: string): void {
+  function reconcileRuleValue(
+    prevRule: DraftRule,
+    nextProperty: string,
+    nextOperator: CollectionFilterOperator,
+  ): string | undefined {
+    if (!operatorNeedsValue(nextOperator)) return undefined
+    const prevValue = prevRule.value ?? ''
+    if (prevValue === '') return ''
+    const prevEditor = valueEditorKindFor(prevRule.property, prevRule.operator)
+    const nextEditor = valueEditorKindFor(nextProperty, nextOperator)
+    if (prevEditor !== nextEditor) return ''
+    if (nextEditor === 'enum') {
+      return enumOptionsFor(nextProperty).includes(prevValue) ? prevValue : ''
+    }
+    if (nextEditor === 'boolean') {
+      return prevValue === 'true' || prevValue === 'false' ? prevValue : ''
+    }
+    if (nextEditor === 'folder') {
+      return folderOptions.some((f) => f.key === prevValue) ? prevValue : ''
+    }
+    if (nextEditor === 'user') {
+      return userOptions.some((u) => u.id === prevValue) ? prevValue : ''
+    }
+    if (nextEditor === 'reference') {
+      return documentOptions.some((d) => d.id === prevValue) ? prevValue : ''
+    }
+    return prevValue
+  }
+
+  function updateRuleProperty(
+    key: number,
+    nextProperty: string,
+    debounced: boolean,
+  ): void {
     const kind = propertyKindFor(nextProperty)
     const allowedOps = operatorsForPropertyKind(kind)
     localRules = localRules.map((rule) => {
@@ -235,32 +474,30 @@
       const operator = allowedOps.includes(rule.operator)
         ? rule.operator
         : allowedOps[0]
-      let value = rule.value ?? ''
-      if (kind === 'boolean' && value !== 'true' && value !== 'false') {
-        value = 'true'
-      } else if (kind === 'folder' && !folderOptions.some((f) => f.key === value)) {
-        value = folderOptions[0]?.key ?? ''
+      const value = reconcileRuleValue(rule, nextProperty, operator)
+      return {
+        _key: rule._key,
+        property: nextProperty,
+        operator,
+        ...(value !== undefined ? { value } : {}),
       }
-      return { _key: rule._key, property: nextProperty, operator, value }
     })
-    emitFilter(localMatch, localRules, true)
+    emitFilter(localMatch, localRules, debounced)
   }
 
   function updateRuleOperator(
     key: number,
     nextOperator: CollectionFilterOperator,
   ): void {
-    localRules = localRules.map((rule) =>
-      rule._key === key
-        ? {
-            ...rule,
-            operator: nextOperator,
-            ...(operatorNeedsValue(nextOperator)
-              ? { value: rule.value ?? '' }
-              : { value: undefined }),
-          }
-        : rule,
-    )
+    localRules = localRules.map((rule) => {
+      if (rule._key !== key) return rule
+      const value = reconcileRuleValue(rule, rule.property, nextOperator)
+      return {
+        ...rule,
+        operator: nextOperator,
+        ...(value !== undefined ? { value } : { value: undefined }),
+      }
+    })
     emitFilter(localMatch, localRules, false)
   }
 
@@ -285,31 +522,58 @@
     { value: '', label: 'Choose member…' },
     ...userOptions.map((user) => ({ value: user.id, label: `@${user.username}` })),
   ])
+
+  const documentPickerOptions = $derived<SearchOption[]>(
+    documentOptions.map((doc) => ({ id: doc.id, title: doc.title })),
+  )
 </script>
 
 <section
+  bind:this={panelEl}
   class="collection-rules-panel"
+  class:embedded
   aria-label={ariaLabel}
 >
   {#if canEdit}
     <div class="collection-rules-header">
       <div class="collection-rules-heading">
-        <Icon name={showMatchMode ? 'collection' : 'filter'} size={14} />
-        <span>{heading}</span>
-        {#if showMatchMode}
-          <div class="collection-match-select">
-            <Select
-              ariaLabel="Match mode"
-              value={localMatch}
-              options={MATCH_MODE_OPTIONS}
-              onchange={(next) =>
-                updateMatchMode(next === 'any' ? 'any' : 'all')}
-            />
-          </div>
+        {#if embedded && schemaTargeted}
+          <span class="collection-schema-badge">Property schema</span>
+          {#if unusedSchemaProperties.length > 0 && localRules.length < maxRules}
+            <div
+              class="collection-schema-quick-add"
+              role="group"
+              aria-label="Quick add schema property filter"
+            >
+              {#each unusedSchemaProperties as prop (prop.name)}
+                <button
+                  type="button"
+                  class="collection-schema-pill"
+                  onclick={() => void addSchemaRuleAndFocus(prop.name)}
+                >
+                  + {prop.name}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        {:else}
+          <Icon name={showMatchMode ? 'collection' : 'filter'} size={14} />
+          <span>{heading}</span>
+          {#if showMatchMode}
+            <div class="collection-match-select">
+              <Select
+                ariaLabel="Match mode"
+                value={localMatch}
+                options={MATCH_MODE_OPTIONS}
+                onchange={(next) =>
+                  updateMatchMode(next === 'any' ? 'any' : 'all')}
+              />
+            </div>
+          {/if}
         {/if}
       </div>
       <div class="collection-rules-actions">
-        {#if onclear && localRules.length > 0}
+        {#if !embedded && onclear && localRules.length > 0}
           <button
             type="button"
             class="collection-clear-rules"
@@ -324,7 +588,7 @@
         <button
           type="button"
           class="collection-add-rule"
-          onclick={addRule}
+          onclick={() => addRule()}
           disabled={localRules.length >= maxRules}
         >
           + Add rule
@@ -332,19 +596,22 @@
       </div>
     </div>
 
-    <datalist id={`${componentId}-props`}>
-      {#each BUILTIN_COLLECTION_PROPERTIES as prop (prop.key)}
-        <option value={prop.key}>{prop.label}</option>
-      {/each}
-      {#each discoveredProperties as prop (prop.name)}
-        <option value={prop.name}>{prop.name}</option>
-      {/each}
-    </datalist>
+    {#if propertyPickerMode === 'combobox'}
+      <datalist id={`${componentId}-props`}>
+        {#each builtinProperties as prop (prop.key)}
+          <option value={prop.key}>{prop.label}</option>
+        {/each}
+        {#each discoveredProperties as prop (prop.name)}
+          <option value={prop.name}>{prop.name}</option>
+        {/each}
+      </datalist>
+    {/if}
 
     {#if localRules.length > 0}
       <div class="collection-rules-list" role="list">
         {#each localRules as rule, index (rule._key)}
           {@const kind = propertyKindFor(rule.property)}
+          {@const editorKind = valueEditorKindFor(rule.property, rule.operator)}
           {@const allowedOps = operatorsForPropertyKind(kind)}
           {@const operatorOptions = allowedOps.map((op) => ({
             value: op,
@@ -353,7 +620,11 @@
           {@const needsValue = operatorNeedsValue(rule.operator)}
           {@const samples = samplesFor(rule.property)}
           {@const sampleListId = `${componentId}-samples-${rule._key}`}
-          <div class="collection-rule-row" role="listitem">
+          <div
+            class="collection-rule-row"
+            role="listitem"
+            data-rule-key={rule._key}
+          >
             <span class="collection-rule-conjunction" aria-hidden="true">
               {index === 0
                 ? 'Where'
@@ -361,17 +632,33 @@
                   ? 'AND'
                   : 'OR'}
             </span>
-            <input
-              type="text"
-              class="collection-rule-input collection-rule-property"
-              list={`${componentId}-props`}
-              maxlength={128}
-              aria-label={`Rule ${index + 1} property`}
-              placeholder="Property name"
-              value={rule.property}
-              oninput={(event) =>
-                updateRuleProperty(rule._key, event.currentTarget.value)}
-            />
+            {#if propertyPickerMode === 'select'}
+              <div class="collection-rule-select-wrap collection-rule-property">
+                <Select
+                  ariaLabel={`Rule ${index + 1} property`}
+                  value={canonicalPropertyValue(rule.property)}
+                  options={propertySelectOptionsFor(rule.property)}
+                  onchange={(next) =>
+                    updateRuleProperty(rule._key, next, false)}
+                />
+              </div>
+            {:else}
+              <input
+                type="text"
+                class="collection-rule-input collection-rule-property"
+                list={`${componentId}-props`}
+                maxlength={128}
+                aria-label={`Rule ${index + 1} property`}
+                placeholder="Property name"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                value={rule.property}
+                oninput={(event) =>
+                  updateRuleProperty(rule._key, event.currentTarget.value, true)}
+              />
+            {/if}
             <div class="collection-rule-select-wrap collection-rule-operator">
               <Select
                 ariaLabel={`Rule ${index + 1} operator`}
@@ -385,16 +672,30 @@
               />
             </div>
             {#if needsValue}
-              {#if kind === 'boolean'}
+              {#if editorKind === 'boolean'}
                 <div class="collection-rule-select-wrap collection-rule-value">
                   <Select
                     ariaLabel={`Rule ${index + 1} value`}
-                    value={rule.value === 'false' ? 'false' : 'true'}
+                    value={rule.value === 'true' || rule.value === 'false'
+                      ? rule.value
+                      : ''}
                     options={BOOLEAN_OPTIONS}
                     onchange={(next) => updateRuleValue(rule._key, next, false)}
                   />
                 </div>
-              {:else if kind === 'folder' && folderOptions.length > 0}
+              {:else if editorKind === 'enum'}
+                <div class="collection-rule-select-wrap collection-rule-value">
+                  <Select
+                    ariaLabel={`Rule ${index + 1} value`}
+                    value={rule.value ?? ''}
+                    options={enumSelectOptionsFor(
+                      rule.property,
+                      rule.value ?? '',
+                    )}
+                    onchange={(next) => updateRuleValue(rule._key, next, false)}
+                  />
+                </div>
+              {:else if editorKind === 'folder'}
                 <div class="collection-rule-select-wrap collection-rule-value">
                   <Select
                     ariaLabel={`Rule ${index + 1} value`}
@@ -403,7 +704,7 @@
                     onchange={(next) => updateRuleValue(rule._key, next, false)}
                   />
                 </div>
-              {:else if kind === 'user' && userOptions.length > 0}
+              {:else if editorKind === 'user'}
                 <div class="collection-rule-select-wrap collection-rule-value">
                   <Select
                     ariaLabel={`Rule ${index + 1} value`}
@@ -412,7 +713,45 @@
                     onchange={(next) => updateRuleValue(rule._key, next, false)}
                   />
                 </div>
-              {:else if kind === 'date' || kind === 'timestamp'}
+              {:else if editorKind === 'reference'}
+                <div class="collection-rule-picker-wrap collection-rule-value">
+                  <SearchPicker
+                    value={rule.value && rule.value !== '' ? rule.value : null}
+                    options={documentPickerOptions}
+                    placeholder="Choose page…"
+                    searchPlaceholder="Search pages…"
+                    ariaLabel={`Rule ${index + 1} value`}
+                    emptyLabel="No matching pages."
+                    onchange={(next) => updateRuleValue(rule._key, next, false)}
+                  />
+                </div>
+              {:else if editorKind === 'color'}
+                <div class="collection-rule-color-wrap collection-rule-value">
+                  <ColorField
+                    value={rule.value ?? ''}
+                    ariaLabel={`Rule ${index + 1} color`}
+                    onchange={(next) => updateRuleValue(rule._key, next, false)}
+                  />
+                  <input
+                    type="text"
+                    class="collection-rule-input collection-rule-color-hex"
+                    maxlength={32}
+                    aria-label={`Rule ${index + 1} value`}
+                    placeholder="#rrggbb"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    value={rule.value ?? ''}
+                    oninput={(event) =>
+                      updateRuleValue(
+                        rule._key,
+                        event.currentTarget.value,
+                        true,
+                      )}
+                  />
+                </div>
+              {:else if editorKind === 'date'}
                 <input
                   type="date"
                   class="collection-rule-input collection-rule-value"
@@ -421,10 +760,11 @@
                   onchange={(event) =>
                     updateRuleValue(rule._key, event.currentTarget.value, false)}
                 />
-              {:else if kind === 'integer' || kind === 'float'}
+              {:else if editorKind === 'integer' || editorKind === 'float'}
                 <input
                   type="number"
-                  step={kind === 'integer' ? '1' : 'any'}
+                  step={editorKind === 'integer' ? '1' : 'any'}
+                  inputmode={editorKind === 'integer' ? 'numeric' : 'decimal'}
                   class="collection-rule-input collection-rule-value"
                   aria-label={`Rule ${index + 1} value`}
                   placeholder="Value"
@@ -435,11 +775,20 @@
               {:else}
                 <input
                   type="text"
+                  inputmode={editorKind === 'url' ? 'url' : undefined}
                   class="collection-rule-input collection-rule-value"
                   list={samples.length > 0 ? sampleListId : undefined}
                   maxlength={MAX_FILTER_VALUE_BYTES}
                   aria-label={`Rule ${index + 1} value`}
-                  placeholder="Value"
+                  placeholder={editorKind === 'url'
+                    ? 'https://…'
+                    : kind === 'coordinates'
+                      ? 'lat, lng'
+                      : 'Value'}
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
                   value={rule.value ?? ''}
                   oninput={(event) =>
                     updateRuleValue(rule._key, event.currentTarget.value, true)}

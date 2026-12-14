@@ -106,4 +106,89 @@ describe('CollectionRuleBuilder', () => {
       vi.useRealTimers()
     }
   })
+
+  it('targets schema properties with grouped select, typed enum/reference/list inputs, value reset on kind switch, and quick-add pills', async () => {
+    const onchange = vi.fn()
+    const onempty = vi.fn()
+
+    const { container } = render(CollectionRuleBuilder, {
+      filter: {
+        match: 'all',
+        rules: [{ property: 'Status', operator: 'equals', value: 'Todo' }],
+      },
+      canEdit: true,
+      showMatchMode: false,
+      propertyPickerMode: 'select',
+      includeFolderProperty: false,
+      schemaTargeted: true,
+      embedded: true,
+      discoveredProperties: [
+        {
+          name: 'Status',
+          kind: 'enum',
+          options: ['Todo', 'Doing', 'Done'],
+          samples: ['Todo', 'Doing', 'Done'],
+          fromSchema: true,
+        },
+        {
+          name: 'Priority',
+          kind: 'integer',
+          samples: ['1', '2'],
+          fromSchema: true,
+        },
+        {
+          name: 'Reviewers',
+          kind: 'list',
+          itemType: 'user',
+          samples: [],
+          fromSchema: true,
+        },
+      ],
+      userOptions: [{ id: 'u-1', username: 'alice' }],
+      documentOptions: [{ id: 'doc-1', title: 'Spec' }],
+      onempty,
+      onchange,
+    })
+
+    const propertySelect = screen.getByLabelText(
+      'Rule 1 property',
+    ) as HTMLSelectElement
+    expect(propertySelect.tagName).toBe('SELECT')
+    expect(
+      [...container.querySelectorAll('optgroup')].map((g) => g.label),
+    ).toEqual(['Property schema', 'Document fields'])
+    expect([...propertySelect.options].map((opt) => opt.value)).not.toContain(
+      'folder',
+    )
+
+    const enumSelect = screen.getByLabelText(
+      'Rule 1 value',
+    ) as HTMLSelectElement
+    expect([...enumSelect.options].map((opt) => opt.value)).toEqual([
+      '',
+      'Todo',
+      'Doing',
+      'Done',
+    ])
+
+    await fireEvent.change(propertySelect, { target: { value: 'Priority' } })
+    expect(onchange).toHaveBeenLastCalledWith({
+      match: 'all',
+      rules: [{ property: 'Priority', operator: 'equals', value: '' }],
+    })
+
+    const reviewersPill = screen.getByRole('button', { name: '+ Reviewers' })
+    await fireEvent.click(reviewersPill)
+    const reviewerSelect = screen.getByLabelText(
+      'Rule 2 value',
+    ) as HTMLSelectElement
+    expect([...reviewerSelect.options].map((opt) => opt.label)).toEqual([
+      'Choose member…',
+      '@alice',
+    ])
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove rule 2' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove rule 1' }))
+    expect(onempty).toHaveBeenCalledOnce()
+  })
 })

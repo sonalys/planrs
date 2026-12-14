@@ -35,6 +35,7 @@ export const folderQueryState = new FolderQueryState()
 let querySeq = 0
 let activeController: AbortController | null = null
 let lastQuerySignature = ''
+let lastQueryScopeId = ''
 
 export function syncFolderSearchScope(blockId: string | null): void {
   if (folderQueryState.searchScopeBlockId === blockId) return
@@ -132,6 +133,7 @@ export function resetFolderQuery(): void {
   activeController?.abort()
   activeController = null
   lastQuerySignature = ''
+  lastQueryScopeId = ''
   folderQueryState.items = []
   folderQueryState.nextCursor = null
   folderQueryState.loading = false
@@ -180,6 +182,7 @@ export async function runFolderQuery(
 
   if (!folder) {
     lastQuerySignature = ''
+    lastQueryScopeId = ''
     folderQueryState.items = []
     folderQueryState.nextCursor = null
     folderQueryState.loading = false
@@ -192,6 +195,7 @@ export async function runFolderQuery(
   const isCollection = isCollectionNode(folder)
   if (!needsIndexedQuery(folder, pref, searchQuery, filterRules)) {
     lastQuerySignature = ''
+    lastQueryScopeId = folder.blockId
     folderQueryState.items = folder.pages
     folderQueryState.nextCursor = null
     folderQueryState.loading = false
@@ -203,6 +207,7 @@ export async function runFolderQuery(
 
   if (isCollection && (folder.collectionFilter?.rules.length ?? 0) === 0) {
     lastQuerySignature = ''
+    lastQueryScopeId = folder.blockId
     folderQueryState.items = []
     folderQueryState.nextCursor = null
     folderQueryState.loading = false
@@ -226,11 +231,15 @@ export async function runFolderQuery(
     pref.sort_dir,
     pref.group_by,
   ])
-  if (signature !== lastQuerySignature) {
+  const scopeChanged = folder.blockId !== lastQueryScopeId
+  if (scopeChanged) {
     folderQueryState.items = []
     folderQueryState.nextCursor = null
-    lastQuerySignature = signature
+  } else if (signature !== lastQuerySignature) {
+    folderQueryState.nextCursor = null
   }
+  lastQueryScopeId = folder.blockId
+  lastQuerySignature = signature
 
   const controller = new AbortController()
   activeController = controller

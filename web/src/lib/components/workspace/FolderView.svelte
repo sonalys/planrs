@@ -9,17 +9,25 @@
   import CollectionRuleBuilder from './CollectionRuleBuilder.svelte'
   import FolderPropertySchema from './FolderPropertySchema.svelte'
   import { formatTime } from '@/lib/utils/format'
+  import { isImeEnter } from '@/lib/utils/keyboard'
+  import { isTextEntryTarget } from '@/lib/navigation/focusNavigation'
   import { splitTitleEmoji } from '@/lib/models/page/pageModel'
+  import { isColorValue, normalizeColor } from '@/lib/models/page/properties'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId } from '@/lib/models/ids'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
   import {
+    BUILTIN_COLLECTION_PROPERTIES,
     defaultCollectionFilter,
+    folderFilterProperties,
     groupDocuments,
     isCompleteFilterRule,
     MAX_COLLECTION_RULES,
     matchesFilterRules,
+    nextDefaultFilterProperty,
     normalizeSortName,
+    operatorLabel,
+    operatorNeedsValue,
     operatorsForPropertyKind,
     type DiscoveredProperty,
   } from '@/lib/models/workspace/collectionRules'
@@ -107,6 +115,7 @@
     folderOptions?: ReadonlyArray<{ key: string; label: string }>
     folderNameByKey?: (key: string | null | undefined) => string | null
     userOptions?: ReadonlyArray<{ id: string; username: string }>
+    documentOptions?: ReadonlyArray<{ id: string; title: string }>
     onSaveCollectionFilter?: (
       folder: ResolvedFolder,
       filter: CollectionFilterGroup,
@@ -166,6 +175,7 @@
     folderOptions = [],
     folderNameByKey,
     userOptions = [],
+    documentOptions = [],
     onSaveCollectionFilter,
     folderPropertySchema = null,
     savingPropertySchema = false,
@@ -211,6 +221,10 @@
   let clientVisibleLimit = $state(CLIENT_PAGE_LIMIT)
   let subfolderVisibleLimit = $state(SUBFOLDER_PAGE_LIMIT)
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  let resultAnnouncementTimer: ReturnType<typeof setTimeout> | null = null
+  let slashResetTimer: ReturnType<typeof setTimeout> | null = null
+  let justFocusedBySlash = false
+  let lastAnnouncedResult = ''
 
   const activeSearchQuery = $derived(
     searchQuery !== undefined ? searchQuery : localSearchQuery,
@@ -222,6 +236,53 @@
     filterPanelOpen !== undefined ? filterPanelOpen : localFilterPanelOpen,
   )
 
+  const folderFilterTarget = $derived.by(() => {
+    if (!folder || isCollection) {
+      return { properties: [...discoveredProperties], hasSchema: false }
+    }
+    const folderDocs =
+      documents && documents.length > 0
+        ? [...folder.pages, ...documents]
+        : folder.pages
+    return folderFilterProperties(
+      folderPropertySchema,
+      folderDocs,
+      discoveredProperties,
+    )
+  })
+
+  const resolvedDocumentOptions = $derived.by(() => {
+    if (documentOptions.length > 0) return documentOptions
+    const seen = new Set<string>()
+    const out: Array<{ id: string; title: string }> = []
+    for (const doc of [...(documents ?? []), ...(folder?.pages ?? [])]) {
+      if (seen.has(doc.id)) continue
+      seen.add(doc.id)
+      out.push({ id: doc.id, title: pageTitle(doc.id) })
+    }
+    return out
+  })
+
+  const hasSubfolders = $derived(
+    !isCollection && (folder?.children.length ?? 0) > 0,
+  )
+
+  const searchPlaceholder = $derived(
+    isCollection
+      ? 'Search documents in collection…'
+      : hasSubfolders
+        ? 'Search documents and subfolders…'
+        : 'Search documents…',
+  )
+
+  const searchAccessibleLabel = $derived(
+    isCollection
+      ? 'Search documents in collection'
+      : hasSubfolders
+        ? 'Search documents and subfolders'
+        : 'Search documents',
+  )
+
   $effect(() => {
     if (scopeKey !== lastLocalScope) {
       lastLocalScope = scopeKey
@@ -231,6 +292,7 @@
       localFilterPanelOpen = false
       clientVisibleLimit = CLIENT_PAGE_LIMIT
       subfolderVisibleLimit = SUBFOLDER_PAGE_LIMIT
+      lastAnnouncedResult = ''
     }
   })
 
@@ -246,6 +308,10 @@
       if (searchDebounceTimer !== null) {
         clearTimeout(searchDebounceTimer)
         searchDebounceTimer = null
+      }
+      if (slashResetTimer !== null) {
+        clearTimeout(slashResetTimer)
+        slashResetTimer = null
       }
     }
   })
@@ -298,21 +364,142 @@
     }
   }
 
-  function toggleFilterPanel(): void {
+  async function toggleFilterPanel(): Promise<void> {
     const nextOpen = !activeFilterPanelOpen
     if (nextOpen && activeFilterRules.length === 0) {
-      const nonBoolProp = discoveredProperties.find(
-        (prop) => prop.kind !== 'boolean',
+      const targetProps = folderFilterTarget.properties
+      const defaultProperty = nextDefaultFilterProperty(targetProps, [])
+      const matched = targetProps.find(
+        (prop) => prop.name.toLowerCase() === defaultProperty.toLowerCase(),
       )
-      const defaultProperty = nonBoolProp ? nonBoolProp.name : 'title'
-      const defaultOp = nonBoolProp
-        ? (operatorsForPropertyKind(nonBoolProp.kind)[0] ?? 'equals')
+      const defaultOp = matched
+        ? (operatorsForPropertyKind(matched.kind)[0] ?? 'equals')
         : 'contains'
       updateFilterRules([
-        { property: defaultProperty, operator: defaultOp, value: '' },
+        {
+          property: defaultProperty,
+          operator: defaultOp,
+          ...(operatorNeedsValue(defaultOp) ? { value: '' } : {}),
+        },
       ])
     }
     setFilterPanelOpen(nextOpen)
+    if (nextOpen) {
+      await tick()
+      const panel = document.getElementById(quickFiltersPanelId)
+      const valueControl = panel?.querySelector<HTMLElement>(
+        '.collection-rule-value select, .collection-rule-value input, .collection-rule-value button',
+      )
+      const fallbackControl = panel?.querySelector<HTMLElement>(
+        '.collection-rule-property select, .collection-rule-property',
+      )
+      ;(valueControl ?? fallbackControl)?.focus()
+    }
+  }
+
+  function formatFilterPropertyLabel(propertyName: string): string {
+    const lower = propertyName.trim().toLowerCase()
+    const builtin = BUILTIN_COLLECTION_PROPERTIES.find(
+      (prop) => prop.key === lower,
+    )
+    return builtin ? builtin.label : propertyName
+  }
+
+  function describeFilterRule(rule: CollectionFilterRule): {
+    propertyLabel: string
+    operatorText: string
+    valueText: string
+    colorSwatch: string | null
+  } {
+    const propertyLabel = formatFilterPropertyLabel(rule.property)
+    const operatorText = operatorLabel(rule.operator)
+    if (!operatorNeedsValue(rule.operator)) {
+      return { propertyLabel, operatorText, valueText: '', colorSwatch: null }
+    }
+    const raw = (rule.value ?? '').trim()
+    const lower = rule.property.trim().toLowerCase()
+    const prop = folderFilterTarget.properties.find(
+      (entry) => entry.name.toLowerCase() === lower,
+    )
+    const kind =
+      BUILTIN_COLLECTION_PROPERTIES.find((entry) => entry.key === lower)
+        ?.kind ??
+      prop?.kind ??
+      'string'
+    const effectiveType =
+      kind === 'list' &&
+      (rule.operator === 'includes' || rule.operator === 'not_includes')
+        ? (prop?.itemType ?? 'string')
+        : kind
+    let valueText = raw
+    let colorSwatch: string | null = null
+    if (effectiveType === 'folder') {
+      valueText = folderOptions.find((f) => f.key === raw)?.label ?? raw
+    } else if (effectiveType === 'boolean') {
+      valueText = raw === 'true' ? 'True' : raw === 'false' ? 'False' : raw
+    } else if (effectiveType === 'user') {
+      const user = userOptions.find((u) => u.id === raw)
+      valueText = user ? `@${user.username}` : raw
+    } else if (effectiveType === 'reference') {
+      const target = resolvedDocumentOptions.find((doc) => doc.id === raw)
+      valueText = target ? target.title : raw
+    } else if (effectiveType === 'color') {
+      const normalized = normalizeColor(raw)
+      if (isColorValue(normalized)) {
+        colorSwatch = normalized
+        valueText = normalized
+      }
+    }
+    return { propertyLabel, operatorText, valueText, colorSwatch }
+  }
+
+  function removeFilterRuleAt(ruleIndex: number): void {
+    const removed = activeFilterRules[ruleIndex]
+    const next = activeFilterRules.filter((_, idx) => idx !== ruleIndex)
+    const cleaned =
+      !activeFilterPanelOpen && !next.some(isCompleteFilterRule) ? [] : next
+    updateFilterRules(cleaned)
+    if (cleaned.length === 0) {
+      setFilterPanelOpen(false)
+    }
+    if (removed) {
+      statusAnnouncement = `Removed filter for ${formatFilterPropertyLabel(removed.property)}.`
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.key !== '/' ||
+      isImeEnter(event)
+    ) {
+      return
+    }
+    if (isTextEntryTarget(event.target)) return
+    if (document.querySelector('dialog[open]')) return
+    if (!searchInputEl) return
+    event.preventDefault()
+    justFocusedBySlash = true
+    if (slashResetTimer !== null) clearTimeout(slashResetTimer)
+    slashResetTimer = setTimeout(() => {
+      slashResetTimer = null
+      justFocusedBySlash = false
+    }, 150)
+    searchInputEl.focus()
+    searchInputEl.select()
+  }
+
+  function handleWindowKeyup(event: KeyboardEvent): void {
+    if (event.key === '/' && justFocusedBySlash) {
+      justFocusedBySlash = false
+      if (slashResetTimer !== null) {
+        clearTimeout(slashResetTimer)
+        slashResetTimer = null
+      }
+    }
   }
 
   function clearSearchOnly(): void {
@@ -332,6 +519,7 @@
       searchDebounceTimer = null
     }
     searchInputDraft = ''
+    setFilterPanelOpen(false)
     if (onClearSearchAndFilters) {
       onClearSearchAndFilters()
     } else {
@@ -492,6 +680,27 @@
     activeFilterRules.filter(isCompleteFilterRule),
   )
 
+  const activeCompleteFilterEntries = $derived.by(() => {
+    const out: Array<{
+      ruleIndex: number
+      rule: CollectionFilterRule
+      propertyLabel: string
+      operatorText: string
+      valueText: string
+      colorSwatch: string | null
+    }> = []
+    for (let index = 0; index < activeFilterRules.length; index += 1) {
+      const rule = activeFilterRules[index]
+      if (!isCompleteFilterRule(rule)) continue
+      out.push({
+        ruleIndex: index,
+        rule,
+        ...describeFilterRule(rule),
+      })
+    }
+    return out
+  })
+
   const activeTransientRulesList = $derived.by((): CollectionFilterRule[] => {
     const out: CollectionFilterRule[] = []
     const trimmed = activeSearchQuery.trim()
@@ -537,6 +746,44 @@
     void scopeKey
     void searchInputDraft
     subfolderVisibleLimit = SUBFOLDER_PAGE_LIMIT
+  })
+
+  $effect(() => {
+    const active = hasActiveSearchOrFilter
+    const busy = loadingDocuments
+    const docCount = filteredDocuments.length
+    const more = hasMoreDocuments
+    const subCount = filteredChildren.length
+    const searchingSubfolders = hasSubfolders && searchInputDraft.trim() !== ''
+    if (resultAnnouncementTimer !== null) {
+      clearTimeout(resultAnnouncementTimer)
+      resultAnnouncementTimer = null
+    }
+    if (!active || busy) {
+      if (!active) lastAnnouncedResult = ''
+      return
+    }
+    const docPart =
+      docCount === 0
+        ? 'No matching documents'
+        : `${docCount}${more ? '+' : ''} matching ${docCount === 1 && !more ? 'document' : 'documents'}`
+    const subPart =
+      searchingSubfolders && subCount > 0
+        ? `, ${subCount} matching ${subCount === 1 ? 'subfolder' : 'subfolders'}`
+        : ''
+    const nextText = `${docPart}${subPart}.`
+    if (nextText === lastAnnouncedResult) return
+    resultAnnouncementTimer = setTimeout(() => {
+      resultAnnouncementTimer = null
+      lastAnnouncedResult = nextText
+      statusAnnouncement = nextText
+    }, 320)
+    return () => {
+      if (resultAnnouncementTimer !== null) {
+        clearTimeout(resultAnnouncementTimer)
+        resultAnnouncementTimer = null
+      }
+    }
   })
 
   const hasClientMoreDocuments = $derived(
@@ -757,6 +1004,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} onkeyup={handleWindowKeyup} />
 
 {#snippet folderTopbarActions()}
   {#if folder}
@@ -1104,6 +1353,7 @@
           {discoveredProperties}
           {folderOptions}
           {userOptions}
+          documentOptions={resolvedDocumentOptions}
           onchange={(next) => onSaveCollectionFilter?.(targetCollection, next)}
         />
       {/key}
@@ -1115,10 +1365,7 @@
         isEmpty={folderSubtreeEmpty}
         saving={savingPropertySchema}
         saveError={propertySchemaError}
-        documents={(documents ?? []).map((doc) => ({
-          id: doc.id,
-          title: pageTitle(doc.id),
-        }))}
+        documents={resolvedDocumentOptions}
         users={userOptions}
         folderNameByKey={(key) => folderNameByKey?.(key) ?? null}
         onsave={(entries) => onSavePropertySchema?.(targetFolderKey, entries)}
@@ -1133,36 +1380,76 @@
     >
       <div class="folder-search-bar">
         <label for={searchInputId} class="visually-hidden">
-          {isCollection
-            ? 'Search documents in collection'
-            : 'Search documents and subfolders'}
+          {searchAccessibleLabel}
         </label>
-        <div class="folder-search-input-wrap">
-          <Icon name="search" size={14} class="folder-search-icon" />
+        <div
+          class="folder-search-input-wrap"
+          class:has-value={searchInputDraft !== ''}
+        >
+          {#if loadingDocuments && hasActiveSearchOrFilter}
+            <span class="folder-search-spinner" aria-hidden="true"></span>
+          {:else}
+            <Icon name="search" size={14} class="folder-search-icon" />
+          {/if}
           <input
             bind:this={searchInputEl}
             id={searchInputId}
             name="q"
             type="search"
             class="folder-search-input"
-            placeholder={isCollection
-              ? 'Search documents in collection…'
-              : 'Search documents and subfolders…'}
+            placeholder={searchPlaceholder}
+            aria-keyshortcuts="/"
             autocomplete="off"
             autocorrect="off"
             autocapitalize="none"
             spellcheck="false"
             enterkeyhint="search"
             value={searchInputDraft}
-            oninput={(event) =>
-              commitSearchQuery(event.currentTarget.value, false)}
-            onkeydown={(event) => {
-              if (event.isComposing) return
-              if (event.key === 'Enter') {
-                commitSearchQuery(event.currentTarget.value, true)
-              } else if (event.key === 'Escape' && searchInputDraft !== '') {
+            onbeforeinput={(event) => {
+              if (justFocusedBySlash && event.data === '/') {
+                justFocusedBySlash = false
                 event.preventDefault()
-                clearSearchOnly()
+              }
+            }}
+            oninput={(event) => {
+              if (justFocusedBySlash) {
+                justFocusedBySlash = false
+                if (event.currentTarget.value === '/') {
+                  event.currentTarget.value = searchInputDraft
+                  return
+                }
+              }
+              commitSearchQuery(event.currentTarget.value, false)
+            }}
+            onkeydown={(event) => {
+              if (justFocusedBySlash && event.key !== '/') {
+                justFocusedBySlash = false
+              }
+              if (event.key === 'Enter') {
+                if (isImeEnter(event)) return
+                event.preventDefault()
+                commitSearchQuery(event.currentTarget.value, true)
+              } else if (event.key === 'Escape') {
+                if (searchInputDraft !== '') {
+                  event.preventDefault()
+                  clearSearchOnly()
+                } else if (activeFilterPanelOpen) {
+                  event.preventDefault()
+                  setFilterPanelOpen(false)
+                }
+              } else if (
+                event.key === 'ArrowDown' &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey
+              ) {
+                const firstTarget = document.querySelector<HTMLElement>(
+                  '.folder-section .folder-document, .folder-card-grid .folder-card',
+                )
+                if (firstTarget) {
+                  event.preventDefault()
+                  firstTarget.focus()
+                }
               }
             }}
           />
@@ -1175,6 +1462,8 @@
             >
               <Icon name="close" size={12} />
             </button>
+          {:else}
+            <kbd class="folder-search-kbd" aria-hidden="true">/</kbd>
           {/if}
         </div>
         <button
@@ -1184,7 +1473,10 @@
             activeCompleteFilterRules.length > 0}
           aria-expanded={activeFilterPanelOpen}
           aria-controls={quickFiltersPanelId}
-          onclick={toggleFilterPanel}
+          title={!isCollection && folderFilterTarget.hasSchema
+            ? 'Filter by folder property schema'
+            : 'Filter by property'}
+          onclick={() => void toggleFilterPanel()}
         >
           <Icon name="filter" size={14} />
           <span>Filter</span>
@@ -1205,20 +1497,65 @@
         {/if}
       </div>
 
+      {#if !activeFilterPanelOpen && activeCompleteFilterEntries.length > 0}
+        <ul class="folder-active-filters" aria-label="Active filters">
+          {#each activeCompleteFilterEntries as item (item.ruleIndex)}
+            <li class="folder-active-chip">
+              <button
+                type="button"
+                class="folder-active-chip-edit"
+                onclick={() => setFilterPanelOpen(true)}
+              >
+                <strong class="folder-active-chip-prop">
+                  {item.propertyLabel}
+                </strong>
+                <span class="folder-active-chip-op">{item.operatorText}</span>
+                {#if item.colorSwatch}
+                  <span
+                    class="folder-active-chip-swatch"
+                    style={`--chip-swatch: ${item.colorSwatch}`}
+                    aria-hidden="true"
+                  ></span>
+                {/if}
+                {#if item.valueText}
+                  <span class="folder-active-chip-val">{item.valueText}</span>
+                {/if}
+              </button>
+              <button
+                type="button"
+                class="folder-active-chip-remove"
+                aria-label={`Remove ${item.propertyLabel} filter`}
+                onclick={() => removeFilterRuleAt(item.ruleIndex)}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
       {#if activeFilterPanelOpen}
         <div id={quickFiltersPanelId} class="folder-quick-filters">
           {#key `${folder.blockId}-quick-filters`}
             <CollectionRuleBuilder
               filter={{ match: 'all', rules: [...activeFilterRules] }}
               canEdit={true}
-              heading="Quick filters"
-              ariaLabel="Quick property filters"
+              heading="Filters"
+              ariaLabel={!isCollection && folderFilterTarget.hasSchema
+                ? 'Property schema filters'
+                : 'Quick property filters'}
               showMatchMode={false}
+              propertyPickerMode={isCollection ? 'combobox' : 'select'}
+              includeFolderProperty={isCollection}
+              schemaTargeted={!isCollection && folderFilterTarget.hasSchema}
+              embedded={true}
               maxRules={maxQuickFilterRules}
-              {discoveredProperties}
+              discoveredProperties={folderFilterTarget.properties}
               {folderOptions}
               {userOptions}
+              documentOptions={resolvedDocumentOptions}
               onclear={clearQuickFilters}
+              onempty={() => setFilterPanelOpen(false)}
               onchange={(next) => updateFilterRules(next.rules)}
             />
           {/key}
@@ -1278,9 +1615,20 @@
       </section>
     {/if}
 
-    <section class="folder-section">
+    <section
+      class="folder-section"
+      class:folder-results-updating={loadingDocuments && pagedDocuments.length > 0}
+      aria-busy={loadingDocuments || undefined}
+    >
       <div class="folder-documents-bar">
-        <h2 id={docsHeadingId} class="folder-section-title">Documents</h2>
+        <div class="folder-documents-heading-group">
+          <h2 id={docsHeadingId} class="folder-section-title">Documents</h2>
+          {#if hasActiveSearchOrFilter && !loadingDocuments}
+            <span class="folder-match-count">
+              {filteredDocuments.length}{hasMoreDocuments ? '+' : ''} matching
+            </span>
+          {/if}
+        </div>
         <div
           class="folder-toolbar"
           role="toolbar"

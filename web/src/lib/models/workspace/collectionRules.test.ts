@@ -4,11 +4,15 @@ import type { DocumentSummary } from '@/lib/models/types'
 import {
   discoverWorkspaceProperties,
   documentNameGroup,
+  folderFilterProperties,
   groupDocuments,
   matchesCollectionFilter,
+  nextDefaultFilterProperty,
   normalizeSortName,
+  operatorsForPropertyKind,
   parseCollectionFilterGroup,
 } from './collectionRules'
+import { resolveFolderPropertySchema } from './propertySchemas'
 
 function doc(
   id: string,
@@ -268,5 +272,77 @@ describe('collectionRules', () => {
         ],
       }),
     ).toBe(false)
+  })
+
+  it('targets inherited and own folder property schema entries with authoritative types and enum/list metadata', () => {
+    const schema = resolveFolderPropertySchema('workspace/tasks', [
+      {
+        folder_key: 'workspace',
+        version: 1,
+        updated_at: '2026-12-10T00:00:00Z',
+        entries: [{ name: 'Owner', type: 'user' }],
+      },
+      {
+        folder_key: 'workspace/tasks',
+        version: 2,
+        updated_at: '2026-12-11T00:00:00Z',
+        entries: [
+          { name: 'Status', type: 'enum', options: ['Todo', 'Doing', 'Done'] },
+          { name: 'Reviewers', type: 'list', item_type: 'user' },
+          { name: 'Meta', type: 'dict' },
+        ],
+      },
+    ])
+
+    const folderDoc = doc('0190a000-0000-7000-8000-000000000031', {
+      Status: { type: 'enum', value: 'Todo' },
+      Note: { type: 'string', value: 'Local extra' },
+    })
+
+    const target = folderFilterProperties(schema, [folderDoc], [
+      { name: 'UnrelatedWorkspaceProp', kind: 'string', samples: ['x'] },
+    ])
+
+    expect(target.hasSchema).toBe(true)
+    expect(target.properties.map((p) => p.name)).toEqual([
+      'Owner',
+      'Status',
+      'Reviewers',
+      'Meta',
+      'Note',
+    ])
+    expect(target.properties.filter((p) => p.fromSchema).map((p) => p.name)).toEqual([
+      'Owner',
+      'Status',
+      'Reviewers',
+      'Meta',
+    ])
+    expect(target.properties.find((p) => p.name === 'Status')).toMatchObject({
+      kind: 'enum',
+      options: ['Todo', 'Doing', 'Done'],
+      samples: ['Todo', 'Doing', 'Done'],
+      fromSchema: true,
+    })
+    expect(target.properties.find((p) => p.name === 'Reviewers')).toMatchObject({
+      kind: 'list',
+      itemType: 'user',
+      fromSchema: true,
+    })
+    expect(operatorsForPropertyKind('dict')).toEqual([
+      'is_not_empty',
+      'is_empty',
+      'exists',
+      'not_exists',
+    ])
+    expect(
+      nextDefaultFilterProperty(target.properties, [{ property: 'Owner' }]),
+    ).toBe('Status')
+
+    const emptySchema = resolveFolderPropertySchema('workspace/free', [])
+    const freeTarget = folderFilterProperties(emptySchema, [folderDoc], [
+      { name: 'UnrelatedWorkspaceProp', kind: 'string', samples: ['x'] },
+    ])
+    expect(freeTarget.hasSchema).toBe(false)
+    expect(freeTarget.properties.map((p) => p.name)).toEqual(['Note', 'Status'])
   })
 })

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import FolderView from './FolderView.svelte'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
+import { resolveFolderPropertySchema } from '@/lib/models/workspace/propertySchemas'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 
 function summary(id: string) {
@@ -307,5 +308,123 @@ describe('FolderView', () => {
       paged.container.querySelectorAll('table.folder-table tbody tr'),
     ).toHaveLength(125)
     expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull()
+  })
+
+  it('targets the folder property schema in quick filters, shows removable active filter chips, and supports keyboard search navigation', async () => {
+    const taskA = {
+      ...firstPage,
+      properties: {
+        content_type: 'page',
+        title: 'Ship API',
+        Status: { type: 'enum', value: 'Doing' },
+        Owner: { type: 'user', value: { $user: 'u-alice' } },
+      },
+    }
+    const taskB = {
+      ...secondPage,
+      properties: {
+        content_type: 'page',
+        title: 'Write Docs',
+        Status: { type: 'enum', value: 'Done' },
+        Owner: { type: 'user', value: { $user: 'u-bob' } },
+      },
+    }
+    const schema = resolveFolderPropertySchema('workspace/tasks', [
+      {
+        folder_key: 'workspace',
+        version: 1,
+        updated_at: '2026-12-10T00:00:00Z',
+        entries: [{ name: 'Owner', type: 'user' }],
+      },
+      {
+        folder_key: 'workspace/tasks',
+        version: 2,
+        updated_at: '2026-12-11T00:00:00Z',
+        entries: [
+          { name: 'Status', type: 'enum', options: ['Todo', 'Doing', 'Done'] },
+        ],
+      },
+    ])
+
+    setup(
+      folder({
+        blockId: 'tasks-block',
+        name: '✅ Tasks',
+        filter: { folder: 'workspace/tasks' },
+        pages: [taskA, taskB],
+      }),
+      {
+        pageTitle: (id: DocumentId) =>
+          id === taskA.id ? 'Ship API' : 'Write Docs',
+        folderPropertySchema: schema,
+        discoveredProperties: [
+          { name: 'UnrelatedProp', kind: 'string', samples: ['Noise'] },
+        ],
+        userOptions: [
+          { id: 'u-alice', username: 'alice' },
+          { id: 'u-bob', username: 'bob' },
+        ],
+      },
+    )
+
+    const searchInput = screen.getByRole('searchbox')
+    expect(searchInput).toHaveAttribute('placeholder', 'Search documents…')
+
+    await fireEvent.keyDown(window, { key: '/' })
+    expect(searchInput).toHaveFocus()
+    await fireEvent.input(searchInput, { target: { value: '/' } })
+    expect((searchInput as HTMLInputElement).value).toBe('')
+
+    await fireEvent.keyDown(searchInput, { key: 'ArrowDown' })
+    expect(screen.getByRole('button', { name: 'Ship API' })).toHaveFocus()
+
+    const filterBtn = screen.getByRole('button', { name: /^Filter/ })
+    await fireEvent.click(filterBtn)
+
+    const propSelect = screen.getByLabelText(
+      'Rule 1 property',
+    ) as HTMLSelectElement
+    expect(propSelect.tagName).toBe('SELECT')
+    expect(propSelect.value).toBe('Owner')
+    const optionValues = [...propSelect.options].map((opt) => opt.value)
+    expect(optionValues).toContain('Owner')
+    expect(optionValues).toContain('Status')
+    expect(optionValues).not.toContain('UnrelatedProp')
+    expect(optionValues).not.toContain('folder')
+
+    await fireEvent.change(propSelect, { target: { value: 'Status' } })
+    const statusSelect = screen.getByLabelText(
+      'Rule 1 value',
+    ) as HTMLSelectElement
+    expect([...statusSelect.options].map((opt) => opt.value)).toEqual([
+      '',
+      'Todo',
+      'Doing',
+      'Done',
+    ])
+
+    await fireEvent.change(statusSelect, { target: { value: 'Done' } })
+    await vi.waitFor(() => {
+      expect(screen.getByText('Write Docs')).toBeVisible()
+      expect(screen.queryByText('Ship API')).toBeNull()
+    })
+
+    await fireEvent.click(filterBtn)
+    expect(filterBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('list', { name: 'Active filters' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Remove Status filter' }),
+    ).toBeVisible()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Remove Status filter' }),
+    )
+    expect(screen.getByText('Ship API')).toBeVisible()
+    expect(screen.getByText('Write Docs')).toBeVisible()
+
+    await fireEvent.click(filterBtn)
+    expect(filterBtn).toHaveAttribute('aria-expanded', 'true')
+    await fireEvent.keyDown(searchInput, { key: 'Escape' })
+    expect(filterBtn).toHaveAttribute('aria-expanded', 'false')
   })
 })

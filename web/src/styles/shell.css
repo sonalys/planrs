@@ -351,20 +351,38 @@
 .sidebar-workspace-header {
   padding: 4px 10px 5px;
   border-bottom: 1px solid var(--border);
+  --row-bar-color: transparent;
+  --row-bar-width: 0px;
+  --row-surface: transparent;
+  --row-hover: transparent;
+  background-image:
+    linear-gradient(
+      to right,
+      var(--row-bar-color) 0 var(--row-bar-width),
+      var(--row-hover) var(--row-bar-width) 100%
+    ),
+    linear-gradient(to right, var(--row-surface) 0 100%);
+}
+
+.sidebar-workspace-header:hover,
+.sidebar-workspace-header:focus-within {
+  --row-hover: var(--hover);
 }
 
 .sidebar-workspace-header.selected {
-  background-color: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
+  --row-bar-color: var(--accent);
+  --row-bar-width: 3px;
+  --row-surface: var(--accent-soft);
 }
 
 .sidebar-workspace-header.active-folder {
-  background-color: color-mix(
+  --row-bar-color: var(--sidebar-folder-color);
+  --row-bar-width: 3px;
+  --row-surface: color-mix(
     in oklab,
     var(--sidebar-folder-color) 14%,
     transparent
   );
-  box-shadow: inset 3px 0 0 var(--sidebar-folder-color);
 }
 
 .sidebar-workspace-header.selected .sidebar-section-label {
@@ -405,8 +423,9 @@
 }
 
 .sidebar-workspace-trigger:hover {
-  background: var(--hover);
+  background: transparent;
   color: var(--text);
+  filter: none;
 }
 
 .sidebar-workspace-trigger:hover .sidebar-section-label {

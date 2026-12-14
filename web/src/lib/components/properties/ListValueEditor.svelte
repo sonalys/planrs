@@ -35,6 +35,16 @@
     users?: UserOption[];
     readOnly?: boolean;
     lockedItemType?: boolean;
+    showItemType?: boolean;
+    draftId?: string;
+    draftPlaceholder?: string;
+    draftAriaLabel?: string;
+    groupAriaLabel?: string;
+    addButtonLabel?: string;
+    minItems?: number;
+    minItemsError?: string;
+    unique?: boolean;
+    validateItems?: (nextItems: unknown[]) => string | null;
 
     commitInPlace?: boolean;
 
@@ -52,12 +62,25 @@
     users = [],
     readOnly = false,
     lockedItemType = false,
+    showItemType = true,
+    draftId,
+    draftPlaceholder,
+    draftAriaLabel = "New list item",
+    groupAriaLabel = "List items",
+    addButtonLabel = "Add item",
+    minItems = 0,
+    minItemsError = "Keep at least one item.",
+    unique = false,
+    validateItems,
     commitInPlace = false,
     ondone,
     oninvalid,
     loadReferenceTarget,
     onchange,
   }: Props = $props();
+
+  const listId = $props.id();
+  const detachedFormId = `${listId}-inputs`;
 
   const DRAFT_PLACEHOLDERS: Partial<Record<ListItemType, string>> = {
     url: "https://…",
@@ -161,6 +184,10 @@
     return listItemText(itemType, items[index]);
   }
 
+  function itemIdentity(value: unknown): string {
+    return listItemText(itemType, value).trim();
+  }
+
   function withItemText(
     index: number,
     input: HTMLInputElement,
@@ -197,6 +224,29 @@
     }
     const result = withItemText(index, input);
     if (!result) return false;
+    if (result.removed && result.values.length < minItems) {
+      input.value = itemText(index);
+      fail(`item-${index}`, input, minItemsError);
+      return false;
+    }
+    if (result.changed && !result.removed && unique) {
+      const nextId = itemIdentity(result.values[index]);
+      const duplicate = items.some(
+        (existing, at) => at !== index && itemIdentity(existing) === nextId,
+      );
+      if (duplicate) {
+        input.value = itemText(index);
+        dropError(`item-${index}`);
+        return true;
+      }
+    }
+    if (result.changed && validateItems) {
+      const problem = validateItems(result.values);
+      if (problem) {
+        fail(`item-${index}`, input, problem);
+        return false;
+      }
+    }
     dropError(`item-${index}`);
     if (!result.changed) return true;
     lastCommit = { input, raw: input.value };
@@ -221,6 +271,10 @@
   }
 
   function removeItem(index: number): void {
+    if (items.length <= minItems) {
+      fail(`item-${index}`, null, minItemsError);
+      return;
+    }
     const element = itemElements()[index];
     const field = element?.querySelector<HTMLInputElement>(
       "input.list-chip-input",
@@ -338,9 +392,31 @@
       fail("draft", draftInput, cause);
       return false;
     }
+    if (unique) {
+      const existing = new Set(items.map(itemIdentity));
+      parsed = parsed.filter((entry) => {
+        const id = itemIdentity(entry);
+        if (existing.has(id)) return false;
+        existing.add(id);
+        return true;
+      });
+      if (parsed.length === 0) {
+        dropError("draft");
+        draft = "";
+        return true;
+      }
+    }
+    const next = [...items, ...parsed];
+    if (validateItems) {
+      const problem = validateItems(next);
+      if (problem) {
+        fail("draft", draftInput, problem);
+        return false;
+      }
+    }
     dropError("draft");
     draft = "";
-    onchange([...items, ...parsed], itemType);
+    onchange(next, itemType);
     return true;
   }
 
@@ -383,9 +459,30 @@
     if (lines.length < 2) return;
     event.preventDefault();
     try {
-      const parsed = parseListItems(itemType, lines);
+      let parsed = parseListItems(itemType, lines);
+      if (unique) {
+        const existing = new Set(items.map(itemIdentity));
+        parsed = parsed.filter((entry) => {
+          const id = itemIdentity(entry);
+          if (existing.has(id)) return false;
+          existing.add(id);
+          return true;
+        });
+        if (parsed.length === 0) {
+          dropError("draft");
+          return;
+        }
+      }
+      const next = [...items, ...parsed];
+      if (validateItems) {
+        const problem = validateItems(next);
+        if (problem) {
+          fail("draft", draftInput, problem);
+          return;
+        }
+      }
       dropError("draft");
-      onchange([...items, ...parsed], itemType);
+      onchange(next, itemType);
     } catch (cause) {
       fail("draft", null, cause);
     }
@@ -458,7 +555,7 @@
   class="list-editor"
   class:read-only={readOnly}
   role="group"
-  aria-label="List items"
+  aria-label={groupAriaLabel}
   bind:this={root}
 >
     <div
@@ -507,6 +604,7 @@
           {@const text = listItemText(itemType, item)}
           <input
             type="text"
+            form={detachedFormId}
             class="list-chip-input"
             value={text}
             size={Math.max(2, text.length)}
@@ -538,6 +636,7 @@
             tabindex={textLike ? -1 : undefined}
             title="Remove item"
             aria-label={`Remove item ${index + 1}`}
+            disabled={items.length <= minItems}
             onclick={() => removeItem(index)}
           >
             <Icon name="close" size={10} />
@@ -552,12 +651,16 @@
           class:invalid={invalidField === "draft"}
         >
           <input
+            id={draftId}
             type="text"
+            form={detachedFormId}
             class="list-chip-draft-input"
             bind:this={draftInput}
             bind:value={draft}
-            placeholder={DRAFT_PLACEHOLDERS[itemType] ?? "Add item"}
-            aria-label="New list item"
+            placeholder={draftPlaceholder ??
+              DRAFT_PLACEHOLDERS[itemType] ??
+              "Add item"}
+            aria-label={draftAriaLabel}
             data-editor-start
             aria-invalid={invalidField === "draft" ? "true" : undefined}
             enterkeyhint="done"
@@ -586,8 +689,8 @@
       <button
         type="button"
         class="list-chip-add"
-        title="Add item"
-        aria-label="Add item"
+        title={addButtonLabel}
+        aria-label={addButtonLabel}
         bind:this={addButton}
         onclick={handleAdd}
       >
@@ -595,15 +698,17 @@
       </button>
     {/if}
   </div>
-  <div class="list-editor-meta">
-    <span aria-hidden="true">Items are</span>
-    <Select
-      ariaLabel="List item type"
-      value={itemType}
-      options={LIST_ITEM_TYPE_OPTIONS}
-      disabled={readOnly || lockedItemType}
-      onchange={(value) => changeItemType(value as ListItemType)}
-    />
-  </div>
+  {#if showItemType}
+    <div class="list-editor-meta">
+      <span aria-hidden="true">Items are</span>
+      <Select
+        ariaLabel="List item type"
+        value={itemType}
+        options={LIST_ITEM_TYPE_OPTIONS}
+        disabled={readOnly || lockedItemType}
+        onchange={(value) => changeItemType(value as ListItemType)}
+      />
+    </div>
+  {/if}
   {#if error}<p class="error small" role="alert">{error}</p>{/if}
 </div>
