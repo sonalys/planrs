@@ -4,6 +4,10 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use planrs_api::{
+    FolderPropertySchemaRecord, PropertySchemaEntry, is_standalone_workspace_page,
+    resolve_folder_property_schema, validate_properties_map_against_schema,
+};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
@@ -19,9 +23,16 @@ use crate::{
         RepositoryResult, ScheduledRun, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary,
         UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
-    services::planning::{
-        claim_clients, clone_properties, commented_members, learnt_schedule, next_scheduled_run,
-        plan_batch_document, reread_schedule, scheduled_automations, tagged_members,
+    services::{
+        planning::{
+            claim_clients, clone_properties, commented_members, learnt_schedule,
+            next_scheduled_run, plan_batch_document_with_schemas, reread_schedule,
+            scheduled_automations, tagged_members,
+        },
+        property_schemas::{
+            MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot,
+            validate_moved_index_folder,
+        },
     },
 };
 fn row_limit(limit: i64) -> usize {
@@ -322,8 +333,15 @@ struct DocumentReads {
     document_loads: AtomicUsize,
 }
 
+#[derive(Default)]
+struct MemoryPropertySchemas {
+    next_version: u64,
+    schemas: HashMap<String, FolderPropertySchemaRecord>,
+}
+
 pub struct InMemoryDocumentRepository {
     pub(super) documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
+    property_schemas: Mutex<MemoryPropertySchemas>,
     next_event_id: Mutex<i64>,
     reads: DocumentReads,
     panicking_runs: std::sync::Mutex<HashSet<String>>,
@@ -334,6 +352,7 @@ impl Default for InMemoryDocumentRepository {
     fn default() -> Self {
         Self {
             documents: Mutex::default(),
+            property_schemas: Mutex::default(),
             next_event_id: Mutex::default(),
             reads: DocumentReads::default(),
             panicking_runs: std::sync::Mutex::default(),
@@ -381,6 +400,54 @@ impl InMemoryDocumentRepository {
                 .and_then(Value::as_str)
                 .is_some()
     }
+
+    async fn validate_moved_workspace_index_folders(
+        &self,
+        documents: &HashMap<DocumentId, MemoryDocument>,
+        moved_folders: &[MovedIndexFolder],
+    ) -> RepositoryResult<()> {
+        if moved_folders.is_empty() {
+            return Ok(());
+        }
+        let records: Vec<FolderPropertySchemaRecord> = self
+            .property_schemas
+            .lock()
+            .await
+            .schemas
+            .values()
+            .cloned()
+            .collect();
+        for moved in moved_folders {
+            let mut all_keys = Vec::with_capacity(1 + moved.subtree_folder_keys.len());
+            all_keys.push(moved.moving_folder_key.trim().trim_matches('/').to_string());
+            for key in &moved.subtree_folder_keys {
+                let normalized = key.trim().trim_matches('/').to_string();
+                if !normalized.is_empty() && !all_keys.contains(&normalized) {
+                    all_keys.push(normalized);
+                }
+            }
+            let has_docs = documents.values().any(|doc| {
+                doc.deleted_at.is_none()
+                    && is_standalone_workspace_page(&doc.properties)
+                    && doc
+                        .properties
+                        .get("folder")
+                        .and_then(Value::as_str)
+                        .map(|raw| raw.trim().trim_matches('/'))
+                        .is_some_and(|folder| {
+                            all_keys.iter().any(|key| {
+                                folder == key
+                                    || folder
+                                        .strip_prefix(key.as_str())
+                                        .is_some_and(|rest| rest.starts_with('/'))
+                            })
+                        })
+            });
+            validate_moved_index_folder(moved, has_docs, &records)
+                .map_err(RepositoryError::InvalidUpdate)?;
+        }
+        Ok(())
+    }
     async fn store_change(
         &self,
         id: DocumentId,
@@ -390,6 +457,35 @@ impl InMemoryDocumentRepository {
         actor_id: UserId,
         delta: Vec<u8>,
     ) -> RepositoryResult<(UpdateOutcome, DateTime<Utc>, Value)> {
+        let properties_changed = crdt.take_properties_changed();
+        let projected = crdt
+            .get_properties()
+            .ok()
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)));
+        if properties_changed
+            && let Some(projected_map) = &projected
+            && is_standalone_workspace_page(&document.properties)
+            && let Some(folder) = document
+                .properties
+                .get("folder")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        {
+            let records: Vec<FolderPropertySchemaRecord> = self
+                .property_schemas
+                .lock()
+                .await
+                .schemas
+                .values()
+                .cloned()
+                .collect();
+            let resolved = resolve_folder_property_schema(folder, &records);
+            let schema = resolved.custom_effective_entries();
+            if !schema.is_empty() {
+                validate_properties_map_against_schema(projected_map, &schema)
+                    .map_err(RepositoryError::InvalidUpdate)?;
+            }
+        }
         let section_changes = crdt
             .take_section_changes()
             .into_iter()
@@ -402,11 +498,7 @@ impl InMemoryDocumentRepository {
                 })
             })
             .collect::<RepositoryResult<Vec<_>>>()?;
-        if let Some(projected) = crdt
-            .get_properties()
-            .ok()
-            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
-        {
+        if let Some(projected) = projected {
             let mut next = serde_json::Map::new();
             if let Value::Object(current) = &document.properties {
                 for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
@@ -643,7 +735,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mut results: Vec<DocumentSummary> = documents
             .iter()
             .filter(|(_, document)| document.deleted_at.is_none())
-            .filter(|(_, document)| planrs_api::is_standalone_workspace_page(&document.properties))
+            .filter(|(_, document)| is_standalone_workspace_page(&document.properties))
             .filter(|(_, document)| {
                 query.folder.as_deref().is_none_or(|folder| {
                     document.properties.get("folder").and_then(Value::as_str) == Some(folder)
@@ -807,7 +899,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
+        let is_workspace_index = document
+            .properties
+            .get("content_type")
+            .and_then(Value::as_str)
+            == Some("workspace-index");
         let mut crdt = document.restored(id, self.pages_by_id)?;
+        let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
         let (claims, delta) = {
             let decoded =
                 crate::crdt::decode_update(update).map_err(RepositoryError::from_update_error)?;
@@ -827,6 +925,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 last_event_id: document.last_event_id(),
             }));
         };
+        if let Some(before_folders) = before_index_folders {
+            let after_folders = index_folder_snapshot(&crdt);
+            let moved = diff_moved_index_folders(&before_folders, &after_folders);
+            self.validate_moved_workspace_index_folders(&documents, &moved)
+                .await?;
+        }
         let source_props = collect_live_source_props(&documents, None);
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
@@ -859,10 +963,16 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
+        let is_workspace_index = document
+            .properties
+            .get("content_type")
+            .and_then(Value::as_str)
+            == Some("workspace-index");
         let mut crdt = match document.live.take() {
             Some(crdt) => crdt,
             None => document.restored(id, self.pages_by_id)?,
         };
+        let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
         let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
             (Ok(()), Some(delta)) => delta,
             (Ok(()), None) => {
@@ -879,6 +989,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 return Err(RepositoryError::InvalidCommand(error.to_string()));
             }
         };
+        if let Some(before_folders) = before_index_folders {
+            let after_folders = index_folder_snapshot(&crdt);
+            let moved = diff_moved_index_folders(&before_folders, &after_folders);
+            self.validate_moved_workspace_index_folders(&documents, &moved)
+                .await?;
+        }
         let source_props = collect_live_source_props(&documents, None);
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
@@ -2018,6 +2134,92 @@ impl DocumentRepository for InMemoryDocumentRepository {
             })
             .collect())
     }
+
+    async fn list_folder_property_schemas(
+        &self,
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+        let store = self.property_schemas.lock().await;
+        let mut records: Vec<FolderPropertySchemaRecord> =
+            store.schemas.values().cloned().collect();
+        records.sort_by(|left, right| left.folder_key.cmp(&right.folder_key));
+        Ok(records)
+    }
+
+    async fn get_folder_property_schemas(
+        &self,
+        folder_keys: &[String],
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+        let store = self.property_schemas.lock().await;
+        let mut records: Vec<FolderPropertySchemaRecord> = folder_keys
+            .iter()
+            .filter_map(|key| store.schemas.get(key).cloned())
+            .collect();
+        records.sort_by(|left, right| left.folder_key.cmp(&right.folder_key));
+        Ok(records)
+    }
+
+    async fn list_descendant_folder_property_schemas(
+        &self,
+        folder_key: &str,
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+        let prefix = format!("{folder_key}/");
+        let store = self.property_schemas.lock().await;
+        let mut records: Vec<FolderPropertySchemaRecord> = store
+            .schemas
+            .values()
+            .filter(|record| record.folder_key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        records.sort_by(|left, right| left.folder_key.cmp(&right.folder_key));
+        Ok(records)
+    }
+
+    async fn upsert_folder_property_schema(
+        &self,
+        folder_key: &str,
+        entries: &[PropertySchemaEntry],
+        descendant_updates: &[(String, Vec<PropertySchemaEntry>)],
+    ) -> RepositoryResult<FolderPropertySchemaRecord> {
+        let mut store = self.property_schemas.lock().await;
+        store.next_version += 1;
+        let version = store.next_version;
+        let updated_at = Utc::now().to_rfc3339();
+        let saved = FolderPropertySchemaRecord {
+            folder_key: folder_key.to_string(),
+            entries: entries.to_vec(),
+            version,
+            updated_at: updated_at.clone(),
+        };
+        store.schemas.insert(folder_key.to_string(), saved.clone());
+        for (descendant_key, cleaned) in descendant_updates {
+            if let Some(existing) = store.schemas.get_mut(descendant_key) {
+                existing.entries.clone_from(cleaned);
+                existing.version = version;
+                existing.updated_at.clone_from(&updated_at);
+            }
+        }
+        Ok(saved)
+    }
+
+    async fn list_pages_in_folder_subtree(
+        &self,
+        folder_key: &str,
+    ) -> RepositoryResult<Vec<(DocumentId, String)>> {
+        let prefix = format!("{folder_key}/");
+        let documents = self.documents.lock().await;
+        let mut pages: Vec<(DocumentId, String)> = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .filter(|(_, document)| is_standalone_workspace_page(&document.properties))
+            .filter_map(|(id, document)| {
+                let folder = document.properties.get("folder").and_then(Value::as_str)?;
+                (folder == folder_key || folder.starts_with(&prefix))
+                    .then(|| (*id, folder.to_string()))
+            })
+            .collect();
+        pages.sort_by_key(|(id, _)| *id);
+        Ok(pages)
+    }
 }
 
 fn is_pending_blob(document: &MemoryDocument) -> bool {
@@ -2055,6 +2257,15 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
         entries: &[DocumentBatchEntry],
     ) -> Result<Vec<DocumentSummary>, DocumentBatchError> {
         let mut documents = self.documents.documents.lock().await;
+        let folder_schemas: Vec<FolderPropertySchemaRecord> = self
+            .documents
+            .property_schemas
+            .lock()
+            .await
+            .schemas
+            .values()
+            .cloned()
+            .collect();
         let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
         let mut positions = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
@@ -2062,21 +2273,27 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                 return Err(DocumentBatchError::IdTaken(entry.id));
             }
             let plan = match entry.source {
-                None => {
-                    plan_batch_document(index, entry, actor_id, None, self.documents.pages_by_id)?
-                }
+                None => plan_batch_document_with_schemas(
+                    index,
+                    entry,
+                    actor_id,
+                    None,
+                    self.documents.pages_by_id,
+                    &folder_schemas,
+                )?,
                 Some(source) => {
                     if let Some(position) = positions.get(&source) {
                         let earlier: &PlannedDocument = &planned[*position];
-                        plan_batch_document(
+                        plan_batch_document_with_schemas(
                             index,
                             entry,
                             actor_id,
                             Some(earlier.as_source()),
                             self.documents.pages_by_id,
+                            &folder_schemas,
                         )?
                     } else if let Some(stored) = documents.get(&source) {
-                        plan_batch_document(
+                        plan_batch_document_with_schemas(
                             index,
                             entry,
                             actor_id,
@@ -2086,6 +2303,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                                 first_author: stored.author_id,
                             }),
                             self.documents.pages_by_id,
+                            &folder_schemas,
                         )?
                     } else {
                         return Err(DocumentBatchError::SourceMissing(source));

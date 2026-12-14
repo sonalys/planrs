@@ -28,8 +28,44 @@ export const PROPERTY_TYPES = [
   'dict',
   'coordinates',
   'color',
+  'enum',
 ] as const
 export type PropertyType = (typeof PROPERTY_TYPES)[number]
+
+export interface PropertySchemaEntry {
+  name: string
+  type: PropertyType
+  item_type?: string | null
+  options?: string[] | null
+  default_value?: unknown
+}
+
+export interface EffectivePropertySchemaEntry {
+  name: string
+  type: PropertyType
+  item_type?: string | null
+  options?: string[] | null
+  default_value?: unknown
+  source_folder_key: string
+  inherited: boolean
+  structural: boolean
+}
+
+export interface FolderPropertySchemaRecord {
+  folder_key: string
+  version: number
+  entries: PropertySchemaEntry[]
+  updated_at: string
+}
+
+export interface ResolvedFolderPropertySchema {
+  folder_key: string
+  effective_version: number
+  own_version: number
+  inherited: EffectivePropertySchemaEntry[]
+  own: PropertySchemaEntry[]
+  effective: EffectivePropertySchemaEntry[]
+}
 
 export interface LinkValue {
   href: string

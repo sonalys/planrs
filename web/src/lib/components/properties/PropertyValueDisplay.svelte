@@ -99,7 +99,8 @@
     | "list"
     | "dict"
     | "coordinates"
-    | "color";
+    | "color"
+    | "enum";
 
   const PROPERTY_TYPES: PropertyType[] = [
     "string",
@@ -114,6 +115,7 @@
     "dict",
     "coordinates",
     "color",
+    "enum",
   ];
 
   function entryOf(input: unknown): {
@@ -431,6 +433,12 @@
       ></span>
       <span>{swatchColor(input)}</span>
     </span>
+  {:else if type === "enum"}
+    {#if isEmpty(input)}
+      <span class="muted">—</span>
+    {:else}
+      <span class="property-enum-badge">{scalarText(type, input)}</span>
+    {/if}
   {:else}
     <span class:muted={isEmpty(input)}>{scalarText(type, input) || "—"}</span>
   {/if}

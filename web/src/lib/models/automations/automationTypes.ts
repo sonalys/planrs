@@ -303,6 +303,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   dict: 'dictionary',
   coordinates: 'place',
   color: 'colour',
+  enum: 'enum',
 }
 
 export function storedValueType(stored: unknown): ValueType {

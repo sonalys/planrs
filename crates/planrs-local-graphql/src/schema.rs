@@ -7,8 +7,9 @@ use serde_json::json;
 use crate::db::{LocalDatabase, normalize_folder_key};
 use crate::{
     AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
-    DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
-    LocalUploadedBlobMeta, PluginCatalog, RelationInput, ThemeCatalog, UploadedBlobInput,
+    DocumentAutomationStatus, DocumentInput, DocumentPage, FolderPropertySchema,
+    FolderPropertySchemaInput, GroupSummary, GroupSummaryInput, LocalUploadedBlobMeta,
+    PluginCatalog, RelationInput, ResolvedFolderPropertySchema, ThemeCatalog, UploadedBlobInput,
     UploadedBlobPage, UserActivityPage, UserAppearance, UserFavorite, UserFavoriteInput,
     UserViewPreference, UserViewPreferenceInput,
 };
@@ -224,6 +225,21 @@ impl Query {
         let mut database = lock_database(context)?;
         database
             .user_documents(&user_id, before.as_deref(), limit)
+            .map_err(field_error)
+    }
+
+    fn folder_property_schemas(context: &Context) -> FieldResult<Vec<FolderPropertySchema>> {
+        let mut database = lock_database(context)?;
+        database.folder_property_schemas().map_err(field_error)
+    }
+
+    fn folder_property_schema(
+        context: &Context,
+        folder_key: String,
+    ) -> FieldResult<ResolvedFolderPropertySchema> {
+        let mut database = lock_database(context)?;
+        database
+            .folder_property_schema(&folder_key)
             .map_err(field_error)
     }
 
@@ -484,6 +500,28 @@ impl Mutation {
         let mut database = lock_database(context)?;
         database
             .prune_caches(keep.as_ref(), &deleted)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn replace_folder_property_schemas(
+        context: &Context,
+        schemas: Vec<FolderPropertySchemaInput>,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .replace_folder_property_schemas(schemas)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn upsert_folder_property_schema(
+        context: &Context,
+        schema: FolderPropertySchemaInput,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .upsert_folder_property_schema(schema)
             .map_err(field_error)?;
         Ok(true)
     }

@@ -680,6 +680,17 @@ export function canCreateFolderKey(key: string | null | undefined): boolean {
   }
 }
 
+export function canWriteFolderKey(key: string | null | undefined): boolean {
+  if (!key || !isUuidFolderPath(key)) return false
+  const control = folderAccessControl
+  if (!control) return false
+  try {
+    return control.canWriteFolder(key)
+  } catch {
+    return false
+  }
+}
+
 export function canCreateInPageFolder(pageId: DocumentId): boolean {
   const folder = documentSummary(pageId)?.properties.folder
   if (typeof folder !== 'string') return authState.isAdmin

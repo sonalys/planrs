@@ -19,6 +19,10 @@ import {
   applyPropertyPatch,
   STRUCTURAL_PROPERTY_KEYS,
 } from '@/lib/models/page/properties'
+import {
+  formatSchemaEntryType,
+  propertyValueMatchesSchemaEntry,
+} from '@/lib/models/workspace/propertySchemas'
 import type { DocumentSummary } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { requireLocalWrite } from '@/lib/app/core/access.svelte'
@@ -173,11 +177,23 @@ export async function savePropertyValue(
   key: string,
   value: unknown,
 ): Promise<boolean> {
-  if (!pageDocumentState.readsById) return savePageProperties({ [key]: value })
+  if (!pageDocumentState.readsById) {
+    const enforced = pagePropertiesState.pageSchemaByName.get(key)
+    if (enforced && !propertyValueMatchesSchemaEntry(value, enforced)) {
+      noticesState.editorError = `Property "${enforced.name}" must match ${formatSchemaEntryType(enforced)}.`
+      return false
+    }
+    return savePageProperties({ [key]: value })
+  }
   const current = pagePropertiesState.userPageProperties.find(
     (property) => property.key === key,
   )
   if (!current) return false
+  const enforced = pagePropertiesState.pageSchemaByName.get(current.name)
+  if (enforced && !propertyValueMatchesSchemaEntry(value, enforced)) {
+    noticesState.editorError = `Property "${enforced.name}" must match ${formatSchemaEntryType(enforced)}.`
+    return false
+  }
   if (sameValue(current.value, value)) return true
   const pageId = routingState.selectedId
   try {
@@ -226,6 +242,16 @@ export function renameOpenPagePropertyById(
 }
 
 export async function removeOpenPageProperty(key: string): Promise<void> {
+  const currentName =
+    pagePropertiesState.userPageProperties.find(
+      (property) => property.key === key,
+    )?.name ?? key
+  const enforced = pagePropertiesState.pageSchemaByName.get(currentName)
+  if (enforced) {
+    throw new Error(
+      `Property "${enforced.name}" is enforced by the directory schema and cannot be deleted.`,
+    )
+  }
   if (pageDocumentState.readsById) {
     writeOpenPageById((crdt) => removePropertyById(crdt, key))
     return

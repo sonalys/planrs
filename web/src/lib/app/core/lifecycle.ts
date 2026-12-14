@@ -47,6 +47,7 @@ export interface CoreLifecycleHooks {
   ) => Array<{ id: DocumentId; label: string }>
   openFolder: (folder: ResolvedFolder) => void
   resolvePageTree: (force?: boolean) => Promise<void>
+  refreshPropertySchemas: () => Promise<void>
   onFavoritesSynced: (favorites: UserFavorite[]) => void
   onViewPreferenceSynced: (preference: UserViewPreference) => void
 
@@ -114,6 +115,7 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   getFolderDocuments: () => [],
   openFolder: () => {},
   resolvePageTree: async () => {},
+  refreshPropertySchemas: async () => {},
   onFavoritesSynced: () => {},
   onViewPreferenceSynced: () => {},
 

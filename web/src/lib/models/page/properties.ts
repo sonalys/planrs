@@ -3,12 +3,34 @@ import { PROPERTY_TYPES, type PropertyType } from '@/lib/models/types'
 
 export type { PropertyType }
 
-export const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
+const PROPERTY_TYPE_LABELS: Record<PropertyType, string> = {
+  string: 'String',
+  url: 'URL',
+  reference: 'Reference',
+  user: 'User',
+  integer: 'Integer',
+  float: 'Float',
+  boolean: 'Boolean',
+  date: 'Date',
+  list: 'List',
+  dict: 'Dictionary',
+  coordinates: 'Coordinates',
+  color: 'Color',
+  enum: 'Enum',
+}
+
+export function propertyTypeLabel(type: string): string {
+  return (PROPERTY_TYPE_LABELS as Record<string, string>)[type] ?? type
+}
+
+export const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.filter(
+  (type) => type !== 'enum',
+).map((type) => ({
   value: type,
-  label: type,
+  label: propertyTypeLabel(type),
 }))
 
-const LIST_ITEM_TYPES = [
+export const LIST_ITEM_TYPES = [
   'string',
   'url',
   'reference',
@@ -177,6 +199,7 @@ export function isColorValue(value: unknown): value is string {
 export function parsePropertyValue(type: PropertyType, raw: string): unknown {
   const text = raw.trim()
   if (type === 'string') return raw
+  if (type === 'enum') return text
   if (type === 'color') {
     if (text === '') return ''
     const color = normalizeColor(text)
@@ -359,7 +382,7 @@ export function nestedPropertyPaths(
 }
 
 export function tableColumnType(value: string): PropertyType {
-  return (PROPERTY_TYPES as readonly string[]).includes(value)
+  return PROPERTY_TYPE_OPTIONS.some((option) => option.value === value)
     ? (value as PropertyType)
     : 'string'
 }

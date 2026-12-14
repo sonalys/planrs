@@ -6,14 +6,18 @@
   import ColorField from "@/lib/components/forms/ColorField.svelte";
   import Select from "@/lib/components/forms/Select.svelte";
   import type { DocumentId, UserId } from "@/lib/models/ids";
+  import { WORKSPACE_FOLDER_KEY } from "@/lib/models/ids";
   import {
     newPropertyProblem,
     PROPERTY_TYPE_OPTIONS,
     propertyEntry,
     propertyRowLabels,
+    propertyTypeLabel,
     type NewPropertyProblem,
     type PropertyType,
   } from "@/lib/models/page/properties";
+  import type { EffectivePropertySchemaEntry } from "@/lib/models/types";
+  import { formatSchemaEntryType } from "@/lib/models/workspace/propertySchemas";
   import type { ReferenceTargetDetails } from "@/lib/models/page/referencePicker";
   import { isImeEnter } from "@/lib/utils/keyboard";
 
@@ -40,6 +44,8 @@
 
   interface Props {
     properties: PanelProperty[];
+    schemaByName?: ReadonlyMap<string, EffectivePropertySchemaEntry>;
+    folderNameByKey?: (key: string) => string | null;
     pageCanWrite: boolean;
     propertiesOpen: boolean;
     editingProperty: string | null;
@@ -89,6 +95,8 @@
 
   let {
     properties,
+    schemaByName,
+    folderNameByKey,
     pageCanWrite,
     propertiesOpen,
     editingProperty,
@@ -120,6 +128,13 @@
   }: Props = $props();
 
   const rowLabels = $derived(propertyRowLabels(properties));
+
+  function schemaSourceLabel(entry: EffectivePropertySchemaEntry): string {
+    if (entry.source_folder_key === WORKSPACE_FOLDER_KEY) {
+      return folderNameByKey?.(WORKSPACE_FOLDER_KEY) ?? "Workspace";
+    }
+    return folderNameByKey?.(entry.source_folder_key) ?? entry.source_folder_key;
+  }
 
   let section = $state<HTMLElement | null>(null);
   let newNameInput = $state<HTMLInputElement | null>(null);
@@ -279,8 +294,13 @@
       <tbody>
         {#each properties as { key, name, value, unnamed } (key)}
           {@const entry = propertyEntry(value)}
-                    {@const label = rowLabels.get(key) ?? name}
-                    <tr
+          {@const label = rowLabels.get(key) ?? name}
+          {@const enforced = schemaByName?.get(name)}
+          {@const locked = enforced !== undefined}
+          {@const lockTitle = enforced
+            ? `Enforced by ${schemaSourceLabel(enforced)}`
+            : undefined}
+          <tr
             data-property-row={key}
             data-property-stop
             tabindex="-1"
@@ -290,12 +310,13 @@
             class:property-editing={editingProperty === key}
             class:property-row-editable={pageCanWrite &&
               editingProperty !== key}
+            class:property-row-locked={locked}
             onclick={(event) => beginPropertyRowEdit(event, key)}
             onfocusout={(event) => handleRowFocusOut(event, key)}
             onkeydown={(event) => handleRowKeydown(event, key)}
           >
             <td data-property-name-cell>
-              {#if editingProperty === key && pageCanWrite}
+              {#if editingProperty === key && pageCanWrite && !locked}
                 <input
                   class="property-name-input"
                   data-property-name-input={key}
@@ -332,6 +353,13 @@
               {:else}
                 {#if unnamed}
                   <span class="property-unnamed muted">{label}</span>
+                {:else if locked}
+                  <span class="property-name-locked" title={lockTitle}>
+                    <code title={name}>{name}</code>
+                    <span class="property-schema-lock" aria-label={lockTitle}>
+                      <Icon name="lock" size={11} />
+                    </span>
+                  </span>
                 {:else}
                   <code title={name}>{name}</code>
                 {/if}
@@ -342,7 +370,7 @@
                 <span class="property-type-reserve" aria-hidden="true">
                   {PROPERTY_TYPE_RESERVE}
                 </span>
-                {#if editingProperty === key && pageCanWrite}
+                {#if editingProperty === key && pageCanWrite && !locked}
                   <Select
                     ariaLabel={`Type of ${label}`}
                     value={entry.type}
@@ -350,9 +378,18 @@
                     onchange={(value) =>
                       void changePropertyType(key, value as PropertyType)}
                   />
+                {:else if enforced}
+                  {@const schemaTypeLabel = formatSchemaEntryType(enforced)}
+                  <span
+                    class="property-type-label property-type-locked"
+                    title={schemaTypeLabel}
+                  >
+                    {schemaTypeLabel}
+                  </span>
                 {:else}
-                  <span class="property-type-label" title={entry.type}>
-                    {entry.type}
+                  {@const typeLabel = propertyTypeLabel(entry.type)}
+                  <span class="property-type-label" title={typeLabel}>
+                    {typeLabel}
                   </span>
                 {/if}
               </span>
@@ -366,6 +403,8 @@
                     users={propertyUserOptions}
                     readOnly={!pageCanWrite}
                     showType={false}
+                    lockedItemType={enforced?.type === "list"}
+                    enumOptions={enforced?.options ?? undefined}
                     commitInPlace
                     linkDisplayToggle
                     ondone={() => void closePropertyEdit(key)}
@@ -398,16 +437,27 @@
             </td>
             <td>
               {#if editingProperty === key && pageCanWrite}
-                <button
-                  class="row-action property-row-delete"
-                  title={`Delete property ${label}`}
-                  aria-label={`Delete property ${label}`}
-                  onclick={() => confirmRemovePageProperty(key)}
-                >
-                  <Icon name="trash" />
-                </button>
+                {#if locked}
+                  <span
+                    class="row-action property-row-lock-indicator"
+                    title={lockTitle}
+                  >
+                    <Icon name="lock" size={12} />
+                  </span>
+                {:else}
+                  <button
+                    type="button"
+                    class="row-action property-row-delete"
+                    title={`Delete property ${label}`}
+                    aria-label={`Delete property ${label}`}
+                    onclick={() => confirmRemovePageProperty(key)}
+                  >
+                    <Icon name="trash" />
+                  </button>
+                {/if}
               {:else if pageCanWrite}
                 <button
+                  type="button"
                   class="row-action property-row-edit"
                   title={`Edit ${label}`}
                   aria-label={`Edit ${label}`}

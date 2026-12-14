@@ -13,8 +13,12 @@ import {
 import {
   errorText,
   parseSnapshot,
+  propertySchemaVersions,
   readsPropertiesById,
+  setPropertySchemaContext,
+  skimPropertySchemaVersions,
   takeAutomationTracesChanged,
+  validateIncomingUpdateWithSchema,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type {
@@ -63,6 +67,16 @@ import {
   recordOfflineAccess,
 } from '@/lib/app/core/offline.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
+import {
+  customEffectiveEntries,
+  effectiveSchemaVersionFor,
+} from '@/lib/models/workspace/propertySchemas'
+import {
+  ensureFolderPropertySchemaVersion,
+  loadFolderPropertySchemas,
+  propertySchemasState,
+  resolvedSchemaForFolder,
+} from '@/lib/app/workspace/propertySchemas.svelte'
 import { arrangeState } from './arrange.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { endChecklistDrag } from './checklistReorder.svelte'
@@ -153,6 +167,101 @@ let loadedToken = -1
 
 let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
 let pendingReset: { token: number; state: Uint8Array } | null = null
+const incomingUpdateQueues = new Map<number, Promise<void>>()
+
+function selectedPageFolderKey(id = routingState.selectedId): string | null {
+  if (!id) return null
+  const summary = documentSummary(id)
+  const props = summary?.properties
+  if (!props || props.content_type !== 'page') return null
+  if (typeof props.parent === 'string' && props.parent.trim() !== '') return null
+  const folder = typeof props.folder === 'string' ? props.folder.trim() : ''
+  return folder === '' ? null : folder
+}
+
+function syncOpenPagePropertySchemaContext(): void {
+  const crdt = pageDocumentState.crdt
+  if (!crdt) return
+  const folderKey = selectedPageFolderKey()
+  if (!folderKey) {
+    setPropertySchemaContext(crdt, null, 0)
+    return
+  }
+  const version = effectiveSchemaVersionFor(
+    folderKey,
+    propertySchemasState.records,
+  )
+  setPropertySchemaContext(crdt, folderKey, version)
+}
+
+function staleSchemaPairs(
+  pairs: ReadonlyArray<readonly [string, number]>,
+): Array<[string, number]> {
+  return pairs
+    .filter(
+      ([folderKey, version]) =>
+        version >
+        effectiveSchemaVersionFor(folderKey, propertySchemasState.records),
+    )
+    .map(([folderKey, version]) => [folderKey, version])
+}
+
+async function ensureParentSchemasForPairs(
+  pairs: ReadonlyArray<readonly [string, number]>,
+): Promise<void> {
+  if (!connectionState.networkOnline) return
+  for (const [folderKey, version] of pairs) {
+    await ensureFolderPropertySchemaVersion(folderKey, version)
+  }
+}
+
+function validateAndApplyIncomingUpdate(
+  update: Uint8Array,
+  event: DocumentEventMessage | null,
+  token: number,
+): void {
+  if (token !== connectToken || loadedToken !== token || !pageDocumentState.crdt) {
+    return
+  }
+  const crdt = pageDocumentState.crdt
+  const pageFolder = selectedPageFolderKey()
+  if (pageFolder) {
+    const customEntries = customEffectiveEntries(
+      resolvedSchemaForFolder(pageFolder),
+    )
+    if (customEntries.length > 0) {
+      try {
+        validateIncomingUpdateWithSchema(crdt, update, customEntries)
+      } catch {
+        if (connectionState.networkOnline) {
+          void loadFolderPropertySchemas(true)
+        }
+        schedulePageMetaRefresh()
+      }
+    }
+  }
+  try {
+    if (pageDocumentState.collabDoc)
+      Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
+    const structural = crdt.mergeTrustedUpdate(update)
+    const tracesChanged = takeAutomationTracesChanged(crdt)
+    if (event) {
+      if (event.resync) {
+        schedulePageMetaRefresh()
+      } else {
+        applySubscriptionActivity(event)
+      }
+    } else {
+      schedulePageMetaRefresh()
+    }
+    if (tracesChanged) pageDocumentState.tracesVersion += 1
+    if (structural || event?.resync) scheduleSnapshotRefresh()
+    touchSelectedDocument()
+    if (event?.resync) showNotice('Full state resynced.')
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+  }
+}
 
 function resetPage(
   state: Uint8Array,
@@ -160,6 +269,7 @@ function resetPage(
   pageSocket: DocumentSocket,
 ): void {
   if (token !== connectToken) return
+  incomingUpdateQueues.delete(token)
   discardCollabUpdates()
   cancelMentionReconcile()
   if (pageTitleState.titleSaveTimer) {
@@ -178,6 +288,15 @@ function resetPage(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
     pageDocumentState.crdt = nextDocument
+    syncOpenPagePropertySchemaContext()
+    const stale = staleSchemaPairs(
+      Object.entries(propertySchemaVersions(nextDocument)),
+    )
+    if (stale.length > 0) {
+      void ensureParentSchemasForPairs(stale).then(() => {
+        if (token === connectToken) syncOpenPagePropertySchemaContext()
+      })
+    }
     createCollaboration(state, token, pageSocket)
     refreshSnapshot()
     takeAutomationTracesChanged(nextDocument)
@@ -284,29 +403,31 @@ function makeHandlers(token: number) {
         earlyUpdates.push({ token, update })
         return
       }
+      let paired: Array<[string, number]> = []
       try {
-        if (pageDocumentState.collabDoc)
-          Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
-        const structural = pageDocumentState.crdt.mergeTrustedUpdate(update)
-        const tracesChanged = takeAutomationTracesChanged(
-          pageDocumentState.crdt,
-        )
-        if (event) {
-          if (event.resync) {
-            schedulePageMetaRefresh()
-          } else {
-            applySubscriptionActivity(event)
-          }
-        } else {
-          schedulePageMetaRefresh()
-        }
-        if (tracesChanged) pageDocumentState.tracesVersion += 1
-        if (structural || event?.resync) scheduleSnapshotRefresh()
-        touchSelectedDocument()
-        if (event?.resync) showNotice('Full state resynced.')
-      } catch (error) {
-        noticesState.editorError = errorText(error)
+        paired = skimPropertySchemaVersions(update)
+      } catch {}
+      const stale = staleSchemaPairs(paired)
+      const previous = incomingUpdateQueues.get(token)
+      if (stale.length === 0 && !previous) {
+        validateAndApplyIncomingUpdate(update, event, token)
+        return
       }
+      const next = (previous ?? Promise.resolve()).then(async () => {
+        if (token !== connectToken) return
+        if (stale.length > 0) {
+          await ensureParentSchemasForPairs(stale)
+          if (token !== connectToken) return
+          syncOpenPagePropertySchemaContext()
+        }
+        validateAndApplyIncomingUpdate(update, event, token)
+      })
+      incomingUpdateQueues.set(token, next)
+      void next.finally(() => {
+        if (incomingUpdateQueues.get(token) === next) {
+          incomingUpdateQueues.delete(token)
+        }
+      })
     },
     onReset(state: Uint8Array) {
       if (token !== connectToken) return
@@ -436,6 +557,15 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
     pageDocumentState.crdt = nextDocument
+    syncOpenPagePropertySchemaContext()
+    const stale = staleSchemaPairs(
+      Object.entries(propertySchemaVersions(nextDocument)),
+    )
+    if (stale.length > 0) {
+      await ensureParentSchemasForPairs(stale)
+      if (token !== connectToken) return
+      syncOpenPagePropertySchemaContext()
+    }
     accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
     createCollaboration(initial, token, nextSocket)
     pageDocumentState.initialLoaded = true
@@ -472,9 +602,16 @@ function declareOpenPageFromRow(): void {
 
 export function watchOpenPageRow(): void {
   const id = routingState.selectedId
-  void (id ? documentSummary(id)?.properties.content_type : undefined)
+  const summary = id ? documentSummary(id) : undefined
+  void summary?.properties.content_type
+  void summary?.properties.folder
+  void summary?.properties.parent
   void pageDocumentState.initialLoaded
-  untrack(declareOpenPageFromRow)
+  void propertySchemasState.records
+  untrack(() => {
+    declareOpenPageFromRow()
+    syncOpenPagePropertySchemaContext()
+  })
 }
 
 export function refreshSnapshot(): void {
@@ -662,6 +799,7 @@ export function closeSelectedPage(): void {
   pageDocumentState.socket?.close()
   pageDocumentState.socket = null
   connectToken += 1
+  incomingUpdateQueues.clear()
   if (closedId && offlinePolicyFor(closedId) === 'excluded') {
     void forgetSyncedDocument(closedId)
   }

@@ -17,7 +17,7 @@ use crate::{
         DocumentId, DocumentSummary, PlannedDocument, RepositoryError, RepositoryResult, SubjectId,
         UserId,
     },
-    services::planning::{learnt_schedule, plan_batch_document},
+    services::planning::{learnt_schedule, plan_batch_document_with_schemas},
 };
 
 impl From<CopyError> for RepositoryError {
@@ -409,6 +409,25 @@ impl DocumentBatchWriter for PostgresRepository {
         stored_source_ids.sort_unstable();
         stored_source_ids.dedup();
         let stored_sources = load_batch_sources(&mut transaction, &stored_source_ids).await?;
+        let mut schema_key_set = HashSet::new();
+        for entry in entries {
+            if let Some(folder) = entry.properties.get("folder").and_then(Value::as_str) {
+                for ancestor in planrs_api::folder_ancestors_chain(folder) {
+                    schema_key_set.insert(ancestor);
+                }
+            }
+        }
+        for source in stored_sources.values() {
+            if let Some(folder) = source.properties.get("folder").and_then(Value::as_str) {
+                for ancestor in planrs_api::folder_ancestors_chain(folder) {
+                    schema_key_set.insert(ancestor);
+                }
+            }
+        }
+        let schema_keys: Vec<String> = schema_key_set.into_iter().collect();
+        let folder_schemas =
+            super::documents::load_folder_property_schemas_in_tx(&mut transaction, &schema_keys)
+                .await?;
         let ids = entries
             .iter()
             .map(|entry| entry.id.as_uuid())
@@ -434,7 +453,14 @@ impl DocumentBatchWriter for PostgresRepository {
         let mut positions = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
             let plan = match entry.source {
-                None => plan_batch_document(index, entry, actor_id, None, self.pages_by_id)?,
+                None => plan_batch_document_with_schemas(
+                    index,
+                    entry,
+                    actor_id,
+                    None,
+                    self.pages_by_id,
+                    &folder_schemas,
+                )?,
                 Some(source) => {
                     let source = match positions.get(&source) {
                         Some(position) => {
@@ -446,7 +472,14 @@ impl DocumentBatchWriter for PostgresRepository {
                             .ok_or(DocumentBatchError::SourceMissing(source))?
                             .as_source(),
                     };
-                    plan_batch_document(index, entry, actor_id, Some(source), self.pages_by_id)?
+                    plan_batch_document_with_schemas(
+                        index,
+                        entry,
+                        actor_id,
+                        Some(source),
+                        self.pages_by_id,
+                        &folder_schemas,
+                    )?
                 }
             };
             if taken.contains(&entry.id.as_uuid()) || positions.contains_key(&entry.id) {

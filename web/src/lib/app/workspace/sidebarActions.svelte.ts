@@ -7,6 +7,7 @@ import {
   forgetPages,
   moveFolders,
   removeFolders,
+  updateFolder,
 } from '@/lib/collab/indexDocument'
 import {
   findFolderById,
@@ -24,6 +25,14 @@ import {
   isCollectionNode,
   removedFolderKeys,
 } from '@/lib/models/workspace/indexTree'
+import {
+  rebaseFolderSubtreeKeys,
+  validateFolderMoveCompatibility,
+} from '@/lib/models/workspace/propertySchemas'
+import {
+  canWriteFolderKey,
+  canWriteReference,
+} from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
@@ -31,6 +40,7 @@ import { pageTitle } from '@/lib/app/core/documents.svelte'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import { updateDocumentProperties } from '@/lib/app/page/pageProperties.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
+import { propertySchemasState } from './propertySchemas.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { deletePageIds, trashPageById, trashPagesByIds } from './trash.svelte'
 import {
@@ -288,6 +298,16 @@ export async function movePagesToFolder(
   ) {
     return
   }
+  const targetFolderKey = target.filter.folder
+  if (!canWriteFolderKey(targetFolderKey)) {
+    noticesState.editorError = `You do not have write access to ${target.name}.`
+    return
+  }
+  if (pageIds.some((pageId) => !canWriteReference(pageId))) {
+    noticesState.editorError =
+      'You need write access to every page being moved.'
+    return
+  }
   sidebarActionsState.bulkBusy = true
   noticesState.editorError = ''
   const leaving = pageIds.filter(
@@ -326,6 +346,109 @@ export async function movePagesToFolder(
   }
 }
 
+function parentFolderKeyByBlockId(
+  folders: readonly ResolvedFolder[],
+): Map<string, string | null> {
+  const parents = new Map<string, string | null>()
+  const visit = (
+    nodes: readonly ResolvedFolder[],
+    parentKey: string | null,
+  ): void => {
+    for (const node of nodes) {
+      parents.set(node.blockId, parentKey)
+      if (!isCollectionNode(node)) {
+        visit(node.children, node.filter.folder ?? parentKey)
+      }
+    }
+  }
+  visit(folders, null)
+  return parents
+}
+
+export async function executeFolderMove(
+  movingFolders: readonly ShownFolder[],
+  targetParent: ResolvedFolder | null,
+  targetParentBlockId: string | null,
+  beforeBlockId: string | null,
+): Promise<boolean> {
+  if (movingFolders.length === 0) return false
+  const oldParents = parentFolderKeyByBlockId(workspaceIndexState.pageTree)
+  const targetParentKey =
+    targetParent?.filter.folder ??
+    findWorkspaceRootFolder(workspaceIndexState.pageTree)?.filter.folder ??
+    WORKSPACE_FOLDER_KEY
+  const check = validateFolderMoveCompatibility(
+    movingFolders,
+    oldParents,
+    targetParentKey,
+    propertySchemasState.records,
+  )
+  if (!check.ok) {
+    noticesState.editorError = check.error
+    return false
+  }
+  const normalizedTarget = targetParentKey.trim().replace(/^\/+|\/+$/g, '')
+  const reparenting = movingFolders.filter((folder) => {
+    if (isCollectionNode(folder)) return false
+    const oldParent =
+      (oldParents.get(folder.blockId) ?? WORKSPACE_FOLDER_KEY)
+        .trim()
+        .replace(/^\/+|\/+$/g, '') || WORKSPACE_FOLDER_KEY
+    return oldParent !== normalizedTarget
+  })
+
+  const blockUpdates: Array<{
+    blockId: string
+    filter: Record<string, string>
+  }> = []
+  const pageMoves: Array<{ pageId: DocumentId; folderKey: string }> = []
+  for (const folder of reparenting) {
+    const plan = rebaseFolderSubtreeKeys(folder, targetParentKey)
+    if (!plan.ok) {
+      noticesState.editorError = plan.error
+      return false
+    }
+    blockUpdates.push(...plan.plan.blockUpdates)
+    pageMoves.push(...plan.plan.pageMoves)
+  }
+
+  if (pageMoves.length > 0) {
+    if (!canWriteFolderKey(targetParentKey)) {
+      noticesState.editorError = `You do not have write access to ${targetParent?.name ?? 'the target folder'}.`
+      return false
+    }
+    if (pageMoves.some(({ pageId }) => !canWriteReference(pageId))) {
+      noticesState.editorError =
+        'You need write access to every page inside the folder being moved.'
+      return false
+    }
+    sidebarActionsState.bulkBusy = true
+    noticesState.editorError = ''
+    try {
+      for (const { pageId, folderKey } of pageMoves) {
+        await updateDocumentProperties(pageId, { folder: folderKey })
+      }
+    } catch (error) {
+      noticesState.editorError = errorText(error)
+      return false
+    } finally {
+      sidebarActionsState.bulkBusy = false
+    }
+  }
+
+  const movingBlockIds = movingFolders.map((folder) => folder.blockId)
+  const saved = await writeIndex((document) => [
+    ...moveFolders(document, movingBlockIds, targetParentBlockId, beforeBlockId),
+    ...blockUpdates.flatMap(({ blockId, filter }) =>
+      updateFolder(document, blockId, { filter }),
+    ),
+  ])
+  if (saved && pageMoves.length > 0) {
+    await resolvePageTree()
+  }
+  return saved
+}
+
 export async function moveFoldersToFolder(
   folderIds: string[],
   targetId: string,
@@ -338,14 +461,13 @@ export async function moveFoldersToFolder(
   const target = findFolderById(workspaceIndexState.pageTree, targetId)
   if (!target?.blockId || isCollectionNode(target)) return
   const targetBlockId = target.blockId
-  const moving = shownFoldersAt(ids).map((folder) => folder.blockId)
-  sidebarSelectionState.selectedFolderIds = []
-  sidebarSelectionState.folderSelectionAnchorId = null
-  const saved = await writeIndex((document) =>
-    moveFolders(document, moving, targetBlockId, null),
-  )
+  const moving = shownFoldersAt(ids)
+  if (moving.length === 0) return
+  const saved = await executeFolderMove(moving, target, targetBlockId, null)
   if (saved) {
-    showNotice(`Moved ${ids.length} folder${ids.length === 1 ? '' : 's'}.`)
+    sidebarSelectionState.selectedFolderIds = []
+    sidebarSelectionState.folderSelectionAnchorId = null
+    showNotice(`Moved ${moving.length} folder${moving.length === 1 ? '' : 's'}.`)
   }
 }
 
@@ -364,32 +486,31 @@ export async function moveFoldersToRoot(folderIds: string[]): Promise<void> {
           !workspaceRoot.id.startsWith(`${id}.`) &&
           !directChildIds.has(id),
       ),
-    ).map((folder) => folder.blockId)
+    )
     const moved = moving.length
     if (moved === 0) return
-    sidebarSelectionState.selectedFolderIds = []
-    sidebarSelectionState.folderSelectionAnchorId = null
-    const saved = await writeIndex((document) =>
-      moveFolders(document, moving, workspaceRoot.blockId, null),
+    const saved = await executeFolderMove(
+      moving,
+      workspaceRoot,
+      workspaceRoot.blockId,
+      null,
     )
     if (saved) {
+      sidebarSelectionState.selectedFolderIds = []
+      sidebarSelectionState.folderSelectionAnchorId = null
       showNotice(
         `Moved ${moved} folder${moved === 1 ? '' : 's'} to ${workspaceRoot.name}.`,
       )
     }
     return
   }
-  const moving = shownFoldersAt(ids.filter((id) => id.includes('.'))).map(
-    (folder) => folder.blockId,
-  )
+  const moving = shownFoldersAt(ids.filter((id) => id.includes('.')))
   const moved = moving.length
   if (moved === 0) return
-  sidebarSelectionState.selectedFolderIds = []
-  sidebarSelectionState.folderSelectionAnchorId = null
-  const saved = await writeIndex((document) =>
-    moveFolders(document, moving, null, null),
-  )
+  const saved = await executeFolderMove(moving, null, null, null)
   if (saved) {
+    sidebarSelectionState.selectedFolderIds = []
+    sidebarSelectionState.folderSelectionAnchorId = null
     showNotice(
       `Moved ${moved} folder${moved === 1 ? '' : 's'} to the top level.`,
     )

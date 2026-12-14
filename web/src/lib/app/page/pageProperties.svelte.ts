@@ -29,6 +29,7 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { showError } from '@/lib/app/core/notices.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
+import { customSchemaByNameForFolder } from '@/lib/app/workspace/propertySchemas.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
   createOpenPagePropertyById,
@@ -107,6 +108,18 @@ class PagePropertiesState {
       left.username.localeCompare(right.username),
     ),
   )
+  pageSchemaByName = $derived.by(() => {
+    const selected = documentsState.selectedDocument
+    const props = selected?.properties
+    if (!props || props.content_type !== 'page') {
+      return customSchemaByNameForFolder(null)
+    }
+    if (typeof props.parent === 'string' && props.parent.trim() !== '') {
+      return customSchemaByNameForFolder(null)
+    }
+    const folder = typeof props.folder === 'string' ? props.folder.trim() : ''
+    return customSchemaByNameForFolder(folder === '' ? null : folder)
+  })
 }
 
 export const pagePropertiesState = new PagePropertiesState()
@@ -115,6 +128,11 @@ function panelProperty(key: string): PanelProperty | undefined {
   return pagePropertiesState.userPageProperties.find(
     (property) => property.key === key,
   )
+}
+
+function enforcedSchemaForKey(key: string) {
+  const name = panelProperty(key)?.name ?? key
+  return pagePropertiesState.pageSchemaByName.get(name)
 }
 
 export function pagePropertyKey(name: string): string {
@@ -150,7 +168,7 @@ export async function startPropertyEdit(
     ? ''
     : (property?.name ?? name)
   await tick()
-  if (focusName) {
+  if (focusName && !enforcedSchemaForKey(name)) {
     document
       .querySelector<HTMLInputElement>(
         `[data-property-name-input="${CSS.escape(name)}"]`,
@@ -223,6 +241,14 @@ export async function renamePageProperty(
   keepEditing: boolean,
 ): Promise<void> {
   if (pagePropertiesState.propertyRenamePending !== null) return
+  const enforced = enforcedSchemaForKey(key)
+  if (enforced) {
+    pagePropertiesState.propertyNameDraft = enforced.name
+    showError(
+      `Property "${enforced.name}" is enforced by the directory schema and cannot be renamed.`,
+    )
+    return
+  }
   if (pageDocumentState.readsById) {
     await renamePropertyById(key, rawName, keepEditing)
     return
@@ -448,6 +474,13 @@ export async function changePropertyType(
   type: PropertyType,
 ): Promise<void> {
   if (name === 'title') return
+  const enforced = enforcedSchemaForKey(name)
+  if (enforced) {
+    showError(
+      `Property "${enforced.name}" is enforced by the directory schema and its type cannot be changed.`,
+    )
+    return
+  }
   try {
     const value = propertyValueFor(name, type)
     if (!(await savePropertyValue(name, value))) return
@@ -471,6 +504,14 @@ export async function addPageProperty(options?: {
   if (name === '') return
   if (isReservedPropertyName(name)) {
     if (!suppressValidationNotice) showError('That property name is reserved.')
+    return
+  }
+  if (pagePropertiesState.pageSchemaByName.has(name)) {
+    if (!suppressValidationNotice) {
+      showError(
+        `Property "${name}" is enforced by the directory schema and already exists.`,
+      )
+    }
     return
   }
   if (name in pagePropertiesState.pageProperties) {
@@ -532,6 +573,14 @@ async function addPropertyById(
     if (!suppressValidationNotice) showError('That property name is reserved.')
     return
   }
+  if (pagePropertiesState.pageSchemaByName.has(name)) {
+    if (!suppressValidationNotice) {
+      showError(
+        `Property "${name}" is enforced by the directory schema and already exists.`,
+      )
+    }
+    return
+  }
   if (
     pagePropertiesState.userPageProperties.some(
       (property) => property.name === name,
@@ -557,6 +606,13 @@ async function addPropertyById(
 }
 
 export function confirmRemovePageProperty(key: string): void {
+  const enforced = enforcedSchemaForKey(key)
+  if (enforced) {
+    showError(
+      `Property "${enforced.name}" is enforced by the directory schema and cannot be deleted.`,
+    )
+    return
+  }
   const label =
     propertyRowLabels(pagePropertiesState.userPageProperties).get(key) ?? key
   requestConfirm({

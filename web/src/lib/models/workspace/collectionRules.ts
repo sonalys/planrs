@@ -217,7 +217,8 @@ function projectPropertyValue(raw: unknown): ProjectedProperty {
 
   switch (propType) {
     case 'string':
-    case 'color': {
+    case 'color':
+    case 'enum': {
       const text = typeof inner === 'string' ? inner : String(inner)
       if (text.trim() === '') out.isEmpty = true
       else out.textVal = text
@@ -748,6 +749,7 @@ export function operatorsForPropertyKind(
     case 'user':
     case 'reference':
     case 'color':
+    case 'enum':
       return [
         'equals',
         'not_equals',

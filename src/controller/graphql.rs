@@ -33,6 +33,10 @@ use crate::{
             create_document_with_id_service, delete_document_service, restore_document_service,
             update_document_properties_service, validate_document_batch_size,
         },
+        property_schemas::{
+            get_folder_property_schema_service, list_folder_property_schemas_service,
+            set_folder_property_schema_service,
+        },
         seed::WORKSPACE_FOLDER,
         themes::{UpdateAppearanceRequest, UserAppearanceView},
         workspace::{ActivityPerson, ServerWorkspaceBackend, page_size, resolve_activity_person},
@@ -52,12 +56,14 @@ use planrs_api::graphql::{
     DirectoryUser as GraphqlDirectoryUser, Document as GraphqlDocument,
     DocumentActivity as GraphqlDocumentActivity,
     DocumentAutomationStatus as GraphqlDocumentAutomationStatus,
-    DocumentPage as GraphqlDocumentPage, GroupSummary as GraphqlGroupSummary,
-    PluginCatalog as GraphqlPluginCatalog, ThemeCatalog as GraphqlThemeCatalog,
-    UploadedBlob as GraphqlUploadedBlob, UploadedBlobPage as GraphqlUploadedBlobPage,
-    UserActivityEntry as GraphqlUserActivityEntry, UserActivityPage as GraphqlUserActivityPage,
-    UserAppearance as GraphqlUserAppearance, UserFavorite as GraphqlUserFavorite,
-    UserFavoriteInput as GraphqlUserFavoriteInput, UserViewPreference as GraphqlUserViewPreference,
+    DocumentPage as GraphqlDocumentPage, FolderPropertySchema as GraphqlFolderPropertySchema,
+    GroupSummary as GraphqlGroupSummary, PluginCatalog as GraphqlPluginCatalog,
+    ResolvedFolderPropertySchema as GraphqlResolvedFolderPropertySchema,
+    ThemeCatalog as GraphqlThemeCatalog, UploadedBlob as GraphqlUploadedBlob,
+    UploadedBlobPage as GraphqlUploadedBlobPage, UserActivityEntry as GraphqlUserActivityEntry,
+    UserActivityPage as GraphqlUserActivityPage, UserAppearance as GraphqlUserAppearance,
+    UserFavorite as GraphqlUserFavorite, UserFavoriteInput as GraphqlUserFavoriteInput,
+    UserViewPreference as GraphqlUserViewPreference,
     UserViewPreferenceInput as GraphqlUserViewPreferenceInput,
 };
 use planrs_api::{
@@ -1063,6 +1069,56 @@ impl GraphqlQuery {
             next_cursor,
         })
     }
+
+    async fn folder_property_schemas(
+        context: &GraphqlContext,
+    ) -> FieldResult<Vec<GraphqlFolderPropertySchema>> {
+        let records = list_folder_property_schemas_service(&context.state, &context.principal)
+            .await
+            .map_err(graphql_service_error)?;
+        Ok(records
+            .into_iter()
+            .map(graphql_folder_property_schema)
+            .collect())
+    }
+
+    async fn folder_property_schema(
+        context: &GraphqlContext,
+        folder_key: String,
+    ) -> FieldResult<GraphqlResolvedFolderPropertySchema> {
+        let resolved =
+            get_folder_property_schema_service(&context.state, &context.principal, &folder_key)
+                .await
+                .map_err(graphql_service_error)?;
+        Ok(graphql_resolved_folder_property_schema(resolved))
+    }
+}
+
+fn graphql_folder_property_schema(
+    record: planrs_api::FolderPropertySchemaRecord,
+) -> GraphqlFolderPropertySchema {
+    GraphqlFolderPropertySchema {
+        folder_key: record.folder_key,
+        entries_json: serde_json::to_string(&record.entries).unwrap_or_else(|_| "[]".to_string()),
+        version: record.version.to_string(),
+        updated_at: record.updated_at,
+    }
+}
+
+fn graphql_resolved_folder_property_schema(
+    resolved: planrs_api::ResolvedFolderPropertySchema,
+) -> GraphqlResolvedFolderPropertySchema {
+    GraphqlResolvedFolderPropertySchema {
+        folder_key: resolved.folder_key,
+        version: resolved.version.to_string(),
+        effective_version: resolved.effective_version.to_string(),
+        own_entries_json: serde_json::to_string(&resolved.own_entries)
+            .unwrap_or_else(|_| "[]".to_string()),
+        inherited_entries_json: serde_json::to_string(&resolved.inherited_entries)
+            .unwrap_or_else(|_| "[]".to_string()),
+        effective_entries_json: serde_json::to_string(&resolved.effective_entries)
+            .unwrap_or_else(|_| "[]".to_string()),
+    }
 }
 
 fn graphql_json_object(json: &str) -> FieldResult<Value> {
@@ -1652,6 +1708,24 @@ impl GraphqlMutation {
             sort_dir: saved.sort_dir.as_str().to_string(),
             group_by: saved.group_by.as_str().to_string(),
         })
+    }
+
+    async fn set_folder_property_schema(
+        context: &GraphqlContext,
+        folder_key: String,
+        entries_json: String,
+    ) -> FieldResult<GraphqlResolvedFolderPropertySchema> {
+        let entries: Vec<planrs_api::PropertySchemaEntry> = serde_json::from_str(&entries_json)
+            .map_err(|error| graphql_message(format!("Invalid property schema JSON: {error}")))?;
+        let resolved = set_folder_property_schema_service(
+            &context.state,
+            &context.principal,
+            &folder_key,
+            entries,
+        )
+        .await
+        .map_err(graphql_service_error)?;
+        Ok(graphql_resolved_folder_property_schema(resolved))
     }
 }
 

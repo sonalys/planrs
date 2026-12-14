@@ -16,7 +16,10 @@ use crate::{
         LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult,
         ScheduledAutomation, UpdateOutcome, UserId,
     },
-    services::planning::{claim_clients, commented_members, scheduled_automations, tagged_members},
+    services::{
+        planning::{claim_clients, commented_members, scheduled_automations, tagged_members},
+        property_schemas::{MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot},
+    },
 };
 const SPLIT_GROWTH: usize = 32;
 pub const DEFAULT_CAPACITY: usize = 256;
@@ -30,6 +33,7 @@ pub(crate) struct StoredDocument {
     pub(crate) snapshot_current: bool,
     pub(crate) newest_update_at: Option<DateTime<Utc>>,
     pub(crate) clients: ClientOwners,
+    pub(crate) is_workspace_index: bool,
 }
 pub(crate) struct Append<'a> {
     pub(crate) id: DocumentId,
@@ -42,6 +46,7 @@ pub(crate) struct Append<'a> {
     pub(crate) commenters: Option<&'a [UserId]>,
     pub(crate) automations: Option<&'a [ScheduledAutomation]>,
     pub(crate) claims: &'a [(u64, Option<UserId>)],
+    pub(crate) moved_index_folders: &'a [MovedIndexFolder],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Appended {
@@ -107,6 +112,7 @@ struct Entry {
     encoded: Option<Arc<[u8]>>,
     clients: ClientOwners,
     state_bytes: Option<usize>,
+    is_workspace_index: bool,
 }
 
 impl From<StoredDocument> for Entry {
@@ -126,6 +132,7 @@ impl From<StoredDocument> for Entry {
             encoded: None,
             state_bytes: None,
             clients: stored.clients,
+            is_workspace_index: stored.is_workspace_index,
         }
     }
 }
@@ -186,6 +193,7 @@ struct Applied {
     mentions: Option<Vec<UserId>>,
     commenters: Option<Vec<UserId>>,
     automations: Option<Vec<ScheduledAutomation>>,
+    moved_index_folders: Vec<MovedIndexFolder>,
 }
 #[derive(Clone, Copy)]
 enum AutomationTrigger<'a> {
@@ -377,6 +385,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         mentions,
         commenters,
         automations,
+        moved_index_folders: Vec::new(),
     })
 }
 fn loaded_for(entry: &mut Entry, known: Option<&yrs::StateVector>) -> LoadedDocument {
@@ -734,6 +743,9 @@ impl<S: DocumentStore> DocumentCache<S> {
             let Some(mut entry) = guard.take() else {
                 return Ok(Ok(None));
             };
+            let before_index_folders = entry
+                .is_workspace_index
+                .then(|| index_folder_snapshot(&entry.document));
             let made = match change {
                 Checked::Update(update) => {
                     apply(&mut entry.document, update)?.map_or(Made::Unchanged, Made::Changed)
@@ -756,7 +768,12 @@ impl<S: DocumentStore> DocumentCache<S> {
                 } => record_automation_trace(&mut entry.document, automation_id, trace)?,
             };
             match made {
-                Made::Changed(applied) => {
+                Made::Changed(mut applied) => {
+                    if let Some(before_folders) = before_index_folders {
+                        let after_folders = index_folder_snapshot(&entry.document);
+                        applied.moved_index_folders =
+                            diff_moved_index_folders(&before_folders, &after_folders);
+                    }
                     let limit = self.inner.max_state_bytes;
                     let known = entry
                         .state_bytes
@@ -803,6 +820,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 commenters: applied.commenters.as_deref(),
                 automations: applied.automations.as_deref(),
                 claims: &claims,
+                moved_index_folders: &applied.moved_index_folders,
             })
             .await?;
         let Appended::Stored {

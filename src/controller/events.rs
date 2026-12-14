@@ -113,6 +113,14 @@ pub(super) fn publish_update(
     published
 }
 
+pub(crate) fn broadcast_document_update(
+    state: &AppState,
+    document_id: DocumentId,
+    update: DocumentUpdate,
+) {
+    let _ = publish_update(state, document_id, update);
+}
+
 pub(super) fn access_subject_key(subject_id: &SubjectId) -> String {
     format!("subject:{subject_id}")
 }

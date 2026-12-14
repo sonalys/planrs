@@ -6,6 +6,7 @@ pub mod blobs;
 #[cfg(feature = "graphql")]
 pub mod graphql;
 mod ids;
+pub mod property_schema;
 pub mod query;
 pub use blobs::{
     BlobKindFilter, DEFAULT_UPLOADED_BLOBS_LIMIT, MAX_BLOB_SEARCH_CHARS, MAX_BLOB_SEARCH_TOKENS,
@@ -14,6 +15,18 @@ pub use blobs::{
     parse_blob_search_tokens,
 };
 pub use ids::{DocumentId, InvitationId, ObjectId, PageSectionId, SubjectId, UserId};
+pub use property_schema::{
+    EffectivePropertySchemaEntry, FolderPropertySchemaRecord, ListItemType, MAX_ENUM_OPTIONS,
+    MAX_FOLDER_SCHEMA_PROPERTIES, MAX_SCHEMA_PROPERTY_NAME_LEN, PropertySchemaEntry, PropertyType,
+    ResolvedFolderPropertySchema, SYSTEM_SCHEMA_SOURCE, WORKSPACE_ROOT_FOLDER_KEY,
+    default_value_for_schema_entry, folder_ancestors_chain, folder_has_own_schema,
+    format_enum_options, format_property_schema_stamp, parse_enum_options,
+    parse_property_schema_stamp, property_value_matches_schema, resolve_folder_property_schema,
+    strip_overridden_entries, trim_schema_property_name, validate_enum_options,
+    validate_folder_move_compatibility, validate_properties_map_against_schema,
+    validate_property_schema_entries, validate_schema_extension,
+    workspace_structural_schema_entries,
+};
 pub use query::{
     CollectionFilterGroup, CollectionFilterOperator, CollectionFilterRule, CollectionMatchMode,
     DocumentGroupBy, DocumentQuery, DocumentQueryCursor, DocumentSortBy,

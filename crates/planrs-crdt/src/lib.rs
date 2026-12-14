@@ -15,6 +15,7 @@ mod automations;
 mod blocks;
 mod labels;
 mod property_ids;
+mod property_schema;
 mod registers;
 mod rich_text_bridge;
 mod shape;
@@ -36,6 +37,7 @@ pub use property_ids::{
     PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
     created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
 };
+pub use property_schema::PROPERTY_SCHEMA_ROOT;
 pub use registers::{
     COMMENTERS_ROOT, MAX_REFERENCES, MENTIONS_ROOT, REFERENCES_ROOT, ReferenceNeed,
 };
@@ -48,6 +50,7 @@ pub use shape::{
 pub use sync::{ClientUpdate, decode_state_vector, decode_update};
 pub use sync::{MAX_ROOTS, update_hash_id, update_id};
 pub use traces::{AUTOMATION_TRACES_ROOT, PreparedAutomationTrace, generate_trace_run_id};
+pub use update_skim::skim_property_schema_versions;
 
 use automations::{EntriesView, Tracked, value_before};
 use blocks::split_field_key;
@@ -99,6 +102,8 @@ pub enum CrdtError {
     InvalidPageId(String),
     #[error("no free property id could be drawn")]
     NoPropertyId,
+    #[error("property schema violation: {0}")]
+    SchemaViolation(String),
 }
 
 pub struct CrdtDocument {
@@ -107,6 +112,8 @@ pub struct CrdtDocument {
     sections: MapRef,
     properties: MapRef,
     property_names: MapRef,
+    property_schema: MapRef,
+    property_schema_context: Option<(String, u64)>,
     page_blocks: MapRef,
     page_block_order: ArrayRef,
     block_parents: MapRef,
@@ -167,6 +174,7 @@ impl CrdtDocument {
         let sections = doc.get_or_insert_map(SECTIONS_ROOT);
         let properties = doc.get_or_insert_map(PROPERTIES_ROOT);
         let property_names = doc.get_or_insert_map(PROPERTY_NAMES_ROOT);
+        let property_schema = doc.get_or_insert_map(PROPERTY_SCHEMA_ROOT);
         let page_blocks = doc.get_or_insert_map(PAGE_BLOCKS_ROOT);
         let page_block_order = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         let block_parents = doc.get_or_insert_map(BLOCK_PARENTS_ROOT);
@@ -238,6 +246,7 @@ impl CrdtDocument {
             (&sections, "section_structure"),
             (&properties, "property_structure"),
             (&property_names, "property_names_structure"),
+            (&property_schema, "property_schema_structure"),
             (&block_parents, "block_parents_structure"),
             (&fields, "fields_structure"),
         ] {
@@ -392,6 +401,8 @@ impl CrdtDocument {
             sections,
             properties,
             property_names,
+            property_schema,
+            property_schema_context: None,
             page_blocks,
             page_block_order,
             block_parents,

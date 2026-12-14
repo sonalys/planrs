@@ -12,6 +12,7 @@ server = ["dep:tracing"]
 [dependencies]
 chrono.workspace = true
 getrandom.workspace = true
+planrs-api.workspace = true
 planrs-automation.workspace = true
 planrs-richtext.workspace = true
 serde.workspace = true
@@ -25,9 +26,6 @@ yrs.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = ["js"] }
 uuid = { workspace = true, features = ["js"] }
-
-[dev-dependencies]
-planrs-api.workspace = true
 
 [lints]
 workspace = true

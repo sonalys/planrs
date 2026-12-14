@@ -212,6 +212,11 @@ impl<'a> Reader<'a> {
         }
     }
 }
+pub fn skim_property_schema_versions(update: &[u8]) -> Result<Vec<(String, u64)>, SkimError> {
+    let mut versions = BTreeMap::new();
+    read_with_schema_versions(update, None, Some(&mut versions))?;
+    Ok(versions.into_iter().collect())
+}
 pub fn ranges(update: &[u8]) -> Result<Ranges, SkimError> {
     Ok(read(update, None)?.ranges)
 }
@@ -246,7 +251,14 @@ struct Read {
 }
 
 type Listing<'a> = (&'a mut Vec<Item>, &'a mut Vec<usize>);
-fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<Read, SkimError> {
+fn read(update: &[u8], listing: Option<Listing<'_>>) -> Result<Read, SkimError> {
+    read_with_schema_versions(update, listing, None)
+}
+fn read_with_schema_versions(
+    update: &[u8],
+    mut listing: Option<Listing<'_>>,
+    mut schema_versions: Option<&mut BTreeMap<String, u64>>,
+) -> Result<Read, SkimError> {
     let mut reader = Reader {
         bytes: update,
         at: 0,
@@ -286,21 +298,25 @@ fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<Read, SkimErr
                         .then(|| reader.id())
                         .transpose()?;
                     let mut in_root = None;
+                    let mut root_name = None;
+                    let mut sub_key = None;
                     let placement = if origin.is_none() && right_origin.is_none() {
                         let keyed = info & HAS_PARENT_SUB != 0;
                         let placement = if reader.var_u32()? == 1 {
-                            let kind = root_kind(reader.string()?).ok_or(SkimError::Malformed)?;
+                            let name = reader.string()?;
+                            let kind = root_kind(name).ok_or(SkimError::Malformed)?;
                             if keyed != (kind == RootKind::Map) {
                                 return Err(SkimError::Malformed);
                             }
                             in_root = Some(kind);
+                            root_name = Some(name);
                             names_root = true;
                             Placement::Root(kind)
                         } else {
                             Placement::Parent(reader.id()?)
                         };
                         if keyed {
-                            reader.string()?;
+                            sub_key = Some(reader.string()?);
                         }
                         placement
                     } else {
@@ -311,6 +327,18 @@ fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<Read, SkimErr
                         types += 1;
                     }
                     let kind = info & 0b1111;
+                    if let Some(versions) = schema_versions.as_deref_mut()
+                        && root_name == Some(crate::PROPERTY_SCHEMA_ROOT)
+                        && kind == CONTENT_ANY
+                        && let Some(key) = sub_key
+                        && let Some((folder_key, version)) =
+                            planrs_api::parse_property_schema_stamp(key)
+                    {
+                        versions
+                            .entry(folder_key.to_owned())
+                            .and_modify(|current| *current = (*current).max(version))
+                            .or_insert(version);
+                    }
                     let fits = match in_root {
                         None => true,
                         Some(RootKind::Text) => is_type || kind == CONTENT_DELETED,

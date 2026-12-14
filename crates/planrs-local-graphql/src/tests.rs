@@ -2030,3 +2030,86 @@ fn local_graphql_query_documents_favorites_and_view_preferences() {
     assert_eq!(after_clear["data"]["myFavorites"], json!([]));
     assert_eq!(after_clear["data"]["myViewPreferences"], json!([]));
 }
+
+#[test]
+fn folder_property_schemas_resolve_structural_inherited_and_own_across_snapshots() {
+    let local = LocalGraphql::new();
+    let workspace = "0190a000-0000-7000-8000-000000000001";
+    let child = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002";
+    let execute = |query: &str, vars: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&local.execute(query, &vars.to_string(), None)).unwrap()
+    };
+
+    let replaced = execute(
+        "mutation($schemas: [FolderPropertySchemaInput!]!) { replaceFolderPropertySchemas(schemas: $schemas) }",
+        json!({
+            "schemas": [
+                {
+                    "folderKey": workspace,
+                    "entriesJson": json!([
+                        { "name": "Status", "type": "enum", "options": ["todo", "doing", "done"] }
+                    ]).to_string(),
+                    "version": "4",
+                    "updatedAt": "2026-12-14T00:00:00Z"
+                },
+                {
+                    "folderKey": child,
+                    "entriesJson": json!([
+                        { "name": "Priority", "type": "integer" }
+                    ]).to_string(),
+                    "version": "2",
+                    "updatedAt": "2026-12-14T00:01:00Z"
+                }
+            ]
+        }),
+    );
+    assert_eq!(
+        replaced["data"]["replaceFolderPropertySchemas"],
+        json!(true),
+        "{replaced}"
+    );
+
+    let resolved = execute(
+        "query($folderKey: String!) { folderPropertySchema(folderKey: $folderKey) { folderKey version effectiveVersion ownEntriesJson inheritedEntriesJson effectiveEntriesJson } }",
+        json!({ "folderKey": child }),
+    );
+    let data = &resolved["data"]["folderPropertySchema"];
+    assert_eq!(data["folderKey"], json!(child));
+    assert_eq!(data["version"], json!("2"));
+    assert_eq!(data["effectiveVersion"], json!("4"));
+
+    let inherited: serde_json::Value =
+        serde_json::from_str(data["inheritedEntriesJson"].as_str().unwrap()).unwrap();
+    let inherited_arr = inherited.as_array().unwrap();
+    assert!(
+        inherited_arr
+            .iter()
+            .any(|e| e["name"] == "title" && e["structural"] == true)
+    );
+    assert!(
+        inherited_arr
+            .iter()
+            .any(|e| e["name"] == "Status" && e["type"] == "enum" && e["inherited"] == true)
+    );
+
+    let own: serde_json::Value =
+        serde_json::from_str(data["ownEntriesJson"].as_str().unwrap()).unwrap();
+    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(own[0]["name"], json!("Priority"));
+
+    let snap = local.snapshot().unwrap();
+    let restored = LocalGraphql::restore(&snap).unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&restored.execute(
+        "{ folderPropertySchemas { folderKey version } }",
+        "",
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        listed["data"]["folderPropertySchemas"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

@@ -56,6 +56,9 @@
     colorInline?: boolean;
 
     linkDisplayToggle?: boolean;
+    lockedItemType?: boolean;
+    enumOptions?: readonly string[];
+    placeholder?: string;
     loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>;
     onchange: (value: unknown) => void;
   }
@@ -73,6 +76,9 @@
     oninvalid,
     colorInline = false,
     linkDisplayToggle = false,
+    lockedItemType = false,
+    enumOptions,
+    placeholder,
     loadReferenceTarget,
     onchange,
   }: Props = $props();
@@ -324,6 +330,15 @@
       })),
     ];
   }
+
+  function enumSelectOptions(current: unknown) {
+    const currentText = typeof current === "string" ? current : "";
+    const base = [...(enumOptions ?? [])];
+    if (currentText !== "" && !base.includes(currentText)) {
+      base.unshift(currentText);
+    }
+    return base.map((option) => ({ value: option, label: option }));
+  }
 </script>
 
 <div class="property-value-editor">
@@ -365,6 +380,17 @@
         onchange={(event) => setBoolean(event.currentTarget.checked)}
       />
     </label>
+  {:else if entry.type === "enum"}
+    <Select
+      ariaLabel="Enum value"
+      value={typeof entry.value === "string" ? entry.value : (enumOptions?.[0] ?? "")}
+      options={enumSelectOptions(entry.value)}
+      disabled={readOnly}
+      onchange={(next) => {
+        clearError();
+        emit("enum", next);
+      }}
+    />
   {:else if entry.type === "list"}
     <ListValueEditor
       items={listValues(entry.value)}
@@ -372,6 +398,7 @@
       {documents}
       {users}
       {readOnly}
+      {lockedItemType}
       {commitInPlace}
       {ondone}
       {oninvalid}
@@ -484,6 +511,7 @@
       rows="1"
       value={rootText()}
       readonly={readOnly}
+      {placeholder}
       aria-label="Property value"
       aria-invalid={invalidField === "value" ? "true" : undefined}
       use:preserveTextSelection
@@ -494,6 +522,7 @@
       type="text"
       value={rootText()}
       readonly={readOnly}
+      {placeholder}
       aria-label="Property value"
       aria-invalid={invalidField === "value" ? "true" : undefined}
       use:preserveTextSelection

@@ -186,6 +186,24 @@ pub struct UserViewPreferenceInput {
     pub group_by: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct FolderPropertySchema {
+    pub folder_key: String,
+    pub entries_json: String,
+    pub version: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct ResolvedFolderPropertySchema {
+    pub folder_key: String,
+    pub version: String,
+    pub effective_version: String,
+    pub own_entries_json: String,
+    pub inherited_entries_json: String,
+    pub effective_entries_json: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::Document;

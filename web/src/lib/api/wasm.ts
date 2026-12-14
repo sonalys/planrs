@@ -3,6 +3,7 @@ import init, {
   localCredentialVerifier,
   pagesById,
   resolveInheritedRelations as resolveInheritedRelationsWasm,
+  skimPropertySchemaVersions as skimPropertySchemaVersionsWasm,
   trimPropertyName,
   updateId,
   verifyLocalCredential,
@@ -14,6 +15,7 @@ import type {
   AccessRelation,
   CoreBlock,
   PagePropertyById,
+  PropertySchemaEntry,
   Snapshot,
 } from '@/lib/models/types'
 import {
@@ -277,6 +279,60 @@ export function takeAutomationTracesChanged(
 
 export function clearAutomationTraces(document: WasmCrdtDocument): Uint8Array {
   return document.clearAutomationTraces()
+}
+
+export function setPropertySchemaContext(
+  document: WasmCrdtDocument,
+  folderKey: string | null,
+  version: number,
+): void {
+  if (typeof document.setPropertySchemaContext !== 'function') return
+  document.setPropertySchemaContext(folderKey, version)
+}
+
+export function propertySchemaVersions(
+  document: WasmCrdtDocument,
+): Record<string, number> {
+  if (typeof document.propertySchemaVersions !== 'function') return {}
+  return JSON.parse(document.propertySchemaVersions()) as Record<string, number>
+}
+
+export function skimPropertySchemaVersions(
+  update: Uint8Array,
+): Array<[string, number]> {
+  if (!loaded || update.length === 0) return []
+  return JSON.parse(skimPropertySchemaVersionsWasm(update)) as Array<
+    [string, number]
+  >
+}
+
+export function validateIncomingUpdateWithSchema(
+  document: WasmCrdtDocument,
+  update: Uint8Array,
+  entries: readonly PropertySchemaEntry[],
+): void {
+  if (typeof document.validateIncomingUpdateWithSchema !== 'function') return
+  document.validateIncomingUpdateWithSchema(update, JSON.stringify(entries))
+}
+
+export function reconcilePropertiesWithSchema(
+  document: WasmCrdtDocument,
+  pageId: string,
+  folderKey: string,
+  schemaVersion: number,
+  entries: readonly PropertySchemaEntry[],
+  now: number,
+): Uint8Array {
+  if (typeof document.reconcilePropertiesWithSchema !== 'function') {
+    return new Uint8Array()
+  }
+  return document.reconcilePropertiesWithSchema(
+    pageId,
+    folderKey,
+    schemaVersion,
+    JSON.stringify(entries),
+    now,
+  )
 }
 
 export function errorText(error: unknown): string {

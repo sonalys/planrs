@@ -12,13 +12,14 @@ use self::placement::{
     validate_requested_document_id, validate_structural_update,
 };
 use super::planning::{clone_properties, normalize_folder_property};
+use super::property_schemas::{reconcile_document_with_folder_schema, resolve_folder_schema};
 use crate::{
     auth::DocumentMeta,
     controller::{
         access::{
-            AccessPrincipal, can_create_in_folder, document_access, document_access_by_id,
-            document_access_control, document_with_access, effective_relations,
-            normalize_folder_key,
+            AccessPrincipal, can_create_in_folder, can_write_folder, document_access,
+            document_access_by_id, document_access_control, document_with_access,
+            effective_relations, normalize_folder_key,
         },
         error::{ServiceError, service_backend},
         events::{publish_document_access_change, publish_subject_relations},
@@ -132,8 +133,9 @@ pub(crate) async fn create_document_with_id_service(
         .await
         .map_err(|error| match error {
             DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
+            DocumentBatchError::InvalidUpdate { message, .. } => ServiceError::BadRequest(message),
             DocumentBatchError::Storage(error) => service_backend(error),
-            error => {
+            error @ DocumentBatchError::SourceMissing(_) => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
                     "Failed to create document"
@@ -248,14 +250,8 @@ pub(crate) async fn clone_document_with_id_service(
         .map_err(|error| match error {
             DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
             DocumentBatchError::SourceMissing(_) => ServiceError::NotFound,
+            DocumentBatchError::InvalidUpdate { message, .. } => ServiceError::BadRequest(message),
             DocumentBatchError::Storage(error) => service_backend(error),
-            error @ DocumentBatchError::InvalidUpdate { .. } => {
-                tracing::error!(
-                    error = &error as &dyn std::error::Error,
-                    "Failed to clone document"
-                );
-                ServiceError::Backend
-            }
         })?
         .into_iter()
         .next()
@@ -318,23 +314,111 @@ pub(crate) async fn update_document_properties_service(
         let relations = effective_relations(state, principal)
             .await
             .map_err(service_backend)?;
-        if !can_create_in_folder(principal, &relations, &normalized) {
+        if !can_write_folder(principal, &relations, &normalized)
+            || !can_create_in_folder(principal, &relations, &normalized)
+        {
             return Err(ServiceError::Forbidden);
         }
         object.insert("folder".to_string(), Value::from(normalized));
     }
     validate_structural_update(state, principal, &current, object).await?;
+    let next_content_type = object
+        .get("content_type")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            current
+                .properties
+                .get("content_type")
+                .and_then(Value::as_str)
+        });
+    let next_parent = match object.get("parent") {
+        Some(Value::Null) => None,
+        Some(value) => value.as_str().filter(|value| !value.trim().is_empty()),
+        None => current
+            .properties
+            .get("parent")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty()),
+    };
+    let next_folder = match object.get("folder") {
+        Some(Value::Null) => None,
+        Some(value) => value
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned),
+        None => current
+            .properties
+            .get("folder")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned),
+    };
+    let target_schema = if next_content_type == Some("page")
+        && next_parent.is_none()
+        && let Some(folder) = next_folder.as_deref()
+    {
+        let resolved = resolve_folder_schema(state, folder).await?;
+        let custom_entries = resolved.custom_effective_entries();
+        for schema_entry in &custom_entries {
+            if let Some(value) = object.get(&schema_entry.name)
+                && (value.is_null()
+                    || !planrs_api::property_value_matches_schema(value, schema_entry))
+            {
+                let message = if schema_entry.property_type == planrs_api::PropertyType::Enum
+                    && let Some(options) = schema_entry.options.as_deref()
+                {
+                    format!(
+                        "Property '{}' must be one of {} as required by the directory schema",
+                        schema_entry.name,
+                        planrs_api::format_enum_options(options)
+                    )
+                } else {
+                    format!(
+                        "Property '{}' must have type '{}' as required by the directory schema",
+                        schema_entry.name,
+                        schema_entry.property_type.as_str()
+                    )
+                };
+                return Err(ServiceError::BadRequest(message));
+            }
+        }
+        Some((resolved, custom_entries))
+    } else {
+        None
+    };
     let structural_change = object.contains_key("folder")
         || object.contains_key("parent")
         || object.contains_key("content_type");
     let changed_fields = object.keys().cloned().collect::<Vec<_>>().join(",");
-    let document = state
+    let mut document = state
         .dependencies
         .document_repository
         .update_document_properties(document_id, &properties)
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
+    if structural_change
+        && let Some((resolved, custom_entries)) = target_schema
+        && !custom_entries.is_empty()
+        && let Some(actor_id) = principal.subject_id.user_id()
+        && reconcile_document_with_folder_schema(
+            state,
+            document_id,
+            actor_id,
+            &resolved.folder_key,
+            resolved.effective_version,
+            custom_entries,
+        )
+        .await?
+        && let Some(refreshed) = state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await
+            .map_err(service_backend)?
+    {
+        document = refreshed;
+    }
     tracing::info!(
         target: "audit",
         event = "document.updated",
@@ -443,13 +527,52 @@ pub(crate) async fn restore_document_service(
             ServiceError::NotFound
         });
     }
-    let (restored, affected) = state
+    let (mut restored, affected) = state
         .dependencies
         .document_repository
         .restore_document_returning_ids(document_id)
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
+    if restored
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some("page")
+        && restored
+            .properties
+            .get("parent")
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.trim().is_empty())
+        && let Some(folder) = restored
+            .properties
+            .get("folder")
+            .and_then(Value::as_str)
+            .and_then(normalize_folder_key)
+        && let Some(actor_id) = principal.subject_id.user_id()
+    {
+        let resolved = resolve_folder_schema(state, &folder).await?;
+        let custom_entries = resolved.custom_effective_entries();
+        if !custom_entries.is_empty()
+            && reconcile_document_with_folder_schema(
+                state,
+                document_id,
+                actor_id,
+                &resolved.folder_key,
+                resolved.effective_version,
+                custom_entries,
+            )
+            .await?
+            && let Some(refreshed) = state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id)
+                .await
+                .map_err(service_backend)?
+        {
+            restored = refreshed;
+        }
+    }
     tracing::info!(
         target: "audit",
         event = "document.restored",

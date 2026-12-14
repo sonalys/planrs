@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use planrs_api::{
+    FolderPropertySchemaRecord, PropertySchemaEntry, folder_ancestors_chain,
+    resolve_folder_property_schema, validate_properties_map_against_schema,
+};
 use serde_json::Value;
 use sqlx::{PgPool, QueryBuilder, postgres::PgRow, types::Json};
 use uuid::Uuid;
@@ -24,9 +28,12 @@ use crate::{
         RepoDocumentQuery, RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun,
         UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
-    services::planning::{
-        clone_properties, commented_members, learnt_schedule, next_scheduled_run, reread_schedule,
-        tagged_members, whole_milliseconds,
+    services::{
+        planning::{
+            clone_properties, commented_members, learnt_schedule, next_scheduled_run,
+            reread_schedule, tagged_members, whole_milliseconds,
+        },
+        property_schemas::validate_moved_index_folder,
     },
 };
 fn member_uuids(members: &[UserId]) -> Vec<Uuid> {
@@ -451,6 +458,100 @@ fn uploaded_blob_from_row(row: &PgRow) -> RepositoryResult<UploadedBlobSummary> 
         sha256: column(row, "sha256")?,
         created_at: column(row, "created_at")?,
     })
+}
+
+pub(super) fn folder_property_schema_from_row(
+    row: &PgRow,
+) -> RepositoryResult<FolderPropertySchemaRecord> {
+    let raw_schema = column::<Json<Value>>(row, "schema")?.0;
+    let entries: Vec<PropertySchemaEntry> = serde_json::from_value(raw_schema).map_err(
+        RepositoryError::corrupt("Stored folder property schema is invalid"),
+    )?;
+    let version = u64::try_from(column::<i64>(row, "version")?).map_err(
+        RepositoryError::corrupt("Stored folder property schema version is negative"),
+    )?;
+    let updated_at: DateTime<Utc> = column(row, "updated_at")?;
+    Ok(FolderPropertySchemaRecord {
+        folder_key: column(row, "folder_key")?,
+        entries,
+        version,
+        updated_at: updated_at.to_rfc3339(),
+    })
+}
+
+pub(super) async fn load_folder_property_schemas_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    folder_keys: &[String],
+) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+    if folder_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT folder_key, schema, version, updated_at \
+         FROM folder_property_schemas \
+         WHERE folder_key = ANY($1) \
+         ORDER BY folder_key ASC",
+    )
+    .bind(folder_keys)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to load folder property schemas",
+    ))?;
+    rows.iter().map(folder_property_schema_from_row).collect()
+}
+
+async fn load_all_folder_property_schemas_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+    let rows = sqlx::query(
+        "SELECT folder_key, schema, version, updated_at \
+         FROM folder_property_schemas \
+         ORDER BY folder_key ASC",
+    )
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to load folder property schemas",
+    ))?;
+    rows.iter().map(folder_property_schema_from_row).collect()
+}
+
+async fn folder_subtrees_have_pages_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    folder_keys: &[String],
+) -> RepositoryResult<bool> {
+    if folder_keys.is_empty() {
+        return Ok(false);
+    }
+    let prefixes: Vec<String> = folder_keys
+        .iter()
+        .map(|key| escape_like_prefix_folder(key))
+        .collect();
+    let row = sqlx::query(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM documents \
+             WHERE deleted_at IS NULL \
+               AND properties->>'content_type' = 'page' \
+               AND NULLIF(properties->>'parent', '') IS NULL \
+               AND ( \
+                   properties->>'folder' = ANY($1) \
+                   OR EXISTS ( \
+                       SELECT 1 FROM unnest($2::text[]) AS prefix \
+                       WHERE properties->>'folder' LIKE prefix ESCAPE '\\' \
+                   ) \
+               ) \
+         ) AS has_pages",
+    )
+    .bind(folder_keys)
+    .bind(&prefixes)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to check folder subtree documents",
+    ))?;
+    column(&row, "has_pages")
 }
 fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc>) -> Value {
     let next = learnt_schedule(&automation.definition, now);
@@ -1030,11 +1131,63 @@ impl DocumentStore for PgDocumentStore {
                 append.claims.iter().map(|(client, owner)| (client, owner)),
             ))
         });
-        let needs_tx = append.automations.is_some() || append.properties.is_some();
+        let needs_tx = append.automations.is_some()
+            || append.properties.is_some()
+            || !append.moved_index_folders.is_empty();
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document update transaction",
             ))?;
+            if !append.moved_index_folders.is_empty() {
+                let records = load_all_folder_property_schemas_in_tx(&mut transaction).await?;
+                for moved in append.moved_index_folders {
+                    let mut all_keys = Vec::with_capacity(1 + moved.subtree_folder_keys.len());
+                    all_keys.push(moved.moving_folder_key.clone());
+                    all_keys.extend(moved.subtree_folder_keys.iter().cloned());
+                    let has_docs =
+                        folder_subtrees_have_pages_in_tx(&mut transaction, &all_keys).await?;
+                    validate_moved_index_folder(moved, has_docs, &records)
+                        .map_err(RepositoryError::InvalidUpdate)?;
+                }
+            }
+            if let Some(props) = append.properties {
+                let meta_row = sqlx::query(
+                    "SELECT properties->>'content_type' AS content_type, \
+                            properties->>'folder' AS folder, \
+                            properties->>'parent' AS parent \
+                     FROM documents \
+                     WHERE id = $1 AND deleted_at IS NULL \
+                     FOR KEY SHARE",
+                )
+                .bind(append.id.as_uuid())
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to inspect document folder for property schema validation",
+                ))?;
+                if let Some(meta_row) = meta_row {
+                    let content_type: Option<String> = column(&meta_row, "content_type")?;
+                    let folder: Option<String> = column(&meta_row, "folder")?;
+                    let parent: Option<String> = column(&meta_row, "parent")?;
+                    if content_type.as_deref() == Some("page")
+                        && parent
+                            .as_deref()
+                            .is_none_or(|value| value.trim().is_empty())
+                        && let Some(folder) =
+                            folder.as_deref().filter(|value| !value.trim().is_empty())
+                    {
+                        let chain = folder_ancestors_chain(folder);
+                        let records =
+                            load_folder_property_schemas_in_tx(&mut transaction, &chain).await?;
+                        let resolved = resolve_folder_property_schema(folder, &records);
+                        let schema = resolved.custom_effective_entries();
+                        if !schema.is_empty() {
+                            validate_properties_map_against_schema(props, &schema)
+                                .map_err(RepositoryError::InvalidUpdate)?;
+                        }
+                    }
+                }
+            }
             let row = sqlx::query(APPEND_UPDATE)
                 .bind(append.id.as_uuid())
                 .bind(append.actor_id.as_uuid())
@@ -3079,6 +3232,162 @@ impl DocumentRepository for PostgresRepository {
                     plugin_triggers: column(row, "plugin_triggers")?,
                     poll_deadlines,
                 })
+            })
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_folder_property_schemas(
+        &self,
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+        let rows = sqlx::query(
+            "SELECT folder_key, schema, version, updated_at \
+             FROM folder_property_schemas \
+             ORDER BY folder_key ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list folder property schemas",
+        ))?;
+        rows.iter().map(folder_property_schema_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_folder_property_schemas(
+        &self,
+        folder_keys: &[String],
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+        if folder_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT folder_key, schema, version, updated_at \
+             FROM folder_property_schemas \
+             WHERE folder_key = ANY($1) \
+             ORDER BY folder_key ASC",
+        )
+        .bind(folder_keys)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to get folder property schemas",
+        ))?;
+        rows.iter().map(folder_property_schema_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_descendant_folder_property_schemas(
+        &self,
+        folder_key: &str,
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+        let prefix = escape_like_prefix_folder(folder_key);
+        let rows = sqlx::query(
+            "SELECT folder_key, schema, version, updated_at \
+             FROM folder_property_schemas \
+             WHERE folder_key LIKE $1 ESCAPE '\\' \
+             ORDER BY folder_key ASC",
+        )
+        .bind(&prefix)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list descendant folder property schemas",
+        ))?;
+        rows.iter().map(folder_property_schema_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn upsert_folder_property_schema(
+        &self,
+        folder_key: &str,
+        entries: &[PropertySchemaEntry],
+        descendant_updates: &[(String, Vec<PropertySchemaEntry>)],
+    ) -> RepositoryResult<FolderPropertySchemaRecord> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to begin folder property schema update",
+        ))?;
+        let next_version: i64 =
+            sqlx::query_scalar("SELECT nextval('folder_property_schema_version_seq')")
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to allocate folder property schema version",
+                ))?;
+        let schema_value = serde_json::to_value(entries).map_err(RepositoryError::storage(
+            "Failed to serialize folder property schema",
+        ))?;
+        let row = sqlx::query(
+            "INSERT INTO folder_property_schemas (folder_key, schema, version, updated_at) \
+             VALUES ($1, $2, $3, now()) \
+             ON CONFLICT (folder_key) DO UPDATE SET \
+                 schema = EXCLUDED.schema, \
+                 version = EXCLUDED.version, \
+                 updated_at = EXCLUDED.updated_at \
+             RETURNING folder_key, schema, version, updated_at",
+        )
+        .bind(folder_key)
+        .bind(Json(schema_value))
+        .bind(next_version)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to save folder property schema",
+        ))?;
+        for (descendant_key, cleaned_entries) in descendant_updates {
+            let cleaned_value = serde_json::to_value(cleaned_entries).map_err(
+                RepositoryError::storage("Failed to serialize descendant folder property schema"),
+            )?;
+            sqlx::query(
+                "UPDATE folder_property_schemas \
+                 SET schema = $2, version = $3, updated_at = now() \
+                 WHERE folder_key = $1",
+            )
+            .bind(descendant_key)
+            .bind(Json(cleaned_value))
+            .bind(next_version)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to update descendant folder property schema",
+            ))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit folder property schema update",
+            ))?;
+        folder_property_schema_from_row(&row)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_pages_in_folder_subtree(
+        &self,
+        folder_key: &str,
+    ) -> RepositoryResult<Vec<(DocumentId, String)>> {
+        let prefix = escape_like_prefix_folder(folder_key);
+        let rows = sqlx::query(
+            "SELECT id, properties->>'folder' AS folder \
+             FROM documents \
+             WHERE deleted_at IS NULL \
+               AND properties->>'content_type' = 'page' \
+               AND NULLIF(properties->>'parent', '') IS NULL \
+               AND (properties->>'folder' = $1 OR properties->>'folder' LIKE $2 ESCAPE '\\') \
+             ORDER BY id ASC",
+        )
+        .bind(folder_key)
+        .bind(&prefix)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list pages in folder subtree",
+        ))?;
+        rows.iter()
+            .map(|row| {
+                let id = DocumentId::from(column::<Uuid>(row, "id")?);
+                let folder: String = column(row, "folder")?;
+                Ok((id, folder))
             })
             .collect()
     }

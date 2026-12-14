@@ -4,11 +4,12 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
 use planrs_api::{
     BlobKindFilter, CollectionFilterGroup, DocumentGroupBy, DocumentId, DocumentQueryCursor,
-    DocumentSortBy, MAX_USER_VIEW_PREFERENCES, ObjectId, QueryOrdering, SortDirection, SubjectId,
-    UserViewPreferenceRecord, clamp_blob_limit, clamp_query_limit, compare_documents,
-    cursor_for_document, format_blob_cursor, is_after_cursor, is_standalone_workspace_page,
-    matches_blob_search, matches_collection_filter, parse_blob_cursor, parse_blob_kind,
-    parse_blob_search_tokens, validate_favorites,
+    DocumentSortBy, FolderPropertySchemaRecord, MAX_USER_VIEW_PREFERENCES, ObjectId,
+    PropertySchemaEntry, QueryOrdering, SortDirection, SubjectId, UserViewPreferenceRecord,
+    clamp_blob_limit, clamp_query_limit, compare_documents, cursor_for_document,
+    format_blob_cursor, is_after_cursor, is_standalone_workspace_page, matches_blob_search,
+    matches_collection_filter, parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens,
+    resolve_folder_property_schema, validate_favorites,
 };
 use planrs_auth::{
     AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS,
@@ -18,8 +19,9 @@ use serde_json::{Value as JsonValue, json};
 
 use crate::{
     AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
-    DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
-    LocalUploadedBlobMeta, PluginCatalog, RelationInput, SNAPSHOT_VERSION, ThemeCatalog,
+    DocumentAutomationStatus, DocumentInput, DocumentPage, FolderPropertySchema,
+    FolderPropertySchemaInput, GroupSummary, GroupSummaryInput, LocalUploadedBlobMeta,
+    PluginCatalog, RelationInput, ResolvedFolderPropertySchema, SNAPSHOT_VERSION, ThemeCatalog,
     UploadedBlob, UploadedBlobInput, UploadedBlobPage, UserActivityPage, UserAppearance,
     UserFavorite, UserFavoriteInput, UserViewPreference, UserViewPreferenceInput, migrations,
 };
@@ -1876,6 +1878,107 @@ impl LocalDatabase {
         }
         Ok(())
     }
+    pub(crate) fn folder_property_schemas(&mut self) -> Result<Vec<FolderPropertySchema>, String> {
+        let rows = self.select_rows(
+            "SELECT folder_key, schema_json, version, updated_at \
+             FROM folder_property_schemas ORDER BY folder_key ASC",
+        )?;
+        let mut schemas = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(folder_key) = row.first().and_then(text) else {
+                continue;
+            };
+            let entries_json = row
+                .get(1)
+                .and_then(text)
+                .unwrap_or_else(|| "[]".to_string());
+            let version = row
+                .get(2)
+                .and_then(int_i64)
+                .and_then(|value| u64::try_from(value).ok())
+                .unwrap_or(0);
+            let updated_at = row.get(3).and_then(text).unwrap_or_default();
+            schemas.push(FolderPropertySchema {
+                folder_key,
+                entries_json,
+                version: version.to_string(),
+                updated_at,
+            });
+        }
+        Ok(schemas)
+    }
+
+    pub(crate) fn folder_property_schema(
+        &mut self,
+        folder_key: &str,
+    ) -> Result<ResolvedFolderPropertySchema, String> {
+        let normalized =
+            normalize_folder_key(folder_key).ok_or_else(|| "Invalid folder key".to_string())?;
+        let stored = self.folder_property_schemas()?;
+        let records: Vec<FolderPropertySchemaRecord> = stored
+            .into_iter()
+            .map(|schema| {
+                let entries: Vec<PropertySchemaEntry> =
+                    serde_json::from_str(&schema.entries_json).unwrap_or_default();
+                let version = schema.version.parse::<u64>().unwrap_or(0);
+                FolderPropertySchemaRecord {
+                    folder_key: schema.folder_key,
+                    entries,
+                    version,
+                    updated_at: schema.updated_at,
+                }
+            })
+            .collect();
+        let resolved = resolve_folder_property_schema(&normalized, &records);
+        Ok(ResolvedFolderPropertySchema {
+            folder_key: resolved.folder_key,
+            version: resolved.version.to_string(),
+            effective_version: resolved.effective_version.to_string(),
+            own_entries_json: serde_json::to_string(&resolved.own_entries)
+                .unwrap_or_else(|_| "[]".to_string()),
+            inherited_entries_json: serde_json::to_string(&resolved.inherited_entries)
+                .unwrap_or_else(|_| "[]".to_string()),
+            effective_entries_json: serde_json::to_string(&resolved.effective_entries)
+                .unwrap_or_else(|_| "[]".to_string()),
+        })
+    }
+
+    pub(crate) fn replace_folder_property_schemas(
+        &mut self,
+        schemas: Vec<FolderPropertySchemaInput>,
+    ) -> Result<(), String> {
+        self.glue
+            .execute("DELETE FROM folder_property_schemas")
+            .map_err(|error| error.to_string())?;
+        for schema in schemas {
+            self.upsert_folder_property_schema(schema)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn upsert_folder_property_schema(
+        &mut self,
+        schema: FolderPropertySchemaInput,
+    ) -> Result<(), String> {
+        let folder_key = normalize_folder_key(&schema.folder_key)
+            .ok_or_else(|| "Invalid folder key".to_string())?;
+        let version = schema.version.parse::<i64>().unwrap_or(0).max(0);
+        self.glue
+            .execute_with_params(
+                "DELETE FROM folder_property_schemas WHERE folder_key = $1",
+                gluesql::params![folder_key.as_str()],
+            )
+            .map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "INSERT INTO folder_property_schemas (folder_key, schema_json, version, updated_at) \
+                 VALUES ($1, $2, $3, $4)",
+                gluesql::params![folder_key, schema.entries_json, version, schema.updated_at],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     fn select_rows(&mut self, sql: &str) -> Result<Vec<Vec<Value>>, String> {
         let payloads = self.glue.execute(sql).map_err(|error| error.to_string())?;
         let mut rows = Vec::new();
@@ -1899,6 +2002,13 @@ fn text(value: &Value) -> Option<String> {
 fn int_i32(value: &Value) -> Option<i32> {
     match value {
         Value::I64(value) => i32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
+fn int_i64(value: &Value) -> Option<i64> {
+    match value {
+        Value::I64(value) => Some(*value),
         _ => None,
     }
 }

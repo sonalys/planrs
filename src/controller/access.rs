@@ -113,6 +113,14 @@ pub(crate) fn can_create_in_folder(
     AccessControl::for_principal(principal.auth_principal(), relations.to_vec(), [])
         .can_create_folder(key)
 }
+pub(crate) fn can_write_folder(
+    principal: &AccessPrincipal,
+    relations: &[crate::auth::AccessRelation],
+    key: &str,
+) -> bool {
+    AccessControl::for_principal(principal.auth_principal(), relations.to_vec(), [])
+        .can_write_folder(key)
+}
 fn principal_subjects(subject_id: &SubjectId, principal: &Principal) -> Vec<SubjectId> {
     let mut subjects = Vec::with_capacity(1 + principal.groups().len());
     subjects.push(subject_id.clone());
@@ -252,7 +260,7 @@ pub(crate) async fn can_manage_relations(
         .await?
         .can_write())
 }
-pub(super) fn direct_readable_document_ids(
+pub(crate) fn direct_readable_document_ids(
     relations: &[crate::auth::AccessRelation],
 ) -> Vec<DocumentId> {
     let mut ids = Vec::new();

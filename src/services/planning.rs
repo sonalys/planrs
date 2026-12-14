@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
+use planrs_api::{
+    FolderPropertySchemaRecord, INTERNAL_NON_CUSTOM_PROPERTY_KEYS, PropertySchemaEntry,
+    is_standalone_workspace_page, property_value_matches_schema, resolve_folder_property_schema,
+};
 use serde_json::Value;
 
 use crate::{
@@ -255,6 +259,17 @@ pub fn plan_batch_document(
     source: Option<DocumentBatchSource<'_>>,
     pages_by_id: bool,
 ) -> Result<PlannedDocument, DocumentBatchError> {
+    plan_batch_document_with_schemas(index, entry, actor_id, source, pages_by_id, &[])
+}
+
+pub fn plan_batch_document_with_schemas(
+    index: usize,
+    entry: &DocumentBatchEntry,
+    actor_id: UserId,
+    source: Option<DocumentBatchSource<'_>>,
+    pages_by_id: bool,
+    folder_schemas: &[FolderPropertySchemaRecord],
+) -> Result<PlannedDocument, DocumentBatchError> {
     let copied = source.is_some();
     let mut planned = match source {
         None => PlannedDocument {
@@ -293,7 +308,59 @@ pub fn plan_batch_document(
             }
         }
     };
-    let Some(update) = &entry.update else {
+    let resolved_schema = if is_standalone_workspace_page(&planned.properties) {
+        planned
+            .properties
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(|folder| resolve_folder_property_schema(folder, folder_schemas))
+            .filter(|resolved| !resolved.custom_effective_entries().is_empty())
+    } else {
+        None
+    };
+    let schema_entries: Vec<PropertySchemaEntry> = resolved_schema
+        .as_ref()
+        .map_or_default(planrs_api::ResolvedFolderPropertySchema::custom_effective_entries);
+    let invalid = |message: String| DocumentBatchError::InvalidUpdate { index, message };
+
+    if !copied
+        && !schema_entries.is_empty()
+        && let Some(requested) = entry.properties.as_object()
+    {
+        for schema_entry in &schema_entries {
+            if let Some(value) = requested.get(&schema_entry.name)
+                && !property_value_matches_schema(value, schema_entry)
+            {
+                let message = if schema_entry.property_type == planrs_api::PropertyType::Enum
+                    && let Some(options) = schema_entry.options.as_deref()
+                {
+                    format!(
+                        "Property '{}' must be one of {} as required by the directory schema",
+                        schema_entry.name,
+                        planrs_api::format_enum_options(options)
+                    )
+                } else {
+                    format!(
+                        "Property '{}' must have type '{}' as required by the directory schema",
+                        schema_entry.name,
+                        schema_entry.property_type.as_str()
+                    )
+                };
+                return Err(invalid(message));
+            }
+        }
+    }
+
+    let has_update = entry.update.is_some();
+    let has_schema = !schema_entries.is_empty();
+    let has_initial_custom_props = !copied
+        && !has_update
+        && is_standalone_workspace_page(&planned.properties)
+        && entry.properties.as_object().is_some_and(|map| {
+            map.keys()
+                .any(|key| !INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&key.as_str()))
+        });
+    if !has_update && !has_schema && !has_initial_custom_props {
         if copied {
             let document = CrdtDocument::restore(&planned.state, &[])
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
@@ -302,7 +369,8 @@ pub fn plan_batch_document(
             planned.automations = scheduled_automations(&document);
         }
         return Ok(planned);
-    };
+    }
+
     let mut document = CrdtDocument::restore(&planned.state, &[])
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     document
@@ -314,54 +382,110 @@ pub fn plan_batch_document(
                 .get("content_type")
                 .and_then(Value::as_str),
         )
-        .map_err(|error| DocumentBatchError::InvalidUpdate {
-            index,
-            message: error.to_string(),
-        })?;
-    planned.mentions = tagged_members(&document);
-    planned.commenters = commented_members(&document);
-    planned.automations = scheduled_automations(&document);
-    let invalid = |message: String| DocumentBatchError::InvalidUpdate { index, message };
-    let decoded = crate::crdt::decode_update(update).map_err(|error| invalid(error.to_string()))?;
-    let claims = claim_clients(
-        &planned.clients,
-        decoded.clients(),
-        Some(actor_id),
-        document.held_clocks(),
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    let Some(delta) = document
-        .apply_update_and_encode_delta(decoded)
-        .map_err(|error| invalid(error.to_string()))?
-    else {
-        return Ok(planned);
-    };
-    if let Some(projected) = document
-        .get_properties()
-        .ok()
-        .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
-    {
-        let mut next = serde_json::Map::new();
-        for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
-            if let Some(value) = planned.properties.get(key).filter(|value| !value.is_null()) {
-                next.insert(key.to_string(), value.clone());
-            }
+        .map_err(|error| invalid(error.to_string()))?;
+
+    let mut changed = false;
+    if let Some(update) = &entry.update {
+        let decoded =
+            crate::crdt::decode_update(update).map_err(|error| invalid(error.to_string()))?;
+        let claims = claim_clients(
+            &planned.clients,
+            decoded.clients(),
+            Some(actor_id),
+            document.held_clocks(),
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+        if let Some(delta) = document
+            .apply_update_and_encode_delta(decoded)
+            .map_err(|error| invalid(error.to_string()))?
+        {
+            planned.events.push((actor_id, delta));
+            planned.updated = true;
+            planned
+                .clients
+                .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
+            changed = true;
         }
-        for (key, value) in projected {
-            next.entry(key).or_insert(value);
-        }
-        planned.properties = Value::Object(next);
     }
-    planned.state = document.encode_state();
+
+    if resolved_schema.is_some() || has_initial_custom_props {
+        let now_ms = Utc::now().timestamp_millis();
+        let page_id = entry.id.to_string();
+        let (result, schema_delta) = document.edit_and_encode_delta(|doc| {
+            if !copied && let Some(requested) = entry.properties.as_object() {
+                for (key, value) in requested {
+                    if crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    if INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&key.as_str()) {
+                        if !has_update {
+                            doc.set_property(key, value)?;
+                        }
+                        continue;
+                    }
+                    if doc.reads_properties_by_id() {
+                        let existing = doc.get_properties()?;
+                        if !existing.contains_key(key) {
+                            doc.create_property(&page_id, key, value, now_ms)?;
+                        }
+                    } else {
+                        doc.set_property(key, value)?;
+                    }
+                }
+            }
+            if copied
+                && !has_update
+                && let Some(title) = entry.properties.get("title")
+            {
+                doc.set_property("title", title)?;
+            }
+            if let Some(resolved) = &resolved_schema {
+                doc.reconcile_properties_with_schema(
+                    &page_id,
+                    &resolved.folder_key,
+                    resolved.effective_version,
+                    &schema_entries,
+                    now_ms,
+                )
+                .map(drop)?;
+            }
+            Ok(())
+        });
+        result.map_err(|error| invalid(error.to_string()))?;
+        if let Some(delta) = schema_delta {
+            planned.events.push((actor_id, delta));
+            planned.updated = true;
+            planned.clients.entry(document.client_id()).or_insert(None);
+            changed = true;
+        }
+    }
+
+    if changed {
+        if let Some(projected) = document
+            .get_properties()
+            .ok()
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
+        {
+            let mut next = serde_json::Map::new();
+            for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
+                if let Some(value) = planned.properties.get(key).filter(|value| !value.is_null()) {
+                    next.insert(key.to_string(), value.clone());
+                }
+            }
+            if !has_update && let Some(title) = planned.properties.get("title") {
+                next.insert("title".to_string(), title.clone());
+            }
+            for (key, value) in projected {
+                next.insert(key, value);
+            }
+            planned.properties = Value::Object(next);
+        }
+        planned.state = document.encode_state();
+        planned.author_id = planned.author_id.or(Some(actor_id));
+    }
     planned.mentions = tagged_members(&document);
     planned.commenters = commented_members(&document);
     planned.automations = scheduled_automations(&document);
-    planned.author_id = planned.author_id.or(Some(actor_id));
-    planned.events.push((actor_id, delta));
-    planned.updated = true;
-    planned
-        .clients
-        .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
     Ok(planned)
 }
 pub fn claim_clients(

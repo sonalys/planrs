@@ -2,6 +2,7 @@ import {
   parsePropertyValue,
   propertyEntry,
   propertyInputValue,
+  propertyTypeLabel,
   type ListItemType,
   type PropertyType,
 } from './properties'
@@ -21,7 +22,7 @@ const LIST_ITEM_TYPES: ListItemType[] = [
 
 export const LIST_ITEM_TYPE_OPTIONS = LIST_ITEM_TYPES.map((type) => ({
   value: type,
-  label: type,
+  label: propertyTypeLabel(type),
 }))
 
 const TEXT_ITEM_TYPES: ReadonlySet<ListItemType> = new Set([

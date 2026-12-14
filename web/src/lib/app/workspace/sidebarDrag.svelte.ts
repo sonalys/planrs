@@ -1,4 +1,4 @@
-import { moveFolders, placePages } from '@/lib/collab/indexDocument'
+import { placePages } from '@/lib/collab/indexDocument'
 import { endInternalDrag } from '@/lib/drag/internalDrag'
 import {
   findFolderById,
@@ -16,10 +16,12 @@ import { sidebarDragIds } from '@/lib/drag/sidebarDrag'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { addFavorites } from './favorites.svelte'
 import {
+  executeFolderMove,
   moveFoldersToFolder,
   moveFoldersToRoot,
   movePagesToFolder,
   shownFoldersAt,
+  type ShownFolder,
 } from './sidebarActions.svelte'
 import { folderOrder, sidebarSelectionState } from './sidebarSelection.svelte'
 import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
@@ -263,10 +265,13 @@ async function reorderFolders(
     (left, right) => visualOrder.indexOf(left) - visualOrder.indexOf(right),
   )
   const shown = new Map(
-    shownFoldersAt(ordered).map((folder) => [folder.id, folder.blockId]),
+    shownFoldersAt(ordered).map((folder) => [folder.id, folder]),
   )
-  const moving = ordered.flatMap((id) => shown.get(id) ?? [])
-  if (moving.length === 0) return
+  const movingFolders: ShownFolder[] = ordered.flatMap((id) => {
+    const folder = shown.get(id)
+    return folder ? [folder] : []
+  })
+  if (movingFolders.length === 0) return
   const target = findFolderById(workspaceIndexState.pageTree, targetId)
   if (!target?.blockId) return
   const parentPath = targetId.includes('.')
@@ -282,12 +287,18 @@ async function reorderFolders(
     workspaceRoot?.blockId &&
     target.id !== workspaceRoot.id
   ) {
-    const movingWithoutTarget = moving.filter((id) => id !== target.blockId)
+    const targetShown: ShownFolder = { ...target, blockId: target.blockId }
+    const movingWithoutTarget = movingFolders.filter(
+      (folder) => folder.blockId !== target.blockId,
+    )
     const orderedIntoWorkspace = after
-      ? [target.blockId, ...movingWithoutTarget]
-      : [...movingWithoutTarget, target.blockId]
-    await writeIndex((document) =>
-      moveFolders(document, orderedIntoWorkspace, workspaceRoot.blockId, null),
+      ? [targetShown, ...movingWithoutTarget]
+      : [...movingWithoutTarget, targetShown]
+    await executeFolderMove(
+      orderedIntoWorkspace,
+      workspaceRoot,
+      workspaceRoot.blockId,
+      null,
     )
     return
   }
@@ -299,9 +310,7 @@ async function reorderFolders(
         .find((folder) => !movingPaths.has(folder.id))?.blockId ?? null)
     : target.blockId
   const parentBlockId = parent?.blockId ?? null
-  await writeIndex((document) =>
-    moveFolders(document, moving, parentBlockId, before),
-  )
+  await executeFolderMove(movingFolders, parent, parentBlockId, before)
 }
 
 async function reorderPages(
