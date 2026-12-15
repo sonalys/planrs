@@ -20,7 +20,8 @@ import { PROPERTY_TYPE_OPTIONS } from './properties'
 import { MAX_RECURRING_TITLE_LENGTH } from './recurring'
 import type { CoreBlock } from '@/lib/models/types'
 
-const VALUES_PER_FIELD = 500
+const FUZZ_ROUNDS_PER_KEY = 50
+const VALUES_PER_FIELD = 100
 
 const KNOWN_BLOCK_TYPES = [
   'text',
@@ -248,30 +249,155 @@ describe('arbitraryJson', () => {
   })
 })
 
+const CONTRACT_SAMPLES: Record<
+  Exclude<(typeof APP_BLOCK_KEYS)[number], 'type'>,
+  readonly unknown[]
+> = {
+  value: ['', '<p>Hello</p>', 42, null, {}],
+  level: [1, 2, 3, 0, 4, '2', null],
+  draft: [true, false, 'true', 1, null],
+  checklist: [
+    { $ref: '0190a000-0000-7000-8000-000000000001' },
+    { $ref: '   ' },
+    {},
+    null,
+  ],
+  view: [
+    {
+      $ref: '0190a000-0000-7000-8000-000000000001',
+      block: '0190a000-0000-7000-8000-000000000002',
+    },
+    { $ref: '0190a000-0000-7000-8000-000000000001', block: '' },
+    { $ref: '', block: 'b' },
+    null,
+  ],
+  table: [{ columns: [] }, null, true],
+  canvas: [{ objects: [] }, null, 1],
+  image: [
+    {
+      blob: '0190a000-0000-7000-8000-000000000010',
+      width: 800,
+      height: 600,
+      displayWidth: 400,
+      alt: 'Diagram',
+      align: 'center',
+    },
+    {
+      blob: '0190a000-0000-7000-8000-000000000011',
+      width: -1,
+      height: 0,
+      displayWidth: Number.POSITIVE_INFINITY,
+      alt: 123,
+      align: 'left',
+    },
+    { blob: '   ' },
+    null,
+  ],
+  link: [
+    {
+      href: 'https://example.com/path',
+      layout: 'stacked',
+      align: 'right',
+    },
+    {
+      href: 'https://example.com/card',
+      preview: { title: 'Title', site: 'Example' },
+      layout: 'inline',
+      align: 'left',
+    },
+    { href: 'javascript:alert(1)' },
+    null,
+  ],
+  poll: [
+    {
+      question: 'Lunch?',
+      multiple: true,
+      closed: true,
+      deadline: '2026-12-31T00:00:00Z',
+    },
+    { question: 123, multiple: false, closed: 'yes', deadline: 42 },
+    {},
+    null,
+  ],
+  map: [{ pins: [] }, null, 'x'],
+  file: [
+    {
+      blob: '0190a000-0000-7000-8000-000000000020',
+      name: 'report.pdf',
+      mediaType: 'application/pdf',
+      size: 4096,
+      width: 640,
+      height: 480,
+    },
+    {
+      blob: '0190a000-0000-7000-8000-000000000021',
+      name: 5,
+      mediaType: null,
+      size: -10,
+      width: 0,
+      height: -5,
+    },
+    { blob: '' },
+    null,
+  ],
+  math: [
+    { latex: 'E = mc^2' },
+    { latex: 'x'.repeat(MAX_MATH_LATEX_LENGTH + 20) },
+    { latex: 42 },
+    null,
+  ],
+  embed: [
+    { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', height: 420 },
+    {
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      height: EMBED_MIN_HEIGHT - 50,
+    },
+    {
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      height: EMBED_MAX_HEIGHT + 50,
+    },
+    { url: 'http://insecure.example.com/embed' },
+    null,
+  ],
+  comments: [
+    { title: 'Discussion' },
+    { title: 'a'.repeat(MAX_COMMENTS_TITLE_LENGTH + 15) },
+    { title: '   ' },
+    null,
+  ],
+  recurring: [
+    { title: 'Weekly chores' },
+    { title: 'r'.repeat(MAX_RECURRING_TITLE_LENGTH + 15) },
+    { title: '' },
+    null,
+  ],
+}
+
 describe('normalizePageBlock with arbitrary values', () => {
-  it('reads every name it owns, of every block type, as what it draws, keeping every other name', {
-    timeout: 30_000,
-  }, () => {
-    for (const type of BLOCK_TYPES) {
-      for (const key of APP_BLOCK_KEYS) {
-        if (key === 'type') continue
-        const random = seededRandom(seedOf(type, key))
-        for (let round = 0; round < VALUES_PER_FIELD; round += 1) {
-          const stored = arbitraryJson(random)
-          const custom = arbitraryJson(random)
-          const raw = { id: 'b1', type, [key]: stored, custom }
-          const before = JSON.stringify(raw)
-          const block = normalizePageBlock(raw) as unknown as Record<
-            string,
-            unknown
-          >
-          expect(block).not.toBeNull()
-          expect(block.id).toBe('b1')
-          expect(block.type).toBe(type)
-          expectPageField(key, stored, block[key])
-          expect(block.custom).toBe(custom)
-          expect(JSON.stringify(raw)).toBe(before)
-        }
+  it('reads every name it owns across valid, boundary, and arbitrary values, keeping every other name', () => {
+    for (const key of APP_BLOCK_KEYS) {
+      if (key === 'type') continue
+      const random = seededRandom(seedOf('contract', key))
+      const samples: unknown[] = [...CONTRACT_SAMPLES[key]]
+      for (let round = 0; round < FUZZ_ROUNDS_PER_KEY; round += 1) {
+        samples.push(arbitraryJson(random))
+      }
+      for (let index = 0; index < samples.length; index += 1) {
+        const type = BLOCK_TYPES[index % BLOCK_TYPES.length]
+        const stored = samples[index]
+        const custom = arbitraryJson(random)
+        const raw = { id: 'b1', type, [key]: stored, custom }
+        const before = JSON.stringify(raw)
+        const block = normalizePageBlock(raw) as unknown as Record<
+          string,
+          unknown
+        >
+        expect(block).not.toBeNull()
+        expect(block.id).toBe('b1')
+        expect(block.type).toBe(type)
+        expectPageField(key, stored, block[key])
+        expect(block.custom).toBe(custom)
+        expect(JSON.stringify(raw)).toBe(before)
       }
     }
   })

@@ -144,11 +144,10 @@ describe('the app sync indicator', () => {
     connectionState.networkOnline = networkOnline
   })
   it('follows a queued image upload until it is sent', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const stop = await startWatch()
     try {
-      await vi.waitFor(() =>
-        expect(connectionState.pendingSyncLabel).toBe('Everything is synced.'),
-      )
+      await waitForLabel('Everything is synced.')
       const key = newUpdateKey()
       await putQueuedBlob({
         key,
@@ -162,27 +161,23 @@ describe('the app sync indicator', () => {
         owner: null,
         queuedAt: Date.now(),
       })
-      await vi.waitFor(() =>
-        expect(connectionState.pendingSyncLabel).toBe(
-          '1 change queued to sync.',
-        ),
-      )
-      await vi.waitFor(() => expect(appSyncProgress.ring).toBe(true), {
-        timeout: SYNC_RING_DELAY_MS * 4,
-      })
+      await waitForLabel('1 change queued to sync.')
+      await advance(SYNC_RING_DELAY_MS)
+      expect(appSyncProgress.ring).toBe(true)
       expect(appSyncProgress.progress).toBe(0)
 
       await removeQueuedBlob(key)
-      await vi.waitFor(() => expect(appSyncProgress.progress).toBe(1))
-      expect(connectionState.pendingSyncLabel).toBe('Everything is synced.')
-      await vi.waitFor(() => expect(appSyncProgress.ring).toBe(false), {
-        timeout: SYNC_RING_FULL_MS * 4,
-      })
+      await waitForLabel('Everything is synced.')
+      expect(appSyncProgress.progress).toBe(1)
+      await advance(SYNC_RING_FULL_MS)
+      expect(appSyncProgress.ring).toBe(false)
     } finally {
       stop()
+      vi.useRealTimers()
     }
   })
   it('starts a fresh run when the connection returns', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     connectionState.transportStatus = 'open'
     connectionState.networkOnline = true
     const destroy = $effect.root(() => {
@@ -193,31 +188,30 @@ describe('the app sync indicator', () => {
       queuePropertyPatch(FIRST, { title: 'Plan' })
       queuePropertyPatch(SECOND, { title: 'Plan' })
       await waitForLabel('2 changes queued to sync.')
-      await vi.waitFor(() => expect(appSyncProgress.ring).toBe(true), {
-        timeout: SYNC_RING_DELAY_MS * 4,
-      })
+      await advance(SYNC_RING_DELAY_MS)
+      expect(appSyncProgress.ring).toBe(true)
 
       connectionState.networkOnline = false
       flushSync()
       expect(appSyncProgress.ring).toBe(false)
       dropPatch(FIRST)
       await waitForLabel('1 change queued to sync.')
-      await new Promise((resolve) =>
-        setTimeout(resolve, SYNC_RING_DELAY_MS * 2),
-      )
+      await advance(SYNC_RING_DELAY_MS * 2)
       expect(appSyncProgress.ring).toBe(false)
 
       connectionState.networkOnline = true
       flushSync()
-      await vi.waitFor(() => expect(appSyncProgress.ring).toBe(true), {
-        timeout: SYNC_RING_DELAY_MS * 4,
-      })
+      await ticks(20)
+      await advance(SYNC_RING_DELAY_MS)
+      expect(appSyncProgress.ring).toBe(true)
       expect(appSyncProgress.progress).toBe(0)
       dropPatch(SECOND)
-      await vi.waitFor(() => expect(appSyncProgress.progress).toBe(1))
+      await waitForLabel('Everything is synced.')
+      expect(appSyncProgress.progress).toBe(1)
     } finally {
       destroy()
       clearPatches()
+      vi.useRealTimers()
     }
   })
   it('stops counting once the watch is cleaned up', async () => {

@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import {
@@ -76,7 +76,25 @@ function mountPage(doc: Y.Doc) {
   })
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 500))
+async function waitUntil(assertion: () => void): Promise<void> {
+  let lastError: unknown
+  for (let step = 0; step < 60; step += 1) {
+    try {
+      assertion()
+      return
+    } catch (error) {
+      lastError = error
+    }
+    await vi.advanceTimersByTimeAsync(10)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  throw lastError
+}
+
+const settle = async () => {
+  await vi.advanceTimersByTimeAsync(500)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+}
 
 function raisedNotices() {
   return noticesState.notices.filter((notice) => notice.message === NOTICE)
@@ -84,10 +102,19 @@ function raisedNotices() {
 
 describe('RichTextEditor with text from a newer schema', () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     clearNotices()
     Object.assign(reported, { blocked: 0, blurs: 0, changes: 0 })
   })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('leaves an unknown node and mark in place and accepts no edit', async () => {
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    })
     const doc = new Y.Doc()
     const fragment = seedPage(doc, true)
     const content = fragment.toString()
@@ -96,8 +123,9 @@ describe('RichTextEditor with text from a newer schema', () => {
     doc.on('update', (update: Uint8Array) => updates.push(update))
 
     const { rerender } = mountPage(doc)
-    const body = await screen.findByRole('textbox', { name: 'Page body' })
-    await waitFor(() => {
+    let body!: HTMLElement
+    await waitUntil(() => {
+      body = screen.getByRole('textbox', { name: 'Page body' })
       expect(body).toHaveTextContent('Known text')
       expect(body).toHaveAttribute('contenteditable', 'false')
     })
@@ -109,11 +137,11 @@ describe('RichTextEditor with text from a newer schema', () => {
     await rerender({ readOnly: false })
     await settle()
     expect(body).toHaveAttribute('contenteditable', 'false')
-    await userEvent.click(body)
-    await userEvent.keyboard('x')
+    await user.click(body)
+    await user.keyboard('x')
     body.focus()
     body.blur()
-    await userEvent.keyboard('{Control>}z{/Control}')
+    await user.keyboard('{Control>}z{/Control}')
     await settle()
     expect(reported).toEqual({ blocked: 1, blurs: 0, changes: 0 })
 
@@ -126,11 +154,17 @@ describe('RichTextEditor with text from a newer schema', () => {
     expect(raisedNotices()[0]?.count).toBe(1)
   })
   it('blocks when a later update brings what the schema cannot represent', async () => {
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    })
     const doc = new Y.Doc()
     const fragment = seedPage(doc, false)
     mountPage(doc)
-    const body = await screen.findByRole('textbox', { name: 'Page body' })
-    await waitFor(() => expect(body).toHaveAttribute('contenteditable', 'true'))
+    let body!: HTMLElement
+    await waitUntil(() => {
+      body = screen.getByRole('textbox', { name: 'Page body' })
+      expect(body).toHaveAttribute('contenteditable', 'true')
+    })
     await settle()
 
     const local: Uint8Array[] = []
@@ -150,12 +184,12 @@ describe('RichTextEditor with text from a newer schema', () => {
       'remote',
     )
 
-    await waitFor(() =>
+    await waitUntil(() =>
       expect(body).toHaveAttribute('contenteditable', 'false'),
     )
     expect(screen.getByText(NOTE)).toBeInTheDocument()
-    await userEvent.click(body)
-    await userEvent.keyboard('x')
+    await user.click(body)
+    await user.keyboard('x')
     await settle()
 
     expect(local).toEqual([])
@@ -168,8 +202,9 @@ describe('RichTextEditor with text from a newer schema', () => {
     const doc = new Y.Doc()
     seedPage(doc, false)
     mountPage(doc)
-    const body = await screen.findByRole('textbox', { name: 'Page body' })
-    await waitFor(() => {
+    let body!: HTMLElement
+    await waitUntil(() => {
+      body = screen.getByRole('textbox', { name: 'Page body' })
       expect(body).toHaveTextContent('Known text')
       expect(body).toHaveAttribute('contenteditable', 'true')
     })

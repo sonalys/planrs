@@ -9,11 +9,21 @@ import {
   buildTreeBackdropGradient,
   collapsedIdsForCollapseAll,
   collapsedIdsForExpandNextLevel,
-  resolveFolderTree,
+  copyFolderFilter,
+  findCollectionByBlockId,
+  findFolderById,
+  findNodeByBlockId,
+  firstFolderWithFilter,
+  firstPageInTree,
   flattenFolders,
+  folderRouteKey,
+  folderShareChain,
+  resolveFolderTree,
   SIDEBAR_ENTRY_LIMIT,
+  topLevelFolderIds,
   type ResolvedFolder,
 } from './folders'
+import { buildSearchableFolders, rankSearchItems } from './globalSearch'
 import {
   documentId,
   folderKey,
@@ -381,74 +391,113 @@ describe('resolved folder tree visibility', () => {
   })
 })
 
-describe('sidebar folder operations', () => {
-  it.todo(
-    'creates a sub-folder and derives a unique filter key from the parent',
+describe('folder tree navigation, filtering, and offline search helpers', () => {
+  const docRoot = page(NESTED_PAGE, 'Root Roadmap', ROOT_FOLDER)
+  const docPub = page(PUBLIC_PAGE, 'Public Handbook', PUBLIC_FOLDER)
+  const docArch = page(
+    documentId('0190a000-0000-7000-8000-000000000499'),
+    'Archived Notes',
+    PUBLIC_ARCHIVE_FOLDER,
   )
-  it.todo('renames a folder inline and on double-click, cancelling on blur')
-  it.todo('changes a folder icon from its context menu')
-  it.todo(
-    'drags a page onto a folder and clears filter keys that no longer apply',
-  )
-  it.todo('drags a folder onto another folder and nests its subtree and pages')
-  it.todo('drops a folder on the Pages header to move it to the top level')
-  it.todo(
-    'moves a multi-selection together and treats a folder drop into its descendant as a no-op',
-  )
-  it.todo(
-    'deletes a folder subtree, trashing pages that match no folder filter',
-  )
-  it.todo('hides Delete folder for the last root folder')
-  it.todo(
-    'writes folder changes through the index tree so other tabs update live',
-  )
-})
 
-describe('sidebar selection and bulk actions', () => {
-  it.todo(
-    'toggles with Ctrl/Cmd+click, selects a range with Shift+click, and selects all with Ctrl/Cmd+A',
-  )
-  it.todo(
-    'keeps Ctrl/Cmd+A inside the sidebar tree instead of selecting the page body',
-  )
-  it.todo(
-    'moves selected pages to Trash, deletes selected folders, duplicates the selection, or clears it',
-  )
-  it.todo(
-    'duplicates a folder subtree and pages into a sibling with a new filter key',
-  )
-  it.todo(
-    'drags multiple selected items together onto a folder or the Pages header',
-  )
-  it.todo(
-    'uses an in-app confirmation dialog instead of the native browser prompt',
-  )
-})
+  const tree: IndexNode[] = [
+    {
+      id: ROOT_FOLDER,
+      name: '🏠 Workspace',
+      filter: { folder: ROOT_FOLDER },
+      children: [
+        {
+          id: blockIdOf(PUBLIC_FOLDER),
+          name: '🌐 Public Docs',
+          filter: { folder: PUBLIC_FOLDER },
+          children: [
+            {
+              id: blockIdOf(PUBLIC_ARCHIVE_FOLDER),
+              name: 'Archive',
+              filter: { folder: PUBLIC_ARCHIVE_FOLDER },
+              children: [],
+            },
+          ],
+        },
+        {
+          id: 'active-col',
+          kind: 'collection',
+          name: '✨ Active',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [{ property: 'title', operator: 'is_not_empty' }],
+          },
+          children: [],
+        },
+      ],
+    },
+  ]
 
-describe('sidebar search and trash', () => {
-  it.todo(
-    'filters the page tree fuzzily by page title and folder name as you type',
-  )
-  it.todo(
-    'keeps parent folders visible and only considers pages the session can read',
-  )
-  it.todo('searches the local tree, cache, and auth model so it works offline')
-  it.todo(
-    'groups trashed pages by folder, shows the deletion time, and offers one-click restore',
-  )
-  it.todo('opens trashed pages read-only from the trash panel')
-  it.todo('permanently purges trashed pages 30 days after deletion')
-})
+  it('locates folders and collections by id and blockId, and resolves route keys and first page', () => {
+    const { folders } = resolveFolderTree(tree, [docRoot, docPub, docArch])
+    expect(findFolderById(folders, '0.0.0')?.name).toBe('Archive')
+    expect(findFolderById(folders, 'missing')).toBeNull()
+    expect(findNodeByBlockId(folders, blockIdOf(PUBLIC_FOLDER))?.name).toBe(
+      '🌐 Public Docs',
+    )
+    expect(findCollectionByBlockId(folders, 'active-col')?.name).toBe(
+      '✨ Active',
+    )
+    expect(
+      findCollectionByBlockId(folders, blockIdOf(PUBLIC_FOLDER)),
+    ).toBeNull()
+    expect(firstFolderWithFilter(folders)?.id).toBe('0')
+    expect(flattenFolders(folders).map((folder) => folder.id)).toEqual([
+      '0',
+      '0.0',
+      '0.0.0',
+      '0.1',
+    ])
+    expect(folderRouteKey(findFolderById(folders, '0.0'))).toBe(
+      folderKey(PUBLIC_FOLDER),
+    )
+    expect(folderRouteKey(findFolderById(folders, '0.1'))).toBeNull()
+    expect(firstPageInTree(folders)?.id).toBe(docRoot.id)
+    expect(firstPageInTree([])).toBeNull()
+  })
 
-describe('workspace shell', () => {
-  it.todo(
-    'resizes the desktop sidebar between 200 and 520 px and restores the stored width',
-  )
-  it.todo('resets the sidebar width to 260 px on double-click or Home')
-  it.todo('turns the sidebar into an off-canvas drawer below 860 px')
-  it.todo('restores the last route from localStorage and moves through history')
-  it.todo('restores a focused page section and places the caret at its end')
-  it.todo('copies a page link from the clip button')
+  it('derives share inheritance chains, top-level selections, and moved folder filter diffs', () => {
+    expect(folderShareChain(PUBLIC_ARCHIVE_FOLDER, true)).toEqual([
+      folderKey(PUBLIC_ARCHIVE_FOLDER),
+      folderKey(PUBLIC_FOLDER),
+      folderKey(ROOT_FOLDER),
+    ])
+    expect(folderShareChain(PUBLIC_ARCHIVE_FOLDER, false)).toEqual([
+      folderKey(PUBLIC_FOLDER),
+      folderKey(ROOT_FOLDER),
+    ])
+    expect(topLevelFolderIds(['0.0', '0.0.0', '0.1', '0.0', '0.1.2'])).toEqual([
+      '0.0',
+      '0.1',
+    ])
+    expect(
+      copyFolderFilter(
+        { folder: PUBLIC_FOLDER, status: 'open' },
+        { folder: RESTRICTED_FOLDER },
+      ),
+    ).toEqual({
+      status: null,
+      folder: RESTRICTED_FOLDER,
+    })
+  })
+
+  it('fuzzily searches resolved folders and collections offline using local tree state', () => {
+    const { folders } = resolveFolderTree(tree, [docRoot, docPub, docArch])
+    const catalog = buildSearchableFolders(folders)
+    const archiveHits = rankSearchItems(catalog, 'archv')
+    expect(archiveHits[0]?.title).toBe('Archive')
+    expect(archiveHits[0]?.subtitle).toBe('🏠 Workspace / 🌐 Public Docs')
+
+    const collectionHits = rankSearchItems(catalog, 'activ')
+    expect(collectionHits[0]?.kind).toBe('collection')
+    expect(collectionHits[0]?.badge).toBe('Collection')
+  })
 })
 
 describe('collapsible sidebar folders', () => {
@@ -1063,9 +1112,9 @@ describe('collapsible sidebar folders', () => {
       true,
     )
 
-    expect(rows.some((r) => r.kind === 'folder' && r.folder.blockId === 'ws')).toBe(
-      false,
-    )
+    expect(
+      rows.some((r) => r.kind === 'folder' && r.folder.blockId === 'ws'),
+    ).toBe(false)
     expect(rows[0]).toMatchObject({
       kind: 'new-folder',
       depth: 0,

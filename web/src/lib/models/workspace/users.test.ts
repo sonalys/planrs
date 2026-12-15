@@ -2,22 +2,36 @@ import { describe, expect, it } from 'vitest'
 import { type UserId, userId } from '@/lib/models/ids'
 import {
   activityName,
+  formatGroupList,
+  groupLabel,
   groupMentionId,
   groupMentionMembers,
+  hasAdminGroup,
   hasFullName,
+  invitationStatus,
+  isAdminGroup,
   isOwnProfile,
   isSelfOrMemberGroupMention,
   memberDisplayName,
   memberMatchesQuery,
   memberSearchOption,
   mentionOptions,
+  nameInitial,
   replaceDirectoryUser,
   replaceManagedUser,
   safeAvatarUrl,
+  sameGroupSet,
+  sortGroups,
+  updatedProfile,
   userInitial,
   userMentionOptions,
+  validUsername,
 } from './users'
-import type { UserDirectoryEntry, UserSummary } from '@/lib/models/types'
+import type {
+  InvitationSummary,
+  UserDirectoryEntry,
+  UserSummary,
+} from '@/lib/models/types'
 
 function summary(
   id: string,
@@ -361,20 +375,73 @@ describe('group mentions and @all alias', () => {
   })
 })
 
-describe('member profiles and settings', () => {
-  it.todo(
-    'opens a profile from every username surface and routes to #/u/<user-id>',
-  )
-  it.todo(
-    'loads recent activity and created pages in parallel, 20 rows at a time',
-  )
-  it.todo(
-    'skips documents outside the workspace index and the viewer access set',
-  )
-  it.todo(
-    'updates the sidebar, session, and awareness identity after a self rename',
-  )
-  it.todo(
-    'hides the Users tab from members and blocks removing yourself or the last admin',
-  )
+describe('admin groups, profile preservation, usernames, and invitations', () => {
+  it('identifies admins, orders built-in groups first, and compares group sets canonically', () => {
+    expect(isAdminGroup('admin')).toBe(true)
+    expect(isAdminGroup('member')).toBe(false)
+    expect(hasAdminGroup(['member', 'admin'])).toBe(true)
+    expect(hasAdminGroup(['member'])).toBe(false)
+    expect(hasAdminGroup(null)).toBe(false)
+    expect(
+      sortGroups(['zeta', 'member', 'admin', 'alpha', 'admin', ' ']),
+    ).toEqual(['admin', 'member', 'alpha', 'zeta'])
+    expect(sameGroupSet(['member', 'admin'], ['admin', 'member', ' '])).toBe(
+      true,
+    )
+    expect(sameGroupSet(['admin'], ['member'])).toBe(false)
+    expect(formatGroupList(['editor', 'admin'])).toBe('admin, editor')
+    expect(formatGroupList([])).toBe('member')
+    expect(groupLabel('  editors ')).toBe('Editors')
+    expect(groupLabel('   ')).toBe('Member')
+  })
+
+  it('extracts initials cleanly including unicode graphemes and empty input', () => {
+    expect(nameInitial('  grace hopper')).toBe('G')
+    expect(nameInitial('élan')).toBe('É')
+    expect(nameInitial('   ')).toBe('?')
+    expect(isOwnProfile(userId(ALICE), userId(ALICE))).toBe(true)
+    expect(hasAdminGroup(['admin'])).toBe(true)
+    expect(hasAdminGroup(['member'])).toBe(false)
+  })
+
+  it('preserves untouched profile fields, validates usernames, and classifies invitation status', () => {
+    expect(
+      updatedProfile(
+        { first_name: 'Grace', last_name: undefined, avatar_url: null },
+        {
+          first_name: 'Ada',
+          last_name: 'Lovelace',
+          avatar_url: 'https://example.com/a.png',
+        },
+      ),
+    ).toEqual({
+      first_name: 'Grace',
+      last_name: 'Lovelace',
+      avatar_url: null,
+    })
+
+    expect(validUsername('ada_lovelace-1')).toBe(true)
+    expect(validUsername('ada lovelace')).toBe(false)
+    expect(validUsername('')).toBe(false)
+
+    const future = new Date(Date.now() + 60_000).toISOString()
+    const past = new Date(Date.now() - 60_000).toISOString()
+    const base: InvitationSummary = {
+      id: 'inv-1',
+      groups: ['member'],
+      username: null,
+      username_pinned: false,
+      created_by: userId(ALICE),
+      created_at: past,
+      expires_at: future,
+      used_at: null,
+      used_by: null,
+      revoked_at: null,
+      archived_at: null,
+    }
+    expect(invitationStatus(base)).toBe('Active')
+    expect(invitationStatus({ ...base, used_at: past })).toBe('Used')
+    expect(invitationStatus({ ...base, revoked_at: past })).toBe('Cancelled')
+    expect(invitationStatus({ ...base, expires_at: past })).toBe('Expired')
+  })
 })

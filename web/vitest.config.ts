@@ -13,6 +13,8 @@ const ISOLATION_PATTERN =
 const WASM_FALLBACK_PATTERN =
   /\b(?:isWasmLoaded|entryLabelPayload|entryLabelHtml|clipboardEntryNewBlocks|pageSectionsFromClipboard)\b/
 const WASM_INIT_PATTERN = /\binitWasm\(/
+const DOM_PATTERN =
+  /@testing-library\/|@tiptap\/|\.svelte['"`]|\b(?:document\.(?:create\w*|query\w*|getElement\w*|body|head|activeElement|addEventListener|removeEventListener|dispatchEvent|documentElement|styleSheets|execCommand|elementFromPoint|hasFocus)|window\.|localStorage|sessionStorage|indexedDB|IDBDatabase|fake-indexeddb|DOMParser|matchMedia|ResizeObserver|IntersectionObserver|MutationObserver|getComputedStyle|HTMLElement|HTML[A-Z]\w+Element|SVGElement|ShadowRoot|CloseEvent|CustomEvent|KeyboardEvent|MouseEvent|PointerEvent|FocusEvent|ClipboardEvent|DragEvent|InputEvent|StorageEvent|requestAnimationFrame|cancelAnimationFrame|navigator\.|history\.|location\.(?:hash|href|pathname|search|origin)|cacheRoute|readCachedRoute|clipboardEntryBlocks|richTextToPlainText|inertHtml|clipboardHtml|tableCellValueFromHtml|tableCellChecklistSource|DataTransfer)\b/
 
 function collectUnitTestFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -35,27 +37,32 @@ function collectUnitTestFiles(dir: string, out: string[] = []): string[] {
 function partitionUnitTestFiles(): {
   isolatedFiles: string[]
   sharedFiles: string[]
+  nodeFiles: string[]
 } {
   const isolatedFiles: string[] = []
   const sharedFiles: string[] = []
+  const nodeFiles: string[] = []
   for (const rel of collectUnitTestFiles(SRC_ROOT).sort()) {
     const source = readFileSync(join(WEB_ROOT, rel), 'utf8')
     const needsWasmUnloaded =
       WASM_FALLBACK_PATTERN.test(source) && !WASM_INIT_PATTERN.test(source)
-    if (
-      rel.startsWith('src/lib/app/') ||
-      ISOLATION_PATTERN.test(source) ||
-      needsWasmUnloaded
-    ) {
+    if (ISOLATION_PATTERN.test(source) || needsWasmUnloaded) {
       isolatedFiles.push(rel)
+    } else if (
+      !rel.endsWith('.svelte.test.ts') &&
+      !rel.startsWith('src/lib/components/') &&
+      !rel.startsWith('src/lib/app/') &&
+      !DOM_PATTERN.test(source)
+    ) {
+      nodeFiles.push(rel)
     } else {
       sharedFiles.push(rel)
     }
   }
-  return { isolatedFiles, sharedFiles }
+  return { isolatedFiles, sharedFiles, nodeFiles }
 }
 
-const { isolatedFiles, sharedFiles } = partitionUnitTestFiles()
+const { isolatedFiles, sharedFiles, nodeFiles } = partitionUnitTestFiles()
 const maxWorkers = Math.max(1, Math.floor(availableParallelism() / 2))
 
 export default defineConfig({
@@ -88,6 +95,16 @@ export default defineConfig({
           environment: 'jsdom',
           isolate: false,
           include: sharedFiles,
+          setupFiles: ['./src/test/setup.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'node',
+          environment: 'node',
+          isolate: false,
+          include: nodeFiles,
           setupFiles: ['./src/test/setup.ts'],
         },
       },
