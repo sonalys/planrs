@@ -208,37 +208,13 @@ pub fn plan_batch_document_with_schemas(
     folder_schemas: &[FolderPropertySchemaRecord],
 ) -> Result<PlannedDocument, DocumentBatchError> {
     let copied = source.is_some();
-    let mut planned = match source {
-        None => PlannedDocument {
-            state: CrdtDocument::new().encode_state(),
-            properties: entry.properties.clone(),
-            author_id: None,
-            events: Vec::new(),
-            updated: false,
-            clients: ClientOwners::new(),
-            mentions: Vec::new(),
-            commenters: Vec::new(),
-            automations: Vec::new(),
-            triggers: DocumentTriggerProjection::default(),
-            search_chunks: BTreeMap::new(),
-        },
-        Some(source) => {
-            let mut copied_doc = CrdtDocument::restore(source.state, &[])
-                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-            let state = if copied_doc.clear_automation_traces() {
-                copied_doc.encode_state()
-            } else {
-                source.state.to_vec()
-            };
+    let (mut planned, mut copied_doc) = match source {
+        None => (
             PlannedDocument {
-                state: state.clone(),
-                properties: clone_properties(source.properties, &entry.properties),
-                author_id: source.first_author,
-                events: source
-                    .first_author
-                    .map(|author| (author, state))
-                    .into_iter()
-                    .collect(),
+                state: CrdtDocument::new().encode_state(),
+                properties: entry.properties.clone(),
+                author_id: None,
+                events: Vec::new(),
                 updated: false,
                 clients: ClientOwners::new(),
                 mentions: Vec::new(),
@@ -246,7 +222,37 @@ pub fn plan_batch_document_with_schemas(
                 automations: Vec::new(),
                 triggers: DocumentTriggerProjection::default(),
                 search_chunks: BTreeMap::new(),
-            }
+            },
+            None,
+        ),
+        Some(source) => {
+            let mut doc = CrdtDocument::restore(source.state, &[])
+                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+            let state = if doc.clear_automation_traces() {
+                doc.encode_state()
+            } else {
+                source.state.to_vec()
+            };
+            (
+                PlannedDocument {
+                    state: state.clone(),
+                    properties: clone_properties(source.properties, &entry.properties),
+                    author_id: source.first_author,
+                    events: source
+                        .first_author
+                        .map(|author| (author, state))
+                        .into_iter()
+                        .collect(),
+                    updated: false,
+                    clients: ClientOwners::new(),
+                    mentions: Vec::new(),
+                    commenters: Vec::new(),
+                    automations: Vec::new(),
+                    triggers: DocumentTriggerProjection::default(),
+                    search_chunks: BTreeMap::new(),
+                },
+                Some(doc),
+            )
         }
     };
     let resolved_schema = if is_standalone_workspace_page(&planned.properties) {
@@ -302,9 +308,7 @@ pub fn plan_batch_document_with_schemas(
                 .any(|key| !INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&key.as_str()))
         });
     if !has_update && !has_schema && !has_initial_custom_props {
-        if copied {
-            let mut document = CrdtDocument::restore(&planned.state, &[])
-                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        if let Some(mut document) = copied_doc {
             let page_id = entry.id.to_string();
             let _ = document.declare_from_row(
                 pages_by_id,
@@ -323,8 +327,7 @@ pub fn plan_batch_document_with_schemas(
         return Ok(planned);
     }
 
-    let mut document = CrdtDocument::restore(&planned.state, &[])
-        .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+    let mut document = copied_doc.take().unwrap_or_default();
     document
         .declare_from_row(
             pages_by_id,

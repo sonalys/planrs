@@ -156,6 +156,91 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn short_var_i64_ok(&mut self) -> Result<bool, SkimError> {
+        let first = self.u8()?;
+        if first & 0b1000_0000 == 0 {
+            return Ok(true);
+        }
+        let mut bytes = 1u32;
+        let mut len: u32 = 6;
+        loop {
+            if len >= 64 {
+                return Err(SkimError::Malformed);
+            }
+            let byte = self.u8()?;
+            bytes += 1;
+            len += 7;
+            if byte < 0b1000_0000 {
+                return Ok(bytes <= 4);
+            }
+            if len > 70 {
+                return Err(SkimError::Malformed);
+            }
+        }
+    }
+
+    fn plain_any_value_ok(&mut self, max_bytes: Option<usize>) -> Result<bool, SkimError> {
+        let mut open: Vec<(u64, bool)> = Vec::new();
+        let mut size = 0usize;
+        let mut ok = true;
+        loop {
+            let own = match self.u8()? {
+                127 | 126 | 121 | 120 => 8,
+                125 => {
+                    if !self.short_var_i64_ok()? {
+                        ok = false;
+                    }
+                    8
+                }
+                124 => {
+                    self.take(4)?;
+                    8
+                }
+                123 => {
+                    self.take(8)?;
+                    8
+                }
+                122 => {
+                    self.take(8)?;
+                    ok = false;
+                    8
+                }
+                119 => self.string()?.len(),
+                116 => self.buf()?.len(),
+                tag @ (118 | 117) => {
+                    let len = self.var_u64()?;
+                    if open.len() == MAX_VALUE_DEPTH {
+                        return Err(SkimError::ValueTooDeep);
+                    }
+                    open.push((len, tag == 118));
+                    8
+                }
+                _ => return Err(SkimError::Malformed),
+            };
+            size = size.saturating_add(own);
+            if max_bytes.is_some_and(|limit| size > limit) {
+                ok = false;
+            }
+            loop {
+                let Some((remaining, keyed)) = open.last_mut() else {
+                    return Ok(ok);
+                };
+                if *remaining == 0 {
+                    open.pop();
+                    continue;
+                }
+                *remaining -= 1;
+                if *keyed {
+                    size = size.saturating_add(self.string()?.len());
+                    if max_bytes.is_some_and(|limit| size > limit) {
+                        ok = false;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     fn buf(&mut self) -> Result<&'a [u8], SkimError> {
         let len = self.var_u32()?;
         self.take(len as usize)
@@ -549,6 +634,275 @@ fn type_anchors(items: &[Item], created: &[usize]) -> Result<Vec<Id>, SkimError>
     anchors.dedup();
     Ok(anchors)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SafeRoot {
+    Fields,
+    Properties,
+    OtherPlainMap,
+    Text,
+}
+
+fn classify_safe_root(name: &str) -> Option<SafeRoot> {
+    if name == crate::FIELDS_ROOT {
+        Some(SafeRoot::Fields)
+    } else if name == crate::PROPERTIES_ROOT {
+        Some(SafeRoot::Properties)
+    } else if matches!(
+        name,
+        crate::BLOCK_PARENTS_ROOT
+            | crate::PROPERTY_SCHEMA_ROOT
+            | crate::PROPERTY_NAMES_ROOT
+            | crate::REFERENCES_ROOT
+            | crate::MENTIONS_ROOT
+            | crate::COMMENTERS_ROOT
+            | crate::AUTOMATIONS_ROOT
+            | crate::AUTOMATION_TRACES_ROOT
+    ) {
+        Some(SafeRoot::OtherPlainMap)
+    } else if is_text_root(name) {
+        Some(SafeRoot::Text)
+    } else {
+        None
+    }
+}
+
+fn root_of_id<T: yrs::ReadTxn>(txn: &T, id: Id) -> Option<SafeRoot> {
+    let yrs_id = yrs::ID::new(yrs::block::ClientID::new(id.0), id.1);
+    let place = yrs::StickyIndex::from_id(yrs_id, yrs::Assoc::After).get_offset(txn)?;
+    let yrs::branch::BranchID::Root(name) = place.branch.id() else {
+        return None;
+    };
+    classify_safe_root(&name)
+}
+
+pub(crate) fn can_apply_without_backup(
+    doc: &yrs::Doc,
+    fields: &yrs::MapRef,
+    update: &[u8],
+    decoded: &yrs::Update,
+) -> bool {
+    use yrs::{Map as _, Transact as _};
+    let txn = doc.transact();
+    let mut reader = Reader {
+        bytes: update,
+        at: 0,
+    };
+    let Ok(clients) = reader.var_u32() else {
+        return false;
+    };
+    let mut new_fields = 0usize;
+    let mut inserted_ranges: Vec<(u64, u32, u32)> = Vec::new();
+    for _ in 0..clients {
+        let (Ok(blocks), Ok(client), Ok(mut clock)) =
+            (reader.var_u32(), reader.var_u64(), reader.var_u32())
+        else {
+            return false;
+        };
+        for _ in 0..blocks {
+            let Ok(info) = reader.u8() else {
+                return false;
+            };
+            let len = match info {
+                BLOCK_SKIP | BLOCK_GC => {
+                    let Ok(len) = reader.var_u32() else {
+                        return false;
+                    };
+                    if len == 0 {
+                        return false;
+                    }
+                    len
+                }
+                info => {
+                    let Ok(origin) = (info & HAS_ORIGIN != 0).then(|| reader.id()).transpose()
+                    else {
+                        return false;
+                    };
+                    let Ok(right_origin) = (info & HAS_RIGHT_ORIGIN != 0)
+                        .then(|| reader.id())
+                        .transpose()
+                    else {
+                        return false;
+                    };
+                    let (safe_root, is_new_root_key, sub_key) =
+                        if origin.is_none() && right_origin.is_none() {
+                            let keyed = info & HAS_PARENT_SUB != 0;
+                            let Ok(parent_kind) = reader.var_u32() else {
+                                return false;
+                            };
+                            if parent_kind != 1 {
+                                return false;
+                            }
+                            let Ok(name) = reader.string() else {
+                                return false;
+                            };
+                            let Some(kind) = root_kind(name) else {
+                                return false;
+                            };
+                            if keyed != (kind == RootKind::Map) {
+                                return false;
+                            }
+                            let sub_key = if keyed {
+                                let Ok(key) = reader.string() else {
+                                    return false;
+                                };
+                                Some(key)
+                            } else {
+                                None
+                            };
+                            let Some(safe) = classify_safe_root(name) else {
+                                return false;
+                            };
+                            (safe, true, sub_key)
+                        } else {
+                            if info & HAS_PARENT_SUB != 0 {
+                                return false;
+                            }
+                            let origin_root = origin.map(|id| root_of_id(&txn, id));
+                            let right_root = right_origin.map(|id| root_of_id(&txn, id));
+                            let safe = match (origin_root, right_root) {
+                                (Some(Some(a)), None) => a,
+                                (None, Some(Some(b))) => b,
+                                (Some(Some(a)), Some(Some(b))) if a == b => a,
+                                _ => return false,
+                            };
+                            (safe, false, None)
+                        };
+                    let content_kind = info & 0b1111;
+                    let len = match safe_root {
+                        SafeRoot::Fields => {
+                            if is_new_root_key {
+                                let Some(key) = sub_key else {
+                                    return false;
+                                };
+                                if crate::blocks::split_field_key(key).is_none() {
+                                    return false;
+                                }
+                                new_fields += 1;
+                            }
+                            match content_kind {
+                                CONTENT_DELETED => {
+                                    let Ok(len) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    len
+                                }
+                                CONTENT_ANY => {
+                                    let Ok(count) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    if count != 1 {
+                                        return false;
+                                    }
+                                    match reader.plain_any_value_ok(Some(crate::MAX_FIELD_BYTES)) {
+                                        Ok(true) => count,
+                                        _ => return false,
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                        SafeRoot::Properties => {
+                            if is_new_root_key {
+                                let Some(key) = sub_key else {
+                                    return false;
+                                };
+                                if crate::STRUCTURAL_PROPERTY_KEYS.contains(&key) {
+                                    return false;
+                                }
+                            }
+                            match content_kind {
+                                CONTENT_DELETED => {
+                                    let Ok(len) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    len
+                                }
+                                CONTENT_ANY => {
+                                    let Ok(count) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    if count != 1 {
+                                        return false;
+                                    }
+                                    match reader.plain_any_value_ok(None) {
+                                        Ok(true) => count,
+                                        _ => return false,
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                        SafeRoot::OtherPlainMap => match content_kind {
+                            CONTENT_DELETED => {
+                                let Ok(len) = reader.var_u32() else {
+                                    return false;
+                                };
+                                len
+                            }
+                            CONTENT_ANY => {
+                                let Ok(count) = reader.var_u32() else {
+                                    return false;
+                                };
+                                if count != 1 {
+                                    return false;
+                                }
+                                if reader.value().is_err() {
+                                    return false;
+                                }
+                                count
+                            }
+                            _ => return false,
+                        },
+                        SafeRoot::Text => match content(&mut reader, info) {
+                            Ok((len, is_type)) => {
+                                if is_new_root_key && !is_type && content_kind != CONTENT_DELETED {
+                                    return false;
+                                }
+                                len
+                            }
+                            Err(_) => return false,
+                        },
+                    };
+                    if let Some(end) = clock.checked_add(len) {
+                        if len > 0 {
+                            inserted_ranges.push((client, clock, end));
+                        }
+                    } else {
+                        return false;
+                    }
+                    len
+                }
+            };
+            let Some(end) = clock.checked_add(len) else {
+                return false;
+            };
+            clock = end;
+        }
+    }
+    if new_fields > 0
+        && (fields.len(&txn) as usize).saturating_add(new_fields) > crate::MAX_BLOCK_FIELDS
+    {
+        return false;
+    }
+    for (client, ranges) in decoded.delete_set().iter() {
+        let client_id = client.get();
+        for range in ranges.iter() {
+            if range.end.saturating_sub(range.start) > 16 {
+                return false;
+            }
+            for clock in range.start..range.end {
+                let in_update = inserted_ranges
+                    .iter()
+                    .any(|&(c, start, end)| c == client_id && clock >= start && clock < end);
+                if !in_update && root_of_id(&txn, (client_id, clock)).is_none() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 #[must_use]
 pub fn id_of(ranges: &Ranges) -> Option<String> {
     if ranges.is_empty() {

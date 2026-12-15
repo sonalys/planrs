@@ -544,24 +544,166 @@ impl CrdtDocument {
         let txn = self.doc.transact();
         Ok(self.page_blocks_value(&txn))
     }
+    fn shown_block_record<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<Value> {
+        if id.is_empty() {
+            return None;
+        }
+        let Some(yrs::Out::Any(record)) = self.page_blocks.get(txn, id) else {
+            return None;
+        };
+        let Any::Map(entries) = &record else {
+            return None;
+        };
+        if !matches!(entries.get("id"), Some(Any::String(stored)) if stored.as_ref() == id) {
+            return None;
+        }
+        if holds_bigint(&record) {
+            return None;
+        }
+        let listed = self.page_block_order.iter(txn).any(
+            |value| matches!(value, yrs::Out::Any(Any::String(other)) if other.as_ref() == id),
+        );
+        if !listed {
+            return None;
+        }
+        let block = any_to_json(record).ok()?;
+        (page_block_id(&block) == Some(id)).then_some(block)
+    }
+    fn is_shown_block<T: ReadTxn>(&self, txn: &T, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let Some(yrs::Out::Any(record)) = self.page_blocks.get(txn, id) else {
+            return false;
+        };
+        let Any::Map(entries) = &record else {
+            return false;
+        };
+        if !matches!(entries.get("id"), Some(Any::String(stored)) if stored.as_ref() == id) {
+            return false;
+        }
+        if holds_bigint(&record) {
+            return false;
+        }
+        self.page_block_order
+            .iter(txn)
+            .any(|value| matches!(value, yrs::Out::Any(Any::String(other)) if other.as_ref() == id))
+    }
+    fn shown_parent_of<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<String> {
+        let Some(yrs::Out::Any(Any::String(direct_parent))) = self.block_parents.get(txn, id)
+        else {
+            return None;
+        };
+        if direct_parent.as_ref() == id || !self.is_shown_block(txn, direct_parent.as_ref()) {
+            return None;
+        }
+        let mut path = vec![id.to_owned()];
+        let mut current = direct_parent.to_string();
+        loop {
+            if let Some(pos) = path.iter().position(|seen| seen == &current) {
+                if pos == 0 && path.iter().min().map(String::as_str) == Some(id) {
+                    return None;
+                }
+                return Some(direct_parent.to_string());
+            }
+            path.push(current.clone());
+            let Some(yrs::Out::Any(Any::String(next))) = self.block_parents.get(txn, &current)
+            else {
+                return Some(direct_parent.to_string());
+            };
+            if next.as_ref() == current.as_str() || !self.is_shown_block(txn, next.as_ref()) {
+                return Some(direct_parent.to_string());
+            }
+            current = next.to_string();
+        }
+    }
     pub fn block(&self, id: &str) -> Result<Option<Value>, CrdtError> {
         let txn = self.doc.transact();
-        let shown = self.shown_blocks(&txn);
-        let Some((_, block)) = shown
-            .blocks
-            .iter()
-            .find(|(_, block)| page_block_id(block) == Some(id))
-        else {
+        let Some(block) = self.shown_block_record(&txn, id) else {
             return Ok(None);
         };
         let fields = self.fields_of(&txn, id);
-        let label = label_element(&txn, id).map(|label| label_plain_text(&txn, &label));
+        let label = if block.get("type").and_then(Value::as_str) == Some("entry") {
+            label_element(&txn, id).map(|label| label_plain_text(&txn, &label))
+        } else {
+            None
+        };
+        let parent = self.shown_parent_of(&txn, id);
         Ok(Some(whole_block(
-            block,
+            &block,
             Some(&fields),
             label.as_ref(),
-            shown.parents.get(id),
+            parent.as_ref(),
         )))
+    }
+    pub fn folder_blocks(&self) -> Vec<(String, String, Option<String>)> {
+        let txn = self.doc.transact();
+        let mut seen = std::collections::HashSet::new();
+        let mut shown = std::collections::HashSet::new();
+        let mut folders: Vec<(String, String)> = Vec::new();
+        for value in self.page_block_order.iter(&txn) {
+            let yrs::Out::Any(Any::String(id)) = value else {
+                continue;
+            };
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(yrs::Out::Any(record)) = self.page_blocks.get(&txn, &id) else {
+                continue;
+            };
+            let Any::Map(entries) = &record else {
+                continue;
+            };
+            if !matches!(entries.get("id"), Some(Any::String(stored)) if stored.as_ref() == id.as_ref())
+            {
+                continue;
+            }
+            if holds_bigint(&record) {
+                continue;
+            }
+            shown.insert(id.to_string());
+            if !matches!(entries.get("type"), Some(Any::String(kind)) if kind.as_ref() == "folder")
+            {
+                continue;
+            }
+            let filter_folder = entries
+                .get("filter")
+                .and_then(|value| match value {
+                    Any::Map(filter) => match filter.get("folder") {
+                        Some(Any::String(folder)) => Some(folder.to_string()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .or_else(|| {
+                    if entries.contains_key("filter") {
+                        return None;
+                    }
+                    match self.fields.get(&txn, &field_key(&id, "filter")) {
+                        Some(yrs::Out::Any(Any::Map(filter))) => match filter.get("folder") {
+                            Some(Any::String(folder)) => Some(folder.to_string()),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                });
+            if let Some(folder) = filter_folder {
+                folders.push((id.to_string(), folder));
+            }
+        }
+        if folders.is_empty() {
+            return Vec::new();
+        }
+        let shown_refs: std::collections::HashSet<&str> =
+            shown.iter().map(String::as_str).collect();
+        let parents = self.shown_block_parents(&txn, &shown_refs);
+        folders
+            .into_iter()
+            .map(|(id, folder)| {
+                let parent = parents.get(&id).cloned();
+                (id, folder, parent)
+            })
+            .collect()
     }
     pub fn blocks_inside(&self, parent: &str) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
@@ -593,15 +735,16 @@ impl CrdtDocument {
         fields
     }
     fn fields_of<T: ReadTxn>(&self, txn: &T, id: &str) -> Vec<(String, Any)> {
-        self.fields
-            .iter(txn)
-            .filter_map(|(key, value)| match (split_field_key(key), value) {
-                (Some((block, name)), yrs::Out::Any(value)) if block == id => {
-                    Some((name.to_owned(), value))
-                }
-                _ => None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        for key in self.fields.keys(txn) {
+            if let Some((block, name)) = split_field_key(key)
+                && block == id
+                && let Some(yrs::Out::Any(value)) = self.fields.get(txn, key)
+            {
+                out.push((name.to_owned(), value));
+            }
+        }
+        out
     }
     pub(crate) fn write_fields(
         &self,
@@ -1199,12 +1342,7 @@ impl CrdtDocument {
         let mut fields = Vec::new();
         let (record, old_type, block_type, label, needs_empty_label) = {
             let txn = self.doc.transact();
-            let Some((_, mut block)) = self
-                .shown_blocks(&txn)
-                .blocks
-                .into_iter()
-                .find(|(_, block)| page_block_id(block) == Some(id))
-            else {
+            let Some(mut block) = self.shown_block_record(&txn, id) else {
                 return Ok(false);
             };
             let before = block.clone();
@@ -1649,7 +1787,7 @@ impl CrdtDocument {
         }
         Ok(())
     }
-    pub(crate) fn check_blocks_and_fields<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
+    pub(crate) fn check_blocks<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
         let mut listed = std::collections::HashSet::new();
         for value in self.page_block_order.iter(txn) {
             let yrs::Out::Any(Any::String(id)) = value else {
@@ -1684,6 +1822,9 @@ impl CrdtDocument {
                 "a block's id may not hold '{FIELD_KEY_SEPARATOR}'"
             )));
         }
+        Ok(())
+    }
+    pub(crate) fn check_fields<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (key, value) in self.fields.iter(txn) {
             let Some((id, _)) = split_field_key(key) else {
@@ -1708,5 +1849,61 @@ impl CrdtDocument {
             }
         }
         Ok(())
+    }
+    pub(crate) fn check_dirty_fields<T: ReadTxn>(
+        &self,
+        txn: &T,
+        updated: &[String],
+        inserted: &[String],
+    ) -> Result<(), CrdtError> {
+        for key in updated.iter().chain(inserted) {
+            let Some(value) = self.fields.get(txn, key) else {
+                continue;
+            };
+            let yrs::Out::Any(value) = value else {
+                return Err(CrdtError::InvalidSnapshot(
+                    "a block's field must be a plain value, not a shared type".into(),
+                ));
+            };
+            if split_field_key(key).is_none() {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "a field's key names a block and a field, as '<block>{FIELD_KEY_SEPARATOR}<name>'"
+                )));
+            }
+            check_js_integers(&value, "a block's field")?;
+            if value_size(&value) > MAX_FIELD_BYTES {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "a block's field holds at most {MAX_FIELD_BYTES} bytes"
+                )));
+            }
+        }
+        if !inserted.is_empty() && (self.fields.len(txn) as usize) > MAX_BLOCK_FIELDS {
+            let mut touched_blocks: std::collections::HashMap<&str, usize> =
+                std::collections::HashMap::new();
+            for key in inserted {
+                if let Some((id, _)) = split_field_key(key) {
+                    touched_blocks.insert(id, 0);
+                }
+            }
+            if !touched_blocks.is_empty() {
+                for key in self.fields.keys(txn) {
+                    if let Some((id, _)) = split_field_key(key)
+                        && let Some(count) = touched_blocks.get_mut(id)
+                    {
+                        *count += 1;
+                        if *count > MAX_BLOCK_FIELDS {
+                            return Err(CrdtError::InvalidSnapshot(format!(
+                                "a block has at most {MAX_BLOCK_FIELDS} fields"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn check_blocks_and_fields<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
+        self.check_blocks(txn)?;
+        self.check_fields(txn)
     }
 }

@@ -210,6 +210,7 @@ struct Applied {
     search_update: Option<SearchTextUpdate>,
     moved_index_folders: Vec<MovedIndexFolder>,
     detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
+    page_blocks_changed: bool,
 }
 #[derive(Clone, Copy)]
 enum AutomationTrigger<'a> {
@@ -298,7 +299,9 @@ fn apply_client_update_on_entry(
         Err(error) => return (None, Err(error)),
     };
     let mut applied = applied;
-    if let Some(before_folders) = before_index_folders {
+    if let Some(before_folders) = before_index_folders
+        && applied.page_blocks_changed
+    {
         let after_folders = index_folder_snapshot(&entry.document);
         applied.moved_index_folders = diff_moved_index_folders(&before_folders, &after_folders);
     }
@@ -444,7 +447,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let commenters = document
         .take_commenters_changed()
         .then(|| commented_members(document));
-    let _ = document.take_page_blocks_changed();
+    let page_blocks_changed = document.take_page_blocks_changed();
     let automations_changed = document.take_automations_changed();
     let should_project_automations = automations_changed
         || ((properties.is_some() || !section_changes.is_empty())
@@ -466,6 +469,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         search_update,
         moved_index_folders: Vec::new(),
         detected_notifications: Vec::new(),
+        page_blocks_changed,
     })
 }
 fn loaded_for(entry: &mut Entry, known: Option<&yrs::StateVector>) -> LoadedDocument {
@@ -848,7 +852,9 @@ impl<S: DocumentStore> DocumentCache<S> {
             };
             match made {
                 Made::Changed(mut applied) => {
-                    if let Some(before_folders) = before_index_folders {
+                    if let Some(before_folders) = before_index_folders
+                        && applied.page_blocks_changed
+                    {
                         let after_folders = index_folder_snapshot(&entry.document);
                         applied.moved_index_folders =
                             diff_moved_index_folders(&before_folders, &after_folders);
