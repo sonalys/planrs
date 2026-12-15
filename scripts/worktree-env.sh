@@ -19,6 +19,13 @@ if [ -z "${RUSTC_WRAPPER+x}" ] && command -v sccache >/dev/null 2>&1; then
     fi
     unset _planrs_sccache_dir
   fi
+  if [ -z "${SCCACHE_SERVER_UDS:-}" ] && [ -z "${SCCACHE_SERVER_PORT:-}" ]; then
+    _planrs_sccache_uds="$(bash "$_planrs_env_dir/worktree-target.sh" --sccache-uds)"
+    if [ -n "$_planrs_sccache_uds" ]; then
+      export SCCACHE_SERVER_UDS="$_planrs_sccache_uds"
+    fi
+    unset _planrs_sccache_uds
+  fi
   if [ -z "${SCCACHE_CACHE_SIZE:-}" ]; then
     export SCCACHE_CACHE_SIZE="25G"
   fi

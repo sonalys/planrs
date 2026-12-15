@@ -41,6 +41,7 @@ fn websocket_message_spans_are_explicit_roots() {
 
     let recorded = RecordedSpans::default();
     let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    crate::telemetry::enable_scoped_subscribers();
     with_default(subscriber, || {
         let session = tracing::info_span!("websocket.session");
         session.in_scope(|| {
@@ -198,6 +199,7 @@ fn websocket_message_spans_record_variant_kind_and_document_id() {
     let document_id = DocumentId::new();
     let recorded = RecordedFields::default();
     let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    crate::telemetry::enable_scoped_subscribers();
     with_default(subscriber, || {
         let _ = message_span(
             "session-id",

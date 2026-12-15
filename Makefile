@@ -23,6 +23,14 @@ ifneq ($(SCCACHE_AUTO_DIR),)
 export SCCACHE_DIR := $(SCCACHE_AUTO_DIR)
 endif
 endif
+ifeq ($(origin SCCACHE_SERVER_UDS),undefined)
+ifeq ($(origin SCCACHE_SERVER_PORT),undefined)
+SCCACHE_AUTO_UDS := $(shell bash scripts/worktree-target.sh --sccache-uds)
+ifneq ($(SCCACHE_AUTO_UDS),)
+export SCCACHE_SERVER_UDS := $(SCCACHE_AUTO_UDS)
+endif
+endif
+endif
 ifeq ($(origin SCCACHE_CACHE_SIZE),undefined)
 export SCCACHE_CACHE_SIZE := 25G
 endif
@@ -33,7 +41,7 @@ endif
 endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	fixtures-check no-comments install-test script-test test fmt-check clippy clippy-native clippy-wasm machete web-install web-check web-lint web-deadcode web-test web-build \
+	fixtures-check no-comments install-test script-test test fix fmt-check clippy clippy-native clippy-wasm machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check \
 	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify \
 	merge-land merge-status cache-prune cache-gc \
@@ -88,6 +96,12 @@ script-test: ## Test worktree target isolation, check cache, merge queue, agent 
 
 test: ## Run the Rust test suite in parallel (set PLANRS_TEST_DATABASE_URL for Postgres, PLANRS_TEST_SERIAL=1 for cargo test)
 	bash scripts/cargo-test-parallel.sh
+
+fix: ## Auto-format Rust and auto-fix Biome lint on changed web files
+	cargo fmt --all
+	@mapfile -t files < <( { git diff --name-only main...HEAD 2>/dev/null; git diff --name-only; git diff --cached --name-only; git ls-files --others --exclude-standard; } | sed -n 's|^web/||p' | sort -u ); \
+	existing=(); for f in "$${files[@]}"; do [[ -f "web/$$f" ]] && existing+=("$$f"); done; \
+	if (( $${#existing[@]} )); then (cd web && ./node_modules/.bin/biome lint --write --no-errors-on-unmatched "$${existing[@]}"); fi
 
 fmt-check: ## Check Rust formatting
 	cargo fmt --all --check

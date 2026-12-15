@@ -133,6 +133,28 @@ down_err="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" 
 assert_eq "cross-namespace down exits non-zero" "$down_rc" "1"
 assert_contains "cross-namespace down explains sandbox refusal" "$down_err" "outside the sandbox"
 assert_eq "cross-namespace down preserves env file" "$(test -f "$env_file" && echo yes || echo no)" "yes"
+
+reload_xns_rc=0
+reload_xns_err="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" reload --worktree wt-demo 2>&1)" || reload_xns_rc=$?
+assert_eq "cross-namespace reload exits non-zero" "$reload_xns_rc" "1"
+assert_contains "cross-namespace reload explains sandbox refusal" "$reload_xns_err" "outside the sandbox"
+
+rebuild_xns_rc=0
+rebuild_xns_err="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" up --rebuild --worktree wt-demo 2>&1)" || rebuild_xns_rc=$?
+assert_eq "live up --rebuild delegates to reload (not silent noop)" "$rebuild_xns_rc" "1"
+assert_contains "live up --rebuild explains sandbox refusal across namespace" "$rebuild_xns_err" "outside the sandbox"
+
+bad_reload_rc=0
+PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" reload --bogus >/dev/null 2>&1 || bad_reload_rc=$?
+assert_eq "reload rejects unknown flag" "$bad_reload_rc" "2"
+
+bad_shot_rc=0
+PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" shot --page "Welcome" --route "#/notifications" >/dev/null 2>&1 || bad_shot_rc=$?
+assert_eq "shot rejects --page and --route together" "$bad_shot_rc" "2"
+
+bad_user_rc=0
+PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" user >/dev/null 2>&1 || bad_user_rc=$?
+assert_eq "user without username exits 2" "$bad_user_rc" "2"
 bad_down_rc=0
 PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" down wt-demo >/dev/null 2>&1 || bad_down_rc=$?
 assert_eq "down rejects bare positional arg" "$bad_down_rc" "2"
@@ -201,6 +223,64 @@ stopped_rc=0
 stopped_out="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" status --worktree wt-demo)" || stopped_rc=$?
 assert_eq "released lock exits non-zero" "$stopped_rc" "1"
 assert_eq "released lock reports stopped" "$stopped_out" "stopped"
+
+reload_stopped_rc=0
+reload_stopped_err="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" reload --worktree wt-demo 2>&1)" || reload_stopped_rc=$?
+assert_eq "reload when stopped exits non-zero" "$reload_stopped_rc" "1"
+assert_contains "reload when stopped explains no preview" "$reload_stopped_err" "no preview running"
+
+fake_sup_lock="$deploy/wt-demo.reload.lock"
+fake_build_log="$deploy/wt-demo.build-server.log"
+printf 'error[E0425]: simulated compile error\n' >"$fake_build_log"
+(
+  cd "$mini_wt"
+  exec bash -c '
+    set -euo pipefail
+    env_file=$1 lock=$2
+    exec 9>>"$lock"
+    flock 9
+    gen=0
+    write_state() {
+      cat >"$env_file.tmp" <<EOF
+STATE=$1
+RELOAD_GEN=$gen
+RELOAD_ERROR=$2
+SUPERVISOR_PID=$$
+SUPERVISOR_LOCK=$lock
+WORKTREE=$PWD
+WEB_URL=http://localhost:5173/
+EOF
+      mv -f "$env_file.tmp" "$env_file"
+    }
+    trap "gen=\$((gen + 1)); write_state ready \"\"" USR1
+    trap "gen=\$((gen + 1)); write_state ready server" USR2
+    write_state ready ""
+    while :; do
+      sleep 5 &
+      wait $! 2>/dev/null || true
+    done
+  ' "$mini_wt/scripts/agent-env.sh" "$env_file" "$fake_sup_lock"
+) &
+fake_sup_pid=$!
+holder_pids+=("$fake_sup_pid")
+for _ in {1..50}; do
+  if [[ -f $env_file ]] && grep -q "SUPERVISOR_PID=$fake_sup_pid" "$env_file" 2>/dev/null; then
+    break
+  fi
+  sleep 0.05
+done
+reload_ok_out="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" reload --worktree wt-demo)"
+assert_eq "live reload signals supervisor and reports reloaded URL" "$reload_ok_out" "reloaded http://localhost:5173/"
+
+reload_fail_rc=0
+reload_fail_err="$(PLANRS_AGENT_DEPLOY_DIR="$deploy" "$mini_main/scripts/agent-env.sh" reload --no-cache --worktree wt-demo 2>&1)" || reload_fail_rc=$?
+assert_eq "live reload build error exits non-zero" "$reload_fail_rc" "1"
+assert_contains "live reload build error reports server build" "$reload_fail_err" "failed: server build"
+assert_contains "live reload build error tails build log" "$reload_fail_err" "simulated compile error"
+
+kill "$fake_sup_pid" 2>/dev/null || true
+wait "$fake_sup_pid" 2>/dev/null || true
+holder_pids=()
 
 if ((fail)); then
   exit 1

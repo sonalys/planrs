@@ -3,8 +3,8 @@
 ## Worktrees
 
 - Never edit `main` directly (`.agents/hooks.json` blocks it); read-only work needs no worktree.
-- Before editing, create a linked worktree: `bash scripts/worktree-new.sh <slug> [base-ref]` → `.worktrees/<slug>` (same FS as `~/.bun/install/cache` for hardlinked `node_modules`), or delegate edits with `Workspace: "share"` (`inherit` for read-only).
-- Do all edits, builds, checks, and commits inside the worktree. If `.git/` is read-only in the sandbox, run only `.git/`-writing commands (`worktree-new.sh`, `git commit`, `make merge-land`, `git worktree remove`, `git branch -d`) outside it.
+- Before editing, create a linked worktree: `bash scripts/worktree-new.sh [--install] <slug> [base-ref]` → `.worktrees/<slug>` (`--install` hardlinks `web/node_modules` from `~/.bun/install/cache` in the same step), or delegate edits with `Workspace: "share"` (`inherit` for read-only).
+- Do all edits, builds, checks, and commits inside the worktree. Sandbox boundary: run `.git/` writes (`worktree-new.sh`, `git commit`, `make merge-land`, `git worktree remove`, `git branch -d`), `make web-install`, and live preview actions (`agent-env.sh up|reload|shot|blocks|user|down`) outside the sandbox; `scripts/cargo`, `make check-*`, and `agent-env.sh wait|status|mark|inspect` are sandbox-safe.
 
 ## Builds, caches & checks
 
@@ -13,7 +13,7 @@
 - **Server / WASM:** Build server with `bash scripts/session-build.sh server` and run the printed copy in `/tmp/opencode/deployments/` (never `target/debug/planrs`). Build/restore WASM with `bash scripts/session-build.sh wasm --if-stale` (or `bun run --cwd web build:wasm`; uses shared content-addressed WASM cache, `wasm-dev` locally).
 - **Web deps:** `make web-install` (`scripts/web-install.sh`, auto-run by `bun run --cwd web test` and `test:browser`) hash-stamps lockfile/patches and hardlinks from Bun cache. Never symlink `web/node_modules`.
 - **Cached gates (`scripts/check-cache.sh`, parallel lanes):** Prefer `make` gates over raw `cargo`/`bun` so passing runs warm the shared check cache for `make merge-land`:
-  - `make check-affected` (auto-selects checks for diff vs `main`) · `make check-cache-status`
+  - `make fix` (auto-format Rust + auto-fix web lint) · `make check-affected` (auto-selects checks for diff vs `main`) · `make check-cache-status`
   - Scoped (`NO_CACHE=1` forces cold run): `make static-rust` / `make static-web` / `make static` · `make check-rust` / `make check-web` / `make check` · `make script-test` · `make install-test`
   - Browser tests: `bun run --cwd web test:browser` (Chromium; never run `playwright install`).
 
@@ -21,9 +21,11 @@
 
 Invoke `./scripts/agent-env.sh` from repo root with `--worktree <slug>` (omit on `main`); don't manually probe ports/containers or write ad-hoc Playwright screenshot scripts:
 
-- `up [--empty|--fresh|--rebuild]` — background daemon (reuses running preview, builds server+WASM, signs in, seeds demo)
+- `up [--empty|--fresh|--rebuild]` — background daemon (reuses running preview; `--rebuild` hot-reloads server+WASM when live)
+- `reload [--no-cache]` — hot-rebuild and restart server+WASM while keeping Postgres, Vite, and OTel alive
 - `wait [--page TITLE]` — sandbox-safe; prints URL, credentials, and target page
-- `shot [--page TITLE] [--full]` / `blocks [--page TITLE]` — headless PNG screenshot / layout dump
+- `shot [--page TITLE | --route ROUTE] [--full]` / `blocks [--page TITLE]` — headless PNG screenshot (page or `#/...` route) / layout dump
+- `user <username> [--group GROUPS] [--password PASS]` — provision an invited collaborator without touching the admin session
 - `mark` · `inspect [digest|errors|sql|http|auth|ws|crdt|frontend|trace <id>] --since "$M"` · `run -- <cmd>` — per-worktree SQLite OTel
 - `status` / `down` — check or stop preview; use `scripts/agent-debugger.mjs` for source-mapped CDP breakpoints
 
@@ -36,5 +38,5 @@ Invoke `./scripts/agent-env.sh` from repo root with `--worktree <slug>` (omit on
 ## Repo gates
 
 - Zero comments allowed in code files (`make no-comments`).
-- After editing `src/controller/websocket.protocol`, run `make wire`.
+- After editing `src/controller/websocket.protocol`, run `make wire` (if `version` changed, also append to `web/src/lib/editor/schemaFingerprint.json`; `make wire-check` enforces both).
 - `web/` imports: `@/` across directories, relative within the same directory (`web/src/lib/architecture.test.ts`).

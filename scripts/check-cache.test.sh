@@ -42,7 +42,7 @@ mkdir -p "$main_wt/scripts" "$main_wt/docs/specs" \
   "$main_wt/crates/planrs-api/tests" "$main_wt/crates/planrs-plugins/src" \
   "$main_wt/crates/planrs-wasm/src" \
   "$main_wt/plugins/index" "$main_wt/plugins/published" \
-  "$main_wt/web/src/lib/api" "$main_wt/web/src/test" "$main_wt/web/scripts" "$main_wt/fixtures/rich-text/v1"
+  "$main_wt/web/src/lib/api" "$main_wt/web/src/lib/editor" "$main_wt/web/src/test" "$main_wt/web/scripts" "$main_wt/fixtures/rich-text/v1"
 cp "$repo_root/scripts/check-cache.sh" \
   "$repo_root/scripts/worktree-target.sh" \
   "$repo_root/scripts/check-no-comments.py" \
@@ -71,6 +71,7 @@ printf 'lock\n' >"$main_wt/web/bun.lock"
 printf 'export const a = 1\n' >"$main_wt/web/src/app.ts"
 printf 'export const c = 1\n' >"$main_wt/web/scripts/devSessionCookie.ts"
 printf 'export const WIRE_VERSION = 1\n' >"$main_wt/web/src/lib/api/wire.ts"
+printf '[{"wire":1,"fingerprint":"0000000000000000000000000000000000000000000000000000000000000000"}]\n' >"$main_wt/web/src/lib/editor/schemaFingerprint.json"
 printf 'export const codec = 1\n' >"$main_wt/web/src/test/wireCodec.ts"
 printf '{}\n' >"$main_wt/fixtures/rich-text/v1/manifest.json"
 printf '#!/bin/sh\n' >"$main_wt/scripts/install.sh"
@@ -234,6 +235,14 @@ printf '\n// msg edit\n' >>"$wt2/src/controller/ws_messages.rs"
 assert_neq "editing ws_messages.rs invalidates wire-check key" \
   "$(bash "$wt2/scripts/check-cache.sh" key wire-check)" "$k_wire_msg_before"
 git -C "$wt2" checkout -- src/controller/ws_messages.rs
+
+k_wire_fp_before=$(bash "$wt2/scripts/check-cache.sh" key wire-check)
+printf '[{"wire":2,"fingerprint":"0000000000000000000000000000000000000000000000000000000000000000"}]\n' >"$wt2/web/src/lib/editor/schemaFingerprint.json"
+assert_neq "editing schemaFingerprint.json invalidates wire-check key" \
+  "$(bash "$wt2/scripts/check-cache.sh" key wire-check)" "$k_wire_fp_before"
+assert_contains "editing schemaFingerprint.json affects wire-check" \
+  "$(bash "$wt2/scripts/check-cache.sh" affected --base main)" "wire-check"
+git -C "$wt2" checkout -- web/src/lib/editor/schemaFingerprint.json
 wt_it="$tmp/wt-crate-test"
 git -C "$main_wt" worktree add -q -b feat/crate-test "$wt_it" main
 printf '\n#[test] fn t2() {}\n' >>"$wt_it/crates/planrs-api/tests/it.rs"
@@ -254,11 +263,23 @@ assert_neq "PLANRS_FUZZ_ITERATIONS separates test key" "$k_test_def" "$k_test_fu
 par_runner="$tmp/par-runner.sh"
 par_log="$tmp/par.log"
 par_fail="$tmp/par-fail"
+par_active="$tmp/par-active"
+mkdir -p "$par_active"
 cat >"$par_runner" <<EOF
 #!/usr/bin/env bash
-sleep 0.25
-echo "\$1" >> "$par_log"
-if [[ -f "$par_fail" && "\$(cat "$par_fail")" == "\$1" ]]; then
+name=\$1
+if [[ -n \${PAR_BARRIER:-} ]]; then
+  : >"$par_active/\$name"
+  for _ in {1..100}; do
+    set -- "$par_active"/*
+    ((\$# >= PAR_BARRIER)) && break
+    sleep 0.05
+  done
+  set -- "$par_active"/*
+  ((\$# >= PAR_BARRIER)) || exit 1
+fi
+echo "\$name" >> "$par_log"
+if [[ -f "$par_fail" && "\$(cat "$par_fail")" == "\$name" ]]; then
   exit 1
 fi
 exit 0
@@ -266,16 +287,10 @@ EOF
 chmod +x "$par_runner"
 
 : >"$par_log"
-t0=$(date +%s%3N)
-par_out=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,clippy-wasm,web-lint,fixtures-check)
-t1=$(date +%s%3N)
-par_ms=$((t1 - t0))
+par_out=$(PAR_BARRIER=4 PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,clippy-wasm,web-lint,fixtures-check)
 assert_contains "parallel run reports 4 lanes" "$par_out" "running 4 lane(s) in parallel"
 assert_contains "parallel run completed all 4" "$par_out" "0 cached, 4 run"
-if ((par_ms >= 650)); then
-  printf 'FAIL [parallel lanes ran sequentially]: took %dms (expected <650ms for four 250ms lanes)\n' "$par_ms" >&2
-  fail=1
-fi
+assert_eq "all 4 parallel lanes ran concurrently" "$(ls -1 "$par_active" | wc -l | tr -d ' ')" "4"
 par_hit=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,clippy-wasm,web-lint,fixtures-check)
 assert_contains "second run hits all 4 parallel checks" "$par_hit" "4 cached, 0 run"
 printf 'clippy' >"$par_fail"

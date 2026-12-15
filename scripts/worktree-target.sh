@@ -74,6 +74,12 @@ print_sccache_dir() {
   fi
 }
 
+print_sccache_uds() {
+  local slug
+  slug=$(printf '%s' "$root" | sha256sum | cut -c1-8)
+  printf '%s/planrs-sccache-%s-%s.sock\n' "${TMPDIR:-/tmp}" "$(id -u)" "$slug"
+}
+
 print_wasm_cache_dir() {
   if [[ -n ${PLANRS_WASM_CACHE_DIR:-} ]]; then
     printf '%s\n' "$PLANRS_WASM_CACHE_DIR"
@@ -380,6 +386,7 @@ gc() {
 case "${1:-}" in
   --print) print_target ;;
   --sccache-dir) print_sccache_dir ;;
+  --sccache-uds) print_sccache_uds ;;
   --wasm-cache-dir) print_wasm_cache_dir ;;
   --check-cache-dir) print_check_cache_dir ;;
   --prune)

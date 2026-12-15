@@ -123,6 +123,7 @@ check_key() {
           src/controller/ws_messages.rs \
           web/src/lib/api/wire.ts \
           web/src/test/wireCodec.ts \
+          web/src/lib/editor/schemaFingerprint.json \
           web/biome.jsonc \
           web/package.json \
           web/bun.lock
@@ -353,7 +354,7 @@ affected_checks() {
       src/controller/ws_messages.rs)
         add_checks wire-check fmt-check clippy machete test
         ;;
-      web/src/lib/api/wire.ts | web/src/test/wireCodec.ts)
+      web/src/lib/api/wire.ts | web/src/test/wireCodec.ts | web/src/lib/editor/schemaFingerprint.json)
         add_checks wire-check web-check web-lint web-cache web-deadcode web-test web-build
         ;;
       web/src/lib/api/wire.vectors.json)

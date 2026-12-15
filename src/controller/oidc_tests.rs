@@ -538,6 +538,7 @@ impl CapturedLogs {
             .with_max_level(tracing::Level::INFO)
             .with_writer(move || writer.clone())
             .finish();
+        crate::telemetry::enable_scoped_subscribers();
         (Self(buffer), tracing::subscriber::set_default(subscriber))
     }
 

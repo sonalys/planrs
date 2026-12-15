@@ -48,6 +48,13 @@ mkdir -p "$main_repo/scripts" "$main_repo/src" "$artifact_dir" "$outside_dir"
 cp "$repo_root/scripts/worktree-new.sh" \
   "$repo_root/scripts/agent-guard-main.sh" \
   "$main_repo/scripts/"
+cat >"$main_repo/scripts/web-install.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+echo "stub install output"
+printf 'installed\n' >>"$root/.stub-web-installed"
+EOF
 chmod +x "$main_repo/scripts/"*.sh
 
 cat >"$main_repo/.gitignore" <<'EOF'
@@ -88,6 +95,15 @@ assert_eq "worktree-new is idempotent" "$wt1_again" "$wt1"
 wt2=$(cd "$wt1" && bash scripts/worktree-new.sh feat-beta 2>/dev/null)
 assert_eq "worktree-new from linked worktree still places under main/.worktrees" \
   "$wt2" "$main_repo/.worktrees/feat-beta"
+wt3=$(cd "$main_repo" && bash scripts/worktree-new.sh --install feat-gamma 2>/dev/null)
+assert_eq "worktree-new --install keeps stdout strictly equal to worktree path" \
+  "$wt3" "$main_repo/.worktrees/feat-gamma"
+assert_eq "worktree-new --install runs web-install.sh once" \
+  "$(wc -l <"$wt3/.stub-web-installed" | tr -d ' ')" "1"
+wt3_again=$(cd "$main_repo" && bash scripts/worktree-new.sh --install feat-gamma 2>/dev/null)
+assert_eq "worktree-new --install is idempotent and re-verifies deps" "$wt3_again" "$wt3"
+assert_eq "worktree-new --install invokes web-install.sh on reuse" \
+  "$(wc -l <"$wt3/.stub-web-installed" | tr -d ' ')" "2"
 assert_eq "main checkout stays clean with .worktrees present" \
   "$(git -C "$main_repo" status --porcelain)" ""
 guard="$main_repo/scripts/agent-guard-main.sh"

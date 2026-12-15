@@ -538,6 +538,14 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
 
   it('persists custom cookie names, --write-pages snapshots, and --target-json cookieName over HTTP', async () => {
     let returnPages = true
+    let documentsCalls = 0
+    let lastInviteVariables: Record<string, unknown> | null = null
+    let lastAccept: {
+      url?: string
+      cookie?: string
+      body?: Record<string, unknown>
+    } | null = null
+    let conflictOnAccept = false
     const server = http.createServer(async (req, res) => {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk as Buffer)
@@ -557,9 +565,32 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
         res.end(JSON.stringify({ ok: true }))
         return
       }
+      if (req.method === 'POST' && req.url === '/api/invitations/code/inv-code-7/accept') {
+        lastAccept = {
+          url: req.url,
+          cookie: req.headers.cookie,
+          body: JSON.parse(bodyText) as Record<string, unknown>,
+        }
+        if (conflictOnAccept) {
+          res.statusCode = 409
+          res.end('Username is already taken')
+          return
+        }
+        res.statusCode = 200
+        res.setHeader(
+          'Set-Cookie',
+          'planrs_session_5179=invited-user-cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600',
+        )
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: true }))
+        return
+      }
       if (req.method === 'POST' && req.url === '/api/graphql') {
         assert.equal(req.headers.cookie, 'planrs_session_5179=stub-tok-9')
-        const parsed = JSON.parse(bodyText) as { query?: string }
+        const parsed = JSON.parse(bodyText) as {
+          query?: string
+          variables?: Record<string, unknown>
+        }
         res.setHeader('Content-Type', 'application/json')
         if (parsed.query?.includes('query Me')) {
           res.end(
@@ -569,7 +600,17 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
           )
           return
         }
+        if (parsed.query?.includes('createInvitation')) {
+          lastInviteVariables = parsed.variables ?? null
+          res.end(
+            JSON.stringify({
+              data: { createInvitation: { code: 'inv-code-7' } },
+            }),
+          )
+          return
+        }
         if (parsed.query?.includes('query Documents')) {
+          documentsCalls += 1
           res.end(
             JSON.stringify({
               data: {
@@ -675,6 +716,144 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
       assert.equal(target.cookieName, 'planrs_session_5179')
       assert.equal(target.cookie, 'stub-tok-9')
       assert.equal(target.host, 'localhost')
+
+      const callsBeforeRoute = documentsCalls
+      const { stdout: routeRaw } = await execFileAsync(
+        'bun',
+        [
+          '--tsconfig-override=./tsconfig.app.json',
+          'run',
+          './scripts/agent-session.ts',
+          '--url',
+          baseUrl,
+          '--cookie-name',
+          'planrs_session_5179',
+          '--credentials',
+          creds,
+          '--cookies',
+          cookies,
+          '--log',
+          logFile,
+          '--target-json',
+          '--route',
+          'notifications',
+        ],
+        { cwd: webRoot, encoding: 'utf8' },
+      )
+      const routeTarget = JSON.parse(routeRaw.trim()) as {
+        url?: string
+        pageId?: string | null
+        blockId?: string | null
+        slug?: string
+        cookie?: string
+      }
+      assert.equal(routeTarget.url, `${baseUrl}#/notifications`)
+      assert.equal(routeTarget.pageId, null)
+      assert.equal(routeTarget.blockId, null)
+      assert.equal(routeTarget.slug, 'notifications')
+      assert.equal(routeTarget.cookie, 'stub-tok-9')
+      assert.equal(documentsCalls, callsBeforeRoute)
+
+      const bothArgs = spawnSync(
+        'bun',
+        [
+          '--tsconfig-override=./tsconfig.app.json',
+          'run',
+          './scripts/agent-session.ts',
+          '--url',
+          baseUrl,
+          '--credentials',
+          creds,
+          '--cookies',
+          cookies,
+          '--log',
+          logFile,
+          '--page',
+          'Welcome to planrs',
+          '--route',
+          '#/notifications',
+        ],
+        { cwd: webRoot, encoding: 'utf8' },
+      )
+      assert.equal(bothArgs.status, 2)
+      assert.ok(bothArgs.stderr.includes('--page and --route'))
+
+      const { stdout: userOut } = await execFileAsync(
+        'bun',
+        [
+          '--tsconfig-override=./tsconfig.app.json',
+          'run',
+          './scripts/agent-session.ts',
+          '--url',
+          baseUrl,
+          '--cookie-name',
+          'planrs_session_5179',
+          '--credentials',
+          creds,
+          '--cookies',
+          cookies,
+          '--log',
+          logFile,
+          '--create-user',
+          'bob',
+          '--group',
+          'member,editor',
+          '--password',
+          'secretpass123',
+        ],
+        { cwd: webRoot, encoding: 'utf8' },
+      )
+      assert.ok(userOut.includes('username: bob'))
+      assert.ok(userOut.includes('password: secretpass123'))
+      assert.ok(userOut.includes('groups: member,editor'))
+      assert.deepEqual(lastInviteVariables, {
+        groups: ['member', 'editor'],
+        username: 'bob',
+        pinUsername: true,
+      })
+      assert.deepEqual(lastAccept, {
+        url: '/api/invitations/code/inv-code-7/accept',
+        cookie: undefined,
+        body: { username: 'bob', password: 'secretpass123' },
+      })
+      assert.ok(
+        readFileSync(cookies, 'utf8').includes(
+          '\tplanrs_session_5179\tstub-tok-9',
+        ),
+      )
+
+      conflictOnAccept = true
+      let dupCode: number | undefined
+      let dupStderr = ''
+      try {
+        await execFileAsync(
+          'bun',
+          [
+            '--tsconfig-override=./tsconfig.app.json',
+            'run',
+            './scripts/agent-session.ts',
+            '--url',
+            baseUrl,
+            '--cookie-name',
+            'planrs_session_5179',
+            '--credentials',
+            creds,
+            '--cookies',
+            cookies,
+            '--log',
+            logFile,
+            '--create-user',
+            'bob',
+          ],
+          { cwd: webRoot, encoding: 'utf8' },
+        )
+      } catch (error) {
+        const failed = error as { code?: number; stderr?: string }
+        dupCode = failed.code
+        dupStderr = failed.stderr ?? ''
+      }
+      assert.equal(dupCode, 1)
+      assert.ok(dupStderr.includes('already exists'))
     } finally {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
