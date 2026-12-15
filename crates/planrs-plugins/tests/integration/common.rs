@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use planrs_plugins::manifest::{Manifest, SECTION};
@@ -52,19 +54,52 @@ summary = "Polls an endpoint and emits status changes."
 requests_per_minute = 10
 events_per_minute = 5
 "#;
-pub(crate) fn temp_dir(name: &str) -> PathBuf {
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "planrs-plugins-{name}-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        let pid = std::process::id();
+        loop {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let seq = COUNT.fetch_add(1, Ordering::Relaxed);
+            let dir = root.join(format!("planrs-plugins-{name}-{pid}-{nanos}-{seq}"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("failed to create {}: {err}", dir.display()),
+            }
+        }
+    }
 }
-pub(crate) fn wit_dir(world: &str, deps: &[(&str, &str)]) -> PathBuf {
-    let dir = temp_dir("wit");
+
+impl Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn wit_dir(world: &str, deps: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new("wit");
     std::fs::write(dir.join("world.wit"), world).unwrap();
     for (name, wit) in [("planrs-plugin", HOST_WIT)].iter().chain(deps) {
         let dep = dir.join("deps").join(name);
@@ -196,4 +231,14 @@ pub(crate) fn quiet() -> CallContext {
 }
 pub(crate) fn messages(logs: &[LogLine]) -> Vec<String> {
     logs.iter().map(|line| line.message.clone()).collect()
+}
+
+#[test]
+fn temp_dir_cleans_up_on_drop() {
+    let dir = TempDir::new("cleanup");
+    let path = dir.to_path_buf();
+    std::fs::write(path.join("probe"), b"ok").unwrap();
+    assert!(path.exists());
+    drop(dir);
+    assert!(!path.exists());
 }
