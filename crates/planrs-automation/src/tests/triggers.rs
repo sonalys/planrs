@@ -1,0 +1,489 @@
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value, json};
+
+use crate::dsl::Type;
+use crate::plugins::{CatalogPlugin, PluginCatalog, PluginParam, PluginTrigger};
+use crate::{
+    BlockRecord, BlockTriggerDescriptor, DerivedTrigger, DocumentTriggerProjection,
+    DocumentTriggerView, ExecutionLocality, ExistingTriggerState, FiredTriggerPayload,
+    MissedFirePolicy, SubscriptionScope, Trigger, TriggerCatalog, TriggerDerivationContext,
+    TriggerFireContext, TriggerKey, TriggerKindDescriptor, TriggerMode, TriggerNotificationSpec,
+    TriggerOwner, TriggerOwnerKind, TriggerProvider, TriggerRecurrence, TriggerRegistry,
+    advance_after_fire, apply_missed_policy_on_restore, compute_spec_hash, reconcile_triggers,
+};
+
+struct CountdownProvider;
+
+impl TriggerProvider for CountdownProvider {
+    fn block_type(&self) -> &'static str {
+        "countdown"
+    }
+
+    fn descriptor(&self) -> BlockTriggerDescriptor {
+        let mut fields = BTreeMap::new();
+        fields.insert("block_id".to_owned(), Type::String);
+        fields.insert("label".to_owned(), Type::String);
+        fields.insert("remaining_ms".to_owned(), Type::Integer);
+        let payload = Type::Record { fields };
+        BlockTriggerDescriptor {
+            block_type: "countdown".to_owned(),
+            display_name: "Countdown".to_owned(),
+            subscription_scope: SubscriptionScope::Exact,
+            child_block_types: Vec::new(),
+            triggers: vec![
+                TriggerKindDescriptor {
+                    id: "countdown.finished".to_owned(),
+                    dsl_event: "finished".to_owned(),
+                    label: "Countdown finished".to_owned(),
+                    summary_label: "finished".to_owned(),
+                    hint: Some("Runs when the countdown reaches zero.".to_owned()),
+                    mode: TriggerMode::Scheduled,
+                    locality: ExecutionLocality::ServerOnly,
+                    supports_plugin_calls: true,
+                    default_for_block: true,
+                    payload: payload.clone(),
+                    payload_fields: BTreeMap::from([
+                        ("block_id".to_owned(), "Countdown block ID".to_owned()),
+                        ("label".to_owned(), "Countdown title".to_owned()),
+                        (
+                            "remaining_ms".to_owned(),
+                            "Remaining milliseconds".to_owned(),
+                        ),
+                    ]),
+                    payload_about: "Countdown finished details.".to_owned(),
+                    config_params: Vec::new(),
+                },
+                TriggerKindDescriptor {
+                    id: "countdown.milestone".to_owned(),
+                    dsl_event: "milestone".to_owned(),
+                    label: "Countdown milestone".to_owned(),
+                    summary_label: "milestone reached".to_owned(),
+                    hint: None,
+                    mode: TriggerMode::Scheduled,
+                    locality: ExecutionLocality::ServerOnly,
+                    supports_plugin_calls: true,
+                    default_for_block: false,
+                    payload,
+                    payload_fields: BTreeMap::new(),
+                    payload_about: "Milestone reached.".to_owned(),
+                    config_params: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    fn derive_scheduled(
+        &self,
+        block: &BlockRecord,
+        _doc: &DocumentTriggerView,
+        _ctx: &TriggerDerivationContext<'_>,
+    ) -> Vec<DerivedTrigger> {
+        let Some(cfg) = block.data.get("countdown").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        if cfg.get("status").and_then(Value::as_str) != Some("running") {
+            return Vec::new();
+        }
+        let Some(target_ms) = cfg.get("targetMs").and_then(Value::as_i64) else {
+            return Vec::new();
+        };
+        let label = cfg
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("Timer")
+            .to_owned();
+        let owner = TriggerOwner {
+            kind: TriggerOwnerKind::Block,
+            id: block.id.clone(),
+            owner_type: "countdown".to_owned(),
+            parent_block_id: block.parent_id.clone(),
+        };
+        let notification = Some(TriggerNotificationSpec {
+            title: format!("{label} finished"),
+            body: "Countdown reached zero".to_owned(),
+            recipient_user_ids: Vec::new(),
+            urgency: Some("high".to_owned()),
+            tag: Some(format!("countdown:{}", block.id)),
+            sound: Some("chime".to_owned()),
+        });
+        let recurrence = TriggerRecurrence::OneShot;
+        let missed_policy = MissedFirePolicy::FireIfMissed {
+            max_window_ms: Some(900_000),
+        };
+        let locality = ExecutionLocality::ServerOnly;
+        let occurrence_key = Some(format!("end:{target_ms}"));
+        let spec_hash = compute_spec_hash(
+            &owner,
+            "countdown.finished",
+            "",
+            &recurrence,
+            missed_policy,
+            locality,
+            Some(target_ms),
+            occurrence_key.as_deref(),
+            &[],
+            notification.as_ref(),
+        );
+        let mut out = vec![DerivedTrigger {
+            owner: owner.clone(),
+            trigger_kind: "countdown.finished".to_owned(),
+            slot_key: String::new(),
+            recurrence: recurrence.clone(),
+            missed_policy,
+            locality,
+            fire_at_ms: Some(target_ms),
+            occurrence_key,
+            dependencies: Vec::new(),
+            notification,
+            spec_hash,
+        }];
+        if let Some(offset_ms) = cfg.get("milestoneOffsetMs").and_then(Value::as_i64) {
+            let fire_ms = target_ms - offset_ms;
+            let slot_key = format!("offset:{offset_ms}");
+            let occ = Some(format!("milestone:{fire_ms}"));
+            let m_hash = compute_spec_hash(
+                &owner,
+                "countdown.milestone",
+                &slot_key,
+                &recurrence,
+                MissedFirePolicy::SuppressPastOnLearn,
+                locality,
+                Some(fire_ms),
+                occ.as_deref(),
+                &[],
+                None,
+            );
+            out.push(DerivedTrigger {
+                owner,
+                trigger_kind: "countdown.milestone".to_owned(),
+                slot_key,
+                recurrence,
+                missed_policy: MissedFirePolicy::SuppressPastOnLearn,
+                locality,
+                fire_at_ms: Some(fire_ms),
+                occurrence_key: occ,
+                dependencies: Vec::new(),
+                notification: None,
+                spec_hash: m_hash,
+            });
+        }
+        out
+    }
+
+    fn build_scheduled_firing(
+        &self,
+        block: &BlockRecord,
+        trigger: &DerivedTrigger,
+        _doc: &DocumentTriggerView,
+        ctx: &TriggerFireContext<'_>,
+    ) -> Option<FiredTriggerPayload> {
+        let fire_at_ms = trigger.fire_at_ms?;
+        if fire_at_ms > ctx.now_ms {
+            return None;
+        }
+        let occ = trigger.occurrence_key.as_deref()?;
+        if let Some(expected) = ctx.expected_occurrence_key
+            && expected != occ
+        {
+            return None;
+        }
+        let label = block
+            .data
+            .get("countdown")
+            .and_then(|c| c.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or("Timer");
+        Some(FiredTriggerPayload {
+            trigger_kind: trigger.trigger_kind.clone(),
+            owner_kind: TriggerOwnerKind::Block,
+            owner_id: block.id.clone(),
+            parent_block_id: block.parent_id.clone(),
+            slot_key: trigger.slot_key.clone(),
+            occurrence_key: Some(occ.to_owned()),
+            fired_at_ms: Some(fire_at_ms),
+            payload: json!({
+                "block_id": block.id,
+                "label": label,
+                "remaining_ms": 0,
+            }),
+            notification: trigger.notification.clone(),
+        })
+    }
+}
+
+#[test]
+fn mock_provider_derives_reconciles_fires_and_cascades_without_core_edits() {
+    let registry = TriggerRegistry::with_providers(vec![Box::new(CountdownProvider)]);
+    let block_id = "cd-1";
+    let mut data = Map::new();
+    data.insert(
+        "countdown".to_owned(),
+        json!({
+            "status": "running",
+            "label": "Tea",
+            "targetMs": 2_000_000_i64,
+            "milestoneOffsetMs": 60_000_i64,
+        }),
+    );
+    let mut doc = DocumentTriggerView::default();
+    doc.blocks.insert(
+        block_id.to_owned(),
+        BlockRecord {
+            id: block_id.to_owned(),
+            block_type: "countdown".to_owned(),
+            parent_id: None,
+            data,
+            fields: BTreeMap::new(),
+        },
+    );
+    let ctx = TriggerDerivationContext {
+        now_ms: 1_900_000,
+        ..TriggerDerivationContext::default()
+    };
+    let proj_a = registry.derive_document_triggers(&doc, &ctx);
+    let proj_b = registry.derive_document_triggers(&doc, &ctx);
+    assert_eq!(proj_a, proj_b);
+    assert_eq!(proj_a.owners.len(), 1);
+    assert_eq!(proj_a.triggers.len(), 2);
+
+    let insert_plan = reconcile_triggers(&[], &[], &proj_a, 1_900_000, true);
+    assert_eq!(insert_plan.upsert_owners.len(), 1);
+    assert_eq!(insert_plan.upsert_triggers.len(), 2);
+    assert!(
+        insert_plan
+            .upsert_triggers
+            .iter()
+            .all(|t| t.last_fired_occurrence_key.is_none())
+    );
+
+    let existing_owners = vec![(TriggerOwnerKind::Block, block_id.to_owned())];
+    let existing_triggers: Vec<ExistingTriggerState> = insert_plan
+        .upsert_triggers
+        .iter()
+        .map(|w| ExistingTriggerState {
+            key: w.trigger.key(),
+            fire_at_ms: w.trigger.fire_at_ms,
+            occurrence_key: w.trigger.occurrence_key.clone(),
+            last_fired_occurrence_key: w.last_fired_occurrence_key.clone(),
+            last_fired_at_ms: w.last_fired_at_ms,
+            spec_hash: w.trigger.spec_hash.clone(),
+        })
+        .collect();
+    let noop_plan = reconcile_triggers(
+        &existing_owners,
+        &existing_triggers,
+        &proj_b,
+        1_900_000,
+        true,
+    );
+    assert!(noop_plan.upsert_triggers.is_empty());
+    assert!(noop_plan.remove_triggers.is_empty());
+    assert!(noop_plan.remove_owners.is_empty());
+
+    let fired = registry
+        .evaluate_due_trigger(
+            &doc,
+            &TriggerKey {
+                owner_kind: TriggerOwnerKind::Block,
+                owner_id: block_id.to_owned(),
+                trigger_kind: "countdown.finished".to_owned(),
+                slot_key: String::new(),
+            },
+            &TriggerFireContext {
+                now_ms: 2_000_000,
+                expected_occurrence_key: Some("end:2000000"),
+                ..TriggerFireContext::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(fired.payload["label"], "Tea");
+    assert_eq!(
+        fired.notification.as_ref().map(|n| n.title.as_str()),
+        Some("Tea finished")
+    );
+
+    let empty = DocumentTriggerProjection::default();
+    let delete_plan = reconcile_triggers(
+        &existing_owners,
+        &existing_triggers,
+        &empty,
+        2_100_000,
+        true,
+    );
+    assert_eq!(
+        delete_plan.remove_owners,
+        vec![(TriggerOwnerKind::Block, block_id.to_owned())]
+    );
+    assert!(delete_plan.remove_triggers.is_empty());
+}
+
+#[test]
+fn missed_fire_policies_and_recurrence_advancement() {
+    let owner = TriggerOwner {
+        kind: TriggerOwnerKind::Block,
+        id: "alarm-1".to_owned(),
+        owner_type: "alarm".to_owned(),
+        parent_block_id: None,
+    };
+    let interval = TriggerRecurrence::Interval {
+        every_minutes: 30,
+        anchor_ms: 1_000_000,
+    };
+    let (next_ms, next_occ) = advance_after_fire(&interval, 1_000_000).unwrap();
+    assert_eq!(next_ms, 1_000_000 + 30 * 60_000);
+    assert_eq!(next_occ, format!("interval:{next_ms}"));
+
+    let cron = TriggerRecurrence::Cron {
+        expr: "0 9 * * *".to_owned(),
+        time_zone: "UTC".to_owned(),
+    };
+    let (cron_next, cron_occ) = advance_after_fire(&cron, 1_700_000_000_000).unwrap();
+    assert!(cron_next > 1_700_000_000_000);
+    assert!(cron_occ.starts_with("cron:"));
+    assert!(advance_after_fire(&TriggerRecurrence::OneShot, 100).is_none());
+    assert!(advance_after_fire(&TriggerRecurrence::StateGated, 100).is_none());
+
+    let mut within_window = DerivedTrigger {
+        owner: owner.clone(),
+        trigger_kind: "alarm.ring".to_owned(),
+        slot_key: "main".to_owned(),
+        recurrence: interval.clone(),
+        missed_policy: MissedFirePolicy::FireIfMissed {
+            max_window_ms: Some(300_000),
+        },
+        locality: ExecutionLocality::ServerOnly,
+        fire_at_ms: Some(1_000_000),
+        occurrence_key: Some("interval:1000000".to_owned()),
+        dependencies: Vec::new(),
+        notification: None,
+        spec_hash: String::new(),
+    };
+    within_window.recompute_spec_hash();
+    let proj_within = DocumentTriggerProjection {
+        owners: vec![owner],
+        triggers: vec![within_window.clone()],
+    };
+    let plan_within = reconcile_triggers(&[], &[], &proj_within, 1_200_000, true);
+    assert_eq!(
+        plan_within.upsert_triggers[0].last_fired_occurrence_key,
+        None
+    );
+    assert_eq!(
+        plan_within.upsert_triggers[0].trigger.fire_at_ms,
+        Some(1_000_000)
+    );
+
+    let plan_expired = reconcile_triggers(&[], &[], &proj_within, 2_000_000, true);
+    assert!(plan_expired.upsert_triggers[0].trigger.fire_at_ms.unwrap() > 2_000_000);
+    assert_eq!(
+        plan_expired.upsert_triggers[0].last_fired_occurrence_key,
+        None
+    );
+
+    let mut fire_at = Some(1_000_000_i64);
+    let mut occ = Some("interval:1000000".to_owned());
+    let mut last_fired = None;
+    let changed = apply_missed_policy_on_restore(
+        &interval,
+        MissedFirePolicy::SkipToNextFuture,
+        &mut fire_at,
+        &mut occ,
+        &mut last_fired,
+        2_000_000,
+    );
+    assert!(changed);
+    assert!(fire_at.unwrap() > 2_000_000);
+    assert_eq!(last_fired, None);
+}
+
+#[test]
+fn legacy_trigger_variants_deserialize_to_generic_block_trigger() {
+    let poll_dl: Trigger = serde_json::from_value(json!({
+        "kind": "poll_deadline",
+        "handle": "v_poll",
+        "block": "poll-1"
+    }))
+    .unwrap();
+    assert!(matches!(
+        poll_dl,
+        Trigger::BlockTrigger {
+            ref handle,
+            ref block,
+            ref trigger_kind,
+            ..
+        } if handle == "v_poll" && block == "poll-1" && trigger_kind == "poll.deadline"
+    ));
+    assert!(!poll_dl.runs_on_device());
+
+    let recurring_due: Trigger = serde_json::from_value(json!({
+        "kind": "recurring_due",
+        "handle": "v_rec",
+        "block": "rec-1"
+    }))
+    .unwrap();
+    assert!(matches!(
+        recurring_due,
+        Trigger::BlockTrigger {
+            ref trigger_kind,
+            ..
+        } if trigger_kind == "recurring.task_due"
+    ));
+    assert!(!recurring_due.runs_on_device());
+
+    let vote_added: Trigger = serde_json::from_value(json!({
+        "kind": "block_event",
+        "handle": "v_poll",
+        "event": "vote_added"
+    }))
+    .unwrap();
+    assert!(matches!(
+        vote_added,
+        Trigger::BlockTrigger {
+            ref trigger_kind,
+            ..
+        } if trigger_kind == "poll.vote_added"
+    ));
+    assert!(vote_added.runs_on_device());
+}
+
+#[test]
+fn unified_trigger_catalog_includes_blocks_and_wasm_plugins() {
+    let plugin_catalog = PluginCatalog {
+        plugins: vec![CatalogPlugin {
+            id: "inst-1".to_owned(),
+            name: "Healthcheck".to_owned(),
+            summary: "Monitors endpoints".to_owned(),
+            functions: Vec::new(),
+            triggers: vec![PluginTrigger {
+                name: "site_down".to_owned(),
+                wit_name: "site-down".to_owned(),
+                about: "Fires when a monitored URL fails".to_owned(),
+                params: vec![PluginParam {
+                    name: "url".to_owned(),
+                    ty: Type::Url,
+                    about: "Target URL".to_owned(),
+                }],
+                payload: Type::Record {
+                    fields: BTreeMap::from([("status".to_owned(), Type::Integer)]),
+                },
+                fields: BTreeMap::from([("status".to_owned(), "HTTP status".to_owned())]),
+            }],
+        }],
+    };
+    let catalog =
+        TriggerCatalog::from_parts(TriggerRegistry::global().catalog().clone(), &plugin_catalog);
+    assert!(catalog.blocks.iter().any(|b| b.block_type == "poll"));
+    assert!(catalog.blocks.iter().any(|b| b.block_type == "recurring"));
+    assert!(catalog.blocks.iter().any(|b| b.block_type == "comments"));
+    assert_eq!(catalog.plugins.len(), 1);
+    let plugin_source = &catalog.plugins[0];
+    assert_eq!(plugin_source.installation_id, "inst-1");
+    assert_eq!(plugin_source.triggers.len(), 1);
+    let trig = &plugin_source.triggers[0];
+    assert_eq!(trig.id, "plugin.inst-1.site_down");
+    assert_eq!(trig.locality, ExecutionLocality::ServerOnly);
+    assert!(trig.supports_plugin_calls);
+    assert_eq!(trig.config_params.len(), 1);
+    assert_eq!(trig.config_params[0].name, "url");
+}

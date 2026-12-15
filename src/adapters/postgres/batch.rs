@@ -143,25 +143,25 @@ pub(super) struct BatchRows {
     search_chunk_keys: Vec<String>,
     search_chunk_texts: Vec<String>,
     automations: Vec<Value>,
-    poll_deadline_docs: Vec<(
+    automation_subscription_docs: Vec<(
         DocumentId,
         Vec<crate::ports::repository::ScheduledAutomation>,
+    )>,
+    trigger_docs: Vec<(
+        DocumentId,
+        planrs_automation::DocumentTriggerProjection,
         DateTime<Utc>,
     )>,
     pub(super) summaries: Vec<DocumentSummary>,
 }
 const INSERT_BATCH_AUTOMATIONS: &str = "INSERT INTO document_automations \
      (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
-      schedule_error, anchor_at, plugin_triggers, plugin_trigger_subscriptions) \
+      schedule_error, anchor_at) \
      SELECT entry.document_id, entry.id, $2, entry.definition, entry.every_minutes, \
-            entry.next_run_at, entry.schedule_error, entry.anchor_at, \
-            COALESCE(entry.plugin_triggers, '{}'::text[]), \
-            COALESCE(entry.plugin_trigger_subscriptions, '{}'::text[]) \
+            entry.next_run_at, entry.schedule_error, entry.anchor_at \
      FROM jsonb_to_recordset($1) AS entry(document_id uuid, id text, definition jsonb, \
                                           every_minutes integer, next_run_at timestamptz, \
-                                          schedule_error text, anchor_at timestamptz, \
-                                          plugin_triggers text[], \
-                                          plugin_trigger_subscriptions text[])";
+                                          schedule_error text, anchor_at timestamptz)";
 
 const COPY_DOCUMENTS: &str = "COPY documents \
      (id, snapshot, snapshot_event_id, state_current, properties, created_at, updated_at, \
@@ -206,7 +206,8 @@ pub(super) fn batch_rows(
         search_chunk_keys: Vec::new(),
         search_chunk_texts: Vec::new(),
         automations: Vec::new(),
-        poll_deadline_docs: Vec::new(),
+        automation_subscription_docs: Vec::new(),
+        trigger_docs: Vec::new(),
         summaries: Vec::with_capacity(entries.len()),
     };
     let mut event_ids = event_ids.iter().copied();
@@ -278,9 +279,10 @@ pub(super) fn batch_rows(
                 .uuid(member.as_uuid())?
                 .timestamptz(updated_at)?;
         }
-        let has_projected_triggers = plan.automations.iter().any(|automation| {
-            !automation.poll_deadlines.is_empty() || !automation.recurring_dues.is_empty()
-        });
+        let has_subscriptions = plan
+            .automations
+            .iter()
+            .any(|automation| !automation.trigger_subscriptions.is_empty());
         for automation in &plan.automations {
             let next = learnt_schedule(&automation.definition, updated_at);
             rows.automations.push(serde_json::json!({
@@ -291,13 +293,15 @@ pub(super) fn batch_rows(
                 "next_run_at": next.at,
                 "schedule_error": next.error,
                 "anchor_at": updated_at,
-                "plugin_triggers": automation.plugin_triggers,
-                "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
             }));
         }
-        if has_projected_triggers {
-            rows.poll_deadline_docs
-                .push((entry.id, plan.automations, updated_at));
+        if has_subscriptions {
+            rows.automation_subscription_docs
+                .push((entry.id, plan.automations));
+        }
+        if !plan.triggers.owners.is_empty() || !plan.triggers.triggers.is_empty() {
+            rows.trigger_docs
+                .push((entry.id, plan.triggers, updated_at));
         }
 
         let object_id = entry.id.to_string();
@@ -598,6 +602,24 @@ impl DocumentBatchWriter for PostgresRepository {
                 "Failed to index the batch document search chunks",
             ))?;
         }
+        if !rows.search_index_ids.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_trigger_index (document_id, indexed, updated_at) \
+                 SELECT entry.document_id, true, entry.updated_at \
+                 FROM unnest($1::uuid[], $2::timestamptz[]) \
+                      AS entry(document_id, updated_at) \
+                 ON CONFLICT (document_id) DO UPDATE SET \
+                     indexed = true, \
+                     updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at)",
+            )
+            .bind(&rows.search_index_ids)
+            .bind(&rows.search_index_updated_at)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to mark batch documents as trigger indexed",
+            ))?;
+        }
         if !rows.automations.is_empty() {
             sqlx::query(INSERT_BATCH_AUTOMATIONS)
                 .bind(Json(Value::Array(rows.automations)))
@@ -608,23 +630,25 @@ impl DocumentBatchWriter for PostgresRepository {
                     "Failed to record what the batch documents schedule",
                 ))?;
         }
-        for (doc_id, doc_automations, doc_updated_at) in &rows.poll_deadline_docs {
-            super::documents::sync_poll_deadlines(
+        for (doc_id, doc_automations) in &rows.automation_subscription_docs {
+            super::documents::sync_automation_trigger_subscriptions(
                 &mut transaction,
                 *doc_id,
                 doc_automations,
-                *doc_updated_at,
-            )
-            .await?;
-            super::documents::sync_recurring_dues(
-                &mut transaction,
-                *doc_id,
-                doc_automations,
-                *doc_updated_at,
             )
             .await?;
         }
-        super::documents::refresh_poll_deadlines_for_sources(&mut transaction, &rows.summaries)
+        for (doc_id, doc_triggers, doc_updated_at) in &rows.trigger_docs {
+            super::documents::sync_document_triggers(
+                &mut transaction,
+                *doc_id,
+                doc_triggers,
+                *doc_updated_at,
+                true,
+            )
+            .await?;
+        }
+        super::documents::refresh_dependent_triggers_for_sources(&mut transaction, &rows.summaries)
             .await?;
 
         transaction

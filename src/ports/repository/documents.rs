@@ -5,18 +5,32 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use planrs_api::{FolderPropertySchemaRecord, PropertySchemaEntry};
-use planrs_automation::{AutomationTrace, ConcurrencyPolicy};
-use serde_json::Value;
+use planrs_automation::{
+    AutomationTrace, AutomationTriggerSubscription, ConcurrencyPolicy, TriggerNotificationSpec,
+    TriggerOwnerKind,
+};
+use serde_json::{Map, Value};
 
 use super::{DocumentId, RepositoryResult, UserId};
 use crate::crdt::{AutomationRun, CrdtDocument, CrdtError, SectionType, SetSection};
 
 #[derive(Debug, Clone, Copy)]
-pub struct PluginTriggerInvocation<'a> {
-    pub installation_id: &'a str,
-    pub trigger: &'a str,
-    pub inputs_json: &'a str,
-    pub payload: &'a Value,
+pub enum RepoTriggerInvocation<'a> {
+    BlockScheduled {
+        owner_kind: TriggerOwnerKind,
+        owner_id: &'a str,
+        trigger_kind: &'a str,
+        slot_key: &'a str,
+        expected_occurrence_key: Option<&'a str>,
+        writers: Option<&'a [String]>,
+        external_properties: Option<&'a BTreeMap<String, Map<String, Value>>>,
+    },
+    Plugin {
+        installation_id: &'a str,
+        trigger: &'a str,
+        inputs_json: &'a str,
+        payload: &'a Value,
+    },
 }
 
 #[async_trait::async_trait]
@@ -289,16 +303,11 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>>;
-    async fn claim_due_poll_deadlines(
+    async fn claim_due_triggers(
         &self,
         now: DateTime<Utc>,
         limit: i64,
-    ) -> RepositoryResult<Vec<DuePollDeadline>>;
-    async fn claim_due_recurring_tasks(
-        &self,
-        now: DateTime<Utc>,
-        limit: i64,
-    ) -> RepositoryResult<Vec<DueRecurringTask>>;
+    ) -> RepositoryResult<Vec<ClaimedTrigger>>;
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64>;
     async fn run_scheduled_automation(
         &self,
@@ -329,36 +338,11 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>>;
-    async fn run_plugin_triggered_automation_with(
+    async fn run_trigger_automation_with(
         &self,
         id: DocumentId,
         automation_id: &str,
-        event: PluginTriggerInvocation<'_>,
-        actor_id: UserId,
-        now: DateTime<Utc>,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> RepositoryResult<Option<ScheduledRun>>;
-    #[allow(clippy::too_many_arguments)]
-    async fn run_poll_deadline_automation_with(
-        &self,
-        id: DocumentId,
-        automation_id: &str,
-        block_id: &str,
-        deadline_iso: &str,
-        expected_source: Option<(DocumentId, &str)>,
-        actor_id: UserId,
-        now: DateTime<Utc>,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> RepositoryResult<Option<ScheduledRun>>;
-    #[allow(clippy::too_many_arguments)]
-    async fn run_recurring_due_automation_with(
-        &self,
-        id: DocumentId,
-        automation_id: &str,
-        trigger_block_id: &str,
-        task_id: &str,
-        expected_due_at: DateTime<Utc>,
-        writers: Option<&[String]>,
+        invocation: RepoTriggerInvocation<'_>,
         actor_id: UserId,
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
@@ -416,42 +400,30 @@ pub trait DocumentRepository: Sync + Send {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectedPollDeadline {
-    pub block_id: String,
-    pub deadline_at: Option<DateTime<Utc>>,
-    pub source_document_id: Option<DocumentId>,
-    pub source_property: Option<String>,
-    pub closed: bool,
+pub struct ClaimedTriggerDependency {
+    pub source_document_id: DocumentId,
+    pub source_property: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DuePollDeadline {
-    pub due: DueAutomation,
-    pub block_id: String,
-    pub deadline_at: DateTime<Utc>,
-    pub source_document_id: Option<DocumentId>,
-    pub source_property: Option<String>,
+pub struct ClaimedTrigger {
+    pub document_id: DocumentId,
+    pub owner_kind: TriggerOwnerKind,
+    pub owner_id: String,
+    pub trigger_kind: String,
+    pub slot_key: String,
+    pub parent_block_id: Option<String>,
+    pub fire_at: DateTime<Utc>,
+    pub occurrence_key: Option<String>,
+    pub dependencies: Vec<ClaimedTriggerDependency>,
+    pub notification: Option<TriggerNotificationSpec>,
+    pub automations: Vec<DueAutomation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PollDeadlineCandidate {
-    pub deadline_at: DateTime<Utc>,
-    pub source_document_id: Option<DocumentId>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectedRecurringDue {
-    pub trigger_block_id: String,
-    pub task_id: String,
-    pub due_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DueRecurringTask {
-    pub due: DueAutomation,
-    pub trigger_block_id: String,
-    pub task_id: String,
-    pub due_at: DateTime<Utc>,
+pub struct ScheduledTriggerCandidate {
+    pub fire_at: DateTime<Utc>,
+    pub source_document_ids: Vec<DocumentId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,10 +431,7 @@ pub struct ScheduledAutomation {
     pub id: String,
     pub definition: Value,
     pub every_minutes: Option<u32>,
-    pub plugin_triggers: Vec<String>,
-    pub plugin_trigger_subscriptions: Vec<String>,
-    pub poll_deadlines: Vec<ProjectedPollDeadline>,
-    pub recurring_dues: Vec<ProjectedRecurringDue>,
+    pub trigger_subscriptions: Vec<AutomationTriggerSubscription>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -497,9 +466,7 @@ pub struct AutomationSchedule {
     pub last_result: Option<Value>,
     pub plugin_triggers: Vec<String>,
     #[serde(skip)]
-    pub poll_deadlines: Vec<PollDeadlineCandidate>,
-    #[serde(skip)]
-    pub recurring_dues: Vec<DateTime<Utc>>,
+    pub scheduled_triggers: Vec<ScheduledTriggerCandidate>,
 }
 
 pub use planrs_api::{BlobKindFilter, CollectionFilterGroup, DocumentQueryCursor, QueryOrdering};

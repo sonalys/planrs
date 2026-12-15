@@ -46,7 +46,9 @@ export class WasmCrdtDocument {
     createProperty(page_id: string, name: string, value_json: string, now: number): CreatedProperty;
     declarePage(page_id: string): void;
     defineShape(name: string, sections_json: string): Uint8Array;
+    deriveTriggersJson(ctx_json: string): string;
     encodeState(): Uint8Array;
+    evaluateDueTriggerJson(trigger_key_json: string, now_ms: number, ctx_json: string): string;
     extractSearchChunksJson(): string;
     extractSearchText(): string;
     getSection(section: string): string;
@@ -106,6 +108,7 @@ export class WasmCrdtDocument {
     takeAutomationRuns(): string;
     takeAutomationTracesChanged(): boolean;
     takeLocalChanges(): string;
+    triggerCapableBlocksJson(): string;
     validateIncomingUpdateWithSchema(update: Uint8Array | number[], entries_json: string): void;
     validatePropertiesAgainstSchema(entries_json: string): void;
 }
@@ -170,9 +173,13 @@ export function pagesById(): boolean;
 
 export function parseEnumOptions(raw: string): string;
 
+export function reconcileTriggersJson(existing_owners_json: string, existing_triggers_json: string, derived_json: string, now_ms: number, suppress_past: boolean): string;
+
 export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
 
 export function resolveInheritedRelations(chain_json: string, folder_relations_json: string, system_relations_json: string): string;
+
+export function resolvePollDeadlineJson(poll_config_json: string, properties_by_doc_json: string): string;
 
 export function richTextConform(tree_json: string): string;
 
@@ -199,6 +206,8 @@ export function scheduleNextRuns(trigger_json: string, now: number, count: numbe
 export function setPluginCatalog(catalog_json: string): void;
 
 export function skimPropertySchemaVersions(update: Uint8Array | number[]): string;
+
+export function triggerCatalog(): string;
 
 export function trimPropertyName(name: string): string;
 
@@ -237,8 +246,10 @@ export interface InitOutput {
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
     readonly pagesById: () => number;
     readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
+    readonly reconcileTriggersJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly resolvePollDeadlineJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly richTextConform: (a: number, b: number) => [number, number];
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -252,6 +263,7 @@ export interface InitOutput {
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number) => [number, number];
     readonly setPluginCatalog: (a: number, b: number) => [number, number];
     readonly skimPropertySchemaVersions: (a: number, b: number) => [number, number, number, number];
+    readonly triggerCatalog: () => [number, number, number, number];
     readonly trimPropertyName: (a: number, b: number) => [number, number];
     readonly updateId: (a: number, b: number) => [number, number];
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -284,7 +296,9 @@ export interface InitOutput {
     readonly wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_deriveTriggersJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_encodeState: (a: number) => [number, number];
+    readonly wasmcrdtdocument_evaluateDueTriggerJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly wasmcrdtdocument_extractSearchChunksJson: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_extractSearchText: (a: number) => [number, number];
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number) => [number, number, number, number];
@@ -344,6 +358,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_takeAutomationRuns: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_takeAutomationTracesChanged: (a: number) => number;
     readonly wasmcrdtdocument_takeLocalChanges: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_triggerCapableBlocksJson: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_validateIncomingUpdateWithSchema: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmcrdtdocument_validatePropertiesAgainstSchema: (a: number, b: number, c: number) => [number, number];
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];

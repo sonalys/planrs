@@ -214,6 +214,8 @@
         return "Poll deadline";
       case "recurring_due":
         return "Task due";
+      case "block_trigger":
+        return "Block trigger";
     }
   }
 

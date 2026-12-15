@@ -5,7 +5,16 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach } from 'vitest'
 import { refuseFormatMisfitsForTests } from '@/lib/editor/formatWriteCheck'
+import {
+  type TriggerCatalog,
+  setTriggerCatalog,
+} from '@/lib/models/automations/triggerCatalog'
 refuseFormatMisfitsForTests(true)
+if (process.env.PLANRS_TEST_TRIGGER_CATALOG) {
+  setTriggerCatalog(
+    JSON.parse(process.env.PLANRS_TEST_TRIGGER_CATALOG) as TriggerCatalog,
+  )
+}
 const wasmPath = resolve('src/wasm/planrs_bg.wasm')
 if (!existsSync(wasmPath)) {
   throw new Error(

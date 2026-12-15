@@ -267,6 +267,9 @@ impl PostgresRepository {
         if let Err(error) = self.backfill_document_search_index().await {
             tracing::warn!(%error, "Failed to backfill document search index");
         }
+        if let Err(error) = self.backfill_document_triggers().await {
+            tracing::warn!(%error, "Failed to backfill document triggers");
+        }
         Ok(())
     }
 
@@ -370,6 +373,74 @@ impl PostgresRepository {
                     "Failed to commit document search backfill",
                 ))?;
             indexed = indexed.saturating_add(u64::try_from(batch_ids.len()).unwrap_or(0));
+        }
+        Ok(indexed)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    pub async fn backfill_document_triggers(&self) -> RepositoryResult<u64> {
+        use crate::{
+            ports::repository::DocumentRepository as _,
+            services::planning::{projected_triggers, whole_milliseconds},
+        };
+
+        sqlx::query(
+            "UPDATE document_trigger_index i \
+             SET indexed = true \
+             FROM documents d \
+             WHERE d.id = i.document_id \
+               AND NOT i.indexed \
+               AND (d.deleted_at IS NOT NULL OR d.properties->>'content_type' IS DISTINCT FROM 'page')",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to mark non-page documents as trigger indexed",
+        ))?;
+
+        let mut indexed = 0u64;
+        loop {
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT d.id \
+                 FROM document_trigger_index i \
+                 JOIN documents d ON d.id = i.document_id \
+                 WHERE NOT i.indexed \
+                   AND d.deleted_at IS NULL \
+                   AND d.properties->>'content_type' = 'page' \
+                 ORDER BY d.id ASC \
+                 LIMIT 100",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load documents pending trigger backfill",
+            ))?;
+            if ids.is_empty() {
+                break;
+            }
+            let doc_ids: Vec<DocumentId> = ids.iter().copied().map(DocumentId::from).collect();
+            let loaded = self.load_documents(&doc_ids).await?;
+            let now = whole_milliseconds(chrono::Utc::now());
+            let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+                "Failed to begin document trigger backfill",
+            ))?;
+            for &id in &doc_ids {
+                if let Some(Ok(doc)) = loaded.get(&id) {
+                    let doc_id_str = id.to_string();
+                    let projection = projected_triggers(doc.document(), Some(&doc_id_str));
+                    documents::sync_document_triggers(&mut transaction, id, &projection, now, true)
+                        .await?;
+                } else {
+                    documents::mark_triggers_indexed_in_tx(&mut transaction, id, now).await?;
+                }
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to commit document trigger backfill",
+                ))?;
+            indexed = indexed.saturating_add(u64::try_from(doc_ids.len()).unwrap_or(0));
         }
         Ok(indexed)
     }

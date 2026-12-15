@@ -2960,11 +2960,14 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         .state
         .dependencies
         .document_repository
-        .claim_due_poll_deadlines(Utc::now(), 10)
+        .claim_due_triggers(Utc::now(), 10)
         .await
         .unwrap();
     assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].due.automation_id, "static_dl");
+    assert_eq!(claimed[0].owner_id, static_poll);
+    assert_eq!(claimed[0].automations.len(), 1);
+    assert_eq!(claimed[0].automations[0].automation_id, "static_dl");
+    let claimed_occ = claimed[0].occurrence_key.clone();
     workspace
         .save(author, |doc| {
             doc.patch_block(
@@ -2985,12 +2988,18 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         .state
         .dependencies
         .document_repository
-        .run_poll_deadline_automation_with(
+        .run_trigger_automation_with(
             workspace.document,
             "static_dl",
-            static_poll,
-            "2020-02-01T00:00:00.000Z",
-            None,
+            crate::ports::repository::RepoTriggerInvocation::BlockScheduled {
+                owner_kind: planrs_automation::TriggerOwnerKind::Block,
+                owner_id: static_poll,
+                trigger_kind: "poll.deadline",
+                slot_key: "",
+                expected_occurrence_key: claimed_occ.as_deref(),
+                writers: None,
+                external_properties: None,
+            },
             author,
             Utc::now(),
             planrs_automation::Answers {
@@ -3162,4 +3171,139 @@ async fn recurring_task_due_fires_with_document_writers_and_reschedules_after_co
         workspace.property("DueNotice").await.unwrap()["value"],
         json!(format!("Clean cat bowl|{second_assignee}|due"))
     );
+}
+
+#[tokio::test]
+async fn block_owned_trigger_projects_without_automations_cascades_on_delete_and_fans_out() {
+    const POLL_ORPHAN: &str = "22222222-2222-4222-8222-2222222222a1";
+    const POLL_SHARED: &str = "22222222-2222-4222-8222-2222222222a2";
+
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let page = workspace.document.to_string();
+
+    let t1 = Utc::now() + Duration::minutes(10);
+    let t1_iso = planrs_automation::format_poll_deadline_utc(t1.timestamp_millis()).unwrap();
+
+    workspace
+        .save(author, |doc| {
+            doc.add_block(
+                &json!({
+                    "id": POLL_ORPHAN,
+                    "type": "poll",
+                    "poll": { "question": "Standalone poll?", "deadline": t1_iso }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        })
+        .await;
+
+    let claimed_orphan = workspace
+        .state
+        .dependencies
+        .document_repository
+        .claim_due_triggers(t1, 10)
+        .await
+        .unwrap();
+    assert_eq!(claimed_orphan.len(), 1);
+    assert_eq!(claimed_orphan[0].owner_id, POLL_ORPHAN);
+    assert!(claimed_orphan[0].automations.is_empty());
+
+    let t2 = t1 + Duration::minutes(20);
+    let t2_iso = planrs_automation::format_poll_deadline_utc(t2.timestamp_millis()).unwrap();
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                POLL_ORPHAN,
+                &json!({ "poll": { "question": "Standalone poll?", "deadline": t2_iso } }),
+            )
+            .unwrap();
+        })
+        .await;
+    workspace
+        .save(author, |doc| {
+            doc.remove_block(POLL_ORPHAN).unwrap();
+        })
+        .await;
+    let after_delete = workspace
+        .state
+        .dependencies
+        .document_repository
+        .claim_due_triggers(t2 + Duration::minutes(1), 10)
+        .await
+        .unwrap();
+    assert!(after_delete.is_empty());
+
+    let t3 = t2 + Duration::minutes(10);
+    let t3_iso = planrs_automation::format_poll_deadline_utc(t3.timestamp_millis()).unwrap();
+    workspace
+        .save(author, |doc| {
+            let out_a = doc
+                .create_property(&page, "OutA", &json!({ "type": "string", "value": "" }), 1)
+                .unwrap();
+            let out_b = doc
+                .create_property(&page, "OutB", &json!({ "type": "string", "value": "" }), 2)
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": POLL_SHARED,
+                    "type": "poll",
+                    "poll": { "question": "Fanout?", "deadline": t3_iso }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            let chip = format!(r#"<value block="{POLL_SHARED}" doc="{page}"/>"#);
+            doc.set_automation(
+                "fan_a",
+                &json!({
+                    "name": "Fan A",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": out_a } },
+                            "value": r#"<expression v="1">"A:" + trigger.question</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+            doc.set_automation(
+                "fan_b",
+                &json!({
+                    "name": "Fan B",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": out_b } },
+                            "value": r#"<expression v="1">"B:" + trigger.question</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let ticked = workspace.tick(t3).await;
+    assert_eq!(ticked.claimed, 2);
+    assert_eq!(ticked.stored, 2);
+    assert_eq!(ticked.failed, 0);
+    assert_eq!(
+        workspace.property("OutA").await.unwrap()["value"],
+        json!("A:Fanout?")
+    );
+    assert_eq!(
+        workspace.property("OutB").await.unwrap()["value"],
+        json!("B:Fanout?")
+    );
+    let second_tick = workspace.tick(t3 + Duration::minutes(1)).await;
+    assert_eq!(second_tick.claimed, 0);
 }

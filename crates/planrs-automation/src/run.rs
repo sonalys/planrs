@@ -14,6 +14,7 @@ use crate::plugins::{PluginAnswers, PluginCall, PluginCatalog, Stop};
 use crate::trace::{
     StepRecord, TraceBranch, TraceCollector, TraceStep, TraceStepKind, TraceStepStatus,
 };
+use crate::triggers::{FiredTriggerPayload, TriggerOwnerKind, TriggerRegistry};
 use crate::values;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fired {
@@ -38,29 +39,19 @@ pub enum Fired {
         inputs_json: String,
         payload: Value,
     },
-    BlockEvent {
-        handle: String,
-        event: BlockEventKind,
-        payload: Value,
-    },
-    PollDeadline {
-        block_id: String,
-        deadline: String,
-    },
-    RecurringDue {
-        trigger_block_id: String,
-        task_id: String,
-        payload: Value,
+    BlockTrigger {
+        handle: Option<String>,
+        fired: Box<FiredTriggerPayload>,
     },
 }
 
 impl Fired {
     pub(crate) fn script_value(&self) -> Value {
-        if let Self::Plugin { payload, .. }
-        | Self::BlockEvent { payload, .. }
-        | Self::RecurringDue { payload, .. } = self
-        {
+        if let Self::Plugin { payload, .. } = self {
             return payload.clone();
+        }
+        if let Self::BlockTrigger { fired, .. } = self {
+            return fired.payload.clone();
         }
         let (kind, handle, added, removed): (&str, &str, &[Value], &[Value]) = match self {
             Self::Changed { handle } => ("changed", handle, &[], &[]),
@@ -68,8 +59,7 @@ impl Fired {
             Self::Removed { handle, items } => ("removed", handle, &[], items),
             Self::Schedule => ("schedule", "", &[], &[]),
             Self::Rules { .. } => ("rules", "", &[], &[]),
-            Self::PollDeadline { block_id, .. } => ("deadline", block_id, &[], &[]),
-            Self::Plugin { .. } | Self::BlockEvent { .. } | Self::RecurringDue { .. } => {
+            Self::Plugin { .. } | Self::BlockTrigger { .. } => {
                 unreachable!()
             }
         };
@@ -325,18 +315,31 @@ fn eval_trigger_fires(
                 }
             })
         }
-        Trigger::BlockEvent { handle, event } => eval_block_event_payload(
-            automation, stored, previous, members, before, handle, *event,
-        )
-        .map(|payload| Fired::BlockEvent {
-            handle: handle.clone(),
-            event: *event,
-            payload,
-        }),
-        Trigger::Schedule(_)
-        | Trigger::Plugin { .. }
-        | Trigger::PollDeadline { .. }
-        | Trigger::RecurringDue { .. } => None,
+        Trigger::BlockTrigger {
+            handle,
+            block,
+            trigger_kind,
+            slot_key,
+            ..
+        } => {
+            let event = BlockEventKind::from_trigger_kind(trigger_kind)?;
+            eval_block_event_payload(automation, stored, previous, members, before, handle, event)
+                .map(|payload| Fired::BlockTrigger {
+                    handle: Some(handle.clone()),
+                    fired: Box::new(FiredTriggerPayload {
+                        trigger_kind: trigger_kind.clone(),
+                        owner_kind: TriggerOwnerKind::Block,
+                        owner_id: block.clone(),
+                        parent_block_id: None,
+                        slot_key: slot_key.clone(),
+                        occurrence_key: None,
+                        fired_at_ms: None,
+                        payload,
+                        notification: None,
+                    }),
+                })
+        }
+        Trigger::Schedule(_) | Trigger::Plugin { .. } => None,
     }
 }
 
@@ -1436,11 +1439,27 @@ fn run_checked(
         Fired::Removed { handle, .. } => format!("When {handle} loses items"),
         Fired::Schedule => "Schedule".to_owned(),
         Fired::Plugin { trigger, .. } => format!("Plugin {trigger}"),
-        Fired::BlockEvent { handle, event, .. } => {
-            format!("When {handle} {}", event.display_label())
+        Fired::BlockTrigger { handle, fired } => {
+            let desc = TriggerRegistry::global()
+                .find_by_trigger_kind(&fired.trigger_kind)
+                .map(|(_, d)| d);
+            match handle {
+                Some(handle) => {
+                    let suffix =
+                        desc.map_or(fired.trigger_kind.as_str(), |d| d.summary_label.as_str());
+                    format!("When {handle} {suffix}")
+                }
+                None => match fired.trigger_kind.as_str() {
+                    crate::triggers::providers::poll::POLL_DEADLINE_KIND => {
+                        "Poll deadline".to_owned()
+                    }
+                    crate::triggers::providers::recurring::RECURRING_TASK_DUE_KIND => {
+                        "Recurring task due".to_owned()
+                    }
+                    _ => desc.map_or_else(|| fired.trigger_kind.clone(), |d| d.label.clone()),
+                },
+            }
         }
-        Fired::PollDeadline { .. } => "Poll deadline".to_owned(),
-        Fired::RecurringDue { .. } => "Recurring task due".to_owned(),
         Fired::Rules { .. } => "Trigger".to_owned(),
     };
     collector.finish_step(

@@ -10,12 +10,11 @@ use crate::plugins::{
     CatalogPlugin, PluginCatalog, PluginFunction, PluginFunctionKind, PluginParam, PluginTrigger,
 };
 use crate::{
-    BlockEventKind, Fired, Location, Lookup, Members, Outcome, PollDeadlineSource,
-    TraceTriggerKind, Trigger, analyze, analyze_with, comment_body_plain_text, comments_handle,
-    conflicts, fired_in, format_poll_deadline_utc, parse_poll_deadline_ms,
-    parse_poll_deadline_source, parse_with, poll_field_handle, poll_handle, recurring_handle,
-    recurring_task_field_handle, recurring_task_handle, resolve_poll_deadline_from_properties,
-    run_in_traced, trigger_kind_for,
+    Fired, Location, Lookup, Members, Outcome, PollDeadlineSource, TraceTriggerKind, Trigger,
+    analyze, analyze_with, comment_body_plain_text, comments_handle, conflicts, fired_in,
+    format_poll_deadline_utc, parse_poll_deadline_ms, parse_poll_deadline_source, parse_with,
+    poll_field_handle, poll_handle, recurring_handle, recurring_task_field_handle,
+    recurring_task_handle, resolve_poll_deadline_from_properties, run_in_traced, trigger_kind_for,
 };
 
 const PAGE_ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -702,7 +701,11 @@ fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() 
     let analysis = analyze(&auto).unwrap();
     assert!(analysis.needs_server);
     assert!(!analysis.runs_offline);
-    assert!(analysis.poll_deadlines.contains(POLL_ID));
+    assert!(analysis.trigger_subscriptions.iter().any(|sub| {
+        sub.target_owner_kind == crate::TriggerOwnerKind::Block
+            && sub.target_owner_id == POLL_ID
+            && sub.trigger_kind == "poll.deadline"
+    }));
 
     let mut stored = BTreeMap::new();
     insert_poll_stored(
@@ -711,9 +714,29 @@ fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() 
         Some("2026-12-21T00:00:00.000Z"),
         json!([{ "id": "opt1", "label": "Pizza", "votes": [USER_ALICE], "vote_count": 1 }]),
     );
-    let fired = Fired::PollDeadline {
-        block_id: POLL_ID.to_owned(),
-        deadline: "2026-12-21T00:00:00.000Z".to_owned(),
+    let fired = Fired::BlockTrigger {
+        handle: None,
+        fired: Box::new(crate::FiredTriggerPayload {
+            trigger_kind: "poll.deadline".to_owned(),
+            owner_kind: crate::TriggerOwnerKind::Block,
+            owner_id: POLL_ID.to_owned(),
+            parent_block_id: None,
+            slot_key: String::new(),
+            occurrence_key: Some("deadline:1797811200000".to_owned()),
+            fired_at_ms: Some(1_797_811_200_000),
+            payload: json!({
+                "kind": "deadline",
+                "block_id": POLL_ID,
+                "question": "Lunch?",
+                "closed": false,
+                "deadline": "2026-12-21T00:00:00.000Z",
+                "total_votes": 1,
+                "voter_count": 1,
+                "voters": [USER_ALICE],
+                "options": [{ "id": "opt1", "label": "Pizza", "votes": [USER_ALICE], "vote_count": 1 }],
+            }),
+            notification: None,
+        }),
     };
     assert_eq!(
         trigger_kind_for(&auto, &fired),
@@ -835,20 +858,17 @@ fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() 
     );
     assert!(matches!(
         checked_ok.header.as_ref().map(|h| h.events.as_slice()),
-        Some([Event::PollDeadline { .. }])
+        Some([Event::BlockTrigger { trigger_kind, .. }]) if trigger_kind == "poll.deadline"
     ));
     assert!(matches!(
-        auto.when.iter().find(|t| matches!(t, Trigger::PollDeadline { .. })),
-        Some(Trigger::PollDeadline { block, .. }) if block == POLL_ID
+        auto.when.iter().find(|t| matches!(t, Trigger::BlockTrigger { trigger_kind, .. } if trigger_kind == "poll.deadline")),
+        Some(Trigger::BlockTrigger { block, .. }) if block == POLL_ID
     ));
     assert!(matches!(
         auto.when
             .iter()
-            .find(|t| matches!(t, Trigger::BlockEvent { .. })),
-        Some(Trigger::BlockEvent {
-            event: BlockEventKind::Closed,
-            ..
-        })
+            .find(|t| matches!(t, Trigger::BlockTrigger { trigger_kind, .. } if trigger_kind == "poll.closed")),
+        Some(Trigger::BlockTrigger { .. })
     ));
     let _ = field_xml(POLL_ID, "closed");
 }
@@ -1173,23 +1193,36 @@ fn recurring_task_due_runs_on_server_and_rejects_writes_to_recurring_fields() {
     let analysis = analyze(&auto).unwrap();
     assert!(analysis.needs_server);
     assert!(!analysis.runs_offline);
-    assert!(analysis.recurring_dues.contains(RECURRING_TASK_ID));
+    assert!(analysis.trigger_subscriptions.iter().any(|sub| {
+        sub.target_owner_kind == crate::TriggerOwnerKind::Block
+            && sub.target_owner_id == RECURRING_TASK_ID
+            && sub.trigger_kind == "recurring.task_due"
+    }));
 
-    let fired = Fired::RecurringDue {
-        trigger_block_id: RECURRING_TASK_ID.to_owned(),
-        task_id: RECURRING_TASK_ID.to_owned(),
-        payload: json!({
-            "kind": "task_due",
-            "block_id": RECURRING_ID,
-            "task_id": RECURRING_TASK_ID,
-            "task_title": "Clean cat bowl",
-            "assignee": USER_ALICE,
-            "next_assignee": USER_BOB,
-            "due_at": "2026-12-17T09:00:00.000Z",
-            "status": "due",
-            "completed_count": 0,
-            "last_completed_by": "",
-            "last_completed_at": "",
+    let fired = Fired::BlockTrigger {
+        handle: None,
+        fired: Box::new(crate::FiredTriggerPayload {
+            trigger_kind: "recurring.task_due".to_owned(),
+            owner_kind: crate::TriggerOwnerKind::Block,
+            owner_id: RECURRING_TASK_ID.to_owned(),
+            parent_block_id: Some(RECURRING_ID.to_owned()),
+            slot_key: String::new(),
+            occurrence_key: Some("count:1@1797498000000".to_owned()),
+            fired_at_ms: Some(1_797_498_000_000),
+            payload: json!({
+                "kind": "task_due",
+                "block_id": RECURRING_ID,
+                "task_id": RECURRING_TASK_ID,
+                "task_title": "Clean cat bowl",
+                "assignee": USER_ALICE,
+                "next_assignee": USER_BOB,
+                "due_at": "2026-12-17T09:00:00.000Z",
+                "status": "due",
+                "completed_count": 0,
+                "last_completed_by": "",
+                "last_completed_at": "",
+            }),
+            notification: None,
         }),
     };
     assert_eq!(

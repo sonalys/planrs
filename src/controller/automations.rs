@@ -5,8 +5,8 @@ use super::ws_session::{Persisted, publish_outcome};
 use crate::{
     crdt::{AutomationResult, AutomationRun},
     ports::repository::{
-        AutomationSchedule, DocumentId, DueAutomation, RepositoryError, RepositoryResult,
-        ScheduledRun, SubjectId,
+        AutomationSchedule, ClaimedTriggerDependency, DocumentId, DueAutomation,
+        RepoTriggerInvocation, RepositoryError, RepositoryResult, ScheduledRun, SubjectId,
     },
     services::plugins::{
         CallContext, PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig,
@@ -17,16 +17,17 @@ use chrono::{DateTime, Utc};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use planrs_automation::{
     Answers, AutomationTrace, ConcurrencyPolicy, Part, TRACE_SCHEMA_VERSION, TraceOrigin,
-    TraceStatus, TraceStep, TraceStepKind, TraceStepStatus, TraceTriggerKind,
+    TraceStatus, TraceStep, TraceStepKind, TraceStepStatus, TraceTriggerKind, TriggerOwnerKind,
+    TriggerRegistry,
     plugins::{
         MAX_PLUGIN_CALLS, PluginAnswers, PluginCall, PluginCatalog, PluginFunctionKind,
         catalog as global_catalog,
     },
 };
 use planrs_plugins::EmittedTrigger;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex as StdMutex,
@@ -146,7 +147,7 @@ enum AuthorAccess {
 async fn author_access(
     state: &AppState,
     due: &DueAutomation,
-    deadline_source: Option<DocumentId>,
+    dependency_sources: &[DocumentId],
 ) -> RepositoryResult<AuthorAccess> {
     let Some(author) = state
         .dependencies
@@ -168,15 +169,18 @@ async fn author_access(
             ));
         }
     }
-    if let Some(src_doc_id) = deadline_source
-        && src_doc_id != due.document_id
-    {
+    let mut checked = HashSet::new();
+    checked.insert(due.document_id);
+    for &src_doc_id in dependency_sources {
+        if !checked.insert(src_doc_id) {
+            continue;
+        }
         match document_access_by_id(state, &principal, src_doc_id).await? {
             None => return Ok(AuthorAccess::DocumentGone),
             Some(access) if access.can_read() => {}
             Some(_) => {
                 return Ok(AuthorAccess::Refused(
-                    "The member who saved this automation can no longer read the document referenced by the poll deadline",
+                    "The member who saved this automation can no longer read a document referenced by the trigger",
                 ));
             }
         }
@@ -192,35 +196,40 @@ enum RunTrigger<'a> {
         inputs_json: &'a str,
         payload: &'a Value,
     },
-    PollDeadline {
-        block_id: &'a str,
-        deadline_at: DateTime<Utc>,
-        source_document_id: Option<DocumentId>,
-        source_property: Option<&'a str>,
-    },
-    RecurringDue {
-        trigger_block_id: &'a str,
-        task_id: &'a str,
-        due_at: DateTime<Utc>,
+    BlockScheduled {
+        owner_kind: TriggerOwnerKind,
+        owner_id: &'a str,
+        trigger_kind: &'a str,
+        slot_key: &'a str,
+        occurrence_key: Option<&'a str>,
+        dependencies: &'a [ClaimedTriggerDependency],
     },
 }
 
 impl RunTrigger<'_> {
-    const fn trace_kind(self) -> TraceTriggerKind {
+    fn trace_kind(self) -> TraceTriggerKind {
         match self {
             Self::Schedule => TraceTriggerKind::Schedule,
             Self::Plugin { .. } => TraceTriggerKind::Plugin,
-            Self::PollDeadline { .. } => TraceTriggerKind::PollDeadline,
-            Self::RecurringDue { .. } => TraceTriggerKind::RecurringDue,
+            Self::BlockScheduled { trigger_kind, .. } => match trigger_kind {
+                planrs_automation::triggers::providers::poll::POLL_DEADLINE_KIND => {
+                    TraceTriggerKind::PollDeadline
+                }
+                planrs_automation::triggers::providers::recurring::RECURRING_TASK_DUE_KIND => {
+                    TraceTriggerKind::RecurringDue
+                }
+                _ => TraceTriggerKind::BlockTrigger,
+            },
         }
     }
 
-    const fn deadline_source(self) -> Option<DocumentId> {
+    fn dependency_sources(self) -> Vec<DocumentId> {
         match self {
-            Self::PollDeadline {
-                source_document_id, ..
-            } => source_document_id,
-            Self::Schedule | Self::Plugin { .. } | Self::RecurringDue { .. } => None,
+            Self::BlockScheduled { dependencies, .. } => dependencies
+                .iter()
+                .map(|dep| dep.source_document_id)
+                .collect(),
+            Self::Schedule | Self::Plugin { .. } => Vec::new(),
         }
     }
 }
@@ -236,7 +245,7 @@ fn call_step_input(catalog: &PluginCatalog, call: &PluginCall) -> Option<Value> 
     let params = catalog
         .function(&call.installation_id, &call.function)
         .map_or(&[][..], |function| function.params.as_slice());
-    let mut map = serde_json::Map::with_capacity(call.args.len());
+    let mut map = Map::with_capacity(call.args.len());
     for (index, arg) in call.args.iter().enumerate() {
         let key = params
             .get(index)
@@ -342,12 +351,13 @@ async fn run_one_cancellable(
     if is_cancelled(cancel.as_ref()) {
         return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
     }
+    let dependency_sources = trigger.dependency_sources();
     let access = tokio::select! {
         biased;
         () = wait_cancelled(&mut cancel) => {
             return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
         }
-        res = author_access(state, due, trigger.deadline_source()) => res,
+        res = author_access(state, due, &dependency_sources) => res,
     };
     let author_principal = match access {
         Ok(AuthorAccess::Writes(principal)) => {
@@ -366,8 +376,10 @@ async fn run_one_cancellable(
             return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
         }
     };
-    let recurring_writers: Option<Vec<String>> =
-        if matches!(trigger, RunTrigger::RecurringDue { .. }) {
+    let trigger_writers: Option<Vec<String>> = match trigger {
+        RunTrigger::BlockScheduled { trigger_kind, .. }
+            if TriggerRegistry::global().needs_document_writers(trigger_kind) =>
+        {
             match document_writers(state, &author_principal, due.document_id).await {
                 Ok(Some(writers)) => Some(writers.into_iter().map(|id| id.to_string()).collect()),
                 Ok(None) => return None,
@@ -376,21 +388,22 @@ async fn run_one_cancellable(
                         error = &error as &dyn std::error::Error,
                         document_id = %due.document_id,
                         automation = %due.automation_id,
-                        "Failed to resolve writers for recurring task automation"
+                        "Failed to resolve writers for triggered automation"
                     );
                     return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
                 }
             }
-        } else {
-            None
-        };
-    let resolved_deadline_iso = match trigger {
-        RunTrigger::PollDeadline {
-            deadline_at,
-            source_document_id: Some(src_id),
-            source_property: Some(prop),
-            ..
-        } => {
+        }
+        _ => None,
+    };
+    let mut external_properties: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    if !dependency_sources.is_empty() {
+        let mut seen = HashSet::new();
+        seen.insert(due.document_id);
+        for src_id in dependency_sources {
+            if !seen.insert(src_id) {
+                continue;
+            }
             let summary = match state
                 .dependencies
                 .document_repository
@@ -405,31 +418,17 @@ async fn run_one_cancellable(
                         document_id = %due.document_id,
                         source_document_id = %src_id,
                         automation = %due.automation_id,
-                        "Failed to verify live poll deadline source property"
+                        "Failed to load live trigger dependency source properties"
                     );
                     return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
                 }
             };
-            let live_ms = summary.properties.as_object().and_then(|props| {
-                planrs_automation::resolve_poll_deadline_from_properties(props, prop)
-            })?;
-            if live_ms > now.timestamp_millis() {
-                return None;
+            if let Value::Object(map) = summary.properties {
+                external_properties.insert(src_id.to_string(), map);
             }
-            planrs_automation::format_poll_deadline_utc(live_ms)
-                .or_else(|| {
-                    planrs_automation::format_poll_deadline_utc(deadline_at.timestamp_millis())
-                })
-                .unwrap_or_default()
         }
-        RunTrigger::PollDeadline { deadline_at, .. } => {
-            planrs_automation::format_poll_deadline_utc(deadline_at.timestamp_millis())
-                .unwrap_or_default()
-        }
-        RunTrigger::Schedule | RunTrigger::Plugin { .. } | RunTrigger::RecurringDue { .. } => {
-            String::new()
-        }
-    };
+    }
+    let ext_props_ref = (!external_properties.is_empty()).then_some(&external_properties);
     let mut answers = PluginAnswers::new();
     if let Ok(users) = state.dependencies.user_repository.list_users().await {
         answers.set_user_names(
@@ -477,10 +476,10 @@ async fn run_one_cancellable(
                         state
                             .dependencies
                             .document_repository
-                            .run_plugin_triggered_automation_with(
+                            .run_trigger_automation_with(
                                 due.document_id,
                                 &due.automation_id,
-                                crate::ports::repository::PluginTriggerInvocation {
+                                RepoTriggerInvocation::Plugin {
                                     installation_id,
                                     trigger,
                                     inputs_json,
@@ -492,43 +491,29 @@ async fn run_one_cancellable(
                             )
                             .await
                     }
-                    RunTrigger::PollDeadline {
-                        block_id,
-                        source_document_id,
-                        source_property,
+                    RunTrigger::BlockScheduled {
+                        owner_kind,
+                        owner_id,
+                        trigger_kind,
+                        slot_key,
+                        occurrence_key,
                         ..
                     } => {
-                        let expected_source = source_document_id.zip(source_property);
                         state
                             .dependencies
                             .document_repository
-                            .run_poll_deadline_automation_with(
+                            .run_trigger_automation_with(
                                 due.document_id,
                                 &due.automation_id,
-                                block_id,
-                                &resolved_deadline_iso,
-                                expected_source,
-                                due.author_id,
-                                now,
-                                plugin_answers,
-                            )
-                            .await
-                    }
-                    RunTrigger::RecurringDue {
-                        trigger_block_id,
-                        task_id,
-                        due_at,
-                    } => {
-                        state
-                            .dependencies
-                            .document_repository
-                            .run_recurring_due_automation_with(
-                                due.document_id,
-                                &due.automation_id,
-                                trigger_block_id,
-                                task_id,
-                                due_at,
-                                recurring_writers.as_deref(),
+                                RepoTriggerInvocation::BlockScheduled {
+                                    owner_kind,
+                                    owner_id,
+                                    trigger_kind,
+                                    slot_key,
+                                    expected_occurrence_key: occurrence_key,
+                                    writers: trigger_writers.as_deref(),
+                                    external_properties: ext_props_ref,
+                                },
                                 due.author_id,
                                 now,
                                 plugin_answers,
@@ -771,34 +756,32 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
             Vec::new()
         }
     };
-    let due_deadlines = match repository
-        .claim_due_poll_deadlines(now, MAX_RUNS_PER_TICK)
-        .await
-    {
+    let due_triggers = match repository.claim_due_triggers(now, MAX_RUNS_PER_TICK).await {
         Ok(due) => due,
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
-                "Failed to claim due poll deadlines"
+                "Failed to claim due triggers"
             );
             Vec::new()
         }
     };
-    let due_recurring = match repository
-        .claim_due_recurring_tasks(now, MAX_RUNS_PER_TICK)
-        .await
-    {
-        Ok(due) => due,
-        Err(error) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to claim due recurring tasks"
-            );
-            Vec::new()
+    let mut trigger_work = Vec::new();
+    for item in due_triggers {
+        let shared = Arc::new((
+            item.owner_kind,
+            item.owner_id,
+            item.trigger_kind,
+            item.slot_key,
+            item.occurrence_key,
+            item.dependencies,
+        ));
+        for auto in item.automations {
+            trigger_work.push((auto, Arc::clone(&shared)));
         }
-    };
+    }
     let mut ticked = Ticked {
-        claimed: due.len() + due_deadlines.len() + due_recurring.len(),
+        claimed: due.len() + trigger_work.len(),
         ..Ticked::default()
     };
     let catalog = catalog.as_ref();
@@ -811,20 +794,18 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
             ticked.failed += usize::from(failed);
         }
     }
-    let mut dl_runs = stream::iter(due_deadlines)
-        .map(|item| async move {
-            let block_id = item.block_id;
-            let deadline_at = item.deadline_at;
-            let source_document_id = item.source_document_id;
-            let source_property = item.source_property;
+    let mut trig_runs = stream::iter(trigger_work)
+        .map(|(due_auto, meta)| async move {
             run_and_record(
                 state,
-                item.due,
-                RunTrigger::PollDeadline {
-                    block_id: &block_id,
-                    deadline_at,
-                    source_document_id,
-                    source_property: source_property.as_deref(),
+                due_auto,
+                RunTrigger::BlockScheduled {
+                    owner_kind: meta.0,
+                    owner_id: &meta.1,
+                    trigger_kind: &meta.2,
+                    slot_key: &meta.3,
+                    occurrence_key: meta.4.as_deref(),
+                    dependencies: &meta.5,
                 },
                 now,
                 catalog,
@@ -832,32 +813,7 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
             .await
         })
         .buffer_unordered(CONCURRENT_RUNS);
-    while let Some(ran) = dl_runs.next().await {
-        if let Some((stored, failed)) = ran {
-            ticked.stored += usize::from(stored);
-            ticked.failed += usize::from(failed);
-        }
-    }
-    let mut rd_runs = stream::iter(due_recurring)
-        .map(|item| async move {
-            let trigger_block_id = item.trigger_block_id;
-            let task_id = item.task_id;
-            let due_at = item.due_at;
-            run_and_record(
-                state,
-                item.due,
-                RunTrigger::RecurringDue {
-                    trigger_block_id: &trigger_block_id,
-                    task_id: &task_id,
-                    due_at,
-                },
-                now,
-                catalog,
-            )
-            .await
-        })
-        .buffer_unordered(CONCURRENT_RUNS);
-    while let Some(ran) = rd_runs.next().await {
+    while let Some(ran) = trig_runs.next().await {
         if let Some((stored, failed)) = ran {
             ticked.stored += usize::from(stored);
             ticked.failed += usize::from(failed);
@@ -1155,112 +1111,69 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                             .instrument(span),
                         );
                     }
-                    let due_deadlines = match state
+                    let due_triggers = match state
                         .dependencies
                         .document_repository
-                        .claim_due_poll_deadlines(now, MAX_RUNS_PER_TICK)
+                        .claim_due_triggers(now, MAX_RUNS_PER_TICK)
                         .await
                     {
                         Ok(due) => due,
                         Err(error) => {
                             tracing::error!(
                                 error = &error as &dyn std::error::Error,
-                                "Failed to claim due poll deadlines"
+                                "Failed to claim due triggers"
                             );
                             Vec::new()
                         }
                     };
-                    for item in due_deadlines {
-                        let state = Arc::clone(&state);
-                        let catalog = Arc::clone(&catalog);
-                        let semaphore = Arc::clone(&semaphore);
-                        let span = tracing::debug_span!(
-                            "automations.poll_deadline_run",
-                            document_id = %item.due.document_id,
-                            automation = %item.due.automation_id,
-                            block_id = %item.block_id,
-                        );
-                        active_runs.spawn(
-                            async move {
-                                let Ok(_permit) = semaphore.acquire_owned().await else {
-                                    return;
-                                };
-                                let block_id = item.block_id;
-                                let deadline_at = item.deadline_at;
-                                let source_document_id = item.source_document_id;
-                                let source_property = item.source_property;
-                                if let Some((_, true)) = run_and_record(
-                                    &state,
-                                    item.due,
-                                    RunTrigger::PollDeadline {
-                                        block_id: &block_id,
-                                        deadline_at,
-                                        source_document_id,
-                                        source_property: source_property.as_deref(),
-                                    },
-                                    now,
-                                    catalog.as_ref(),
-                                )
-                                .await
-                                {
-                                    tracing::warn!("A poll-deadline automation run failed");
-                                }
-                            }
-                            .instrument(span),
-                        );
-                    }
-                    let due_recurring = match state
-                        .dependencies
-                        .document_repository
-                        .claim_due_recurring_tasks(now, MAX_RUNS_PER_TICK)
-                        .await
-                    {
-                        Ok(due) => due,
-                        Err(error) => {
-                            tracing::error!(
-                                error = &error as &dyn std::error::Error,
-                                "Failed to claim due recurring tasks"
+                    for item in due_triggers {
+                        let shared = Arc::new((
+                            item.owner_kind,
+                            item.owner_id,
+                            item.trigger_kind,
+                            item.slot_key,
+                            item.occurrence_key,
+                            item.dependencies,
+                        ));
+                        for due_auto in item.automations {
+                            let state = Arc::clone(&state);
+                            let catalog = Arc::clone(&catalog);
+                            let semaphore = Arc::clone(&semaphore);
+                            let meta = Arc::clone(&shared);
+                            let span = tracing::debug_span!(
+                                "automations.trigger_run",
+                                document_id = %due_auto.document_id,
+                                automation = %due_auto.automation_id,
+                                owner_id = %meta.1,
+                                trigger_kind = %meta.2,
                             );
-                            Vec::new()
-                        }
-                    };
-                    for item in due_recurring {
-                        let state = Arc::clone(&state);
-                        let catalog = Arc::clone(&catalog);
-                        let semaphore = Arc::clone(&semaphore);
-                        let span = tracing::debug_span!(
-                            "automations.recurring_due_run",
-                            document_id = %item.due.document_id,
-                            automation = %item.due.automation_id,
-                            trigger_block_id = %item.trigger_block_id,
-                            task_id = %item.task_id,
-                        );
-                        active_runs.spawn(
-                            async move {
-                                let Ok(_permit) = semaphore.acquire_owned().await else {
-                                    return;
-                                };
-                                let trigger_block_id = item.trigger_block_id;
-                                let task_id = item.task_id;
-                                let due_at = item.due_at;
-                                if let Some((_, true)) = run_and_record(
-                                    &state,
-                                    item.due,
-                                    RunTrigger::RecurringDue {
-                                        trigger_block_id: &trigger_block_id,
-                                        task_id: &task_id,
-                                        due_at,
-                                    },
-                                    now,
-                                    catalog.as_ref(),
-                                )
-                                .await
-                                {
-                                    tracing::warn!("A recurring-due automation run failed");
+                            active_runs.spawn(
+                                async move {
+                                    let Ok(_permit) = semaphore.acquire_owned().await else {
+                                        return;
+                                    };
+                                    if let Some((_, true)) = run_and_record(
+                                        &state,
+                                        due_auto,
+                                        RunTrigger::BlockScheduled {
+                                            owner_kind: meta.0,
+                                            owner_id: &meta.1,
+                                            trigger_kind: &meta.2,
+                                            slot_key: &meta.3,
+                                            occurrence_key: meta.4.as_deref(),
+                                            dependencies: &meta.5,
+                                        },
+                                        now,
+                                        catalog.as_ref(),
+                                    )
+                                    .await
+                                    {
+                                        tracing::warn!("A trigger-driven automation run failed");
+                                    }
                                 }
-                            }
-                            .instrument(span),
-                        );
+                                .instrument(span),
+                            );
+                        }
                     }
                 }
                 received = trigger_rx.recv(), if trigger_channel_open => {
@@ -1322,32 +1235,31 @@ pub(super) async fn document_automations_for_principal(
         .map_err(service_backend)?;
     let mut readable_sources: HashMap<DocumentId, bool> = HashMap::from([(id, true)]);
     for schedule in &mut automations {
-        for candidate in &schedule.poll_deadlines {
-            let allowed = match candidate.source_document_id {
-                None => true,
-                Some(src_id) => {
-                    if let Some(&cached) = readable_sources.get(&src_id) {
-                        cached
-                    } else {
-                        let ok = matches!(
-                            document_access_by_id(state, principal, src_id).await,
-                            Ok(Some(access)) if access.can_read()
-                        );
-                        readable_sources.insert(src_id, ok);
-                        ok
-                    }
+        for candidate in &schedule.scheduled_triggers {
+            let mut allowed = true;
+            for &src_id in &candidate.source_document_ids {
+                let ok = if let Some(&cached) = readable_sources.get(&src_id) {
+                    cached
+                } else {
+                    let can_read = matches!(
+                        document_access_by_id(state, principal, src_id).await,
+                        Ok(Some(access)) if access.can_read()
+                    );
+                    readable_sources.insert(src_id, can_read);
+                    can_read
+                };
+                if !ok {
+                    allowed = false;
+                    break;
                 }
-            };
+            }
             if allowed {
                 schedule.next_run_at = Some(
                     schedule
                         .next_run_at
-                        .map_or(candidate.deadline_at, |cur| cur.min(candidate.deadline_at)),
+                        .map_or(candidate.fire_at, |cur| cur.min(candidate.fire_at)),
                 );
             }
-        }
-        for &due_at in &schedule.recurring_dues {
-            schedule.next_run_at = Some(schedule.next_run_at.map_or(due_at, |cur| cur.min(due_at)));
         }
     }
     Ok(automations)

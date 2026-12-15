@@ -10,6 +10,7 @@ mod rules;
 mod run;
 pub mod schedule;
 pub mod trace;
+pub mod triggers;
 mod values;
 
 pub use analysis::{
@@ -48,11 +49,11 @@ pub use recurring::{
     validate_recurring_task_field_write,
 };
 pub use rules::{
-    Lookup, MAX_RULES, TableColumn, checklist_handle, comments_handle, entry_field_handle,
-    entry_handle, labels_of, parse_with, plugin_trigger_subscriptions, poll_field_handle,
-    poll_handle, property_handle, recurring_handle, recurring_task_field_handle,
-    recurring_task_handle, resolve, rewrite_ids, rule_values, table_cell_handle, table_handle,
-    table_row_handle,
+    Lookup, MAX_RULES, TableColumn, automation_trigger_subscriptions, checklist_handle,
+    comments_handle, entry_field_handle, entry_handle, labels_of, parse_with,
+    plugin_trigger_subscriptions, poll_field_handle, poll_handle, property_handle,
+    recurring_handle, recurring_task_field_handle, recurring_task_handle, resolve, rewrite_ids,
+    rule_values, table_cell_handle, table_handle, table_row_handle,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, RuleRun, TraceClock, TracedFailure, TracedOutcome,
@@ -68,6 +69,17 @@ pub use trace::{
     TraceBranch, TraceOrigin, TraceStatus, TraceStep, TraceStepKind, TraceStepStatus,
     TraceTriggerKind, normalize_trace, status_for_outcome, trigger_kind_for, truncate_trace_value,
     truncate_utf8,
+};
+pub use triggers::{
+    AutomationTriggerSubscription, BlockRecord, BlockTriggerCatalog, BlockTriggerDescriptor,
+    DependencyRefreshResult, DerivedTrigger, DocumentTriggerProjection, DocumentTriggerView,
+    ExecutionLocality, ExistingTriggerState, FiredTriggerPayload, MissedFirePolicy,
+    PluginTriggerSourceDescriptor, ReconciledTriggerWrite, SubscriptionScope, TriggerCatalog,
+    TriggerConfigParam, TriggerDependency, TriggerDerivationContext, TriggerEventContext,
+    TriggerFireContext, TriggerKey, TriggerKindDescriptor, TriggerMatchScope, TriggerMode,
+    TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind, TriggerProvider, TriggerReconcilePlan,
+    TriggerRecurrence, TriggerRegistry, advance_after_fire, apply_missed_policy_on_restore,
+    compute_spec_hash, reconcile_dependency_refresh, reconcile_triggers,
 };
 pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))

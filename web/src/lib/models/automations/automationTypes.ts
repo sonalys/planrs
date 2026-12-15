@@ -1,4 +1,5 @@
 import { type PropertyType, propertyEntry } from '@/lib/models/page/properties'
+import type { AutomationTriggerSubscription } from './triggerCatalog'
 
 export type ValueType = PropertyType
 
@@ -231,9 +232,7 @@ interface AutomationAnalysis {
 
   lists?: string[]
 
-  poll_deadlines?: string[]
-
-  recurring_dues?: string[]
+  trigger_subscriptions?: AutomationTriggerSubscription[]
 }
 
 type AutomationPart =

@@ -9,6 +9,7 @@ import {
   readBlock,
   readBlocksInside,
   recordAutomationTrace,
+  resolvePollDeadlineJson,
   type RunAutomationReport,
   runAutomation,
   type WasmCrdtDocument,
@@ -80,133 +81,25 @@ function shownType(id: string): string | undefined {
 
 const ENTRY_FIELD_NAMES = new Set(['checked', 'label', 'indent'])
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-const ISO_DATETIME_RE =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/
-
-function parsePollDeadlineUtcMs(raw: string): number | null {
-  const s = raw.trim()
-  if (!s) return null
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
-  if (dateOnly) {
-    const year = Number.parseInt(dateOnly[1], 10)
-    const month = Number.parseInt(dateOnly[2], 10)
-    const day = Number.parseInt(dateOnly[3], 10)
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null
-    const check = new Date(Date.UTC(year, month - 1, day))
-    if (
-      check.getUTCFullYear() !== year ||
-      check.getUTCMonth() !== month - 1 ||
-      check.getUTCDate() !== day
-    ) {
-      return null
-    }
-    return Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0)
-  }
-  const dt = ISO_DATETIME_RE.exec(s)
-  if (!dt) return null
-  const year = Number.parseInt(dt[1], 10)
-  const month = Number.parseInt(dt[2], 10)
-  const day = Number.parseInt(dt[3], 10)
-  const hour = Number.parseInt(dt[4], 10)
-  const minute = Number.parseInt(dt[5], 10)
-  const second = dt[6] ? Number.parseInt(dt[6], 10) : 0
-  const msPart = dt[7]
-    ? Number.parseInt(dt[7].padEnd(3, '0').slice(0, 3), 10)
-    : 0
-  if (
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    day > 31 ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59
-  ) {
-    return null
-  }
-  const check = new Date(Date.UTC(year, month - 1, day))
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== day
-  ) {
-    return null
-  }
-  let offsetMs = 0
-  if (dt[9]) {
-    const offH = Number.parseInt(dt[10], 10)
-    const offM = Number.parseInt(dt[11], 10)
-    if (offH > 23 || offM > 59) return null
-    const totalOffsetMs = (offH * 60 + offM) * 60_000
-    offsetMs = dt[9] === '+' ? -totalOffsetMs : totalOffsetMs
-  }
-  return Date.UTC(year, month - 1, day, hour, minute, second, msPart) + offsetMs
-}
-
-function propertyValueAtPath(
-  props: Record<string, unknown>,
-  path: string,
-): unknown {
-  const segments = path.split('.').map((s) => s.trim())
-  if (segments.length === 0 || segments.some((s) => s === '')) return undefined
-  let current: unknown = props
-  for (const segment of segments) {
-    if (!isRecord(current)) return undefined
-    const container =
-      current.type === 'dict' && isRecord(current.value)
-        ? current.value
-        : current
-    if (!Object.hasOwn(container, segment)) return undefined
-    current = container[segment]
-  }
-  return current
-}
-
-const POLL_DEADLINE_PROP_TYPES = new Set([
-  'date',
-  'datetime',
-  'datetime_tz',
-  'string',
-])
-
 function resolvePollDeadlineUtc(
   pollCfg: Record<string, unknown> | null,
   readPropsFor: (docId: string) => Record<string, unknown> | undefined,
 ): string | null {
   if (!pollCfg) return null
+  const propsByDoc: Record<string, Record<string, unknown>> = {}
   const deadlineRef = isRecord(pollCfg.deadlineRef) ? pollCfg.deadlineRef : null
-  if (
-    deadlineRef &&
-    typeof deadlineRef.$ref === 'string' &&
-    typeof deadlineRef.property === 'string'
-  ) {
+  if (deadlineRef && typeof deadlineRef.$ref === 'string') {
     const refDoc = deadlineRef.$ref.trim()
-    const propPath = deadlineRef.property.trim()
-    if (UUID_RE.test(refDoc) && propPath) {
+    if (refDoc) {
       const targetProps = readPropsFor(refDoc)
-      if (!targetProps) return null
-      const raw = propertyValueAtPath(targetProps, propPath)
-      const text =
-        typeof raw === 'string'
-          ? raw
-          : isRecord(raw) &&
-              typeof raw.type === 'string' &&
-              POLL_DEADLINE_PROP_TYPES.has(raw.type) &&
-              typeof raw.value === 'string'
-            ? raw.value
-            : ''
-      const ms = parsePollDeadlineUtcMs(text)
-      return ms !== null ? new Date(ms).toISOString() : null
+      if (targetProps) {
+        propsByDoc[refDoc] = targetProps
+      }
     }
   }
-  if (typeof pollCfg.deadline === 'string') {
-    const ms = parsePollDeadlineUtcMs(pollCfg.deadline)
-    return ms !== null ? new Date(ms).toISOString() : null
-  }
-  return null
+  return JSON.parse(
+    resolvePollDeadlineJson(JSON.stringify(pollCfg), JSON.stringify(propsByDoc)),
+  ) as string | null
 }
 
 function misnamedBlock(automation: Automation): string | undefined {

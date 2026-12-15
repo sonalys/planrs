@@ -54,6 +54,24 @@ pub enum AutomationResult {
         part: planrs_automation::Part,
     },
 }
+#[derive(Clone, Copy)]
+pub enum TriggerInvocation<'a> {
+    BlockScheduled {
+        owner_kind: planrs_automation::TriggerOwnerKind,
+        owner_id: &'a str,
+        trigger_kind: &'a str,
+        slot_key: &'a str,
+        expected_occurrence_key: Option<&'a str>,
+        writers: Option<&'a [String]>,
+        external_properties: Option<&'a BTreeMap<String, serde_json::Map<String, Value>>>,
+    },
+    Plugin {
+        installation_id: &'a str,
+        trigger: &'a str,
+        inputs_json: &'a str,
+        payload: &'a Value,
+    },
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntryBlock {
     pub id: String,
@@ -365,7 +383,15 @@ fn touched_by(
                     .is_some_and(|slots| slots.iter().any(|slot| changes.touch(slot))),
             }
         }
-        Trigger::BlockEvent { handle, event } => {
+        Trigger::BlockTrigger {
+            handle,
+            trigger_kind,
+            ..
+        } => {
+            let Some(event) = planrs_automation::BlockEventKind::from_trigger_kind(trigger_kind)
+            else {
+                return false;
+            };
             let Some(found) = automation.context.get(handle.trim()) else {
                 return false;
             };
@@ -427,10 +453,7 @@ fn touched_by(
                 false
             }
         }
-        Trigger::Schedule(_)
-        | Trigger::Plugin { .. }
-        | Trigger::PollDeadline { .. }
-        | Trigger::RecurringDue { .. } => false,
+        Trigger::Schedule(_) | Trigger::Plugin { .. } => false,
     })
 }
 pub(crate) fn written_label(
@@ -1020,11 +1043,11 @@ impl CrdtDocument {
         Ok(run)
     }
     #[must_use]
-    pub fn plugin_trigger_subscriptions(
+    pub fn automation_trigger_subscriptions(
         &self,
         automation: &planrs_automation::Automation,
         catalog: &planrs_automation::plugins::PluginCatalog,
-    ) -> Vec<planrs_automation::plugins::PluginTriggerSubscriptionKey> {
+    ) -> Vec<planrs_automation::AutomationTriggerSubscription> {
         let shown_types = self.shown_block_types(&self.doc.transact());
         let (members, _) = page_list_members(
             automation,
@@ -1041,7 +1064,25 @@ impl CrdtDocument {
         ) else {
             return Vec::new();
         };
-        planrs_automation::plugin_trigger_subscriptions(automation, &stored, &members, catalog)
+        planrs_automation::automation_trigger_subscriptions(automation, &stored, &members, catalog)
+    }
+    #[must_use]
+    pub fn plugin_trigger_subscriptions(
+        &self,
+        automation: &planrs_automation::Automation,
+        catalog: &planrs_automation::plugins::PluginCatalog,
+    ) -> Vec<planrs_automation::plugins::PluginTriggerSubscriptionKey> {
+        self.automation_trigger_subscriptions(automation, catalog)
+            .into_iter()
+            .filter(|sub| sub.target_owner_kind == planrs_automation::TriggerOwnerKind::Plugin)
+            .map(
+                |sub| planrs_automation::plugins::PluginTriggerSubscriptionKey {
+                    installation_id: sub.target_owner_id,
+                    trigger: sub.trigger_kind,
+                    inputs_json: sub.inputs_json,
+                },
+            )
+            .collect()
     }
     #[must_use]
     pub fn has_parameterized_plugin_triggers(&self) -> bool {
@@ -1060,275 +1101,6 @@ impl CrdtDocument {
                         })
                 })
             })
-    }
-    #[must_use]
-    pub fn has_poll_deadline_triggers(&self) -> bool {
-        self.automations()
-            .into_iter()
-            .take(MAX_AUTOMATIONS)
-            .any(|(_, def)| {
-                self.parse_automation(&def).is_ok_and(|auto| {
-                    auto.enabled
-                        && auto
-                            .when
-                            .iter()
-                            .any(|t| matches!(t, planrs_automation::Trigger::PollDeadline { .. }))
-                })
-            })
-    }
-    #[must_use]
-    pub fn has_recurring_due_triggers(&self) -> bool {
-        self.automations()
-            .into_iter()
-            .take(MAX_AUTOMATIONS)
-            .any(|(_, def)| {
-                self.parse_automation(&def).is_ok_and(|auto| {
-                    auto.enabled
-                        && auto
-                            .when
-                            .iter()
-                            .any(|t| matches!(t, planrs_automation::Trigger::RecurringDue { .. }))
-                })
-            })
-    }
-    fn evaluate_recurring_task_live(
-        &self,
-        task_id: &str,
-        now_ms: i64,
-        writers: Option<&[String]>,
-    ) -> Option<(
-        String,
-        planrs_automation::RecurringTaskRecord,
-        planrs_automation::RecurringTaskEvaluation,
-    )> {
-        let txn = self.doc.transact();
-        if self.shown_block_type(&txn, task_id).as_deref() != Some("recurring_task") {
-            return None;
-        }
-        let parent_id = match self.block_parents.get(&txn, task_id) {
-            Some(yrs::Out::Any(Any::String(parent))) => parent.to_string(),
-            _ => return None,
-        };
-        if self.shown_block_type(&txn, &parent_id).as_deref() != Some("recurring") {
-            return None;
-        }
-        let entries_view = self.read_entries_view();
-        let comp_ids: BTreeSet<String> = entries_view
-            .get(task_id)
-            .into_iter()
-            .flatten()
-            .filter(|c| c.block_type == "recurring_completion")
-            .map(|c| c.id.clone())
-            .collect();
-        let mut task_fields: BTreeMap<String, Value> = BTreeMap::new();
-        let mut comp_fields: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
-        for (key, value) in self.fields.iter(&txn) {
-            let (Some((block, field)), yrs::Out::Any(val)) = (split_field_key(key), value) else {
-                continue;
-            };
-            if block == task_id {
-                if let Ok(json_val) = any_to_json(val) {
-                    task_fields.insert(field.to_owned(), json_val);
-                }
-            } else if comp_ids.contains(block)
-                && let Ok(json_val) = any_to_json(val)
-            {
-                comp_fields
-                    .entry(block.to_owned())
-                    .or_default()
-                    .insert(field.to_owned(), json_val);
-            }
-        }
-        let completions: Vec<Value> = comp_ids
-            .iter()
-            .map(|comp_id| {
-                let mut map = serde_json::Map::new();
-                map.insert("id".to_owned(), Value::String(comp_id.clone()));
-                map.insert(
-                    "type".to_owned(),
-                    Value::String("recurring_completion".to_owned()),
-                );
-                if let Some(fields) = comp_fields.get(comp_id) {
-                    for (k, v) in fields {
-                        map.insert(k.clone(), v.clone());
-                    }
-                }
-                Value::Object(map)
-            })
-            .collect();
-        let mut task_map = serde_json::Map::new();
-        task_map.insert("id".to_owned(), Value::String(task_id.to_owned()));
-        task_map.insert(
-            "type".to_owned(),
-            Value::String("recurring_task".to_owned()),
-        );
-        for (k, v) in task_fields {
-            task_map.insert(k, v);
-        }
-        let task = planrs_automation::parse_recurring_task_block(
-            &Value::Object(task_map),
-            &parent_id,
-            &completions,
-        )?;
-        let eval = planrs_automation::evaluate_recurring_task(&task, now_ms, writers);
-        Some((parent_id, task, eval))
-    }
-    #[must_use]
-    pub fn recurring_due_targets(
-        &self,
-        trigger_block_id: &str,
-        now_ms: i64,
-        writers: Option<&[String]>,
-    ) -> Vec<(String, Option<i64>)> {
-        let block_type = self.shown_block_type(&self.doc.transact(), trigger_block_id);
-        match block_type.as_deref() {
-            Some("recurring") => {
-                let entries_view = self.read_entries_view();
-                entries_view
-                    .get(trigger_block_id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| c.block_type == "recurring_task")
-                    .filter_map(|child| {
-                        let (_, _, eval) =
-                            self.evaluate_recurring_task_live(&child.id, now_ms, writers)?;
-                        Some((child.id.clone(), eval.trigger_due_at_ms))
-                    })
-                    .collect()
-            }
-            Some("recurring_task") => {
-                match self.evaluate_recurring_task_live(trigger_block_id, now_ms, writers) {
-                    Some((_, _, eval)) => {
-                        vec![(trigger_block_id.to_owned(), eval.trigger_due_at_ms)]
-                    }
-                    None => Vec::new(),
-                }
-            }
-            _ => Vec::new(),
-        }
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_recurring_due_automation_with(
-        &mut self,
-        id: &str,
-        trigger_block_id: &str,
-        task_id: &str,
-        expected_due_at_ms: i64,
-        writers: Option<&[String]>,
-        actor_id: Option<&str>,
-        now: i64,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> Result<AutomationRun, CrdtError> {
-        let value = self
-            .automations()
-            .into_iter()
-            .find_map(|(key, value)| (key == id).then_some(value))
-            .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
-        let automation = self
-            .parse_automation(&value)
-            .map_err(CrdtError::InvalidAutomation)?;
-        if !automation.enabled {
-            return Err(CrdtError::InvalidAutomation(format!(
-                "automation '{id}' is disabled"
-            )));
-        }
-        let listens = automation.when.iter().any(|t| {
-            matches!(
-                t,
-                planrs_automation::Trigger::RecurringDue { block, .. } if block == trigger_block_id
-            )
-        });
-        if !listens {
-            return Err(CrdtError::InvalidAutomation(format!(
-                "automation '{id}' does not listen to recurring task due for '{trigger_block_id}'"
-            )));
-        }
-        let Some((parent_id, task, eval)) =
-            self.evaluate_recurring_task_live(task_id, now, writers)
-        else {
-            return Ok(AutomationRun {
-                automation: id.to_owned(),
-                name: automation.name,
-                result: AutomationResult::Skipped {
-                    condition: 0,
-                    made: Vec::new(),
-                },
-            });
-        };
-        let target_matches = trigger_block_id == task_id || trigger_block_id == parent_id;
-        let still_due = target_matches
-            && eval
-                .trigger_due_at_ms
-                .is_some_and(|due_ms| due_ms <= now && due_ms == expected_due_at_ms);
-        if !still_due {
-            return Ok(AutomationRun {
-                automation: id.to_owned(),
-                name: automation.name,
-                result: AutomationResult::Skipped {
-                    condition: 0,
-                    made: Vec::new(),
-                },
-            });
-        }
-        let payload = serde_json::json!({
-            "kind": "task_due",
-            "block_id": parent_id,
-            "task_id": task.id,
-            "task_title": task.title,
-            "assignee": eval.assignee.unwrap_or_default(),
-            "next_assignee": eval.next_assignee.unwrap_or_default(),
-            "due_at": eval.due_at,
-            "status": eval.status,
-            "completed_count": eval.completed_count,
-            "last_completed_by": eval.last_completed_by.unwrap_or_default(),
-            "last_completed_at": eval.last_completed_at,
-            "history": planrs_automation::format_recurring_history(&task.completions),
-        });
-        self.absorb_local_changes();
-        let prev_writers = self.document_writers.take();
-        self.document_writers = writers.map(<[String]>::to_vec);
-        let shown_types = self.shown_block_types(&self.doc.transact());
-        let (members, _) = page_list_members(
-            &automation,
-            &self.read_entries_view(),
-            &BTreeMap::new(),
-            &shown_types,
-        );
-        let inputs_res = self.automation_inputs(
-            &automation,
-            &LocalChanges::default(),
-            [&members, &members],
-            None,
-            now,
-        );
-        self.document_writers = prev_writers;
-        let (stored, previous) = inputs_res?;
-        let inputs = RunInputs {
-            stored,
-            previous,
-            before: members.clone(),
-            members,
-        };
-        let prev_actor = self.automation_actor.take();
-        self.automation_actor = actor_id.map(str::to_owned);
-        let run = with_native_clock(|clock| {
-            self.run_automation(
-                id.to_owned(),
-                &automation,
-                &planrs_automation::Fired::RecurringDue {
-                    trigger_block_id: trigger_block_id.to_owned(),
-                    task_id: task_id.to_owned(),
-                    payload,
-                },
-                &inputs,
-                now,
-                Some(plugins),
-                planrs_automation::TraceOrigin::Server,
-                clock,
-            )
-        });
-        self.automation_actor = prev_actor;
-        Ok(run)
     }
     #[must_use]
     pub fn poll_deadline_info(
@@ -1351,12 +1123,10 @@ impl CrdtDocument {
         planrs_automation::parse_poll_deadline_source(poll_cfg)
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn run_poll_deadline_automation_with(
+    pub fn run_trigger_automation_with(
         &mut self,
         id: &str,
-        block_id: &str,
-        deadline_iso: &str,
-        expected_source: Option<(&str, &str)>,
+        invocation: TriggerInvocation<'_>,
         actor_id: Option<&str>,
         now: i64,
         plugins: planrs_automation::Answers<'_>,
@@ -1374,105 +1144,192 @@ impl CrdtDocument {
                 "automation '{id}' is disabled"
             )));
         }
-        let listens = automation.when.iter().any(|t| {
-            matches!(
-                t,
-                planrs_automation::Trigger::PollDeadline { block, .. } if block == block_id
-            )
-        });
-        if !listens {
-            return Err(CrdtError::InvalidAutomation(format!(
-                "automation '{id}' does not listen to poll deadline for '{block_id}'"
-            )));
-        }
-        {
-            let txn = self.doc.transact();
-            if self.shown_block_type(&txn, block_id).as_deref() != Some("poll") {
-                return Ok(AutomationRun {
-                    automation: id.to_owned(),
-                    name: automation.name,
-                    result: AutomationResult::Skipped {
-                        condition: 0,
-                        made: Vec::new(),
+        match invocation {
+            TriggerInvocation::BlockScheduled {
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                expected_occurrence_key,
+                writers,
+                external_properties,
+            } => {
+                let key = planrs_automation::TriggerKey {
+                    owner_kind,
+                    owner_id: owner_id.to_owned(),
+                    trigger_kind: trigger_kind.to_owned(),
+                    slot_key: slot_key.to_owned(),
+                };
+                let doc_id = self
+                    .declared_page()
+                    .or(self.automation_page.as_deref())
+                    .map(str::to_owned);
+                let Some(fired_payload) = self.evaluate_due_trigger(
+                    &key,
+                    &planrs_automation::TriggerFireContext {
+                        now_ms: now,
+                        document_id: doc_id.as_deref(),
+                        writers,
+                        external_properties,
+                        expected_occurrence_key,
                     },
+                ) else {
+                    return Ok(AutomationRun {
+                        automation: id.to_owned(),
+                        name: automation.name,
+                        result: AutomationResult::Skipped {
+                            condition: 0,
+                            made: Vec::new(),
+                        },
+                    });
+                };
+                let listens = automation.when.iter().any(|t| {
+                    matches!(
+                        t,
+                        planrs_automation::Trigger::BlockTrigger {
+                            block,
+                            trigger_kind: tk,
+                            slot_key: sk,
+                            ..
+                        } if tk == trigger_kind
+                            && (sk.is_empty() || sk == slot_key)
+                            && (block == &fired_payload.owner_id
+                                || fired_payload
+                                    .parent_block_id
+                                    .as_deref()
+                                    .is_some_and(|parent| parent == block))
+                    )
                 });
-            }
-        }
-        let (live_source, closed) = self.poll_deadline_info(block_id);
-        let live_deadline_override = if closed {
-            None
-        } else {
-            match (&live_source, expected_source) {
-                (planrs_automation::PollDeadlineSource::Static(ms), None) if *ms <= now => Some(
-                    planrs_automation::format_poll_deadline_utc(*ms)
-                        .unwrap_or_else(|| deadline_iso.to_owned()),
-                ),
-                (
-                    planrs_automation::PollDeadlineSource::Ref {
-                        document_id,
-                        property,
-                    },
-                    Some((expected_doc, expected_prop)),
-                ) if document_id == expected_doc && property == expected_prop => {
-                    Some(deadline_iso.to_owned())
+                if !listens {
+                    return Err(CrdtError::InvalidAutomation(format!(
+                        "automation '{id}' does not listen to trigger '{trigger_kind}' on '{owner_id}'"
+                    )));
                 }
-                _ => None,
+                self.absorb_local_changes();
+                let prev_writers = self.document_writers.take();
+                self.document_writers = writers.map(<[String]>::to_vec);
+                let shown_types = self.shown_block_types(&self.doc.transact());
+                let (members, _) = page_list_members(
+                    &automation,
+                    &self.read_entries_view(),
+                    &BTreeMap::new(),
+                    &shown_types,
+                );
+                let mut overrides = BTreeMap::new();
+                if fired_payload.trigger_kind
+                    == planrs_automation::triggers::providers::poll::POLL_DEADLINE_KIND
+                    && let Some(deadline_iso) = fired_payload
+                        .payload
+                        .get("deadline")
+                        .and_then(Value::as_str)
+                    && !deadline_iso.is_empty()
+                {
+                    overrides.insert(fired_payload.owner_id.clone(), deadline_iso.to_owned());
+                }
+                let inputs_res = self.automation_inputs(
+                    &automation,
+                    &LocalChanges::default(),
+                    [&members, &members],
+                    (!overrides.is_empty()).then_some(&overrides),
+                    now,
+                );
+                self.document_writers = prev_writers;
+                let (stored, previous) = inputs_res?;
+                let inputs = RunInputs {
+                    stored,
+                    previous,
+                    before: members.clone(),
+                    members,
+                };
+                let prev_actor = self.automation_actor.take();
+                self.automation_actor = actor_id.map(str::to_owned);
+                let run = with_native_clock(|clock| {
+                    self.run_automation(
+                        id.to_owned(),
+                        &automation,
+                        &planrs_automation::Fired::BlockTrigger {
+                            handle: None,
+                            fired: Box::new(fired_payload),
+                        },
+                        &inputs,
+                        now,
+                        Some(plugins),
+                        planrs_automation::TraceOrigin::Server,
+                        clock,
+                    )
+                });
+                self.automation_actor = prev_actor;
+                Ok(run)
             }
-        };
-        let Some(effective_deadline_iso) = live_deadline_override else {
-            return Ok(AutomationRun {
-                automation: id.to_owned(),
-                name: automation.name,
-                result: AutomationResult::Skipped {
-                    condition: 0,
-                    made: Vec::new(),
-                },
-            });
-        };
-        self.absorb_local_changes();
-        let shown_types = self.shown_block_types(&self.doc.transact());
-        let (members, _) = page_list_members(
-            &automation,
-            &self.read_entries_view(),
-            &BTreeMap::new(),
-            &shown_types,
-        );
-        let mut overrides = BTreeMap::new();
-        if !effective_deadline_iso.is_empty() {
-            overrides.insert(block_id.to_owned(), effective_deadline_iso);
+            TriggerInvocation::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            } => {
+                let listens = automation.when.iter().any(|t| {
+                    matches!(
+                        t,
+                        planrs_automation::Trigger::Plugin {
+                            installation_id: inst,
+                            trigger: tr,
+                            ..
+                        } if inst == installation_id && tr == trigger
+                    )
+                });
+                if !listens {
+                    let plugin_label = plugins
+                        .catalog
+                        .plugin(installation_id)
+                        .map_or("a missing plugin", |plugin| plugin.name.as_str());
+                    return Err(CrdtError::InvalidAutomation(format!(
+                        "automation '{id}' does not listen to plugin trigger '{plugin_label}.{trigger}'"
+                    )));
+                }
+                self.absorb_local_changes();
+                let shown_types = self.shown_block_types(&self.doc.transact());
+                let (members, _) = page_list_members(
+                    &automation,
+                    &self.read_entries_view(),
+                    &BTreeMap::new(),
+                    &shown_types,
+                );
+                let (stored, previous) = self.automation_inputs(
+                    &automation,
+                    &LocalChanges::default(),
+                    [&members, &members],
+                    None,
+                    now,
+                )?;
+                let inputs = RunInputs {
+                    stored,
+                    previous,
+                    before: members.clone(),
+                    members,
+                };
+                let prev_actor = self.automation_actor.take();
+                self.automation_actor = actor_id.map(str::to_owned);
+                let run = with_native_clock(|clock| {
+                    self.run_automation(
+                        id.to_owned(),
+                        &automation,
+                        &planrs_automation::Fired::Plugin {
+                            installation_id: installation_id.to_owned(),
+                            trigger: trigger.to_owned(),
+                            inputs_json: inputs_json.to_owned(),
+                            payload: payload.clone(),
+                        },
+                        &inputs,
+                        now,
+                        Some(plugins),
+                        planrs_automation::TraceOrigin::Server,
+                        clock,
+                    )
+                });
+                self.automation_actor = prev_actor;
+                Ok(run)
+            }
         }
-        let (stored, previous) = self.automation_inputs(
-            &automation,
-            &LocalChanges::default(),
-            [&members, &members],
-            Some(&overrides),
-            now,
-        )?;
-        let inputs = RunInputs {
-            stored,
-            previous,
-            before: members.clone(),
-            members,
-        };
-        let prev_actor = self.automation_actor.take();
-        self.automation_actor = actor_id.map(str::to_owned);
-        let run = with_native_clock(|clock| {
-            self.run_automation(
-                id.to_owned(),
-                &automation,
-                &planrs_automation::Fired::PollDeadline {
-                    block_id: block_id.to_owned(),
-                    deadline: deadline_iso.to_owned(),
-                },
-                &inputs,
-                now,
-                Some(plugins),
-                planrs_automation::TraceOrigin::Server,
-                clock,
-            )
-        });
-        self.automation_actor = prev_actor;
-        Ok(run)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn run_plugin_triggered_automation_with(
@@ -1485,103 +1342,18 @@ impl CrdtDocument {
         now: i64,
         plugins: planrs_automation::Answers<'_>,
     ) -> Result<AutomationRun, CrdtError> {
-        self.run_plugin_triggered_automation_with_actor(
+        self.run_trigger_automation_with(
             id,
-            installation_id,
-            trigger,
-            inputs_json,
-            payload,
+            TriggerInvocation::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            },
             None,
             now,
             plugins,
         )
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_plugin_triggered_automation_with_actor(
-        &mut self,
-        id: &str,
-        installation_id: &str,
-        trigger: &str,
-        inputs_json: &str,
-        payload: &Value,
-        actor_id: Option<&str>,
-        now: i64,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> Result<AutomationRun, CrdtError> {
-        let value = self
-            .automations()
-            .into_iter()
-            .find_map(|(key, value)| (key == id).then_some(value))
-            .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
-        let automation = self
-            .parse_automation(&value)
-            .map_err(CrdtError::InvalidAutomation)?;
-        if !automation.enabled {
-            return Err(CrdtError::InvalidAutomation(format!(
-                "automation '{id}' is disabled"
-            )));
-        }
-        let listens = automation.when.iter().any(|t| {
-            matches!(
-                t,
-                planrs_automation::Trigger::Plugin {
-                    installation_id: inst,
-                    trigger: tr,
-                    ..
-                } if inst == installation_id && tr == trigger
-            )
-        });
-        if !listens {
-            let plugin_label = plugins
-                .catalog
-                .plugin(installation_id)
-                .map_or("a missing plugin", |plugin| plugin.name.as_str());
-            return Err(CrdtError::InvalidAutomation(format!(
-                "automation '{id}' does not listen to plugin trigger '{plugin_label}.{trigger}'"
-            )));
-        }
-        self.absorb_local_changes();
-        let shown_types = self.shown_block_types(&self.doc.transact());
-        let (members, _) = page_list_members(
-            &automation,
-            &self.read_entries_view(),
-            &BTreeMap::new(),
-            &shown_types,
-        );
-        let (stored, previous) = self.automation_inputs(
-            &automation,
-            &LocalChanges::default(),
-            [&members, &members],
-            None,
-            now,
-        )?;
-        let inputs = RunInputs {
-            stored,
-            previous,
-            before: members.clone(),
-            members,
-        };
-        let prev_actor = self.automation_actor.take();
-        self.automation_actor = actor_id.map(str::to_owned);
-        let run = with_native_clock(|clock| {
-            self.run_automation(
-                id.to_owned(),
-                &automation,
-                &planrs_automation::Fired::Plugin {
-                    installation_id: installation_id.to_owned(),
-                    trigger: trigger.to_owned(),
-                    inputs_json: inputs_json.to_owned(),
-                    payload: payload.clone(),
-                },
-                &inputs,
-                now,
-                Some(plugins),
-                planrs_automation::TraceOrigin::Server,
-                clock,
-            )
-        });
-        self.automation_actor = prev_actor;
-        Ok(run)
     }
     #[expect(
         clippy::type_complexity,
@@ -1645,7 +1417,12 @@ impl CrdtDocument {
             .filter_map(|handle| handle.poll_block().map(str::to_owned))
             .collect();
         for trigger in &automation.when {
-            if let planrs_automation::Trigger::PollDeadline { block, .. } = trigger
+            if let planrs_automation::Trigger::BlockTrigger {
+                block,
+                trigger_kind,
+                ..
+            } = trigger
+                && trigger_kind == planrs_automation::triggers::providers::poll::POLL_DEADLINE_KIND
                 && !block.trim().is_empty()
             {
                 poll_blocks.insert(block.trim().to_owned());

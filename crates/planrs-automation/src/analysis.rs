@@ -4,8 +4,9 @@ use serde::Serialize;
 
 use crate::dsl::{PluginUse, Plugins, Type};
 use crate::engine::{self, Bindings};
-use crate::model::{Action, Automation, Location, Part, Trigger, split_path};
+use crate::model::{Action, Automation, BlockEventKind, Location, Part, Trigger, split_path};
 use crate::plugins::PluginCatalog;
+use crate::triggers::{AutomationTriggerSubscription, TriggerOwnerKind, TriggerRegistry};
 pub const MAX_HANDLES: usize = 32;
 pub const MAX_TRIGGERS: usize = 16;
 pub const MAX_CONDITIONS: usize = 16;
@@ -33,9 +34,7 @@ pub struct Analysis {
     pub plugins: BTreeSet<(String, String)>,
     pub plugin_triggers: BTreeSet<(String, String)>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub poll_deadlines: BTreeSet<String>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub recurring_dues: BTreeSet<String>,
+    pub trigger_subscriptions: BTreeSet<AutomationTriggerSubscription>,
     #[serde(skip)]
     pub(crate) rule_writes: Vec<BTreeSet<Location>>,
 }
@@ -152,10 +151,19 @@ fn holds_nul(automation: &Automation) -> bool {
         || automation.when.iter().any(|trigger| match trigger {
             Trigger::Changed { handle }
             | Trigger::Added { handle }
-            | Trigger::Removed { handle }
-            | Trigger::BlockEvent { handle, .. } => nul(handle),
-            Trigger::PollDeadline { handle, block } | Trigger::RecurringDue { handle, block } => {
-                nul(handle) || nul(block)
+            | Trigger::Removed { handle } => nul(handle),
+            Trigger::BlockTrigger {
+                handle,
+                block,
+                trigger_kind,
+                slot_key,
+                args,
+            } => {
+                nul(handle)
+                    || nul(block)
+                    || nul(trigger_kind)
+                    || nul(slot_key)
+                    || args.iter().any(|arg| nul(arg))
             }
             Trigger::Schedule(_) => false,
             Trigger::Plugin {
@@ -333,33 +341,36 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
                 },
                 |location| vec![location],
             ),
-        Trigger::BlockEvent { handle, event } => {
+        Trigger::BlockTrigger {
+            handle,
+            trigger_kind,
+            ..
+        } => {
+            let Some(event) = BlockEventKind::from_trigger_kind(trigger_kind) else {
+                return Vec::new();
+            };
             let Some(found) = automation.context.get(handle.trim()) else {
                 return Vec::new();
             };
             if event.is_comments_event() {
                 let mut locs = Vec::new();
                 match event {
-                    crate::model::BlockEventKind::CommentAdded
-                    | crate::model::BlockEventKind::ReplyAdded => {
+                    BlockEventKind::CommentAdded | BlockEventKind::ReplyAdded => {
                         if let Some(members_loc) = found.members_location() {
                             locs.push(members_loc);
                         }
                     }
-                    crate::model::BlockEventKind::LikeAdded
-                    | crate::model::BlockEventKind::LikeRemoved => {
+                    BlockEventKind::LikeAdded | BlockEventKind::LikeRemoved => {
                         if let Some(field_locs) = found.list_locations(Some("likes")) {
                             locs.extend(field_locs);
                         }
                     }
-                    crate::model::BlockEventKind::DislikeAdded
-                    | crate::model::BlockEventKind::DislikeRemoved => {
+                    BlockEventKind::DislikeAdded | BlockEventKind::DislikeRemoved => {
                         if let Some(field_locs) = found.list_locations(Some("dislikes")) {
                             locs.extend(field_locs);
                         }
                     }
-                    crate::model::BlockEventKind::ReactionAdded
-                    | crate::model::BlockEventKind::ReactionRemoved => {
+                    BlockEventKind::ReactionAdded | BlockEventKind::ReactionRemoved => {
                         for field in ["likes", "dislikes", "reactions"] {
                             if let Some(field_locs) = found.list_locations(Some(field)) {
                                 locs.extend(field_locs);
@@ -371,7 +382,7 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
                 locs
             } else if let Some(block) = found.poll_block() {
                 let field = match event {
-                    crate::model::BlockEventKind::Closed => "closed",
+                    BlockEventKind::Closed => "closed",
                     _ => "options",
                 };
                 vec![Location::field(block.to_owned(), field.to_owned())]
@@ -392,10 +403,7 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
                 Vec::new()
             }
         }
-        Trigger::Schedule(_)
-        | Trigger::Plugin { .. }
-        | Trigger::PollDeadline { .. }
-        | Trigger::RecurringDue { .. } => Vec::new(),
+        Trigger::Schedule(_) | Trigger::Plugin { .. } => Vec::new(),
     }
 }
 fn block_field_problems(part: Part, called: &str, slot: &crate::model::Slot) -> Vec<Problem> {
@@ -448,9 +456,7 @@ fn trigger_handle(trigger: &Trigger) -> &str {
         Trigger::Changed { handle }
         | Trigger::Added { handle }
         | Trigger::Removed { handle }
-        | Trigger::BlockEvent { handle, .. }
-        | Trigger::PollDeadline { handle, .. }
-        | Trigger::RecurringDue { handle, .. } => handle,
+        | Trigger::BlockTrigger { handle, .. } => handle,
         Trigger::Schedule(_) | Trigger::Plugin { .. } => "",
     }
 }
@@ -910,95 +916,90 @@ pub(crate) fn analyze_in(
                     }
                 }
             }
-            Trigger::BlockEvent { handle, event } => {
-                on_device += 1;
-                match automation.context.get(handle.trim()) {
-                    Some(found) if event.is_comments_event() && found.is_comments_in_page() => {
-                        analysis.watches.extend(watched(automation, trigger));
-                    }
-                    Some(found) if event.is_poll_event() && found.is_poll_in_page() => {
-                        analysis.watches.extend(watched(automation, trigger));
-                    }
-                    Some(found)
-                        if event.is_recurring_event()
-                            && (found.is_recurring_in_page()
-                                || found.is_recurring_task_in_page()) =>
-                    {
-                        analysis.watches.extend(watched(automation, trigger));
-                    }
-                    Some(_) => problems.push(Problem::new(
+            Trigger::BlockTrigger {
+                handle,
+                block,
+                trigger_kind,
+                ..
+            } => {
+                let registry = TriggerRegistry::global();
+                let Some((_, desc)) = registry.find_by_trigger_kind(trigger_kind) else {
+                    problems.push(Problem::new(
                         part,
-                        format!("'{handle}' does not support the .{} event", event.as_str()),
-                    )),
-                    None => problems.push(Problem::new(
-                        part,
-                        format!("watches '{handle}', which the context does not name"),
-                    )),
-                }
-            }
-            Trigger::PollDeadline { handle, block } => {
-                analysis.needs_server = true;
-                let resolved_block = automation
-                    .context
-                    .get(handle.trim())
-                    .and_then(crate::Handle::poll_block)
-                    .map(str::to_owned)
-                    .or_else(|| (!block.trim().is_empty()).then(|| block.trim().to_owned()));
-                if let Some(block_id) = resolved_block {
-                    analysis.poll_deadlines.insert(block_id.clone());
-                    analysis.blocks.insert(block_id);
+                        format!("'{handle}' uses unknown trigger '{trigger_kind}'"),
+                    ));
+                    continue;
+                };
+                let found_handle = automation.context.get(handle.trim());
+                let handle_supports_kind = found_handle.is_some_and(|found| {
+                    found.trigger_block_type().is_some_and(|block_type| {
+                        registry
+                            .catalog()
+                            .block(block_type)
+                            .is_some_and(|block_desc| {
+                                block_desc
+                                    .triggers
+                                    .iter()
+                                    .any(|entry| entry.id == *trigger_kind)
+                            })
+                    })
+                });
+                if desc.locality.runs_on_device() {
+                    on_device += 1;
+                    match found_handle {
+                        Some(_) if handle_supports_kind => {
+                            analysis.watches.extend(watched(automation, trigger));
+                        }
+                        Some(_) => problems.push(Problem::new(
+                            part,
+                            format!("'{handle}' does not support the .{} event", desc.dsl_event),
+                        )),
+                        None => problems.push(Problem::new(
+                            part,
+                            format!("watches '{handle}', which the context does not name"),
+                        )),
+                    }
                 } else {
-                    problems.push(Problem::new(
-                        part,
-                        format!("watches deadline of '{handle}', which names no poll block"),
-                    ));
-                }
-                if let Some(found) = automation.context.get(handle.trim())
-                    && !found.is_poll_in_page()
-                {
-                    problems.push(Problem::new(
-                        part,
-                        format!("'{handle}' is not a poll block"),
-                    ));
-                } else if !rules && !automation.context.contains_key(handle.trim()) {
-                    problems.push(Problem::new(
-                        part,
-                        format!("watches '{handle}', which the context does not name"),
-                    ));
-                }
-            }
-            Trigger::RecurringDue { handle, block } => {
-                analysis.needs_server = true;
-                let resolved_block = automation
-                    .context
-                    .get(handle.trim())
-                    .and_then(crate::Handle::recurring_target_block)
-                    .map(str::to_owned)
-                    .or_else(|| (!block.trim().is_empty()).then(|| block.trim().to_owned()));
-                if let Some(block_id) = resolved_block {
-                    analysis.recurring_dues.insert(block_id.clone());
-                    analysis.blocks.insert(block_id);
-                } else {
-                    problems.push(Problem::new(
-                        part,
-                        format!(
-                            "watches due schedule of '{handle}', which names no recurring task block"
-                        ),
-                    ));
-                }
-                if let Some(found) = automation.context.get(handle.trim())
-                    && !found.is_recurring_in_page()
-                    && !found.is_recurring_task_in_page()
-                {
-                    problems.push(Problem::new(
-                        part,
-                        format!("'{handle}' is not a recurring tasks block or recurring task"),
-                    ));
-                } else if !rules && !automation.context.contains_key(handle.trim()) {
-                    problems.push(Problem::new(
-                        part,
-                        format!("watches '{handle}', which the context does not name"),
-                    ));
+                    analysis.needs_server = true;
+                    let resolved_block = found_handle
+                        .and_then(crate::Handle::trigger_block_id)
+                        .map(str::to_owned)
+                        .or_else(|| (!block.trim().is_empty()).then(|| block.trim().to_owned()));
+                    let match_scope = found_handle.map_or(
+                        crate::triggers::TriggerMatchScope::Exact,
+                        crate::Handle::trigger_match_scope,
+                    );
+                    if let Some(block_id) = resolved_block {
+                        analysis
+                            .trigger_subscriptions
+                            .insert(AutomationTriggerSubscription {
+                                target_owner_kind: TriggerOwnerKind::Block,
+                                target_owner_id: block_id.clone(),
+                                trigger_kind: trigger_kind.clone(),
+                                match_scope,
+                                inputs_json: "{}".to_owned(),
+                            });
+                        analysis.blocks.insert(block_id);
+                    } else {
+                        problems.push(Problem::new(
+                            part,
+                            format!(
+                                "watches '{}' of '{handle}', which names no block",
+                                desc.dsl_event
+                            ),
+                        ));
+                    }
+                    if found_handle.is_some() && !handle_supports_kind {
+                        problems.push(Problem::new(
+                            part,
+                            format!("'{handle}' does not support the .{} event", desc.dsl_event),
+                        ));
+                    } else if !rules && found_handle.is_none() {
+                        problems.push(Problem::new(
+                            part,
+                            format!("watches '{handle}', which the context does not name"),
+                        ));
+                    }
                 }
             }
         }
@@ -1016,15 +1017,10 @@ pub(crate) fn analyze_in(
                     Part::Trigger(index),
                     "a plugin trigger can use only this page's own values, not another page's",
                 ));
-            } else if matches!(trigger, Trigger::PollDeadline { .. }) {
+            } else if !trigger.runs_on_device() {
                 problems.push(Problem::new(
                     Part::Trigger(index),
-                    "a poll deadline can use only this page's own values, not another page's",
-                ));
-            } else if matches!(trigger, Trigger::RecurringDue { .. }) {
-                problems.push(Problem::new(
-                    Part::Trigger(index),
-                    "a recurring task due trigger can use only this page's own values, not another page's",
+                    "a server block trigger can use only this page's own values, not another page's",
                 ));
             }
         }

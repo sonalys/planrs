@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -8,28 +8,35 @@ use planrs_api::{
     FolderPropertySchemaRecord, PropertySchemaEntry, is_standalone_workspace_page,
     resolve_folder_property_schema, validate_properties_map_against_schema,
 };
+use planrs_automation::{
+    AutomationTriggerSubscription, DocumentTriggerProjection, ExecutionLocality,
+    ExistingTriggerState, MissedFirePolicy, TriggerDependency, TriggerKey, TriggerMatchScope,
+    TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind, TriggerRecurrence, TriggerRegistry,
+    advance_after_fire, apply_missed_policy_on_restore, compute_spec_hash,
+    reconcile_dependency_refresh, reconcile_triggers,
+};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::{InMemoryAccessRepository, rejected};
 use crate::{
-    crdt::{CrdtDocument, PAGES_BY_ID, SearchTextUpdate},
+    crdt::{CrdtDocument, PAGES_BY_ID, SearchTextUpdate, TriggerInvocation},
     ports::repository::{
-        AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentBatchEntry,
-        DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand,
-        DocumentComment, DocumentId, DocumentMention, DocumentRepository, DocumentSectionChange,
-        DocumentSnapshotHistory, DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate,
-        DueAutomation, DuePollDeadline, DueRecurringTask, LoadedDocument, PlannedDocument,
-        PollDeadlineCandidate, ProjectedPollDeadline, ProjectedRecurringDue,
-        RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError, RepositoryResult,
-        ScheduledRun, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary, UploadedBlobsQuery,
-        UserDocumentActivity, UserId,
+        AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
+        DocumentActivity, DocumentBatchEntry, DocumentBatchError, DocumentBatchSource,
+        DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
+        DocumentRepository, DocumentSectionChange, DocumentSnapshotHistory,
+        DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate, DueAutomation,
+        LoadedDocument, PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+        RepoTriggerInvocation, RepositoryError, RepositoryResult, ScheduledRun,
+        ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary,
+        UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
             claim_clients, clone_properties, commented_members, learnt_schedule,
-            next_scheduled_run, plan_batch_document_with_schemas, reread_schedule,
-            scheduled_automations, tagged_members,
+            next_scheduled_run, plan_batch_document_with_schemas, projected_triggers,
+            reread_schedule, scheduled_automations, tagged_members,
         },
         property_schemas::{
             MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot,
@@ -56,21 +63,25 @@ pub(super) struct MemoryDocument {
     mentions: BTreeMap<UserId, DateTime<Utc>>,
     commenters: BTreeMap<UserId, DateTime<Utc>>,
     automations: BTreeMap<String, MemoryAutomation>,
+    trigger_owners: BTreeMap<(TriggerOwnerKind, String), TriggerOwner>,
+    triggers: BTreeMap<TriggerKey, MemoryTrigger>,
     uploaded_blob: Option<UploadedBlobIndex>,
     search_chunks: BTreeMap<String, String>,
     histories: Vec<DocumentSnapshotHistory>,
 }
 #[derive(Clone, Debug)]
-struct MemoryPollDeadline {
-    deadline_at: Option<DateTime<Utc>>,
-    source_document_id: Option<DocumentId>,
-    source_property: Option<String>,
-    fired_deadline_at: Option<DateTime<Utc>>,
-}
-#[derive(Clone, Debug)]
-struct MemoryRecurringDue {
-    due_at: Option<DateTime<Utc>>,
-    fired_due_at: Option<DateTime<Utc>>,
+struct MemoryTrigger {
+    parent_block_id: Option<String>,
+    recurrence: TriggerRecurrence,
+    missed_policy: MissedFirePolicy,
+    locality: ExecutionLocality,
+    fire_at: Option<DateTime<Utc>>,
+    occurrence_key: Option<String>,
+    last_fired_occurrence_key: Option<String>,
+    last_fired_at: Option<DateTime<Utc>>,
+    dependencies: Vec<TriggerDependency>,
+    notification: Option<TriggerNotificationSpec>,
+    spec_hash: String,
 }
 #[derive(Clone)]
 struct MemoryAutomation {
@@ -82,92 +93,99 @@ struct MemoryAutomation {
     anchor_at: Option<DateTime<Utc>>,
     last_run_at: Option<DateTime<Utc>>,
     last_result: Option<Value>,
-    plugin_triggers: Vec<String>,
-    plugin_trigger_subscriptions: Vec<String>,
-    poll_deadlines: BTreeMap<String, MemoryPollDeadline>,
-    recurring_dues: BTreeMap<(String, String), MemoryRecurringDue>,
+    trigger_subscriptions: Vec<AutomationTriggerSubscription>,
 }
 
-fn resolve_projected_deadline(
-    projected: &ProjectedPollDeadline,
+fn resolve_external_trigger_dependencies(
+    projection: &mut DocumentTriggerProjection,
     source_props: &HashMap<DocumentId, Value>,
-) -> Option<DateTime<Utc>> {
-    if projected.closed {
-        return None;
+) {
+    let registry = TriggerRegistry::global();
+    for trigger in &mut projection.triggers {
+        if trigger.fire_at_ms.is_some() {
+            continue;
+        }
+        for dep in &trigger.dependencies {
+            let TriggerDependency::DocumentProperty {
+                document_id,
+                property,
+            } = dep;
+            let Ok(src_id) = DocumentId::parse(document_id) else {
+                continue;
+            };
+            let Some(props) = source_props.get(&src_id).and_then(Value::as_object) else {
+                continue;
+            };
+            if let Some((ms, occ)) =
+                registry.resolve_property_dependency(&trigger.trigger_kind, props, property)
+            {
+                trigger.fire_at_ms = Some(ms);
+                trigger.occurrence_key = Some(occ);
+                trigger.recompute_spec_hash();
+                break;
+            }
+        }
     }
-    if let Some(at) = projected.deadline_at {
-        return Some(at);
-    }
-    let (Some(src_id), Some(prop)) = (
-        projected.source_document_id,
-        projected.source_property.as_deref(),
-    ) else {
-        return None;
-    };
-    let props = source_props.get(&src_id)?.as_object()?;
-    planrs_automation::resolve_poll_deadline_from_properties(props, prop)
-        .and_then(DateTime::from_timestamp_millis)
 }
 
-fn merge_poll_deadlines(
-    previous: Option<&BTreeMap<String, MemoryPollDeadline>>,
-    projected: &[ProjectedPollDeadline],
-    source_props: &HashMap<DocumentId, Value>,
+fn sync_memory_triggers(
+    owners: &mut BTreeMap<(TriggerOwnerKind, String), TriggerOwner>,
+    triggers: &mut BTreeMap<TriggerKey, MemoryTrigger>,
+    projection: &DocumentTriggerProjection,
     now: DateTime<Utc>,
-) -> BTreeMap<String, MemoryPollDeadline> {
-    let mut out = BTreeMap::new();
-    for item in projected {
-        let deadline_at = resolve_projected_deadline(item, source_props);
-        let prev = previous.and_then(|map| map.get(&item.block_id));
-        let fired_deadline_at = match prev {
-            Some(old) if old.deadline_at == deadline_at => old.fired_deadline_at,
-            Some(old) if old.deadline_at.is_some() && old.fired_deadline_at.is_none() => None,
-            _ => deadline_at.filter(|at| *at <= now),
-        };
-        out.insert(
-            item.block_id.clone(),
-            MemoryPollDeadline {
-                deadline_at,
-                source_document_id: if item.closed {
-                    None
-                } else {
-                    item.source_document_id
-                },
-                source_property: if item.closed {
-                    None
-                } else {
-                    item.source_property.clone()
-                },
-                fired_deadline_at,
-            },
-        );
+    suppress_past_on_insert: bool,
+) {
+    let existing_owners: Vec<(TriggerOwnerKind, String)> = owners.keys().cloned().collect();
+    let existing_triggers: Vec<ExistingTriggerState> = triggers
+        .iter()
+        .map(|(key, trig)| ExistingTriggerState {
+            key: key.clone(),
+            fire_at_ms: trig.fire_at.map(|at| at.timestamp_millis()),
+            occurrence_key: trig.occurrence_key.clone(),
+            last_fired_occurrence_key: trig.last_fired_occurrence_key.clone(),
+            last_fired_at_ms: trig.last_fired_at.map(|at| at.timestamp_millis()),
+            spec_hash: trig.spec_hash.clone(),
+        })
+        .collect();
+    let plan = reconcile_triggers(
+        &existing_owners,
+        &existing_triggers,
+        projection,
+        now.timestamp_millis(),
+        suppress_past_on_insert,
+    );
+    for removed in &plan.remove_owners {
+        owners.remove(removed);
+        triggers.retain(|key, _| !(key.owner_kind == removed.0 && key.owner_id == removed.1));
     }
-    out
-}
-
-fn merge_recurring_dues(
-    previous: Option<&BTreeMap<(String, String), MemoryRecurringDue>>,
-    projected: &[ProjectedRecurringDue],
-    now: DateTime<Utc>,
-) -> BTreeMap<(String, String), MemoryRecurringDue> {
-    let mut out = BTreeMap::new();
-    for item in projected {
-        let key = (item.trigger_block_id.clone(), item.task_id.clone());
-        let prev = previous.and_then(|map| map.get(&key));
-        let fired_due_at = match prev {
-            Some(old) if old.due_at == item.due_at => old.fired_due_at,
-            Some(old) if old.due_at.is_some() && old.fired_due_at.is_none() => None,
-            _ => item.due_at.filter(|at| *at <= now),
-        };
-        out.insert(
-            key,
-            MemoryRecurringDue {
-                due_at: item.due_at,
-                fired_due_at,
-            },
-        );
+    for removed_key in &plan.remove_triggers {
+        triggers.remove(removed_key);
     }
-    out
+    for owner in plan.upsert_owners {
+        owners.insert((owner.kind, owner.id.clone()), owner);
+    }
+    for write in plan.upsert_triggers {
+        let key = write.trigger.key();
+        let entry = MemoryTrigger {
+            parent_block_id: write.trigger.owner.parent_block_id,
+            recurrence: write.trigger.recurrence,
+            missed_policy: write.trigger.missed_policy,
+            locality: write.trigger.locality,
+            fire_at: write
+                .trigger
+                .fire_at_ms
+                .and_then(DateTime::from_timestamp_millis),
+            occurrence_key: write.trigger.occurrence_key,
+            last_fired_occurrence_key: write.last_fired_occurrence_key,
+            last_fired_at: write
+                .last_fired_at_ms
+                .and_then(DateTime::from_timestamp_millis),
+            dependencies: write.trigger.dependencies,
+            notification: write.trigger.notification,
+            spec_hash: write.trigger.spec_hash,
+        };
+        triggers.insert(key, entry);
+    }
 }
 
 fn collect_live_source_props(
@@ -186,51 +204,91 @@ fn collect_live_source_props(
     map
 }
 
-fn refresh_memory_poll_deadlines_for_source(
+fn refresh_memory_dependent_triggers_for_source(
     documents: &mut HashMap<DocumentId, MemoryDocument>,
     source_id: DocumentId,
     source_props: Option<&Value>,
     now: DateTime<Utc>,
 ) {
+    let registry = TriggerRegistry::global();
+    let props_obj = source_props.and_then(Value::as_object);
     for document in documents.values_mut() {
-        for automation in document.automations.values_mut() {
-            for deadline in automation.poll_deadlines.values_mut() {
-                if deadline.source_document_id != Some(source_id) {
-                    continue;
-                }
-                let next_deadline = source_props.and_then(|props| {
-                    let prop = deadline.source_property.as_deref()?;
-                    planrs_automation::resolve_poll_deadline_from_properties(
-                        props.as_object()?,
-                        prop,
-                    )
-                    .and_then(DateTime::from_timestamp_millis)
-                });
-                if next_deadline != deadline.deadline_at {
-                    let was_armed_unfired =
-                        deadline.deadline_at.is_some() && deadline.fired_deadline_at.is_none();
-                    deadline.deadline_at = next_deadline;
-                    deadline.fired_deadline_at = if was_armed_unfired {
-                        None
-                    } else {
-                        next_deadline.filter(|at| *at <= now)
-                    };
+        for (key, trig) in &mut document.triggers {
+            let Some(property) = trig.dependencies.iter().find_map(|dep| {
+                let TriggerDependency::DocumentProperty {
+                    document_id,
+                    property,
+                } = dep;
+                (DocumentId::parse(document_id).ok() == Some(source_id))
+                    .then_some(property.as_str())
+            }) else {
+                continue;
+            };
+            let resolved = props_obj.and_then(|props| {
+                registry.resolve_property_dependency(&key.trigger_kind, props, property)
+            });
+            let refreshed = reconcile_dependency_refresh(
+                &trig.recurrence,
+                trig.missed_policy,
+                trig.fire_at.map(|at| at.timestamp_millis()),
+                trig.occurrence_key.as_deref(),
+                trig.last_fired_occurrence_key.as_deref(),
+                resolved,
+                now.timestamp_millis(),
+            );
+            if refreshed.changed {
+                trig.fire_at = refreshed
+                    .fire_at_ms
+                    .and_then(DateTime::from_timestamp_millis);
+                trig.occurrence_key = refreshed.occurrence_key;
+                trig.last_fired_occurrence_key = refreshed.last_fired_occurrence_key;
+                if let Some(owner) = document
+                    .trigger_owners
+                    .get(&(key.owner_kind, key.owner_id.clone()))
+                {
+                    trig.spec_hash = compute_spec_hash(
+                        owner,
+                        &key.trigger_kind,
+                        &key.slot_key,
+                        &trig.recurrence,
+                        trig.missed_policy,
+                        trig.locality,
+                        trig.fire_at.map(|at| at.timestamp_millis()),
+                        trig.occurrence_key.as_deref(),
+                        &trig.dependencies,
+                        trig.notification.as_ref(),
+                    );
                 }
             }
         }
     }
 }
 
+fn subscription_matches_trigger(
+    sub: &AutomationTriggerSubscription,
+    key: &TriggerKey,
+    parent_block_id: Option<&str>,
+) -> bool {
+    if sub.trigger_kind != key.trigger_kind {
+        return false;
+    }
+    match sub.match_scope {
+        TriggerMatchScope::Exact => {
+            sub.target_owner_kind == key.owner_kind && sub.target_owner_id == key.owner_id
+        }
+        TriggerMatchScope::Children => {
+            sub.target_owner_kind == TriggerOwnerKind::Block
+                && parent_block_id.is_some_and(|parent| parent == sub.target_owner_id)
+        }
+    }
+}
+
 impl MemoryAutomation {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         author_id: UserId,
         definition: Value,
         every_minutes: Option<u32>,
-        plugin_triggers: Vec<String>,
-        plugin_trigger_subscriptions: Vec<String>,
-        poll_deadlines: BTreeMap<String, MemoryPollDeadline>,
-        recurring_dues: BTreeMap<(String, String), MemoryRecurringDue>,
+        trigger_subscriptions: Vec<AutomationTriggerSubscription>,
         now: DateTime<Utc>,
     ) -> Self {
         let next = learnt_schedule(&definition, now);
@@ -243,17 +301,13 @@ impl MemoryAutomation {
             anchor_at: Some(now),
             last_run_at: None,
             last_result: None,
-            plugin_triggers,
-            plugin_trigger_subscriptions,
-            poll_deadlines,
-            recurring_dues,
+            trigger_subscriptions,
         }
     }
 }
 fn automations_since(
     document: &CrdtDocument,
     before: &BTreeMap<String, MemoryAutomation>,
-    source_props: &HashMap<DocumentId, Value>,
     actor_id: UserId,
     now: DateTime<Utc>,
 ) -> BTreeMap<String, MemoryAutomation> {
@@ -261,23 +315,9 @@ fn automations_since(
         .into_iter()
         .map(|scheduled| {
             let previous = before.get(&scheduled.id);
-            let poll_deadlines = merge_poll_deadlines(
-                previous.map(|p| &p.poll_deadlines),
-                &scheduled.poll_deadlines,
-                source_props,
-                now,
-            );
-            let recurring_dues = merge_recurring_dues(
-                previous.map(|p| &p.recurring_dues),
-                &scheduled.recurring_dues,
-                now,
-            );
             let automation = match previous {
                 Some(kept) if kept.definition == scheduled.definition => MemoryAutomation {
-                    plugin_triggers: scheduled.plugin_triggers,
-                    plugin_trigger_subscriptions: scheduled.plugin_trigger_subscriptions,
-                    poll_deadlines,
-                    recurring_dues,
+                    trigger_subscriptions: scheduled.trigger_subscriptions,
                     ..kept.clone()
                 },
                 _ => MemoryAutomation {
@@ -287,10 +327,7 @@ fn automations_since(
                         actor_id,
                         scheduled.definition,
                         scheduled.every_minutes,
-                        scheduled.plugin_triggers,
-                        scheduled.plugin_trigger_subscriptions,
-                        poll_deadlines,
-                        recurring_dues,
+                        scheduled.trigger_subscriptions,
                         now,
                     )
                 },
@@ -605,14 +642,19 @@ impl InMemoryDocumentRepository {
         };
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
         document.commenters = commenters_since(crdt, &document.commenters, event.created_at);
+        document.automations =
+            automations_since(crdt, &document.automations, actor_id, event.created_at);
         let mut props_with_self = source_props.clone();
         props_with_self.insert(id, document.properties.clone());
-        document.automations = automations_since(
-            crdt,
-            &document.automations,
-            &props_with_self,
-            actor_id,
+        let doc_id_str = id.to_string();
+        let mut projection = projected_triggers(crdt, Some(&doc_id_str));
+        resolve_external_trigger_dependencies(&mut projection, &props_with_self);
+        sync_memory_triggers(
+            &mut document.trigger_owners,
+            &mut document.triggers,
+            &projection,
             event.created_at,
+            true,
         );
         document.events.push(event.clone());
         document.author_id.get_or_insert(actor_id);
@@ -658,12 +700,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 mentions: BTreeMap::new(),
                 commenters: BTreeMap::new(),
                 automations: BTreeMap::new(),
+                trigger_owners: BTreeMap::new(),
+                triggers: BTreeMap::new(),
                 uploaded_blob: None,
                 search_chunks: BTreeMap::new(),
                 histories: Vec::new(),
             },
         );
-        refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(properties), now);
+        refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(properties), now);
         Ok(DocumentSummary {
             id,
             created_at: now,
@@ -718,53 +762,42 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         let commenters = commenters_since(&copied, &BTreeMap::new(), now);
         let search_chunks = copied.extract_search_chunks();
+        let doc_id_str = id.to_string();
+        let _ = copied.declare_from_row(
+            self.pages_by_id,
+            &doc_id_str,
+            merged.get("content_type").and_then(Value::as_str),
+        );
         let automations = source_automations
             .into_iter()
             .map(|(automation_id, automation)| {
-                let poll_deadlines = automation
-                    .poll_deadlines
-                    .into_iter()
-                    .map(|(block_id, dl)| {
-                        let fired_deadline_at = dl.deadline_at.filter(|at| *at <= now);
-                        (
-                            block_id,
-                            MemoryPollDeadline {
-                                fired_deadline_at,
-                                ..dl
-                            },
-                        )
-                    })
-                    .collect();
-                let recurring_dues = automation
-                    .recurring_dues
-                    .into_iter()
-                    .map(|(key, rd)| {
-                        let fired_due_at = rd.due_at.filter(|at| *at <= now);
-                        (key, MemoryRecurringDue { fired_due_at, ..rd })
-                    })
-                    .collect();
                 (
                     automation_id,
                     MemoryAutomation::new(
                         automation.author_id,
                         automation.definition,
                         automation.every_minutes,
-                        automation.plugin_triggers,
-                        automation.plugin_trigger_subscriptions,
-                        poll_deadlines,
-                        recurring_dues,
+                        automation.trigger_subscriptions,
                         now,
                     ),
                 )
             })
             .collect();
         let mut documents = self.documents.lock().await;
+        let source_props = collect_live_source_props(&documents, Some((id, &merged)));
+        let mut projection = projected_triggers(&copied, Some(&doc_id_str));
+        resolve_external_trigger_dependencies(&mut projection, &source_props);
+        let mut trigger_owners = BTreeMap::new();
+        let mut triggers = BTreeMap::new();
+        sync_memory_triggers(&mut trigger_owners, &mut triggers, &projection, now, true);
         documents.insert(
             id,
             MemoryDocument {
                 mentions,
                 commenters,
                 automations,
+                trigger_owners,
+                triggers,
                 snapshot: state,
                 snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
                 events: event.into_iter().collect(),
@@ -781,7 +814,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 histories: Vec::new(),
             },
         );
-        refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(&merged), now);
+        refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(&merged), now);
         Ok(Some(DocumentSummary {
             id,
             created_at: now,
@@ -1146,7 +1179,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         document
             .clients
             .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
-        refresh_memory_poll_deadlines_for_source(
+        refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,
             Some(&updated_props),
@@ -1209,7 +1242,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
-        refresh_memory_poll_deadlines_for_source(
+        refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,
             Some(&updated_props),
@@ -1549,7 +1582,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             deleted_by: document.deleted_by,
             properties: document.properties.clone(),
         };
-        refresh_memory_poll_deadlines_for_source(
+        refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,
             Some(&summary.properties),
@@ -1589,7 +1622,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             }
         }
         for trashed_id in &affected {
-            refresh_memory_poll_deadlines_for_source(&mut documents, *trashed_id, None, now);
+            refresh_memory_dependent_triggers_for_source(&mut documents, *trashed_id, None, now);
         }
         Ok(affected)
     }
@@ -1638,18 +1671,22 @@ impl DocumentRepository for InMemoryDocumentRepository {
             })
             .collect();
         for (doc_id, props) in &restored_props {
-            refresh_memory_poll_deadlines_for_source(&mut documents, *doc_id, Some(props), now);
+            refresh_memory_dependent_triggers_for_source(&mut documents, *doc_id, Some(props), now);
         }
+        let now_ms = now.timestamp_millis();
         for doc_id in &affected {
             if let Some(doc) = documents.get_mut(doc_id) {
-                for auto in doc.automations.values_mut() {
-                    for row in auto.poll_deadlines.values_mut() {
-                        if let Some(deadline_at) = row.deadline_at
-                            && deadline_at <= now
-                            && row.fired_deadline_at.is_none()
-                        {
-                            row.fired_deadline_at = Some(deadline_at);
-                        }
+                for trig in doc.triggers.values_mut() {
+                    let mut fire_at_ms = trig.fire_at.map(|at| at.timestamp_millis());
+                    if apply_missed_policy_on_restore(
+                        &trig.recurrence,
+                        trig.missed_policy,
+                        &mut fire_at_ms,
+                        &mut trig.occurrence_key,
+                        &mut trig.last_fired_occurrence_key,
+                        now_ms,
+                    ) {
+                        trig.fire_at = fire_at_ms.and_then(DateTime::from_timestamp_millis);
                     }
                 }
             }
@@ -1986,47 +2023,70 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect())
     }
 
-    async fn claim_due_poll_deadlines(
+    async fn claim_due_triggers(
         &self,
         now: DateTime<Utc>,
         limit: i64,
-    ) -> RepositoryResult<Vec<DuePollDeadline>> {
+    ) -> RepositoryResult<Vec<ClaimedTrigger>> {
         let mut documents = self.documents.lock().await;
-        let mut due: Vec<(DateTime<Utc>, DocumentId, String, String)> = documents
+        let mut due: Vec<(DateTime<Utc>, DocumentId, TriggerKey)> = documents
             .iter()
             .filter(|(_, document)| document.deleted_at.is_none())
             .flat_map(|(id, document)| {
-                document
-                    .automations
-                    .iter()
-                    .flat_map(move |(automation_id, automation)| {
-                        automation
-                            .poll_deadlines
-                            .iter()
-                            .filter_map(move |(block_id, dl)| {
-                                let at = dl.deadline_at.filter(|at| *at <= now)?;
-                                if dl.fired_deadline_at == Some(at) {
-                                    return None;
-                                }
-                                Some((at, *id, automation_id.clone(), block_id.clone()))
-                            })
-                    })
+                document.triggers.iter().filter_map(move |(key, trig)| {
+                    let at = trig.fire_at.filter(|at| *at <= now)?;
+                    if trig.occurrence_key.is_some()
+                        && trig.last_fired_occurrence_key == trig.occurrence_key
+                    {
+                        return None;
+                    }
+                    Some((at, *id, key.clone()))
+                })
             })
             .collect();
         due.sort();
         due.truncate(row_limit(limit));
+        let now_ms = now.timestamp_millis();
         Ok(due
             .into_iter()
-            .filter_map(|(deadline_at, document_id, automation_id, block_id)| {
-                let automation = documents
-                    .get_mut(&document_id)?
+            .filter_map(|(fire_at, document_id, key)| {
+                let document = documents.get_mut(&document_id)?;
+                let trig = document.triggers.get_mut(&key)?;
+                let claimed_occ = trig.occurrence_key.clone();
+                let parent_block_id = trig.parent_block_id.clone();
+                let notification = trig.notification.clone();
+                let dependencies: Vec<ClaimedTriggerDependency> = trig
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| {
+                        let TriggerDependency::DocumentProperty {
+                            document_id,
+                            property,
+                        } = dep;
+                        Some(ClaimedTriggerDependency {
+                            source_document_id: DocumentId::parse(document_id).ok()?,
+                            source_property: property.clone(),
+                        })
+                    })
+                    .collect();
+                if let Some((next_ms, next_occ)) = advance_after_fire(&trig.recurrence, now_ms) {
+                    trig.fire_at = DateTime::from_timestamp_millis(next_ms);
+                    trig.occurrence_key = Some(next_occ);
+                }
+                trig.last_fired_occurrence_key.clone_from(&claimed_occ);
+                trig.last_fired_at = Some(now);
+                let automations: Vec<DueAutomation> = document
                     .automations
-                    .get_mut(&automation_id)?;
-                let dl = automation.poll_deadlines.get_mut(&block_id)?;
-                dl.fired_deadline_at = Some(deadline_at);
-                Some(DuePollDeadline {
-                    due: DueAutomation {
+                    .iter()
+                    .filter(|(_, automation)| {
+                        automation.trigger_subscriptions.iter().any(|sub| {
+                            subscription_matches_trigger(sub, &key, parent_block_id.as_deref())
+                        })
+                    })
+                    .map(|(automation_id, automation)| DueAutomation {
                         document_id,
+                        automation_id: automation_id.clone(),
+                        author_id: automation.author_id,
                         name: automation
                             .definition
                             .get("name")
@@ -2034,87 +2094,23 @@ impl DocumentRepository for InMemoryDocumentRepository {
                             .unwrap_or_default()
                             .trim()
                             .to_string(),
-                        author_id: automation.author_id,
                         concurrency: planrs_automation::read_concurrency(&automation.definition),
-                        automation_id,
-                    },
-                    block_id,
-                    deadline_at,
-                    source_document_id: dl.source_document_id,
-                    source_property: dl.source_property.clone(),
+                    })
+                    .collect();
+                Some(ClaimedTrigger {
+                    document_id,
+                    owner_kind: key.owner_kind,
+                    owner_id: key.owner_id,
+                    trigger_kind: key.trigger_kind,
+                    slot_key: key.slot_key,
+                    parent_block_id,
+                    fire_at,
+                    occurrence_key: claimed_occ,
+                    dependencies,
+                    notification,
+                    automations,
                 })
             })
-            .collect())
-    }
-
-    async fn claim_due_recurring_tasks(
-        &self,
-        now: DateTime<Utc>,
-        limit: i64,
-    ) -> RepositoryResult<Vec<DueRecurringTask>> {
-        let mut documents = self.documents.lock().await;
-        let mut due: Vec<(DateTime<Utc>, DocumentId, String, String, String)> = documents
-            .iter()
-            .filter(|(_, document)| document.deleted_at.is_none())
-            .flat_map(|(id, document)| {
-                document
-                    .automations
-                    .iter()
-                    .flat_map(move |(automation_id, automation)| {
-                        automation.recurring_dues.iter().filter_map(
-                            move |((trigger_block_id, task_id), rd)| {
-                                let at = rd.due_at.filter(|at| *at <= now)?;
-                                if rd.fired_due_at == Some(at) {
-                                    return None;
-                                }
-                                Some((
-                                    at,
-                                    *id,
-                                    automation_id.clone(),
-                                    trigger_block_id.clone(),
-                                    task_id.clone(),
-                                ))
-                            },
-                        )
-                    })
-            })
-            .collect();
-        due.sort();
-        due.truncate(row_limit(limit));
-        Ok(due
-            .into_iter()
-            .filter_map(
-                |(due_at, document_id, automation_id, trigger_block_id, task_id)| {
-                    let automation = documents
-                        .get_mut(&document_id)?
-                        .automations
-                        .get_mut(&automation_id)?;
-                    let rd = automation
-                        .recurring_dues
-                        .get_mut(&(trigger_block_id.clone(), task_id.clone()))?;
-                    rd.fired_due_at = Some(due_at);
-                    Some(DueRecurringTask {
-                        due: DueAutomation {
-                            document_id,
-                            name: automation
-                                .definition
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
-                            author_id: automation.author_id,
-                            concurrency: planrs_automation::read_concurrency(
-                                &automation.definition,
-                            ),
-                            automation_id,
-                        },
-                        trigger_block_id,
-                        task_id,
-                        due_at,
-                    })
-                },
-            )
             .collect())
     }
 
@@ -2194,7 +2190,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
-        refresh_memory_poll_deadlines_for_source(
+        refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,
             Some(&updated_props),
@@ -2203,11 +2199,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(Some(ScheduledRun { outcome, run }))
     }
 
-    async fn run_plugin_triggered_automation_with(
+    async fn run_trigger_automation_with(
         &self,
         id: DocumentId,
         automation_id: &str,
-        event: crate::ports::repository::PluginTriggerInvocation<'_>,
+        invocation: RepoTriggerInvocation<'_>,
         actor_id: UserId,
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
@@ -2226,163 +2222,40 @@ impl DocumentRepository for InMemoryDocumentRepository {
             None => document.restored(id, self.pages_by_id)?,
         };
         let actor_str = actor_id.to_string();
-        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
-            crdt.run_plugin_triggered_automation_with_actor(
-                automation_id,
-                event.installation_id,
-                event.trigger,
-                event.inputs_json,
-                event.payload,
-                Some(&actor_str),
-                now.timestamp_millis(),
-                plugins,
-            )
-        }) {
-            (Ok(run), Some(delta)) => (run, delta),
-            (Ok(run), None) => {
-                document.live = Some(crdt);
-                return Ok(Some(ScheduledRun {
-                    outcome: UpdateOutcome::Unchanged {
-                        last_event_id: document.last_event_id(),
-                    },
-                    run,
-                }));
-            }
-            (Err(error), None) => {
-                document.live = Some(crdt);
-                return Err(RepositoryError::InvalidCommand(error.to_string()));
-            }
-            (Err(error), Some(_)) => {
-                return Err(RepositoryError::InvalidCommand(error.to_string()));
-            }
-        };
-        let source_props = collect_live_source_props(&documents, None);
-        let Some(document) = documents.get_mut(&id) else {
-            return Ok(None);
-        };
-        let (outcome, stored_at, updated_props) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
-            .await?;
-        document.clients.entry(crdt.client_id()).or_insert(None);
-        document.live = Some(crdt);
-        refresh_memory_poll_deadlines_for_source(
-            &mut documents,
-            id,
-            Some(&updated_props),
-            stored_at,
-        );
-        Ok(Some(ScheduledRun { outcome, run }))
-    }
-
-    async fn run_poll_deadline_automation_with(
-        &self,
-        id: DocumentId,
-        automation_id: &str,
-        block_id: &str,
-        deadline_iso: &str,
-        expected_source: Option<(DocumentId, &str)>,
-        actor_id: UserId,
-        now: DateTime<Utc>,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> RepositoryResult<Option<ScheduledRun>> {
-        let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
-        assert!(!panics, "the run of '{automation_id}' panicked");
-        let mut documents = self.documents.lock().await;
-        let Some(document) = documents.get_mut(&id) else {
-            return Ok(None);
-        };
-        if document.deleted_at.is_some() {
-            return Err(RepositoryError::DocumentTrashed);
-        }
-        let mut crdt = match document.live.take() {
-            Some(crdt) => crdt,
-            None => document.restored(id, self.pages_by_id)?,
-        };
-        let actor_str = actor_id.to_string();
-        let expected_doc_str = expected_source.map(|(doc, _)| doc.to_string());
-        let expected = expected_doc_str
-            .as_deref()
-            .zip(expected_source.map(|(_, prop)| prop));
-        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
-            crdt.run_poll_deadline_automation_with(
-                automation_id,
-                block_id,
-                deadline_iso,
-                expected,
-                Some(&actor_str),
-                now.timestamp_millis(),
-                plugins,
-            )
-        }) {
-            (Ok(run), Some(delta)) => (run, delta),
-            (Ok(run), None) => {
-                document.live = Some(crdt);
-                return Ok(Some(ScheduledRun {
-                    outcome: UpdateOutcome::Unchanged {
-                        last_event_id: document.last_event_id(),
-                    },
-                    run,
-                }));
-            }
-            (Err(error), None) => {
-                document.live = Some(crdt);
-                return Err(RepositoryError::InvalidCommand(error.to_string()));
-            }
-            (Err(error), Some(_)) => {
-                return Err(RepositoryError::InvalidCommand(error.to_string()));
-            }
-        };
-        let source_props = collect_live_source_props(&documents, None);
-        let Some(document) = documents.get_mut(&id) else {
-            return Ok(None);
-        };
-        let (outcome, stored_at, updated_props) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
-            .await?;
-        document.clients.entry(crdt.client_id()).or_insert(None);
-        document.live = Some(crdt);
-        refresh_memory_poll_deadlines_for_source(
-            &mut documents,
-            id,
-            Some(&updated_props),
-            stored_at,
-        );
-        Ok(Some(ScheduledRun { outcome, run }))
-    }
-
-    async fn run_recurring_due_automation_with(
-        &self,
-        id: DocumentId,
-        automation_id: &str,
-        trigger_block_id: &str,
-        task_id: &str,
-        expected_due_at: DateTime<Utc>,
-        writers: Option<&[String]>,
-        actor_id: UserId,
-        now: DateTime<Utc>,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> RepositoryResult<Option<ScheduledRun>> {
-        let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
-        assert!(!panics, "the run of '{automation_id}' panicked");
-        let mut documents = self.documents.lock().await;
-        let Some(document) = documents.get_mut(&id) else {
-            return Ok(None);
-        };
-        if document.deleted_at.is_some() {
-            return Err(RepositoryError::DocumentTrashed);
-        }
-        let mut crdt = match document.live.take() {
-            Some(crdt) => crdt,
-            None => document.restored(id, self.pages_by_id)?,
-        };
-        let actor_str = actor_id.to_string();
-        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
-            crdt.run_recurring_due_automation_with(
-                automation_id,
-                trigger_block_id,
-                task_id,
-                expected_due_at.timestamp_millis(),
+        let crdt_invocation = match invocation {
+            RepoTriggerInvocation::BlockScheduled {
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                expected_occurrence_key,
                 writers,
+                external_properties,
+            } => TriggerInvocation::BlockScheduled {
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                expected_occurrence_key,
+                writers,
+                external_properties,
+            },
+            RepoTriggerInvocation::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            } => TriggerInvocation::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            },
+        };
+        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
+            crdt.run_trigger_automation_with(
+                automation_id,
+                crdt_invocation,
                 Some(&actor_str),
                 now.timestamp_millis(),
                 plugins,
@@ -2415,7 +2288,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
-        refresh_memory_poll_deadlines_for_source(
+        refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,
             Some(&updated_props),
@@ -2431,12 +2304,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         inputs_json: &str,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>> {
-        let subscription_key = planrs_automation::plugins::PluginTriggerSubscriptionKey {
-            installation_id: installation_id.to_owned(),
-            trigger: trigger.to_owned(),
-            inputs_json: inputs_json.to_owned(),
-        }
-        .encode();
         let documents = self.documents.lock().await;
         let mut matched: Vec<DueAutomation> = documents
             .iter()
@@ -2446,10 +2313,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
                     .automations
                     .iter()
                     .filter(|(_, automation)| {
-                        automation
-                            .plugin_trigger_subscriptions
-                            .iter()
-                            .any(|key| key == &subscription_key)
+                        automation.trigger_subscriptions.iter().any(|sub| {
+                            sub.target_owner_kind == TriggerOwnerKind::Plugin
+                                && sub.target_owner_id == installation_id
+                                && sub.trigger_kind == trigger
+                                && sub.inputs_json == inputs_json
+                        })
                     })
                     .map(|(automation_id, automation)| DueAutomation {
                         document_id: *document_id,
@@ -2480,20 +2349,19 @@ impl DocumentRepository for InMemoryDocumentRepository {
         installation_id: &str,
     ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>> {
         let documents = self.documents.lock().await;
-        let mut dedup = std::collections::BTreeSet::new();
+        let mut dedup = BTreeSet::new();
         for document in documents.values() {
             if document.deleted_at.is_some() {
                 continue;
             }
             for automation in document.automations.values() {
-                for raw in &automation.plugin_trigger_subscriptions {
-                    if let Some(key) =
-                        planrs_automation::plugins::PluginTriggerSubscriptionKey::decode(raw)
-                        && key.installation_id == installation_id
+                for sub in &automation.trigger_subscriptions {
+                    if sub.target_owner_kind == TriggerOwnerKind::Plugin
+                        && sub.target_owner_id == installation_id
                     {
                         dedup.insert(planrs_plugins::TriggerSubscription {
-                            trigger: key.trigger,
-                            inputs_json: key.inputs_json,
+                            trigger: sub.trigger_kind.clone(),
+                            inputs_json: sub.inputs_json.clone(),
                         });
                     }
                 }
@@ -2582,41 +2450,68 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(documents
             .get(&id)
             .into_iter()
-            .flat_map(|document| &document.automations)
-            .map(|(automation_id, automation)| AutomationSchedule {
-                automation: automation_id.clone(),
-                every_minutes: automation.every_minutes,
-                next_run_at: automation.next_run_at,
-                schedule_error: automation.schedule_error.clone(),
-                anchor_at: automation.anchor_at,
-                last_run_at: automation.last_run_at,
-                last_result: automation.last_result.clone(),
-                plugin_triggers: automation.plugin_triggers.clone(),
-                poll_deadlines: automation
-                    .poll_deadlines
-                    .values()
-                    .filter_map(|dl| {
-                        let deadline_at = dl.deadline_at?;
-                        if dl.fired_deadline_at == Some(deadline_at) {
-                            return None;
+            .flat_map(|document| {
+                document
+                    .automations
+                    .iter()
+                    .map(move |(automation_id, automation)| {
+                        let plugin_triggers: Vec<String> = automation
+                            .trigger_subscriptions
+                            .iter()
+                            .filter(|sub| sub.target_owner_kind == TriggerOwnerKind::Plugin)
+                            .map(|sub| format!("{}.{}", sub.target_owner_id, sub.trigger_kind))
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let scheduled_triggers: Vec<ScheduledTriggerCandidate> = document
+                            .triggers
+                            .iter()
+                            .filter_map(|(key, trig)| {
+                                let fire_at = trig.fire_at?;
+                                if trig.occurrence_key.is_some()
+                                    && trig.last_fired_occurrence_key == trig.occurrence_key
+                                {
+                                    return None;
+                                }
+                                let subscribed =
+                                    automation.trigger_subscriptions.iter().any(|sub| {
+                                        subscription_matches_trigger(
+                                            sub,
+                                            key,
+                                            trig.parent_block_id.as_deref(),
+                                        )
+                                    });
+                                if !subscribed {
+                                    return None;
+                                }
+                                let source_document_ids = trig
+                                    .dependencies
+                                    .iter()
+                                    .filter_map(|dep| {
+                                        let TriggerDependency::DocumentProperty {
+                                            document_id, ..
+                                        } = dep;
+                                        DocumentId::parse(document_id).ok()
+                                    })
+                                    .collect();
+                                Some(ScheduledTriggerCandidate {
+                                    fire_at,
+                                    source_document_ids,
+                                })
+                            })
+                            .collect();
+                        AutomationSchedule {
+                            automation: automation_id.clone(),
+                            every_minutes: automation.every_minutes,
+                            next_run_at: automation.next_run_at,
+                            schedule_error: automation.schedule_error.clone(),
+                            anchor_at: automation.anchor_at,
+                            last_run_at: automation.last_run_at,
+                            last_result: automation.last_result.clone(),
+                            plugin_triggers,
+                            scheduled_triggers,
                         }
-                        Some(PollDeadlineCandidate {
-                            deadline_at,
-                            source_document_id: dl.source_document_id,
-                        })
                     })
-                    .collect(),
-                recurring_dues: automation
-                    .recurring_dues
-                    .values()
-                    .filter_map(|rd| {
-                        let due_at = rd.due_at?;
-                        if rd.fired_due_at == Some(due_at) {
-                            return None;
-                        }
-                        Some(due_at)
-                    })
-                    .collect(),
             })
             .collect())
     }
@@ -2831,29 +2726,29 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                 .automations
                 .into_iter()
                 .map(|scheduled| {
-                    let poll_deadlines = merge_poll_deadlines(
-                        None,
-                        &scheduled.poll_deadlines,
-                        &source_props,
-                        updated_at,
-                    );
-                    let recurring_dues =
-                        merge_recurring_dues(None, &scheduled.recurring_dues, updated_at);
                     (
                         scheduled.id,
                         MemoryAutomation::new(
                             actor_id,
                             scheduled.definition,
                             scheduled.every_minutes,
-                            scheduled.plugin_triggers,
-                            scheduled.plugin_trigger_subscriptions,
-                            poll_deadlines,
-                            recurring_dues,
+                            scheduled.trigger_subscriptions,
                             updated_at,
                         ),
                     )
                 })
                 .collect();
+            let mut batch_projection = plan.triggers;
+            resolve_external_trigger_dependencies(&mut batch_projection, &source_props);
+            let mut trigger_owners = BTreeMap::new();
+            let mut triggers = BTreeMap::new();
+            sync_memory_triggers(
+                &mut trigger_owners,
+                &mut triggers,
+                &batch_projection,
+                updated_at,
+                true,
+            );
             documents.insert(
                 entry.id,
                 MemoryDocument {
@@ -2879,12 +2774,14 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         .map(|member| (*member, updated_at))
                         .collect(),
                     automations: batch_automations,
+                    trigger_owners,
+                    triggers,
                     uploaded_blob: entry.uploaded_blob.clone(),
                     search_chunks: plan.search_chunks,
                     histories: Vec::new(),
                 },
             );
-            refresh_memory_poll_deadlines_for_source(
+            refresh_memory_dependent_triggers_for_source(
                 &mut documents,
                 entry.id,
                 Some(&plan.properties),

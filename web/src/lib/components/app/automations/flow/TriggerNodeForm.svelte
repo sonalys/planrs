@@ -21,24 +21,25 @@
   import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
   import {
     blockEventPayloadSchema,
-    COMMENTS_TRIGGER_EVENTS,
+    blockHasServerTrigger,
+    blockTriggerDescriptor,
+    blockTriggerKindsFor,
+    defaultDslEventForBlockType,
     defaultTriggerEventForAttrs,
     exprValueDisplayName,
     findVariableByAttrs,
     type FlowGraph,
     isBlockTriggerEvent,
-    isCommentsHandle,
-    isPollHandle,
-    isRecurringTargetHandle,
     isTypeCompatible,
     MAX_EVENTS,
     pluginDisplayName,
-    POLL_TRIGGER_EVENTS,
-    RECURRING_TRIGGER_EVENTS,
+    pluginTriggerEntries,
     type SlotValue,
+    triggerBlockTypeOf,
     type TriggerEvent,
-    type TriggerNode,
     triggerEventsForParts,
+    triggerKindByDslEvent,
+    type TriggerNode,
     valuePartsOf,
     type ValueTriggerEventName,
   } from "@/lib/models/automations/flowGraph";
@@ -103,28 +104,14 @@
       pluginInstallationId: string;
       pluginName: string;
       trigger: PluginTrigger;
-    }> =>
-      (catalog?.plugins ?? [])
-        .flatMap((plugin) =>
-          plugin.triggers.map((trigger) => ({
-            pluginInstallationId: plugin.id,
-            pluginName: plugin.name,
-            trigger,
-          })),
-        )
-        .sort(
-          (a, b) =>
-            a.pluginName.localeCompare(b.pluginName) ||
-            a.pluginInstallationId.localeCompare(b.pluginInstallationId) ||
-            a.trigger.name.localeCompare(b.trigger.name),
-        ),
+    }> => pluginTriggerEntries(catalog),
   );
   const showPluginTriggerButton = $derived(
     availablePluginTriggers.length > 0 || activeKind === "plugin_trigger",
   );
   const serverBlockVariables = $derived(
-    values.variables.filter(
-      (v) => isPollHandle(v.handle) || isRecurringTargetHandle(v.handle),
+    values.variables.filter((v) =>
+      blockHasServerTrigger(triggerBlockTypeOf(v.handle)),
     ),
   );
   const hasServerBlocksOnPage = $derived(serverBlockVariables.length > 0);
@@ -134,23 +121,6 @@
   const totalBranchEvents = $derived(branchEventCount ?? node.events.length);
   const branchAtLimit = $derived(totalBranchEvents >= MAX_EVENTS);
   const emptyAtLimit = $derived(!activeEvent && branchAtLimit);
-
-  const BLOCK_EVENT_OPTION_LABELS: Readonly<Record<string, string>> = {
-    comment_added: "Comment added",
-    reply_added: "Reply added",
-    reaction_added: "Reaction, like, or dislike added",
-    reaction_removed: "Reaction, like, or dislike removed",
-    like_added: "Like added",
-    like_removed: "Like removed",
-    dislike_added: "Dislike added",
-    dislike_removed: "Dislike removed",
-    vote_added: "Vote added",
-    vote_removed: "Vote removed",
-    closed: "Poll closed",
-    deadline: "Poll deadline reached (server)",
-    task_completed: "Task completed",
-    task_due: "Task becomes due (server)",
-  };
 
   let picker = $state<ValueTreePicker | null>(null);
 
@@ -165,12 +135,10 @@
     if (!exprVal) return;
     if (emptyAtLimit) return;
     const variable = values.variables.find((v) => v.key === key);
+    const blockType = triggerBlockTypeOf(variable?.handle, exprVal.type);
     const defaultEvent: ValueTriggerEventName =
-      hasPluginCall && isPollHandle(variable?.handle)
-        ? "deadline"
-        : hasPluginCall && isRecurringTargetHandle(variable?.handle)
-          ? "task_due"
-          : defaultTriggerEventForAttrs(exprVal.attrs, values);
+      defaultDslEventForBlockType(blockType, { serverOnly: hasPluginCall }) ??
+      defaultTriggerEventForAttrs(exprVal.attrs, values);
     setSingleEvent({
       kind: "value_change",
       attrs: { ...exprVal.attrs },
@@ -205,9 +173,7 @@
     parts: ReturnType<typeof valuePartsOf>;
     isTable: boolean;
     isChecklist: boolean;
-    isComments: boolean;
-    isPoll: boolean;
-    isRecurring: boolean;
+    blockType: string | null;
     tableBlock: string | null;
   } {
     const hit = findVariableByAttrs(event.attrs, values);
@@ -216,13 +182,7 @@
     const isTable = handle?.kind === "list" && handle.source?.kind === "table";
     const isChecklist =
       handle?.kind === "list" && handle.source?.kind === "checklist";
-    const isComments =
-      isCommentsHandle(handle) || hit?.exprValue.type === "comments";
-    const isPoll = isPollHandle(handle) || hit?.exprValue.type === "poll";
-    const isRecurring =
-      isRecurringTargetHandle(handle) ||
-      hit?.exprValue.type === "recurring" ||
-      hit?.exprValue.type === "recurring_task";
+    const blockType = triggerBlockTypeOf(handle, hit?.exprValue.type);
     const tableBlock = handle?.kind === "list" ? handle.block : null;
     const parts =
       event.column || event.field || event.keys?.length
@@ -234,9 +194,7 @@
       parts,
       isTable,
       isChecklist,
-      isComments,
-      isPoll,
-      isRecurring,
+      blockType,
       tableBlock,
     };
   }
@@ -302,25 +260,24 @@
     {@const event = activeEvent}
     {#if event.kind === "value_change"}
       {@const info = eventDetails(event)}
-      {@const validKinds: readonly ValueTriggerEventName[] = info.isComments
-        ? COMMENTS_TRIGGER_EVENTS
-        : info.isPoll
-          ? hasPluginCall
-            ? ['deadline']
-            : POLL_TRIGGER_EVENTS
-          : info.isRecurring
-            ? hasPluginCall
-              ? ['task_due']
-              : RECURRING_TRIGGER_EVENTS
-            : triggerEventsForParts(info.parts)}
+      {@const blockDesc = blockTriggerDescriptor(info.blockType)}
+      {@const validKinds: readonly ValueTriggerEventName[] = blockDesc
+        ? blockTriggerKindsFor(info.blockType, { serverOnly: hasPluginCall }).map(
+            (t) => t.dsl_event,
+          )
+        : triggerEventsForParts(info.parts)}
       {@const displayKinds: readonly ValueTriggerEventName[] = validKinds.includes(
         event.event,
       )
         ? validKinds
         : [event.event, ...validKinds]}
       {@const selectedEvent: ValueTriggerEventName = event.event}
+      {@const selectedDescriptor = triggerKindByDslEvent(
+        selectedEvent,
+        info.blockType,
+      )}
       {@const blockPayloadSchema = isBlockTriggerEvent(selectedEvent)
-        ? blockEventPayloadSchema(selectedEvent)
+        ? blockEventPayloadSchema(selectedEvent, info.blockType)
         : null}
       {@const blockPayloadLines = blockPayloadSchema
         ? prettySchemaLines(
@@ -328,8 +285,7 @@
             blockPayloadSchema.fields,
           )
         : []}
-      {@const isPollDeadline = selectedEvent === "deadline"}
-      {@const isRecurringDue = selectedEvent === "task_due"}
+      {@const selectedHint = selectedDescriptor?.hint ?? null}
       {@const columns = info.tableBlock
         ? values.columns.filter((c) => c.table === info.tableBlock)
         : []}
@@ -405,20 +361,20 @@
         <Select
           id={`${uid}-trig-ev-0`}
           ariaLabel="When"
-          ariaDescribedby={isPollDeadline || isRecurringDue
-            ? `${uid}-trig-ev-hint`
-            : undefined}
+          ariaDescribedby={selectedHint ? `${uid}-trig-ev-hint` : undefined}
           {disabled}
           value={selectedEvent}
           options={displayKinds.map((kind) => ({
             value: kind,
-            label: Object.hasOwn(BLOCK_EVENT_OPTION_LABELS, kind)
-              ? BLOCK_EVENT_OPTION_LABELS[kind]
-              : kind === "changed"
+            label:
+              triggerKindByDslEvent(kind, info.blockType)?.label ??
+              (kind === "changed"
                 ? "Changes"
                 : kind === "added"
                   ? "Item / row added"
-                  : "Item / row removed",
+                  : kind === "removed"
+                    ? "Item / row removed"
+                    : kind),
           }))}
           onchange={(v) =>
             patchEvent({
@@ -426,15 +382,9 @@
               event: v as ValueTriggerEventName,
             })}
         />
-        {#if isPollDeadline}
+        {#if selectedHint}
           <p id={`${uid}-trig-ev-hint`} class="muted small" style="margin: 0;">
-            Runs once on the server when the poll&rsquo;s deadline arrives
-            (supports static dates and linked page properties).
-          </p>
-        {:else if isRecurringDue}
-          <p id={`${uid}-trig-ev-hint`} class="muted small" style="margin: 0;">
-            Runs on the server whenever a watched recurring task reaches its due
-            time, including who it is assigned to.
+            {selectedHint}
           </p>
         {/if}
       </div>

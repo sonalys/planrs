@@ -14,14 +14,13 @@ pub use self::batch::{
     PlannedDocument, UploadedBlobIndex,
 };
 pub use self::documents::{
-    AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentCommand,
-    DocumentComment, DocumentMention, DocumentRepository, DocumentSectionChange,
-    DocumentSnapshotHistory, DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate,
-    DueAutomation, DuePollDeadline, DueRecurringTask, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
-    NextRun, PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline,
-    ProjectedRecurringDue, RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
-    ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
-    UserDocumentActivity,
+    AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
+    DocumentActivity, DocumentCommand, DocumentComment, DocumentMention, DocumentRepository,
+    DocumentSectionChange, DocumentSnapshotHistory, DocumentSnapshotHistorySummary,
+    DocumentSummary, DocumentUpdate, DueAutomation, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
+    NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+    RepoTriggerInvocation, ScheduledAutomation, ScheduledRun, ScheduledTriggerCandidate,
+    UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

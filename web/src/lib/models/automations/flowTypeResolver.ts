@@ -15,6 +15,11 @@ import {
   stringOpSpec,
 } from './flowOperators'
 import {
+  defaultDslEventForBlockType,
+  isServerOnlyBlockDslEvent,
+  isTriggerCapableBlockType,
+} from './triggerCatalog'
+import {
   type AppendNode,
   type BlockEventPayloadSchema,
   blockEventPayloadSchema,
@@ -354,7 +359,7 @@ export function isItemTarget(
   )
 }
 
-export function isCommentsHandle(
+function isCommentsHandle(
   handle: AutomationHandle | undefined,
 ): boolean {
   return (
@@ -364,7 +369,7 @@ export function isCommentsHandle(
   )
 }
 
-export function isPollHandle(handle: AutomationHandle | undefined): boolean {
+function isPollHandle(handle: AutomationHandle | undefined): boolean {
   return handle?.kind === 'object' && handle.source?.kind === 'poll'
 }
 
@@ -391,12 +396,6 @@ function isRecurringTaskFieldHandle(
     handle?.kind === 'property' &&
     handle.source?.kind === 'recurring_task_field'
   )
-}
-
-export function isRecurringTargetHandle(
-  handle: AutomationHandle | undefined,
-): boolean {
-  return isRecurringListHandle(handle) || isRecurringTaskHandle(handle)
 }
 
 const WRITABLE_RECURRING_TASK_FIELDS = new Set([
@@ -460,26 +459,31 @@ const READ_ONLY_ITEM_FIELDS = new Set([
   'history',
 ])
 
+export function triggerBlockTypeOf(
+  handle?: AutomationHandle,
+  exprValueType?: string | null,
+): string | null {
+  const sourceKind = handle?.source?.kind
+  if (sourceKind && isTriggerCapableBlockType(sourceKind)) {
+    return sourceKind
+  }
+  if (exprValueType && isTriggerCapableBlockType(exprValueType)) {
+    return exprValueType
+  }
+  if (isCommentsHandle(handle)) return 'comments'
+  if (isPollHandle(handle)) return 'poll'
+  if (isRecurringTaskHandle(handle)) return 'recurring_task'
+  if (isRecurringListHandle(handle)) return 'recurring'
+  return null
+}
+
 export function defaultTriggerEventForAttrs(
   attrs: Readonly<Record<string, string>>,
   values?: ExpressionValues,
 ): ValueTriggerEventName {
   const hit = values ? findVariableByAttrs(attrs, values) : null
-  const handle = hit?.variable?.handle
-  if (isCommentsHandle(handle) || hit?.exprValue.type === 'comments') {
-    return 'comment_added'
-  }
-  if (isPollHandle(handle) || hit?.exprValue.type === 'poll') {
-    return 'vote_added'
-  }
-  if (
-    isRecurringTargetHandle(handle) ||
-    hit?.exprValue.type === 'recurring' ||
-    hit?.exprValue.type === 'recurring_task'
-  ) {
-    return 'task_completed'
-  }
-  return 'changed'
+  const blockType = triggerBlockTypeOf(hit?.variable?.handle, hit?.exprValue.type)
+  return defaultDslEventForBlockType(blockType) ?? 'changed'
 }
 
 function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
@@ -2745,16 +2749,19 @@ export function resolveBlockTriggerPayload(
 ): { event: BlockTriggerEventName; schema: BlockEventPayloadSchema } | null {
   if (node.events.length === 0) return null
   let shared: BlockEventPayloadSchema | null = null
+  let sharedPayloadKey: string | null = null
   let firstEvent: BlockTriggerEventName | null = null
   for (const ev of node.events) {
     if (ev.kind !== 'value_change' || !isBlockTriggerEvent(ev.event)) {
       return null
     }
     const schema = blockEventPayloadSchema(ev.event)
+    const key = JSON.stringify(schema.payload)
     if (shared === null) {
       shared = schema
+      sharedPayloadKey = key
       firstEvent = ev.event
-    } else if (shared !== schema) {
+    } else if (sharedPayloadKey !== key) {
       return null
     }
   }
@@ -2884,9 +2891,7 @@ export function singleTriggerScope(
   if (
     node.events.some(
       (e) =>
-        e.kind !== 'value_change' ||
-        e.event === 'deadline' ||
-        e.event === 'task_due',
+        e.kind !== 'value_change' || isServerOnlyBlockDslEvent(e.event),
     )
   ) {
     return null

@@ -23,6 +23,7 @@ mod search_text;
 mod shape;
 mod sync;
 mod traces;
+mod triggers;
 pub mod update_skim;
 
 #[cfg(test)]
@@ -30,6 +31,7 @@ mod tests;
 
 pub use automations::{
     AUTOMATIONS_ROOT, AutomationResult, AutomationRun, EntryBlock, LocalChanges, MAX_AUTOMATIONS,
+    TriggerInvocation,
 };
 pub use blocks::{
     BLOCK_PARENTS_ROOT, FIELDS_ROOT, MAX_BLOCK_FIELDS, MAX_FIELD_BYTES, NewBlock,
@@ -59,6 +61,7 @@ pub use shape::{
 pub use sync::{ClientUpdate, decode_state_vector, decode_update};
 pub use sync::{MAX_ROOTS, update_hash_id, update_id};
 pub use traces::{AUTOMATION_TRACES_ROOT, PreparedAutomationTrace, generate_trace_run_id};
+pub use triggers::TriggerCapableBlock;
 pub use update_skim::skim_property_schema_versions;
 
 use automations::{EntriesView, Tracked, value_before};
@@ -157,6 +160,7 @@ pub struct CrdtDocument {
     properties_changed: Arc<AtomicBool>,
     search_dirty: Arc<Mutex<search_text::SearchTextDirty>>,
     search_chunks: Mutex<Option<BTreeMap<String, String>>>,
+    triggers_dirty: Arc<Mutex<triggers::TriggerDirty>>,
     #[cfg(feature = "server")]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
     update_recorder: Option<UpdateRecorder>,
@@ -488,6 +492,116 @@ impl CrdtDocument {
                 },
             );
         }
+        let triggers_dirty = Arc::new(Mutex::new(triggers::TriggerDirty::default()));
+        {
+            let observed_triggers = triggers_dirty.clone();
+            page_blocks.observe_deep("triggers_page_blocks", move |txn, events| {
+                let registry = planrs_automation::TriggerRegistry::global();
+                let mut dirty = lock(&observed_triggers);
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        continue;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark_blocks();
+                        continue;
+                    }
+                    for change in ev.keys(txn).values() {
+                        let before = value_before(change);
+                        let after = match change {
+                            yrs::types::EntryChange::Inserted(yrs::Out::Any(value))
+                            | yrs::types::EntryChange::Updated(_, yrs::Out::Any(value)) => {
+                                any_to_json(value.clone()).ok()
+                            }
+                            _ => None,
+                        };
+                        let relevant = triggers::block_type_from_json(before.as_ref())
+                            .is_some_and(|kind| registry.is_trigger_relevant_block_type(kind))
+                            || triggers::block_type_from_json(after.as_ref())
+                                .is_some_and(|kind| registry.is_trigger_relevant_block_type(kind));
+                        if relevant {
+                            dirty.mark_blocks();
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let observed_triggers = triggers_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            fields.observe_deep("triggers_fields", move |txn, events| {
+                let registry = planrs_automation::TriggerRegistry::global();
+                let mut dirty = lock(&observed_triggers);
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        continue;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark_blocks();
+                        continue;
+                    }
+                    for key in ev.keys(txn).keys() {
+                        if let Some((block_id, _)) = split_field_key(key)
+                            && let Some(yrs::Out::Any(raw)) =
+                                yrs::Map::get(&blocks_ref, txn, block_id)
+                            && triggers::block_type_from_any(&raw)
+                                .is_some_and(|kind| registry.is_trigger_relevant_block_type(kind))
+                        {
+                            dirty.mark_blocks();
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let observed_triggers = triggers_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            block_parents.observe_deep("triggers_parents", move |txn, events| {
+                let registry = planrs_automation::TriggerRegistry::global();
+                let mut dirty = lock(&observed_triggers);
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        continue;
+                    };
+                    for block_id in ev.keys(txn).keys() {
+                        let relevant = match yrs::Map::get(&blocks_ref, txn, block_id) {
+                            Some(yrs::Out::Any(raw)) => triggers::block_type_from_any(&raw)
+                                .is_some_and(|kind| registry.is_trigger_relevant_block_type(kind)),
+                            None => true,
+                            _ => false,
+                        };
+                        if relevant {
+                            dirty.mark_blocks();
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let observed_triggers = triggers_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            page_block_order.observe_deep("triggers_order", move |txn, _events| {
+                let registry = planrs_automation::TriggerRegistry::global();
+                for (_, value) in yrs::Map::iter(&blocks_ref, txn) {
+                    if let yrs::Out::Any(raw) = value
+                        && triggers::block_type_from_any(&raw)
+                            .is_some_and(|kind| registry.is_trigger_relevant_block_type(kind))
+                    {
+                        lock(&observed_triggers).mark_blocks();
+                        break;
+                    }
+                }
+            });
+        }
+        for (root, key) in [
+            (&properties, "triggers_properties"),
+            (&property_names, "triggers_property_names"),
+        ] {
+            let observed_triggers = triggers_dirty.clone();
+            root.observe_deep(key, move |_txn, _events| {
+                lock(&observed_triggers).mark_properties();
+            });
+        }
         let properties_changed = Arc::new(AtomicBool::new(false));
         for (root, key) in [
             (&properties, "property_changes"),
@@ -548,6 +662,7 @@ impl CrdtDocument {
             properties_changed,
             search_dirty,
             search_chunks: Mutex::new(None),
+            triggers_dirty,
             #[cfg(feature = "server")]
             section_changes,
             update_recorder: None,
@@ -576,6 +691,7 @@ impl CrdtDocument {
         document.structure_changed.store(false, Ordering::Relaxed);
         document.traces_changed.store(false, Ordering::Relaxed);
         lock(&document.search_dirty).clear();
+        lock(&document.triggers_dirty).clear();
         #[cfg(feature = "server")]
         document.page_blocks_changed.store(false, Ordering::Relaxed);
         #[cfg(feature = "server")]
@@ -616,6 +732,7 @@ impl CrdtDocument {
         }
         let mut document = document;
         lock(&document.search_dirty).clear();
+        lock(&document.triggers_dirty).clear();
         document.forget_tracked();
         document.validate()?;
         Ok(document)
@@ -715,6 +832,7 @@ impl CrdtDocument {
         }
         drop(target_txn);
         lock(&self.search_dirty).mark_full();
+        lock(&self.triggers_dirty).mark_blocks();
         self.validate()?;
         Ok(())
     }

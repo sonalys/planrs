@@ -23,6 +23,7 @@ import {
   type AutomationTraceSummary,
   parseAutomationTraces,
 } from '@/lib/models/automations/automations'
+import { refreshTriggerCatalog } from './wasmExpressions'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -31,6 +32,7 @@ export function initWasm(): Promise<void> {
   if (!ready) {
     ready = init().then(() => {
       loaded = true
+      refreshTriggerCatalog()
     })
   }
   return ready
@@ -95,13 +97,17 @@ export {
   expressionRhaiOf,
   expressionXmlFromPm,
   importExpressionText,
+  reconcileTriggersJson,
+  refreshTriggerCatalog,
   resolveAutomation,
+  resolvePollDeadlineJson,
   runAutomation,
   type AutomationWrite,
   type RunAutomationReport,
   scheduleNextOccurrence,
   scheduleNextRuns,
   setPluginCatalog,
+  triggerCatalog,
   type ExpressionCaretPlace,
   type ExpressionContext,
   type ExpressionDocumentCheck,

@@ -2521,18 +2521,40 @@ fn poll_deadline_server_run_closes_poll_and_posts_comment() {
         }),
     )
     .unwrap();
-    assert!(doc.has_poll_deadline_triggers());
+    let mut ext_props = BTreeMap::new();
+    let mut ref_map = serde_json::Map::new();
+    ref_map.insert(
+        "launch".to_owned(),
+        json!({ "type": "dict", "value": { "cutoff": "2026-12-12T12:00:00.000Z" } }),
+    );
+    ext_props.insert(REF_DOC.to_owned(), ref_map);
+    let derived = doc.derive_triggers(&planrs_automation::TriggerDerivationContext {
+        now_ms: NOW,
+        document_id: Some(PAGE),
+        writers: None,
+        external_properties: Some(&ext_props),
+    });
+    assert_eq!(derived.triggers.len(), 1);
+    assert_eq!(derived.triggers[0].trigger_kind, "poll.deadline");
+    let expected_occ = derived.triggers[0].occurrence_key.clone().unwrap();
+    let due_ms = derived.triggers[0].fire_at_ms.unwrap();
 
     let catalog = planrs_automation::plugins::PluginCatalog::default();
     let answers = PluginAnswers::default();
     let run = doc
-        .run_poll_deadline_automation_with(
+        .run_trigger_automation_with(
             "deadline_auto",
-            POLL,
-            "2026-12-12T12:00:00.000Z",
-            Some((REF_DOC, "launch.cutoff")),
+            TriggerInvocation::BlockScheduled {
+                owner_kind: planrs_automation::TriggerOwnerKind::Block,
+                owner_id: POLL,
+                trigger_kind: "poll.deadline",
+                slot_key: "",
+                expected_occurrence_key: Some(&expected_occ),
+                writers: None,
+                external_properties: Some(&ext_props),
+            },
             Some(AUTHOR),
-            NOW + 5000,
+            due_ms + 5000,
             planrs_automation::Answers {
                 catalog: &catalog,
                 answers: &answers,
@@ -2575,13 +2597,19 @@ fn poll_deadline_server_run_closes_poll_and_posts_comment() {
     )
     .unwrap();
     let mismatch = doc
-        .run_poll_deadline_automation_with(
+        .run_trigger_automation_with(
             "deadline_auto",
-            POLL,
-            "2026-12-12T12:00:00.000Z",
-            Some((REF_DOC, "other_prop")),
+            TriggerInvocation::BlockScheduled {
+                owner_kind: planrs_automation::TriggerOwnerKind::Block,
+                owner_id: POLL,
+                trigger_kind: "poll.deadline",
+                slot_key: "",
+                expected_occurrence_key: Some("deadline:9999999999"),
+                writers: None,
+                external_properties: Some(&ext_props),
+            },
             Some(AUTHOR),
-            NOW + 6000,
+            due_ms + 6000,
             planrs_automation::Answers {
                 catalog: &catalog,
                 answers: &answers,
@@ -2605,13 +2633,19 @@ fn poll_deadline_server_run_closes_poll_and_posts_comment() {
     )
     .unwrap();
     let extended = doc
-        .run_poll_deadline_automation_with(
+        .run_trigger_automation_with(
             "deadline_auto",
-            POLL,
-            "2026-12-12T12:00:00.000Z",
-            None,
+            TriggerInvocation::BlockScheduled {
+                owner_kind: planrs_automation::TriggerOwnerKind::Block,
+                owner_id: POLL,
+                trigger_kind: "poll.deadline",
+                slot_key: "",
+                expected_occurrence_key: Some(&expected_occ),
+                writers: None,
+                external_properties: None,
+            },
             Some(AUTHOR),
-            NOW + 7000,
+            due_ms + 7000,
             planrs_automation::Answers {
                 catalog: &catalog,
                 answers: &answers,
@@ -2895,23 +2929,31 @@ fn recurring_task_completed_and_due_automations_end_to_end() {
     )
     .unwrap();
 
-    assert!(doc.has_recurring_due_triggers());
-    let targets = doc.recurring_due_targets(
-        RECURRING,
-        CREATED_MS,
-        Some(&[ALICE.to_owned(), BOB.to_owned()]),
-    );
-    assert_eq!(targets, vec![(TASK.to_owned(), Some(DUE_1_MS))]);
+    let derived_rec = doc.derive_triggers(&planrs_automation::TriggerDerivationContext {
+        now_ms: CREATED_MS,
+        document_id: Some(PAGE),
+        writers: Some(&[ALICE.to_owned(), BOB.to_owned()]),
+        external_properties: None,
+    });
+    assert_eq!(derived_rec.triggers.len(), 1);
+    assert_eq!(derived_rec.triggers[0].owner.id, TASK);
+    assert_eq!(derived_rec.triggers[0].fire_at_ms, Some(DUE_1_MS));
+    let due_1_occ = derived_rec.triggers[0].occurrence_key.clone().unwrap();
 
     let catalog = planrs_automation::plugins::PluginCatalog::default();
     let answers = PluginAnswers::new();
     let due_run = doc
-        .run_recurring_due_automation_with(
+        .run_trigger_automation_with(
             "task_due_auto",
-            RECURRING,
-            TASK,
-            DUE_1_MS,
-            Some(&[ALICE.to_owned(), BOB.to_owned()]),
+            TriggerInvocation::BlockScheduled {
+                owner_kind: planrs_automation::TriggerOwnerKind::Block,
+                owner_id: TASK,
+                trigger_kind: "recurring.task_due",
+                slot_key: "",
+                expected_occurrence_key: Some(&due_1_occ),
+                writers: Some(&[ALICE.to_owned(), BOB.to_owned()]),
+                external_properties: None,
+            },
             Some(ALICE),
             DUE_1_MS,
             planrs_automation::Answers {
@@ -2961,12 +3003,17 @@ fn recurring_task_completed_and_due_automations_end_to_end() {
     );
 
     let stale_due = doc
-        .run_recurring_due_automation_with(
+        .run_trigger_automation_with(
             "task_due_auto",
-            RECURRING,
-            TASK,
-            DUE_1_MS,
-            Some(&[ALICE.to_owned(), BOB.to_owned()]),
+            TriggerInvocation::BlockScheduled {
+                owner_kind: planrs_automation::TriggerOwnerKind::Block,
+                owner_id: TASK,
+                trigger_kind: "recurring.task_due",
+                slot_key: "",
+                expected_occurrence_key: Some(&due_1_occ),
+                writers: Some(&[ALICE.to_owned(), BOB.to_owned()]),
+                external_properties: None,
+            },
             Some(ALICE),
             DUE_1_MS + 300_000,
             planrs_automation::Answers {
@@ -3337,4 +3384,76 @@ fn string_template_users_resolve_to_mentions_in_rich_targets_and_usernames_in_pl
     assert!(doc.mentioned_members().contains(ALICE));
     doc.reconcile_mentions();
     assert!(doc.mentions().contains(&ALICE.to_owned()));
+}
+
+#[test]
+fn triggers_dirty_tracks_only_trigger_relevant_changes_and_lists_capable_blocks() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111191";
+    const POLL: &str = "22222222-2222-4222-8222-222222222291";
+    const CHECKLIST: &str = "33333333-3333-4333-8333-333333333391";
+    const RECURRING: &str = "44444444-4444-4444-8444-444444444491";
+    const TASK: &str = "55555555-5555-4555-8555-555555555591";
+    const COMMENTS: &str = "66666666-6666-4666-8666-666666666691";
+
+    let mut doc = CrdtDocument::new();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    let _ = doc.take_triggers_dirty();
+
+    doc.add_block(&json!({ "id": CHECKLIST, "type": "checklist" }), None, None)
+        .unwrap();
+    assert!(!doc.take_triggers_dirty());
+    assert!(doc.trigger_capable_blocks().is_empty());
+
+    doc.add_block(
+        &json!({
+            "id": POLL,
+            "type": "poll",
+            "poll": { "question": "Lunch?", "deadline": "2026-12-20T12:00:00Z" }
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(doc.take_triggers_dirty());
+    assert!(!doc.take_triggers_dirty());
+
+    doc.add_block(
+        &json!({ "id": RECURRING, "type": "recurring", "recurring": { "title": "Chores" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    doc.add_block(
+        &json!({
+            "id": TASK,
+            "type": "recurring_task",
+            "title": "Water plants",
+            "schedule": { "every_minutes": 1440 },
+            "createdAt": "2026-12-15T08:00:00.000Z"
+        }),
+        None,
+        Some(RECURRING),
+    )
+    .unwrap();
+    assert!(doc.take_triggers_dirty());
+
+    doc.add_block(
+        &json!({ "id": COMMENTS, "type": "comments", "comments": { "title": "Notes" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    let _ = doc.take_triggers_dirty();
+
+    let capable = doc.trigger_capable_blocks();
+    let ids: Vec<&str> = capable.iter().map(|b| b.id.as_str()).collect();
+    assert!(ids.contains(&POLL));
+    assert!(ids.contains(&RECURRING));
+    assert!(ids.contains(&TASK));
+    assert!(ids.contains(&COMMENTS));
+    assert!(!ids.contains(&CHECKLIST));
+
+    doc.remove_block(POLL).unwrap();
+    assert!(doc.take_triggers_dirty());
 }
