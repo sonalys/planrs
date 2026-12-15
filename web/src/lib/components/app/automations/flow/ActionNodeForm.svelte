@@ -1,9 +1,12 @@
 <script lang="ts">
   import type { PluginCatalog } from "@/lib/api/plugins";
+  import { pagePropertiesState } from "@/lib/app/page/pageProperties.svelte";
+  import { loadReferenceTarget } from "@/lib/app/page/references.svelte";
   import SchemaBlock, {
     prettySchemaLines,
   } from "@/lib/components/common/SchemaBlock.svelte";
   import Select from "@/lib/components/forms/Select.svelte";
+  import ReferenceValuePicker from "@/lib/components/properties/ReferenceValuePicker.svelte";
   import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
   import {
     type AppendNode,
@@ -11,15 +14,21 @@
     effectiveActionTarget,
     type FlowGraph,
     flowTypeLabel,
+    isMultiArityListPort,
     isTypeCompatible,
+    type NotifyNode,
     pluginDisplayName,
     type SetNode,
     targetExpectedType,
   } from "@/lib/models/automations/flowGraph";
+  import type { DocumentId } from "@/lib/models/ids";
   import WiredPortField from "./WiredPortField.svelte";
-  import { resolveWiredTransformPort } from "./transformFormHelpers";
+  import {
+    resolveWiredTransformPort,
+    resolveWiredTransformPorts,
+  } from "./transformFormHelpers";
 
-  type ActionFlowNode = SetNode | AppendNode | CallNode;
+  type ActionFlowNode = SetNode | AppendNode | CallNode | NotifyNode;
 
   interface Props {
     node: ActionFlowNode;
@@ -89,6 +98,31 @@
       rawXml: undefined,
     });
   }
+  function inlineTextValue(slot: NotifyNode["title"]): string {
+    return slot.kind === "literal" &&
+      slot.valueType === "string" &&
+      typeof slot.value === "string"
+      ? slot.value
+      : "";
+  }
+
+  function updateNotifyText(
+    notifyNode: NotifyNode,
+    field: "title" | "body" | "actionLabel",
+    text: string,
+  ): void {
+    onchange({
+      ...notifyNode,
+      [field]:
+        text === ""
+          ? { kind: "empty" as const }
+          : {
+              kind: "literal" as const,
+              valueType: "string" as const,
+              value: text,
+            },
+    });
+  }
 </script>
 
 {#if node.kind === "set"}
@@ -101,10 +135,17 @@
     values,
     catalog,
   )}
-  {@const wiredValue = resolveWiredTransformPort(
+  {@const wiredValue = resolveWiredTransformPorts(
     graph,
     node.id,
     "value",
+    values,
+    catalog,
+  )}
+  {@const allowMultipleValue = isMultiArityListPort(
+    node,
+    "value",
+    graph,
     values,
     catalog,
   )}
@@ -126,11 +167,9 @@
       label="Value"
       wired={wiredValue}
       expectedType={expected}
-      incompatible={Boolean(
-        wiredValue &&
-          wiredValue.type.type !== "nothing" &&
-          !isTypeCompatible(wiredValue.type, expected),
-      )}
+      multiple={allowMultipleValue}
+      isItemIncompatible={(item) =>
+        item.type.type !== "nothing" && !isTypeCompatible(item.type, expected)}
       {disabled}
       buttonLabel="Connect or create value"
       {onselectnode}
@@ -150,10 +189,17 @@
     values,
     catalog,
   )}
-  {@const wiredValue = resolveWiredTransformPort(
+  {@const wiredValue = resolveWiredTransformPorts(
     graph,
     node.id,
     "value",
+    values,
+    catalog,
+  )}
+  {@const allowMultipleValue = isMultiArityListPort(
+    node,
+    "value",
+    graph,
     values,
     catalog,
   )}
@@ -177,9 +223,8 @@
       label="Item"
       wired={wiredValue}
       expectedType={expected}
-      incompatible={Boolean(
-        wiredValue && !isTypeCompatible(wiredValue.type, expected),
-      )}
+      multiple={allowMultipleValue}
+      isItemIncompatible={(item) => !isTypeCompatible(item.type, expected)}
       {disabled}
       buttonLabel="Connect or create item"
       {onselectnode}
@@ -188,6 +233,182 @@
         ? (anchor) => onrequestvalue("value", anchor)
         : undefined}
     />
+  </div>
+{:else if node.kind === "notify"}
+  {@const wiredTitle = resolveWiredTransformPort(
+    graph,
+    node.id,
+    "title",
+    values,
+    catalog,
+  )}
+  {@const wiredBody = resolveWiredTransformPort(
+    graph,
+    node.id,
+    "body",
+    values,
+    catalog,
+  )}
+  {@const wiredRecipients = resolveWiredTransformPorts(
+    graph,
+    node.id,
+    "recipient",
+    values,
+    catalog,
+  )}
+  {@const wiredActionLabel = resolveWiredTransformPort(
+    graph,
+    node.id,
+    "action_label",
+    values,
+    catalog,
+  )}
+  {@const wiredLink = resolveWiredTransformPort(
+    graph,
+    node.id,
+    "link",
+    values,
+    catalog,
+  )}
+  <div class="flow-inspector-section">
+    <WiredPortField
+      label="Title"
+      wired={wiredTitle}
+      expectedType={{ type: "string" }}
+      {disabled}
+      buttonLabel="Connect title value"
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue
+        ? (anchor) => onrequestvalue("title", anchor)
+        : undefined}
+    />
+    {#if !wiredTitle}
+      <div class="flow-field">
+        <label for={`${uid}-notify-title`}>Title text</label>
+        <input
+          id={`${uid}-notify-title`}
+          type="text"
+          maxlength="200"
+          placeholder="e.g. Budget limit reached"
+          {disabled}
+          value={inlineTextValue(node.title)}
+          oninput={(e) =>
+            updateNotifyText(node, "title", e.currentTarget.value)}
+        />
+      </div>
+    {/if}
+
+    <WiredPortField
+      label="Message (optional)"
+      wired={wiredBody}
+      expectedType={{ type: "string" }}
+      {disabled}
+      buttonLabel="Connect message value"
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue
+        ? (anchor) => onrequestvalue("body", anchor)
+        : undefined}
+    />
+    {#if !wiredBody}
+      <div class="flow-field">
+        <label for={`${uid}-notify-body`}>Message text</label>
+        <textarea
+          id={`${uid}-notify-body`}
+          rows="2"
+          maxlength="1000"
+          placeholder="Optional details shown on the notification card"
+          {disabled}
+          value={inlineTextValue(node.body)}
+          oninput={(e) => updateNotifyText(node, "body", e.currentTarget.value)}
+        ></textarea>
+      </div>
+    {/if}
+
+    <WiredPortField
+      label="Recipients (optional)"
+      description="Leave empty to notify yourself (offline) or the page owner/viewers (server). Connect one or more users or user lists."
+      wired={wiredRecipients}
+      expectedType={{ type: "list", item: { type: "user" } }}
+      multiple={true}
+      isItemIncompatible={(item) =>
+        !isTypeCompatible(item.type, {
+          type: "list",
+          item: { type: "user" },
+        })}
+      {disabled}
+      buttonLabel="Connect recipients"
+      addAnotherLabel="Add recipient"
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue
+        ? (anchor) => onrequestvalue("recipient", anchor)
+        : undefined}
+    />
+
+    <WiredPortField
+      label="Call to action (optional)"
+      description="Shown as an action badge on the notification card."
+      wired={wiredActionLabel}
+      expectedType={{ type: "string" }}
+      {disabled}
+      buttonLabel="Connect action label"
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue
+        ? (anchor) => onrequestvalue("action_label", anchor)
+        : undefined}
+    />
+    {#if !wiredActionLabel}
+      <div class="flow-field">
+        <label for={`${uid}-notify-cta`}>Call to action text</label>
+        <input
+          id={`${uid}-notify-cta`}
+          type="text"
+          maxlength="80"
+          placeholder="e.g. Open task, Review budget"
+          {disabled}
+          value={inlineTextValue(node.actionLabel)}
+          oninput={(e) =>
+            updateNotifyText(node, "actionLabel", e.currentTarget.value)}
+        />
+      </div>
+    {/if}
+
+    <WiredPortField
+      label="Link to (optional)"
+      description="Leave empty to jump to this page. Pick a page, section, or property, or connect a page reference value."
+      wired={wiredLink}
+      expectedType={{ type: "reference" }}
+      isItemIncompatible={(item) =>
+        item.type.type !== "nothing" &&
+        !isTypeCompatible(item.type, { type: "reference" })}
+      {disabled}
+      buttonLabel="Connect page reference"
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue
+        ? (anchor) => onrequestvalue("link", anchor)
+        : undefined}
+    />
+    {#if !wiredLink}
+      <div class="flow-field">
+        <span class="flow-field-label">Reference target</span>
+        <ReferenceValuePicker
+          value={node.linkTarget ?? null}
+          documents={pagePropertiesState.propertyDocumentOptions}
+          loadReferenceTarget={(id) => loadReferenceTarget(id as DocumentId)}
+          readOnly={disabled}
+          ariaLabel="Notification link target"
+          onchange={(next) =>
+            onchange({
+              ...node,
+              linkTarget: next,
+            })}
+        />
+      </div>
+    {/if}
   </div>
 {:else}
   {@const activePlugin = commandPlugins.find(
@@ -282,10 +503,17 @@
 
     {#if activeFn && node.rawXml === undefined}
       {#each activeFn.params as param, idx (param.name)}
-        {@const wiredArg = resolveWiredTransformPort(
+        {@const wiredArg = resolveWiredTransformPorts(
           graph,
           node.id,
           `arg:${idx}`,
+          values,
+          catalog,
+        )}
+        {@const allowMultipleArg = isMultiArityListPort(
+          node,
+          `arg:${idx}`,
+          graph,
           values,
           catalog,
         )}
@@ -295,9 +523,8 @@
           portLabel={param.name}
           wired={wiredArg}
           expectedType={param.type}
-          incompatible={Boolean(
-            wiredArg && !isTypeCompatible(wiredArg.type, param.type),
-          )}
+          multiple={allowMultipleArg}
+          isItemIncompatible={(item) => !isTypeCompatible(item.type, param.type)}
           {disabled}
           {onselectnode}
           {ondisconnect}

@@ -11,6 +11,7 @@
   interface ViewTextEditorProps {
     linkOptions?: EditorProps["referenceOptions"];
     users?: EditorProps["users"];
+    groups?: EditorProps["groups"];
     currentUser?: EditorProps["currentUser"];
     referenceValues?: EditorProps["referenceValues"];
     resolveReferenceValue?: EditorProps["referenceValueResolver"];
@@ -61,6 +62,7 @@
         ariaLabel="Viewed text"
         referenceOptions={editorProps.linkOptions}
         users={editorProps.users}
+        groups={editorProps.groups}
         currentUser={editorProps.currentUser}
         referenceValues={editorProps.referenceValues}
         referenceValueResolver={editorProps.resolveReferenceValue}

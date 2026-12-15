@@ -1318,6 +1318,17 @@ export class WasmCrdtDocument {
         wasm.wasmcrdtdocument_setActorId(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * @param {string} groups_json
+     */
+    setAutomationGroups(groups_json) {
+        const ptr0 = passStringToWasm0(groups_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_setAutomationGroups(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * @param {string} labels_json
      */
     setAutomationLabels(labels_json) {
@@ -3002,14 +3013,15 @@ export function richTextToPmJson(tree_json) {
  * @param {string} handles_json
  * @param {string} labels_json
  * @param {string | null} [users_json]
+ * @param {string | null} [groups_json]
  * @returns {string}
  */
-export function runAutomation(definition_json, stored_json, members_json, members_before_json, fired_json, now, page, handles_json, labels_json, users_json) {
-    let deferred12_0;
-    let deferred12_1;
+export function runAutomation(definition_json, stored_json, members_json, members_before_json, fired_json, now, page, handles_json, labels_json, users_json, groups_json) {
+    let deferred13_0;
+    let deferred13_1;
     try {
-        const val10 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8;
+        const val11 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9;
         try {
             ptr0 = passStringToWasm0(definition_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
@@ -3029,7 +3041,10 @@ export function runAutomation(definition_json, stored_json, members_json, member
             len7 = WASM_VECTOR_LEN;
             ptr8 = isLikeNone(users_json) ? 0 : passStringToWasm0(users_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len8 = WASM_VECTOR_LEN;
+            ptr9 = isLikeNone(groups_json) ? 0 : passStringToWasm0(groups_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len9 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr9) { wasm.__wbindgen_free(ptr9, len9 * 1, 1); }
             if (ptr8) { wasm.__wbindgen_free(ptr8, len8 * 1, 1); }
             if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 1, 1); }
             if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
@@ -3041,18 +3056,18 @@ export function runAutomation(definition_json, stored_json, members_json, member
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.runAutomation(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val10, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8);
-        var ptr11 = ret[0];
-        var len11 = ret[1];
+        const ret = wasm.runAutomation(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val11, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9);
+        var ptr12 = ret[0];
+        var len12 = ret[1];
         if (ret[3]) {
-            ptr11 = 0; len11 = 0;
+            ptr12 = 0; len12 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred12_0 = ptr11;
-        deferred12_1 = len11;
-        return getStringFromWasm0(ptr11, len11);
+        deferred13_0 = ptr12;
+        deferred13_1 = len12;
+        return getStringFromWasm0(ptr12, len12);
     } finally {
-        wasm.__wbindgen_free(deferred12_0, deferred12_1, 1);
+        wasm.__wbindgen_free(deferred13_0, deferred13_1, 1);
     }
 }
 

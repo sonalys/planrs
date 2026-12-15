@@ -34,17 +34,24 @@ import {
   buildSearchableSettings,
   buildSearchableThemes,
   rankSearchItems,
+  resolveSearchHighlightTerms,
+  rewriteOfflineSearchQuery,
   type GlobalSearchCategory,
   type GlobalSearchGroup,
   type GlobalSearchItem,
 } from '@/lib/models/workspace/globalSearch'
 import { isCollectionNode } from '@/lib/models/workspace/indexTree'
+import { membersState } from './members.svelte'
 import {
   closeSettings,
   openSettings,
   settingsState,
 } from './settings.svelte'
 import { openFolder } from './sidebarSelection.svelte'
+import {
+  closeNotifications,
+  notificationsState,
+} from './notifications.svelte'
 import { closeTrash, openTrash, trashState } from './trash.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 
@@ -152,8 +159,11 @@ async function runGlobalDocumentSearch(query: string): Promise<void> {
   globalSearchState.loading = true
   globalSearchState.error = ''
   try {
+    const effectiveQuery = connectionState.networkOnline
+      ? query
+      : rewriteOfflineSearchQuery(query, authState.session?.user_id)
     const hits = await workspace.searchDocuments({
-      query,
+      query: effectiveQuery,
       limit: DOCUMENT_SEARCH_LIMIT,
       signal: controller.signal,
     })
@@ -275,6 +285,16 @@ export function buildGlobalSearchGroups(): GlobalSearchGroup[] {
       }
     })
   } else {
+    const highlightDocs = documentsState.documents
+      .filter(isStandalonePage)
+      .map((doc) => ({ id: doc.id, title: pageTitle(doc.id) }))
+    const highlightTerms = resolveSearchHighlightTerms(
+      query,
+      membersState.userDirectory,
+      membersState.groups,
+      highlightDocs,
+      authState.session?.user_id,
+    )
     pageItems = globalSearchState.documentHits.map((hit) => {
       const folderKey =
         typeof hit.document.properties.folder === 'string'
@@ -287,6 +307,7 @@ export function buildGlobalSearchGroups(): GlobalSearchGroup[] {
         title: pageTitle(hit.document.id),
         subtitle: folderNameByKey.get(folderKey) ?? 'Page',
         snippet: hit.snippet,
+        highlightTerms: highlightTerms.length > 0 ? highlightTerms : undefined,
         icon: 'page',
         score: hit.score,
         action: { kind: 'page', id: hit.document.id },
@@ -353,6 +374,7 @@ export function activateGlobalSearchItem(item: GlobalSearchItem): void {
     if (settingsState.settingsOpen) closeSettings()
     if (routingState.profileUserId) routingState.profileUserId = null
     if (trashState.trashOpen) closeTrash()
+    if (notificationsState.pageOpen) closeNotifications()
     void openDocumentReference(action.id)
     return
   }
@@ -360,6 +382,7 @@ export function activateGlobalSearchItem(item: GlobalSearchItem): void {
     if (settingsState.settingsOpen) closeSettings()
     if (routingState.profileUserId) routingState.profileUserId = null
     if (trashState.trashOpen) closeTrash()
+    if (notificationsState.pageOpen) closeNotifications()
     openFolder(action.folder)
     return
   }
@@ -371,6 +394,7 @@ export function activateGlobalSearchItem(item: GlobalSearchItem): void {
   if (action.kind === 'profile') {
     if (settingsState.settingsOpen) closeSettings()
     if (trashState.trashOpen) closeTrash()
+    if (notificationsState.pageOpen) closeNotifications()
     const uid = authState.session?.user_id
     if (uid) openUserProfile(uid)
     return

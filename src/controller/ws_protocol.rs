@@ -737,6 +737,27 @@ mod tests {
                     message: "Invalid message: the message ends early".into(),
                 }],
             ),
+            (
+                "notifications_changed",
+                vec![WsServerMessage::NotificationsChanged {
+                    notification: Some(json!({
+                        "id": "0194b4d2-1f00-7000-8000-000000000001",
+                        "kind": "mention",
+                        "title": "Alice mentioned you"
+                    })),
+                    read_cursor: Some(json!({
+                        "read_at": "2026-12-15T12:00:00Z",
+                        "notification_id": "0194b4d2-1f00-7000-8000-000000000001"
+                    })),
+                }],
+            ),
+            (
+                "notifications_changed_empty",
+                vec![WsServerMessage::NotificationsChanged {
+                    notification: None,
+                    read_cursor: None,
+                }],
+            ),
         ]
     }
     fn client_vectors() -> Vec<(&'static str, Value)> {

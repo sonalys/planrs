@@ -429,7 +429,7 @@ describe('sidebar footer icon and avatar alignment', () => {
     const rect = element.getBoundingClientRect()
     return rect.left + rect.width / 2
   }
-  it('places user and right-aligned icon-only Settings below the workspace brand and aligns avatar with trash', () => {
+  it('places bell and Settings after the status dot in the top brand bar and aligns avatar with trash', () => {
     const { container } = show({ sidebarRows: [pageRow(PAGE, 0)] })
     const account = container.querySelector('.sidebar-account')
     const brand = container.querySelector('.workspace-brand')
@@ -461,29 +461,22 @@ describe('sidebar footer icon and avatar alignment', () => {
     const accountRect = (account as Element).getBoundingClientRect()
     const brandRect = (brand as Element).getBoundingClientRect()
     const workspaceRect = (workspace as Element).getBoundingClientRect()
-    const userRowRect = (userRow as Element).getBoundingClientRect()
-    const userBtnRect = (userBtn as Element).getBoundingClientRect()
     const settingsRect = (settingsBtn as Element).getBoundingClientRect()
     const connectionDot = container.querySelector('.connection-dot')
     expect(connectionDot).not.toBeNull()
+    const dotRect = (connectionDot as Element).getBoundingClientRect()
     expect(brandRect.bottom).toBeLessThanOrEqual(accountRect.top + 1)
     expect(accountRect.bottom).toBeLessThanOrEqual(workspaceRect.top + 1)
-    expect(settingsRect.left).toBeGreaterThanOrEqual(userBtnRect.right - 0.5)
-    expect(Math.abs(settingsRect.right - userRowRect.right)).toBeLessThanOrEqual(
-      1,
-    )
-    expect(
-      Math.abs(
-        centerX(settingsBtn as Element) - centerX(connectionDot as Element),
-      ),
-    ).toBeLessThanOrEqual(0.5)
+    expect(brand?.contains(settingsBtn)).toBe(true)
+    expect(settingsRect.left).toBeGreaterThanOrEqual(dotRect.right - 0.5)
+    expect(settingsRect.right).toBeLessThanOrEqual(brandRect.right + 1)
     expect(
       Math.abs(
         settingsRect.top +
           settingsRect.height / 2 -
-          (userBtnRect.top + userBtnRect.height / 2),
+          (dotRect.top + dotRect.height / 2),
       ),
-    ).toBeLessThanOrEqual(1)
+    ).toBeLessThanOrEqual(2)
 
     const expectedCenter = centerX(brandMark as Element)
     const expectedTextLeft = (brandText as Element).getBoundingClientRect().left

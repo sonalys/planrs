@@ -5,10 +5,11 @@ use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
 use planrs_api::{
     BlobKindFilter, CollectionFilterGroup, DEFAULT_SNIPPET_MAX_CHARS, DocumentGroupBy, DocumentId,
     DocumentQueryCursor, DocumentSortBy, FolderPropertySchemaRecord, MAX_USER_VIEW_PREFERENCES,
-    ObjectId, PropertySchemaEntry, QueryOrdering, SortDirection, SubjectId,
-    UserViewPreferenceRecord, clamp_blob_limit, clamp_document_search_limit, clamp_query_limit,
-    compare_documents, cursor_for_document, extract_search_snippet, format_blob_cursor,
-    is_after_cursor, is_standalone_workspace_page, matches_blob_search, matches_collection_filter,
+    ObjectId, ParsedSearchQuery, PropertySchemaEntry, QueryOrdering, SearchableDocument,
+    SearchableUser, SortDirection, SubjectId, UserId, UserViewPreferenceRecord, clamp_blob_limit,
+    clamp_document_search_limit, clamp_query_limit, compare_documents, cursor_for_document,
+    expand_search_query_tags, extract_search_snippet_resolved, format_blob_cursor, is_after_cursor,
+    is_standalone_workspace_page, matches_blob_search, matches_collection_filter,
     parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens, parse_document_search_query,
     resolve_folder_property_schema, score_document_search, validate_favorites,
 };
@@ -481,6 +482,48 @@ impl LocalDatabase {
         })
     }
 
+    fn expand_local_search(
+        &mut self,
+        parsed: &mut ParsedSearchQuery,
+        doc_titles: &HashMap<DocumentId, String>,
+    ) -> Result<HashMap<UserId, String>, String> {
+        let users = self.users()?;
+        let groups = self.groups()?;
+        let parsed_users: Vec<(UserId, DirectoryUser)> = users
+            .into_iter()
+            .filter_map(|user| UserId::parse(&user.id).ok().map(|id| (id, user)))
+            .collect();
+        let searchable_users: Vec<SearchableUser<'_>> = parsed_users
+            .iter()
+            .map(|(id, user)| SearchableUser {
+                id: *id,
+                username: &user.username,
+                first_name: user.first_name.as_deref(),
+                last_name: user.last_name.as_deref(),
+                groups: &user.groups,
+            })
+            .collect();
+        let group_names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        let searchable_docs: Vec<SearchableDocument<'_>> = doc_titles
+            .iter()
+            .map(|(id, title)| SearchableDocument {
+                id: *id,
+                title: title.as_str(),
+            })
+            .collect();
+        expand_search_query_tags(
+            parsed,
+            &searchable_users,
+            &group_names,
+            &searchable_docs,
+            None,
+        );
+        Ok(parsed_users
+            .into_iter()
+            .map(|(id, user)| (id, user.username))
+            .collect())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn query_documents(
         &mut self,
@@ -513,7 +556,7 @@ impl LocalDatabase {
             .filter(|value| !value.trim().is_empty())
             .map(CollectionFilterGroup::parse_json)
             .transpose()?;
-        let parsed_search = parse_document_search_query(search).map_err(str::to_string)?;
+        let mut parsed_search = parse_document_search_query(search).map_err(str::to_string)?;
         let sort_by = DocumentSortBy::parse(sort_by).map_err(str::to_string)?;
         let sort_dir = SortDirection::parse(sort_dir, sort_by).map_err(str::to_string)?;
         let group_by = DocumentGroupBy::parse(group_by).map_err(str::to_string)?;
@@ -536,14 +579,42 @@ impl LocalDatabase {
         if offline_only || parsed_search.is_some() {
             self.ensure_search_index_loaded()?;
         }
-        let indexed_candidates = parsed_search
-            .as_ref()
-            .map(|query| self.search_index.candidate_ids(query, offline_only));
 
         let rows = self.select_rows(
             "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
              FROM documents",
         )?;
+
+        if let Some(parsed) = parsed_search.as_mut() {
+            let mut doc_titles = HashMap::new();
+            for row in &rows {
+                if let Some(doc) = document_from_row(row)
+                    && doc.deleted_at.is_none()
+                    && let Ok(id) = DocumentId::parse(&doc.id)
+                {
+                    let props: JsonValue =
+                        serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
+                    if let Some(title) = props
+                        .get("title")
+                        .and_then(JsonValue::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        doc_titles.insert(id, title.to_owned());
+                    }
+                }
+            }
+            let _ = self.expand_local_search(parsed, &doc_titles)?;
+            if parsed.has_unresolvable_tag() {
+                return Ok(DocumentPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                });
+            }
+        }
+        let indexed_candidates = parsed_search
+            .as_ref()
+            .map(|query| self.search_index.candidate_ids(query, offline_only));
 
         let mut candidates: Vec<Candidate> = Vec::new();
         for row in &rows {
@@ -654,7 +725,8 @@ impl LocalDatabase {
         offline_only: bool,
         limit: Option<i32>,
     ) -> Result<Vec<DocumentSearchHit>, String> {
-        let Some(parsed) = parse_document_search_query(Some(query)).map_err(str::to_string)? else {
+        let Some(mut parsed) = parse_document_search_query(Some(query)).map_err(str::to_string)?
+        else {
             return Ok(Vec::new());
         };
         let folder = folder
@@ -667,12 +739,35 @@ impl LocalDatabase {
         let limit = usize::try_from(clamp_document_search_limit(limit)).unwrap_or(20);
 
         self.ensure_search_index_loaded()?;
-        let indexed_candidates = self.search_index.candidate_ids(&parsed, offline_only);
 
         let rows = self.select_rows(
             "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
              FROM documents",
         )?;
+
+        let mut doc_titles: HashMap<DocumentId, String> = HashMap::new();
+        for row in &rows {
+            if let Some(doc) = document_from_row(row)
+                && doc.deleted_at.is_none()
+                && let Ok(id) = DocumentId::parse(&doc.id)
+            {
+                let props: JsonValue =
+                    serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
+                if let Some(title) = props
+                    .get("title")
+                    .and_then(JsonValue::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    doc_titles.insert(id, title.to_owned());
+                }
+            }
+        }
+        let user_names = self.expand_local_search(&mut parsed, &doc_titles)?;
+        if parsed.has_unresolvable_tag() {
+            return Ok(Vec::new());
+        }
+        let indexed_candidates = self.search_index.candidate_ids(&parsed, offline_only);
 
         let mut hits: Vec<(DateTime<Utc>, DocumentSearchHit)> = Vec::new();
         for row in &rows {
@@ -727,7 +822,15 @@ impl LocalDatabase {
             };
             let snippet = scored
                 .matched_in_content
-                .then(|| extract_search_snippet(&body, &parsed, DEFAULT_SNIPPET_MAX_CHARS))
+                .then(|| {
+                    extract_search_snippet_resolved(
+                        &body,
+                        &parsed,
+                        DEFAULT_SNIPPET_MAX_CHARS,
+                        |uid| user_names.get(&uid).cloned(),
+                        |did| doc_titles.get(&did).cloned(),
+                    )
+                })
                 .flatten();
             let updated_at = parse_timestamp(&doc.updated_at);
             hits.push((

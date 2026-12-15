@@ -33,6 +33,7 @@ import {
   selectPage,
 } from '@/lib/app/core/routing.svelte'
 import { closeSettings } from './settings.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { folderDisplayName } from './share.svelte'
 import { confirmTrashPage, sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
@@ -139,6 +140,7 @@ export function openTrash(pushHistory = true): void {
   }
   layoutState.mobileSidebarOpen = false
   closeSettings()
+  coreLifecycle.closeNotifications()
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   if (routingState.selectedId) {

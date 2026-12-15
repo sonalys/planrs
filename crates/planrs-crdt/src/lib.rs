@@ -14,6 +14,7 @@ use yrs::{Any, ArrayRef, DeepObservable, Doc, MapRef, Number, ReadTxn, Transact,
 mod automations;
 mod blocks;
 mod labels;
+mod notifications;
 mod property_ids;
 mod property_schema;
 mod recurring;
@@ -36,6 +37,10 @@ pub use automations::{
 pub use blocks::{
     BLOCK_PARENTS_ROOT, FIELDS_ROOT, MAX_BLOCK_FIELDS, MAX_FIELD_BYTES, NewBlock,
     PAGE_BLOCK_ORDER_ROOT, PAGE_BLOCKS_ROOT, automation_field_value, keep_changed_labels,
+};
+pub use notifications::{
+    CommentSnapshot, DetectedDocumentNotification, MentionTarget, NotificationSnapshot,
+    diff_notification_snapshots, diff_notification_snapshots_with_seen,
 };
 pub use property_ids::{
     PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
@@ -152,6 +157,7 @@ pub struct CrdtDocument {
     automation_actor: Option<String>,
     automation_labels: BTreeMap<String, String>,
     automation_users: BTreeMap<String, String>,
+    automation_groups: BTreeMap<String, Vec<String>>,
     document_writers: Option<Vec<String>>,
     entries_view: Option<EntriesView>,
     structure_changed: Arc<AtomicBool>,
@@ -625,6 +631,7 @@ impl CrdtDocument {
             automation_actor: None,
             automation_labels: BTreeMap::new(),
             automation_users: BTreeMap::new(),
+            automation_groups: BTreeMap::new(),
             document_writers: None,
             doc,
             shape,

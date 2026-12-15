@@ -300,6 +300,7 @@
   onSetMathConfig={setMathBlockConfig}
   onSetEmbedConfig={setEmbedBlockConfig}
   commentsFor={blockComments}
+  focusedBlockId={routingState.focusedSectionKey}
   onAddComment={addComment}
   onEditComment={editComment}
   onToggleCommentResolved={toggleCommentResolved}
@@ -347,6 +348,7 @@
   linkOptions={referencesState.linkOptions}
   currentUserSummary={authState.currentUserSummary}
   userDirectory={membersState.userDirectory}
+  groups={membersState.groups}
   referenceValues={referencesState.referenceValues}
   {resolveReferenceValue}
   {resolveReferencePropertyValue}

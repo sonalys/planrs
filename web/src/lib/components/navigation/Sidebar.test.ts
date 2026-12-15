@@ -150,15 +150,27 @@ describe('Sidebar', () => {
     expect(footer.querySelector('.avatar img')).toBeNull()
     expect(footer.querySelector('.avatar')?.textContent?.trim()).toBe('A')
   })
-  it('places user and icon-only Settings below the workspace brand and omits Sign out from the sidebar', async () => {
+  it('places user below the workspace brand, puts bell and Settings after the connection dot, and omits Sign out from the sidebar', async () => {
     const openSettings = vi.fn()
-    const { container } = render(Sidebar, props({ openSettings }))
+    const { container } = render(
+      Sidebar,
+      props({
+        openSettings,
+        onToggleNotificationsPopover: vi.fn(),
+        onCloseNotificationsPopover: vi.fn(),
+        onSelectNotification: vi.fn(),
+        onMarkAllNotificationsRead: vi.fn(),
+        onOpenAllNotifications: vi.fn(),
+      }),
+    )
 
     const account = container.querySelector('.sidebar-account')
     const brand = container.querySelector('.workspace-brand')
+    const connection = container.querySelector('.connection-menu')
     const workspace = container.querySelector('.sidebar-workspace')
     expect(account).not.toBeNull()
     expect(brand).not.toBeNull()
+    expect(connection).not.toBeNull()
     expect(workspace).not.toBeNull()
     expect(
       brand!.compareDocumentPosition(account!) &
@@ -169,8 +181,18 @@ describe('Sidebar', () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
 
+    const bellBtn = screen.getByRole('button', { name: 'Notifications' })
     const settingsBtn = screen.getByRole('button', { name: 'Settings' })
-    expect(account?.contains(settingsBtn)).toBe(true)
+    expect(brand?.contains(bellBtn)).toBe(true)
+    expect(brand?.contains(settingsBtn)).toBe(true)
+    expect(
+      connection!.compareDocumentPosition(bellBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      bellBtn.compareDocumentPosition(settingsBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
     expect(settingsBtn.textContent?.trim()).toBe('')
     expect(settingsBtn.querySelector('svg')).not.toBeNull()
     expect(screen.queryByRole('button', { name: /Sign out/i })).toBeNull()

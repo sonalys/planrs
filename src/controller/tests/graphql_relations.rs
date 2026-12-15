@@ -3494,3 +3494,355 @@ async fn graphql_search_and_directory_fuzzy_search_enforce_auth_and_rebac() {
     .await;
     assert_eq!(guest_search["data"]["searchDocuments"], json!([]));
 }
+
+#[tokio::test]
+async fn graphql_search_resolves_immutable_user_group_and_ref_tags_across_renames() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+
+    let admin_user =
+        User::new("admin".to_string(), "hash".to_string()).with_groups(["admin", "member"]);
+    let bob_user =
+        User::new("bob".to_string(), "hash".to_string()).with_groups(["engineering", "member"]);
+    state
+        .dependencies
+        .user_repository
+        .create_user(&admin_user)
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .user_repository
+        .create_user(&bob_user)
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .user_repository
+        .create_group("engineering")
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .user_repository
+        .create_group("design")
+        .await
+        .unwrap();
+
+    let admin_ext = Some(Extension(AuthenticatedUser {
+        user_id: admin_user.id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string(), "member".to_string()],
+    }));
+    let bob_ext = Some(Extension(AuthenticatedUser {
+        user_id: bob_user.id,
+        username: "bob".to_string(),
+        groups: vec!["engineering".to_string(), "member".to_string()],
+    }));
+
+    let folder_open = "0190a000-0000-7000-8000-000000000c01";
+    let folder_secret = "0190a000-0000-7000-8000-000000000c02";
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(bob_user.id),
+            "folder",
+            folder_open,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(admin_user.id),
+            "folder",
+            folder_open,
+            "editor",
+        )
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(admin_user.id),
+            "folder",
+            folder_secret,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let ref_target = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_open,
+            "title": "Q4 Plan"
+        }))
+        .await
+        .unwrap();
+    let secret_target = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_secret,
+            "title": "Top Secret Vault"
+        }))
+        .await
+        .unwrap();
+
+    let doc_direct = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_open,
+            "title": "Welcome Page"
+        }))
+        .await
+        .unwrap();
+    let mut direct_crdt = CrdtDocument::new();
+    direct_crdt
+        .add_block(
+            &json!({
+                "id": "c-admin",
+                "type": "comment",
+                "body": format!(
+                    r#"<p>Replying to <span data-user-id="{}" data-user-label="" class="user-mention">@</span> and <span data-user-id="{}" data-user-label="" class="user-mention">@</span> here</p>"#,
+                    admin_user.id, bob_user.id
+                )
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    direct_crdt
+        .add_block(
+            &json!({
+                "id": "c-refs",
+                "type": "comment",
+                "body": format!(
+                    r#"<p>Check <span data-doc-ref="{}" data-doc-property="title" class="document-reference">Q4 Plan</span> and <span data-doc-ref="{}" data-doc-property="title" class="document-reference">Top Secret Vault</span></p>"#,
+                    ref_target.id, secret_target.id
+                )
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(doc_direct.id, admin_user.id, &direct_crdt.encode_state())
+        .await
+        .unwrap();
+
+    let doc_group = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_open,
+            "title": "Engineering Standup"
+        }))
+        .await
+        .unwrap();
+    let mut group_crdt = CrdtDocument::new();
+    group_crdt
+        .add_block(
+            &json!({
+                "id": "c-eng",
+                "type": "comment",
+                "body": r#"<p>Heads up <span data-user-id="group:engineering" class="user-mention group-mention">@engineering</span></p>"#
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(doc_group.id, admin_user.id, &group_crdt.encode_state())
+        .await
+        .unwrap();
+
+    let doc_all = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_open,
+            "title": "Company Memo"
+        }))
+        .await
+        .unwrap();
+    let mut all_crdt = CrdtDocument::new();
+    all_crdt
+        .add_block(
+            &json!({
+                "id": "c-all",
+                "type": "comment",
+                "body": r#"<p>Welcome <span data-user-id="group:all" class="user-mention group-mention">@all</span> to the sync</p>"#
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(doc_all.id, admin_user.id, &all_crdt.encode_state())
+        .await
+        .unwrap();
+
+    let doc_design = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_open,
+            "title": "Design Critique"
+        }))
+        .await
+        .unwrap();
+    let mut design_crdt = CrdtDocument::new();
+    design_crdt
+        .add_block(
+            &json!({
+                "id": "c-design",
+                "type": "comment",
+                "body": r#"<p>Ping <span data-user-id="group:design" class="user-mention group-mention">@design</span></p>"#
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(doc_design.id, admin_user.id, &design_crdt.encode_state())
+        .await
+        .unwrap();
+
+    let replying_hits = graphql_call(
+        &state,
+        admin_ext.clone(),
+        "{ searchDocuments(query: \"Replying\") { document { id } snippet } }".to_string(),
+    )
+    .await;
+    let replying_snippet = replying_hits["data"]["searchDocuments"][0]["snippet"]
+        .as_str()
+        .unwrap();
+    assert!(replying_snippet.contains("Replying to @admin and @bob here"));
+
+    let mut renamed_bob = bob_user.summary();
+    renamed_bob.username = "robert".to_string();
+    state
+        .dependencies
+        .user_repository
+        .update_user(&renamed_bob)
+        .await
+        .unwrap();
+
+    let old_name = graphql_call(
+        &state,
+        admin_ext.clone(),
+        "{ searchDocuments(query: \"@bob\") { document { id } } }".to_string(),
+    )
+    .await;
+    assert_eq!(old_name["data"]["searchDocuments"], json!([]));
+
+    let new_name = graphql_call(
+        &state,
+        admin_ext.clone(),
+        "{ searchDocuments(query: \"@robert\") { document { id } snippet score } }".to_string(),
+    )
+    .await;
+    let hits = new_name["data"]["searchDocuments"].as_array().unwrap();
+    let hit_ids: Vec<&str> = hits
+        .iter()
+        .map(|hit| hit["document"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(hit_ids[0], doc_direct.id.to_string());
+    assert!(hit_ids.contains(&doc_group.id.to_string().as_str()));
+    assert!(hit_ids.contains(&doc_all.id.to_string().as_str()));
+    assert!(!hit_ids.contains(&doc_design.id.to_string().as_str()));
+    assert!(hits[0]["snippet"].as_str().unwrap().contains("@robert"));
+
+    let folder_tag_query = graphql_call(
+        &state,
+        admin_ext.clone(),
+        format!(
+            "{{ queryDocuments(folder: \"{folder_open}\", search: \"@robert\") {{ items {{ id }} }} }}"
+        ),
+    )
+    .await;
+    let folder_ids: Vec<&str> = folder_tag_query["data"]["queryDocuments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert!(folder_ids.contains(&doc_direct.id.to_string().as_str()));
+    assert!(folder_ids.contains(&doc_group.id.to_string().as_str()));
+    assert!(!folder_ids.contains(&doc_design.id.to_string().as_str()));
+
+    state
+        .dependencies
+        .document_repository
+        .update_document_properties(
+            ref_target.id,
+            &json!({
+                "content_type": "page",
+                "folder": folder_open,
+                "title": "2027 Strategy"
+            }),
+        )
+        .await
+        .unwrap();
+
+    let ref_hits = graphql_call(
+        &state,
+        bob_ext.clone(),
+        "{ searchDocuments(query: \"#strategy\") { document { id } snippet } }".to_string(),
+    )
+    .await;
+    let ref_list = ref_hits["data"]["searchDocuments"].as_array().unwrap();
+    assert_eq!(ref_list.len(), 1);
+    assert_eq!(ref_list[0]["document"]["id"], doc_direct.id.to_string());
+    let bob_ref_snippet = ref_list[0]["snippet"].as_str().unwrap();
+    assert!(bob_ref_snippet.contains("#2027 Strategy"));
+    assert!(!bob_ref_snippet.contains("Top Secret Vault"));
+    assert!(bob_ref_snippet.contains("#page"));
+
+    let secret_ref_for_bob = graphql_call(
+        &state,
+        bob_ext,
+        "{ searchDocuments(query: \"#vault\") { document { id } } }".to_string(),
+    )
+    .await;
+    assert_eq!(secret_ref_for_bob["data"]["searchDocuments"], json!([]));
+
+    let secret_ref_for_admin = graphql_call(
+        &state,
+        admin_ext,
+        "{ searchDocuments(query: \"#vault\") { document { id } snippet } }".to_string(),
+    )
+    .await;
+    let admin_ref_list = secret_ref_for_admin["data"]["searchDocuments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(admin_ref_list.len(), 1);
+    assert!(
+        admin_ref_list[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("#Top Secret Vault")
+    );
+}

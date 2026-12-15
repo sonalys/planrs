@@ -150,6 +150,9 @@ class DocumentHub {
   private readonly accessHandlers = new Set<
     (relations: AccessRelation[], meta?: { livePush: boolean }) => void
   >()
+  private readonly notificationHandlers = new Set<
+    (payload: { notification?: unknown; read_cursor?: unknown }) => void
+  >()
 
   private receivedAccessSnapshotOnSocket = false
 
@@ -203,6 +206,22 @@ class DocumentHub {
     }
   }
 
+  registerNotificationHandler(
+    handler: (payload: {
+      notification?: unknown
+      read_cursor?: unknown
+    }) => void,
+  ): () => void {
+    this.notificationHandlers.add(handler)
+    this.ensureSocket()
+    return () => {
+      this.notificationHandlers.delete(handler)
+      if (!this.hasSubscribers()) {
+        this.closeSocket()
+      }
+    }
+  }
+
   subscribeConnection(
     handler: (status: SocketStatus, detail: string) => void,
   ): () => void {
@@ -232,7 +251,11 @@ class DocumentHub {
         if (!this.replayController.isOwned(socket)) return true
       }
     }
-    return this.accessHandlers.size > 0 || this.connectionHandlers.size > 0
+    return (
+      this.accessHandlers.size > 0 ||
+      this.notificationHandlers.size > 0 ||
+      this.connectionHandlers.size > 0
+    )
   }
 
   isOffline(): boolean {
@@ -1101,6 +1124,15 @@ class DocumentHub {
         }
         break
       }
+      case 'notifications_changed': {
+        for (const handler of this.notificationHandlers) {
+          handler({
+            notification: message.notification,
+            read_cursor: message.read_cursor,
+          })
+        }
+        break
+      }
       case 'error': {
         const sockets = message.document_id
           ? this.socketsForDocument(message.document_id)
@@ -1186,6 +1218,15 @@ export function subscribeAccess(
   handler: (relations: AccessRelation[], meta?: { livePush: boolean }) => void,
 ): () => void {
   return hub.registerAccessHandler(handler)
+}
+
+export function subscribeNotifications(
+  handler: (payload: {
+    notification?: unknown
+    read_cursor?: unknown
+  }) => void,
+): () => void {
+  return hub.registerNotificationHandler(handler)
 }
 
 export function subscribeConnectionStatus(

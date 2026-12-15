@@ -4,6 +4,7 @@
   import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import { referencesState } from '@/lib/app/page/references.svelte'
+  import { membersState } from '@/lib/app/workspace/members.svelte'
   import ValueTreePicker from '@/lib/components/app/automations/ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
@@ -13,6 +14,7 @@
     type DataPill,
     type FlowGraph,
     isAppendableReferenceNode,
+    isMultiArityListPort,
     isSettableReferenceNode,
     isTypeCompatible,
     type LiteralValueType,
@@ -27,13 +29,16 @@
     valueSourceDisplayLabel,
     valueSourceFieldKeys,
   } from '@/lib/models/automations/flowGraph'
-  import { memberDisplayName } from '@/lib/models/workspace/users'
+  import { MEMBER_GROUP, memberDisplayName } from '@/lib/models/workspace/users'
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
   import TemplatePillInput, { type TemplateInputItem } from './TemplatePillInput.svelte'
   import TransformWiredPortPill from './TransformWiredPortPill.svelte'
   import WiredPortField from './WiredPortField.svelte'
-  import { resolveWiredTransformPort } from './transformFormHelpers'
+  import {
+    resolveWiredTransformPort,
+    resolveWiredTransformPorts,
+  } from './transformFormHelpers'
 
   interface Props {
     node: ValueSourceNode
@@ -134,8 +139,12 @@
     return resolveWiredTransformPort(graph, node.id, portId, values, catalog)
   }
 
+  function wiredInputs(portId: string) {
+    return resolveWiredTransformPorts(graph, node.id, portId, values, catalog)
+  }
+
   function wiredField(key: string) {
-    return wiredInput(`field:${key}`)
+    return wiredInputs(`field:${key}`)
   }
 
   const templateInputItems = $derived.by<TemplateInputItem[]>(() => {
@@ -175,6 +184,7 @@
     { value: 'boolean', label: 'bool' },
     { value: 'date', label: 'date' },
     { value: 'user', label: 'user' },
+    { value: 'group', label: 'group ([user])' },
   ]
 
   const personOptions = $derived([
@@ -184,6 +194,46 @@
       label: memberDisplayName(user),
     })),
   ])
+
+  const groupOptions = $derived.by(() => {
+    const counts = new Map<string, number>()
+    for (const user of membersState.userDirectory) {
+      for (const raw of user.groups ?? []) {
+        const name = raw.trim().toLowerCase()
+        if (name) counts.set(name, (counts.get(name) ?? 0) + 1)
+      }
+    }
+    if (membersState.userDirectory.length > 0) {
+      counts.set(MEMBER_GROUP, membersState.userDirectory.length)
+    }
+    const names = new Set<string>(counts.keys())
+    for (const group of membersState.groups) {
+      const name = group.name.trim().toLowerCase()
+      if (name) names.add(name)
+    }
+    const current =
+      node.value?.kind === 'literal' && node.value.valueType === 'group'
+        ? String(node.value.value).trim().toLowerCase()
+        : ''
+    if (current) names.add(current)
+    const sorted = [...names].sort((a, b) => a.localeCompare(b))
+    return [
+      { value: '', label: 'Choose a group' },
+      ...sorted.map((name) => {
+        const count = counts.get(name) ?? 0
+        if (name === MEMBER_GROUP) {
+          return {
+            value: name,
+            label: count > 0 ? `@member (@all · ${count})` : '@member (@all)',
+          }
+        }
+        return {
+          value: name,
+          label: count > 0 ? `@${name} (${count})` : `@${name}`,
+        }
+      }),
+    ]
+  })
 
   const recordFieldKeys = $derived(valueSourceFieldKeys(graph, node))
   const recordSchema = $derived(recordShapeOf(node.recordType))
@@ -199,8 +249,15 @@
       isAppendableReferenceNode(node, graph.mode, values, graph),
   )
   const activeWriteOp = $derived(referenceWriteActionKind(graph, node))
-  const wiredSetPort = $derived(settableRef ? wiredInput('set') : null)
-  const wiredAppendPort = $derived(appendableRef ? wiredInput('append') : null)
+  const wiredSetPort = $derived(settableRef ? wiredInputs('set') : [])
+  const wiredAppendPort = $derived(appendableRef ? wiredInputs('append') : [])
+  const setAllowsMultiple = $derived(
+    settableRef && isMultiArityListPort(node, 'set', graph, values, catalog),
+  )
+  const appendAllowsMultiple = $derived(
+    appendableRef &&
+      isMultiArityListPort(node, 'append', graph, values, catalog),
+  )
   const setExpectedType = $derived(
     settableRef
       ? resolvePortExpectedType(node, 'set', graph, values, catalog)
@@ -291,12 +348,13 @@
             label="Set"
             wired={wiredSetPort}
             expectedType={setExpectedType}
-            incompatible={Boolean(
-              wiredSetPort &&
+            multiple={setAllowsMultiple}
+            isItemIncompatible={(item) =>
+              Boolean(
                 setExpectedType &&
-                wiredSetPort.type.type !== 'nothing' &&
-                !isTypeCompatible(wiredSetPort.type, setExpectedType),
-            )}
+                  item.type.type !== 'nothing' &&
+                  !isTypeCompatible(item.type, setExpectedType),
+              )}
             {disabled}
             emptyText="Not connected (read-only)"
             {onselectnode}
@@ -310,11 +368,12 @@
             label="Add item"
             wired={wiredAppendPort}
             expectedType={appendExpectedType}
-            incompatible={Boolean(
-              wiredAppendPort &&
+            multiple={appendAllowsMultiple}
+            isItemIncompatible={(item) =>
+              Boolean(
                 appendExpectedType &&
-                !isTypeCompatible(wiredAppendPort.type, appendExpectedType),
-            )}
+                  !isTypeCompatible(item.type, appendExpectedType),
+              )}
             {disabled}
             buttonLabel="Connect an item"
             {onselectnode}
@@ -415,6 +474,20 @@
             emitNode({
               ...node,
               value: { kind: 'literal', valueType: 'user', value: v },
+            })}
+        />
+      {:else if lit.valueType === 'group'}
+        <label for={`${uid}-lit-val`}>group</label>
+        <Select
+          id={`${uid}-lit-val`}
+          ariaLabel="group"
+          {disabled}
+          value={String(lit.value)}
+          options={groupOptions}
+          onchange={(v) =>
+            emitNode({
+              ...node,
+              value: { kind: 'literal', valueType: 'group', value: v },
             })}
         />
       {:else if lit.valueType === 'url'}

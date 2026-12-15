@@ -428,7 +428,8 @@ fn ordered_functions(functions: &[RuleFunction]) -> Vec<&RuleFunction> {
                 RuleAction::Set { .. }
                 | RuleAction::Append { .. }
                 | RuleAction::Call { .. }
-                | RuleAction::Let { .. } => {}
+                | RuleAction::Let { .. }
+                | RuleAction::Notify { .. } => {}
             }
         }
     }
@@ -556,6 +557,45 @@ fn write_rule_action(
             Ok(())
         }
         RuleAction::Invoke { function, .. } => writeln!(out, "{indent}{}();", function.trim()),
+        RuleAction::Notify {
+            title,
+            body,
+            recipient,
+            action_label,
+            link,
+            ..
+        } => {
+            let mut parts = vec![render(title, item, inlined)];
+            if let Some(body) = body {
+                parts.push(render(body, item, inlined));
+            }
+            if let Some(recipient) = recipient {
+                parts.push(render(recipient, item, inlined));
+            }
+            if let Some(action_label) = action_label {
+                parts.push(format!("cta: {}", render(action_label, item, inlined)));
+            }
+            if let Some(link) = link {
+                match link {
+                    crate::model::NotificationLink::Expression(expr) => {
+                        parts.push(format!("link: {}", render(expr, item, inlined)));
+                    }
+                    crate::model::NotificationLink::Target(target) => {
+                        let mut suffix = String::new();
+                        if let Some(section) = &target.section {
+                            suffix.push('#');
+                            suffix.push_str(section);
+                        }
+                        if let Some(property) = &target.property {
+                            suffix.push('.');
+                            suffix.push_str(property);
+                        }
+                        parts.push(format!("link: {}{}", target.document_id, suffix));
+                    }
+                }
+            }
+            writeln!(out, "{indent}notify({});", parts.join(", "))
+        }
     };
 }
 #[must_use]

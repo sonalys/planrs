@@ -64,6 +64,7 @@ type ServerSlice =
   | { type: 'update_rejected'; document_id: string; slice: Uint8Array }
   | { type: 'awareness_request'; document_id: string; slice: Uint8Array }
   | { type: 'access_changed'; slice: Uint8Array }
+  | { type: 'notifications_changed'; slice: Uint8Array }
   | { type: 'error'; document_id?: string; message: string; slice: Uint8Array }
 
 const SOCKET_CONNECTING = 0
@@ -366,6 +367,15 @@ function decodeServerSlices(frame: Uint8Array): ServerSlice[] {
           type: 'error',
           document_id,
           message,
+          slice: frame.subarray(start, r.offset),
+        })
+        break
+      }
+      case 12: {
+        if (r.present()) r.str()
+        if (r.present()) r.str()
+        slices.push({
+          type: 'notifications_changed',
           slice: frame.subarray(start, r.offset),
         })
         break
@@ -690,6 +700,13 @@ export class SharedWsMultiplexer {
         case 'access_changed': {
           const buffer = copyBuffer(item.slice)
           this.latestAccessFrame = buffer.slice(0)
+          for (const entry of this.ports.values()) {
+            if (entry.active) this.postFrame(entry, buffer.slice(0))
+          }
+          break
+        }
+        case 'notifications_changed': {
+          const buffer = copyBuffer(item.slice)
           for (const entry of this.ports.values()) {
             if (entry.active) this.postFrame(entry, buffer.slice(0))
           }

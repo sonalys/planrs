@@ -27,6 +27,7 @@ import {
   flowTypeLabel,
   incomingBoolEdges,
   incomingDataEdge,
+  incomingDataEdges,
   isCausalOperationNode,
   isControlFlowEdge,
   isDeviceSideTriggerEvent,
@@ -100,6 +101,7 @@ function isSlotComplete(
             : String(slot.value).trim() !== ''
         case 'date':
         case 'user':
+        case 'group':
           return String(slot.value).trim() !== ''
       }
       return false
@@ -121,6 +123,11 @@ function isSlotComplete(
       if (nonEmpty.length === 0) return false
       return nonEmpty.every((v) => isSlotComplete(v, graph, visited))
     }
+    case 'list':
+      return (
+        slot.items.length > 0 &&
+        slot.items.every((v) => isSlotComplete(v, graph, visited))
+      )
     case 'expr':
       return !isXmlEmpty(slot.xml)
     case 'conditional':
@@ -203,6 +210,12 @@ function collectConditionalSlotProblems(
   nodeId: string,
   out: FlowProblem[],
 ): void {
+  if (slot.kind === 'list') {
+    for (const item of slot.items) {
+      collectConditionalSlotProblems(item, graph, nodeId, out)
+    }
+    return
+  }
   if (slot.kind !== 'conditional') return
   const issues = conditionGroupMessages(
     slot.condition,
@@ -347,6 +360,9 @@ function causalProducerLabel(
       return `${pluginDisplayName(node.pluginInstallationId, catalog)}.${node.functionName}`
     }
     return 'Plugin Call'
+  }
+  if (node.kind === 'notify') {
+    return 'Send Notification'
   }
   if (node.kind === 'value_source') {
     return valueSourceDisplayLabel(node, values, graph)
@@ -766,34 +782,14 @@ export function graphProblems(
           for (let i = 0; i < params.length; i += 1) {
             const param = params[i]
             const portId = `arg:${i}`
-            const wiredEdge = incomingDataEdge(graph, node.id, portId)
-            if (wiredEdge) {
-              const badReason = invalidTriggerInputReason(
-                graph,
-                wiredEdge.fromNodeId,
-              )
-              if (badReason) {
-                problems.push({
-                  part: 'header',
-                  rule: ruleIdx,
-                  nodeId: node.id,
-                  portId,
-                  live: true,
-                  incomplete: false,
-                  message: badReason,
-                })
-                continue
-              }
-              const srcNode = graph.nodes[wiredEdge.fromNodeId]
-              if (srcNode && values) {
-                const srcType = resolvePortOutputType(
-                  srcNode,
-                  wiredEdge.fromPortId,
+            const wiredEdges = incomingDataEdges(graph, node.id, portId)
+            if (wiredEdges.length > 0) {
+              for (const wiredEdge of wiredEdges) {
+                const badReason = invalidTriggerInputReason(
                   graph,
-                  values,
-                  catalog,
+                  wiredEdge.fromNodeId,
                 )
-                if (srcType && !isTypeCompatible(srcType, param.type)) {
+                if (badReason) {
                   problems.push({
                     part: 'header',
                     rule: ruleIdx,
@@ -801,8 +797,30 @@ export function graphProblems(
                     portId,
                     live: true,
                     incomplete: false,
-                    message: `Type mismatch: ${param.name} expects ${flowTypeLabel(param.type)}, got ${flowTypeLabel(srcType)}`,
+                    message: badReason,
                   })
+                  continue
+                }
+                const srcNode = graph.nodes[wiredEdge.fromNodeId]
+                if (srcNode && values) {
+                  const srcType = resolvePortOutputType(
+                    srcNode,
+                    wiredEdge.fromPortId,
+                    graph,
+                    values,
+                    catalog,
+                  )
+                  if (srcType && !isTypeCompatible(srcType, param.type)) {
+                    problems.push({
+                      part: 'header',
+                      rule: ruleIdx,
+                      nodeId: node.id,
+                      portId,
+                      live: true,
+                      incomplete: false,
+                      message: `Type mismatch: ${param.name} expects ${flowTypeLabel(param.type)}, got ${flowTypeLabel(srcType)}`,
+                    })
+                  }
                 }
               }
             } else {
@@ -1479,6 +1497,52 @@ export function graphProblems(
         })
       } else {
         collectConditionalSlotProblems(val, graph, node.id, problems)
+      }
+    } else if (node.kind === 'notify') {
+      const titleSlot = effectivePortSlot(graph, node.id, 'title', node.title)
+      if (
+        titleSlot.kind === 'empty' ||
+        (titleSlot.kind === 'literal' &&
+          titleSlot.valueType === 'string' &&
+          typeof titleSlot.value === 'string' &&
+          titleSlot.value.trim() === '')
+      ) {
+        problems.push({
+          part: 'action',
+          index: 0,
+          nodeId: node.id,
+          portId: 'title',
+          incomplete: true,
+          message: 'Enter or connect a notification title',
+        })
+      } else {
+        collectConditionalSlotProblems(titleSlot, graph, node.id, problems)
+      }
+      const bodySlot = effectivePortSlot(graph, node.id, 'body', node.body)
+      if (bodySlot.kind !== 'empty') {
+        collectConditionalSlotProblems(bodySlot, graph, node.id, problems)
+      }
+      const recipientSlot = effectivePortSlot(
+        graph,
+        node.id,
+        'recipient',
+        node.recipient,
+      )
+      if (recipientSlot.kind !== 'empty') {
+        collectConditionalSlotProblems(recipientSlot, graph, node.id, problems)
+      }
+      const actionLabelSlot = effectivePortSlot(
+        graph,
+        node.id,
+        'action_label',
+        node.actionLabel,
+      )
+      if (actionLabelSlot.kind !== 'empty') {
+        collectConditionalSlotProblems(actionLabelSlot, graph, node.id, problems)
+      }
+      const linkSlot = effectivePortSlot(graph, node.id, 'link', node.link)
+      if (linkSlot.kind !== 'empty') {
+        collectConditionalSlotProblems(linkSlot, graph, node.id, problems)
       }
     } else if (node.kind === 'call') {
       if (
@@ -2363,7 +2427,20 @@ export function errorScopeForProblem(
             msg,
           )
         ) {
-          addDataEdgeAndSource(incomingDataEdge(graph, primaryId, 'value'))
+          for (const e of incomingDataEdges(graph, primaryId, 'value')) {
+            addDataEdgeAndSource(e)
+          }
+        }
+      } else if (primaryNode.kind === 'notify') {
+        if (/recipient|user|list|type|expected|mismatch/i.test(msg)) {
+          for (const e of incomingDataEdges(graph, primaryId, 'recipient')) {
+            addDataEdgeAndSource(e)
+          }
+        }
+        if (/link|page|reference|type|expected|mismatch/i.test(msg)) {
+          for (const e of incomingDataEdges(graph, primaryId, 'link')) {
+            addDataEdgeAndSource(e)
+          }
         }
       } else if (isReferenceWriteGate(graph, primaryNode, values)) {
         if (
@@ -2371,10 +2448,11 @@ export function errorScopeForProblem(
             msg,
           )
         ) {
-          addDataEdgeAndSource(
-            incomingDataEdge(graph, primaryId, 'set') ??
-              incomingDataEdge(graph, primaryId, 'append'),
-          )
+          const writeEdges = [
+            ...incomingDataEdges(graph, primaryId, 'set'),
+            ...incomingDataEdges(graph, primaryId, 'append'),
+          ]
+          for (const e of writeEdges) addDataEdgeAndSource(e)
         }
       } else if (primaryNode.kind === 'condition') {
         if (
@@ -2383,7 +2461,9 @@ export function errorScopeForProblem(
           )
         ) {
           addDataEdgeAndSource(incomingDataEdge(graph, primaryId, 'left'))
-          addDataEdgeAndSource(incomingDataEdge(graph, primaryId, 'right'))
+          for (const e of incomingDataEdges(graph, primaryId, 'right')) {
+            addDataEdgeAndSource(e)
+          }
         }
       } else if (primaryNode.kind === 'transform') {
         if (

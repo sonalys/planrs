@@ -36,6 +36,7 @@
     linkOptions: ChecklistProps['linkOptions']
     currentUserSummary: ChecklistProps['currentUser']
     userDirectory: ChecklistProps['users']
+    groups?: ChecklistProps['groups']
     referenceValues: ChecklistProps['referenceValues']
     resolveReferenceValue: ChecklistProps['resolveReferenceValue']
     resolveReferencePropertyValue: ChecklistProps['resolveReferencePropertyValue']
@@ -90,6 +91,7 @@
     linkOptions,
     currentUserSummary,
     userDirectory,
+    groups = [],
     referenceValues,
     resolveReferenceValue,
     resolveReferencePropertyValue,
@@ -302,6 +304,7 @@
             ariaLabel="Text section"
             referenceOptions={linkOptions}
             users={userDirectory}
+            {groups}
             currentUser={currentUserSummary}
             referenceValueResolver={resolveReferenceValue}
             referencePropertyValueResolver={resolveReferencePropertyValue}

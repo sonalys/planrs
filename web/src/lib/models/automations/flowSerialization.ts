@@ -134,6 +134,15 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         as: node.as,
         ...(node.rawXml !== undefined ? { rawXml: node.rawXml } : {}),
       }
+    case 'notify':
+      return {
+        title: node.title,
+        body: node.body,
+        recipient: node.recipient,
+        actionLabel: node.actionLabel,
+        link: node.link,
+        ...(node.linkTarget ? { linkTarget: node.linkTarget } : {}),
+      }
   }
 }
 
@@ -342,6 +351,48 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
         as: typeof d.as === 'string' ? d.as : '',
         ...(typeof d.rawXml === 'string' ? { rawXml: d.rawXml } : {}),
       }
+    case 'notify': {
+      const rawTarget = isPlainRecord(d.linkTarget) ? d.linkTarget : null
+      const refId =
+        rawTarget && typeof rawTarget.$ref === 'string'
+          ? rawTarget.$ref.trim()
+          : ''
+      const linkTarget =
+        refId !== ''
+          ? {
+              $ref: refId,
+              ...(typeof rawTarget?.section === 'string' &&
+              rawTarget.section.trim() !== ''
+                ? { section: rawTarget.section.trim() }
+                : {}),
+              ...(typeof rawTarget?.property === 'string' &&
+              rawTarget.property.trim() !== ''
+                ? { property: rawTarget.property.trim() }
+                : {}),
+            }
+          : null
+      return {
+        ...base,
+        category: 'action',
+        kind: 'notify',
+        title: isPlainRecord(d.title)
+          ? (d.title as SlotValue)
+          : { kind: 'empty' },
+        body: isPlainRecord(d.body)
+          ? (d.body as SlotValue)
+          : { kind: 'empty' },
+        recipient: isPlainRecord(d.recipient)
+          ? (d.recipient as SlotValue)
+          : { kind: 'empty' },
+        actionLabel: isPlainRecord(d.actionLabel)
+          ? (d.actionLabel as SlotValue)
+          : { kind: 'empty' },
+        link: isPlainRecord(d.link)
+          ? (d.link as SlotValue)
+          : { kind: 'empty' },
+        ...(linkTarget ? { linkTarget } : {}),
+      }
+    }
     default:
       return null
   }
@@ -878,6 +929,14 @@ function rewriteLegacyFilterItemLoopId(
     }
     return { kind: 'record', fields: nextFields }
   }
+  if (slot.kind === 'list') {
+    return {
+      kind: 'list',
+      items: slot.items.map((item) =>
+        rewriteLegacyFilterItemLoopId(item, itemName, loopId),
+      ),
+    }
+  }
   return slot
 }
 
@@ -1083,6 +1142,10 @@ function collectSlotTransformRefIds(
     for (const val of Object.values(slot.fields)) {
       collectSlotTransformRefIds(val, out)
     }
+  } else if (slot.kind === 'list') {
+    for (const item of slot.items) {
+      collectSlotTransformRefIds(item, out)
+    }
   } else if (slot.kind === 'conditional') {
     for (const row of slot.condition.rows) {
       if (row.kind === 'compare') {
@@ -1173,6 +1236,13 @@ function directDataInputsOfNode(graph: FlowGraph, nodeId: string): string[] {
       break
     case 'call':
       for (const arg of node.args) collectSlotTransformRefIds(arg, out)
+      break
+    case 'notify':
+      collectSlotTransformRefIds(node.title, out)
+      collectSlotTransformRefIds(node.body, out)
+      collectSlotTransformRefIds(node.recipient, out)
+      collectSlotTransformRefIds(node.actionLabel, out)
+      collectSlotTransformRefIds(node.link, out)
       break
     default:
       break
@@ -1288,6 +1358,7 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           topNode.kind === 'set' ||
           topNode.kind === 'append' ||
           topNode.kind === 'call' ||
+          topNode.kind === 'notify' ||
           isReferenceWriteGate(graph, topNode)
         ) {
           if (!nodeHasUpstreamFlowRoot(graph, topNode.id)) {
@@ -1454,6 +1525,7 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           n.kind === 'set' ||
           n.kind === 'append' ||
           n.kind === 'call' ||
+          n.kind === 'notify' ||
           isReferenceWriteGate(graph, n)) &&
         nodeHasUpstreamFlowRoot(graph, n.id),
     )

@@ -10,6 +10,12 @@ import type {
   PluginCatalog,
 } from '@/lib/models/automations/automations'
 import type { ThemeCatalog, UserAppearance } from '@/lib/models/theme/schema'
+import {
+  mergeReadCursors,
+  type NotificationPage,
+  type NotificationReadCursor,
+  type UserNotification,
+} from '@/lib/models/workspace/notifications'
 import type {
   AccessGrant,
   AccessRelation,
@@ -54,24 +60,30 @@ import {
   uploadBlob as uploadBlobRest,
 } from './client'
 import {
+  cacheNotificationCursor,
+  cacheServerNotifications,
   clearAppearancePatch,
   clearQueuedFavorites,
   hasQueuedAppearancePatch,
   hasQueuedCreations,
   hasQueuedFavorites,
+  hasQueuedNotificationCursor,
   hasQueuedViewPreferences,
   isNetworkError,
   isUnsyncedDocument,
   listQueuedBlobUploads,
   mergeAppearancePayloads,
   readAppearancePatch,
+  readCachedNotificationCursor,
   readDocumentMutations,
   readPropertyPatches,
   readQueuedFavorites,
+  readQueuedNotificationCursor,
   readQueuedViewPreferences,
   readTrashMutations,
   removeDocumentMutation,
   removePropertyPatch,
+  removeQueuedNotificationCursor,
   removeQueuedViewPreference,
   removeTrashMutation,
   type DocumentMutation,
@@ -82,6 +94,7 @@ import {
   documentSynced,
   replayPendingContent,
   subscribeAccess as subscribeAccessTransport,
+  subscribeNotifications as subscribeNotificationsTransport,
 } from './socket'
 import type { UpdateAppearancePayload } from './themes'
 import {
@@ -155,6 +168,7 @@ export interface WorkspaceClientOptions {
   onAppearanceRejected?: (error: unknown) => void
   onFavoritesSynced?: (favorites: UserFavorite[]) => void
   onViewPreferenceSynced?: (preference: UserViewPreference) => void
+  onNotificationCursorSynced?: (cursor: NotificationReadCursor) => void
   onTrashRejected?: (
     id: DocumentId,
     action: 'delete' | 'restore',
@@ -185,6 +199,8 @@ export class WorkspaceClient implements WorkspaceSocket {
   private viewPrefsFlush: Promise<boolean> | null = null
   private viewPrefsEpoch = new Map<string, number>()
   private viewPrefsReadEpoch = 0
+  private notificationCursorFlush: Promise<boolean> | null = null
+  private notificationCursorEpoch = 0
   private documentFlushAgain = false
   private documentFlushStopped = false
   private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
@@ -222,6 +238,15 @@ export class WorkspaceClient implements WorkspaceSocket {
     ) => void,
   ): () => void {
     return subscribeAccessTransport(handler)
+  }
+
+  subscribeNotifications(
+    handler: (payload: {
+      notification?: unknown
+      read_cursor?: unknown
+    }) => void,
+  ): () => void {
+    return subscribeNotificationsTransport(handler)
   }
 
   private async call<T>(
@@ -369,6 +394,10 @@ export class WorkspaceClient implements WorkspaceSocket {
     return Object.keys(readQueuedViewPreferences()).length
   }
 
+  pendingNotificationCursor(): number {
+    return hasQueuedNotificationCursor() ? 1 : 0
+  }
+
   flushDocumentMutations(): Promise<boolean> {
     if (this.documentFlush) {
       this.documentFlushAgain = true
@@ -402,6 +431,7 @@ export class WorkspaceClient implements WorkspaceSocket {
           await this.flushAppearancePatch()
           await this.flushFavorites()
           await this.flushViewPreferences()
+          await this.flushNotificationCursor()
         })
       }
     })
@@ -421,11 +451,13 @@ export class WorkspaceClient implements WorkspaceSocket {
     const appearanceChanged = await this.flushAppearancePatch()
     const favoritesChanged = await this.flushFavorites()
     const viewPrefsChanged = await this.flushViewPreferences()
+    const notificationCursorChanged = await this.flushNotificationCursor()
     return (
       documentChanged ||
       appearanceChanged ||
       favoritesChanged ||
-      viewPrefsChanged
+      viewPrefsChanged ||
+      notificationCursorChanged
     )
   }
 
@@ -1591,6 +1623,131 @@ export class WorkspaceClient implements WorkspaceSocket {
         ? this.local.setMyViewPreference(input)
         : input
     }
+  }
+
+  flushNotificationCursor(): Promise<boolean> {
+    if (this.notificationCursorFlush) return this.notificationCursorFlush
+    if (!this.canReplay()) return Promise.resolve(false)
+    const queued = readQueuedNotificationCursor()
+    if (!queued) return Promise.resolve(false)
+    const epoch = this.notificationCursorEpoch
+    this.notificationCursorFlush = (async () => {
+      try {
+        const saved = await this.remote.setMyNotificationReadCursor(
+          queued.cursor,
+        )
+        const latest = readQueuedNotificationCursor()
+        if (
+          this.notificationCursorEpoch === epoch &&
+          latest?.revision === queued.revision
+        ) {
+          removeQueuedNotificationCursor(queued.revision)
+          const merged = cacheNotificationCursor(saved) ?? saved
+          this.options.onNotificationCursorSynced?.(merged)
+        }
+        return true
+      } catch (error) {
+        if (isNetworkError(error)) {
+          this.options.onOffline?.()
+          return false
+        }
+        if (isSessionEndedError(error)) {
+          reportSessionEnded()
+          return false
+        }
+        if (isServerFailure(error)) return false
+        removeQueuedNotificationCursor(queued.revision)
+        return false
+      }
+    })().finally(() => {
+      this.notificationCursorFlush = null
+      const remaining = readQueuedNotificationCursor()
+      if (
+        remaining &&
+        remaining.revision !== queued.revision &&
+        this.canReplay()
+      ) {
+        void this.flushNotificationCursor()
+      }
+    })
+    return this.notificationCursorFlush
+  }
+
+  async myNotifications(
+    before?: string | null,
+    limit?: number,
+  ): Promise<NotificationPage> {
+    if (hasQueuedNotificationCursor() && this.canReplay()) {
+      await this.flushNotificationCursor()
+    }
+    const { value, fromServer } = await this.callFrom(
+      () => this.remote.myNotifications(before, limit),
+      () => this.local.myNotifications(),
+    )
+    if (fromServer) {
+      if (!before) {
+        cacheServerNotifications(value.items)
+      }
+      const queued = readQueuedNotificationCursor()
+      const mergedCursor = mergeReadCursors(
+        mergeReadCursors(readCachedNotificationCursor(), value.read_cursor),
+        queued?.cursor ?? null,
+      )
+      if (mergedCursor) cacheNotificationCursor(mergedCursor)
+      return {
+        ...value,
+        read_cursor: mergedCursor,
+      }
+    }
+    return value
+  }
+
+  async setMyNotificationReadCursor(
+    cursor: NotificationReadCursor,
+  ): Promise<NotificationReadCursor> {
+    this.notificationCursorEpoch += 1
+    const epoch = this.notificationCursorEpoch
+    const effective = cacheNotificationCursor(cursor) ?? cursor
+    const queued = readQueuedNotificationCursor()
+    if (
+      !this.options.isOnline() ||
+      (queued !== undefined && queued !== null && !this.canReplay())
+    ) {
+      return this.local.setMyNotificationReadCursor(effective)
+    }
+    const beforeRevision = queued?.revision
+    try {
+      const saved = await this.remote.setMyNotificationReadCursor(effective)
+      const latest = readQueuedNotificationCursor()
+      const stillCurrent =
+        this.notificationCursorEpoch === epoch &&
+        latest?.revision === beforeRevision
+      if (stillCurrent && beforeRevision !== undefined) {
+        removeQueuedNotificationCursor(beforeRevision)
+      }
+      return cacheNotificationCursor(saved) ?? saved
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        const current =
+          this.notificationCursorEpoch === epoch
+            ? await this.local.setMyNotificationReadCursor(effective)
+            : effective
+        reportSessionEnded()
+        return current
+      }
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return this.notificationCursorEpoch === epoch
+        ? this.local.setMyNotificationReadCursor(effective)
+        : effective
+    }
+  }
+
+  async markMyNotificationRead(id: string): Promise<UserNotification | null> {
+    return this.call(
+      () => this.remote.markMyNotificationRead(id),
+      () => this.local.markMyNotificationRead(id),
+    )
   }
 
   folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {

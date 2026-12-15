@@ -8,6 +8,7 @@
     compactTypeLabel,
     effectiveObjectSourceSlot,
     type FlowGraph,
+    isMultiArityListPort,
     resolveSlotValueType,
     type TransformConfig,
     type TransformNode,
@@ -17,6 +18,7 @@
     fieldsOfObjectSlot,
     nextObjectFieldId,
     resolveWiredTransformPort,
+    resolveWiredTransformPorts,
   } from './transformFormHelpers'
 
   type ObjectConfig = Extract<TransformConfig, { kind: 'object_transform' }>
@@ -148,10 +150,17 @@
   </div>
 
   {#each config.fields as row, rowIdx (row.id)}
-    {@const wiredFieldPort = resolveWiredTransformPort(
+    {@const wiredFieldPorts = resolveWiredTransformPorts(
       graph,
       node.id,
       `field:${row.id}`,
+      values,
+      catalog,
+    )}
+    {@const allowMultipleField = isMultiArityListPort(
+      node,
+      `field:${row.id}`,
+      graph,
       values,
       catalog,
     )}
@@ -209,7 +218,7 @@
         {/if}
       </div>
 
-      {#if hasSource && !wiredFieldPort}
+      {#if hasSource && wiredFieldPorts.length === 0}
         <div class="flow-field">
           <label for={`${uid}-obj-src-${row.id}`}>Value source</label>
           <Select
@@ -255,14 +264,27 @@
         </div>
       {/if}
 
-      {#if wiredFieldPort}
-        <TransformWiredPortPill
-          wired={wiredFieldPort}
-          portLabel={config.mode === 'list' ? `Item ${rowIdx + 1}` : row.key || 'field'}
-          {disabled}
-          {onselectnode}
-          {ondisconnect}
-        />
+      {#if wiredFieldPorts.length > 0}
+        {#each wiredFieldPorts as wiredFieldPort (wiredFieldPort.edgeId)}
+          <TransformWiredPortPill
+            wired={wiredFieldPort}
+            portLabel={config.mode === 'list' ? `Item ${rowIdx + 1}` : row.key || 'field'}
+            {disabled}
+            {onselectnode}
+            {ondisconnect}
+          />
+        {/each}
+        {#if allowMultipleField && !disabled && onrequestvalue}
+          <div>
+            <button
+              type="button"
+              class="secondary small"
+              onclick={(event) => onrequestvalue(`field:${row.id}`, event.currentTarget)}
+            >
+              <Icon name="plus" size={12} /> Add another
+            </button>
+          </div>
+        {/if}
       {:else if !row.fromField && !row.fromColumn && !disabled && onrequestvalue}
         <div>
           <button

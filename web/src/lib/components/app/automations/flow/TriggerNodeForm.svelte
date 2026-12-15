@@ -45,7 +45,7 @@
   } from "@/lib/models/automations/flowGraph";
   import FlowRefText from "./FlowRefText.svelte";
   import WiredPortField from "./WiredPortField.svelte";
-  import { resolveWiredTransformPort } from "./transformFormHelpers";
+  import { resolveWiredTransformPorts } from "./transformFormHelpers";
 
   interface Props {
     node: TriggerNode;
@@ -520,12 +520,17 @@
       {/if}
       {#if triggerParams.length > 0}
         {#each triggerParams as param, paramIdx (param.name)}
-          {@const wiredArg = resolveWiredTransformPort(
+          {@const wiredArg = resolveWiredTransformPorts(
             graph,
             node.id,
             `arg:${paramIdx}`,
             values,
             catalog,
+          )}
+          {@const allowMultipleArg = Boolean(
+            param.type.type === "list" &&
+              param.type.item &&
+              param.type.item.type !== "any",
           )}
           <WiredPortField
             label={param.name}
@@ -533,9 +538,9 @@
             portLabel={param.name}
             wired={wiredArg}
             expectedType={param.type}
-            incompatible={Boolean(
-              wiredArg && !isTypeCompatible(wiredArg.type, param.type),
-            )}
+            multiple={allowMultipleArg}
+            isItemIncompatible={(item) =>
+              !isTypeCompatible(item.type, param.type)}
             {disabled}
             {onselectnode}
             {ondisconnect}

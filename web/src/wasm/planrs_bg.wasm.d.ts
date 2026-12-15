@@ -40,7 +40,7 @@ export const richTextParse: (a: number, b: number, c: number, d: number) => [num
 export const richTextPlain: (a: number, b: number) => [number, number];
 export const richTextSerialize: (a: number, b: number) => [number, number];
 export const richTextToPmJson: (a: number, b: number) => [number, number];
-export const runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number, number];
+export const runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number) => [number, number, number, number];
 export const scheduleNextOccurrence: (a: number, b: number, c: number, d: number) => [number, number];
 export const scheduleNextRuns: (a: number, b: number, c: number, d: number) => [number, number];
 export const setPluginCatalog: (a: number, b: number) => [number, number];
@@ -119,6 +119,7 @@ export const wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, 
 export const wasmcrdtdocument_rewriteAutomationIds: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_setActorId: (a: number, b: number, c: number) => void;
 export const wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const wasmcrdtdocument_setAutomationGroups: (a: number, b: number, c: number) => [number, number];
 export const wasmcrdtdocument_setAutomationLabels: (a: number, b: number, c: number) => [number, number];
 export const wasmcrdtdocument_setAutomationUsers: (a: number, b: number, c: number) => [number, number];
 export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];

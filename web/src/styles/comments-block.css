@@ -1,5 +1,6 @@
 .comments-card {
   container: comments-card / inline-size;
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -11,6 +12,24 @@
   color: var(--text);
   font-size: var(--text-base);
   line-height: 1.5;
+}
+
+.comments-card:focus {
+  outline: none;
+}
+
+.comments-card.is-focused::before,
+.comments-card:focus::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 1;
+  inline-size: 3px;
+  border-start-start-radius: calc(var(--radius-lg) - 1px);
+  border-end-start-radius: calc(var(--radius-lg) - 1px);
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .comments-header {
@@ -119,7 +138,9 @@
   border-block-end: 1px solid var(--border);
   border-radius: 0;
   background: transparent;
-  transition: background-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
 .comments-item:last-child {
@@ -128,6 +149,24 @@
 
 .comments-item.is-resolved {
   background: color-mix(in oklab, var(--good-bg) 18%, transparent);
+}
+
+@media (hover: hover) {
+  .comments-item:hover:not(:has(.comments-reply-item:hover)) {
+    background: color-mix(in oklab, var(--hover) 65%, transparent);
+  }
+}
+
+.comments-item:focus,
+.comments-item:focus-visible {
+  outline: none;
+}
+
+.comments-item.is-focused,
+.comments-item:focus,
+.comments-item:focus-within:not(:has(.comments-reply-item:focus-within)) {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .comments-item.is-resolved .comments-body,
@@ -320,9 +359,27 @@
   font-weight: 500;
 }
 
+.comments-card .rich-text-content .user-mention.user-mention-self {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: light-dark(
+    #fff0df,
+    color-mix(in oklab, #e08a3c 20%, transparent)
+  );
+  color: light-dark(#c25e00, #f59e42);
+}
+
 @media (hover: hover) {
   .comments-card .rich-text-content .user-mention:hover {
     background: transparent;
+    text-decoration: underline;
+  }
+
+  .comments-card .rich-text-content .user-mention.user-mention-self:hover {
+    background: light-dark(
+      #ffe2c2,
+      color-mix(in oklab, #e08a3c 30%, transparent)
+    );
     text-decoration: underline;
   }
 }
@@ -468,18 +525,51 @@
 .comments-card .comments-replies {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 2px;
   margin: 6px 0 0 10px;
-  padding: 2px 0 2px 14px;
+  padding: 0;
   border-inline-start: 2px solid var(--border);
   list-style: none;
 }
 
 .comments-reply-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-inline-size: 0;
+  padding: 8px 12px 8px 14px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  transition: background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .comments-reply-item:hover {
+    background: color-mix(in oklab, var(--hover) 65%, transparent);
+  }
+}
+
+.comments-reply-item:focus,
+.comments-reply-item:focus-visible {
+  outline: none;
+}
+
+.comments-reply-item.is-focused,
+.comments-reply-item:focus,
+.comments-reply-item:focus-within {
+  background: var(--accent-soft);
+}
+
+.comments-reply-item.is-focused::before,
+.comments-reply-item:focus::before,
+.comments-reply-item:focus-within::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -2px;
+  inline-size: 3px;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .comments-reply-form {
@@ -646,6 +736,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .comments-item,
+  .comments-reply-item,
   .comments-author-btn,
   .comments-icon-btn,
   .comments-rich-input,
@@ -657,6 +748,20 @@
 }
 
 @media (forced-colors: active) {
+  .comments-card.is-focused::before,
+  .comments-card:focus::before,
+  .comments-reply-item.is-focused::before,
+  .comments-reply-item:focus::before,
+  .comments-reply-item:focus-within::before {
+    background: Highlight;
+  }
+
+  .comments-item.is-focused,
+  .comments-item:focus,
+  .comments-item:focus-within:not(:has(.comments-reply-item:focus-within)) {
+    box-shadow: inset 3px 0 0 Highlight;
+  }
+
   .comments-card :is(button, input, textarea):focus-visible {
     outline-color: Highlight;
   }

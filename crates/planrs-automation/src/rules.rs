@@ -586,6 +586,28 @@ pub(super) fn action_documents<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Exp
                 action_documents(else_then, out);
             }
             RuleAction::Invoke { .. } => {}
+            RuleAction::Notify {
+                title,
+                body,
+                recipient,
+                action_label,
+                link,
+                ..
+            } => {
+                out.push(title);
+                if let Some(body) = body {
+                    out.push(body);
+                }
+                if let Some(recipient) = recipient {
+                    out.push(recipient);
+                }
+                if let Some(action_label) = action_label {
+                    out.push(action_label);
+                }
+                if let Some(crate::model::NotificationLink::Expression(link_expr)) = link {
+                    out.push(link_expr);
+                }
+            }
         }
     }
 }

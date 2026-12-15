@@ -38,19 +38,24 @@
   import type { PageReference } from "@/lib/models/page/references";
   import type { UserDirectoryEntry } from "@/lib/models/types";
   import {
+    type MentionGroup,
     type MentionUser,
     memberDisplayName,
   } from "@/lib/models/workspace/users";
+  import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
   import { jsonStorageKey } from "@/lib/storage/jsonCache";
   import { avatarColor } from "@/lib/utils/avatar";
 
   interface Props {
     commentsConfig: CommentsBlockConfig | null | undefined;
     comments: readonly CommentEntryState[];
+    focusedCommentId?: string | null;
+    sectionFocused?: boolean;
     canWrite?: boolean;
     currentUserId?: UserId | null;
     currentUser?: MentionUser | null;
     users?: readonly UserDirectoryEntry[];
+    groups?: readonly MentionGroup[];
     linkOptions?: ReferenceDocumentOption[];
     referenceValues?: Record<string, string>;
     resolveReferenceValue?: (
@@ -81,15 +86,19 @@
     onDeleteComment?: (commentId: SectionId) => unknown;
     onUpdateConfig?: (next: CommentsBlockConfig) => unknown;
     onOpenUser?: (userId: UserId) => void;
+    onNavigate?: (direction: -1 | 1, axis: ArrowAxis) => void;
   }
 
   let {
     commentsConfig,
     comments,
+    focusedCommentId = null,
+    sectionFocused = false,
     canWrite = false,
     currentUserId = null,
     currentUser = null,
     users = [],
+    groups = [],
     linkOptions,
     referenceValues,
     resolveReferenceValue,
@@ -107,6 +116,7 @@
     onDeleteComment,
     onUpdateConfig,
     onOpenUser,
+    onNavigate,
   }: Props = $props();
 
   const uid = $props.id();
@@ -133,6 +143,7 @@
     writeShowResolvedPref(!showResolved);
   }
 
+  let cardEl = $state<HTMLElement | null>(null);
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let savingTitle = $state(false);
@@ -300,10 +311,20 @@
   const visibleThreads = $derived.by(() => {
     if (showResolved || resolvedCount === 0) return threads;
     return threads
-      .filter((thread) => thread.comment.resolved !== true)
+      .filter(
+        (thread) =>
+          thread.comment.resolved !== true ||
+          (focusedCommentId !== null &&
+            (thread.comment.id === focusedCommentId ||
+              thread.replies.some((reply) => reply.id === focusedCommentId))),
+      )
       .map((thread) => ({
         comment: thread.comment,
-        replies: thread.replies.filter((reply) => reply.resolved !== true),
+        replies: thread.replies.filter(
+          (reply) =>
+            reply.resolved !== true ||
+            (focusedCommentId !== null && reply.id === focusedCommentId),
+        ),
       }));
   });
 
@@ -650,6 +671,74 @@
     }
   }
 
+  function handleCardKeydown(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      emojiPickerState !== null
+    ) {
+      return;
+    }
+    const key = event.key;
+    if (
+      key !== "ArrowUp" &&
+      key !== "ArrowDown" &&
+      key !== "ArrowLeft" &&
+      key !== "ArrowRight"
+    ) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || !cardEl) return;
+    const interactiveOrEditable = target.closest(
+      'input, textarea, select, [contenteditable="true"], .comments-composer, .comments-edit-form, .comments-reply-form, .comments-title-form, .floating, .mention-picker, .reference-picker, .slash-picker, [role="dialog"], [role="menu"], [role="listbox"]',
+    );
+    if (interactiveOrEditable && cardEl.contains(interactiveOrEditable)) {
+      return;
+    }
+    const items = [
+      ...cardEl.querySelectorAll<HTMLElement>("[data-comment-id]"),
+    ];
+    const direction: -1 | 1 =
+      key === "ArrowDown" || key === "ArrowRight" ? 1 : -1;
+    const axis: ArrowAxis =
+      key === "ArrowLeft" || key === "ArrowRight" ? "character" : "line";
+    const currentItem = target.closest<HTMLElement>("[data-comment-id]");
+    event.preventDefault();
+    event.stopPropagation();
+    if (items.length === 0) {
+      onNavigate?.(direction, axis);
+      return;
+    }
+    if (!currentItem) {
+      const targetItem = direction > 0 ? items[0] : items[items.length - 1];
+      targetItem?.focus({ preventScroll: true });
+      targetItem?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const index = items.indexOf(currentItem);
+    if (index < 0) return;
+    const next = items[index + direction];
+    if (next) {
+      next.focus({ preventScroll: true });
+      next.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    onNavigate?.(direction, axis);
+  }
+
+  $effect(() => {
+    const el = cardEl;
+    if (!el) return;
+    el.addEventListener("keydown", handleCardKeydown, true);
+    return () => {
+      el.removeEventListener("keydown", handleCardKeydown, true);
+    };
+  });
+
   const composerPlainLength = $derived(
     commentBodyPlainText(composerDraft).length,
   );
@@ -792,6 +881,7 @@
             ariaLabel="Edit comment"
             referenceOptions={linkOptions}
             users={mentionUsers}
+            {groups}
             currentUser={effectiveCurrentUser}
             {referenceValues}
             referenceValueResolver={resolveReferenceValue}
@@ -874,6 +964,7 @@
           nativeSelection
           referenceOptions={linkOptions}
           users={mentionUsers}
+          {groups}
           currentUser={effectiveCurrentUser}
           {referenceValues}
           referenceValueResolver={resolveReferenceValue}
@@ -1027,7 +1118,13 @@
   {/if}
 {/snippet}
 
-<article class="comments-card" aria-labelledby={`${uid}-heading`}>
+<article
+  bind:this={cardEl}
+  class="comments-card"
+  class:is-focused={sectionFocused}
+  tabindex="-1"
+  aria-labelledby={`${uid}-heading`}
+>
   <header class="comments-header">
     <div class="comments-heading-group">
       <span class="comments-header-icon" aria-hidden="true">
@@ -1112,6 +1209,8 @@
         <li
           class="comments-item"
           class:is-resolved={thread.comment.resolved === true}
+          class:is-focused={focusedCommentId === thread.comment.id}
+          tabindex="-1"
           data-comment-id={thread.comment.id}
           data-own-comment={activeUserId !== null &&
           thread.comment.author === activeUserId
@@ -1129,6 +1228,8 @@
               {#each thread.replies as reply (reply.id)}
                 <li
                   class="comments-reply-item"
+                  class:is-focused={focusedCommentId === reply.id}
+                  tabindex="-1"
                   data-comment-id={reply.id}
                   data-own-comment={activeUserId !== null &&
                   reply.author === activeUserId
@@ -1163,6 +1264,7 @@
                       ariaLabel="Write a reply"
                       referenceOptions={linkOptions}
                       users={mentionUsers}
+                      {groups}
                       currentUser={effectiveCurrentUser}
                       {referenceValues}
                       referenceValueResolver={resolveReferenceValue}
@@ -1291,6 +1393,7 @@
                   ariaLabel="Add a comment"
                   referenceOptions={linkOptions}
                   users={mentionUsers}
+                  {groups}
                   currentUser={effectiveCurrentUser}
                   {referenceValues}
                   referenceValueResolver={resolveReferenceValue}

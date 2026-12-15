@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { type UserId, userId } from '@/lib/models/ids'
 import {
   activityName,
+  groupMentionId,
+  groupMentionMembers,
   hasFullName,
   isOwnProfile,
+  isSelfOrMemberGroupMention,
   memberDisplayName,
   memberMatchesQuery,
   memberSearchOption,
+  mentionOptions,
   replaceDirectoryUser,
   replaceManagedUser,
   safeAvatarUrl,
@@ -104,6 +108,7 @@ describe('replaceDirectoryUser', () => {
       {
         id: userId(BOB),
         username: 'robert',
+        groups: ['writer'],
         first_name: 'Bob',
         last_name: null,
         avatar_url: 'https://id.example/bob.png',
@@ -315,6 +320,44 @@ describe('activityName', () => {
     expect(activityName({ id: userId(BOB), username: ' ' }, directory)).toBe(
       `User ${BOB.slice(0, 6)}`,
     )
+  })
+})
+
+describe('group mentions and @all alias', () => {
+  const admin = {
+    ...directoryEntry(ALICE, 'admin'),
+    groups: ['admin'],
+  }
+  const bob = {
+    ...directoryEntry(BOB, 'bob'),
+    groups: ['member'],
+  }
+  const groups = [
+    { name: 'admin', builtin: true },
+    { name: 'member', builtin: true },
+  ]
+
+  it('aliases @all to @member and includes every user including admin', () => {
+    expect(groupMentionId('all')).toBe('group:member')
+    expect(groupMentionId('member')).toBe('group:member')
+
+    const options = mentionOptions([admin, bob], groups, 'all', admin)
+    expect(options[0]).toEqual({
+      kind: 'group',
+      name: 'member',
+      memberCount: 2,
+    })
+
+    expect(
+      groupMentionMembers('member', [admin, bob]).map((u) => u.username),
+    ).toEqual(['admin', 'bob'])
+    expect(
+      groupMentionMembers('all', [admin, bob]).map((u) => u.username),
+    ).toEqual(['admin', 'bob'])
+
+    expect(isSelfOrMemberGroupMention('group:member', admin)).toBe(true)
+    expect(isSelfOrMemberGroupMention('group:all', admin)).toBe(true)
+    expect(isSelfOrMemberGroupMention('group:admin', bob)).toBe(false)
   })
 })
 

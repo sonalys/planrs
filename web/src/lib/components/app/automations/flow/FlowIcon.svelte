@@ -11,6 +11,7 @@
     | 'loop'
     | 'set'
     | 'append'
+    | 'bell'
     | 'plugin'
     | 'expression'
     | 'tidy'
@@ -74,6 +75,9 @@
   {:else if name === 'append'}
     <path d="M3 4.5h10M3 8h6M3 11.5h5" />
     <path d="M11.5 8.5v5M9 11h5" />
+  {:else if name === 'bell'}
+    <path d="M12.25 10.5H3.75c.75-.75 1.25-1.75 1.25-3.25a3 3 0 0 1 6 0c0 1.5.5 2.5 1.25 3.25z" />
+    <path d="M6.75 12.75a1.5 1.5 0 0 0 2.5 0" />
   {:else if name === 'plugin'}
     <path d="M6 2.5v3M10 2.5v3" />
     <path d="M4.25 5.5h7.5v2a3.75 3.75 0 0 1-7.5 0v-2z" />

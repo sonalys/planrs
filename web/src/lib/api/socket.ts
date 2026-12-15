@@ -28,6 +28,7 @@ export {
   setAppReload,
   subscribeAccess,
   subscribeConnectionStatus,
+  subscribeNotifications,
   syncPendingUpdates,
 } from './socketTransport'
 

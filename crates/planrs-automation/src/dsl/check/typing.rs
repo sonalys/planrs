@@ -102,6 +102,7 @@ pub(in crate::dsl) fn fits(actual: &Typed, expected: &Type) -> bool {
             (Some(a), Some(b)) => fits(&Typed::plain((**a).clone()), b),
             _ => true,
         },
+        (_, Type::List { item: Some(b) }) if !matches!(b.as_ref(), Type::Any) => fits(actual, b),
         (Type::Record { fields: have }, Type::Record { fields: want }) => {
             have.iter().all(|(name, ty)| {
                 want.get(name)
@@ -337,7 +338,7 @@ pub(in crate::dsl) fn result(function: &Function, args: &[Typed]) -> Type {
         _ => Type::Any,
     }
 }
-pub(super) const fn fixed(returns: Returns) -> Option<Type> {
+pub(super) fn fixed(returns: Returns) -> Option<Type> {
     match returns {
         Returns::Boolean => Some(Type::Boolean),
         Returns::Text => Some(Type::String),
@@ -346,6 +347,9 @@ pub(super) const fn fixed(returns: Returns) -> Option<Type> {
         Returns::Time => Some(Type::Time),
         Returns::Duration => Some(Type::Duration),
         Returns::User => Some(Type::User),
+        Returns::Users => Some(Type::List {
+            item: Some(Box::new(Type::User)),
+        }),
         Returns::Old
         | Returns::Number
         | Returns::Item

@@ -224,6 +224,41 @@ describe('route focus key', () => {
 
     expect(routeFocusKeyFromTarget(viewedCell)).toBe(canvasViewObj)
   })
+
+  it('resolves comment items, nested replies, and comment sections for deep-link routing', () => {
+    const commentsSectionId = newSectionId()
+    const commentId = newSectionId()
+    const replyId = newSectionId()
+    const section = document.createElement('section')
+    section.dataset.pageSection = commentsSectionId
+    const content = document.createElement('div')
+    content.dataset.focusKey = commentsSectionId
+    const card = document.createElement('article')
+    card.className = 'comments-card'
+    card.tabIndex = -1
+    const header = document.createElement('header')
+    const item = document.createElement('li')
+    item.dataset.commentId = commentId
+    item.tabIndex = -1
+    const itemBtn = document.createElement('button')
+    const reply = document.createElement('li')
+    reply.dataset.commentId = replyId
+    reply.tabIndex = -1
+    const replyBtn = document.createElement('button')
+    reply.append(replyBtn)
+    item.append(itemBtn, reply)
+    card.append(header, item)
+    content.append(card)
+    section.append(content)
+    document.body.append(section)
+
+    expect(routeFocusKeyFromTarget(header)).toBe(commentsSectionId)
+    expect(routeFocusKeyFromTarget(item)).toBe(commentId)
+    expect(routeFocusKeyFromTarget(itemBtn)).toBe(commentId)
+    expect(routeFocusKeyFromTarget(reply)).toBe(replyId)
+    expect(routeFocusKeyFromTarget(replyBtn)).toBe(replyId)
+    expect(focusElementForKey(commentsSectionId)).toBe(card)
+  })
 })
 describe('scaled container scroll and post-load layout settle', () => {
   it('centers a row inside a CSS-scaled embed container accurately at zoomed-out and zoomed-in scales', async () => {

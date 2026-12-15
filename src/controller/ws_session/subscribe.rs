@@ -11,8 +11,8 @@ use crate::{
         },
         error::HandlerError,
         events::{
-            AccessEvent, AwarenessEvent, HubEvent, PublishedUpdate, access_document_key,
-            subscribe_access_events, subscribe_awareness, subscribe_updates,
+            AccessEvent, AwarenessEvent, HubEvent, NotificationEvent, PublishedUpdate,
+            access_document_key, subscribe_access_events, subscribe_awareness, subscribe_updates,
         },
         router::AppState,
         session::SessionHash,
@@ -105,6 +105,61 @@ pub(super) fn spawn_access_task(
                         .send(HubEvent::AccessChanged {
                             document_id: None,
                             relations: Some(relations),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+pub(super) fn spawn_notifications_task(
+    mut notification_events: broadcast::Receiver<NotificationEvent>,
+    events_tx: tokio::sync::mpsc::Sender<HubEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match notification_events.recv().await {
+                Ok(NotificationEvent::Created(record)) => {
+                    let Ok(value) = serde_json::to_value(record) else {
+                        continue;
+                    };
+                    if events_tx
+                        .send(HubEvent::NotificationsChanged {
+                            notification: Some(value),
+                            read_cursor: None,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(NotificationEvent::CursorUpdated(cursor)) => {
+                    let Ok(value) = serde_json::to_value(cursor) else {
+                        continue;
+                    };
+                    if events_tx
+                        .send(HubEvent::NotificationsChanged {
+                            notification: None,
+                            read_cursor: Some(value),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if events_tx
+                        .send(HubEvent::NotificationsChanged {
+                            notification: None,
+                            read_cursor: None,
                         })
                         .await
                         .is_err()
@@ -701,6 +756,17 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
             )
             .await?),
         },
+        HubEvent::NotificationsChanged {
+            notification,
+            read_cursor,
+        } => Ok(send_ws_message(
+            socket,
+            &WsServerMessage::NotificationsChanged {
+                notification,
+                read_cursor,
+            },
+        )
+        .await?),
         HubEvent::Resync { .. } | HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
     }
 }

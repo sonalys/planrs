@@ -985,6 +985,13 @@ function parseSlotMasked(
   if (directNode?.kind === 'user') {
     return { kind: 'literal', valueType: 'user', value: directNode.id }
   }
+  const groupCall = /^group\(\s*("(?:[^"\\]|\\.)*")\s*\)$/.exec(s)
+  if (groupCall) {
+    const name = unquoteRhaiString(groupCall[1])
+    if (name !== null && name.trim() !== '') {
+      return { kind: 'literal', valueType: 'group', value: name }
+    }
+  }
 
   const condVal = parseConditionalValue(s, nodes, ctx)
   if (condVal) return condVal
@@ -999,6 +1006,7 @@ function parseSlotMasked(
 }
 
 function isListOperand(slot: SlotValue, ctx: ImportRuleCtx): boolean {
+  if (slot.kind === 'literal' && slot.valueType === 'group') return true
   if (slot.kind !== 'ref') return false
   const ref = slot.ref
   if (ref.kind === 'page_value') {

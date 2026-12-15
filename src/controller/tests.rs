@@ -3,6 +3,7 @@ mod awareness;
 mod batches;
 mod documents;
 mod graphql_relations;
+mod notifications;
 mod property_schemas;
 mod static_assets;
 mod tracing;

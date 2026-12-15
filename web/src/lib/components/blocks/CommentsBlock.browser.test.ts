@@ -45,8 +45,10 @@ function makeComment(
 }
 
 describe('CommentsBlock browser UX and #references', () => {
-  it('renders comment @mentions without a background pill and renders prominent reaction icons and emojis', async () => {
-    const comment = makeComment()
+  it('renders non-self @mentions without a background pill, highlights self mentions, and renders prominent reaction icons and emojis', async () => {
+    const comment = makeComment({
+      body: `<p><span data-user-id="${BOB_ID}" data-user-label="bob" class="user-mention">@bob</span> and <span data-user-id="${ALICE_ID}" data-user-label="alice" class="user-mention">@alice</span> checking <span data-doc-ref="${DOC_SHARED_ID}" data-doc-property="title" class="document-reference">Shared resources</span></p>`,
+    })
     const { container, rerender } = render(CommentsBlock, {
       commentsConfig: {},
       comments: [comment],
@@ -62,17 +64,26 @@ describe('CommentsBlock browser UX and #references', () => {
       onToggleReaction: vi.fn(),
     })
 
-    const mention = await waitFor(
+    const [otherMention, selfMention] = await waitFor(
       () => {
-        const el = container.querySelector<HTMLElement>(
-          '.comments-body-rich .user-mention',
-        )
-        if (!el) throw new Error('mention missing')
-        return el
+        const els = [
+          ...container.querySelectorAll<HTMLElement>(
+            '.comments-body-rich .user-mention',
+          ),
+        ]
+        if (els.length < 2) throw new Error('mentions missing')
+        return els
       },
       { timeout: 5000 },
     )
-    expect(getComputedStyle(mention).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(otherMention.classList.contains('user-mention-self')).toBe(false)
+    expect(getComputedStyle(otherMention).backgroundColor).toBe(
+      'rgba(0, 0, 0, 0)',
+    )
+    expect(selfMention.classList.contains('user-mention-self')).toBe(true)
+    expect(getComputedStyle(selfMention).backgroundColor).not.toBe(
+      'rgba(0, 0, 0, 0)',
+    )
 
     const likeBtn = container.querySelector<HTMLElement>('.comments-like-btn')
     const likeSvg = likeBtn?.querySelector('svg')
@@ -510,5 +521,82 @@ describe('CommentsBlock browser UX and #references', () => {
       expect(onToggleReaction).toHaveBeenCalledExactlyOnceWith(comment.id, '🚀')
       expect(document.querySelector('.emoji-picker-popover')).toBeNull()
     })
+  })
+
+  it('navigates between comments and replies with ArrowDown/ArrowUp even inside a contenteditable flow editor widget frame', async () => {
+    const root1 = makeComment({
+      id: newSectionId(),
+      body: '<p>First thread root</p>',
+    })
+    const reply1 = makeComment({
+      id: newSectionId(),
+      replyTo: root1.id,
+      author: BOB_ID,
+      body: '<p>Reply inside first thread</p>',
+    })
+    const root2 = makeComment({
+      id: newSectionId(),
+      body: '<p>Second thread root</p>',
+    })
+    const flowEditor = document.createElement('div')
+    flowEditor.setAttribute('contenteditable', 'true')
+    flowEditor.setAttribute('data-flow-editor', '')
+    const widgetFrame = document.createElement('div')
+    widgetFrame.setAttribute('contenteditable', 'false')
+    widgetFrame.setAttribute('data-section-widget-frame', '')
+    flowEditor.append(widgetFrame)
+    document.body.append(flowEditor)
+    const onNavigate = vi.fn()
+    try {
+      const { container } = render(CommentsBlock, {
+        target: widgetFrame,
+        props: {
+          commentsConfig: {},
+          comments: [root1, reply1, root2],
+          users: USERS,
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          currentUser: { id: ALICE_ID, username: 'alice' },
+          onNavigate,
+        },
+      })
+
+      const [item0, item1, item2] = [
+        ...container.querySelectorAll<HTMLElement>('[data-comment-id]'),
+      ]
+      expect(item0?.dataset.commentId).toBe(root1.id)
+      expect(item1?.dataset.commentId).toBe(reply1.id)
+      expect(item2?.dataset.commentId).toBe(root2.id)
+
+      const firstEditor = await waitFor(
+        () => {
+          const el = item0?.querySelector<HTMLElement>(
+            '.comments-body-rich .ProseMirror',
+          )
+          if (!el) throw new Error('comment editor missing')
+          return el
+        },
+        { timeout: 5000 },
+      )
+      firstEditor.focus()
+      await userEvent.keyboard('{ArrowDown}')
+      expect(document.activeElement).toBe(item1)
+
+      await userEvent.keyboard('{ArrowDown}')
+      expect(document.activeElement).toBe(item2)
+
+      await userEvent.keyboard('{ArrowDown}')
+      expect(onNavigate).toHaveBeenCalledWith(1, 'line')
+
+      item2.focus()
+      await userEvent.keyboard('{ArrowUp}')
+      expect(document.activeElement).toBe(item1)
+      await userEvent.keyboard('{ArrowUp}')
+      expect(document.activeElement).toBe(item0)
+      await userEvent.keyboard('{ArrowUp}')
+      expect(onNavigate).toHaveBeenCalledWith(-1, 'line')
+    } finally {
+      flowEditor.remove()
+    }
   })
 })

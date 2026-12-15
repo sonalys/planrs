@@ -832,6 +832,28 @@ pub struct Write {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append_recurring_task: bool,
 }
+pub const MAX_NOTIFICATION_TITLE_CHARS: usize = 200;
+pub const MAX_NOTIFICATION_BODY_CHARS: usize = 1_000;
+pub const MAX_NOTIFICATION_ACTION_LABEL_CHARS: usize = 80;
+pub const MAX_RUN_NOTIFICATIONS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct EmittedNotification {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub recipients: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
@@ -844,6 +866,8 @@ pub enum Outcome {
     Rules {
         rules: Vec<RuleRun>,
         writes: Vec<Write>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notifications: Vec<EmittedNotification>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -852,6 +876,8 @@ pub struct RuleRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<usize>,
     pub writes: Vec<Write>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notifications: Vec<EmittedNotification>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Round {
@@ -1243,10 +1269,17 @@ fn run_traced_inner(
                 }
             })
         };
-        if answers.user_names().is_empty() {
-            run_body()
+        let run_with_users = || {
+            if answers.user_names().is_empty() {
+                run_body()
+            } else {
+                engine::with_user_names(answers.user_names(), run_body)
+            }
+        };
+        if answers.group_members().is_empty() {
+            run_with_users()
         } else {
-            engine::with_user_names(answers.user_names(), run_body)
+            engine::with_group_members(answers.group_members(), run_with_users)
         }
     });
     let part = |failure: &Failure| {
@@ -2201,11 +2234,37 @@ pub(crate) struct Combined {
     ordered: BTreeSet<Location>,
     poll_closed_locations: BTreeSet<Location>,
     appended_entries: Vec<Write>,
+    notifications: Vec<EmittedNotification>,
+    pub(crate) trigger_block_id: Option<String>,
 }
 
 impl Combined {
     pub(crate) const fn appended_entry_count(&self) -> usize {
         self.appended_entries.len()
+    }
+    pub(crate) const fn notification_count(&self) -> usize {
+        self.notifications.len()
+    }
+    pub(crate) fn push_notification(
+        &mut self,
+        notification: EmittedNotification,
+    ) -> Result<(), String> {
+        if self.notifications.len() >= MAX_RUN_NOTIFICATIONS {
+            return Err(format!(
+                "an automation run sends at most {MAX_RUN_NOTIFICATIONS} notifications"
+            ));
+        }
+        self.notifications.push(notification);
+        Ok(())
+    }
+    pub(crate) fn notifications(
+        &self,
+        range: Option<std::ops::Range<usize>>,
+    ) -> Vec<EmittedNotification> {
+        match range {
+            Some(range) => self.notifications[range].to_vec(),
+            None => self.notifications.clone(),
+        }
     }
     pub(crate) fn writes(
         &self,

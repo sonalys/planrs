@@ -6,7 +6,10 @@ use super::ws_protocol::{
 };
 use crate::{
     auth::{MEMBER_GROUP, Principal},
-    ports::repository::{DocumentId, DocumentUpdate, SubjectId, UserId},
+    ports::repository::{
+        DocumentId, DocumentUpdate, NotificationReadCursor, SubjectId, UserId,
+        UserNotificationRecord,
+    },
 };
 use bytes::Bytes;
 use std::{
@@ -27,6 +30,12 @@ pub(super) enum AccessEvent {
 pub(super) enum AwarenessEvent {
     Update(Bytes),
     Request,
+}
+
+#[derive(Clone)]
+pub(crate) enum NotificationEvent {
+    Created(Box<UserNotificationRecord>),
+    CursorUpdated(NotificationReadCursor),
 }
 pub(super) struct PublishedUpdate {
     document_id: DocumentId,
@@ -94,6 +103,10 @@ pub(super) enum HubEvent {
         document_id: Option<DocumentId>,
         relations: Option<Vec<crate::auth::AccessRelation>>,
     },
+    NotificationsChanged {
+        notification: Option<serde_json::Value>,
+        read_cursor: Option<serde_json::Value>,
+    },
     Revoked,
 }
 
@@ -137,6 +150,21 @@ pub(super) fn subscribe_access_events(
 }
 fn publish_access_event(state: &AppState, key: &str, event: AccessEvent) {
     state.access.publish(&key.to_string(), event);
+}
+
+pub(super) fn subscribe_notifications(
+    state: &AppState,
+    user_id: UserId,
+) -> broadcast::Receiver<NotificationEvent> {
+    state.notifications.subscribe(user_id)
+}
+
+pub(crate) fn publish_notification_event(
+    state: &AppState,
+    user_id: UserId,
+    event: NotificationEvent,
+) {
+    state.notifications.publish(&user_id, event);
 }
 async fn publish_active_user_relations(
     state: &AppState,
@@ -447,6 +475,7 @@ mod tests {
                 created_at: chrono::Utc::now(),
                 update: vec![1, 2, 3],
                 section_changes: Vec::new(),
+                detected_notifications: Vec::new(),
             },
         );
         for frames in [

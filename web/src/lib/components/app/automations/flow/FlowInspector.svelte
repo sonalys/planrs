@@ -621,6 +621,8 @@
         return "set";
       case "append":
         return "append";
+      case "notify":
+        return "bell";
       case "call":
         return "plugin";
     }
@@ -684,6 +686,8 @@
         return "Set Value";
       case "append":
         return "Add to List";
+      case "notify":
+        return "Send Notification";
       case "call":
         return "Plugin Call";
     }

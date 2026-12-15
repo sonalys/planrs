@@ -213,6 +213,7 @@ pub fn valid_group_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_GROUP_NAME_CHARS
         && name != "public"
+        && name != "all"
         && name
             .chars()
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')

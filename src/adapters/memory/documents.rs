@@ -68,6 +68,7 @@ pub(super) struct MemoryDocument {
     uploaded_blob: Option<UploadedBlobIndex>,
     search_chunks: BTreeMap<String, String>,
     histories: Vec<DocumentSnapshotHistory>,
+    seen_notification_keys: HashSet<String>,
 }
 #[derive(Clone, Debug)]
 struct MemoryTrigger {
@@ -569,6 +570,7 @@ impl InMemoryDocumentRepository {
         }
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     async fn store_change(
         &self,
         id: DocumentId,
@@ -577,6 +579,7 @@ impl InMemoryDocumentRepository {
         source_props: &HashMap<DocumentId, Value>,
         actor_id: UserId,
         delta: Vec<u8>,
+        detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
     ) -> RepositoryResult<(UpdateOutcome, DateTime<Utc>, Value)> {
         let properties_changed = crdt.take_properties_changed();
         let projected = crdt
@@ -639,6 +642,7 @@ impl InMemoryDocumentRepository {
             created_at: Utc::now(),
             update: delta,
             section_changes,
+            detected_notifications,
         };
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
         document.commenters = commenters_since(crdt, &document.commenters, event.created_at);
@@ -705,6 +709,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 uploaded_blob: None,
                 search_chunks: BTreeMap::new(),
                 histories: Vec::new(),
+                seen_notification_keys: HashSet::new(),
             },
         );
         refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(properties), now);
@@ -755,6 +760,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 created_at: now,
                 update: state.clone(),
                 section_changes: Vec::new(),
+                detected_notifications: Vec::new(),
             })
         } else {
             None
@@ -812,6 +818,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 uploaded_blob: None,
                 search_chunks,
                 histories: Vec::new(),
+                seen_notification_keys: HashSet::new(),
             },
         );
         refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(&merged), now);
@@ -934,7 +941,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         &self,
         query: &RepoDocumentSearchQuery,
     ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
-        if query.query.tokens.is_empty() || query.limit <= 0 {
+        if query.query.is_empty_search() || query.query.has_unresolvable_tag() || query.limit <= 0 {
             return Ok(Vec::new());
         }
         let excluded: HashSet<DocumentId> = query.exclude_ids.iter().copied().collect();
@@ -1141,6 +1148,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             == Some("workspace-index");
         let mut crdt = document.restored(id, self.pages_by_id)?;
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
+        let before_notifications = (!is_workspace_index).then(|| crdt.notification_snapshot());
         let (claims, delta) = {
             crate::services::validation::ValidationPool::global()
                 .validate_update(update.to_vec())
@@ -1173,8 +1181,25 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
         };
+        let detected_notifications = before_notifications.map_or_else(Vec::new, |before| {
+            let after = crdt.notification_snapshot();
+            crate::crdt::diff_notification_snapshots_with_seen(
+                &before,
+                &after,
+                &id.to_string(),
+                &mut document.seen_notification_keys,
+            )
+        });
         let (outcome, stored_at, updated_props) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
+            .store_change(
+                id,
+                document,
+                &crdt,
+                &source_props,
+                actor_id,
+                delta,
+                detected_notifications,
+            )
             .await?;
         document
             .clients
@@ -1211,6 +1236,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             None => document.restored(id, self.pages_by_id)?,
         };
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
+        let before_notifications = (!is_workspace_index).then(|| crdt.notification_snapshot());
         let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
             (Ok(()), Some(delta)) => delta,
             (Ok(()), None) => {
@@ -1237,8 +1263,25 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
         };
+        let detected_notifications = before_notifications.map_or_else(Vec::new, |before| {
+            let after = crdt.notification_snapshot();
+            crate::crdt::diff_notification_snapshots_with_seen(
+                &before,
+                &after,
+                &id.to_string(),
+                &mut document.seen_notification_keys,
+            )
+        });
         let (outcome, stored_at, updated_props) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
+            .store_change(
+                id,
+                document,
+                &crdt,
+                &source_props,
+                actor_id,
+                delta,
+                detected_notifications,
+            )
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
@@ -2186,7 +2229,15 @@ impl DocumentRepository for InMemoryDocumentRepository {
             return Ok(None);
         };
         let (outcome, stored_at, updated_props) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
+            .store_change(
+                id,
+                document,
+                &crdt,
+                &source_props,
+                actor_id,
+                delta,
+                Vec::new(),
+            )
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
@@ -2284,7 +2335,15 @@ impl DocumentRepository for InMemoryDocumentRepository {
             return Ok(None);
         };
         let (outcome, stored_at, updated_props) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
+            .store_change(
+                id,
+                document,
+                &crdt,
+                &source_props,
+                actor_id,
+                delta,
+                Vec::new(),
+            )
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
@@ -2417,7 +2476,15 @@ impl DocumentRepository for InMemoryDocumentRepository {
             return Ok(None);
         };
         let (outcome, _, _) = self
-            .store_change(id, document, &crdt, &source_props, actor_id, delta)
+            .store_change(
+                id,
+                document,
+                &crdt,
+                &source_props,
+                actor_id,
+                delta,
+                Vec::new(),
+            )
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
@@ -2717,6 +2784,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         },
                         update,
                         section_changes: Vec::new(),
+                        detected_notifications: Vec::new(),
                     }
                 })
                 .collect::<Vec<_>>();
@@ -2779,6 +2847,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     uploaded_blob: entry.uploaded_blob.clone(),
                     search_chunks: plan.search_chunks,
                     histories: Vec::new(),
+                    seen_notification_keys: HashSet::new(),
                 },
             );
             refresh_memory_dependent_triggers_for_source(

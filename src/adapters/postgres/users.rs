@@ -9,9 +9,10 @@ use super::{
 use crate::{
     auth::ADMIN_GROUP,
     ports::repository::{
-        GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
+        DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
+        NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
         OnboardingRepository, RepositoryError, RepositoryResult, SessionRepository, User, UserId,
-        UserProfile, UserRepository, UserSummary, normalize_groups,
+        UserNotificationRecord, UserProfile, UserRepository, UserSummary, normalize_groups,
     },
 };
 macro_rules! user_columns {
@@ -92,6 +93,39 @@ async fn insert_user(
         .await?;
     }
     Ok(())
+}
+
+fn notification_from_row(row: &sqlx::postgres::PgRow) -> RepositoryResult<UserNotificationRecord> {
+    let id: uuid::Uuid = column(row, "id")?;
+    let user_id: uuid::Uuid = column(row, "user_id")?;
+    let kind_raw: String = column(row, "kind")?;
+    let kind = NotificationKind::parse(&kind_raw).map_err(RepositoryError::corrupt(
+        "Stored notification kind is invalid",
+    ))?;
+    let title: String = column(row, "title")?;
+    let body: String = column(row, "body")?;
+    let actor_id: Option<uuid::Uuid> = column(row, "actor_id")?;
+    let document_id: Option<uuid::Uuid> = column(row, "document_id")?;
+    let action_json: serde_json::Value = column(row, "action_json")?;
+    let action: NotificationAction = serde_json::from_value(action_json).map_err(
+        RepositoryError::corrupt("Stored notification action is invalid"),
+    )?;
+    let dedup_key: Option<String> = column(row, "dedup_key")?;
+    let created_at: DateTime<Utc> = column(row, "created_at")?;
+    let read_at: Option<DateTime<Utc>> = column(row, "read_at")?;
+    Ok(UserNotificationRecord {
+        id: id.to_string(),
+        user_id: UserId::from(user_id),
+        kind,
+        title,
+        body,
+        actor_id: actor_id.map(UserId::from),
+        document_id: document_id.map(DocumentId::from),
+        action,
+        dedup_key,
+        created_at: created_at.to_rfc3339(),
+        read_at: read_at.map(|ts| ts.to_rfc3339()),
+    })
 }
 
 #[async_trait::async_trait]
@@ -677,6 +711,194 @@ impl UserRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         Ok(preference.clone())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn insert_user_notifications(
+        &self,
+        notifications: &[NewUserNotification],
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        const CONTEXT: &str = "Failed to insert user notifications";
+        if notifications.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut inserted = Vec::with_capacity(notifications.len());
+        for item in notifications {
+            let id = uuid::Uuid::now_v7();
+            let created_at = item.created_at.unwrap_or_else(Utc::now);
+            let action_json =
+                serde_json::to_value(&item.action).map_err(RepositoryError::corrupt(CONTEXT))?;
+            let row = sqlx::query(
+                "INSERT INTO user_notifications \
+                     (id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                 ON CONFLICT (user_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING \
+                 RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at",
+            )
+            .bind(id)
+            .bind(item.user_id.as_uuid())
+            .bind(item.kind.as_str())
+            .bind(&item.title)
+            .bind(&item.body)
+            .bind(item.actor_id.map(|id| id.as_uuid()))
+            .bind(item.document_id.map(|id| id.as_uuid()))
+            .bind(action_json)
+            .bind(item.dedup_key.as_deref())
+            .bind(created_at)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+            if let Some(row) = row {
+                inserted.push(notification_from_row(&row)?);
+            }
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        Ok(inserted)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_user_notifications(
+        &self,
+        user_id: UserId,
+        before: Option<(DateTime<Utc>, uuid::Uuid)>,
+        limit: usize,
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        const CONTEXT: &str = "Failed to list user notifications";
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = match before {
+            Some((before_at, before_id)) => {
+                sqlx::query(
+                    "SELECT id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at \
+                     FROM user_notifications \
+                     WHERE user_id = $1 AND (created_at, id) < ($2, $3) \
+                     ORDER BY created_at DESC, id DESC \
+                     LIMIT $4",
+                )
+                .bind(user_id.as_uuid())
+                .bind(before_at)
+                .bind(before_id)
+                .bind(limit_i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?
+            }
+            None => {
+                sqlx::query(
+                    "SELECT id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at \
+                     FROM user_notifications \
+                     WHERE user_id = $1 \
+                     ORDER BY created_at DESC, id DESC \
+                     LIMIT $2",
+                )
+                .bind(user_id.as_uuid())
+                .bind(limit_i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?
+            }
+        };
+        rows.iter().map(notification_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_notification_read_cursor(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Option<NotificationReadCursor>> {
+        let row = sqlx::query(
+            "SELECT read_at, notification_id \
+             FROM user_notification_cursors \
+             WHERE user_id = $1",
+        )
+        .bind(user_id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to read notification cursor",
+        ))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let read_at: DateTime<Utc> = column(&row, "read_at")?;
+        let notification_id: Option<String> = column(&row, "notification_id")?;
+        Ok(Some(NotificationReadCursor {
+            read_at: read_at.to_rfc3339(),
+            notification_id,
+        }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn advance_notification_read_cursor(
+        &self,
+        user_id: UserId,
+        read_at: DateTime<Utc>,
+        notification_id: Option<&str>,
+    ) -> RepositoryResult<NotificationReadCursor> {
+        let row = sqlx::query(
+            "INSERT INTO user_notification_cursors (user_id, read_at, notification_id, updated_at) \
+             VALUES ($1, $2, $3, now()) \
+             ON CONFLICT (user_id) DO UPDATE SET \
+                 read_at = CASE \
+                     WHEN EXCLUDED.read_at > user_notification_cursors.read_at THEN EXCLUDED.read_at \
+                     ELSE user_notification_cursors.read_at \
+                 END, \
+                 notification_id = CASE \
+                     WHEN EXCLUDED.read_at > user_notification_cursors.read_at THEN EXCLUDED.notification_id \
+                     WHEN EXCLUDED.read_at < user_notification_cursors.read_at THEN user_notification_cursors.notification_id \
+                     WHEN user_notification_cursors.notification_id IS NULL OR EXCLUDED.notification_id IS NULL THEN NULL \
+                     WHEN EXCLUDED.notification_id > user_notification_cursors.notification_id THEN EXCLUDED.notification_id \
+                     ELSE user_notification_cursors.notification_id \
+                 END, \
+                 updated_at = now() \
+             RETURNING read_at, notification_id",
+        )
+        .bind(user_id.as_uuid())
+        .bind(read_at)
+        .bind(notification_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to save notification cursor",
+        ))?;
+        let saved_read_at: DateTime<Utc> = column(&row, "read_at")?;
+        let saved_id: Option<String> = column(&row, "notification_id")?;
+        Ok(NotificationReadCursor {
+            read_at: saved_read_at.to_rfc3339(),
+            notification_id: saved_id,
+        })
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn mark_user_notification_read(
+        &self,
+        user_id: UserId,
+        notification_id: uuid::Uuid,
+    ) -> RepositoryResult<Option<UserNotificationRecord>> {
+        let row = sqlx::query(
+            "UPDATE user_notifications \
+             SET read_at = COALESCE(read_at, now()) \
+             WHERE user_id = $1 AND id = $2 \
+             RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at",
+        )
+        .bind(user_id.as_uuid())
+        .bind(notification_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to mark notification as read",
+        ))?;
+        row.as_ref().map(notification_from_row).transpose()
     }
 }
 

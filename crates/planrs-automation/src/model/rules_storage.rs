@@ -103,6 +103,23 @@ pub struct RuleFunction {
     pub name: String,
     pub then: Vec<RuleAction>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationLinkTarget {
+    #[serde(rename = "$ref")]
+    pub document_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotificationLink {
+    Expression(Expression),
+    Target(NotificationLinkTarget),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleAction {
     Set {
@@ -139,6 +156,14 @@ pub enum RuleAction {
     },
     Invoke {
         function: String,
+        trace: Option<TraceMeta>,
+    },
+    Notify {
+        title: Expression,
+        body: Option<Expression>,
+        recipient: Option<Expression>,
+        action_label: Option<Expression>,
+        link: Option<NotificationLink>,
         trace: Option<TraceMeta>,
     },
 }
@@ -261,6 +286,13 @@ enum StoredConditionTree {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum StoredNotificationLink {
+    Expression(String),
+    Target(NotificationLinkTarget),
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum StoredAction {
     Set {
@@ -310,6 +342,19 @@ enum StoredAction {
         #[serde(default)]
         trace: Option<TraceMeta>,
     },
+    Notify {
+        title: String,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        recipient: Option<String>,
+        #[serde(default)]
+        action_label: Option<String>,
+        #[serde(default)]
+        link: Option<StoredNotificationLink>,
+        #[serde(default)]
+        trace: Option<TraceMeta>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
@@ -318,6 +363,39 @@ pub struct Unread {
 }
 fn where_in(rule: usize, what: &str) -> String {
     format!("rule {}'s {what}", rule + 1)
+}
+
+fn validate_notification_link_target(
+    target: &NotificationLinkTarget,
+    at: impl FnOnce() -> String,
+) -> Result<NotificationLinkTarget, Unread> {
+    let damaged = |detail: &str| Unread {
+        why: NotUnderstood::Damaged,
+        message: format!("{}'s link {detail}", at()),
+    };
+    let doc = target.document_id.trim();
+    if doc.is_empty() || doc.len() > 128 || doc.contains('\0') {
+        return Err(damaged("must name a valid document reference"));
+    }
+    let section = match target.section.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(value) if value.len() > 128 || value.contains('\0') => {
+            return Err(damaged("has an invalid section reference"));
+        }
+        Some(value) => Some(value.to_owned()),
+    };
+    let property = match target.property.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(value) if value.len() > 256 || value.contains('\0') => {
+            return Err(damaged("has an invalid property reference"));
+        }
+        Some(value) => Some(value.to_owned()),
+    };
+    Ok(NotificationLinkTarget {
+        document_id: doc.to_owned(),
+        section,
+        property,
+    })
 }
 
 fn validate_trace_meta(meta: &TraceMeta, at: impl FnOnce() -> String) -> Result<TraceMeta, Unread> {
@@ -580,6 +658,45 @@ fn rule_actions(
                 },
                 StoredAction::Invoke { function, trace } => RuleAction::Invoke {
                     function: function.clone(),
+                    trace: trace
+                        .as_ref()
+                        .map(|meta| validate_trace_meta(meta, at))
+                        .transpose()?,
+                },
+                StoredAction::Notify {
+                    title,
+                    body,
+                    recipient,
+                    action_label,
+                    link,
+                    trace,
+                } => RuleAction::Notify {
+                    title: document(title, || format!("{}'s title", at()))?,
+                    body: body
+                        .as_deref()
+                        .map(|raw| document(raw, || format!("{}'s body", at())))
+                        .transpose()?,
+                    recipient: recipient
+                        .as_deref()
+                        .map(|raw| document(raw, || format!("{}'s recipient", at())))
+                        .transpose()?,
+                    action_label: action_label
+                        .as_deref()
+                        .map(|raw| document(raw, || format!("{}'s action_label", at())))
+                        .transpose()?,
+                    link: link
+                        .as_ref()
+                        .map(|raw| match raw {
+                            StoredNotificationLink::Expression(expr) => {
+                                document(expr, || format!("{}'s link", at()))
+                                    .map(NotificationLink::Expression)
+                            }
+                            StoredNotificationLink::Target(target) => {
+                                validate_notification_link_target(target, at)
+                                    .map(NotificationLink::Target)
+                            }
+                        })
+                        .transpose()?,
                     trace: trace
                         .as_ref()
                         .map(|meta| validate_trace_meta(meta, at))

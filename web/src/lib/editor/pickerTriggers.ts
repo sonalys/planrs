@@ -13,8 +13,11 @@ import {
   type SectionCommandId,
 } from '@/lib/models/page/sectionCommands'
 import {
+  groupMentionId,
+  type MentionGroup,
+  type MentionOption,
   type MentionUser,
-  userMentionOptions,
+  mentionOptions,
 } from '@/lib/models/workspace/users'
 import {
   type FlowSyncController,
@@ -174,6 +177,7 @@ export interface PickerTriggersHost {
   isLocked: () => boolean
   getReferenceOptions: () => ReferenceDocumentOption[]
   getUsers: () => MentionUser[]
+  getGroups?: () => readonly MentionGroup[]
   getCurrentUser: () => MentionUser | null
   getSectionCommands: () => readonly SectionCommand[]
   getMentionPickerElement: () => HTMLDivElement | null
@@ -211,7 +215,7 @@ export interface PickerTriggersController {
   isAnyOpen: () => boolean
   currentReferenceOptions: () => ReferenceDocumentOption[]
   referenceSectionOptions: () => ReferencePickerRow[]
-  currentMentionOptions: () => MentionUser[]
+  currentMentionOptions: () => MentionOption[]
   currentSectionCommandOptions: () => SectionCommand[]
   closeReferencePicker: (dismiss?: boolean) => void
   closeMentionPicker: (dismiss?: boolean) => void
@@ -230,7 +234,7 @@ export interface PickerTriggersController {
   editReference: (event: Event) => void
   detectTriggers: (current: Editor) => void
   syncOpenPickersOnSelectionUpdate: (current: Editor) => void
-  insertMention: (user: MentionUser) => void
+  insertMention: (option: MentionOption) => void
   insertReference: (
     option: ReferenceDocumentOption,
     section?: string | null,
@@ -488,9 +492,10 @@ export function createPickerTriggersController(
     openReferencePicker(current)
   }
 
-  function currentMentionOptions(): MentionUser[] {
-    return userMentionOptions(
+  function currentMentionOptions(): MentionOption[] {
+    return mentionOptions(
       host.getUsers(),
+      host.getGroups?.() ?? [],
       state.mentionQuery,
       host.getCurrentUser(),
     )
@@ -870,7 +875,7 @@ export function createPickerTriggersController(
     pending.cancel()
   }
 
-  function insertMention(user: MentionUser): void {
+  function insertMention(option: MentionOption): void {
     const editor = host.getEditor()
     if (!editor || mentionStart === null) return
     const start = mentionStart
@@ -883,6 +888,10 @@ export function createPickerTriggersController(
     )
     const needsSpace = after !== '' && !/\s/.test(after)
     closeMentionPicker()
+    const targetId =
+      option.kind === 'group' ? groupMentionId(option.name) : option.user.id
+    const targetLabel =
+      option.kind === 'group' ? option.name : option.user.username
     editor
       .chain()
       .focus()
@@ -891,8 +900,8 @@ export function createPickerTriggersController(
         {
           type: MENTION_NODE,
           attrs: {
-            [MENTION_USER_ATTR]: user.id,
-            label: withoutForbidden(user.username),
+            [MENTION_USER_ATTR]: targetId,
+            label: withoutForbidden(targetLabel),
           },
         },
         ...(needsSpace ? [{ type: 'text' as const, text: ' ' }] : []),
@@ -1101,7 +1110,7 @@ export function createPickerTriggersController(
         currentUser
       ) {
         event.preventDefault()
-        insertMention(currentUser)
+        insertMention({ kind: 'user', user: currentUser })
         return true
       }
       if (event.key === 'Escape') {
@@ -1120,8 +1129,8 @@ export function createPickerTriggersController(
         return true
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
-        const user = currentMentionOptions()[state.mentionIndex]
-        if (!user) {
+        const option = currentMentionOptions()[state.mentionIndex]
+        if (!option) {
           if (event.key === 'Enter') {
             closeMentionPicker(true)
             return false
@@ -1130,7 +1139,7 @@ export function createPickerTriggersController(
           return true
         }
         event.preventDefault()
-        insertMention(user)
+        insertMention(option)
         return true
       }
     }

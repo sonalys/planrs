@@ -632,6 +632,48 @@ export function hydrateFlowGraph(
         currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
         return
       }
+      if (action.kind === 'notify') {
+        const expandedTitle = expandLetInXml(action.title, letBindings)
+        const expandedBody = action.body
+          ? expandLetInXml(action.body, letBindings)
+          : ''
+        const expandedRecipient = action.recipient
+          ? expandLetInXml(action.recipient, letBindings)
+          : ''
+        const expandedActionLabel = action.action_label
+          ? expandLetInXml(action.action_label, letBindings)
+          : ''
+        const expandedLink =
+          typeof action.link === 'string' && action.link
+            ? expandLetInXml(action.link, letBindings)
+            : ''
+        const linkTarget =
+          action.link && typeof action.link === 'object' ? action.link : null
+        nodes[aId] = {
+          id: aId,
+          category: 'action',
+          pos: { x: 0, y: 0 },
+          kind: 'notify',
+          title: decompileSlotXml(expandedTitle, ctx),
+          body: expandedBody
+            ? decompileSlotXml(expandedBody, ctx)
+            : { kind: 'empty' },
+          recipient: expandedRecipient
+            ? decompileSlotXml(expandedRecipient, ctx)
+            : { kind: 'empty' },
+          actionLabel: expandedActionLabel
+            ? decompileSlotXml(expandedActionLabel, ctx)
+            : { kind: 'empty' },
+          link: expandedLink
+            ? decompileSlotXml(expandedLink, ctx)
+            : { kind: 'empty' },
+          ...(linkTarget ? { linkTarget } : {}),
+        }
+        wireFromCurrent(aId)
+        actionIds.push(aId)
+        currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
+        return
+      }
       const expandedValue = expandLetInXml(action.value, letBindings)
       if (
         action.target &&
@@ -1062,6 +1104,23 @@ export function hydrateFlowGraph(
           node.args = node.args.map((arg, idx) =>
             wireSlotPort(arg, node.id, `arg:${idx}`, node.parentLoopId),
           )
+          break
+        case 'notify':
+          node.title = wireSlotPort(node.title, node.id, 'title', node.parentLoopId)
+          node.body = wireSlotPort(node.body, node.id, 'body', node.parentLoopId)
+          node.recipient = wireSlotPort(
+            node.recipient,
+            node.id,
+            'recipient',
+            node.parentLoopId,
+          )
+          node.actionLabel = wireSlotPort(
+            node.actionLabel,
+            node.id,
+            'action_label',
+            node.parentLoopId,
+          )
+          node.link = wireSlotPort(node.link, node.id, 'link', node.parentLoopId)
           break
         default:
           break

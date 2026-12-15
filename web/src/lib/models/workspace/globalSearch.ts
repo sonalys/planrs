@@ -93,6 +93,7 @@ export interface GlobalSearchItem {
   title: string
   subtitle?: string
   snippet?: string | null
+  highlightTerms?: readonly string[]
   badge?: string
   icon: GlobalSearchIcon
   keywords?: string
@@ -250,14 +251,152 @@ export function fuzzyMatch(query: string, title: string, extra = ''): boolean {
   return fuzzyScore(query, title, extra) !== null
 }
 
+export function rewriteOfflineSearchQuery(
+  query: string,
+  currentUserId: string | null | undefined,
+): string {
+  const uid = currentUserId?.trim() ?? ''
+  if (!uid) return query
+  return query.replace(/(^|\s)@me(?=$|[\s,.;:!?])/gi, `$1@u:${uid}`)
+}
+
+interface HighlightUser {
+  id: string
+  username: string
+  first_name?: string | null
+  last_name?: string | null
+  groups?: readonly string[]
+}
+
+interface HighlightGroup {
+  name: string
+}
+
+interface HighlightDocument {
+  id: string
+  title: string
+}
+
+export function resolveSearchHighlightTerms(
+  query: string,
+  users: readonly HighlightUser[],
+  groups: readonly HighlightGroup[],
+  docs: readonly HighlightDocument[],
+  currentUserId: string | null | undefined,
+): string[] {
+  const parts = tokenizeSearchQuery(query)
+  const extra = new Set<string>()
+  const knownGroups = new Set<string>(['member'])
+  for (const group of groups) {
+    const name = group.name.trim().toLowerCase()
+    if (name) knownGroups.add(name)
+  }
+  for (const user of users) {
+    for (const group of user.groups ?? []) {
+      const name = group.trim().toLowerCase()
+      if (name) knownGroups.add(name)
+    }
+  }
+  const addUserHighlights = (user: HighlightUser) => {
+    const username = user.username.trim().toLowerCase()
+    if (username) extra.add(`@${username}`)
+    extra.add('@member')
+    for (const group of user.groups ?? []) {
+      const name = group.trim().toLowerCase()
+      if (name) extra.add(`@${name}`)
+    }
+  }
+  for (const part of parts) {
+    if (part.startsWith('@') && part.length > 1) {
+      const term = part
+        .slice(1)
+        .replace(/[^a-z0-9\p{L}\p{N}_:-]+$/iu, '')
+      if (!term) continue
+      if (term.startsWith('u:')) {
+        const uid = term.slice(2)
+        const user = users.find((u) => u.id.toLowerCase() === uid)
+        if (user) addUserHighlights(user)
+        continue
+      }
+      if (term.startsWith('g:')) {
+        const name = term.slice(2) === 'all' ? 'member' : term.slice(2)
+        if (name) extra.add(`@${name}`)
+        continue
+      }
+      if (term === 'me' && currentUserId) {
+        const me = users.find(
+          (u) => u.id.toLowerCase() === currentUserId.toLowerCase(),
+        )
+        if (me) addUserHighlights(me)
+      }
+      if (term === 'all') {
+        extra.add('@member')
+      }
+      for (const user of users) {
+        const fields = [
+          user.username,
+          user.first_name ?? '',
+          user.last_name ?? '',
+          `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim(),
+        ]
+          .map((f) => f.trim().toLowerCase())
+          .filter(Boolean)
+        const matched =
+          user.id.toLowerCase() === term ||
+          fields.some(
+            (field) => field === term || (term.length >= 2 && field.includes(term)),
+          )
+        if (matched) addUserHighlights(user)
+      }
+      for (const group of knownGroups) {
+        if (
+          group === term ||
+          (term.length >= 2 && group.includes(term)) ||
+          (group === 'member' && term.length >= 2 && 'all'.startsWith(term))
+        ) {
+          extra.add(`@${group}`)
+        }
+      }
+    } else if (part.startsWith('#') && part.length > 1) {
+      const term = part
+        .slice(1)
+        .replace(/[^a-z0-9\p{L}\p{N}_:-]+$/iu, '')
+      if (!term) continue
+      const explicitId = term.startsWith('d:') ? term.slice(2) : term
+      const exactDoc = docs.find((d) => d.id.toLowerCase() === explicitId)
+      if (exactDoc && exactDoc.title.trim()) {
+        extra.add(`#${exactDoc.title.trim().toLowerCase()}`)
+        continue
+      }
+      for (const doc of docs) {
+        const titleLower = doc.title.trim().toLowerCase()
+        if (!titleLower) continue
+        if (titleLower.includes(term)) {
+          extra.add(`#${titleLower}`)
+        }
+      }
+    }
+  }
+  return [...extra]
+}
+
 export function highlightQuerySegments(
   text: string,
   query: string,
+  extraTerms: readonly string[] = [],
 ): HighlightSegment[] {
   if (!text) return []
-  const tokens = tokenizeSearchQuery(query)
-    .filter((token, _, list) => list.length === 1 || token.length >= 2)
-    .toSorted((left, right) => right.length - left.length)
+  const baseTokens = tokenizeSearchQuery(query).filter(
+    (token, _, list) => list.length === 1 || token.length >= 2,
+  )
+  const combined = new Set<string>(baseTokens)
+  for (const term of extraTerms) {
+    const normalized = term.trim().toLowerCase()
+    if (normalized.length >= 2) combined.add(normalized)
+  }
+  const tokens = [...combined].toSorted(
+    (left, right) => right.length - left.length,
+  )
   if (tokens.length === 0) return [{ text, match: false }]
 
   const lower = text.toLowerCase()

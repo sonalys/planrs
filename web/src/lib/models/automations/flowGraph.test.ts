@@ -552,6 +552,21 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
     expect(isTypeCompatible({ type: 'url' }, { type: 'string' })).toBe(true)
     expect(isTypeCompatible({ type: 'boolean' }, { type: 'float' })).toBe(false)
     expect(isTypeCompatible({ type: 'any' }, { type: 'time' })).toBe(true)
+    expect(
+      isTypeCompatible({ type: 'user' }, { type: 'list', item: { type: 'user' } }),
+    ).toBe(true)
+    expect(
+      isTypeCompatible(
+        { type: 'list', item: { type: 'user' } },
+        { type: 'list', item: { type: 'user' } },
+      ),
+    ).toBe(true)
+    expect(
+      isTypeCompatible(
+        { type: 'integer' },
+        { type: 'list', item: { type: 'user' } },
+      ),
+    ).toBe(false)
   })
 
   it('enforces nested Map List depth limit, pure-only Map scope, formula mode, plugin schedule guards (commands & queries), and in-place formula conversion', () => {
@@ -3396,6 +3411,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       'New list',
       'Filter List',
       'Map List',
+      'New string value',
     ])
     expect(listCreate[0]?.action.kind).toBe('drop')
     expect(listCreate[1]?.action).toMatchObject({
@@ -7830,5 +7846,264 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(
       trigPorts.some((p) => p.id === 'field_out:ok' && p.kind === 'data'),
     ).toBe(true)
+  })
+
+  it('appends multiple T and [T] wires onto a single typed [T] gate without replacing prior edges', () => {
+    const baseValues = sampleValues()
+    const PROP_REVIEWERS = '0190a000-0000-7000-8000-000000000099'
+    const values: ExpressionValues = {
+      ...baseValues,
+      variables: [
+        ...baseValues.variables,
+        {
+          key: 'v_reviewers',
+          label: 'Reviewers',
+          description: 'Reviewers',
+          path: ['Properties'],
+          name: 'Reviewers',
+          handle: {
+            kind: 'property',
+            name: 'Reviewers',
+            type: 'list',
+            item_type: 'user',
+          },
+        },
+      ],
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          name: 'Reviewers',
+          path: ['Properties', 'Reviewers'],
+          type: 'list',
+          key: 'v_reviewers',
+          attrs: { doc: DOC, property: PROP_REVIEWERS },
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('multi-list-gate', 'rules')
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const notify = must(addNode(g, 'notify', { afterNodeId: 'n1', values }))
+    g = updateNode(
+      notify.graph,
+      notify.nodeId,
+      (n) =>
+        n.kind === 'notify'
+          ? {
+              ...n,
+              title: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'Ping team',
+              },
+            }
+          : n,
+      values,
+    )
+
+    const u1 = must(
+      spawnConstantForPort(
+        g,
+        notify.nodeId,
+        'recipient',
+        {
+          kind: 'literal',
+          valueType: 'user',
+          value: '0190a000-0000-7000-8000-000000000101',
+        },
+        { values },
+      ),
+    )
+    const u2 = must(
+      spawnConstantForPort(
+        u1.graph,
+        notify.nodeId,
+        'recipient',
+        {
+          kind: 'literal',
+          valueType: 'user',
+          value: '0190a000-0000-7000-8000-000000000102',
+        },
+        { values },
+      ),
+    )
+
+    const recipientEdges = u2.graph.edges.filter(
+      (e) =>
+        e.kind === 'data' &&
+        e.toNodeId === notify.nodeId &&
+        e.toPortId === 'recipient',
+    )
+    expect(recipientEdges).toHaveLength(2)
+
+    const dup = connectPorts(
+      u2.graph,
+      u1.nodeId,
+      'out',
+      notify.nodeId,
+      'recipient',
+      values,
+    )
+    expect(dup.edges).toHaveLength(u2.graph.edges.length)
+
+    const compiledTwoUsers = compileFlowWithMap(u2.graph, values)
+    const notifyAction = compiledTwoUsers.draft.rules[0]?.actions[0]
+    expect(notifyAction).toMatchObject({
+      kind: 'notify',
+      recipient:
+        '<expression v="1">[<user id="0190a000-0000-7000-8000-000000000101"/>, <user id="0190a000-0000-7000-8000-000000000102"/>]</expression>',
+    })
+
+    const withList = must(
+      spawnValueForPort(
+        u2.graph,
+        notify.nodeId,
+        'recipient',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_REVIEWERS } },
+        undefined,
+        values,
+      ),
+    )
+    const mixedCompiled = compileFlowWithMap(withList.graph, values)
+    expect(mixedCompiled.draft.rules[0]?.actions[0]).toMatchObject({
+      kind: 'notify',
+      recipient: `<expression v="1">[<user id="0190a000-0000-7000-8000-000000000101"/>, <user id="0190a000-0000-7000-8000-000000000102"/>].append_all(<value doc="${DOC}" property="${PROP_REVIEWERS}"/>)</expression>`,
+    })
+
+    const afterDisconnect = disconnectEdge(u2.graph, u1.edgeId, values)
+    expect(
+      afterDisconnect.edges.filter(
+        (e) =>
+          e.kind === 'data' &&
+          e.toNodeId === notify.nodeId &&
+          e.toPortId === 'recipient',
+      ),
+    ).toHaveLength(1)
+    expect(
+      compileFlowWithMap(afterDisconnect, values).draft.rules[0]?.actions[0],
+    ).toMatchObject({
+      kind: 'notify',
+      recipient:
+        '<expression v="1"><user id="0190a000-0000-7000-8000-000000000102"/></expression>',
+    })
+
+    const t1 = must(
+      spawnConstantForPort(
+        u2.graph,
+        notify.nodeId,
+        'title',
+        { kind: 'literal', valueType: 'string', value: 'First' },
+        { values },
+      ),
+    )
+    const t2 = must(
+      spawnConstantForPort(
+        t1.graph,
+        notify.nodeId,
+        'title',
+        { kind: 'literal', valueType: 'string', value: 'Second' },
+        { values },
+      ),
+    )
+    expect(
+      t2.graph.edges.filter(
+        (e) =>
+          e.kind === 'data' &&
+          e.toNodeId === notify.nodeId &&
+          e.toPortId === 'title',
+      ),
+    ).toHaveLength(1)
+
+    const setTags = must(
+      addNode(g, 'set', { afterNodeId: 'n1', values }),
+    )
+    const tagsTarget = must(
+      spawnValueForPort(
+        setTags.graph,
+        setTags.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        undefined,
+        values,
+      ),
+    )
+    const tagA = must(
+      spawnConstantForPort(
+        tagsTarget.graph,
+        setTags.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'string', value: 'alpha' },
+        { values },
+      ),
+    )
+    const tagB = must(
+      spawnConstantForPort(
+        tagA.graph,
+        setTags.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'string', value: 'beta' },
+        { values },
+      ),
+    )
+    expect(
+      tagB.graph.edges.filter(
+        (e) =>
+          e.kind === 'data' &&
+          e.toNodeId === setTags.nodeId &&
+          e.toPortId === 'value',
+      ),
+    ).toHaveLength(2)
+    const cleared = must(
+      spawnConstantForPort(
+        tagB.graph,
+        setTags.nodeId,
+        'value',
+        { kind: 'clear' },
+        { values },
+      ),
+    )
+    expect(
+      cleared.graph.edges.filter(
+        (e) =>
+          e.kind === 'data' &&
+          e.toNodeId === setTags.nodeId &&
+          e.toPortId === 'value',
+      ),
+    ).toHaveLength(1)
+    const afterClear = must(
+      spawnConstantForPort(
+        cleared.graph,
+        setTags.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'string', value: 'gamma' },
+        { values },
+      ),
+    )
+    const afterClearEdges = afterClear.graph.edges.filter(
+      (e) =>
+        e.kind === 'data' &&
+        e.toNodeId === setTags.nodeId &&
+        e.toPortId === 'value',
+    )
+    expect(afterClearEdges).toHaveLength(1)
+    expect(afterClearEdges[0]?.fromNodeId).toBe(afterClear.nodeId)
   })
 })

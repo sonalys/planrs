@@ -620,7 +620,7 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
     assert!(matches!(
         skipped,
         Round::Done {
-            outcome: Outcome::Rules { rules, writes },
+            outcome: Outcome::Rules { rules, writes, .. },
             ..
         } if writes.is_empty() && rules[0].skipped == Some(0)
     ));
@@ -861,7 +861,7 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     )
     .unwrap();
     let Round::Done {
-        outcome: Outcome::Rules { rules, writes },
+        outcome: Outcome::Rules { rules, writes, .. },
         ..
     } = round
     else {
@@ -903,7 +903,7 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     assert!(matches!(
         round_other,
         Round::Done {
-            outcome: Outcome::Rules { rules, writes },
+            outcome: Outcome::Rules { rules, writes, .. },
             ..
         } if rules.is_empty() && writes.is_empty()
     ));

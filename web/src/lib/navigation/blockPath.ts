@@ -29,6 +29,11 @@ export type ResolvedPageBlock =
       taskId: string
     }
   | {
+      kind: 'comment'
+      sectionId: string
+      commentId: string
+    }
+  | {
       kind: 'canvas-object'
       sectionId: string
       objectId: CanvasObjectId
@@ -141,6 +146,13 @@ export function resolvePageBlock(
         kind: 'recurring-task',
         sectionId: rootSection.id,
         taskId: child.id,
+      }
+    }
+    if (rootSection.type === 'comments' && child.type === 'comment') {
+      return {
+        kind: 'comment',
+        sectionId: rootSection.id,
+        commentId: child.id,
       }
     }
   }

@@ -81,7 +81,8 @@ fn action_invokes(actions: &[RuleAction], outer: Option<usize>, out: &mut Vec<(u
             RuleAction::Set { .. }
             | RuleAction::Append { .. }
             | RuleAction::Call { .. }
-            | RuleAction::Let { .. } => {}
+            | RuleAction::Let { .. }
+            | RuleAction::Notify { .. } => {}
         }
     }
 }
@@ -93,7 +94,8 @@ fn max_action_depth(actions: &[RuleAction]) -> usize {
             | RuleAction::Append { .. }
             | RuleAction::Call { .. }
             | RuleAction::Let { .. }
-            | RuleAction::Invoke { .. } => 1,
+            | RuleAction::Invoke { .. }
+            | RuleAction::Notify { .. } => 1,
             RuleAction::ForEach { then, .. } => 1 + max_action_depth(then),
             RuleAction::If {
                 then, else_then, ..
@@ -204,7 +206,8 @@ fn expanded_stats(
             RuleAction::Set { .. }
             | RuleAction::Append { .. }
             | RuleAction::Call { .. }
-            | RuleAction::Let { .. } => (1, 1),
+            | RuleAction::Let { .. }
+            | RuleAction::Notify { .. } => (1, 1),
             RuleAction::ForEach { then, .. } => {
                 let (c, d) = expanded_stats(then, fn_stats);
                 (1_usize.saturating_add(c), 1_usize.saturating_add(d))
@@ -1097,6 +1100,63 @@ impl Checking<'_> {
                                 ..write.clone()
                             });
                         }
+                    }
+                }
+                RuleAction::Notify {
+                    title,
+                    body,
+                    recipient,
+                    action_label,
+                    link,
+                    ..
+                } => {
+                    if formula {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A formula holds assignments only: sending a notification belongs in a \
+                             rule (on … { … })",
+                        ));
+                        continue;
+                    }
+                    if each.is_some() {
+                        self.problems.push(
+                            owner.problem(part, "A Notify action cannot run inside a For each"),
+                        );
+                        continue;
+                    }
+                    self.document((owner, part), title, (scope, item, &env), None, false);
+                    if let Some(body) = body {
+                        self.document((owner, part), body, (scope, item, &env), None, false);
+                    }
+                    if let Some(recipient) = recipient {
+                        let expected_recipients = Type::List {
+                            item: Some(Box::new(Type::User)),
+                        };
+                        self.document(
+                            (owner, part),
+                            recipient,
+                            (scope, item, &env),
+                            Some(&expected_recipients),
+                            false,
+                        );
+                    }
+                    if let Some(action_label) = action_label {
+                        self.document(
+                            (owner, part),
+                            action_label,
+                            (scope, item, &env),
+                            None,
+                            false,
+                        );
+                    }
+                    if let Some(crate::model::NotificationLink::Expression(link_expr)) = link {
+                        self.document(
+                            (owner, part),
+                            link_expr,
+                            (scope, item, &env),
+                            Some(&Type::Reference),
+                            false,
+                        );
                     }
                 }
             }

@@ -61,6 +61,11 @@ import {
 } from '@/lib/app/core/session.svelte'
 import { settingsState } from './settings.svelte'
 import { clearTrashState, loadTrash } from './trash.svelte'
+import {
+  clearNotificationsState,
+  loadNotifications,
+  startOfflineNotificationScanner,
+} from './notifications.svelte'
 import { clearFavoritesState, loadFavorites } from './favorites.svelte'
 import {
   clearPropertySchemasState,
@@ -83,6 +88,7 @@ export async function refreshWorkspace(): Promise<void> {
 
 export async function loadPublicWorkspace(): Promise<void> {
   clearTrashState()
+  clearNotificationsState()
   clearFavoritesState()
   void loadFolderPropertySchemas(true)
   void loadViewPreferences(false)
@@ -129,8 +135,11 @@ export async function loadWorkspace(): Promise<void> {
   if (authState.session) {
     void loadFavorites()
     void loadViewPreferences(true)
+    void loadNotifications()
+    startOfflineNotificationScanner()
   } else {
     clearFavoritesState()
+    clearNotificationsState()
     void loadViewPreferences(false)
   }
   try {

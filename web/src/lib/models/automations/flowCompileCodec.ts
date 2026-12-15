@@ -25,6 +25,7 @@ import {
   type FlowNode,
   incomingBoolEdges,
   incomingDataEdge,
+  incomingDataEdges,
   isLoopContainerNode,
   logicGateInputEntries,
   loopContainerItemName,
@@ -484,6 +485,8 @@ export function traceMetaForNode(
     }
     case 'call':
       return { node_id: node.id, kind: 'call' }
+    case 'notify':
+      return { node_id: node.id, kind: 'notify' }
     default:
       return { node_id: node.id }
   }
@@ -1103,15 +1106,23 @@ function compileTransformNodeInner(
             ? escapeXmlText(key)
             : ''
         if (!keyXml) continue
-        const wiredEdge = incomingDataEdge(
+        const wiredEdges = incomingDataEdges(
           ctx.graph,
           node.id,
           `field:${row.id}`,
         )
         let rendered = ''
-        if (wiredEdge) {
-          const wiredSlot = edgeSourceSlot(ctx.graph, wiredEdge)
-          rendered = wiredSlot ? compileSlotInner(wiredSlot, bodyCtx) : ''
+        if (wiredEdges.length > 0) {
+          const wiredSlot = effectivePortSlot(
+            ctx.graph,
+            node.id,
+            `field:${row.id}`,
+            undefined,
+          )
+          rendered =
+            wiredSlot.kind !== 'empty'
+              ? compileSlotInner(wiredSlot, bodyCtx)
+              : ''
         } else if (row.fromColumn && hasSource) {
           rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
         } else if (row.fromField === '$self' && hasSource) {
@@ -1461,6 +1472,10 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
           return rhaiDateLiteral(String(slot.value))
         case 'user':
           return String(slot.value) ? userTag(String(slot.value)) : ''
+        case 'group': {
+          const name = String(slot.value).trim().toLowerCase()
+          return name ? `group(${rhaiStringText(name)})` : ''
+        }
       }
       return ''
     case 'ref':
@@ -1508,6 +1523,52 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
         entries.push(`${escapeXmlText(key)}: ${compiled}`)
       }
       return entries.length > 0 ? `#{ ${entries.join(', ')} }` : ''
+    }
+    case 'list': {
+      const parts: Array<{ inner: string; isList: boolean }> = []
+      for (const item of slot.items) {
+        if (item.kind === 'empty') return ''
+        const compiled = compileSlotInner(item, ctx)
+        if (!compiled) return ''
+        const isList = ctx.values
+          ? resolveSlotValueType(item, ctx.graph, ctx.values, ctx.catalog)
+              .type === 'list'
+          : item.kind === 'list' ||
+            (item.kind === 'literal' && item.valueType === 'group') ||
+            (item.kind === 'ref' && inferRefIsList(item.ref, ctx.graph))
+        parts.push({ inner: compiled, isList })
+      }
+      if (parts.length === 0) return '[]'
+      if (parts.every((p) => !p.isList)) {
+        return `[${parts.map((p) => p.inner).join(', ')}]`
+      }
+      let expr = ''
+      let idx = 0
+      if (!parts[0].isList) {
+        const leading: string[] = []
+        while (idx < parts.length && !parts[idx].isList) {
+          leading.push(parts[idx].inner)
+          idx += 1
+        }
+        expr = `[${leading.join(', ')}]`
+      } else {
+        expr = wrapReceiverIfNeeded(parts[0].inner)
+        idx = 1
+      }
+      while (idx < parts.length) {
+        if (parts[idx].isList) {
+          expr = `${expr}.append_all(${parts[idx].inner})`
+          idx += 1
+        } else {
+          const chunk: string[] = []
+          while (idx < parts.length && !parts[idx].isList && chunk.length < 4) {
+            chunk.push(parts[idx].inner)
+            idx += 1
+          }
+          expr = `${expr}.append(${chunk.join(', ')})`
+        }
+      }
+      return expr
     }
     case 'conditional': {
       const cond = compileConditionGroupStrict(slot.condition, ctx)
@@ -1728,6 +1789,11 @@ function buildLoopTracePlan(
         break
       case 'record':
         for (const v of Object.values(slot.fields)) {
+          collectSlotDeps(v, outNodes, outInputs, seen)
+        }
+        break
+      case 'list':
+        for (const v of slot.items) {
           collectSlotDeps(v, outNodes, outInputs, seen)
         }
         break

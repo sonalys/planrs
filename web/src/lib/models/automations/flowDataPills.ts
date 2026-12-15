@@ -1100,6 +1100,40 @@ export function valueCreateOptionsForPort(
         keywords: `create new map list transform array items ${listCompact}`,
       })
     }
+    if (expected.item?.type === 'user') {
+      options.push({
+        id: 'create:literal:group',
+        title: 'New group ([user])',
+        detail: 'Reference a workspace group as a list of users',
+        typeLabel: '[user]',
+        fullTypeLabel: '[user]',
+        valueTypeName: 'list',
+        action: {
+          kind: 'value',
+          slotValue: { kind: 'literal', valueType: 'group', value: '' },
+        },
+        keywords:
+          'create new group team role members users list constant literal inline',
+      })
+    }
+    const itemLit = expected.item
+      ? defaultLiteralSpecForType(expected.item)
+      : null
+    if (itemLit) {
+      options.push({
+        id: 'create:literal',
+        title: `New ${itemLit.label} value`,
+        detail: `Create a single ${itemLit.label} block (cast to a list)`,
+        typeLabel: itemLit.label,
+        fullTypeLabel: itemLit.label,
+        valueTypeName: itemLit.typeName,
+        action: {
+          kind: 'value',
+          slotValue: itemLit.slot,
+        },
+        keywords: `create new constant literal single inline value ${itemLit.aliases}`,
+      })
+    }
   } else {
     const lit = defaultLiteralSpecForType(expected)
     if (lit) {

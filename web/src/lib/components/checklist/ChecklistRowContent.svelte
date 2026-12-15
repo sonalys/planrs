@@ -120,6 +120,7 @@
           ariaLabel={row.config.labelName}
           referenceOptions={row.config.linkOptions}
           users={row.config.users}
+          groups={row.config.groups}
           currentUser={row.config.currentUser}
           referenceValueResolver={row.config.resolveReferenceValue}
           referencePropertyValueResolver={row.config

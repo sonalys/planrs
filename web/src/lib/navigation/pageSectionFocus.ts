@@ -53,9 +53,10 @@ export function focusAdjacentPageSection(
   }
   const content =
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
-  const candidates = [
-    ...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR),
-  ]
+  const commentsCard = content.querySelector<HTMLElement>('.comments-card')
+  const candidates = commentsCard
+    ? [...commentsCard.querySelectorAll<HTMLElement>('[data-comment-id]')]
+    : [...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR)]
   const target =
     direction < 0 ? candidates[candidates.length - 1] : candidates[0]
   if (!target) {

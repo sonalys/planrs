@@ -15,6 +15,7 @@ import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
 import {
   type AppRoute,
   cacheRoute,
+  notificationsRouteHash,
   parseRoute,
   profileRouteHash,
   readCachedRoute,
@@ -62,7 +63,7 @@ class RoutingState {
       id: string
       label: string
       icon?: string
-      iconName?: 'trash'
+      iconName?: 'trash' | 'bell'
       documents?: Array<{ id: DocumentId; label: string }>
       onSelect?: () => void
     }> = []
@@ -92,6 +93,23 @@ class RoutingState {
         id: 'trash',
         label: 'Trash',
         iconName: 'trash',
+      })
+      return items
+    }
+    if (coreLifecycle.isNotificationsOpen()) {
+      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
+      if (rootFolder) {
+        items.push({
+          id: `folder:${rootFolder.id}`,
+          label: rootFolder.name,
+          documents: coreLifecycle.getFolderDocuments(rootFolder),
+          onSelect: () => coreLifecycle.openFolder(rootFolder),
+        })
+      }
+      items.push({
+        id: 'notifications',
+        label: 'Notifications',
+        iconName: 'bell',
       })
       return items
     }
@@ -265,6 +283,7 @@ export function currentRouteHash(): string {
     )
   }
   if (coreLifecycle.isTrashOpen()) return trashRouteHash()
+  if (coreLifecycle.isNotificationsOpen()) return notificationsRouteHash()
   if (routingState.profileUserId)
     return profileRouteHash(routingState.profileUserId)
   if (routingState.selectedId) {
@@ -306,6 +325,7 @@ export function pushRoute(
 ): void {
   coreLifecycle.closeSettings()
   coreLifecycle.closeTrash()
+  coreLifecycle.closeNotifications()
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   coreLifecycle.showAutomations(null)
@@ -327,6 +347,7 @@ export function openUserProfile(userId: UserId | null | undefined): void {
   }
   coreLifecycle.closeSettings()
   coreLifecycle.closeTrash()
+  coreLifecycle.closeNotifications()
   if (routingState.selectedId) closeOpenPage()
   routingState.profileUserId = userId
   routingState.focusedSectionKey = null
@@ -378,6 +399,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   if (route.settingsTab) {
     if (!authState.session) return false
     coreLifecycle.closeTrash()
+    coreLifecycle.closeNotifications()
     routingState.profileUserId = null
     routingState.profileReturnHash = null
     coreLifecycle.openSettings(
@@ -390,6 +412,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   coreLifecycle.closeSettings()
   if (route.trash) {
     if (!authState.session) return false
+    coreLifecycle.closeNotifications()
     routingState.profileUserId = null
     routingState.profileReturnHash = null
     coreLifecycle.showAutomations(null)
@@ -397,6 +420,15 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     return true
   }
   coreLifecycle.closeTrash()
+  if (route.notifications) {
+    if (!authState.session) return false
+    routingState.profileUserId = null
+    routingState.profileReturnHash = null
+    coreLifecycle.showAutomations(null)
+    coreLifecycle.openNotifications(false)
+    return true
+  }
+  coreLifecycle.closeNotifications()
   if (!route.automations) coreLifecycle.showAutomations(null)
   if (authState.publicMode && !authState.session) {
     if (route.profileId) {

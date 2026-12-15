@@ -59,6 +59,7 @@ pub enum TraceStepKind {
     Call,
     ForEach,
     Invoke,
+    Notify,
     Write,
 }
 
@@ -79,6 +80,7 @@ impl TraceStepKind {
             "call" => Some(Self::Call),
             "for_each" => Some(Self::ForEach),
             "invoke" => Some(Self::Invoke),
+            "notify" => Some(Self::Notify),
             "write" => Some(Self::Write),
             _ => None,
         }

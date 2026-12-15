@@ -1,7 +1,7 @@
 use rhai::{AST, Dynamic, Engine, ImmutableString, Scope};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::dsl::Type;
 pub const MAX_OPERATIONS: u64 = 100_000;
@@ -43,6 +43,7 @@ thread_local! {
     static BUDGET: Cell<u64> = const { Cell::new(u64::MAX) };
     static LEFT: Cell<u64> = const { Cell::new(MAX_OPERATIONS) };
     static USER_NAMES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+    static GROUP_MEMBERS: RefCell<BTreeMap<String, Vec<String>>> = const { RefCell::new(BTreeMap::new()) };
     static RICH_TEMPLATES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 const OVER_BUDGET: &str = "the run takes too many operations";
@@ -97,6 +98,45 @@ pub fn with_user_names<T>(users: &BTreeMap<String, String>, body: impl FnOnce() 
     }
     let _restore = Restore(USER_NAMES.replace(normalized));
     body()
+}
+pub fn with_group_members<T>(
+    groups: &BTreeMap<String, Vec<String>>,
+    body: impl FnOnce() -> T,
+) -> T {
+    struct Restore(BTreeMap<String, Vec<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GROUP_MEMBERS.replace(std::mem::take(&mut self.0));
+        }
+    }
+    let mut normalized = BTreeMap::new();
+    for (name, ids) in groups {
+        let key = name.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        let mut members = Vec::new();
+        for raw in ids {
+            if let Some(id) = crate::poll_deadline::normalize_uuid(raw)
+                && seen.insert(id.clone())
+            {
+                members.push(id);
+            }
+        }
+        normalized.insert(key, members);
+    }
+    let _restore = Restore(GROUP_MEMBERS.replace(normalized));
+    body()
+}
+pub(crate) fn group_member_ids(name: &str) -> Vec<String> {
+    let normalized = name.trim().to_ascii_lowercase();
+    let key = if normalized == "all" {
+        "member"
+    } else {
+        normalized.as_str()
+    };
+    GROUP_MEMBERS.with_borrow(|groups| groups.get(key).cloned().unwrap_or_default())
 }
 pub(crate) fn with_rich_templates<T>(body: impl FnOnce() -> T) -> T {
     struct Restore(HashMap<String, String>);
@@ -326,7 +366,7 @@ pub fn extract_comment_mention_ids(html: &str) -> Vec<String> {
     if !html.contains(ATTR) {
         return Vec::new();
     }
-    let mut ids = std::collections::BTreeSet::new();
+    let mut ids = BTreeSet::new();
     let mut rest = html;
     while let Some(pos) = rest.find(ATTR) {
         let after = &rest[pos + ATTR.len()..];

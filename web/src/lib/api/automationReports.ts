@@ -16,17 +16,19 @@ export interface LocalChanges {
   automations: string[]
 }
 
-let runsListener: ((runs: string) => void) | null = null
+let runsListener: ((documentId: string, runs: string) => void) | null = null
 let changesListener:
   | ((document: string, changes: LocalChanges) => void)
   | null = null
 
-export function onAutomationRuns(next: (runs: string) => void): void {
+export function onAutomationRuns(
+  next: (documentId: string, runs: string) => void,
+): void {
   runsListener = next
 }
 
-export function reportAutomationRuns(runs: string): void {
-  if (runs !== '[]') runsListener?.(runs)
+export function reportAutomationRuns(documentId: string, runs: string): void {
+  if (runs !== '[]') runsListener?.(documentId, runs)
 }
 
 export function onLocalChanges(

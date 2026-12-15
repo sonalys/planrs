@@ -6,7 +6,11 @@ import type {
   ScheduleBlock,
   ValueType,
 } from './automations'
-import type { NodePosition, RuleTarget } from './rulesDraft'
+import type {
+  NodePosition,
+  NotificationLinkTarget,
+  RuleTarget,
+} from './rulesDraft'
 import {
   type BlockEventPayloadSchema,
   blockTriggerPayloadSchema,
@@ -110,6 +114,7 @@ export type LiteralValueType =
   | 'boolean'
   | 'date'
   | 'user'
+  | 'group'
 
 export const CHECKLIST_ENTRY_TYPE: DslType = {
   type: 'record',
@@ -388,6 +393,10 @@ export type SlotValue =
   | {
       kind: 'record'
       fields: Record<string, SlotValue>
+    }
+  | {
+      kind: 'list'
+      items: SlotValue[]
     }
   | {
       kind: 'conditional'
@@ -710,6 +719,7 @@ export type AddableNodeKind =
   | 'set'
   | 'append'
   | 'call'
+  | 'notify'
 
 interface FlowNodeBase {
   id: string
@@ -830,6 +840,16 @@ export type CallNode = FlowNodeBase & {
   rawXml?: string
 }
 
+export type NotifyNode = FlowNodeBase & {
+  kind: 'notify'
+  title: SlotValue
+  body: SlotValue
+  recipient: SlotValue
+  actionLabel: SlotValue
+  link: SlotValue
+  linkTarget?: NotificationLinkTarget | null
+}
+
 export function pluginDisplayName(
   installationId: string,
   catalog?: PluginCatalog | null,
@@ -854,6 +874,7 @@ export type FlowNode =
   | SetNode
   | AppendNode
   | CallNode
+  | NotifyNode
 
 export interface FlowEdge {
   id: string
@@ -916,6 +937,7 @@ type InsertableStepKind =
   | 'set'
   | 'append'
   | 'call'
+  | 'notify'
 
 export interface InsertableStep {
   id: string

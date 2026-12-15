@@ -570,6 +570,14 @@ function staticSlotValue(slot: SlotValue | undefined): {
     }
     return { hasValue: true, value: out }
   }
+  if (slot.kind === 'list') {
+    const out: unknown[] = []
+    for (const item of slot.items) {
+      const resolved = staticSlotValue(item)
+      if (resolved.hasValue) out.push(resolved.value)
+    }
+    return { hasValue: true, value: out }
+  }
   return { hasValue: false }
 }
 
@@ -590,6 +598,11 @@ function inlineSlotForInputPort(
       const m = /^arg:(\d+)$/.exec(portId)
       return m ? node.args[Number.parseInt(m[1], 10)] : undefined
     }
+    case 'notify':
+      if (portId === 'title') return node.title
+      if (portId === 'body') return node.body
+      if (portId === 'recipient') return node.recipient
+      return undefined
     case 'trigger': {
       const m = /^arg:(\d+)$/.exec(portId)
       const ev = node.events[0]
@@ -816,22 +829,41 @@ export function resolveTraceStepGates(
         fromNode.kind === 'value_source' &&
         fromNode.value?.kind === 'record'
       ) {
-        const fieldEdge = graph.edges.find(
+        const fieldEdges = graph.edges.filter(
           (e) =>
             e.kind === 'data' &&
             e.toNodeId === fromNode.id &&
             e.toPortId === `field:${field}`,
         )
-        if (fieldEdge) {
-          const parent = graph.nodes[fieldEdge.fromNodeId]
+        if (fieldEdges.length === 1) {
+          const parent = graph.nodes[fieldEdges[0].fromNodeId]
           if (parent) {
             return resolvePortOutput(
               parent,
-              fieldEdge.fromPortId,
+              fieldEdges[0].fromPortId,
               upToIndex,
               visited,
             )
           }
+        } else if (fieldEdges.length > 1) {
+          const combined: unknown[] = []
+          let anyResolved = false
+          for (const edge of fieldEdges) {
+            const parent = graph.nodes[edge.fromNodeId]
+            if (!parent) continue
+            const item = resolvePortOutput(
+              parent,
+              edge.fromPortId,
+              upToIndex,
+              visited,
+            )
+            if (item.hasValue) {
+              anyResolved = true
+              if (Array.isArray(item.value)) combined.push(...item.value)
+              else combined.push(item.value)
+            }
+          }
+          if (anyResolved) return { hasValue: true, value: combined }
         }
         return staticSlotValue(fromNode.value.fields[field])
       }
@@ -880,21 +912,45 @@ export function resolveTraceStepGates(
         if (fromNode.value.kind === 'record') {
           const out: Record<string, unknown> = {}
           for (const [k, slot] of Object.entries(fromNode.value.fields)) {
-            const edge = graph.edges.find(
+            const edges = graph.edges.filter(
               (e) =>
                 e.kind === 'data' &&
                 e.toNodeId === fromNode.id &&
                 e.toPortId === `field:${k}`,
             )
-            if (edge && graph.nodes[edge.fromNodeId]) {
+            if (edges.length === 1 && graph.nodes[edges[0].fromNodeId]) {
               const resolved = resolvePortOutput(
-                graph.nodes[edge.fromNodeId],
-                edge.fromPortId,
+                graph.nodes[edges[0].fromNodeId],
+                edges[0].fromPortId,
                 upToIndex,
                 visited,
               )
               if (resolved.hasValue) {
                 out[k] = resolved.value
+                continue
+              }
+            } else if (edges.length > 1) {
+              const combined: unknown[] = []
+              let anyResolved = false
+              for (const edge of edges) {
+                if (!graph.nodes[edge.fromNodeId]) continue
+                const resolved = resolvePortOutput(
+                  graph.nodes[edge.fromNodeId],
+                  edge.fromPortId,
+                  upToIndex,
+                  visited,
+                )
+                if (resolved.hasValue) {
+                  anyResolved = true
+                  if (Array.isArray(resolved.value)) {
+                    combined.push(...resolved.value)
+                  } else {
+                    combined.push(resolved.value)
+                  }
+                }
+              }
+              if (anyResolved) {
+                out[k] = combined
                 continue
               }
             }

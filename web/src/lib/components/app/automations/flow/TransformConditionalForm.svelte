@@ -12,7 +12,10 @@
   } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
   import WiredPortField from './WiredPortField.svelte'
-  import { resolveWiredTransformPort } from './transformFormHelpers'
+  import {
+    resolveWiredTransformPort,
+    resolveWiredTransformPorts,
+  } from './transformFormHelpers'
 
   type ConditionalConfig = Extract<TransformConfig, { kind: 'conditional' }>
 
@@ -71,7 +74,7 @@
     resolveWiredTransformPort(graph, nodeId, 'then', values, catalog),
   )
   const wiredElse = $derived(
-    resolveWiredTransformPort(graph, nodeId, 'else', values, catalog),
+    resolveWiredTransformPorts(graph, nodeId, 'else', values, catalog),
   )
 
   const thenType = $derived<DslType>(
@@ -85,14 +88,21 @@
         ),
   )
   const elseType = $derived<DslType>(
-    wiredElse
-      ? wiredElse.type
+    wiredElse.length === 1
+      ? wiredElse[0].type
       : resolveSlotValueType(
           effectivePortSlot(graph, nodeId, 'else', config.whenFalse),
           graph,
           values,
           catalog,
         ),
+  )
+  const allowMultipleElse = $derived(
+    Boolean(
+      thenType.type === 'list' &&
+        thenType.item &&
+        thenType.item.type !== 'any',
+    ),
   )
 
   const expectedThenType = $derived<DslType | null>(
@@ -161,7 +171,8 @@
   label="Else"
   wired={wiredElse}
   expectedType={expectedElseType}
-  incompatible={Boolean(wiredElse && !branchesCompatible)}
+  multiple={allowMultipleElse}
+  incompatible={wiredElse.length > 0 && !branchesCompatible}
   {disabled}
   {onselectnode}
   {ondisconnect}

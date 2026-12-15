@@ -35,6 +35,16 @@
     newPage,
     pageCreateState,
   } from '@/lib/app/workspace/pageCreate.svelte'
+  import {
+    closeNotificationsPopover,
+    isUnreadNotification,
+    markAllNotificationsRead,
+    markNotificationRead,
+    notificationsState,
+    openNotifications,
+    performNotificationAction,
+    toggleNotificationsPopover,
+  } from '@/lib/app/workspace/notifications.svelte'
   import { openSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
   import {
     beginFolderDrag,
@@ -125,11 +135,15 @@
   publicMode={authState.publicMode}
   renamingFolderId={workspaceTreeState.renamingFolderId}
   renamingPageId={workspaceTreeState.renamingPageId}
-  selectedFolderId={settingsState.settingsOpen || trashState.trashOpen
+  selectedFolderId={settingsState.settingsOpen ||
+  trashState.trashOpen ||
+  notificationsState.pageOpen
     ? null
     : routingState.selectedFolderId}
   selectedFolderIds={sidebarSelectionState.selectedFolderIds}
-  selectedId={settingsState.settingsOpen || trashState.trashOpen
+  selectedId={settingsState.settingsOpen ||
+  trashState.trashOpen ||
+  notificationsState.pageOpen
     ? null
     : routingState.selectedId}
   selectedPageIds={sidebarSelectionState.selectedPageIds}
@@ -219,6 +233,21 @@
   toggleFolderCollapsed={toggleSidebarFolder}
   onCollapseAllFolders={collapseAllSidebarFolders}
   onExpandNextFolderLevel={expandNextSidebarFolderLevel}
+  notificationItems={notificationsState.items}
+  unreadNotificationCount={notificationsState.unreadCount}
+  notificationPopoverOpen={notificationsState.popoverOpen}
+  notificationsPageOpen={notificationsState.pageOpen}
+  notificationsLoading={notificationsState.loading}
+  notificationsError={notificationsState.error}
+  isNotificationUnread={isUnreadNotification}
+  onToggleNotificationsPopover={toggleNotificationsPopover}
+  onCloseNotificationsPopover={closeNotificationsPopover}
+  onSelectNotification={(notification) =>
+    void performNotificationAction(notification)}
+  onMarkNotificationRead={(notification) =>
+    void markNotificationRead(notification)}
+  onMarkAllNotificationsRead={() => void markAllNotificationsRead()}
+  onOpenAllNotifications={() => openNotifications()}
 />
 
 {#if layoutState.mobileSidebarOpen}

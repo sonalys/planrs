@@ -48,7 +48,10 @@
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
           "kind": "sections",
-          "sections": ["properties", "checked"]
+          "sections": [
+            "properties",
+            "checked"
+          ]
         },
         "state_vector": "",
         "type": "subscribe"
@@ -61,7 +64,9 @@
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
           "kind": "sections",
-          "sections": ["Ünïcode"]
+          "sections": [
+            "Ünïcode"
+          ]
         },
         "type": "unsubscribe"
       },
@@ -160,7 +165,10 @@
           "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
           "last_event_id": 0,
           "scope": "sections",
-          "sections": ["properties", "checked"],
+          "sections": [
+            "properties",
+            "checked"
+          ],
           "since": false,
           "type": "subscribed"
         }
@@ -338,7 +346,34 @@
         }
       ],
       "name": "error_without_document"
+    },
+    {
+      "hex": "0c015c0000007b226964223a2230313934623464322d316630302d373030302d383030302d303030303030303030303031222c226b696e64223a226d656e74696f6e222c227469746c65223a22416c696365206d656e74696f6e656420796f75227d015b0000007b226e6f74696669636174696f6e5f6964223a2230313934623464322d316630302d373030302d383030302d303030303030303030303031222c22726561645f6174223a22323032362d31322d31355431323a30303a30305a227d",
+      "messages": [
+        {
+          "notification": {
+            "id": "0194b4d2-1f00-7000-8000-000000000001",
+            "kind": "mention",
+            "title": "Alice mentioned you"
+          },
+          "read_cursor": {
+            "notification_id": "0194b4d2-1f00-7000-8000-000000000001",
+            "read_at": "2026-12-15T12:00:00Z"
+          },
+          "type": "notifications_changed"
+        }
+      ],
+      "name": "notifications_changed"
+    },
+    {
+      "hex": "0c0000",
+      "messages": [
+        {
+          "type": "notifications_changed"
+        }
+      ],
+      "name": "notifications_changed_empty"
     }
   ],
-  "version": 10
+  "version": 11
 }

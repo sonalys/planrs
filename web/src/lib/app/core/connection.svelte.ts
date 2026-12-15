@@ -145,6 +145,8 @@ export const workspace = new WorkspaceClient({
   onFavoritesSynced: (saved) => coreLifecycle.onFavoritesSynced(saved),
   onViewPreferenceSynced: (saved) =>
     coreLifecycle.onViewPreferenceSynced(saved),
+  onNotificationCursorSynced: (cursor) =>
+    coreLifecycle.onNotificationCursorSynced(cursor),
   onTrashRejected: (_id, action, error) => {
     if (/not found/i.test(errorText(error))) return
     showError(
@@ -257,7 +259,8 @@ export async function countUnsentChanges({
     workspace.pendingPropertyPatches() +
     workspace.pendingAppearance() +
     workspace.pendingFavorites() +
-    workspace.pendingViewPreferences()
+    workspace.pendingViewPreferences() +
+    workspace.pendingNotificationCursor()
   )
 }
 

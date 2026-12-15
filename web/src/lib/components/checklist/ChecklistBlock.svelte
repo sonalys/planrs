@@ -38,6 +38,7 @@
     linkOptions: RichTextEditorProps["referenceOptions"];
     currentUser: RichTextEditorProps["currentUser"];
     users: RichTextEditorProps["users"];
+    groups?: RichTextEditorProps["groups"];
     referenceValues: RichTextEditorProps["referenceValues"];
     resolveReferenceValue: NonNullable<
       RichTextEditorProps["referenceValueResolver"]
@@ -111,6 +112,7 @@
     linkOptions: [],
     currentUser: null,
     users: [],
+    groups: [],
     resolveReferenceValue: async () => "",
     resolveReferencePropertyValue: async () => "",
     openDocumentReference: async () => {},
@@ -176,6 +178,7 @@
     rowConfig.linkOptions = props.linkOptions;
     rowConfig.currentUser = props.currentUser;
     rowConfig.users = props.users;
+    rowConfig.groups = props.groups;
     rowConfig.resolveReferenceValue = props.resolveReferenceValue;
     rowConfig.resolveReferencePropertyValue =
       props.resolveReferencePropertyValue;

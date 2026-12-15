@@ -103,9 +103,12 @@
           : ""}
         groups={groupOptions}
         selected={inviteGroupsDraft}
+        lockedGroups={new Set([MEMBER_GROUP])}
         disabled={creatingInvitation}
         onchange={(next) => {
-          inviteGroupsDraft = next;
+          inviteGroupsDraft = next.includes(MEMBER_GROUP)
+            ? next
+            : [MEMBER_GROUP, ...next];
         }}
       />
       <div class="settings-form-grid">

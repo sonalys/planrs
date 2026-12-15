@@ -11,7 +11,7 @@ use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
 use super::ws_session::websocket;
 use crate::{
-    ports::repository::DocumentId,
+    ports::repository::{DocumentId, UserId},
     ports::{self},
 };
 use axum::{
@@ -165,6 +165,7 @@ pub(crate) struct AppState {
     pub(super) awareness: Topics<DocumentId, AwarenessEvent>,
     pub(super) awareness_owners: AwarenessOwners,
     pub(super) access: Topics<String, AccessEvent>,
+    pub(super) notifications: Topics<UserId, super::events::NotificationEvent>,
     pub(super) automation_runs: super::automations::AutomationRunCoordinator,
     pub(crate) cursor_key: planrs_plugins::SecretKey,
 }
@@ -177,6 +178,7 @@ impl AppState {
             awareness: Topics::new(256),
             awareness_owners: AwarenessOwners::default(),
             access: Topics::new(64),
+            notifications: Topics::new(128),
             automation_runs: super::automations::AutomationRunCoordinator::default(),
             cursor_key: planrs_plugins::SecretKey::generate(),
         }

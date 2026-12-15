@@ -49,7 +49,10 @@ import {
   connectionState,
   flushWorkspaceQueues,
 } from '@/lib/app/core/connection.svelte'
-import { automationUserNames } from '@/lib/app/core/automationUsers'
+import {
+  automationGroupMembers,
+  automationUserNames,
+} from '@/lib/app/core/automationUsers'
 import {
   applySubscriptionActivity,
   documentsState,
@@ -295,6 +298,7 @@ function resetPage(
         : null,
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+    nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
     pageDocumentState.crdt = nextDocument
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
@@ -572,6 +576,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
         : null,
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+    nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
     pageDocumentState.crdt = nextDocument
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
@@ -736,6 +741,7 @@ export function writePageBlocksOutcome(
   const updates: Uint8Array[] = []
   let refused: unknown = null
   document.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+  document.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
   try {
     write(document, (update) => {
       if (!addsNothing(update)) updates.push(update)
@@ -803,8 +809,8 @@ export function reportPageAutomations(): void {
   if (crdt && takeAutomationTracesChanged(crdt)) {
     pageDocumentState.tracesVersion += 1
   }
-  announceAutomationRuns(crdt?.takeAutomationRuns())
   const pageId = routingState.selectedId
+  if (pageId) announceAutomationRuns(pageId, crdt?.takeAutomationRuns())
   const changes = crdt?.takeLocalChanges()
   if (pageId && changes) reportLocalChanges(pageId, changes)
 }

@@ -97,6 +97,11 @@ export function replaceDirectoryUser(
       ? {
           id: updated.id,
           username: updated.username,
+          ...(updated.groups !== undefined
+            ? { groups: updated.groups }
+            : user.groups !== undefined
+              ? { groups: user.groups }
+              : {}),
           ...updatedProfile(updated, user),
         }
       : user,
@@ -158,10 +163,84 @@ export function memberMatchesQuery(user: NamedMember, query: string): boolean {
   )
 }
 
+const GROUP_MENTION_PREFIX = 'group:'
+
+function isGroupMentionId(id: string): boolean {
+  return (
+    id.startsWith(GROUP_MENTION_PREFIX) &&
+    id.length > GROUP_MENTION_PREFIX.length
+  )
+}
+
+export function groupNameFromMentionId(id: string): string | null {
+  if (!isGroupMentionId(id)) return null
+  const name = id.slice(GROUP_MENTION_PREFIX.length).trim()
+  return name === '' ? null : name
+}
+
+const ALL_GROUP_ALIAS = 'all'
+
+function canonicalGroupName(name: string): string {
+  const normalized = name.trim().toLowerCase()
+  return normalized === ALL_GROUP_ALIAS ? MEMBER_GROUP : normalized
+}
+
+export function groupMentionId(groupName: string): string {
+  return `${GROUP_MENTION_PREFIX}${canonicalGroupName(groupName)}`
+}
+
+export function isSelfOrMemberGroupMention(
+  mentionId: string,
+  currentUser: MentionUser | null | undefined,
+  users: readonly MentionUser[] = [],
+): boolean {
+  if (!mentionId || !currentUser?.id) return false
+  if (mentionId === currentUser.id) return true
+  const groupName = groupNameFromMentionId(mentionId)
+  if (!groupName) return false
+  const needle = canonicalGroupName(groupName)
+  if (needle === MEMBER_GROUP) return true
+  const groups =
+    currentUser.groups && currentUser.groups.length > 0
+      ? currentUser.groups
+      : (users.find((user) => user.id === currentUser.id)?.groups ?? [])
+  return groups.some((group) => group.trim().toLowerCase() === needle)
+}
+
+export function groupMentionMembers(
+  groupName: string,
+  users: readonly MentionUser[],
+): MentionUser[] {
+  const needle = canonicalGroupName(groupName)
+  if (!needle) return []
+  const byId = new Map<string, MentionUser>()
+  for (const user of users) {
+    if (
+      needle === MEMBER_GROUP ||
+      (user.groups ?? []).some((group) => group.trim().toLowerCase() === needle)
+    ) {
+      if (!byId.has(user.id)) byId.set(user.id, user)
+    }
+  }
+  return [...byId.values()].sort((left, right) =>
+    memberDisplayName(left).localeCompare(memberDisplayName(right)),
+  )
+}
+
 export interface MentionUser extends MemberProfile {
   id: UserId
   username: string
+  groups?: readonly string[]
 }
+
+export interface MentionGroup {
+  name: string
+  builtin?: boolean
+}
+
+export type MentionOption =
+  | { kind: 'user'; user: MentionUser }
+  | { kind: 'group'; name: string; memberCount: number }
 
 export function userMentionOptions<User extends MentionUser>(
   users: readonly User[],
@@ -184,6 +263,71 @@ export function userMentionOptions<User extends MentionUser>(
     ].slice(0, 8)
   }
   return found.slice(0, 8)
+}
+
+export function mentionOptions(
+  users: readonly MentionUser[],
+  groups: readonly MentionGroup[],
+  query: string,
+  currentUser: MentionUser | null,
+): MentionOption[] {
+  const text = query.trim().toLowerCase()
+  const userItems: MentionOption[] = userMentionOptions(
+    users,
+    query,
+    currentUser,
+  ).map((user) => ({ kind: 'user', user }))
+  if (groups.length === 0) return userItems
+  const seen = new Set<string>()
+  const counts = new Map<string, number>()
+  const uniqueUsers = new Set<string>()
+  for (const user of users) {
+    uniqueUsers.add(user.id)
+    for (const group of user.groups ?? []) {
+      const normalized = group.trim().toLowerCase()
+      if (normalized) counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
+    }
+  }
+  counts.set(MEMBER_GROUP, uniqueUsers.size)
+  const groupItems: MentionOption[] = []
+  for (const group of groups) {
+    const name = group.name.trim().toLowerCase()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    const matchesAlias =
+      name === MEMBER_GROUP && text !== '' && ALL_GROUP_ALIAS.includes(text)
+    if (
+      text === '' ||
+      name.includes(text) ||
+      groupLabel(name).toLowerCase().includes(text) ||
+      matchesAlias
+    ) {
+      groupItems.push({
+        kind: 'group',
+        name,
+        memberCount: counts.get(name) ?? 0,
+      })
+    }
+  }
+  const allAliasMatch =
+    text !== '' && ALL_GROUP_ALIAS.startsWith(text) && text.length >= 2
+  groupItems.sort((a, b) => {
+    if (a.kind !== 'group' || b.kind !== 'group') return 0
+    if (allAliasMatch) {
+      if (a.name === MEMBER_GROUP) return -1
+      if (b.name === MEMBER_GROUP) return 1
+    }
+    return a.name.localeCompare(b.name)
+  })
+  const limitedGroups = groupItems.slice(0, 6)
+  if (
+    text === ALL_GROUP_ALIAS &&
+    limitedGroups[0]?.kind === 'group' &&
+    limitedGroups[0].name === MEMBER_GROUP
+  ) {
+    return [limitedGroups[0], ...userItems, ...limitedGroups.slice(1)]
+  }
+  return [...userItems, ...limitedGroups]
 }
 
 export function userInitial(user: NamedMember): string {

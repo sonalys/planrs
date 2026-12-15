@@ -8,8 +8,8 @@ pub use flow::{
 };
 pub use rules_storage::{
     ConditionExpr, FUNCTIONS_FIELD, MAX_ACTION_DEPTH, MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS,
-    MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, RULES_FIELD, Rule, RuleAction, RuleFunction, Target,
-    TraceMeta, Unread, has_rules,
+    MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, NotificationLink, RULES_FIELD, Rule, RuleAction,
+    RuleFunction, Target, TraceMeta, Unread, has_rules,
 };
 pub(crate) use rules_storage::{read_rules, trace_meta_holds_nul};
 

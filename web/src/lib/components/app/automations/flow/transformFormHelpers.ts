@@ -8,7 +8,7 @@ import {
   type FlowGraph,
   type FlowNode,
   fieldTypeOnListOrRecord,
-  incomingDataEdge,
+  incomingDataEdges,
   isLoopContainerNode,
   loopContainerItemName,
   mapListDefaultLabel,
@@ -52,6 +52,67 @@ export function listQueryPlugins(
     .filter((p) => p.queries.length > 0)
 }
 
+export function resolveWiredTransformPorts(
+  graph: FlowGraph,
+  nodeId: string,
+  portId: string,
+  values: ExpressionValues,
+  catalog: PluginCatalog | null,
+): WiredPortInfo[] {
+  const edges = incomingDataEdges(graph, nodeId, portId)
+  const out: WiredPortInfo[] = []
+  for (const edge of edges) {
+    const fromNode = graph.nodes[edge.fromNodeId]
+    if (!fromNode) continue
+    const slot = edgeSourceSlot(graph, edge)
+    const outType =
+      resolvePortOutputType(fromNode, edge.fromPortId, graph, values, catalog) ??
+      (slot
+        ? resolveSlotValueType(slot, graph, values, catalog)
+        : { type: 'any' as const })
+    let label: string
+    if (fromNode.kind === 'value_source') {
+      label = valueSourceDisplayLabel(fromNode, values, graph)
+    } else if (fromNode.kind === 'transform') {
+      label =
+        fromNode.label?.trim() ||
+        transformDefaultLabel(fromNode, values, graph, undefined, catalog)
+    } else if (isLoopContainerNode(fromNode)) {
+      label = mapListDefaultLabel(fromNode, values, graph)
+    } else if (fromNode.kind === 'map_input') {
+      const parent = graph.nodes[fromNode.parentLoopId]
+      const pass = isLoopContainerNode(parent)
+        ? (parent.passInputs ?? []).find((p) => p.id === fromNode.inputId)
+        : undefined
+      label = pass?.key.trim() || fromNode.inputId
+    } else if (fromNode.kind === 'loop_start') {
+      const parent = graph.nodes[fromNode.parentLoopId]
+      const itemName = isLoopContainerNode(parent)
+        ? loopContainerItemName(parent)
+        : 'item'
+      label =
+        slot && slot.kind === 'ref'
+          ? slotShortSummary(slot, values, graph)
+          : itemName
+    } else if (fromNode.kind === 'call') {
+      label =
+        fromNode.as.trim() ||
+        `${pluginDisplayName(fromNode.pluginInstallationId, catalog)}.${fromNode.functionName}`
+    } else if (slot) {
+      label = slotShortSummary(slot, values, graph)
+    } else {
+      label = edge.fromNodeId
+    }
+    out.push({
+      edgeId: edge.id,
+      fromNodeId: edge.fromNodeId,
+      label,
+      type: outType,
+    })
+  }
+  return out
+}
+
 export function resolveWiredTransformPort(
   graph: FlowGraph,
   nodeId: string,
@@ -59,55 +120,10 @@ export function resolveWiredTransformPort(
   values: ExpressionValues,
   catalog: PluginCatalog | null,
 ): WiredPortInfo | null {
-  const edge = incomingDataEdge(graph, nodeId, portId)
-  if (!edge) return null
-  const fromNode = graph.nodes[edge.fromNodeId]
-  if (!fromNode) return null
-  const slot = edgeSourceSlot(graph, edge)
-  const outType =
-    resolvePortOutputType(fromNode, edge.fromPortId, graph, values, catalog) ??
-    (slot
-      ? resolveSlotValueType(slot, graph, values, catalog)
-      : { type: 'any' as const })
-  let label: string
-  if (fromNode.kind === 'value_source') {
-    label = valueSourceDisplayLabel(fromNode, values, graph)
-  } else if (fromNode.kind === 'transform') {
-    label =
-      fromNode.label?.trim() ||
-      transformDefaultLabel(fromNode, values, graph, undefined, catalog)
-  } else if (isLoopContainerNode(fromNode)) {
-    label = mapListDefaultLabel(fromNode, values, graph)
-  } else if (fromNode.kind === 'map_input') {
-    const parent = graph.nodes[fromNode.parentLoopId]
-    const pass = isLoopContainerNode(parent)
-      ? (parent.passInputs ?? []).find((p) => p.id === fromNode.inputId)
-      : undefined
-    label = pass?.key.trim() || fromNode.inputId
-  } else if (fromNode.kind === 'loop_start') {
-    const parent = graph.nodes[fromNode.parentLoopId]
-    const itemName = isLoopContainerNode(parent)
-      ? loopContainerItemName(parent)
-      : 'item'
-    label =
-      slot && slot.kind === 'ref'
-        ? slotShortSummary(slot, values, graph)
-        : itemName
-  } else if (fromNode.kind === 'call') {
-    label =
-      fromNode.as.trim() ||
-      `${pluginDisplayName(fromNode.pluginInstallationId, catalog)}.${fromNode.functionName}`
-  } else if (slot) {
-    label = slotShortSummary(slot, values, graph)
-  } else {
-    label = edge.fromNodeId
-  }
-  return {
-    edgeId: edge.id,
-    fromNodeId: edge.fromNodeId,
-    label,
-    type: outType,
-  }
+  return (
+    resolveWiredTransformPorts(graph, nodeId, portId, values, catalog)[0] ??
+    null
+  )
 }
 
 export function fieldsOfTransformSource(

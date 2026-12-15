@@ -61,6 +61,12 @@ export interface StoredFlowGraph {
   edges: StoredFlowEdge[]
 }
 
+export interface NotificationLinkTarget {
+  $ref: string
+  section?: string
+  property?: string
+}
+
 export type RuleTarget =
   | Readonly<Record<string, string>>
   | { item: { field: string } }
@@ -90,6 +96,15 @@ export type RuleActionDraft =
       trace?: TraceMeta
     }
   | { kind: 'invoke'; function: string; trace?: TraceMeta }
+  | {
+      kind: 'notify'
+      title: string
+      body?: string
+      recipient?: string
+      action_label?: string
+      link?: string | NotificationLinkTarget
+      trace?: TraceMeta
+    }
 
 export interface RuleFunctionDraft {
   name: string
@@ -137,6 +152,7 @@ export function newAction(kind: RuleActionDraft['kind']): RuleActionDraft {
   if (kind === 'call') return { kind, value: '', as: '' }
   if (kind === 'if') return { kind, condition: '', actions: [] }
   if (kind === 'invoke') return { kind, function: '' }
+  if (kind === 'notify') return { kind, title: '' }
   return { kind, target: null, value: '' }
 }
 
@@ -248,6 +264,25 @@ function storedTarget(target: RuleTarget | null): unknown {
   return 'item' in target ? target : { value: target }
 }
 
+function notificationLinkTargetOf(raw: unknown): NotificationLinkTarget | null {
+  if (!isRecord(raw)) return null
+  const ref = typeof raw.$ref === 'string' ? raw.$ref.trim() : ''
+  if (ref === '') return null
+  const section =
+    typeof raw.section === 'string' && raw.section.trim() !== ''
+      ? raw.section.trim()
+      : undefined
+  const property =
+    typeof raw.property === 'string' && raw.property.trim() !== ''
+      ? raw.property.trim()
+      : undefined
+  return {
+    $ref: ref,
+    ...(section ? { section } : {}),
+    ...(property ? { property } : {}),
+  }
+}
+
 function actionOf(stored: unknown): RuleActionDraft | null {
   if (!isRecord(stored)) return null
   const trace = sanitizeTraceMeta(stored.trace)
@@ -299,6 +334,29 @@ function actionOf(stored: unknown): RuleActionDraft | null {
     return {
       kind: 'invoke',
       function: stored.function,
+      ...traceField,
+    }
+  }
+  if (stored.kind === 'notify') {
+    const body = fieldXml(stored.body)
+    const recipient = fieldXml(stored.recipient)
+    const actionLabel = fieldXml(stored.action_label)
+    const linkExpr = typeof stored.link === 'string' ? fieldXml(stored.link) : ''
+    const linkTarget =
+      typeof stored.link === 'string'
+        ? null
+        : notificationLinkTargetOf(stored.link)
+    return {
+      kind: 'notify',
+      title: fieldXml(stored.title),
+      ...(body !== '' ? { body } : {}),
+      ...(recipient !== '' ? { recipient } : {}),
+      ...(actionLabel !== '' ? { action_label: actionLabel } : {}),
+      ...(linkExpr !== ''
+        ? { link: linkExpr }
+        : linkTarget
+          ? { link: linkTarget }
+          : {}),
       ...traceField,
     }
   }
@@ -584,6 +642,29 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
       ...traceField,
     }
   }
+  if (action.kind === 'notify') {
+    const linkStored =
+      typeof action.link === 'string'
+        ? action.link !== ''
+          ? storedXml(action.link)
+          : undefined
+        : (notificationLinkTargetOf(action.link) ?? undefined)
+    return {
+      kind: 'notify',
+      title: storedXml(action.title),
+      ...(action.body && action.body !== ''
+        ? { body: storedXml(action.body) }
+        : {}),
+      ...(action.recipient && action.recipient !== ''
+        ? { recipient: storedXml(action.recipient) }
+        : {}),
+      ...(action.action_label && action.action_label !== ''
+        ? { action_label: storedXml(action.action_label) }
+        : {}),
+      ...(linkStored !== undefined ? { link: linkStored } : {}),
+      ...traceField,
+    }
+  }
   return {
     kind: action.kind,
     target: storedTarget(action.target),
@@ -658,7 +739,7 @@ function targeted(
     if (action.kind === 'let') return [action]
     if (action.kind === 'for_each')
       return [{ ...action, actions: targeted(action.actions, keptFunctions) }]
-    if (action.kind === 'call') return [action]
+    if (action.kind === 'call' || action.kind === 'notify') return [action]
     if (action.kind === 'invoke') {
       return !keptFunctions || keptFunctions.has(action.function)
         ? [action]
@@ -727,7 +808,7 @@ export function untargeted(
     if (action.kind === 'let') return false
     if (action.kind === 'for_each')
       return action.actions.some((a) => missing(a, visitedFns))
-    if (action.kind === 'call') return false
+    if (action.kind === 'call' || action.kind === 'notify') return false
     if (action.kind === 'if') {
       return (
         action.actions.some((a) => missing(a, visitedFns)) ||

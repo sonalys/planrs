@@ -15,7 +15,10 @@
     resolveSlotValueType,
   } from '@/lib/models/automations/flowGraph'
   import WiredPortField from './WiredPortField.svelte'
-  import { resolveWiredTransformPort } from './transformFormHelpers'
+  import {
+    resolveWiredTransformPort,
+    resolveWiredTransformPorts,
+  } from './transformFormHelpers'
 
   interface Props {
     node: ConditionNode
@@ -45,7 +48,7 @@
   const row = $derived(node.row)
 
   const leftWired = $derived(resolveWiredTransformPort(graph, node.id, 'left', values, catalog))
-  const rightWired = $derived(resolveWiredTransformPort(graph, node.id, 'right', values, catalog))
+  const rightWired = $derived(resolveWiredTransformPorts(graph, node.id, 'right', values, catalog))
 
   function rightExpectedType(leftType: DslType, op: ConditionOperator): DslType | null {
     const spec = operatorSpec(op, leftType)
@@ -89,8 +92,10 @@
         onchange={(v) => {
           const nextOp = v as ConditionOperator
           const nextSpec = operatorSpec(nextOp, leftType)
-          if (!nextSpec.takesRight && rightWired && ondisconnect) {
-            ondisconnect(rightWired.edgeId)
+          if (!nextSpec.takesRight && rightWired.length > 0 && ondisconnect) {
+            for (const item of rightWired) {
+              ondisconnect(item.edgeId)
+            }
           }
           onchange({
             ...row,
@@ -102,12 +107,18 @@
       />
     </div>
 
-    {#if spec.takesRight || rightWired}
+    {#if spec.takesRight || rightWired.length > 0}
+      {@const allowMultipleRight = Boolean(
+        rightExpected?.type === 'list' &&
+          rightExpected.item &&
+          rightExpected.item.type !== 'any',
+      )}
       <WiredPortField
         label="Compare to"
         wired={rightWired}
         expectedType={rightExpected}
-        incompatible={Boolean(rightWired && !isTypeCompatible(rightWired.type, rightExpected))}
+        multiple={allowMultipleRight}
+        isItemIncompatible={(item) => !isTypeCompatible(item.type, rightExpected)}
         {disabled}
         buttonLabel={rightExpected?.type === 'record'
           ? 'Connect or create item'

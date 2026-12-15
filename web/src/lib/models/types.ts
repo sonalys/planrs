@@ -202,6 +202,7 @@ export interface CreatedInvitation {
 export interface UserDirectoryEntry extends MemberProfile {
   id: UserId
   username: string
+  groups?: readonly string[]
 }
 
 export interface ActivityPerson {

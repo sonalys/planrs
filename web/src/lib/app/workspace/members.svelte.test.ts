@@ -95,6 +95,7 @@ describe('createGroup', () => {
     ['Editors', 'Use lowercase letters, numbers, hyphens, and underscores.'],
     ['two words', 'Use lowercase letters, numbers, hyphens, and underscores.'],
     ['public', 'The name public is reserved.'],
+    ['all', 'The name all is reserved.'],
     ['editors', 'Group already exists.'],
   ])('refuses %j without asking the server', async (name, reason) => {
     await expect(createGroup(name)).resolves.toBe(false)

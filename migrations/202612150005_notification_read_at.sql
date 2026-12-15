@@ -1,0 +1,2 @@
+ALTER TABLE user_notifications
+    ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;

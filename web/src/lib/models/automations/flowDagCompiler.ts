@@ -162,6 +162,73 @@ function compileActionNode(
       )
       return { kind: 'call', value: xml, as: call.as, trace }
     }
+    case 'notify': {
+      const titleSlot = effectivePortSlot(graph, node.id, 'title', node.title)
+      const bodySlot = effectivePortSlot(graph, node.id, 'body', node.body)
+      const recipientSlot = effectivePortSlot(
+        graph,
+        node.id,
+        'recipient',
+        node.recipient,
+      )
+      const actionLabelSlot = effectivePortSlot(
+        graph,
+        node.id,
+        'action_label',
+        node.actionLabel,
+      )
+      const linkSlot = effectivePortSlot(graph, node.id, 'link', node.link)
+      const title = compileSlotToXml(
+        titleSlot,
+        graph,
+        catalog,
+        values,
+        boundNodeIds,
+      )
+      const body =
+        bodySlot.kind === 'empty'
+          ? ''
+          : compileSlotToXml(bodySlot, graph, catalog, values, boundNodeIds)
+      const recipient =
+        recipientSlot.kind === 'empty'
+          ? ''
+          : compileSlotToXml(
+              recipientSlot,
+              graph,
+              catalog,
+              values,
+              boundNodeIds,
+            )
+      const actionLabel =
+        actionLabelSlot.kind === 'empty'
+          ? ''
+          : compileSlotToXml(
+              actionLabelSlot,
+              graph,
+              catalog,
+              values,
+              boundNodeIds,
+            )
+      const linkExpr =
+        linkSlot.kind === 'empty'
+          ? ''
+          : compileSlotToXml(linkSlot, graph, catalog, values, boundNodeIds)
+      const linkTarget =
+        linkExpr === '' && node.linkTarget?.$ref ? node.linkTarget : null
+      return {
+        kind: 'notify',
+        title,
+        ...(body !== '' ? { body } : {}),
+        ...(recipient !== '' ? { recipient } : {}),
+        ...(actionLabel !== '' ? { action_label: actionLabel } : {}),
+        ...(linkExpr !== ''
+          ? { link: linkExpr }
+          : linkTarget
+            ? { link: linkTarget }
+            : {}),
+        trace,
+      }
+    }
     default:
       return null
   }
@@ -177,6 +244,7 @@ function isTopLevelAction(
     node.kind === 'set' ||
     node.kind === 'append' ||
     node.kind === 'call' ||
+    node.kind === 'notify' ||
     isReferenceWriteGate(graph, node, values)
   )
 }
@@ -210,6 +278,10 @@ function collectSlotTransformIds(
   } else if (slot.kind === 'record') {
     for (const val of Object.values(slot.fields)) {
       collectSlotTransformIds(val, out)
+    }
+  } else if (slot.kind === 'list') {
+    for (const item of slot.items) {
+      collectSlotTransformIds(item, out)
     }
   } else if (slot.kind === 'conditional') {
     for (const row of slot.condition.rows) {
@@ -296,6 +368,11 @@ function collectInlineTransformIdsOfNode(node: FlowNode): string[] {
       break
     case 'call':
       for (const arg of node.args) collectSlotTransformIds(arg, out)
+      break
+    case 'notify':
+      collectSlotTransformIds(node.title, out)
+      collectSlotTransformIds(node.body, out)
+      collectSlotTransformIds(node.recipient, out)
       break
     default:
       break
@@ -614,6 +691,14 @@ function irMentionsIdent(items: readonly IrAction[], ident: string): boolean {
           item.action.kind === 'let'
         ) {
           return re.test(item.action.value)
+        }
+        if (item.action.kind === 'notify') {
+          return (
+            re.test(item.action.title) ||
+            (item.action.body !== undefined && re.test(item.action.body)) ||
+            (item.action.recipient !== undefined &&
+              re.test(item.action.recipient))
+          )
         }
         return false
       }
@@ -1151,6 +1236,62 @@ function compileRulesModeDag(
       }
     }
   }
+  const isUnconditionalStep = (node: FlowNode | undefined): boolean =>
+    Boolean(
+      node &&
+        !node.parentLoopId &&
+        (isCausalOperationNode(node) ||
+          isTopLevelAction(graph, node, ctx.values)) &&
+        directPureGuardEntries(graph, node.id).length === 0,
+    )
+  const unconditionalReach = (startId: string): Set<string> => {
+    const visited = new Set<string>()
+    const queue = [startId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const e of effectiveCtrlOut.get(cur) ?? []) {
+        if (e.fromPortId === 'else') continue
+        if (visited.has(e.toNodeId)) continue
+        const target = graph.nodes[e.toNodeId]
+        if (!isUnconditionalStep(target)) continue
+        visited.add(e.toNodeId)
+        queue.push(e.toNodeId)
+      }
+    }
+    return visited
+  }
+  const effectiveCtrlIn = new Map<
+    string,
+    Array<{ fromNodeId: string; fromPortId: string }>
+  >()
+  for (const [fromId, list] of effectiveCtrlOut.entries()) {
+    for (const e of list) {
+      const inList = effectiveCtrlIn.get(e.toNodeId) ?? []
+      inList.push({ fromNodeId: fromId, fromPortId: e.fromPortId })
+      effectiveCtrlIn.set(e.toNodeId, inList)
+    }
+  }
+  for (const [toId, inList] of effectiveCtrlIn.entries()) {
+    if (inList.length < 2) continue
+    for (const u of inList) {
+      if (u.fromPortId === 'else') continue
+      if (!isUnconditionalStep(graph.nodes[u.fromNodeId])) continue
+      const reach = unconditionalReach(u.fromNodeId)
+      const dominated = inList.some(
+        (v) => v.fromNodeId !== u.fromNodeId && reach.has(v.fromNodeId),
+      )
+      if (!dominated) continue
+      const outList = effectiveCtrlOut.get(u.fromNodeId)
+      if (outList) {
+        const filtered = outList.filter(
+          (e) => !(e.toNodeId === toId && e.fromPortId === u.fromPortId),
+        )
+        if (filtered.length > 0) effectiveCtrlOut.set(u.fromNodeId, filtered)
+        else effectiveCtrlOut.delete(u.fromNodeId)
+      }
+    }
+  }
   const isSingleInputNotFrom = (gateId: string, condId: string): boolean => {
     const gate = graph.nodes[gateId]
     if (gate?.kind !== 'logic_gate' || gate.op !== 'not') return false
@@ -1288,8 +1429,95 @@ function compileRulesModeDag(
       visitReachable(rootId)
     }
   })
+  const incomingScopeSources = new Map<
+    string,
+    Array<
+      | { kind: 'fixed'; scope: string }
+      | { kind: 'from_node'; nodeId: string; branch: string }
+    >
+  >()
+  const pushScopeSource = (
+    toId: string,
+    src:
+      | { kind: 'fixed'; scope: string }
+      | { kind: 'from_node'; nodeId: string; branch: string },
+  ): void => {
+    const list = incomingScopeSources.get(toId) ?? []
+    list.push(src)
+    incomingScopeSources.set(toId, list)
+  }
+  entryGroups.forEach((group, gIdx) => {
+    for (const rootId of group.rootTargets) {
+      pushScopeSource(rootId, { kind: 'fixed', scope: `group:${gIdx}` })
+    }
+  })
+  for (const nodeId of discoveryOrder) {
+    for (const child of flowChildrenOf(nodeId)) {
+      pushScopeSource(child.toNodeId, {
+        kind: 'from_node',
+        nodeId,
+        branch: child.branch,
+      })
+    }
+  }
+  const nodeScope = new Map<string, string | null>()
+  const childScopeOf = (fromId: string, branch: string): string | null => {
+    const node = graph.nodes[fromId]
+    if (!node) return null
+    if (node.kind === 'condition') return `cond:${fromId}:${branch}`
+    if (node.kind === 'logic_gate') return `gate:${fromId}`
+    if (directPureGuardEntries(graph, fromId).length > 0) {
+      return `pure:${fromId}`
+    }
+    return nodeScope.get(fromId) ?? null
+  }
+  for (let pass = 0; pass <= discoveryOrder.length + 1; pass += 1) {
+    let changed = false
+    for (const id of discoveryOrder) {
+      const sources = incomingScopeSources.get(id)
+      let nextScope: string | null = null
+      if (sources && sources.length > 0) {
+        let uniform: string | null = null
+        let mismatch = false
+        for (const src of sources) {
+          const s =
+            src.kind === 'fixed'
+              ? src.scope
+              : childScopeOf(src.nodeId, src.branch)
+          if (s === null) {
+            mismatch = true
+            break
+          }
+          if (uniform === null) uniform = s
+          else if (uniform !== s) {
+            mismatch = true
+            break
+          }
+        }
+        nextScope = mismatch ? null : uniform
+      }
+      if (nodeScope.get(id) !== nextScope) {
+        nodeScope.set(id, nextScope)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+  const inScopeMergeNodes = new Set<string>()
+  for (const id of discoveryOrder) {
+    if (
+      (entryEdgeCount.get(id) ?? 0) > 1 &&
+      nodeScope.get(id) !== null &&
+      hasReachableAction(id)
+    ) {
+      inScopeMergeNodes.add(id)
+    }
+  }
   const candidateEntries = discoveryOrder.filter(
-    (id) => (entryEdgeCount.get(id) ?? 0) > 1 && hasReachableAction(id),
+    (id) =>
+      (entryEdgeCount.get(id) ?? 0) > 1 &&
+      hasReachableAction(id) &&
+      !inScopeMergeNodes.has(id),
   )
   const calleeFirstEntries: string[] = []
   const candidateSet = new Set(candidateEntries)
@@ -1403,7 +1631,166 @@ function compileRulesModeDag(
     pathStack: ReadonlySet<string>,
     activeGuards: ReadonlySet<string> = new Set(),
     boundNodeIds: ReadonlyMap<string, string> = new Map(),
+    scopeId: string | null = null,
   ): IrAction[] => {
+    if (scopeId !== null) {
+      const waveSet = new Set<string>()
+      const queue: string[] = []
+      const directOutside: string[] = []
+      let hasInScopeMerge = false
+      for (const tid of targetIds) {
+        if (
+          !pathStack.has(tid) &&
+          !extractedFnByNodeId.has(tid) &&
+          nodeScope.get(tid) === scopeId
+        ) {
+          if (!waveSet.has(tid)) {
+            waveSet.add(tid)
+            queue.push(tid)
+            if (inScopeMergeNodes.has(tid)) hasInScopeMerge = true
+          }
+        } else {
+          directOutside.push(tid)
+        }
+      }
+      while (queue.length > 0) {
+        const cur = queue.shift()
+        if (cur === undefined) break
+        const node = graph.nodes[cur]
+        if (!isUnconditionalStep(node)) continue
+        for (const e of effectiveCtrlOut.get(cur) ?? []) {
+          const nxt = e.toNodeId
+          if (
+            pathStack.has(nxt) ||
+            extractedFnByNodeId.has(nxt) ||
+            nodeScope.get(nxt) !== scopeId
+          ) {
+            continue
+          }
+          if (!waveSet.has(nxt)) {
+            waveSet.add(nxt)
+            queue.push(nxt)
+            if (inScopeMergeNodes.has(nxt)) hasInScopeMerge = true
+          }
+        }
+      }
+      if (hasInScopeMerge) {
+        const orderedWave = topoSortNodeIds(
+          [...waveSet].sort(compareNodeIds),
+          graph,
+        )
+        const waveBound = new Map(boundNodeIds)
+        const wavePath = new Set(pathStack)
+        const out: IrAction[] = []
+        for (const nid of orderedWave) {
+          if (!hasReachableAction(nid)) continue
+          wavePath.add(nid)
+          const node = graph.nodes[nid]
+          if (!node || node.parentLoopId) continue
+          if (isUnconditionalStep(node) && isCausalOperationNode(node)) {
+            const pqInfo = collectConsumedPluginQueryGuards(graph, nid)
+            const ownPure = mergeDistinctGuards([], pqInfo.guards, activeGuards)
+            const nextActive = new Set(activeGuards)
+            addActiveGuards(nextActive, ownPure)
+            const alreadyBound = waveBound.has(nid)
+            const valueXml = alreadyBound
+              ? ''
+              : compileCausalNodeToXml(node, {
+                  ...ctx,
+                  boundNodeIds: waveBound,
+                })
+            if (!alreadyBound && valueXml !== '') {
+              const letName = letBindingNameForNode(nid, waveBound)
+              waveBound.set(nid, letName)
+              const letItem: IrAction = {
+                kind: 'let',
+                as: letName,
+                valueXml,
+                nodeId: nid,
+                trace: traceMetaForNode(node, graph, ctx.values, ctx.catalog),
+                extraActiveIds: [nid, ...pqInfo.pqIds],
+              }
+              out.push(
+                ...wrapPureGuards(
+                  ownPure,
+                  [letItem],
+                  nid,
+                  [nid, ...pqInfo.pqIds],
+                  waveBound,
+                ),
+              )
+            }
+            const outsideNext = (effectiveCtrlOut.get(nid) ?? [])
+              .map((e) => e.toNodeId)
+              .filter((toId) => !waveSet.has(toId))
+            for (const toId of outsideNext) {
+              out.push(
+                ...compileFlowNode(toId, true, wavePath, nextActive, waveBound),
+              )
+            }
+          } else if (
+            isUnconditionalStep(node) &&
+            isTopLevelAction(graph, node, ctx.values)
+          ) {
+            const pqInfo = collectConsumedPluginQueryGuards(graph, nid)
+            const ownPure = mergeDistinctGuards([], pqInfo.guards, activeGuards)
+            const nextActive = new Set(activeGuards)
+            addActiveGuards(nextActive, ownPure)
+            const compiled = compileActionNode(
+              node,
+              graph,
+              ctx.values,
+              ctx.catalog,
+              new Set(),
+              waveBound,
+            )
+            if (compiled) {
+              const { writeNodeIds, callNodeIds } =
+                collectActionWriteAndCallIds(graph, node, ctx.values)
+              const actionItem: IrAction = {
+                kind: 'action',
+                action: compiled,
+                nodeId: nid,
+                extraActiveIds: [nid, ...pqInfo.pqIds],
+                writeNodeIds,
+                callNodeIds,
+              }
+              out.push(
+                ...wrapPureGuards(
+                  ownPure,
+                  [actionItem],
+                  nid,
+                  [nid, ...pqInfo.pqIds],
+                  waveBound,
+                ),
+              )
+            }
+            const outsideNext = (effectiveCtrlOut.get(nid) ?? [])
+              .map((e) => e.toNodeId)
+              .filter((toId) => !waveSet.has(toId))
+            for (const toId of outsideNext) {
+              out.push(
+                ...compileFlowNode(toId, true, wavePath, nextActive, waveBound),
+              )
+            }
+          } else {
+            out.push(
+              ...compileFlowNode(nid, false, pathStack, activeGuards, waveBound),
+            )
+          }
+        }
+        const orderedOutside = topoSortNodeIds(
+          [...new Set(directOutside)].sort(compareNodeIds),
+          graph,
+        )
+        for (const tid of orderedOutside) {
+          out.push(
+            ...compileFlowNode(tid, true, wavePath, activeGuards, waveBound),
+          )
+        }
+        return dedupeSiblingIr(out)
+      }
+    }
     const ordered = topoSortNodeIds(
       [...new Set(targetIds)].sort(compareNodeIds),
       graph,
@@ -1464,7 +1851,17 @@ function compileRulesModeDag(
         const letName = letBindingNameForNode(node.id, boundNodeIds)
         const nextBound = new Map(boundNodeIds)
         nextBound.set(node.id, letName)
-        const body = compileTargets(nextIds, nextPath, nextActive, nextBound)
+        const childScope =
+          directPureGuardEntries(graph, node.id).length > 0
+            ? `pure:${node.id}`
+            : (nodeScope.get(node.id) ?? null)
+        const body = compileTargets(
+          nextIds,
+          nextPath,
+          nextActive,
+          nextBound,
+          childScope,
+        )
         if (body.length === 0) return []
         const skipDuplicatePluginQuery =
           isTopLevelPluginQuery(node) &&
@@ -1492,7 +1889,17 @@ function compileRulesModeDag(
         )
       }
 
-      const body = compileTargets(nextIds, nextPath, nextActive, boundNodeIds)
+      const childScope =
+        directPureGuardEntries(graph, node.id).length > 0
+          ? `pure:${node.id}`
+          : (nodeScope.get(node.id) ?? null)
+      const body = compileTargets(
+        nextIds,
+        nextPath,
+        nextActive,
+        boundNodeIds,
+        childScope,
+      )
       if (body.length === 0) return []
       return wrapPureGuards(
         ownPure,
@@ -1523,12 +1930,14 @@ function compileRulesModeDag(
         nextPath,
         thenActive,
         boundNodeIds,
+        `cond:${node.id}:out`,
       )
       const elseIr = compileTargets(
         elseTargets,
         nextPath,
         elseActive,
         boundNodeIds,
+        `cond:${node.id}:else`,
       )
       if (thenIr.length === 0 && elseIr.length === 0) return []
 
@@ -1689,7 +2098,13 @@ function compileRulesModeDag(
         )
         const nextActive = new Set(activeAfterPrereq)
         addActiveGuards(nextActive, barrierGuards)
-        const body = compileTargets(nextIds, nextPath, nextActive, barrierBound)
+        const body = compileTargets(
+          nextIds,
+          nextPath,
+          nextActive,
+          barrierBound,
+          `gate:${node.id}`,
+        )
         if (body.length === 0) return []
         const extra = [...new Set([node.id, ...barrier.subtreeIds, ...pqIds])]
         const barrierGuarded = wrapPureGuards(
@@ -1718,7 +2133,13 @@ function compileRulesModeDag(
         )
         const nextActive = new Set(activeGuards)
         addActiveGuards(nextActive, pureInputs)
-        const body = compileTargets(nextIds, nextPath, nextActive, boundNodeIds)
+        const body = compileTargets(
+          nextIds,
+          nextPath,
+          nextActive,
+          boundNodeIds,
+          `gate:${node.id}`,
+        )
         if (body.length === 0) return []
         return wrapPureGuards(
           pureInputs,
@@ -1728,7 +2149,13 @@ function compileRulesModeDag(
           boundNodeIds,
         )
       }
-      const body = compileTargets(nextIds, nextPath, activeGuards, boundNodeIds)
+      const body = compileTargets(
+        nextIds,
+        nextPath,
+        activeGuards,
+        boundNodeIds,
+        `gate:${node.id}`,
+      )
       if (body.length === 0) return []
       return appendExtraActive(body, [node.id])
     }
@@ -1753,7 +2180,17 @@ function compileRulesModeDag(
       const nextIds = (effectiveCtrlOut.get(node.id) ?? []).map(
         (e) => e.toNodeId,
       )
-      const tail = compileTargets(nextIds, nextPath, nextActive, boundNodeIds)
+      const tailScope =
+        directPureGuardEntries(graph, node.id).length > 0
+          ? `pure:${node.id}`
+          : (nodeScope.get(node.id) ?? null)
+      const tail = compileTargets(
+        nextIds,
+        nextPath,
+        nextActive,
+        boundNodeIds,
+        tailScope,
+      )
       const seq: IrAction[] = []
       if (compiled) {
         const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(
@@ -1794,9 +2231,15 @@ function compileRulesModeDag(
     fnIrByName.set(fnName, { entryId, bodyIr })
   }
 
-  const groupIrs = entryGroups.map((group) => ({
+  const groupIrs = entryGroups.map((group, gIdx) => ({
     group,
-    bodyIr: compileTargets(group.rootTargets, new Set(group.triggerIds)),
+    bodyIr: compileTargets(
+      group.rootTargets,
+      new Set(group.triggerIds),
+      new Set(),
+      new Map(),
+      `group:${gIdx}`,
+    ),
   }))
 
   let inlinedAny = true

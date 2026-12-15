@@ -389,6 +389,20 @@ export function droppableStepsForPort(
           { afterNodeId: anchorNodeId },
         )
         const writableRefs = writablePageRefEntries(values, graph.mode)
+        if (graph.mode === 'rules') {
+          addKindOption(
+            {
+              id: 'drop:notify:gate',
+              kind: 'notify',
+              connectPortId: 'gate',
+              group: 'Write Page Value',
+              category: 'action',
+              title: 'Send Notification',
+              description: 'Send a notification card when this step fires.',
+            },
+            { afterNodeId: anchorNodeId },
+          )
+        }
         if (writableRefs.length > 0) {
           for (const entry of writableRefs) {
             addKindOption(
@@ -702,6 +716,38 @@ export function droppableStepsForPort(
       })
     }
     if (!inMapList) {
+      if (
+        graph.mode === 'rules' &&
+        !parentLoopId &&
+        outType &&
+        isTypeCompatible(outType, { type: 'list', item: { type: 'user' } })
+      ) {
+        addKindOption({
+          id: 'drop:notify:recipient',
+          kind: 'notify',
+          connectPortId: 'recipient',
+          group: 'Write Page Value',
+          category: 'action',
+          title: 'Send Notification',
+          description: 'Notify these recipients with a notification card.',
+        })
+      }
+      if (
+        graph.mode === 'rules' &&
+        !parentLoopId &&
+        outType &&
+        outType.type === 'reference'
+      ) {
+        addKindOption({
+          id: 'drop:notify:link',
+          kind: 'notify',
+          connectPortId: 'link',
+          group: 'Write Page Value',
+          category: 'action',
+          title: 'Send Notification (link)',
+          description: 'Send a notification that jumps to this page reference.',
+        })
+      }
       const writableRefs = writablePageRefEntries(values, graph.mode)
       for (const entry of writableRefs) {
         if (values) {

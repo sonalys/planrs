@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 
 use super::{InvitationId, RepositoryResult, UserId};
-pub use planrs_api::{UserFavoriteRecord, UserViewPreferenceRecord};
+pub use planrs_api::{
+    NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
+    UserFavoriteRecord, UserNotificationRecord, UserViewPreferenceRecord,
+};
 
 pub fn normalize_groups<I, S>(groups: I) -> Vec<String>
 where
@@ -86,6 +89,31 @@ pub trait UserRepository: Sync + Send {
         user_id: UserId,
         preference: &UserViewPreferenceRecord,
     ) -> RepositoryResult<UserViewPreferenceRecord>;
+    async fn insert_user_notifications(
+        &self,
+        notifications: &[NewUserNotification],
+    ) -> RepositoryResult<Vec<UserNotificationRecord>>;
+    async fn list_user_notifications(
+        &self,
+        user_id: UserId,
+        before: Option<(DateTime<Utc>, uuid::Uuid)>,
+        limit: usize,
+    ) -> RepositoryResult<Vec<UserNotificationRecord>>;
+    async fn get_notification_read_cursor(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Option<NotificationReadCursor>>;
+    async fn advance_notification_read_cursor(
+        &self,
+        user_id: UserId,
+        read_at: DateTime<Utc>,
+        notification_id: Option<&str>,
+    ) -> RepositoryResult<NotificationReadCursor>;
+    async fn mark_user_notification_read(
+        &self,
+        user_id: UserId,
+        notification_id: uuid::Uuid,
+    ) -> RepositoryResult<Option<UserNotificationRecord>>;
 }
 
 #[async_trait::async_trait]

@@ -48,7 +48,14 @@ import { isPlainEnter, isRichTextEmpty } from './richText'
 import type { MovePageBlocksResult } from './richTextSelection'
 import {
   BREAK_NODE,
+  BULLET_LIST_NODE,
+  CODE_BLOCK_NODE,
+  MENTION_NODE,
+  ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
+  QUOTE_NODE,
+  REF_NODE,
+  RULE_NODE,
   SECTION_NODE,
   WIDGET_NODE,
 } from './storedNames'
@@ -191,6 +198,175 @@ function leadingBreakEnd(node: ProseMirrorNode): number | null {
     if (child.type.name === BREAK_NODE) return offset + child.nodeSize
     if (!child.isText || (child.text ?? '').trim() !== '') return null
     offset += child.nodeSize
+  }
+  return null
+}
+
+function firstBreakOffset(
+  node: ProseMirrorNode,
+): { before: number; after: number } | null {
+  let offset = 0
+  for (let index = 0; index < node.childCount; index += 1) {
+    const child = node.child(index)
+    if (child.type.name === BREAK_NODE) {
+      return { before: offset, after: offset + child.nodeSize }
+    }
+    offset += child.nodeSize
+  }
+  return null
+}
+
+function plainTextFromInlineRange(
+  view: EditorView,
+  block: ProseMirrorNode,
+  blockStartPos: number,
+  fromOffset: number,
+  toOffset: number,
+): string {
+  let result = ''
+  let offset = 0
+  for (let index = 0; index < block.childCount; index += 1) {
+    const child = block.child(index)
+    const childEnd = offset + child.nodeSize
+    if (childEnd > fromOffset && offset < toOffset) {
+      if (child.isText) {
+        const start = Math.max(0, fromOffset - offset)
+        const end = Math.min(child.nodeSize, toOffset - offset)
+        result += (child.text ?? '').slice(start, end)
+      } else if (
+        child.type.name === REF_NODE ||
+        child.type.name === MENTION_NODE
+      ) {
+        let rendered = ''
+        try {
+          const dom = view.nodeDOM(blockStartPos + 1 + offset)
+          if (dom instanceof globalThis.Node) {
+            rendered = dom.textContent ?? ''
+          }
+        } catch {}
+        if (rendered === '') {
+          const label =
+            typeof child.attrs.label === 'string' ? child.attrs.label : ''
+          rendered =
+            child.type.name === MENTION_NODE
+              ? label
+                ? `@${label}`
+                : ''
+              : label
+        }
+        result += rendered
+      } else if (child.type.name === BREAK_NODE) {
+        result += ' '
+      }
+    }
+    offset = childEnd
+  }
+  return result
+}
+
+function inlineFragmentForTarget(
+  view: EditorView,
+  sourceBlock: ProseMirrorNode,
+  sourceStartPos: number,
+  targetParent: ProseMirrorNode,
+  targetIsHeading: boolean,
+  fromOffset: number,
+  toOffset: number,
+): Fragment {
+  if (targetIsHeading || targetParent.type.name === CODE_BLOCK_NODE) {
+    const text = plainTextFromInlineRange(
+      view,
+      sourceBlock,
+      sourceStartPos,
+      fromOffset,
+      toOffset,
+    )
+    return text === '' ? Fragment.empty : Fragment.from(view.state.schema.text(text))
+  }
+  return fromOffset === 0 && toOffset === sourceBlock.content.size
+    ? sourceBlock.content
+    : sourceBlock.content.cut(fromOffset, toOffset)
+}
+
+interface NextSectionMergeTarget {
+  sourceBlock: ProseMirrorNode
+  sourceStartPos: number
+  containerFrom: number
+  containerTo: number
+  replacementForFirst: ProseMirrorNode[]
+  remainingSectionChildren: ProseMirrorNode[]
+}
+
+function nextSectionMergeTarget(
+  nextNode: ProseMirrorNode,
+  nextOffset: number,
+): NextSectionMergeTarget | null {
+  const firstChild = nextNode.firstChild
+  if (!firstChild) return null
+  const remainingSectionChildren: ProseMirrorNode[] = []
+  for (let index = 1; index < nextNode.childCount; index += 1) {
+    remainingSectionChildren.push(nextNode.child(index))
+  }
+  const containerFrom = nextOffset + 1
+  const containerTo = containerFrom + firstChild.nodeSize
+  if (firstChild.isTextblock) {
+    return {
+      sourceBlock: firstChild,
+      sourceStartPos: containerFrom,
+      containerFrom,
+      containerTo,
+      replacementForFirst: [],
+      remainingSectionChildren,
+    }
+  }
+  if (
+    firstChild.type.name === BULLET_LIST_NODE ||
+    firstChild.type.name === ORDERED_LIST_NODE
+  ) {
+    const firstItem = firstChild.firstChild
+    const firstPara = firstItem?.firstChild
+    if (!firstItem || !firstPara?.isTextblock) return null
+    const extraFromItem: ProseMirrorNode[] = []
+    for (let index = 1; index < firstItem.childCount; index += 1) {
+      extraFromItem.push(firstItem.child(index))
+    }
+    const remainingItems: ProseMirrorNode[] = []
+    for (let index = 1; index < firstChild.childCount; index += 1) {
+      remainingItems.push(firstChild.child(index))
+    }
+    const replacementForFirst = [
+      ...extraFromItem,
+      ...(remainingItems.length > 0
+        ? [firstChild.type.create(firstChild.attrs, remainingItems)]
+        : []),
+    ]
+    return {
+      sourceBlock: firstPara,
+      sourceStartPos: containerFrom + 2,
+      containerFrom,
+      containerTo,
+      replacementForFirst,
+      remainingSectionChildren,
+    }
+  }
+  if (firstChild.type.name === QUOTE_NODE) {
+    const firstInner = firstChild.firstChild
+    if (!firstInner?.isTextblock) return null
+    const remainingQuote: ProseMirrorNode[] = []
+    for (let index = 1; index < firstChild.childCount; index += 1) {
+      remainingQuote.push(firstChild.child(index))
+    }
+    return {
+      sourceBlock: firstInner,
+      sourceStartPos: containerFrom + 1,
+      containerFrom,
+      containerTo,
+      replacementForFirst:
+        remainingQuote.length > 0
+          ? [firstChild.type.create(firstChild.attrs, remainingQuote)]
+          : [],
+      remainingSectionChildren,
+    }
   }
   return null
 }
@@ -806,6 +982,7 @@ export function createFlowSyncController(
     transaction: Transaction,
     coveredIds: readonly string[],
     placeholder?: string,
+    requireRemoval = false,
   ): { restore: (() => void) | null; recorded: boolean } {
     const ids = new Set(coveredIds)
     const covered = serializeFlowSections(before).filter((section) =>
@@ -820,13 +997,15 @@ export function createFlowSyncController(
         ? onRemoveCoveredSections?.(covered, { placeholder, recorded: true })
         : onRemoveCoveredSections?.(covered, { recorded: true })
       if (!allowed) {
-        if (transaction.docChanged && !placeholder) {
+        if (!requireRemoval && transaction.docChanged && !placeholder) {
           view.dispatch(transaction.scrollIntoView())
         }
         return { restore: null, recorded: true }
       }
       page.manager.stopCapturing()
-      if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
+      if (transaction.docChanged || transaction.selectionSet) {
+        view.dispatch(transaction.scrollIntoView())
+      }
       pruneFlowSections(ids, true)
       page.doc.transact(() => {
         const roots = pageBlockRoots(page.doc)
@@ -848,12 +1027,24 @@ export function createFlowSyncController(
         recorded: true,
       }
     }
-    if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
-    if (covered.length === 0) return { restore: null, recorded: page !== null }
+    if (covered.length === 0) {
+      if (transaction.docChanged || transaction.selectionSet) {
+        view.dispatch(transaction.scrollIntoView())
+      }
+      return { restore: null, recorded: page !== null }
+    }
     const restore = placeholder
       ? onRemoveCoveredSections?.(covered, { placeholder })
       : onRemoveCoveredSections?.(covered)
-    if (typeof restore !== 'function') return { restore: null, recorded: false }
+    if (typeof restore !== 'function') {
+      if (!requireRemoval && transaction.docChanged) {
+        view.dispatch(transaction.scrollIntoView())
+      }
+      return { restore: null, recorded: false }
+    }
+    if (transaction.docChanged || transaction.selectionSet) {
+      view.dispatch(transaction.scrollIntoView())
+    }
     pruneFlowSections(ids)
     return { restore, recorded: false }
   }
@@ -1700,13 +1891,10 @@ export function createFlowSyncController(
     }
     const { doc, selection } = view.state
     const $pos = doc.resolve(selection.from)
-    if ($pos.depth < 1) return false
+    if ($pos.depth < 1 || !$pos.parent.inlineContent) return false
     const currentIndex = $pos.index(0)
     const currentNode = doc.child(currentIndex)
-    if (
-      currentNode.type.name !== SECTION_NODE ||
-      currentNode.attrs.kind === 'heading'
-    ) {
+    if (currentNode.type.name !== SECTION_NODE) {
       return false
     }
     const currentId = String(currentNode.attrs.id ?? '')
@@ -1722,61 +1910,218 @@ export function createFlowSyncController(
     if (nextIndex >= doc.childCount) return false
     const nextNode = doc.child(nextIndex)
     const nextId = String(nextNode.attrs.id ?? '')
-    if (
-      nextNode.type.name !== SECTION_NODE ||
-      nextNode.attrs.kind === 'heading' ||
-      !nextId
-    ) {
+    if (nextNode.type.name !== SECTION_NODE || !nextId) {
       return false
     }
     const firstChild = nextNode.firstChild
-    if (!firstChild || firstChild.type.name !== PARAGRAPH_NODE) return false
+    if (!firstChild) return false
+    const currentIsHeading = currentNode.attrs.kind === 'heading'
+    const nextIsHeading = nextNode.attrs.kind === 'heading'
     const nextOffset = currentOffset + currentNode.nodeSize
-    const breakEnd = leadingBreakEnd(firstChild)
-    if (breakEnd !== null) {
+    const caretPos = selection.from
+    const canRemoveSection = Boolean(
+      pageStructureHistory() || host.getOnRemoveCoveredSections(),
+    )
+
+    const removeSectionWithTr = (
+      tr: Transaction,
+      sectionIdToRemove: string,
+      fallbackDeleteEmpty = false,
+    ): boolean => {
+      const changed = tr.docChanged
+      if (canRemoveSection) {
+        const removal = applyCrossSectionDeletion(
+          view,
+          doc,
+          tr,
+          [sectionIdToRemove],
+          undefined,
+          true,
+        )
+        if (removal.restore) {
+          event.preventDefault()
+          coveredSectionsUndo = removal.recorded
+            ? null
+            : () => {
+                if (changed) host.getEditor()?.commands.undo()
+                removal.restore?.()
+              }
+          return true
+        }
+      }
+      if (!fallbackDeleteEmpty || tr.docChanged) return false
+      const onDeleteEmptySection = host.getOnDeleteEmptySection?.()
+      if (!onDeleteEmptySection) return false
+      suppressEmptySectionDiscard = true
+      try {
+        onDeleteEmptySection(sectionIdToRemove)
+      } finally {
+        suppressEmptySectionDiscard = false
+      }
       event.preventDefault()
-      pageStructureHistory()?.manager.stopCapturing()
-      view.dispatch(
-        view.state.tr
-          .delete(nextOffset + 2, nextOffset + 2 + breakEnd)
-          .setMeta('uiEvent', 'delete'),
-      )
+      if (view.state.doc.childCount > 1) {
+        pruneFlowSections(new Set([sectionIdToRemove]))
+      }
       return true
     }
-    if (!isEmptyParagraph(firstChild)) return false
-    if (nextNode.childCount > 1) {
-      event.preventDefault()
-      pageStructureHistory()?.manager.stopCapturing()
-      view.dispatch(
-        view.state.tr
-          .delete(nextOffset + 1, nextOffset + 1 + firstChild.nodeSize)
-          .setMeta('uiEvent', 'delete'),
-      )
-      return true
-    }
-    if (pageStructureHistory() || host.getOnRemoveCoveredSections()) {
-      const removal = applyCrossSectionDeletion(view, doc, view.state.tr, [
-        nextId,
-      ])
-      if (removal.restore) {
+
+    if (!nextIsHeading && firstChild.type.name === PARAGRAPH_NODE) {
+      const breakEnd = leadingBreakEnd(firstChild)
+      if (breakEnd !== null) {
         event.preventDefault()
-        coveredSectionsUndo = removal.recorded ? null : removal.restore
+        pageStructureHistory()?.manager.stopCapturing()
+        view.dispatch(
+          view.state.tr
+            .delete(nextOffset + 2, nextOffset + 2 + breakEnd)
+            .setMeta('uiEvent', 'delete'),
+        )
         return true
       }
+      if (isEmptyParagraph(firstChild)) {
+        if (nextNode.childCount > 1) {
+          event.preventDefault()
+          pageStructureHistory()?.manager.stopCapturing()
+          view.dispatch(
+            view.state.tr
+              .delete(nextOffset + 1, nextOffset + 1 + firstChild.nodeSize)
+              .setMeta('uiEvent', 'delete'),
+          )
+          return true
+        }
+        return removeSectionWithTr(view.state.tr, nextId, true)
+      }
     }
-    const onDeleteEmptySection = host.getOnDeleteEmptySection?.()
-    if (!onDeleteEmptySection) return false
-    suppressEmptySectionDiscard = true
-    try {
-      onDeleteEmptySection(nextId)
-    } finally {
-      suppressEmptySectionDiscard = false
+
+    if (!nextIsHeading && firstChild.type.name === RULE_NODE) {
+      if (nextNode.childCount > 1) {
+        event.preventDefault()
+        pageStructureHistory()?.manager.stopCapturing()
+        view.dispatch(
+          view.state.tr
+            .delete(nextOffset + 1, nextOffset + 1 + firstChild.nodeSize)
+            .setMeta('uiEvent', 'delete'),
+        )
+        return true
+      }
+      return removeSectionWithTr(view.state.tr, nextId, true)
     }
-    event.preventDefault()
-    if (view.state.doc.childCount > 1) {
-      pruneFlowSections(new Set([nextId]))
+
+    if (nextIsHeading && firstChild.content.size === 0) {
+      return removeSectionWithTr(view.state.tr, nextId)
     }
-    return true
+
+    if (
+      !currentIsHeading &&
+      currentNode.childCount === 1 &&
+      currentNode.firstChild &&
+      isEmptyParagraph(currentNode.firstChild)
+    ) {
+      if (!canRemoveSection) return false
+      const nextStart = Selection.findFrom(doc.resolve(nextOffset + 1), 1, true)
+      if (!nextStart || nextStart.from >= nextOffset + nextNode.nodeSize) {
+        return false
+      }
+      const tr = view.state.tr
+        .setSelection(nextStart)
+        .setMeta('uiEvent', 'delete')
+      return removeSectionWithTr(tr, currentId)
+    }
+
+    const mergeTarget = nextSectionMergeTarget(nextNode, nextOffset)
+    if (!mergeTarget) return false
+
+    if (currentIsHeading) {
+      const brk = !nextIsHeading
+        ? firstBreakOffset(mergeTarget.sourceBlock)
+        : null
+      if (brk) {
+        const fragment = inlineFragmentForTarget(
+          view,
+          mergeTarget.sourceBlock,
+          mergeTarget.sourceStartPos,
+          $pos.parent,
+          true,
+          0,
+          brk.before,
+        )
+        const tr = view.state.tr
+          .delete(
+            mergeTarget.sourceStartPos + 1,
+            mergeTarget.sourceStartPos + 1 + brk.after,
+          )
+          .setMeta('uiEvent', 'delete')
+        if (fragment.size > 0) tr.insert(caretPos, fragment)
+        tr.setSelection(TextSelection.create(tr.doc, caretPos))
+        event.preventDefault()
+        pageStructureHistory()?.manager.stopCapturing()
+        view.dispatch(tr.scrollIntoView())
+        pageStructureHistory()?.manager.stopCapturing()
+        return true
+      }
+
+      const fragment = inlineFragmentForTarget(
+        view,
+        mergeTarget.sourceBlock,
+        mergeTarget.sourceStartPos,
+        $pos.parent,
+        true,
+        0,
+        mergeTarget.sourceBlock.content.size,
+      )
+      const tailChildren = [
+        ...mergeTarget.replacementForFirst,
+        ...mergeTarget.remainingSectionChildren,
+      ]
+      if (tailChildren.length > 0) {
+        const tr = view.state.tr
+          .replaceWith(
+            mergeTarget.containerFrom,
+            mergeTarget.containerTo,
+            Fragment.fromArray(mergeTarget.replacementForFirst),
+          )
+          .setMeta('uiEvent', 'delete')
+        if (fragment.size > 0) tr.insert(caretPos, fragment)
+        tr.setSelection(TextSelection.create(tr.doc, caretPos))
+        event.preventDefault()
+        pageStructureHistory()?.manager.stopCapturing()
+        view.dispatch(tr.scrollIntoView())
+        pageStructureHistory()?.manager.stopCapturing()
+        return true
+      }
+
+      if (!canRemoveSection) return false
+      const tr = view.state.tr.setMeta('uiEvent', 'delete')
+      if (fragment.size > 0) tr.insert(caretPos, fragment)
+      tr.setSelection(TextSelection.create(tr.doc, caretPos))
+      return removeSectionWithTr(tr, nextId)
+    }
+
+    if (!canRemoveSection) return false
+    const fragment = inlineFragmentForTarget(
+      view,
+      mergeTarget.sourceBlock,
+      mergeTarget.sourceStartPos,
+      $pos.parent,
+      false,
+      0,
+      mergeTarget.sourceBlock.content.size,
+    )
+    const tailChildren = [
+      ...mergeTarget.replacementForFirst,
+      ...mergeTarget.remainingSectionChildren,
+    ]
+    const tr = view.state.tr.setMeta('uiEvent', 'delete')
+    if (tailChildren.length > 0) {
+      tr.insert(
+        currentOffset + currentNode.nodeSize - 1,
+        Fragment.fromArray(tailChildren),
+      )
+    }
+    if (fragment.size > 0) {
+      tr.insert(caretPos, fragment)
+    }
+    tr.setSelection(TextSelection.create(tr.doc, caretPos))
+    return removeSectionWithTr(tr, nextId)
   }
 
   function handleEnterAtEnd(

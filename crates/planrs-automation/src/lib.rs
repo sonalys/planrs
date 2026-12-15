@@ -18,7 +18,8 @@ pub use analysis::{
     MAX_TRIGGERS, Problem, analyze, analyze_stored, analyze_with, conflicts,
 };
 pub use engine::{
-    MAX_OPERATIONS, MAX_RUN_OPERATIONS, extract_comment_mention_ids, with_user_names,
+    MAX_OPERATIONS, MAX_RUN_OPERATIONS, extract_comment_mention_ids, with_group_members,
+    with_user_names,
 };
 pub use listing::{listing, listing_with};
 pub use model::{
@@ -56,9 +57,10 @@ pub use rules::{
     rule_values, table_cell_handle, table_handle, table_row_handle,
 };
 pub use run::{
-    Answers, Failure, Fired, Outcome, Round, RuleRun, TraceClock, TracedFailure, TracedOutcome,
-    TracedRound, Write, fired, fired_in, fired_with, run, run_answered, run_answered_traced,
-    run_in, run_in_traced, run_with,
+    Answers, EmittedNotification, Failure, Fired, MAX_NOTIFICATION_ACTION_LABEL_CHARS,
+    MAX_NOTIFICATION_BODY_CHARS, MAX_NOTIFICATION_TITLE_CHARS, MAX_RUN_NOTIFICATIONS, Outcome,
+    Round, RuleRun, TraceClock, TracedFailure, TracedOutcome, TracedRound, Write, fired, fired_in,
+    fired_with, run, run_answered, run_answered_traced, run_in, run_in_traced, run_with,
 };
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 pub use trace::{
