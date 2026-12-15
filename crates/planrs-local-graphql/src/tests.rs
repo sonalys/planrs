@@ -2113,3 +2113,114 @@ fn folder_property_schemas_resolve_structural_inherited_and_own_across_snapshots
         2
     );
 }
+
+#[test]
+fn search_index_bulk_writes_fuzzy_title_and_snapshot_round_trip() {
+    let gql = LocalGraphql::new();
+    let folder = "workspace/0190a000-0000-7000-8000-000000000001";
+    let d1 = "0190a000-0000-7000-8000-000000000011";
+    let d2 = "0190a000-0000-7000-8000-000000000012";
+    gql.replace_documents(vec![
+        DocumentInput {
+            id: d1.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-02T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "Q4 Roadmap Strategy",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: d2.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-02T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "Weekly Sync Notes",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+    ])
+    .unwrap();
+    gql.replace_document_search_chunks(
+        d1,
+        "Q4 Roadmap Strategy",
+        &BTreeMap::from([("body".to_string(), "Detailed milestone plan".to_string())]),
+        true,
+    )
+    .unwrap();
+    gql.replace_document_search_chunks(
+        d2,
+        "Weekly Sync Notes",
+        &BTreeMap::from([(
+            "body".to_string(),
+            "Real-time collaboration telemetry and trigram notes".to_string(),
+        )]),
+        true,
+    )
+    .unwrap();
+
+    let search_q = r#"query($q: String!) { searchDocuments(query: $q, limit: 10) { document { id } matchedInTitle matchedInContent } }"#;
+    let exact: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"roadmap"}"#, None)).unwrap();
+    assert_eq!(
+        exact["data"]["searchDocuments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(exact["data"]["searchDocuments"][0]["document"]["id"], d1);
+    assert_eq!(
+        exact["data"]["searchDocuments"][0]["matchedInTitle"],
+        json!(true)
+    );
+    assert_eq!(
+        exact["data"]["searchDocuments"][0]["matchedInContent"],
+        json!(false)
+    );
+
+    let subseq: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"q4r"}"#, None)).unwrap();
+    assert_eq!(
+        subseq["data"]["searchDocuments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(subseq["data"]["searchDocuments"][0]["document"]["id"], d1);
+
+    let body_hit: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"trigrm"}"#, None)).unwrap();
+    assert_eq!(
+        body_hit["data"]["searchDocuments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(body_hit["data"]["searchDocuments"][0]["document"]["id"], d2);
+
+    gql.replace_document_search_chunks(
+        d2,
+        "Weekly Sync Notes",
+        &BTreeMap::from([("body".to_string(), "Fresh content only".to_string())]),
+        true,
+    )
+    .unwrap();
+    let stale: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"trigrm"}"#, None)).unwrap();
+    assert_eq!(stale["data"]["searchDocuments"], json!([]));
+
+    let snap = gql.snapshot().unwrap();
+    let restored = LocalGraphql::restore(&snap).unwrap();
+    let restored_hit: serde_json::Value =
+        serde_json::from_str(&restored.execute(search_q, r#"{"q":"Fresh"}"#, None)).unwrap();
+    assert_eq!(
+        restored_hit["data"]["searchDocuments"][0]["document"]["id"],
+        d2
+    );
+    assert_eq!(restored.all_documents().unwrap().len(), 2);
+}

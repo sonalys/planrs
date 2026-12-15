@@ -471,15 +471,28 @@ pub fn expand_search_query_tags(
                         markers.insert(format_doc_search_marker(did));
                     }
                 } else {
+                    let term_is_ascii = term.is_ascii();
                     let term_chars: Vec<char> = term.chars().collect();
+                    let mut title_lower = String::new();
+                    let mut title_words = Vec::new();
+                    let mut word_chars = Vec::new();
+                    let mut title_chars = Vec::new();
+                    let mut dl = DlScratch::default();
                     for doc in readable_docs {
-                        let title_lower = doc.title.trim().to_lowercase();
-                        let title_words: Vec<&str> = title_lower
-                            .split(|ch: char| !ch.is_alphanumeric())
-                            .filter(|part| !part.is_empty())
-                            .collect();
-                        if token_score(term, &term_chars, &title_lower, &title_words, false)
-                            .is_some()
+                        to_lowercase_into(doc.title.trim(), &mut title_lower);
+                        collect_word_ranges(&title_lower, &mut title_words);
+                        if token_score(
+                            term,
+                            &term_chars,
+                            term_is_ascii,
+                            &title_lower,
+                            &title_words,
+                            false,
+                            &mut word_chars,
+                            &mut title_chars,
+                            &mut dl,
+                        )
+                        .is_some()
                         {
                             markers.insert(format_doc_search_marker(doc.id));
                         }
@@ -518,31 +531,57 @@ pub fn expand_search_query_tags(
 }
 
 #[must_use]
-pub fn extract_trigrams(text: &str) -> Vec<String> {
+pub fn extract_trigram_keys(text: &str) -> Vec<[char; 3]> {
     let mut set = BTreeSet::new();
     let mut chars = Vec::new();
-    for word in text
-        .to_lowercase()
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-    {
-        chars.clear();
-        chars.push(' ');
-        chars.push(' ');
-        chars.extend(word.chars());
-        chars.push(' ');
-        if chars.len() < 3 {
-            continue;
+    let flush = |chars: &mut Vec<char>, set: &mut BTreeSet<[char; 3]>| {
+        if chars.len() <= 2 {
+            chars.clear();
+            return;
         }
+        chars.push(' ');
         for window in chars.windows(3) {
-            let mut tri = String::with_capacity(6);
-            tri.push(window[0]);
-            tri.push(window[1]);
-            tri.push(window[2]);
-            set.insert(tri);
+            set.insert([window[0], window[1], window[2]]);
+        }
+        chars.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            if chars.is_empty() {
+                chars.push(' ');
+                chars.push(' ');
+            }
+            if ch.is_ascii() {
+                chars.push(ch.to_ascii_lowercase());
+            } else {
+                for lower in ch.to_lowercase() {
+                    if lower.is_alphanumeric() {
+                        chars.push(lower);
+                    } else {
+                        flush(&mut chars, &mut set);
+                    }
+                }
+            }
+        } else if !chars.is_empty() {
+            flush(&mut chars, &mut set);
         }
     }
+    flush(&mut chars, &mut set);
     set.into_iter().collect()
+}
+
+#[must_use]
+pub fn extract_trigrams(text: &str) -> Vec<String> {
+    extract_trigram_keys(text)
+        .into_iter()
+        .map(|[a, b, c]| {
+            let mut tri = String::with_capacity(a.len_utf8() + b.len_utf8() + c.len_utf8());
+            tri.push(a);
+            tri.push(b);
+            tri.push(c);
+            tri
+        })
+        .collect()
 }
 
 fn max_edit_distance(token_chars: usize) -> usize {
@@ -557,7 +596,48 @@ fn max_edit_distance(token_chars: usize) -> usize {
     }
 }
 
-fn damerau_levenshtein_bounded(a: &[char], b: &[char], max_dist: usize) -> Option<usize> {
+#[derive(Default)]
+struct DlScratch {
+    prev_prev: Vec<usize>,
+    prev: Vec<usize>,
+    curr: Vec<usize>,
+}
+
+#[inline]
+fn ascii_char_mask(bytes: &[u8]) -> u128 {
+    let mut mask = 0u128;
+    for &b in bytes {
+        mask |= 1u128 << b;
+    }
+    mask
+}
+
+#[inline]
+fn damerau_levenshtein_bounded_ascii(
+    a: &[u8],
+    mask_a: u128,
+    b: &[u8],
+    max_dist: usize,
+    scratch: &mut DlScratch,
+) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max_dist {
+        return None;
+    }
+    let mask_b = ascii_char_mask(b);
+    if (mask_a & !mask_b).count_ones() as usize > max_dist
+        || (mask_b & !mask_a).count_ones() as usize > max_dist
+    {
+        return None;
+    }
+    damerau_levenshtein_bounded_slice(a, b, max_dist, scratch)
+}
+
+fn damerau_levenshtein_bounded_slice<T: PartialEq + Copy>(
+    a: &[T],
+    b: &[T],
+    max_dist: usize,
+    scratch: &mut DlScratch,
+) -> Option<usize> {
     let m = a.len();
     let n = b.len();
     if m.abs_diff(n) > max_dist {
@@ -569,32 +649,147 @@ fn damerau_levenshtein_bounded(a: &[char], b: &[char], max_dist: usize) -> Optio
     if n == 0 {
         return (m <= max_dist).then_some(m);
     }
-    let width = n + 1;
-    let mut prev_prev = vec![0usize; width];
-    let mut prev: Vec<usize> = (0..=n).collect();
-    let mut curr = vec![0usize; width];
-    for i in 1..=m {
-        curr[0] = i;
-        let mut row_min = curr[0];
-        for j in 1..=n {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut val = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                val = val.min(prev_prev[j - 2] + 1);
+    if max_dist == 1 && m >= 2 && n >= 2 {
+        if a[0] != b[0] && a[1] != b[1] && a[0] != b[1] && a[1] != b[0] {
+            return None;
+        }
+        if a[m - 1] != b[n - 1]
+            && a[m - 2] != b[n - 2]
+            && a[m - 1] != b[n - 2]
+            && a[m - 2] != b[n - 1]
+        {
+            return None;
+        }
+    }
+    if m <= 200 && n <= 63 && max_dist < 254 {
+        let inf = u8::try_from(max_dist + 1).unwrap_or(u8::MAX);
+        let mut rows = [[inf; 64]; 3];
+        for (j, cell) in rows[0].iter_mut().enumerate().take(max_dist.min(n) + 1) {
+            *cell = u8::try_from(j).unwrap_or(inf);
+        }
+        for i in 1..=m {
+            let curr_idx = i % 3;
+            let prev_idx = (i + 2) % 3;
+            let prev_prev_idx = (i + 1) % 3;
+            let j_lo = i.saturating_sub(max_dist).max(1);
+            let j_hi = (i + max_dist).min(n);
+            let mut row_min = if j_lo == 1 {
+                let edge = u8::try_from(i).unwrap_or(inf);
+                rows[curr_idx][0] = edge;
+                edge
+            } else {
+                rows[curr_idx][j_lo - 1] = inf;
+                inf
+            };
+            let ai = a[i - 1];
+            for j in j_lo..=j_hi {
+                let cost = u8::from(ai != b[j - 1]);
+                let mut val = rows[prev_idx][j]
+                    .min(rows[curr_idx][j - 1])
+                    .saturating_add(1)
+                    .min(rows[prev_idx][j - 1].saturating_add(cost));
+                if i > 1 && j > 1 && ai == b[j - 2] && a[i - 2] == b[j - 1] {
+                    val = val.min(rows[prev_prev_idx][j - 2].saturating_add(1));
+                }
+                rows[curr_idx][j] = val;
+                if val < row_min {
+                    row_min = val;
+                }
             }
-            curr[j] = val;
+            if j_hi < n {
+                rows[curr_idx][j_hi + 1] = inf;
+            }
+            if usize::from(row_min) > max_dist {
+                return None;
+            }
+        }
+        let distance = usize::from(rows[m % 3][n]);
+        return (distance <= max_dist).then_some(distance);
+    }
+
+    let width = n + 1;
+    let inf = max_dist + 1;
+    scratch.prev_prev.clear();
+    scratch.prev_prev.resize(width, inf);
+    scratch.prev.clear();
+    scratch.prev.resize(width, inf);
+    scratch.curr.clear();
+    scratch.curr.resize(width, inf);
+    for (j, cell) in scratch
+        .prev
+        .iter_mut()
+        .enumerate()
+        .take(max_dist.min(n) + 1)
+    {
+        *cell = j;
+    }
+    for i in 1..=m {
+        let j_lo = i.saturating_sub(max_dist).max(1);
+        let j_hi = (i + max_dist).min(n);
+        let mut row_min = if j_lo == 1 {
+            scratch.curr[0] = i;
+            i
+        } else {
+            scratch.curr[j_lo - 1] = inf;
+            inf
+        };
+        let ai = a[i - 1];
+        for j in j_lo..=j_hi {
+            let cost = usize::from(ai != b[j - 1]);
+            let mut val = (scratch.prev[j] + 1)
+                .min(scratch.curr[j - 1] + 1)
+                .min(scratch.prev[j - 1] + cost);
+            if i > 1 && j > 1 && ai == b[j - 2] && a[i - 2] == b[j - 1] {
+                val = val.min(scratch.prev_prev[j - 2] + 1);
+            }
+            scratch.curr[j] = val;
             if val < row_min {
                 row_min = val;
             }
         }
+        if j_hi < n {
+            scratch.curr[j_hi + 1] = inf;
+        }
         if row_min > max_dist {
             return None;
         }
-        std::mem::swap(&mut prev_prev, &mut prev);
-        std::mem::swap(&mut prev, &mut curr);
+        std::mem::swap(&mut scratch.prev_prev, &mut scratch.prev);
+        std::mem::swap(&mut scratch.prev, &mut scratch.curr);
     }
-    let distance = prev[n];
+    let distance = scratch.prev[n];
     (distance <= max_dist).then_some(distance)
+}
+
+fn to_lowercase_into(src: &str, dst: &mut String) {
+    dst.clear();
+    if src.is_ascii() {
+        dst.push_str(src);
+        dst.make_ascii_lowercase();
+    } else {
+        dst.reserve(src.len());
+        for ch in src.chars() {
+            for lower in ch.to_lowercase() {
+                dst.push(lower);
+            }
+        }
+    }
+}
+
+fn collect_word_ranges(text: &str, ranges: &mut Vec<(usize, usize)>) {
+    ranges.clear();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            ranges.push((s, idx));
+        }
+    }
+    if let Some(s) = start {
+        ranges.push((s, text.len()));
+    }
 }
 
 fn subsequence_title_score(token_chars: &[char], title_chars: &[char]) -> Option<i32> {
@@ -625,18 +820,52 @@ fn subsequence_title_score(token_chars: &[char], title_chars: &[char]) -> Option
     (span <= max_span).then_some(32)
 }
 
+fn subsequence_title_score_ascii(token: &[u8], title: &[u8]) -> Option<i32> {
+    if token.len() < 3 || title.len() < token.len() {
+        return None;
+    }
+    let mut ti = 0usize;
+    let mut first_pos = None;
+    let mut last_pos = 0usize;
+    for (idx, &byte) in title.iter().enumerate() {
+        if byte == token[ti] {
+            if first_pos.is_none() {
+                first_pos = Some(idx);
+            }
+            last_pos = idx;
+            ti += 1;
+            if ti == token.len() {
+                break;
+            }
+        }
+    }
+    if ti != token.len() {
+        return None;
+    }
+    let start = first_pos?;
+    let span = last_pos.saturating_sub(start) + 1;
+    let max_span = token.len().saturating_mul(2).saturating_add(3);
+    (span <= max_span).then_some(32)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn token_score(
     token: &str,
     token_chars: &[char],
+    token_is_ascii: bool,
     text_lower: &str,
-    words: &[&str],
+    word_ranges: &[(usize, usize)],
     allow_subsequence: bool,
+    word_chars: &mut Vec<char>,
+    title_chars: &mut Vec<char>,
+    dl: &mut DlScratch,
 ) -> Option<i32> {
     if text_lower.is_empty() {
         return None;
     }
     let mut best: Option<i32> = None;
-    for &word in words {
+    for &(start, end) in word_ranges {
+        let word = &text_lower[start..end];
         if word == token {
             return Some(100);
         }
@@ -650,27 +879,95 @@ fn token_score(
     if text_lower.contains(token) {
         return Some(76);
     }
-    let max_dist = max_edit_distance(token_chars.len());
+    let token_len = if token_is_ascii {
+        token.len()
+    } else {
+        token_chars.len()
+    };
+    let max_dist = max_edit_distance(token_len);
     if max_dist > 0 {
-        let mut word_chars = Vec::new();
-        for &word in words {
+        let token_bytes = token.as_bytes();
+        let token_mask = if token_is_ascii {
+            ascii_char_mask(token_bytes)
+        } else {
+            0
+        };
+        for &(start, end) in word_ranges {
+            let word = &text_lower[start..end];
+            if token_is_ascii && word.is_ascii() {
+                let wb = word.as_bytes();
+                if wb.len() < 3 {
+                    continue;
+                }
+                if let Some(dist) =
+                    damerau_levenshtein_bounded_ascii(token_bytes, token_mask, wb, max_dist, dl)
+                {
+                    let dist_i32 = i32::try_from(dist).unwrap_or(3);
+                    let candidate = (66 - dist_i32 * 18).max(15);
+                    best = Some(best.map_or(candidate, |prev| prev.max(candidate)));
+                    if dist == 1 {
+                        break;
+                    }
+                } else if best.is_none_or(|prev| prev < 40)
+                    && token_bytes.len() >= 4
+                    && wb.len() > token_bytes.len()
+                {
+                    let prefix_end = (token_bytes.len() + 1).min(wb.len());
+                    if damerau_levenshtein_bounded_ascii(
+                        token_bytes,
+                        token_mask,
+                        &wb[..token_bytes.len()],
+                        1,
+                        dl,
+                    )
+                    .is_some()
+                        || damerau_levenshtein_bounded_ascii(
+                            token_bytes,
+                            token_mask,
+                            &wb[..prefix_end],
+                            1,
+                            dl,
+                        )
+                        .is_some()
+                    {
+                        best = Some(best.map_or(40, |prev| prev.max(40)));
+                    }
+                }
+                continue;
+            }
             word_chars.clear();
             word_chars.extend(word.chars());
             if word_chars.len() < 3 {
                 continue;
             }
-            if let Some(dist) = damerau_levenshtein_bounded(token_chars, &word_chars, max_dist) {
+            if let Some(dist) =
+                damerau_levenshtein_bounded_slice(token_chars, word_chars, max_dist, dl)
+            {
                 let dist_i32 = i32::try_from(dist).unwrap_or(3);
                 let candidate = (66 - dist_i32 * 18).max(15);
                 best = Some(best.map_or(candidate, |prev| prev.max(candidate)));
                 if dist == 1 {
                     break;
                 }
-            } else if token_chars.len() >= 4 && word_chars.len() > token_chars.len() {
-                let end = (token_chars.len() + 1).min(word_chars.len());
-                if damerau_levenshtein_bounded(token_chars, &word_chars[..token_chars.len()], 1)
+            } else if best.is_none_or(|prev| prev < 40)
+                && token_chars.len() >= 4
+                && word_chars.len() > token_chars.len()
+            {
+                let prefix_end = (token_chars.len() + 1).min(word_chars.len());
+                if damerau_levenshtein_bounded_slice(
+                    token_chars,
+                    &word_chars[..token_chars.len()],
+                    1,
+                    dl,
+                )
+                .is_some()
+                    || damerau_levenshtein_bounded_slice(
+                        token_chars,
+                        &word_chars[..prefix_end],
+                        1,
+                        dl,
+                    )
                     .is_some()
-                    || damerau_levenshtein_bounded(token_chars, &word_chars[..end], 1).is_some()
                 {
                     best = Some(best.map_or(40, |prev| prev.max(40)));
                 }
@@ -681,10 +978,213 @@ fn token_score(
         return best;
     }
     if allow_subsequence {
-        let title_chars: Vec<char> = text_lower.chars().collect();
-        return subsequence_title_score(token_chars, &title_chars);
+        if token_is_ascii && text_lower.is_ascii() {
+            return subsequence_title_score_ascii(token.as_bytes(), text_lower.as_bytes());
+        }
+        title_chars.clear();
+        title_chars.extend(text_lower.chars());
+        return subsequence_title_score(token_chars, title_chars);
     }
     None
+}
+
+fn strip_search_markers_into(text: &str, out: &mut String) {
+    out.clear();
+    let mut rest = text;
+    while let Some((start, end, _)) = next_search_marker(rest) {
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+}
+
+#[derive(Default)]
+pub struct DocumentSearchScorer {
+    title_lower: String,
+    body_lower: String,
+    body_plain_lower: String,
+    title_words: Vec<(usize, usize)>,
+    body_words: Vec<(usize, usize)>,
+    token_chars: Vec<char>,
+    word_chars: Vec<char>,
+    title_chars: Vec<char>,
+    dl: DlScratch,
+}
+
+impl DocumentSearchScorer {
+    #[must_use]
+    pub fn score(
+        &mut self,
+        query: &ParsedSearchQuery,
+        title: &str,
+        body: &str,
+    ) -> Option<DocumentSearchScore> {
+        if query.is_empty_search() || query.has_unresolvable_tag() {
+            return None;
+        }
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            self.title_lower.clear();
+            self.title_words.clear();
+        } else {
+            to_lowercase_into(trimmed_title, &mut self.title_lower);
+            collect_word_ranges(&self.title_lower, &mut self.title_words);
+        }
+        let body_has_markers = if body.is_empty() {
+            self.body_lower.clear();
+            self.body_plain_lower.clear();
+            self.body_words.clear();
+            false
+        } else {
+            to_lowercase_into(body, &mut self.body_lower);
+            let has_markers = self.body_lower.contains("[[");
+            if has_markers {
+                strip_search_markers_into(&self.body_lower, &mut self.body_plain_lower);
+                collect_word_ranges(&self.body_plain_lower, &mut self.body_words);
+            } else {
+                collect_word_ranges(&self.body_lower, &mut self.body_words);
+            }
+            has_markers
+        };
+        let body_plain: &str = if body_has_markers {
+            self.body_plain_lower.as_str()
+        } else {
+            self.body_lower.as_str()
+        };
+
+        let mut total_score = 0i32;
+        let mut matched_in_title = false;
+        let mut matched_in_content = false;
+
+        for (idx, token) in query.tokens.iter().enumerate() {
+            let token_is_ascii = token.is_ascii();
+            if !token_is_ascii || !self.title_lower.is_ascii() || !body_plain.is_ascii() {
+                self.token_chars.clear();
+                self.token_chars.extend(token.chars());
+            }
+            let title_match = token_score(
+                token,
+                &self.token_chars,
+                token_is_ascii,
+                &self.title_lower,
+                &self.title_words,
+                true,
+                &mut self.word_chars,
+                &mut self.title_chars,
+                &mut self.dl,
+            );
+            let body_text_match = if body_plain.is_empty() {
+                None
+            } else {
+                token_score(
+                    token,
+                    &self.token_chars,
+                    token_is_ascii,
+                    body_plain,
+                    &self.body_words,
+                    false,
+                    &mut self.word_chars,
+                    &mut self.title_chars,
+                    &mut self.dl,
+                )
+            };
+            let body_marker_match = (!self.body_lower.is_empty()
+                && query
+                    .token_marker_alts
+                    .get(idx)
+                    .is_some_and(|alts| alts.iter().any(|marker| self.body_lower.contains(marker))))
+            .then_some(95);
+            let body_match = match (body_text_match, body_marker_match) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            match (title_match, body_match) {
+                (Some(t), Some(b)) => {
+                    matched_in_title = true;
+                    matched_in_content = true;
+                    total_score += t * 3 + b / 2;
+                }
+                (Some(t), None) => {
+                    matched_in_title = true;
+                    total_score += t * 3;
+                }
+                (None, Some(b)) => {
+                    matched_in_content = true;
+                    total_score += b;
+                }
+                (None, None) => return None,
+            }
+        }
+
+        if !query.tags.is_empty() {
+            if query.marker_groups.len() == query.tags.len() {
+                for group in &query.marker_groups {
+                    let mut best_marker_score: Option<i32> = None;
+                    for marker in group {
+                        if self.body_lower.contains(marker) {
+                            let weight = if marker.starts_with(SEARCH_GROUP_MARKER_PREFIX) {
+                                90
+                            } else {
+                                120
+                            };
+                            best_marker_score =
+                                Some(best_marker_score.map_or(weight, |prev| prev.max(weight)));
+                        }
+                    }
+                    let score = best_marker_score?;
+                    matched_in_content = true;
+                    total_score += score;
+                }
+            } else {
+                for tag in &query.tags {
+                    let prefix = match tag.kind {
+                        SearchTagKind::Mention => '@',
+                        SearchTagKind::Reference => '#',
+                    };
+                    let needle = format!("{prefix}{}", tag.term);
+                    let in_title = self.title_lower.contains(&needle);
+                    let in_body = body_plain.contains(&needle);
+                    if !in_title && !in_body {
+                        return None;
+                    }
+                    if in_title {
+                        matched_in_title = true;
+                        total_score += 240;
+                    }
+                    if in_body {
+                        matched_in_content = true;
+                        total_score += 100;
+                    }
+                }
+            }
+        }
+
+        if query.tags.is_empty() {
+            if !self.title_lower.is_empty() {
+                if self.title_lower == query.normalized {
+                    total_score += 500;
+                    matched_in_title = true;
+                } else if self.title_lower.starts_with(&query.normalized) {
+                    total_score += 300;
+                    matched_in_title = true;
+                } else if self.title_lower.contains(&query.normalized) {
+                    total_score += 180;
+                    matched_in_title = true;
+                }
+            }
+            if !body_plain.is_empty() && body_plain.contains(&query.normalized) {
+                total_score += 120;
+                matched_in_content = true;
+            }
+        }
+
+        Some(DocumentSearchScore {
+            score: total_score,
+            matched_in_title,
+            matched_in_content,
+        })
+    }
 }
 
 #[must_use]
@@ -693,126 +1193,7 @@ pub fn score_document_search(
     title: &str,
     body: &str,
 ) -> Option<DocumentSearchScore> {
-    if query.is_empty_search() || query.has_unresolvable_tag() {
-        return None;
-    }
-    let title_lower = title.trim().to_lowercase();
-    let body_raw_lower = body.to_lowercase();
-    let body_plain_lower = strip_search_markers(&body_raw_lower);
-    let title_words: Vec<&str> = title_lower
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .collect();
-    let body_words: Vec<&str> = body_plain_lower
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .collect();
-
-    let mut total_score = 0i32;
-    let mut matched_in_title = false;
-    let mut matched_in_content = false;
-    let mut token_chars = Vec::new();
-
-    for (idx, token) in query.tokens.iter().enumerate() {
-        token_chars.clear();
-        token_chars.extend(token.chars());
-        let title_match = token_score(token, &token_chars, &title_lower, &title_words, true);
-        let body_text_match =
-            token_score(token, &token_chars, &body_plain_lower, &body_words, false);
-        let body_marker_match = query
-            .token_marker_alts
-            .get(idx)
-            .is_some_and(|alts| alts.iter().any(|marker| body_raw_lower.contains(marker)))
-            .then_some(95);
-        let body_match = match (body_text_match, body_marker_match) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        match (title_match, body_match) {
-            (Some(t), Some(b)) => {
-                matched_in_title = true;
-                matched_in_content = true;
-                total_score += t * 3 + b / 2;
-            }
-            (Some(t), None) => {
-                matched_in_title = true;
-                total_score += t * 3;
-            }
-            (None, Some(b)) => {
-                matched_in_content = true;
-                total_score += b;
-            }
-            (None, None) => return None,
-        }
-    }
-
-    if !query.tags.is_empty() {
-        if query.marker_groups.len() == query.tags.len() {
-            for group in &query.marker_groups {
-                let mut best_marker_score: Option<i32> = None;
-                for marker in group {
-                    if body_raw_lower.contains(marker) {
-                        let weight = if marker.starts_with(SEARCH_GROUP_MARKER_PREFIX) {
-                            90
-                        } else {
-                            120
-                        };
-                        best_marker_score =
-                            Some(best_marker_score.map_or(weight, |prev| prev.max(weight)));
-                    }
-                }
-                let score = best_marker_score?;
-                matched_in_content = true;
-                total_score += score;
-            }
-        } else {
-            for tag in &query.tags {
-                let prefix = match tag.kind {
-                    SearchTagKind::Mention => '@',
-                    SearchTagKind::Reference => '#',
-                };
-                let needle = format!("{prefix}{}", tag.term);
-                let in_title = title_lower.contains(&needle);
-                let in_body = body_plain_lower.contains(&needle);
-                if !in_title && !in_body {
-                    return None;
-                }
-                if in_title {
-                    matched_in_title = true;
-                    total_score += 240;
-                }
-                if in_body {
-                    matched_in_content = true;
-                    total_score += 100;
-                }
-            }
-        }
-    }
-
-    if query.tags.is_empty() {
-        if !title_lower.is_empty() {
-            if title_lower == query.normalized {
-                total_score += 500;
-                matched_in_title = true;
-            } else if title_lower.starts_with(&query.normalized) {
-                total_score += 300;
-                matched_in_title = true;
-            } else if title_lower.contains(&query.normalized) {
-                total_score += 180;
-                matched_in_title = true;
-            }
-        }
-        if !body_plain_lower.is_empty() && body_plain_lower.contains(&query.normalized) {
-            total_score += 120;
-            matched_in_content = true;
-        }
-    }
-
-    Some(DocumentSearchScore {
-        score: total_score,
-        matched_in_title,
-        matched_in_content,
-    })
+    DocumentSearchScorer::default().score(query, title, body)
 }
 
 fn find_word_spans(text: &str) -> Vec<(usize, usize, String)> {
@@ -873,20 +1254,23 @@ fn find_best_match_byte_range(body: &str, query: &ParsedSearchQuery) -> Option<(
     }
 
     let mut best: Option<(usize, usize, usize)> = None;
+    let mut dl = DlScratch::default();
+    let mut word_chars = Vec::new();
     for token in &ordered_tokens {
         let token_chars: Vec<char> = token.chars().collect();
         let max_dist = max_edit_distance(token_chars.len());
         if max_dist == 0 {
             continue;
         }
-        let mut word_chars = Vec::new();
         for (start, end, word) in &spans {
             word_chars.clear();
             word_chars.extend(word.chars());
             if word_chars.len() < 3 {
                 continue;
             }
-            if let Some(dist) = damerau_levenshtein_bounded(&token_chars, &word_chars, max_dist) {
+            if let Some(dist) =
+                damerau_levenshtein_bounded_slice(&token_chars, &word_chars, max_dist, &mut dl)
+            {
                 if best.is_none_or(|(_, _, prev)| dist < prev) {
                     best = Some((*start, *end, dist));
                     if dist == 1 {
@@ -895,15 +1279,21 @@ fn find_best_match_byte_range(body: &str, query: &ParsedSearchQuery) -> Option<(
                 }
             } else if token_chars.len() >= 4
                 && word_chars.len() > token_chars.len()
-                && (damerau_levenshtein_bounded(&token_chars, &word_chars[..token_chars.len()], 1)
-                    .is_some()
-                    || damerau_levenshtein_bounded(
+                && best.is_none()
+                && (damerau_levenshtein_bounded_slice(
+                    &token_chars,
+                    &word_chars[..token_chars.len()],
+                    1,
+                    &mut dl,
+                )
+                .is_some()
+                    || damerau_levenshtein_bounded_slice(
                         &token_chars,
                         &word_chars[..(token_chars.len() + 1).min(word_chars.len())],
                         1,
+                        &mut dl,
                     )
                     .is_some())
-                && best.is_none()
             {
                 best = Some((*start, *end, 2));
             }
@@ -1233,5 +1623,81 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(score_document_search(&hex_noise_query, "Notes", &direct_body).is_none());
+    }
+
+    #[test]
+    fn banded_damerau_levenshtein_matches_reference_across_ascii_unicode_and_long_words() {
+        fn reference(a: &[char], b: &[char], max_dist: usize) -> Option<usize> {
+            let m = a.len();
+            let n = b.len();
+            if m.abs_diff(n) > max_dist {
+                return None;
+            }
+            let mut prev_prev = vec![0usize; n + 1];
+            let mut prev: Vec<usize> = (0..=n).collect();
+            let mut curr = vec![0usize; n + 1];
+            for i in 1..=m {
+                curr[0] = i;
+                for j in 1..=n {
+                    let cost = usize::from(a[i - 1] != b[j - 1]);
+                    let mut val = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+                    if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                        val = val.min(prev_prev[j - 2] + 1);
+                    }
+                    curr[j] = val;
+                }
+                std::mem::swap(&mut prev_prev, &mut prev);
+                std::mem::swap(&mut prev, &mut curr);
+            }
+            (prev[n] <= max_dist).then_some(prev[n])
+        }
+
+        let samples = [
+            "",
+            "a",
+            "ab",
+            "ba",
+            "abc",
+            "acb",
+            "plan",
+            "paln",
+            "roadmap",
+            "rodamap",
+            "radmap",
+            "quaterly",
+            "quarterly",
+            "budgt",
+            "budget",
+            "trigrm",
+            "trigram",
+            "café",
+            "caef",
+            "résumé",
+            "resumé",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+        ];
+        let mut scratch = DlScratch::default();
+        for a in samples {
+            let ac: Vec<char> = a.chars().collect();
+            for b in samples {
+                let bc: Vec<char> = b.chars().collect();
+                for max_dist in 0..=3 {
+                    let expected = reference(&ac, &bc, max_dist);
+                    let got_chars =
+                        damerau_levenshtein_bounded_slice(&ac, &bc, max_dist, &mut scratch);
+                    assert_eq!(got_chars, expected, "chars ({a}, {b}, {max_dist})");
+                    if a.is_ascii() && b.is_ascii() {
+                        let got_bytes = damerau_levenshtein_bounded_slice(
+                            a.as_bytes(),
+                            b.as_bytes(),
+                            max_dist,
+                            &mut scratch,
+                        );
+                        assert_eq!(got_bytes, expected, "bytes ({a}, {b}, {max_dist})");
+                    }
+                }
+            }
+        }
     }
 }
