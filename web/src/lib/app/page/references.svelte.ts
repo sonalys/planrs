@@ -52,6 +52,7 @@ import {
   type PageSectionEntry,
   type ReferenceAnnotation,
 } from '@/lib/models/types'
+import { glueLeadingIcon } from '@/lib/table/tableCells'
 import {
   accessState,
   canReadReference,
@@ -75,6 +76,14 @@ import { routingState } from '@/lib/app/core/routing.svelte'
 class ReferencesState {
   richTextReferences = $state<Record<string, PageReference[]>>({})
   referenceValues = $state<Record<string, string>>({})
+  displayReferenceValues = $derived(
+    Object.fromEntries(
+      Object.entries(this.referenceValues).map(([key, text]) => [
+        key,
+        glueLeadingIcon(text),
+      ]),
+    ),
+  )
   references = $state<ReferenceState[]>([])
   resolvers = new Map<string, DocumentSocket>()
   linkOptions = $derived(buildLinkOptions())

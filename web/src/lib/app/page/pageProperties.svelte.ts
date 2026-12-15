@@ -18,6 +18,7 @@ import {
   CIRCULAR_REFERENCE,
   referenceValueKey,
 } from '@/lib/models/page/references'
+import { glueLeadingIcon } from '@/lib/table/tableCells'
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import { accessState, canReadReference } from '@/lib/app/core/access.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
@@ -102,6 +103,12 @@ class PagePropertiesState {
         id: document.id,
         title: pageTitle(document.id),
       })),
+  )
+  displayDocumentOptions = $derived(
+    this.propertyDocumentOptions.map((entry) => ({
+      ...entry,
+      title: glueLeadingIcon(entry.title),
+    })),
   )
   propertyUserOptions = $derived(
     membersState.userDirectory.toSorted((left, right) =>

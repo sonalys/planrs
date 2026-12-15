@@ -131,13 +131,10 @@ export function userLabel(id: UserId): string {
 }
 
 export function touchSelectedDocument(): void {
-  if (!routingState.selectedId) return
-  const now = new Date().toISOString()
-  documentsState.documents = documentsState.documents.map((document) =>
-    document.id === routingState.selectedId
-      ? { ...document, updated_at: now }
-      : document,
-  )
+  const id = routingState.selectedId
+  if (!id) return
+  const target = documentsState.documents.find((document) => document.id === id)
+  if (target) target.updated_at = new Date().toISOString()
 }
 
 function activityPerson(id: UserId): ActivityPerson {

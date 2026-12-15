@@ -97,20 +97,52 @@
     canScrollRight = wrap.scrollLeft + wrap.clientWidth < wrap.scrollWidth - 1;
   }
 
+  let scrollIndicatorFrame: number | null = null;
+
+  function scheduleScrollIndicators(): void {
+    if (typeof requestAnimationFrame === "undefined") {
+      updateScrollIndicators();
+      return;
+    }
+    if (scrollIndicatorFrame !== null) return;
+    scrollIndicatorFrame = requestAnimationFrame(() => {
+      scrollIndicatorFrame = null;
+      updateScrollIndicators();
+    });
+  }
+
   $effect(() => {
     const shell = shellEl;
     const wrap = wrapEl;
     const tableNode = tableEl;
-    void layout;
-    void columnIds.length;
     if (!shell || !wrap || !tableNode) return;
-    updateScrollIndicators();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(updateScrollIndicators);
+    scheduleScrollIndicators();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (scrollIndicatorFrame !== null) {
+          cancelAnimationFrame(scrollIndicatorFrame);
+          scrollIndicatorFrame = null;
+        }
+      };
+    }
+    const observer = new ResizeObserver(scheduleScrollIndicators);
     observer.observe(shell);
     observer.observe(wrap);
     observer.observe(tableNode);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (scrollIndicatorFrame !== null) {
+        cancelAnimationFrame(scrollIndicatorFrame);
+        scrollIndicatorFrame = null;
+      }
+    };
+  });
+
+  $effect(() => {
+    void layout;
+    void columnIds.length;
+    if (!shellEl || !wrapEl || !tableEl) return;
+    scheduleScrollIndicators();
   });
 
   function columnDropSide(columnId: string): "before" | "after" | null {

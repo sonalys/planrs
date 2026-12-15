@@ -85,21 +85,72 @@
     toolsHeaderSnippet,
   }: Props = $props();
 
+  const columnKey = $derived(
+    config.columns.map((column) => column.id).join("\0"),
+  );
+  let lastColumnNames: Record<string, string> = {};
+  const columnNames = $derived.by(() => {
+    const cols = config.columns;
+    const prevKeys = Object.keys(lastColumnNames);
+    if (
+      prevKeys.length === cols.length &&
+      cols.every((column) => lastColumnNames[column.id] === column.name)
+    ) {
+      return lastColumnNames;
+    }
+    const next: Record<string, string> = {};
+    for (const column of cols) next[column.id] = column.name;
+    lastColumnNames = next;
+    return next;
+  });
   const columns = $derived.by(() => {
-    const result: Array<ColumnDef<typeof features, TableRowConfig>> =
-      config.columns.map((column) => ({
-        id: column.id,
+    const ids = columnKey === "" ? [] : columnKey.split("\0");
+    const writable = pageCanWrite;
+    const header = headerSnippet;
+    const cell = cellSnippet;
+    const toolsHeader = toolsHeaderSnippet;
+    const actions = actionsSnippet;
+    const result: Array<ColumnDef<typeof features, TableRowConfig>> = ids.map(
+      (id) => ({
+        id,
         header: (context) =>
-          renderSnippet(headerSnippet, { sectionId, config, context }),
+          renderSnippet(header, {
+            get sectionId() {
+              return sectionId;
+            },
+            get config() {
+              return config;
+            },
+            context,
+          }),
         cell: (context) =>
-          renderSnippet(cellSnippet, { sectionId, config, context }),
-      }));
-    if (pageCanWrite) {
+          renderSnippet(cell, {
+            get sectionId() {
+              return sectionId;
+            },
+            get config() {
+              return config;
+            },
+            context,
+          }),
+      }),
+    );
+    if (writable) {
       result.push({
         id: "__tools",
-        header: () => renderSnippet(toolsHeaderSnippet, { sectionId }),
+        header: () =>
+          renderSnippet(toolsHeader, {
+            get sectionId() {
+              return sectionId;
+            },
+          }),
         cell: (context) =>
-          renderSnippet(actionsSnippet, { sectionId, context }),
+          renderSnippet(actions, {
+            get sectionId() {
+              return sectionId;
+            },
+            context,
+          }),
       });
     }
     return result;
@@ -128,9 +179,7 @@
 <TableBlock
   {table}
   tableId={sectionId}
-  columnNames={Object.fromEntries(
-    config.columns.map((column) => [column.id, column.name]),
-  )}
+  {columnNames}
   {pageCanWrite}
   {dragEnabled}
   {columnDrag}

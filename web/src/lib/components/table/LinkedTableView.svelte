@@ -40,18 +40,34 @@
   let { config, status, error, tableId, headerSnippet, cellSnippet }: Props =
     $props();
 
+  const columnKey = $derived(
+    config ? config.columns.map((column) => column.id).join("\0") : null,
+  );
   const columns = $derived.by(() => {
-    const current = config;
-    if (!current) {
+    if (columnKey === null) {
       return [] as Array<ColumnDef<typeof features, TableRowConfig>>;
     }
-    return current.columns.map((column) => ({
-      id: column.id,
+    const ids = columnKey === "" ? [] : columnKey.split("\0");
+    const header = headerSnippet;
+    const cell = cellSnippet;
+    return ids.map((id) => ({
+      id,
       header: (
         context: HeaderContext<typeof features, TableRowConfig, unknown>,
-      ) => renderSnippet(headerSnippet, { config: current, context }),
+      ) =>
+        renderSnippet(header, {
+          get config() {
+            return config as TableSectionConfig;
+          },
+          context,
+        }),
       cell: (context: CellContext<typeof features, TableRowConfig, unknown>) =>
-        renderSnippet(cellSnippet, { config: current, context }),
+        renderSnippet(cell, {
+          get config() {
+            return config as TableSectionConfig;
+          },
+          context,
+        }),
     }));
   });
   const table = createTable({

@@ -123,6 +123,69 @@ export {
   reportCanvasView,
 } from './pageCollaboration.svelte'
 
+function createShallowSnapshot(initial: Snapshot): Snapshot {
+  let shape = $state.raw(initial.shape)
+  let sections = $state.raw(initial.sections)
+  let properties = $state.raw(initial.properties)
+  let propertiesById = $state.raw(initial.propertiesById)
+  let blocks = $state.raw(initial.blocks)
+  let parents = $state.raw(initial.parents)
+  let inside = $state.raw(initial.inside)
+  const snapshot = {} as Snapshot
+  Object.defineProperties(snapshot, {
+    shape: {
+      enumerable: true,
+      get: () => shape,
+      set: (value: Snapshot['shape']) => {
+        shape = value
+      },
+    },
+    sections: {
+      enumerable: true,
+      get: () => sections,
+      set: (value: Snapshot['sections']) => {
+        sections = value
+      },
+    },
+    properties: {
+      enumerable: true,
+      get: () => properties,
+      set: (value: Snapshot['properties']) => {
+        properties = value
+      },
+    },
+    propertiesById: {
+      enumerable: true,
+      get: () => propertiesById,
+      set: (value: Snapshot['propertiesById']) => {
+        propertiesById = value
+      },
+    },
+    blocks: {
+      enumerable: true,
+      get: () => blocks,
+      set: (value: Snapshot['blocks']) => {
+        blocks = value
+      },
+    },
+    parents: {
+      enumerable: true,
+      get: () => parents,
+      set: (value: Snapshot['parents']) => {
+        parents = value
+      },
+    },
+    inside: {
+      enumerable: true,
+      get: () => inside,
+      set: (value: Snapshot['inside']) => {
+        inside = value
+      },
+    },
+  })
+  return snapshot
+}
+
 class PageDocumentState {
   collabDoc = $state.raw<Y.Doc | null>(null)
   collabAwareness = $state.raw<Awareness | null>(null)
@@ -150,12 +213,20 @@ class PageDocumentState {
 
   readsById = $state(false)
   initialLoaded = $state(false)
-  snapshot = $state<Snapshot>({
-    shape: null,
-    sections: {},
-    properties: {},
-    blocks: null,
-  })
+  #snapshot = $state.raw<Snapshot>(
+    createShallowSnapshot({
+      shape: null,
+      sections: {},
+      properties: {},
+      blocks: null,
+    }),
+  )
+  get snapshot(): Snapshot {
+    return this.#snapshot
+  }
+  set snapshot(next: Snapshot) {
+    this.#snapshot = createShallowSnapshot(next)
+  }
   newPropertyName = $state('')
 
   tracesVersion = $state(0)

@@ -19,7 +19,6 @@
   } from '@/lib/app/core/routing.svelte'
   import {
     tableCellRedactedValue,
-    tableCellValueFrom,
     tableFeatureSet,
   } from '@/lib/app/page/tableCells.svelte'
   import { moveViewTableCellFocus } from '@/lib/app/page/tableRows.svelte'
@@ -39,7 +38,7 @@
 </script>
 
 {#if column}
-  {@const cellValue = tableCellValueFrom(config, row.id, column)}
+  {@const cellValue = row.cells[column.id]}
   {@const cellRedacted = tableCellRedactedValue(cellValue)}
   {@const cellSelectionKey = tableCellKey(row.id, column.id)}
   {@const cellSelections = cellRedacted
@@ -51,10 +50,13 @@
       (selection) =>
         selection.references.length > 0 && selection.ranges.length === 0,
     )?.color ?? null}
-  {@const cellSelectionText = tableCellSelectionText(cellValue, {
-    documents: pagePropertiesState.propertyDocumentOptions,
-    users: pagePropertiesState.propertyUserOptions,
-  })}
+  {@const cellSelectionText =
+    cellSelections.length > 0
+      ? tableCellSelectionText(cellValue, {
+          documents: pagePropertiesState.propertyDocumentOptions,
+          users: pagePropertiesState.propertyUserOptions,
+        })
+      : null}
   <ViewTableCell
     rowRef={row.id}
     columnId={column.id}

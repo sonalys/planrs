@@ -105,20 +105,68 @@ function blocksForTableSource(source: BlockTableSource): readonly CoreBlock[] {
     : (pageDocumentState.snapshot.inside?.[source.blockId] ?? [])
 }
 
+function reuseTableConfig(
+  previous: TableSectionConfig | undefined,
+  next: TableSectionConfig,
+): TableSectionConfig {
+  if (!previous) return next
+  let columnsSame = previous.columns.length === next.columns.length
+  const previousColumns = new Map(
+    previous.columns.map((column) => [column.id, column]),
+  )
+  const columns = next.columns.map((column, index) => {
+    const prior = previousColumns.get(column.id)
+    const kept =
+      prior && prior.name === column.name && prior.type === column.type
+        ? prior
+        : column
+    if (columnsSame && previous.columns[index] !== kept) columnsSame = false
+    return kept
+  })
+  const finalColumns = columnsSame ? previous.columns : columns
+
+  let rowsSame = previous.rows.length === next.rows.length
+  const previousRows = new Map(previous.rows.map((row) => [row.id, row]))
+  const rows = next.rows.map((row, index) => {
+    const prior = previousRows.get(row.id)
+    const kept = prior && sameValue(prior.cells, row.cells) ? prior : row
+    if (rowsSame && previous.rows[index] !== kept) rowsSame = false
+    return kept
+  })
+  const finalRows = rowsSame ? previous.rows : rows
+
+  if (finalColumns === previous.columns && finalRows === previous.rows) {
+    return previous
+  }
+  return { columns: finalColumns, rows: finalRows }
+}
+
+const cachedTableConfigs = new Map<string, TableSectionConfig>()
+
 class BlockTablesState {
   tables = $derived.by(() => {
     const result: Record<string, BlockTableState> = {}
+    const liveIds = new Set<string>()
     for (const section of pageSectionsState.pageAndCanvasSections) {
       const source = blockTableSource(section)
       if (!source) continue
+      liveIds.add(section.id)
       const blocks = blocksForTableSource(source)
+      const config = reuseTableConfig(
+        cachedTableConfigs.get(section.id),
+        tableFromBlocks(blocks),
+      )
+      cachedTableConfigs.set(section.id, config)
       result[section.id] = {
         sourceId: source.pageId,
         sectionId: section.id,
-        config: tableFromBlocks(blocks),
+        config,
         source,
         blocks,
       }
+    }
+    for (const id of cachedTableConfigs.keys()) {
+      if (!liveIds.has(id)) cachedTableConfigs.delete(id)
     }
     return result
   })
