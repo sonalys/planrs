@@ -244,14 +244,13 @@ fn finalize_entry_size(entry: &mut Entry, applied: &Applied, limit: usize) -> Re
         .state_bytes
         .or_else(|| entry.encoded.as_ref().map(|encoded| encoded.len()));
     let mut encoded_now: Option<Vec<u8>> = None;
-    let mut size = match known {
-        Some(before) => before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH)),
-        None => {
-            let bytes = entry.document.encode_state();
-            let len = bytes.len();
-            encoded_now = Some(bytes);
-            len
-        }
+    let mut size = if let Some(before) = known {
+        before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH))
+    } else {
+        let bytes = entry.document.encode_state();
+        let len = bytes.len();
+        encoded_now = Some(bytes);
+        len
     };
     if known.is_some() && size > limit {
         let bytes = entry.document.encode_state();

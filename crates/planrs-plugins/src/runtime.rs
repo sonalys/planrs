@@ -429,14 +429,13 @@ impl Runtime {
         bytes: Arc<[u8]>,
         digest: Option<[u8; 32]>,
     ) -> Result<Component, CompileFailure> {
-        let key = match digest {
-            Some(digest) => digest,
-            None => {
-                let bytes_for_hash = Arc::clone(&bytes);
-                tokio::task::spawn_blocking(move || sha256_digest(&bytes_for_hash))
-                    .await
-                    .map_err(|_| CompileFailure::Join)?
-            }
+        let key = if let Some(digest) = digest {
+            digest
+        } else {
+            let bytes_for_hash = Arc::clone(&bytes);
+            tokio::task::spawn_blocking(move || sha256_digest(&bytes_for_hash))
+                .await
+                .map_err(|_| CompileFailure::Join)?
         };
         let flight = {
             let mut cache = self

@@ -641,7 +641,7 @@ impl CrdtDocument {
         dirty: &StructureDirty,
         before_shape: Option<&ObjectShape>,
     ) -> Result<(), CrdtError> {
-        let after_shape = if dirty.shape {
+        let after_shape = if dirty.has(StructureDirty::SHAPE) {
             {
                 let txn = self.doc.transact();
                 Self::check_plain_map(&self.shape, &txn, "the shape", true)?;
@@ -651,13 +651,13 @@ impl CrdtDocument {
             None
         };
         let txn = self.doc.transact();
-        if dirty.sections {
+        if dirty.has(StructureDirty::SECTIONS) {
             Self::check_plain_map(&self.sections, &txn, "a section", true)?;
         }
-        if dirty.properties {
+        if dirty.has(StructureDirty::PROPERTIES) {
             Self::check_plain_map(&self.properties, &txn, "a property", true)?;
         }
-        if dirty.property_schema {
+        if dirty.has(StructureDirty::PROPERTY_SCHEMA) {
             Self::check_plain_map(
                 &self.property_schema,
                 &txn,
@@ -665,22 +665,22 @@ impl CrdtDocument {
                 false,
             )?;
         }
-        if dirty.page_blocks {
+        if dirty.has(StructureDirty::PAGE_BLOCKS) {
             Self::check_plain_map(&self.page_blocks, &txn, "a page block", false)?;
         }
-        if dirty.block_parents {
+        if dirty.has(StructureDirty::BLOCK_PARENTS) {
             Self::check_plain_map(&self.block_parents, &txn, "a block's parent", false)?;
         }
-        if dirty.page_blocks || dirty.page_block_order {
+        if dirty.has(StructureDirty::PAGE_BLOCKS | StructureDirty::PAGE_BLOCK_ORDER) {
             self.check_blocks(&txn)?;
         }
-        if dirty.fields_full {
+        if dirty.has(StructureDirty::FIELDS_FULL) {
             Self::check_plain_map(&self.fields, &txn, "a block's field", false)?;
             self.check_fields(&txn)?;
         } else if !dirty.fields_updated.is_empty() || !dirty.fields_inserted.is_empty() {
             self.check_dirty_fields(&txn, &dirty.fields_updated, &dirty.fields_inserted)?;
         }
-        if dirty.properties {
+        if dirty.has(StructureDirty::PROPERTIES) {
             self.validate_structural_properties(&txn)?;
         }
         if let Some(after) = &after_shape {
@@ -690,7 +690,7 @@ impl CrdtDocument {
             {
                 return Err(CrdtError::ShapeConflict(before.name.clone()));
             }
-        } else if dirty.sections {
+        } else if dirty.has(StructureDirty::SECTIONS) {
             self.validate_sections_against_shape(&txn, before_shape)?;
         }
         Ok(())

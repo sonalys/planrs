@@ -265,8 +265,7 @@ impl LocalDatabase {
         let old_chunk_keys: Vec<String> = self
             .search_index
             .get(&canonical)
-            .map(|entry| entry.chunk_keys().map(str::to_owned).collect())
-            .unwrap_or_default();
+            .map_or_default(|entry| entry.chunk_keys().map(str::to_owned).collect());
         if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
             table.rows.insert(
                 Key::Str(canonical.clone()),
@@ -396,8 +395,7 @@ impl LocalDatabase {
         let old_chunk_keys: Vec<String> = self
             .search_index
             .get(&canonical)
-            .map(|entry| entry.chunk_keys().map(str::to_owned).collect())
-            .unwrap_or_default();
+            .map_or_default(|entry| entry.chunk_keys().map(str::to_owned).collect());
         if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
             table.rows.remove(&Key::Str(canonical.clone()));
         }
@@ -878,10 +876,10 @@ impl LocalDatabase {
                 let pre_scored = if kind == CandidateKind::TitleOnly
                     && let Some(entry) = indexed_entry
                 {
-                    let Some(scored) = scorer.score(&parsed, &entry.title_text, "") else {
+                    let Some(rank) = scorer.score(&parsed, &entry.title_text, "") else {
                         continue;
                     };
-                    Some((entry.title_text.as_str(), scored))
+                    Some((entry.title_text.as_str(), rank))
                 } else {
                     None
                 };
@@ -913,10 +911,10 @@ impl LocalDatabase {
                     .get("title")
                     .and_then(JsonValue::as_str)
                     .unwrap_or_default();
-                let (scored, snippet) = if let Some((indexed_title, scored)) = pre_scored
+                let (rank, snippet) = if let Some((indexed_title, rank)) = pre_scored
                     && indexed_title == title
                 {
-                    (scored, None)
+                    (rank, None)
                 } else {
                     let body: &str = if kind == CandidateKind::Full
                         && let Some(entry) = indexed_entry
@@ -926,10 +924,10 @@ impl LocalDatabase {
                     } else {
                         ""
                     };
-                    let Some(scored) = scorer.score(&parsed, title, body) else {
+                    let Some(rank) = scorer.score(&parsed, title, body) else {
                         continue;
                     };
-                    let snippet = scored
+                    let snippet = rank
                         .matched_in_content
                         .then(|| {
                             if body.contains(SEARCH_DOC_MARKER_PREFIX) && doc_titles.is_none() {
@@ -945,7 +943,7 @@ impl LocalDatabase {
                             )
                         })
                         .flatten();
-                    (scored, snippet)
+                    (rank, snippet)
                 };
                 let Some(doc) = document_from_row(row) else {
                     continue;
@@ -956,9 +954,9 @@ impl LocalDatabase {
                     DocumentSearchHit {
                         document: doc,
                         snippet,
-                        matched_in_title: scored.matched_in_title,
-                        matched_in_content: scored.matched_in_content,
-                        score: scored.score,
+                        matched_in_title: rank.matched_in_title,
+                        matched_in_content: rank.matched_in_content,
+                        score: rank.score,
                     },
                 ));
             }

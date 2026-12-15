@@ -2167,7 +2167,7 @@ fn search_index_bulk_writes_fuzzy_title_and_snapshot_round_trip() {
     )
     .unwrap();
 
-    let search_q = r#"query($q: String!) { searchDocuments(query: $q, limit: 10) { document { id } matchedInTitle matchedInContent } }"#;
+    let search_q = "query($q: String!) { searchDocuments(query: $q, limit: 10) { document { id } matchedInTitle matchedInContent } }";
     let exact: serde_json::Value =
         serde_json::from_str(&gql.execute(search_q, r#"{"q":"roadmap"}"#, None)).unwrap();
     assert_eq!(
