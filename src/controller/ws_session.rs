@@ -52,6 +52,55 @@ pub(super) const MAX_SUBSCRIBE_BATCH: usize = 256;
 const WRITE_CHECK_WINDOW: Duration = Duration::from_secs(2);
 pub(super) const MAX_WRITE_CHECK_BATCH: usize = 256;
 
+#[cfg(test)]
+static WRITE_CHECK_WINDOW_OVERRIDES: std::sync::LazyLock<
+    std::sync::RwLock<HashMap<DocumentId, Duration>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+
+#[cfg(test)]
+pub(super) struct WriteCheckWindowGuard {
+    document_ids: Vec<DocumentId>,
+}
+
+#[cfg(test)]
+impl Drop for WriteCheckWindowGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = WRITE_CHECK_WINDOW_OVERRIDES.write() {
+            for id in &self.document_ids {
+                map.remove(id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn override_write_check_window(
+    document_ids: impl IntoIterator<Item = DocumentId>,
+    window: Duration,
+) -> WriteCheckWindowGuard {
+    let ids: Vec<DocumentId> = document_ids.into_iter().collect();
+    if let Ok(mut map) = WRITE_CHECK_WINDOW_OVERRIDES.write() {
+        for &id in &ids {
+            map.insert(id, window);
+        }
+    }
+    WriteCheckWindowGuard { document_ids: ids }
+}
+
+#[cfg(test)]
+fn write_check_window_for(document_id: DocumentId) -> Duration {
+    WRITE_CHECK_WINDOW_OVERRIDES
+        .read()
+        .ok()
+        .and_then(|map| map.get(&document_id).copied())
+        .unwrap_or(WRITE_CHECK_WINDOW)
+}
+
+#[cfg(not(test))]
+fn write_check_window_for(_document_id: DocumentId) -> Duration {
+    WRITE_CHECK_WINDOW
+}
+
 static NEXT_META_REVISION: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn next_meta_revision() -> u64 {
@@ -125,7 +174,8 @@ impl Subscription {
         }
     }
     fn check_due(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.last_access_check) >= WRITE_CHECK_WINDOW
+        now.saturating_duration_since(self.last_access_check)
+            >= write_check_window_for(self.document_id)
     }
 
     pub(super) fn already_holds(&self, event_id: i64) -> bool {

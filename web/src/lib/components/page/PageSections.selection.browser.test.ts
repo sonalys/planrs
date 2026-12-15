@@ -1975,6 +1975,20 @@ describe('PageSections drag selection at the height of a block', () => {
     | 'beside'
     | 'right margin'
 
+  function dragSteps(x: number, fromY: number, toY: number, fineStep: number) {
+    const moves: Array<ReturnType<typeof at>> = []
+    const direction = Math.sign(toY - fromY)
+    let y = fromY
+    while (Math.abs(toY - y) > fineStep) {
+      const remaining = Math.abs(toY - y)
+      const step = remaining > 24 ? Math.min(remaining - 18, 24) : fineStep
+      y += direction * Math.max(fineStep, step)
+      moves.push(at(x, y))
+    }
+    moves.push(at(x, toY))
+    return moves
+  }
+
   async function dragOver(id: string, from: 'above' | 'below', column: Column) {
     const { container, frameOf, paragraph, endAt } = await setupDrag()
     const frame = frameOf(id)
@@ -2024,12 +2038,8 @@ describe('PageSections drag selection at the height of a block', () => {
     ])
     try {
       for (const [name, target] of heights) {
-        while (Math.abs(target - y) > 8) {
-          y += Math.sign(target - y) * 8
-          await userEvent.pointer([at(x, y)])
-        }
+        await userEvent.pointer(dragSteps(x, y, target, 8))
         y = target
-        await userEvent.pointer([at(x, y)])
         await frames()
         report[name] = {
           end: endAt(frame),
@@ -2108,12 +2118,8 @@ describe('PageSections drag selection at the height of a block', () => {
       let at_y = line.top + line.height / 2
       await userEvent.pointer([
         { ...at(line.left + 30, at_y), keys: '[MouseLeft>]' },
+        ...dragSteps(x, at_y, y, 8),
       ])
-      while (y - at_y > 8) {
-        at_y += 8
-        await userEvent.pointer([at(x, at_y)])
-      }
-      await userEvent.pointer([at(x, y)])
       await waitFor(() => expect(endAt(frame), side).toBe('inside'))
       ends.push(endAt(frame))
       await userEvent.pointer([{ keys: '[/MouseLeft]' }])
@@ -2672,11 +2678,17 @@ describe('PageSections drag selection over the gaps between blocks', () => {
     try {
       let y = line.top + line.height / 2
       for (const stop of stops) {
-        const step = Math.sign(stop.y - y) * 6
-        pointer.next = null
+        const direction = Math.sign(stop.y - y)
+        const intermediate: Array<ReturnType<typeof at>> = []
         while (Math.abs(stop.y - y) > 6) {
-          y += step
-          await userEvent.pointer([at(x, y)])
+          const remaining = Math.abs(stop.y - y)
+          const step = remaining > 24 ? Math.min(remaining - 18, 24) : 6
+          y += direction * Math.max(6, step)
+          intermediate.push(at(x, y))
+        }
+        pointer.next = null
+        if (intermediate.length > 0) {
+          await userEvent.pointer(intermediate)
         }
         y = stop.y
         pointer.next = stop.where
@@ -2778,12 +2790,17 @@ describe('PageSections drag selection over the gaps between blocks', () => {
         const x = column === 'content' ? pressed.left + 40 : box.right - 10
         let y = pressed.top + pressed.height / 2
         const moveTo = async (target: number): Promise<void> => {
+          const direction = Math.sign(target - y)
+          const moves: Array<ReturnType<typeof at>> = []
           while (Math.abs(target - y) > 6) {
-            y += Math.sign(target - y) * 6
-            await userEvent.pointer([at(x, y)])
+            const remaining = Math.abs(target - y)
+            const step = remaining > 24 ? Math.min(remaining - 18, 24) : 6
+            y += direction * Math.max(6, step)
+            moves.push(at(x, y))
           }
           y = target
-          await userEvent.pointer([at(x, y)])
+          moves.push(at(x, y))
+          await userEvent.pointer(moves)
           await frames()
         }
         await userEvent.pointer([
@@ -2963,12 +2980,18 @@ describe('PageSections drag selection of the first and last blocks', () => {
     target: number,
   ): Promise<void> {
     let y = from.y
-    await userEvent.pointer([{ ...at(from.x, y), keys: '[MouseLeft>]' }])
+    const direction = Math.sign(target - y)
+    const moves: Array<ReturnType<typeof at> & { keys?: string }> = [
+      { ...at(from.x, y), keys: '[MouseLeft>]' },
+    ]
     while (Math.abs(target - y) > 8) {
-      y += Math.sign(target - y) * 8
-      await userEvent.pointer([at(x, y)])
+      const remaining = Math.abs(target - y)
+      const step = remaining > 24 ? Math.min(remaining - 18, 24) : 8
+      y += direction * Math.max(8, step)
+      moves.push(at(x, y))
     }
-    await userEvent.pointer([at(x, target)])
+    moves.push(at(x, target))
+    await userEvent.pointer(moves)
     await frames()
   }
   it('selects the first block wholly from above it, from the text or the margin', async () => {

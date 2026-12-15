@@ -21,6 +21,7 @@ import {
   readPropertyPatches,
   removePendingUpdates,
 } from './offline'
+import { flushPendingDocumentStates } from './offlineDocumentStore'
 import {
   cacheObjectRelations,
   enqueueMutation,
@@ -33,7 +34,7 @@ const WORKSPACE = WORKSPACE_FOLDER_KEY
 const PROJECTS = folderKey(`${WORKSPACE}/0190a000-0000-7000-8000-000000000002`)
 
 function waitForStateFlush(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 700))
+  return flushPendingDocumentStates()
 }
 
 function relation(

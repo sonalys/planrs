@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -165,6 +165,18 @@ pub(crate) fn spec(bytes: &[u8]) -> LoadSpec {
         limits: Limits::default(),
     }
 }
+pub(crate) fn shared_runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| Runtime::new().unwrap())
+}
+
+pub(crate) async fn default_fixture() -> &'static Loaded {
+    static LOADED: tokio::sync::OnceCell<Loaded> = tokio::sync::OnceCell::const_new();
+    LOADED
+        .get_or_init(|| async { fixture(shared_runtime(), Limits::default()).await })
+        .await
+}
+
 pub(crate) async fn fixture(runtime: &Runtime, limits: Limits) -> Loaded {
     runtime
         .load(LoadSpec {

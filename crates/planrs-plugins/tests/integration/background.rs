@@ -6,15 +6,15 @@ use async_trait::async_trait;
 use planrs_automation::dsl::Type;
 use planrs_plugins::{
     BackgroundExit, BackgroundHost, CallContext, EmittedTrigger, Grant, HttpFailure, HttpRequest,
-    HttpResponse, Limits, LoadSpec, LoadStep, LogLine, Runtime, Transport, TransportLimits,
+    HttpResponse, Limits, LoadSpec, LoadStep, LogLine, Transport, TransportLimits,
     TriggerSubscription, inspect,
 };
 use serde_json::{Map, json};
 use tokio::sync::{Notify, watch};
 
 use super::common::{
-    FIXTURE_BACKGROUND, FakeTransport, HEALTHCHECK, MANIFEST_BG, component, https, spec,
-    with_manifest,
+    FIXTURE_BACKGROUND, FakeTransport, HEALTHCHECK, MANIFEST_BG, component, https, shared_runtime,
+    spec, with_manifest,
 };
 
 #[derive(Default)]
@@ -267,7 +267,7 @@ host = "planrs:plugin@0.1.0"
 }
 #[tokio::test]
 async fn background_normal_loop_emits_typed_triggers_writes_storage_and_stops_cleanly() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = runtime.load(fixture_spec("normal")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let transport = Arc::new(FakeTransport::new(200, "{}"));
@@ -306,7 +306,7 @@ async fn background_normal_loop_emits_typed_triggers_writes_storage_and_stops_cl
 }
 #[tokio::test]
 async fn calling_background_or_triggers_from_a_query_traps_cleanly() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = runtime.load(fixture_spec("normal")).await.unwrap();
     let transport = Arc::new(FakeTransport::new(200, "{}"));
 
@@ -348,7 +348,7 @@ async fn calling_background_or_triggers_from_a_query_traps_cleanly() {
 }
 #[tokio::test]
 async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_and_redaction() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let transport = Arc::new(FakeTransport::new(200, "{}"));
     let loaded = runtime.load(fixture_spec("runaway")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
@@ -487,35 +487,24 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
 }
 #[tokio::test]
 async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let inspected = inspect(HEALTHCHECK).unwrap();
     assert!(inspected.has_validation);
     assert!(inspected.manifest.setting("extra_targets").is_none());
-    let valid_check = |raw: &str| {
-        let mut s = Map::new();
-        s.insert("expected_status".to_owned(), json!(raw));
-        runtime.validate_settings(HEALTHCHECK.to_vec(), s, BTreeMap::new(), Limits::default())
-    };
-    assert!(valid_check("200").await.unwrap().is_empty());
-    assert!(valid_check("200, 204,201").await.unwrap().is_empty());
-    for bad in [
-        "",
-        "200,",
-        ",200",
-        "200,,204",
-        "abc",
-        "99",
-        "600",
-        "200, nope",
-    ] {
-        let problems = valid_check(bad).await.unwrap();
-        assert_eq!(
-            problems.len(),
-            1,
-            "expected 1 problem for {bad:?}, got {problems:?}"
-        );
-        assert_eq!(problems[0].key, "expected_status");
-    }
+    let mut standalone = Map::new();
+    standalone.insert("expected_status".to_owned(), json!("200"));
+    assert!(
+        runtime
+            .validate_settings(
+                HEALTHCHECK.to_vec(),
+                standalone,
+                BTreeMap::new(),
+                Limits::default()
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let mut invalid_settings = Map::new();
     invalid_settings.insert("expected_status".to_owned(), json!("200, invalid"));
     let load_err = runtime
@@ -557,6 +546,31 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
         })
         .await
         .unwrap();
+    let valid_check = |raw: &str| {
+        let mut s = Map::new();
+        s.insert("expected_status".to_owned(), json!(raw));
+        let loaded = &loaded;
+        async move { loaded.validate_settings(&s, &BTreeMap::new()).await }
+    };
+    assert!(valid_check("200, 204,201").await.unwrap().is_empty());
+    for bad in [
+        "",
+        "200,",
+        ",200",
+        "200,,204",
+        "abc",
+        "99",
+        "600",
+        "200, nope",
+    ] {
+        let problems = valid_check(bad).await.unwrap();
+        assert_eq!(
+            problems.len(),
+            1,
+            "expected 1 problem for {bad:?}, got {problems:?}"
+        );
+        assert_eq!(problems[0].key, "expected_status");
+    }
     let mut fast_settings = Map::new();
     fast_settings.insert("interval_seconds".to_owned(), json!(5));
     fast_settings.insert("failure_threshold".to_owned(), json!(1));
@@ -721,7 +735,7 @@ async fn background_http_uses_request_timeout_ms() {
         }
     }
 
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let mut settings = Map::new();
     settings.insert("interval_seconds".to_owned(), json!(5));
     settings.insert("failure_threshold".to_owned(), json!(1));

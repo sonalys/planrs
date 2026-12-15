@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Notify};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR not really a picture";
 static ZEROES: [u8; 64 * 1024] = [0; 64 * 1024];
@@ -26,6 +26,7 @@ struct Seen {
     active: AtomicUsize,
     most_active: AtomicUsize,
     produced: AtomicUsize,
+    busy_release: Notify,
 }
 
 type Site = Arc<Seen>;
@@ -204,7 +205,18 @@ fn router(site: Site) -> Router {
             get(|State(site): State<Site>| async move {
                 let now = site.active.fetch_add(1, Ordering::SeqCst) + 1;
                 site.most_active.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                if now == MAX_CONCURRENT_PREVIEWS {
+                    let release = site.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        release.busy_release.notify_waiters();
+                    });
+                }
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(120),
+                    site.busy_release.notified(),
+                )
+                .await;
                 site.active.fetch_sub(1, Ordering::SeqCst);
                 html("<title>Busy</title>")
             }),
@@ -432,7 +444,7 @@ async fn a_preview_has_a_time_limit_and_a_slow_image_is_left_out() {
             addresses: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
             unchecked: true,
         },
-        Duration::from_millis(500),
+        Duration::from_millis(60),
     )
     .await;
     let started = std::time::Instant::now();

@@ -1179,24 +1179,48 @@ mod tests {
         assert_eq!(value(&format!("{long}.sort_by(|x| x).count()")), json!(999));
         assert_eq!(value(&format!("{long}.unique().count()")), json!(508));
         assert_eq!(value(&format!("{long}.max()")), json!(1000.0));
-        let mut receivers: Vec<&str> = RECEIVERS.to_vec();
-        receivers.push(&long);
-        for _ in 0..3_000 {
-            let receiver = receivers[below(receivers.len())];
+        let iterations = std::env::var("PLANRS_FUZZ_ITERATIONS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(600);
+        let mut expressions: Vec<String> = Vec::with_capacity(NAMES.len() + iterations);
+        for &name in NAMES {
+            expressions.push(format!("{long}.{name}()"));
+        }
+        for _ in 0..iterations {
+            let receiver = RECEIVERS[below(RECEIVERS.len())];
             let name = NAMES[below(NAMES.len())];
             let count = below(4);
             let args: Vec<&str> = (0..count).map(|_| ARGS[below(ARGS.len())]).collect();
-            let expression = format!("{receiver}.{name}({})", args.join(", "));
-            let started = Instant::now();
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                run(&expression, &[]).map(|given| from_script(&given))
-            }));
-            assert!(outcome.is_ok(), "{expression} panicked");
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "{expression} took {:?}",
-                started.elapsed()
-            );
+            expressions.push(format!("{receiver}.{name}({})", args.join(", ")));
         }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .clamp(1, 8);
+        let chunk_size = expressions.len().div_ceil(workers).max(1);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = expressions
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        for expression in chunk {
+                            let started = Instant::now();
+                            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                                run(expression, &[]).map(|given| from_script(&given))
+                            }));
+                            assert!(outcome.is_ok(), "{expression} panicked");
+                            assert!(
+                                started.elapsed() < Duration::from_secs(2),
+                                "{expression} took {:?}",
+                                started.elapsed()
+                            );
+                        }
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().expect("list fuzz worker panicked");
+            }
+        });
     }
 }

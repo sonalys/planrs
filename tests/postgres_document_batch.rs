@@ -9,7 +9,10 @@
 use std::{
     collections::BTreeMap,
     future::Future,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::Instant,
 };
 
@@ -24,11 +27,230 @@ use planrs::{
     },
 };
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row, postgres::PgPoolOptions};
+use sqlx::{Connection as _, PgConnection, PgPool, Row, postgres::PgPoolOptions};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const DATABASE_URL_VARIABLE: &str = "PLANRS_TEST_DATABASE_URL";
 const FOLDER: &str = "projects";
+const MAX_SCHEMA_SLOTS: usize = 4;
+
+struct SchemaSlot {
+    schema: String,
+    scoped_url: String,
+    truncate_sql: String,
+    sequence_resets: Vec<String>,
+}
+
+struct SchemaPool {
+    url: String,
+    prefix: String,
+    next_id: AtomicU32,
+    pruned: AtomicBool,
+    semaphore: Semaphore,
+    available: Mutex<Vec<SchemaSlot>>,
+}
+
+const SCHEMA_FAMILY: &str = "planrs_batch_";
+const STALE_SCHEMA_AGE_NANOS: u128 = 600_000_000_000;
+
+fn schema_owner_stale(name: &str, current_pid: u32, now_nanos: u128) -> bool {
+    let Some(rest) = name.strip_prefix(SCHEMA_FAMILY) else {
+        return false;
+    };
+    let mut parts = rest.split('_');
+    let Ok(pid) = parts.next().unwrap_or_default().parse::<u32>() else {
+        return false;
+    };
+    if pid == current_pid {
+        return false;
+    }
+    if std::path::Path::new("/proc").is_dir() {
+        return !std::path::Path::new(&format!("/proc/{pid}")).exists();
+    }
+    parts
+        .next()
+        .and_then(|value| value.parse::<u128>().ok())
+        .is_some_and(|created| now_nanos.saturating_sub(created) > STALE_SCHEMA_AGE_NANOS)
+}
+
+impl SchemaPool {
+    fn new(url: String) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        Self {
+            url,
+            prefix: format!("{SCHEMA_FAMILY}{}_{}", std::process::id(), now),
+            next_id: AtomicU32::new(0),
+            pruned: AtomicBool::new(false),
+            semaphore: Semaphore::new(MAX_SCHEMA_SLOTS),
+            available: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn prune_stale_schemas(&self, admin: &mut PgConnection) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let current_pid = std::process::id();
+        let Ok(schemas) = sqlx::query_scalar::<_, String>(
+            "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE $1",
+        )
+        .bind(format!("{SCHEMA_FAMILY}%"))
+        .fetch_all(&mut *admin)
+        .await
+        else {
+            return;
+        };
+        for stale in schemas
+            .into_iter()
+            .filter(|name| schema_owner_stale(name, current_pid, now))
+        {
+            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS \"{}\" CASCADE",
+                stale.replace('"', "\"\"")
+            )))
+            .execute(&mut *admin)
+            .await;
+        }
+    }
+
+    async fn create_slot(&self) -> (SchemaSlot, PgPool) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let schema = format!("{}_{id}", self.prefix);
+        let mut admin = PgConnection::connect(&self.url)
+            .await
+            .expect("connect to PostgreSQL");
+        if !self.pruned.swap(true, Ordering::Relaxed) {
+            self.prune_stale_schemas(&mut admin).await;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&mut admin)
+            .await
+            .expect("create the test schema");
+        let _ = admin.close().await;
+
+        let separator = if self.url.contains('?') { '&' } else { '?' };
+        let scoped_url = format!("{}{separator}options=-c%20search_path%3D{schema}", self.url);
+        PostgresRepository::connect_with(
+            &scoped_url,
+            PoolConfig {
+                max_connections: 1,
+                warm_connections: 0,
+                ..PoolConfig::default()
+            },
+        )
+        .await
+        .expect("connect the migrating repository")
+        .migrate()
+        .await
+        .expect("run the migrations");
+
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&scoped_url)
+            .await
+            .expect("connect to the test schema");
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT format('%I.%I', schemaname, tablename) \
+             FROM pg_tables \
+             WHERE schemaname = $1 \
+               AND tablename NOT IN ('_sqlx_migrations', 'access_generation') \
+             ORDER BY tablename",
+        )
+        .bind(&schema)
+        .fetch_all(&pool)
+        .await
+        .expect("list schema tables");
+        let truncate_sql = if tables.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "TRUNCATE TABLE {} RESTART IDENTITY CASCADE",
+                tables.join(", ")
+            )
+        };
+        let sequence_resets: Vec<String> = sqlx::query_scalar(
+            "SELECT format('ALTER SEQUENCE %I.%I RESTART', schemaname, sequencename) \
+             FROM pg_sequences \
+             WHERE schemaname = $1 \
+             ORDER BY sequencename",
+        )
+        .bind(&schema)
+        .fetch_all(&pool)
+        .await
+        .expect("list schema sequences");
+        (
+            SchemaSlot {
+                schema,
+                scoped_url,
+                truncate_sql,
+                sequence_resets,
+            },
+            pool,
+        )
+    }
+
+    async fn drop_schema(&self, schema: &str) {
+        if let Ok(mut admin) = PgConnection::connect(&self.url).await {
+            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE"
+            )))
+            .execute(&mut admin)
+            .await;
+            let _ = admin.close().await;
+        }
+    }
+}
+
+async fn reset_schema(pool: &PgPool, slot: &SchemaSlot) {
+    if !slot.truncate_sql.is_empty() {
+        sqlx::query(sqlx::AssertSqlSafe(slot.truncate_sql.as_str()))
+            .execute(pool)
+            .await
+            .expect("truncate test schema");
+    }
+    for reset_seq in &slot.sequence_resets {
+        sqlx::query(sqlx::AssertSqlSafe(reset_seq.as_str()))
+            .execute(pool)
+            .await
+            .expect("reset schema sequence");
+    }
+    sqlx::query(
+        "INSERT INTO access_generation (id, generation) VALUES (TRUE, 1) \
+         ON CONFLICT (id) DO UPDATE SET generation = 1",
+    )
+    .execute(pool)
+    .await
+    .expect("reset access generation");
+    sqlx::query("INSERT INTO groups (name) VALUES ('member') ON CONFLICT (name) DO NOTHING")
+        .execute(pool)
+        .await
+        .expect("re-seed builtin member group");
+}
+
+fn test_database_url() -> Option<String> {
+    static NOTICED: AtomicBool = AtomicBool::new(false);
+    if let Ok(url) = std::env::var(DATABASE_URL_VARIABLE)
+        && !url.is_empty()
+    {
+        return Some(url);
+    }
+    if std::env::var_os("CI")
+        .is_some_and(|value| !value.is_empty() && value != "0" && value != "false")
+    {
+        panic!("{DATABASE_URL_VARIABLE} must be set when CI is enabled");
+    }
+    if !NOTICED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "SKIPPED: PostgreSQL document batch tests require {DATABASE_URL_VARIABLE} (set it to run them)"
+        );
+    }
+    None
+}
 
 struct Database {
     repository: PostgresRepository,
@@ -39,54 +261,57 @@ where
     Test: FnOnce(Database) -> Running,
     Running: Future<Output = ()> + Send + 'static,
 {
-    static SCHEMAS: AtomicU32 = AtomicU32::new(0);
-    let Ok(url) = std::env::var(DATABASE_URL_VARIABLE) else {
-        eprintln!("skipping the PostgreSQL document batch test: set {DATABASE_URL_VARIABLE}");
+    static POOL: OnceLock<SchemaPool> = OnceLock::new();
+    let Some(url) = test_database_url() else {
         return;
     };
-    let schema = format!(
-        "planrs_batch_{}_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after epoch")
-            .as_nanos(),
-        SCHEMAS.fetch_add(1, Ordering::Relaxed)
-    );
-    let admin = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
+    let manager = POOL.get_or_init(|| SchemaPool::new(url));
+    let _permit = manager
+        .semaphore
+        .acquire()
         .await
-        .expect("connect to PostgreSQL");
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-        .execute(&admin)
-        .await
-        .expect("create the test schema");
-    let separator = if url.contains('?') { '&' } else { '?' };
-    let scoped = format!("{url}{separator}options=-c%20search_path%3D{schema}");
+        .expect("acquire schema slot");
+    let existing = manager
+        .available
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pop();
+    let (slot, pool) = match existing {
+        Some(slot) => {
+            let pool = PgPoolOptions::new()
+                .max_connections(2)
+                .connect(&slot.scoped_url)
+                .await
+                .expect("connect to the test schema");
+            reset_schema(&pool, &slot).await;
+            (slot, pool)
+        }
+        None => manager.create_slot().await,
+    };
     let repository = PostgresRepository::connect_with(
-        &scoped,
+        &slot.scoped_url,
         PoolConfig {
             warm_connections: 0,
+            max_connections: 3,
             ..PoolConfig::default()
         },
     )
     .await
     .expect("connect the repository");
-    repository.migrate().await.expect("run the migrations");
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&scoped)
-        .await
-        .expect("connect to the test schema");
 
     let outcome = tokio::spawn(test(Database { repository, pool })).await;
-    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-        .execute(&admin)
-        .await
-        .expect("drop the test schema");
-    if let Err(error) = outcome {
-        std::panic::resume_unwind(error.into_panic());
+    match outcome {
+        Ok(()) => {
+            manager
+                .available
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(slot);
+        }
+        Err(error) => {
+            manager.drop_schema(&slot.schema).await;
+            std::panic::resume_unwind(error.into_panic());
+        }
     }
 }
 fn first_update(properties: &[(&str, Value)]) -> Vec<u8> {
@@ -131,7 +356,20 @@ fn entry(
 }
 
 impl Database {
+    async fn ensure_user(&self, id: UserId) {
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash) \
+             VALUES ($1, $2, 'test-hash') \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(id.as_uuid())
+        .bind(format!("user_{}", id.as_uuid()))
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
     async fn seed(&self, author: UserId, properties: Value, title: &str) -> DocumentId {
+        self.ensure_user(author).await;
         let id = DocumentId::new();
         self.repository
             .create_document_with_id(id, &properties)
@@ -849,6 +1087,7 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
     with_database(|database| async move {
         let author = UserId::new();
         let caller = UserId::new();
+        database.ensure_user(author).await;
         let awkward = "tab\there, newline\nhere, return\rhere, backslash \\ and \\N and \\x00, \
                        quotes \" ' and \u{1}, ünïcödé 日本語 🎉";
         let source = DocumentId::new();

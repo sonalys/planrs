@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { documentId, subjectId } from '@/lib/models/ids'
+import { flushPendingDocumentStates } from './offlineDocumentStore'
 import { enqueueMutation, removeMutation } from './workspaceQueue'
 import { initWasm, WasmCrdtDocument } from './wasm'
 import {
@@ -279,7 +280,7 @@ describe('update keys', () => {
 })
 
 function waitForStateFlush(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 700))
+  return flushPendingDocumentStates()
 }
 
 describe('forgetDocument', () => {
@@ -373,22 +374,29 @@ describe('whom a stored copy tags (DR-0061)', () => {
     const bob = '0190a000-0000-7000-8000-00000000b041'
     const id = documentId('0190a000-0000-7000-8000-000000000f41')
     const source = await newDocument()
-    await cacheLocalUpdate(id, newUpdateKey(), source.setMention(alice, true))
-    await waitForStateFlush()
-    const [first] = await storedTagging(alice)
+    const clock = vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      clock.setSystemTime(Date.UTC(2026, 11, 3, 10, 0))
+      await cacheLocalUpdate(id, newUpdateKey(), source.setMention(alice, true))
+      await waitForStateFlush()
+      const [first] = await storedTagging(alice)
 
-    await cacheDocumentUpdate(
-      id,
-      source.setProperty('title', JSON.stringify('Plan')),
-    )
-    await cacheDocumentUpdate(id, source.setMention(bob, true))
-    await waitForStateFlush()
+      clock.setSystemTime(Date.UTC(2026, 11, 3, 10, 1))
+      await cacheDocumentUpdate(
+        id,
+        source.setProperty('title', JSON.stringify('Plan')),
+      )
+      await cacheDocumentUpdate(id, source.setMention(bob, true))
+      await waitForStateFlush()
 
-    const [later] = await storedTagging(alice)
-    expect(first?.since).toBeDefined()
-    expect(later).toEqual(first)
-    const [tagged] = await storedTagging(bob)
-    expect(tagged?.since.localeCompare(first?.since ?? '')).toBe(1)
+      const [later] = await storedTagging(alice)
+      expect(first?.since).toBeDefined()
+      expect(later).toEqual(first)
+      const [tagged] = await storedTagging(bob)
+      expect(tagged?.since.localeCompare(first?.since ?? '')).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('removes whom a copy tags with the copy', async () => {
     const alice = '0190a000-0000-7000-8000-00000000a042'
@@ -514,22 +522,33 @@ describe('who commented on a stored copy (DR-0100)', () => {
     const bob = '0190a000-0000-7000-8000-00000000b141'
     const id = documentId('0190a000-0000-7000-8000-000000001f41')
     const source = await newDocument()
-    await cacheLocalUpdate(id, newUpdateKey(), source.setCommenter(alice, true))
-    await waitForStateFlush()
-    const [first] = await storedCommented(alice)
+    const clock = vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      clock.setSystemTime(Date.UTC(2026, 11, 12, 10, 0))
+      await cacheLocalUpdate(
+        id,
+        newUpdateKey(),
+        source.setCommenter(alice, true),
+      )
+      await waitForStateFlush()
+      const [first] = await storedCommented(alice)
 
-    await cacheDocumentUpdate(
-      id,
-      source.setProperty('title', JSON.stringify('Plan')),
-    )
-    await cacheDocumentUpdate(id, source.setCommenter(bob, true))
-    await waitForStateFlush()
+      clock.setSystemTime(Date.UTC(2026, 11, 12, 10, 1))
+      await cacheDocumentUpdate(
+        id,
+        source.setProperty('title', JSON.stringify('Plan')),
+      )
+      await cacheDocumentUpdate(id, source.setCommenter(bob, true))
+      await waitForStateFlush()
 
-    const [later] = await storedCommented(alice)
-    expect(first?.since).toBeDefined()
-    expect(later).toEqual(first)
-    const [added] = await storedCommented(bob)
-    expect(added?.since.localeCompare(first?.since ?? '')).toBe(1)
+      const [later] = await storedCommented(alice)
+      expect(first?.since).toBeDefined()
+      expect(later).toEqual(first)
+      const [added] = await storedCommented(bob)
+      expect(added?.since.localeCompare(first?.since ?? '')).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('removes who commented on a copy with the copy', async () => {
     const alice = '0190a000-0000-7000-8000-00000000a142'

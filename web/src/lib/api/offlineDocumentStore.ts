@@ -252,13 +252,24 @@ async function flushState(id: string): Promise<void> {
         if (commented) clearCommentersCacheEntry(id, commented)
       }
     })
-  } catch {
-  }
+  } catch {}
 }
 
 async function flushCachedStates(): Promise<void> {
   if (areDeviceWritesStopped()) return
   await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
+}
+
+export async function flushPendingDocumentStates(): Promise<void> {
+  const ids = [...stateWriteTimers.keys()]
+  for (const id of ids) {
+    const timer = stateWriteTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      stateWriteTimers.delete(id)
+    }
+  }
+  await Promise.all(ids.map((id) => flushState(id)))
 }
 
 if (typeof window !== 'undefined') {

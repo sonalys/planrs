@@ -12,8 +12,8 @@ use planrs_plugins::{
 use serde_json::{Value, json};
 
 use super::common::{
-    FIXTURE, FakeTransport, MANIFEST, WEATHER, context, fixture, https, messages, quiet, spec,
-    with_manifest,
+    FIXTURE, FakeTransport, MANIFEST, WEATHER, context, default_fixture, fixture, https, messages,
+    quiet, shared_runtime, spec, with_manifest,
 };
 
 async fn call(loaded: &Loaded, function: &str, args: Vec<Value>) -> CallOutcome {
@@ -30,7 +30,7 @@ const OPEN_METEO_CURRENT: &str = r#"{
 }"#;
 #[tokio::test]
 async fn the_weather_plugin_answers_a_typed_object() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = runtime
         .load(LoadSpec {
             grants: vec![https("api.open-meteo.com")],
@@ -95,7 +95,7 @@ async fn the_weather_plugin_resolves_a_place_name_to_coordinates() {
             { "name": "Berlin", "latitude": 52.52437, "longitude": 13.41053 }
         ]
     }"#;
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = runtime
         .load(LoadSpec {
             grants: vec![https("geocoding-api.open-meteo.com")],
@@ -171,43 +171,42 @@ fn everything() -> Value {
 }
 #[tokio::test]
 async fn every_type_round_trips_through_a_call() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
-    let outcome = call(&loaded, "echo", vec![everything()]).await;
+    let loaded = default_fixture().await;
+    let outcome = call(loaded, "echo", vec![everything()]).await;
     assert_eq!(outcome.answer.unwrap(), everything());
 
     let mut with_maybe = everything();
     with_maybe["maybe"] = json!("now there");
     assert_eq!(
-        call(&loaded, "echo", vec![with_maybe.clone()])
+        call(loaded, "echo", vec![with_maybe.clone()])
             .await
             .answer
             .unwrap(),
         with_maybe
     );
     assert_eq!(
-        call(&loaded, "parse", vec![json!([1, { "two": 2 }])])
+        call(loaded, "parse", vec![json!([1, { "two": 2 }])])
             .await
             .answer
             .unwrap(),
         json!([1, { "two": 2 }])
     );
     assert_eq!(
-        call(&loaded, "maybe", vec![json!(true)])
+        call(loaded, "maybe", vec![json!(true)])
             .await
             .answer
             .unwrap(),
         json!(42)
     );
     assert_eq!(
-        call(&loaded, "maybe", vec![json!(false)])
+        call(loaded, "maybe", vec![json!(false)])
             .await
             .answer
             .unwrap(),
         Value::Null
     );
     assert_eq!(
-        call(&loaded, "shout", vec![json!("hi")])
+        call(loaded, "shout", vec![json!("hi")])
             .await
             .answer
             .unwrap(),
@@ -216,12 +215,10 @@ async fn every_type_round_trips_through_a_call() {
 }
 #[tokio::test]
 async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
+    let loaded = default_fixture().await;
     let failure = |change: fn(&mut Value)| {
         let mut value = everything();
         change(&mut value);
-        let loaded = &loaded;
         async move { call(loaded, "echo", vec![value]).await.answer.unwrap_err() }
     };
     assert_eq!(
@@ -256,11 +253,11 @@ async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
         "`value.spot.lng` is missing."
     );
     assert_eq!(
-        call(&loaded, "echo", vec![]).await.answer.unwrap_err(),
+        call(loaded, "echo", vec![]).await.answer.unwrap_err(),
         "The function takes 1 arguments, not 0."
     );
     assert_eq!(
-        call(&loaded, "nothing_here", vec![])
+        call(loaded, "nothing_here", vec![])
             .await
             .answer
             .unwrap_err(),
@@ -269,7 +266,7 @@ async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
 }
 #[tokio::test]
 async fn a_plugin_reads_each_setting_by_its_kind_with_defaults() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = runtime
         .load(LoadSpec {
             settings: json!({ "ratio": 0.5, "tags": ["a", "b"], "base": "https://example.com/x" })
@@ -304,11 +301,8 @@ async fn a_plugin_reads_each_setting_by_its_kind_with_defaults() {
 }
 #[tokio::test]
 async fn an_installation_that_cannot_load_says_at_which_step() {
-    let runtime = Runtime::new().unwrap();
-    let step = |spec: LoadSpec| {
-        let runtime = &runtime;
-        async move { runtime.load(spec).await.unwrap_err() }
-    };
+    let runtime = shared_runtime();
+    let step = |spec: LoadSpec| async move { runtime.load(spec).await.unwrap_err() };
     let changed = step(LoadSpec {
         sha256: Some(sha256_hex(b"another file")),
         ..spec(FIXTURE)
@@ -343,20 +337,19 @@ async fn an_installation_that_cannot_load_says_at_which_step() {
 }
 #[tokio::test]
 async fn each_call_runs_in_a_new_instance() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
+    let loaded = default_fixture().await;
     for _ in 0..3 {
         assert_eq!(
-            call(&loaded, "calls", vec![]).await.answer.unwrap(),
+            call(loaded, "calls", vec![]).await.answer.unwrap(),
             json!(1)
         );
     }
 }
 #[tokio::test]
 async fn a_call_that_runs_past_its_time_is_stopped_and_the_plugin_still_works() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = fixture(
-        &runtime,
+        runtime,
         Limits {
             call_timeout_ms: 200,
             ..Limits::default()
@@ -392,9 +385,9 @@ async fn a_call_that_runs_past_its_time_is_stopped_and_the_plugin_still_works() 
 }
 #[tokio::test]
 async fn a_call_that_uses_more_memory_than_its_limit_fails() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = fixture(
-        &runtime,
+        runtime,
         Limits {
             memory_mib: 16,
             ..Limits::default()
@@ -452,14 +445,14 @@ async fn load_within_16_mib(runtime: &Runtime, plugin: &[u8]) -> Result<Loaded, 
 }
 #[tokio::test]
 async fn a_call_s_memories_count_together_against_its_limit() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let memories = |instances, memories| Creates {
         instances,
         memories,
         pages: 160,
         ..Creates::default()
     };
-    let loaded = load_within_16_mib(&runtime, &instances_plugin(memories(1, 1)))
+    let loaded = load_within_16_mib(runtime, &instances_plugin(memories(1, 1)))
         .await
         .unwrap();
     assert_eq!(call(&loaded, "one", vec![]).await.answer, Ok(json!(1)));
@@ -470,7 +463,7 @@ async fn a_call_s_memories_count_together_against_its_limit() {
     };
     for plugin in [memories(1, 2), memories(2, 1)] {
         assert_eq!(
-            load_within_16_mib(&runtime, &instances_plugin(plugin))
+            load_within_16_mib(runtime, &instances_plugin(plugin))
                 .await
                 .unwrap_err(),
             too_much
@@ -479,11 +472,9 @@ async fn a_call_s_memories_count_together_against_its_limit() {
 }
 #[tokio::test]
 async fn a_call_creates_a_few_instances_memories_and_tables_at_most() {
-    let runtime = Runtime::new().unwrap();
-    let loads = |what: Creates| {
-        let runtime = &runtime;
-        async move { load_within_16_mib(runtime, &instances_plugin(what)).await }
-    };
+    let runtime = shared_runtime();
+    let loads =
+        |what: Creates| async move { load_within_16_mib(runtime, &instances_plugin(what)).await };
     let start_failure = |what: Creates| {
         let loads = &loads;
         async move {
@@ -522,9 +513,9 @@ async fn a_call_creates_a_few_instances_memories_and_tables_at_most() {
 }
 #[tokio::test]
 async fn requests_past_the_calls_limit_are_refused() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = fixture(
-        &runtime,
+        runtime,
         Limits {
             requests_per_call: 2,
             ..Limits::default()
@@ -548,8 +539,7 @@ async fn requests_past_the_calls_limit_are_refused() {
 }
 #[tokio::test]
 async fn a_request_without_a_grant_is_denied_and_logged_by_its_host_only() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
+    let loaded = default_fixture().await;
     let transport = Arc::new(FakeTransport::new(204, ""));
     let outcome = loaded
         .call(
@@ -592,7 +582,7 @@ async fn at_most_eight_calls_run_at_once() {
     let runtime = Runtime::new().unwrap();
     let loaded = Arc::new(fixture(&runtime, Limits::default()).await);
     let mut transport = FakeTransport::new(200, "{}");
-    transport.delay = Duration::from_millis(150);
+    transport.delay = Duration::from_millis(40);
     let transport = Arc::new(transport);
     let calls = (0..12)
         .map(|_| {
@@ -621,9 +611,8 @@ async fn at_most_eight_calls_run_at_once() {
 }
 #[tokio::test]
 async fn standard_output_and_error_are_log_lines() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
-    let outcome = call(&loaded, "shout", vec![json!("hello")]).await;
+    let loaded = default_fixture().await;
+    let outcome = call(loaded, "shout", vec![json!("hello")]).await;
     let plugin_lines = outcome
         .logs
         .iter()
@@ -637,9 +626,8 @@ async fn standard_output_and_error_are_log_lines() {
 }
 #[tokio::test]
 async fn a_call_keeps_200_lines_of_2_kib_at_most() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
-    let outcome = call(&loaded, "chatter", vec![json!(250), json!(10)]).await;
+    let loaded = default_fixture().await;
+    let outcome = call(loaded, "chatter", vec![json!(250), json!(10)]).await;
     assert_eq!(outcome.answer.unwrap(), json!(250));
     assert_eq!(outcome.logs.len(), 201);
     let last = outcome.logs.last().unwrap();
@@ -650,14 +638,14 @@ async fn a_call_keeps_200_lines_of_2_kib_at_most() {
         last.message
     );
 
-    let outcome = call(&loaded, "chatter", vec![json!(1), json!(5000)]).await;
+    let outcome = call(loaded, "chatter", vec![json!(1), json!(5000)]).await;
     let line = &outcome.logs[0].message;
     assert!(line.len() <= 2048, "{}", line.len());
     assert!(line.ends_with('…'));
 }
 #[tokio::test]
 async fn secrets_are_replaced_in_log_lines_and_failures() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = runtime
         .load(LoadSpec {
             secrets: BTreeMap::from([("token".to_owned(), "s3cret-token".to_owned())]),
@@ -680,8 +668,7 @@ async fn secrets_are_replaced_in_log_lines_and_failures() {
 }
 #[tokio::test]
 async fn a_malformed_answer_fails_the_call_only() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
+    let loaded = default_fixture().await;
     let answer = loaded
         .call("parse", vec![json!("ignored")], quiet())
         .await
@@ -696,14 +683,13 @@ async fn a_malformed_answer_fails_the_call_only() {
 }
 #[tokio::test]
 async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
-    let outcome = call(&loaded, "parse", vec![json!("x".repeat(5 * 1024 * 1024))]).await;
+    let loaded = default_fixture().await;
+    let outcome = call(loaded, "parse", vec![json!("x".repeat(5 * 1024 * 1024))]).await;
     assert_eq!(
         outcome.answer.unwrap_err(),
         "The plugin handed the server more than 4 MiB at once."
     );
-    let answer = call(&loaded, "parse", vec![json!("x".repeat(2 * 1024 * 1024))])
+    let answer = call(loaded, "parse", vec![json!("x".repeat(2 * 1024 * 1024))])
         .await
         .answer;
     assert_eq!(
@@ -711,7 +697,7 @@ async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
         "The plugin's answer cannot be read: it holds `json` longer than 1048576 bytes"
     );
     assert_eq!(
-        call(&loaded, "maybe", vec![json!(true)])
+        call(loaded, "maybe", vec![json!(true)])
             .await
             .answer
             .unwrap(),
@@ -767,9 +753,9 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
     }
     .clamped();
     assert_eq!(high, Limits::MAX);
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = fixture(
-        &runtime,
+        runtime,
         Limits {
             call_timeout_ms: 10_000,
             request_timeout_ms: 350,
@@ -794,7 +780,7 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
     let seen = transport.seen_timeout.lock().unwrap().unwrap();
     assert_eq!(seen, Duration::from_millis(350));
     let loaded_short_call = fixture(
-        &runtime,
+        runtime,
         Limits {
             call_timeout_ms: 400,
             request_timeout_ms: 8_000,

@@ -23,8 +23,8 @@ use planrs_api::{
 use serde_json::{Value, json};
 
 use super::harness::{
-    DATABASE_URL_VARIABLE, backend_pid, content_edit_of, edit_as, edit_of, first_update,
-    newest_event, test_pool_config, with_configured_database, with_database,
+    backend_pid, content_edit_of, edit_as, edit_of, first_update, newest_event, test_database_url,
+    test_pool_config, with_configured_database, with_database,
 };
 #[tokio::test]
 async fn a_crdt_client_stays_its_members_across_a_restart() {
@@ -560,6 +560,7 @@ async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
 async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
     with_database(|database| async move {
         let author = UserId::new();
+        database.ensure_user(author).await;
         let id = database
             .insert(json!({ "content_type": "page", "folder": "projects" }))
             .await;
@@ -651,6 +652,7 @@ async fn eviction_lets_go_of_the_least_recently_used_document_once_stored() {
     with_database(|database| async move {
         let repository = database.repository.clone().with_document_cache_capacity(1);
         let author = UserId::new();
+        database.ensure_user(author).await;
         let mut documents = Vec::new();
         for title in ["First", "Second"] {
             let id = DocumentId::new();
@@ -931,6 +933,7 @@ async fn compaction_does_not_change_the_author() {
     with_database(|database| async move {
         let first = UserId::new();
         let second = UserId::new();
+        database.ensure_user(second).await;
         let id = database
             .seed(
                 first,
@@ -1078,8 +1081,7 @@ fn url_for_database(url: &str, database: &str) -> String {
 }
 #[tokio::test]
 async fn connect_fails_at_once_when_the_server_refuses_the_request() {
-    let Ok(url) = std::env::var(DATABASE_URL_VARIABLE) else {
-        eprintln!("skipping the PostgreSQL repository test: set {DATABASE_URL_VARIABLE}");
+    let Some(url) = test_database_url() else {
         return;
     };
     let started = Instant::now();
@@ -1815,6 +1817,7 @@ async fn postgres_document_search_index_supports_fuzzy_content_directory_and_bac
     with_database(|database| async move {
         let repo = &database.repository;
         let actor = UserId::new();
+        database.ensure_user(actor).await;
         let folder_a = "0190a000-0000-7000-8000-00000000e001";
         let folder_sub =
             "0190a000-0000-7000-8000-00000000e001/0190a000-0000-7000-8000-00000000e002";

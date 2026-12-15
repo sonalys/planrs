@@ -90,7 +90,7 @@ jobs:
           cargo machete
 
       - name: Test
-        run: cargo test --workspace --all-targets --all-features
+        run: bash scripts/cargo-test-parallel.sh
 
   web:
     name: Web

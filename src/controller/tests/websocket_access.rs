@@ -777,12 +777,16 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
         .await;
     let _ = next_text_of_type(&mut socket, "access_changed").await;
     let _ = subscribe_stream(&mut socket, page.id).await;
+    let _window = crate::controller::ws_session::override_write_check_window(
+        [page.id],
+        Duration::from_millis(20),
+    );
     server
         .access
         .delete_relation(&SubjectId::user(bob_id), "document", &page.id.to_string())
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    tokio::time::sleep(Duration::from_millis(35)).await;
     let update = edit_update(&server.state, page.id, "title", json!("Stale")).await;
     send_binary_frame(&mut socket, page.id, &update).await;
     let error = expect_error(&mut socket).await;

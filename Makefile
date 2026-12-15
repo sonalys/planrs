@@ -75,9 +75,8 @@ logs: ## Follow the application logs
 ps: ## Show the compose stack status
 	$(COMPOSE) ps
 
-fixtures-check: ## Validate rich-text and expression fixtures and their manifest test
+fixtures-check: ## Validate rich-text and expression fixtures
 	bash scripts/check-fixtures.sh
-	bash scripts/check-fixtures.test.sh
 
 no-comments: ## Reject comments in all code files
 	python3 scripts/check-no-comments.py
@@ -85,14 +84,39 @@ no-comments: ## Reject comments in all code files
 install-test: ## Test the self-host installer against a fake Docker (INSTALL_SHELL=dash to pick the shell)
 	bash scripts/install.test.sh
 
-script-test: ## Test worktree target isolation, check cache, merge queue, agent guard, comment checker, preview env, and telemetry scripts
-	bash scripts/worktree-target.test.sh
-	bash scripts/check-cache.test.sh
-	bash scripts/check-no-comments.test.sh
-	bash scripts/merge-queue.test.sh
-	bash scripts/agent-guard-main.test.sh
-	bash scripts/agent-env.test.sh
-	bash scripts/agent-otel.test.sh
+script-test: ## Test worktree target isolation, check cache, merge queue, agent guard, comment checker, fixtures, preview env, and telemetry scripts
+	@set -euo pipefail; \
+	bash scripts/web-install.sh; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/planrs-script-test.XXXXXX"); \
+	trap 'rm -rf -- "$$tmp"' EXIT; \
+	scripts=( \
+		scripts/worktree-target.test.sh \
+		scripts/check-cache.test.sh \
+		scripts/check-no-comments.test.sh \
+		scripts/check-fixtures.test.sh \
+		scripts/merge-queue.test.sh \
+		scripts/agent-guard-main.test.sh \
+		scripts/agent-env.test.sh \
+		scripts/agent-otel.test.sh \
+	); \
+	pids=(); logs=(); \
+	for i in "$${!scripts[@]}"; do \
+		log="$$tmp/$$i.log"; logs+=("$$log"); \
+		bash "$${scripts[$$i]}" >"$$log" 2>&1 & \
+		pids+=("$$!"); \
+	done; \
+	fail=0; \
+	for i in "$${!pids[@]}"; do \
+		rc=0; wait "$${pids[$$i]}" || rc=$$?; \
+		if ((rc != 0)); then \
+			fail=$$rc; \
+			printf '\n=== FAILED: %s (exit=%d) ===\n' "$${scripts[$$i]}" "$$rc" >&2; \
+			cat "$${logs[$$i]}" >&2; \
+		else \
+			cat "$${logs[$$i]}"; \
+		fi; \
+	done; \
+	exit "$$fail"
 
 test: ## Run the Rust test suite in parallel (set PLANRS_TEST_DATABASE_URL for Postgres, PLANRS_TEST_SERIAL=1 for cargo test)
 	bash scripts/cargo-test-parallel.sh
