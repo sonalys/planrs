@@ -502,3 +502,327 @@ describe('PageSections Delete at end of text block', () => {
     expect(sectionIds(emptyHeadingNext)).toEqual([textA, heading])
   })
 })
+
+interface FlowSectionSnapshot {
+  id: string
+  kind: string
+  lines: Array<{ tag: string; text: string; breaks: number }>
+}
+
+interface CaretSnapshot {
+  collapsed: boolean
+  sectionId: string | null
+  lineIndex: number
+  offset: number
+}
+
+interface BoundarySnapshot {
+  domIds: string[]
+  blockIds: string[]
+  sections: FlowSectionSnapshot[]
+  caret: CaretSnapshot
+}
+
+function caretSnapshot(container: HTMLElement): CaretSnapshot {
+  const selection = window.getSelection()
+  const anchor = selection?.anchorNode ?? null
+  if (!selection || !anchor) {
+    return { collapsed: false, sectionId: null, lineIndex: -1, offset: -1 }
+  }
+  const anchorEl =
+    anchor instanceof Element ? anchor : (anchor.parentElement ?? null)
+  const sectionEl = anchorEl?.closest<HTMLElement>(
+    '[data-flow-editor] > [data-section-id]',
+  )
+  if (!sectionEl || !container.contains(sectionEl)) {
+    return {
+      collapsed: selection.isCollapsed,
+      sectionId: null,
+      lineIndex: -1,
+      offset: -1,
+    }
+  }
+  const lines = [
+    ...sectionEl.querySelectorAll<HTMLElement>('[data-selection-key] > *'),
+  ]
+  const lineIndex = lines.findIndex((line) => line.contains(anchor))
+  let offset = -1
+  if (lineIndex >= 0) {
+    const line = lines[lineIndex]
+    const range = document.createRange()
+    range.selectNodeContents(line)
+    range.setEnd(anchor, selection.anchorOffset)
+    offset = range.toString().length
+  }
+  return {
+    collapsed: selection.isCollapsed,
+    sectionId: sectionEl.dataset.sectionId ?? null,
+    lineIndex,
+    offset,
+  }
+}
+
+function snapshotFlowState(
+  container: HTMLElement,
+  blocks: readonly PageSectionEntry[],
+): BoundarySnapshot {
+  const sections = [
+    ...container.querySelectorAll<HTMLElement>(
+      '[data-flow-editor] > [data-section-id]',
+    ),
+  ].map((sectionEl) => ({
+    id: sectionEl.dataset.sectionId ?? '',
+    kind: sectionEl.dataset.sectionKind ?? '',
+    lines: [
+      ...sectionEl.querySelectorAll<HTMLElement>('[data-selection-key] > *'),
+    ].map((line) => ({
+      tag: line.tagName.toLowerCase(),
+      text: line.textContent ?? '',
+      breaks: line.querySelectorAll('br:not(.ProseMirror-trailingBreak)')
+        .length,
+    })),
+  }))
+  return {
+    domIds: sectionIds(container),
+    blockIds: blocks.map((block) => block.id),
+    sections,
+    caret: caretSnapshot(container),
+  }
+}
+
+async function runBoundarySequence(
+  initialSections: PageSectionEntry[],
+  startSectionId: string,
+  keys: readonly string[],
+  undoSteps = 0,
+): Promise<{ after: BoundarySnapshot; afterUndo?: BoundarySnapshot }> {
+  let blocks = [...initialSections]
+  const { container } = render(PageStructureHarness, {
+    sections: initialSections,
+    lists: {},
+    onBlocks: (next) => {
+      blocks = next
+    },
+  })
+
+  await waitFor(() => {
+    expect(sectionIds(container)).toEqual(initialSections.map((s) => s.id))
+  })
+
+  focusFlowSection(container, startSectionId, true)
+  await waitFor(() => {
+    const snap = caretSnapshot(container)
+    expect(snap.collapsed).toBe(true)
+    expect(snap.sectionId).toBe(startSectionId)
+  })
+
+  for (const key of keys) {
+    await userEvent.keyboard(key)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  const after = snapshotFlowState(container, blocks)
+
+  let afterUndo: BoundarySnapshot | undefined
+  if (undoSteps > 0) {
+    for (let step = 0; step < undoSteps; step += 1) {
+      await userEvent.keyboard('{Control>}z{/Control}')
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    afterUndo = snapshotFlowState(container, blocks)
+  }
+
+  cleanup()
+  return { after, afterUndo }
+}
+
+describe('PageSections Delete vs ArrowRight+Backspace parity across text boundaries', () => {
+  it('produces identical DOM, blocks, caret, and undo for a leading empty paragraph in the next text block', async () => {
+    const initial = [
+      section(textA, { type: 'text', value: '<p>Line 1</p><p>Line 2</p>' }),
+      section(textB, { type: 'text', value: '<p></p><p>Next</p>' }),
+    ]
+    const withDelete = await runBoundarySequence(
+      initial,
+      textA,
+      ['{Delete}'],
+      1,
+    )
+    const withRightBackspace = await runBoundarySequence(
+      initial,
+      textA,
+      ['{ArrowRight}', '{Backspace}'],
+      1,
+    )
+
+    expect(withDelete.after.sections[1]?.lines).toEqual([
+      { tag: 'p', text: 'Next', breaks: 0 },
+    ])
+    expect(withRightBackspace.after).toEqual(withDelete.after)
+    expect(withRightBackspace.afterUndo?.sections).toEqual(
+      withDelete.afterUndo?.sections,
+    )
+    expect(withRightBackspace.afterUndo?.blockIds).toEqual([textA, textB])
+  })
+
+  it('produces identical DOM, blocks, caret, and undo when removing an empty next text block', async () => {
+    const initial = [
+      section(textA, { type: 'text', value: '<p>First</p>' }),
+      section(textB, { type: 'text', value: '<p></p>' }),
+      section(textC, { type: 'text', value: '<p>Third</p>' }),
+    ]
+    const withDelete = await runBoundarySequence(
+      initial,
+      textA,
+      ['{Delete}'],
+      1,
+    )
+    const withRightBackspace = await runBoundarySequence(
+      initial,
+      textA,
+      ['{ArrowRight}', '{Backspace}'],
+      1,
+    )
+
+    expect(withDelete.after.blockIds).toEqual([textA, textC])
+    expect(withRightBackspace.after).toEqual(withDelete.after)
+    expect(withRightBackspace.afterUndo?.blockIds).toEqual([
+      textA,
+      textB,
+      textC,
+    ])
+    expect(withRightBackspace.afterUndo?.sections).toEqual(
+      withDelete.afterUndo?.sections,
+    )
+  })
+
+  it('produces identical results across repeated empty lines until the next block is removed', async () => {
+    const initial = [
+      section(textA, { type: 'text', value: '<p>First</p>' }),
+      section(textB, { type: 'text', value: '<p></p><p></p>' }),
+      section(textC, { type: 'text', value: '<p>Third</p>' }),
+    ]
+    const step1Delete = await runBoundarySequence(initial, textA, ['{Delete}'])
+    const step1RightBackspace = await runBoundarySequence(initial, textA, [
+      '{ArrowRight}',
+      '{Backspace}',
+    ])
+    expect(step1Delete.after.sections[1]?.lines).toHaveLength(1)
+    expect(step1RightBackspace.after).toEqual(step1Delete.after)
+
+    const step2Delete = await runBoundarySequence(initial, textA, [
+      '{Delete}',
+      '{Delete}',
+    ])
+    const step2RightBackspace = await runBoundarySequence(initial, textA, [
+      '{ArrowRight}',
+      '{Backspace}',
+      '{ArrowRight}',
+      '{Backspace}',
+    ])
+    expect(step2Delete.after.blockIds).toEqual([textA, textC])
+    expect(step2RightBackspace.after).toEqual(step2Delete.after)
+  })
+
+  it('produces identical DOM, blocks, caret, and undo for a leading hard break empty line', async () => {
+    const initial = [
+      section(textA, { type: 'text', value: '<p>First</p>' }),
+      section(textB, { type: 'text', value: '<p><br>Next</p>' }),
+    ]
+    const withDelete = await runBoundarySequence(
+      initial,
+      textA,
+      ['{Delete}'],
+      1,
+    )
+    const withRightBackspace = await runBoundarySequence(
+      initial,
+      textA,
+      ['{ArrowRight}', '{Backspace}'],
+      1,
+    )
+
+    expect(withDelete.after.sections[1]?.lines).toEqual([
+      { tag: 'p', text: 'Next', breaks: 0 },
+    ])
+    expect(withRightBackspace.after).toEqual(withDelete.after)
+    expect(withRightBackspace.afterUndo?.sections).toEqual(
+      withDelete.afterUndo?.sections,
+    )
+  })
+
+  it('produces identical DOM, blocks, caret, and undo between two empty text blocks', async () => {
+    const initial = [
+      section(textA, { type: 'text', value: '<p></p>' }),
+      section(textB, { type: 'text', value: '<p></p>' }),
+      section(textC, { type: 'text', value: '<p>Third</p>' }),
+    ]
+    const withDelete = await runBoundarySequence(
+      initial,
+      textA,
+      ['{Delete}'],
+      1,
+    )
+    const withRightBackspace = await runBoundarySequence(
+      initial,
+      textA,
+      ['{ArrowRight}', '{Backspace}'],
+      1,
+    )
+
+    expect(withDelete.after.blockIds).toEqual([textA, textC])
+    expect(withRightBackspace.after).toEqual(withDelete.after)
+    expect(withRightBackspace.afterUndo?.blockIds).toEqual([
+      textA,
+      textB,
+      textC,
+    ])
+    expect(withRightBackspace.afterUndo?.sections).toEqual(
+      withDelete.afterUndo?.sections,
+    )
+  })
+
+  it('leaves document content identically unchanged when the next block starts with text or is an empty heading', async () => {
+    const nonEmpty = [
+      section(textA, { type: 'text', value: '<p>First</p>' }),
+      section(textB, { type: 'text', value: '<p>Next</p>' }),
+    ]
+    const nonEmptyDelete = await runBoundarySequence(nonEmpty, textA, [
+      '{Delete}',
+    ])
+    const nonEmptyRightBackspace = await runBoundarySequence(nonEmpty, textA, [
+      '{ArrowRight}',
+      '{Backspace}',
+    ])
+    expect(nonEmptyRightBackspace.after.domIds).toEqual(
+      nonEmptyDelete.after.domIds,
+    )
+    expect(nonEmptyRightBackspace.after.blockIds).toEqual(
+      nonEmptyDelete.after.blockIds,
+    )
+    expect(nonEmptyRightBackspace.after.sections).toEqual(
+      nonEmptyDelete.after.sections,
+    )
+
+    const emptyHeading = [
+      section(textA, { type: 'text', value: '<p>First</p>' }),
+      section(heading, { type: 'heading', value: '', level: 2 }),
+    ]
+    const headingDelete = await runBoundarySequence(emptyHeading, textA, [
+      '{Delete}',
+    ])
+    const headingRightBackspace = await runBoundarySequence(
+      emptyHeading,
+      textA,
+      ['{ArrowRight}', '{Backspace}'],
+    )
+    expect(headingRightBackspace.after.domIds).toEqual(
+      headingDelete.after.domIds,
+    )
+    expect(headingRightBackspace.after.blockIds).toEqual(
+      headingDelete.after.blockIds,
+    )
+    expect(headingRightBackspace.after.sections).toEqual(
+      headingDelete.after.sections,
+    )
+  })
+})

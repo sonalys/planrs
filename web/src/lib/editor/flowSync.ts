@@ -1352,12 +1352,16 @@ export function createFlowSyncController(
     const range = sectionTextRange(doc, currentId)
     if (!range || selection.from > range.from) return false
     if (backspace) {
-      const section = currentFlowSections().find(
-        (entry) => entry.id === currentId,
-      )
+      const $pos = doc.resolve(selection.from)
+      const currentNode = $pos.depth >= 1 ? doc.child($pos.index(0)) : null
+      const firstChild = currentNode?.firstChild ?? null
       if (
-        section?.type === 'text' &&
-        flowSectionValueEmpty(section) &&
+        currentNode &&
+        currentNode.type.name === SECTION_NODE &&
+        currentNode.attrs.kind !== 'heading' &&
+        currentNode.childCount === 1 &&
+        firstChild &&
+        isEmptyParagraph(firstChild) &&
         host.getOnBackspaceEmptySection()
       ) {
         return false
@@ -1560,37 +1564,106 @@ export function createFlowSyncController(
     view: EditorView,
     event: KeyboardEvent,
   ): boolean {
-    const onBackspaceEmptySection = host.getOnBackspaceEmptySection()
     if (
       !host.isFlowMode() ||
       host.isReadOnly() ||
-      !onBackspaceEmptySection ||
+      !view.editable ||
       event.key !== 'Backspace' ||
       event.shiftKey ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
+      event.isComposing ||
+      event.keyCode === 229 ||
       !view.state.selection.empty
     ) {
       return false
     }
-    const currentId = sectionIdAt(view.state.doc, view.state.selection.from)
-    const currentRange = currentId
-      ? sectionTextRange(view.state.doc, currentId)
-      : null
-    const currentSection = currentId
-      ? currentFlowSections().find((section) => section.id === currentId)
-      : undefined
-    if (
-      !currentId ||
-      !currentRange ||
-      !currentSection ||
-      currentSection.type !== 'text' ||
-      view.state.selection.from > currentRange.from ||
-      !flowSectionValueEmpty(currentSection)
-    ) {
-      return false
+    const { doc, selection } = view.state
+    const $pos = doc.resolve(selection.from)
+    if ($pos.depth < 1) return false
+    const currentIndex = $pos.index(0)
+    const currentNode = doc.child(currentIndex)
+    if (currentNode.type.name !== SECTION_NODE) return false
+    const currentId = String(currentNode.attrs.id ?? '')
+    const currentRange = currentId ? sectionTextRange(doc, currentId) : null
+    if (!currentRange || selection.from > currentRange.from) return false
+    if (currentNode.attrs.kind === 'heading') {
+      event.preventDefault()
+      return true
     }
+    if (currentIndex <= 0) return false
+    const firstChild = currentNode.firstChild
+    if (!firstChild || firstChild.type.name !== PARAGRAPH_NODE) return false
+    const prevNode = doc.child(currentIndex - 1)
+    const prevId = String(prevNode.attrs.id ?? '')
+    const prevIsTextSection =
+      prevNode.type.name === SECTION_NODE &&
+      prevNode.attrs.kind !== 'heading' &&
+      prevId !== ''
+    const prevRange = prevIsTextSection ? sectionTextRange(doc, prevId) : null
+    const currentOffset = $pos.before(1)
+    const breakEnd = leadingBreakEnd(firstChild)
+    if (breakEnd !== null) {
+      if (!prevRange) return false
+      event.preventDefault()
+      pageStructureHistory()?.manager.stopCapturing()
+      const tr = view.state.tr
+        .delete(currentOffset + 2, currentOffset + 2 + breakEnd)
+        .setMeta('uiEvent', 'delete')
+      const nextSelection = inlineTextSelection(tr.doc, prevRange.to)
+      if (nextSelection) tr.setSelection(nextSelection)
+      view.dispatch(tr)
+      return true
+    }
+    if (!isEmptyParagraph(firstChild)) return false
+    if (currentNode.childCount > 1) {
+      if (!prevRange) return false
+      event.preventDefault()
+      pageStructureHistory()?.manager.stopCapturing()
+      const tr = view.state.tr
+        .delete(currentOffset + 1, currentOffset + 1 + firstChild.nodeSize)
+        .setMeta('uiEvent', 'delete')
+      const nextSelection = inlineTextSelection(tr.doc, prevRange.to)
+      if (nextSelection) tr.setSelection(nextSelection)
+      view.dispatch(tr)
+      return true
+    }
+    if (
+      prevNode.type.name === SECTION_NODE &&
+      prevId !== '' &&
+      (pageStructureHistory() || host.getOnRemoveCoveredSections())
+    ) {
+      const targetRange = sectionTextRange(doc, prevId)
+      if (targetRange) {
+        suppressEmptySectionDiscard = true
+        try {
+          const removal = applyCrossSectionDeletion(view, doc, view.state.tr, [
+            currentId,
+          ])
+          if (removal.restore) {
+            const afterSelection = inlineTextSelection(
+              view.state.doc,
+              targetRange.to,
+            )
+            if (afterSelection) {
+              view.dispatch(
+                view.state.tr
+                  .setSelection(afterSelection)
+                  .setMeta('addToHistory', false),
+              )
+            }
+            event.preventDefault()
+            coveredSectionsUndo = removal.recorded ? null : removal.restore
+            return true
+          }
+        } finally {
+          suppressEmptySectionDiscard = false
+        }
+      }
+    }
+    const onBackspaceEmptySection = host.getOnBackspaceEmptySection()
+    if (!onBackspaceEmptySection) return false
     suppressEmptySectionDiscard = true
     let removed = false
     try {
