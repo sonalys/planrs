@@ -16,9 +16,21 @@ use authz::{Engine, Model};
 
 #[tokio::test]
 async fn conformance_postgres() {
-    let Ok(url) = std::env::var("AUTHZ_POSTGRES_URL").or_else(|_| std::env::var("DATABASE_URL"))
+    let Some(url) = std::env::var("AUTHZ_POSTGRES_URL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("DATABASE_URL")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
     else {
-        eprintln!("skipping PostgreSQL conformance: set AUTHZ_POSTGRES_URL or DATABASE_URL");
+        if std::env::var_os("CI")
+            .is_some_and(|value| !value.is_empty() && value != "0" && value != "false")
+        {
+            panic!("AUTHZ_POSTGRES_URL or DATABASE_URL must be set when CI is enabled");
+        }
+        eprintln!("SKIPPED: PostgreSQL conformance requires AUTHZ_POSTGRES_URL or DATABASE_URL");
         return;
     };
 
