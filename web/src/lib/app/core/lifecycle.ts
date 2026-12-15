@@ -67,6 +67,9 @@ export interface CoreLifecycleHooks {
     appearance?: AppearanceRoute | null,
   ) => void
   closeSettings: () => void
+  isTrashOpen: () => boolean
+  openTrash: (pushHistory?: boolean) => void
+  closeTrash: () => void
   getUserDirectory: () => UserDirectoryEntry[]
   mergeKnownActivityPeople: (
     people: ReadonlyArray<ActivityPerson | null | undefined>,
@@ -131,6 +134,9 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   getSettingsBreadcrumbs: () => [],
   openSettings: () => {},
   closeSettings: () => {},
+  isTrashOpen: () => false,
+  openTrash: () => {},
+  closeTrash: () => {},
   getUserDirectory: () => [],
   mergeKnownActivityPeople: () => {},
   saveProfileName: async () => null,

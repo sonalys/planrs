@@ -170,6 +170,13 @@
     margin-inline: var(--floating-gap, 4px);
   }
 
+  .floating-menu.context-menu-submenu[popover][data-floating-anchored="css"][data-floating-placement="right-start"] {
+    position-area: inline-end span-block-end;
+    position-try-fallbacks: flip-inline, flip-block, --submenu-below;
+    margin-block: 0;
+    margin-inline: var(--floating-gap, 2px);
+  }
+
   .floating-menu[popover][data-floating-anchored="css"][data-floating-placement="left-start"] {
     position-area: inline-start span-block-end;
     position-try-fallbacks:
@@ -183,6 +190,14 @@
   .floating-menu[popover][data-floating-anchored="css"][data-floating-width="anchor"] {
     min-inline-size: anchor-size(width);
   }
+}
+
+@position-try --submenu-below {
+  position-area: block-end span-inline-end;
+  margin-block: 0;
+  margin-inline: 1rem 0;
+  min-inline-size: 0;
+  max-inline-size: calc(100% - 1rem);
 }
 
 .floating-menu[popover][data-floating-anchored="js"] {
@@ -238,6 +253,43 @@
   min-width: 190px;
   max-width: 260px;
   padding: 4px;
+}
+
+.floating-menu.context-menu-submenu {
+  min-width: 150px;
+  overflow: visible;
+}
+
+.floating-menu.context-menu-submenu[data-bridge]::before {
+  content: "";
+  position: absolute;
+  inset: -100vh -100vw;
+  --bridge-slack: 5px;
+  --bridge-side: sign(var(--pointer-x));
+  --bridge-edge: calc(50% + var(--bridge-side) * (50% - 100vw));
+  --bridge-apex: calc(
+    100vw + var(--pointer-x) + var(--bridge-side) * var(--bridge-slack)
+  );
+  clip-path: polygon(
+    var(--bridge-apex) calc(100vh + var(--pointer-y) - var(--bridge-slack)),
+    var(--bridge-edge) 100vh,
+    var(--bridge-edge) calc(100% - 100vh),
+    var(--bridge-apex) calc(100vh + var(--pointer-y) + var(--bridge-slack))
+  );
+}
+
+@supports not (width: calc(sign(1px) * 1px)) {
+  .floating-menu.context-menu-submenu[data-bridge]::before {
+    --bridge-edge: clamp(100vw, 50% + var(--pointer-x) * 1e6, 100% - 100vw);
+    --bridge-apex: calc(
+      100vw + var(--pointer-x) +
+        clamp(
+          -1 * var(--bridge-slack),
+          var(--pointer-x) * 1e6,
+          var(--bridge-slack)
+        )
+    );
+  }
 }
 
 .context-menu-title {
@@ -317,9 +369,17 @@
 
 .context-menu button:hover:not(:disabled),
 .context-menu button:focus-visible:not(:disabled),
+.context-menu button[aria-expanded="true"]:not(:disabled),
 .context-menu a:hover,
 .context-menu a:focus-visible {
   background: var(--hover);
+}
+
+.context-menu .context-menu-submenu-hint {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+  color: var(--muted);
 }
 
 .context-menu button.danger {

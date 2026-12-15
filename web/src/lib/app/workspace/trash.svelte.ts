@@ -26,12 +26,13 @@ import {
   closeSelectedPage,
   connectDocument,
 } from '@/lib/app/page/pageDocument.svelte'
+import { cacheRoute, trashRouteHash } from '@/lib/navigation/router'
 import {
   pushRoute,
   routingState,
   selectPage,
 } from '@/lib/app/core/routing.svelte'
-import { settingsState } from './settings.svelte'
+import { closeSettings } from './settings.svelte'
 import { folderDisplayName } from './share.svelte'
 import { confirmTrashPage, sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
@@ -40,6 +41,8 @@ import {
   resolvePageTree,
   writeIndex,
 } from './workspaceIndex.svelte'
+
+export const TRASH_RETENTION_DAYS = 30
 
 function isStandaloneTrashedPage(document: DocumentSummary): boolean {
   return (
@@ -53,60 +56,25 @@ class TrashState {
   trashDocuments = $state<DocumentSummary[]>([])
   trashLoading = $state(false)
   trashError = $state('')
-  trashGroups = $derived.by(() => {
+  standaloneDocuments = $derived(
+    this.trashDocuments.filter(isStandaloneTrashedPage),
+  )
+  restorableIds = $derived.by((): Set<DocumentId> | undefined => {
     void accessState.accessControl
-    const groups = new Map<string, DocumentSummary[]>()
-    for (const document of this.trashDocuments) {
-      if (!isStandaloneTrashedPage(document)) continue
-      const folder =
-        typeof document.properties.folder === 'string'
-          ? document.properties.folder
-          : ''
-      const key = folder || 'root'
-      const group = groups.get(key) ?? []
-      group.push(document)
-      groups.set(key, group)
-    }
-    if (groups.size === 0 || !authState.session) {
-      return [...groups.entries()]
-        .map(([key, items]) => ({
-          key,
-          label: trashFolderLabel(key),
-          items: items.toSorted((left, right) =>
-            documentDisplayTitle(left).localeCompare(
-              documentDisplayTitle(right),
-            ),
-          ),
-          restorableIds: undefined,
-        }))
-        .toSorted((left, right) => left.label.localeCompare(right.label))
-    }
-    const control = createAccessControl(this.trashDocuments)
+    const standalone = this.standaloneDocuments
+    if (standalone.length === 0 || !authState.session) return undefined
+    const control = createAccessControl(standalone)
+    if (!control) return undefined
     try {
-      return [...groups.entries()]
-        .map(([key, items]) => {
-          const restorableIds = control ? new Set<DocumentId>() : undefined
-          if (restorableIds && control) {
-            for (const item of items) {
-              try {
-                if (control.canWriteDocumentById(item.id)) {
-                  restorableIds.add(item.id)
-                }
-              } catch {}
-            }
+      const restorable = new Set<DocumentId>()
+      for (const item of standalone) {
+        try {
+          if (control.canWriteDocumentById(item.id)) {
+            restorable.add(item.id)
           }
-          return {
-            key,
-            label: trashFolderLabel(key),
-            items: items.toSorted((left, right) =>
-              documentDisplayTitle(left).localeCompare(
-                documentDisplayTitle(right),
-              ),
-            ),
-            restorableIds,
-          }
-        })
-        .toSorted((left, right) => left.label.localeCompare(right.label))
+        } catch {}
+      }
+      return restorable
     } finally {
       freeAccessControlIfUnused(control)
     }
@@ -128,7 +96,7 @@ export function documentDisplayTitle(document: DocumentSummary): string {
   return pageTitle(document.id)
 }
 
-function trashFolderLabel(key: string): string {
+export function trashFolderLabel(key: string): string {
   return folderDisplayName(key)
 }
 
@@ -160,18 +128,33 @@ export async function loadTrash(): Promise<void> {
   }
 }
 
-export async function toggleTrash(): Promise<void> {
+export function closeTrash(): void {
+  trashState.trashOpen = false
+}
+
+export function openTrash(pushHistory = true): void {
   if (!authState.session) {
     clearTrashState()
     return
   }
-  if (trashState.trashOpen) {
-    trashState.trashOpen = false
-    return
+  layoutState.mobileSidebarOpen = false
+  closeSettings()
+  routingState.profileUserId = null
+  routingState.profileReturnHash = null
+  if (routingState.selectedId) {
+    closeSelectedPage()
+    routingState.selectedId = null
   }
-  settingsState.settingsOpen = false
+  routingState.selectedFolderId = null
+  routingState.focusedSectionKey = null
   trashState.trashOpen = true
-  await loadTrash()
+  const hash = trashRouteHash()
+  if (pushHistory && location.hash !== hash) {
+    window.history.pushState(null, '', hash)
+  }
+  routingState.lastAppliedHash = hash
+  cacheRoute(hash)
+  void loadTrash()
 }
 
 export async function openTrashedPage(page: DocumentSummary): Promise<void> {

@@ -603,6 +603,355 @@ impl CrdtDocument {
         document.validate()?;
         Ok(document)
     }
+
+    pub fn restore_content_from(&mut self, snapshot: &[u8]) -> Result<(), CrdtError> {
+        use std::collections::BTreeSet;
+        use yrs::{Array as _, Map as _, Out, ReadTxn as _};
+
+        let target = Self::restore(snapshot, &[])?;
+        let mut root_names = BTreeSet::new();
+        {
+            let txn = self.doc.transact();
+            for (name, _) in txn.root_refs() {
+                root_names.insert(name.to_owned());
+            }
+        }
+        {
+            let txn = target.doc.transact();
+            for (name, _) in txn.root_refs() {
+                root_names.insert(name.to_owned());
+            }
+        }
+        let target_txn = target.doc.transact();
+        for name in root_names {
+            if name == SHAPE_ROOT || name == AUTOMATION_TRACES_ROOT {
+                continue;
+            }
+            if name.starts_with(update_skim::MAP_ROOT_PREFIX) {
+                let target_entries: Vec<(String, Any)> =
+                    target_txn.get_map(name.as_str()).map_or_default(|map| {
+                        map.iter(&target_txn)
+                            .filter_map(|(key, value)| match value {
+                                Out::Any(any) => Some((key.to_owned(), any)),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                let target_keys: BTreeSet<&str> =
+                    target_entries.iter().map(|(key, _)| key.as_str()).collect();
+                let map = self.doc.get_or_insert_map(name.as_str());
+                let mut txn = self.doc.transact_mut();
+                let stale_keys: Vec<String> = map
+                    .keys(&txn)
+                    .filter(|key| !target_keys.contains(*key))
+                    .map(str::to_owned)
+                    .collect();
+                for key in stale_keys {
+                    map.remove(&mut txn, key.as_str());
+                }
+                for (key, any) in target_entries {
+                    map.try_update(&mut txn, key, any);
+                }
+            } else if name.starts_with(update_skim::LIST_ROOT_PREFIX) {
+                let target_items: Vec<Any> =
+                    target_txn.get_array(name.as_str()).map_or_default(|list| {
+                        list.iter(&target_txn)
+                            .filter_map(|value| match value {
+                                Out::Any(any) => Some(any),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                let list = self.doc.get_or_insert_array(name.as_str());
+                let mut txn = self.doc.transact_mut();
+                let current_items: Vec<Any> = list
+                    .iter(&txn)
+                    .filter_map(|value| match value {
+                        Out::Any(any) => Some(any),
+                        _ => None,
+                    })
+                    .collect();
+                if current_items != target_items {
+                    let len = list.len(&txn);
+                    if len > 0 {
+                        list.remove_range(&mut txn, 0, len);
+                    }
+                    if !target_items.is_empty() {
+                        list.insert_range(&mut txn, 0, target_items);
+                    }
+                }
+            } else if name.starts_with(update_skim::TEXT_ROOT_PREFIX) {
+                let fragment = self.doc.get_or_insert_xml_fragment(name.as_str());
+                let target_fragment = target_txn.get_xml_fragment(name.as_str());
+                let mut txn = self.doc.transact_mut();
+                if name == LABELS_ROOT {
+                    sync_labels_fragment(
+                        &target_txn,
+                        target_fragment.as_ref(),
+                        &mut txn,
+                        &fragment,
+                    );
+                } else {
+                    sync_xml_fragment(&target_txn, target_fragment.as_ref(), &mut txn, &fragment);
+                }
+            }
+        }
+        drop(target_txn);
+        lock(&self.search_dirty).mark_full();
+        self.validate()?;
+        Ok(())
+    }
+}
+
+fn xml_text_chunks<T: ReadTxn>(
+    txn: &T,
+    text: &yrs::XmlTextRef,
+) -> Vec<(yrs::Out, Option<Box<yrs::types::Attrs>>)> {
+    use yrs::Text as _;
+    text.diff(txn, yrs::types::text::YChange::identity)
+        .into_iter()
+        .map(|chunk| (chunk.insert, chunk.attributes))
+        .collect()
+}
+
+fn xml_attrs_eq<T1: ReadTxn, T2: ReadTxn>(
+    a_txn: &T1,
+    a: &yrs::XmlElementRef,
+    b_txn: &T2,
+    b: &yrs::XmlElementRef,
+) -> bool {
+    use yrs::Xml as _;
+    let a_attrs: BTreeMap<String, Any> = a
+        .attributes(a_txn)
+        .filter_map(|(key, value)| match value {
+            yrs::Out::Any(any) => Some((key.to_owned(), any)),
+            _ => None,
+        })
+        .collect();
+    let b_attrs: BTreeMap<String, Any> = b
+        .attributes(b_txn)
+        .filter_map(|(key, value)| match value {
+            yrs::Out::Any(any) => Some((key.to_owned(), any)),
+            _ => None,
+        })
+        .collect();
+    a_attrs == b_attrs
+}
+
+fn xml_out_eq<T1: ReadTxn, T2: ReadTxn>(
+    a_txn: &T1,
+    a: &yrs::Out,
+    b_txn: &T2,
+    b: &yrs::Out,
+) -> bool {
+    match (a, b) {
+        (yrs::Out::YXmlElement(a_el), yrs::Out::YXmlElement(b_el)) => {
+            a_el.tag().as_ref() == b_el.tag().as_ref()
+                && xml_attrs_eq(a_txn, a_el, b_txn, b_el)
+                && xml_fragment_eq(
+                    a_txn,
+                    AsRef::<yrs::XmlFragmentRef>::as_ref(a_el),
+                    b_txn,
+                    AsRef::<yrs::XmlFragmentRef>::as_ref(b_el),
+                )
+        }
+        (yrs::Out::YXmlText(a_text), yrs::Out::YXmlText(b_text)) => {
+            let a_chunks = xml_text_chunks(a_txn, a_text);
+            let b_chunks = xml_text_chunks(b_txn, b_text);
+            a_chunks.len() == b_chunks.len()
+                && a_chunks.iter().zip(b_chunks.iter()).all(
+                    |((a_ins, a_attrs), (b_ins, b_attrs))| {
+                        a_attrs == b_attrs && xml_out_eq(a_txn, a_ins, b_txn, b_ins)
+                    },
+                )
+        }
+        (yrs::Out::Any(a_any), yrs::Out::Any(b_any)) => a_any == b_any,
+        _ => false,
+    }
+}
+
+fn xml_fragment_eq<T1: ReadTxn, T2: ReadTxn>(
+    a_txn: &T1,
+    a: &yrs::XmlFragmentRef,
+    b_txn: &T2,
+    b: &yrs::XmlFragmentRef,
+) -> bool {
+    let a_children = rich_text_bridge::children_of(a, a_txn);
+    let b_children = rich_text_bridge::children_of(b, b_txn);
+    a_children.len() == b_children.len()
+        && a_children
+            .iter()
+            .zip(b_children.iter())
+            .all(|(a_child, b_child)| xml_out_eq(a_txn, a_child, b_txn, b_child))
+}
+
+fn clone_xml_child<T: ReadTxn>(
+    target_txn: &T,
+    child: &yrs::Out,
+    dest_txn: &mut yrs::TransactionMut<'_>,
+    dest_holder: &yrs::XmlFragmentRef,
+    index: u32,
+) {
+    use yrs::{Text as _, Xml as _, XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
+    match child {
+        yrs::Out::YXmlElement(src_el) => {
+            let dst_el = dest_holder.insert(
+                dest_txn,
+                index,
+                XmlElementPrelim::empty(src_el.tag().as_ref()),
+            );
+            for (key, value) in src_el.attributes(target_txn) {
+                if let yrs::Out::Any(any) = value {
+                    dst_el.insert_attribute(dest_txn, key, any);
+                }
+            }
+            let src_inner = AsRef::<yrs::XmlFragmentRef>::as_ref(src_el);
+            let dst_inner = AsRef::<yrs::XmlFragmentRef>::as_ref(&dst_el);
+            for (child_index, nested) in rich_text_bridge::children_of(src_inner, target_txn)
+                .iter()
+                .enumerate()
+            {
+                let at = u32::try_from(child_index).unwrap_or(u32::MAX);
+                clone_xml_child(target_txn, nested, dest_txn, dst_inner, at);
+            }
+        }
+        yrs::Out::YXmlText(src_text) => {
+            let dst_text = dest_holder.insert(dest_txn, index, XmlTextPrelim::new(""));
+            let mut pos = 0_u32;
+            for (insert, attrs) in xml_text_chunks(target_txn, src_text) {
+                let attrs_map = attrs.map_or_default(|boxed| *boxed);
+                match insert {
+                    yrs::Out::Any(Any::String(text)) => {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        if attrs_map.is_empty() {
+                            dst_text.insert(dest_txn, pos, text.as_ref());
+                        } else {
+                            dst_text.insert_with_attributes(
+                                dest_txn,
+                                pos,
+                                text.as_ref(),
+                                attrs_map,
+                            );
+                        }
+                        pos = pos.saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX));
+                    }
+                    yrs::Out::Any(embed) => {
+                        if attrs_map.is_empty() {
+                            dst_text.insert_embed(dest_txn, pos, embed);
+                        } else {
+                            dst_text.insert_embed_with_attributes(dest_txn, pos, embed, attrs_map);
+                        }
+                        pos = pos.saturating_add(1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sync_xml_fragment<T: ReadTxn>(
+    target_txn: &T,
+    target_fragment: Option<&yrs::XmlFragmentRef>,
+    dest_txn: &mut yrs::TransactionMut<'_>,
+    dest_fragment: &yrs::XmlFragmentRef,
+) {
+    use yrs::XmlFragment as _;
+    let Some(target) = target_fragment else {
+        let len = dest_fragment.len(&*dest_txn);
+        if len > 0 {
+            dest_fragment.remove_range(dest_txn, 0, len);
+        }
+        return;
+    };
+    if xml_fragment_eq(target_txn, target, &*dest_txn, dest_fragment) {
+        return;
+    }
+    let len = dest_fragment.len(&*dest_txn);
+    if len > 0 {
+        dest_fragment.remove_range(dest_txn, 0, len);
+    }
+    for (index, child) in rich_text_bridge::children_of(target, target_txn)
+        .iter()
+        .enumerate()
+    {
+        let at = u32::try_from(index).unwrap_or(u32::MAX);
+        clone_xml_child(target_txn, child, dest_txn, dest_fragment, at);
+    }
+}
+
+fn sync_labels_fragment<T: ReadTxn>(
+    target_txn: &T,
+    target_fragment: Option<&yrs::XmlFragmentRef>,
+    dest_txn: &mut yrs::TransactionMut<'_>,
+    dest_fragment: &yrs::XmlFragmentRef,
+) {
+    use yrs::XmlFragment as _;
+    let Some(target) = target_fragment else {
+        let len = dest_fragment.len(&*dest_txn);
+        if len > 0 {
+            dest_fragment.remove_range(dest_txn, 0, len);
+        }
+        return;
+    };
+    if xml_fragment_eq(target_txn, target, &*dest_txn, dest_fragment) {
+        return;
+    }
+    let target_labels = labels::label_elements(target_txn);
+    let target_children = rich_text_bridge::children_of(target, target_txn);
+    if target_labels.len() != target_children.len() {
+        sync_xml_fragment(target_txn, Some(target), dest_txn, dest_fragment);
+        return;
+    }
+    let target_by_id: std::collections::HashMap<&str, &yrs::XmlElementRef> = target_labels
+        .iter()
+        .map(|(id, el)| (id.as_str(), el))
+        .collect();
+    let current_labels = labels::label_elements(&*dest_txn);
+    let stale_ids: std::collections::HashSet<&str> = current_labels
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .filter(|id| !target_by_id.contains_key(id))
+        .collect();
+    if !stale_ids.is_empty() {
+        labels::remove_labels(dest_txn, &stale_ids);
+    }
+    let existing_by_id: std::collections::HashMap<String, yrs::XmlElementRef> =
+        labels::label_elements(&*dest_txn).into_iter().collect();
+    for (id, target_label) in &target_labels {
+        if let Some(existing_label) = existing_by_id.get(id) {
+            if let (Some(target_doc), Some(existing_doc)) = (
+                labels::label_doc(target_txn, target_label),
+                labels::label_doc(&*dest_txn, existing_label),
+            ) {
+                sync_xml_fragment(
+                    target_txn,
+                    Some(AsRef::<yrs::XmlFragmentRef>::as_ref(&target_doc)),
+                    dest_txn,
+                    AsRef::<yrs::XmlFragmentRef>::as_ref(&existing_doc),
+                );
+            } else {
+                sync_xml_fragment(
+                    target_txn,
+                    Some(AsRef::<yrs::XmlFragmentRef>::as_ref(target_label)),
+                    dest_txn,
+                    AsRef::<yrs::XmlFragmentRef>::as_ref(existing_label),
+                );
+            }
+        } else {
+            let at = dest_fragment.len(&*dest_txn);
+            clone_xml_child(
+                target_txn,
+                &yrs::Out::YXmlElement(target_label.clone()),
+                dest_txn,
+                dest_fragment,
+                at,
+            );
+        }
+    }
 }
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

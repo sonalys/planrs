@@ -1,6 +1,9 @@
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicUsize, Ordering},
+    },
 };
 
 use super::{InMemoryUserRepository, RelationStore};
@@ -9,26 +12,46 @@ use crate::ports::repository::{
     SubjectId, UserId,
 };
 
-#[derive(Default)]
 pub struct InMemoryAccessRepository {
     pub(super) relations: RelationStore,
+    permission_generation: Arc<AtomicI64>,
     subject_reads: AtomicUsize,
+}
+
+impl Default for InMemoryAccessRepository {
+    fn default() -> Self {
+        Self {
+            relations: RelationStore::default(),
+            permission_generation: Arc::new(AtomicI64::new(1)),
+            subject_reads: AtomicUsize::new(0),
+        }
+    }
 }
 
 impl InMemoryAccessRepository {
     pub fn sharing(users: &InMemoryUserRepository) -> Self {
         Self {
             relations: users.relations.clone(),
+            permission_generation: users.permission_generation.clone(),
             subject_reads: AtomicUsize::new(0),
         }
     }
     pub fn subject_reads(&self) -> usize {
         self.subject_reads.load(Ordering::Relaxed)
     }
+    pub fn generation_counter(&self) -> Arc<AtomicI64> {
+        self.permission_generation.clone()
+    }
+    pub fn bump_permission_generation(&self) -> i64 {
+        self.permission_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
 }
 
 #[async_trait::async_trait]
 impl AccessRepository for InMemoryAccessRepository {
+    async fn permission_generation(&self) -> RepositoryResult<i64> {
+        Ok(self.permission_generation.load(Ordering::SeqCst))
+    }
     async fn list_object_relations(
         &self,
         object_type: &str,
@@ -236,6 +259,7 @@ impl AccessRepository for InMemoryAccessRepository {
             ),
             relation.to_string(),
         );
+        self.bump_permission_generation();
         Ok(())
     }
 
@@ -256,6 +280,7 @@ impl AccessRepository for InMemoryAccessRepository {
             return Ok(false);
         }
         relations.insert(key, relation.to_string());
+        self.bump_permission_generation();
         Ok(true)
     }
 
@@ -287,6 +312,7 @@ impl AccessRepository for InMemoryAccessRepository {
             ),
             "owner".to_string(),
         );
+        self.bump_permission_generation();
         Ok(previous)
     }
 
@@ -296,7 +322,7 @@ impl AccessRepository for InMemoryAccessRepository {
         object_type: &str,
         object_id: &str,
     ) -> RepositoryResult<bool> {
-        Ok(self
+        let removed = self
             .relations
             .lock()
             .await
@@ -305,7 +331,11 @@ impl AccessRepository for InMemoryAccessRepository {
                 object_type.to_string(),
                 object_id.to_string(),
             ))
-            .is_some())
+            .is_some();
+        if removed {
+            self.bump_permission_generation();
+        }
+        Ok(removed)
     }
 
     async fn delete_non_owner_relation(
@@ -325,6 +355,7 @@ impl AccessRepository for InMemoryAccessRepository {
             Some("owner") => Ok(DeleteRelationOutcome::ProtectedOwner),
             Some(_) => {
                 relations.remove(&key);
+                self.bump_permission_generation();
                 Ok(DeleteRelationOutcome::Deleted)
             }
         }

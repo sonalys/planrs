@@ -344,6 +344,8 @@ struct Readable {
     can_write: bool,
     deleted: bool,
 }
+const MAX_PERMISSION_FENCE_ATTEMPTS: usize = 3;
+
 async fn start_subscriptions(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -352,6 +354,7 @@ async fn start_subscriptions(
     requests: &mut [SubscribeRequest],
 ) -> Result<HashMap<DocumentId, LoadedDocument>, HandlerError> {
     let repository = &state.dependencies.document_repository;
+    let access_repository = &state.dependencies.access_repository;
     let mut wanted = Vec::new();
     let mut seen = HashSet::new();
     for request in requests.iter().filter(|request| request.refusal.is_none()) {
@@ -362,139 +365,154 @@ async fn start_subscriptions(
     if wanted.is_empty() {
         return Ok(HashMap::new());
     }
-    let (summary_rows, relations) = tokio::try_join!(
-        repository.get_document_summaries(&wanted),
-        effective_relations(state, principal),
-    )?;
-    let mut summaries: HashMap<DocumentId, DocumentSummary> = summary_rows
-        .into_iter()
-        .map(|summary| (summary.id, summary))
-        .collect();
-    let found: Vec<DocumentSummary> = wanted
-        .iter()
-        .filter_map(|id| summaries.remove(id))
-        .collect();
-    let (control, chains) =
-        document_access_contexts_with_relations(state, principal, &found, relations).await?;
-    let mut readable = HashMap::with_capacity(found.len());
-    for (summary, metas) in found.iter().zip(chains) {
-        let deleted = summary.deleted_at.is_some();
-        let access = effective_access(principal, control.document_access(&metas[0]), deleted);
-        if access.can_read() {
-            readable.insert(
-                summary.id,
-                Readable {
-                    metas,
-                    can_write: access.can_write(),
-                    deleted,
+    for _ in 0..MAX_PERMISSION_FENCE_ATTEMPTS {
+        let generation_before = access_repository.permission_generation().await?;
+        let (summary_rows, relations) = tokio::try_join!(
+            repository.get_document_summaries(&wanted),
+            effective_relations(state, principal),
+        )?;
+        let mut summaries: HashMap<DocumentId, DocumentSummary> = summary_rows
+            .into_iter()
+            .map(|summary| (summary.id, summary))
+            .collect();
+        let found: Vec<DocumentSummary> = wanted
+            .iter()
+            .filter_map(|id| summaries.remove(id))
+            .collect();
+        let (control, chains) =
+            document_access_contexts_with_relations(state, principal, &found, relations).await?;
+        let mut readable = HashMap::with_capacity(found.len());
+        for (summary, metas) in found.iter().zip(chains) {
+            let deleted = summary.deleted_at.is_some();
+            let access = effective_access(principal, control.document_access(&metas[0]), deleted);
+            if access.can_read() {
+                readable.insert(
+                    summary.id,
+                    Readable {
+                        metas,
+                        can_write: access.can_write(),
+                        deleted,
+                    },
+                );
+            }
+        }
+        let mut listening = HashMap::new();
+        for request in requests.iter().filter(|request| {
+            request.refusal.is_none() && readable.contains_key(&request.document_id)
+        }) {
+            let key = (request.document_id, request.mode.clone());
+            if subscriptions.contains_key(&key) || listening.contains_key(&key) {
+                continue;
+            }
+            let document_id = request.document_id;
+            listening.insert(
+                key,
+                (
+                    subscribe_updates(state, document_id),
+                    subscribe_awareness(state, document_id),
+                    subscribe_access_events(state, access_document_key(document_id)),
+                ),
+            );
+        }
+        let readable_ids: Vec<DocumentId> = wanted
+            .iter()
+            .copied()
+            .filter(|id| readable.contains_key(id))
+            .collect();
+        let mut loaded = HashMap::with_capacity(readable_ids.len());
+        let mut failed = HashMap::new();
+        let mut known: HashMap<DocumentId, Option<&Bytes>> = HashMap::new();
+        for request in requests.iter().filter(|request| {
+            request.refusal.is_none() && readable.contains_key(&request.document_id)
+        }) {
+            let named = (!request.state_vector.is_empty()
+                && !matches!(request.mode, WsSubscriptionMode::Sections { .. }))
+            .then_some(&request.state_vector);
+            known
+                .entry(request.document_id)
+                .and_modify(|held| {
+                    if *held != named {
+                        *held = None;
+                    }
+                })
+                .or_insert(named);
+        }
+        let known: HashMap<DocumentId, Vec<u8>> = known
+            .into_iter()
+            .filter_map(|(id, vector)| Some((id, vector?.to_vec())))
+            .collect();
+        for (document_id, document) in repository
+            .load_documents_since(&readable_ids, &known)
+            .await?
+        {
+            match document {
+                Ok(document) => {
+                    loaded.insert(document_id, document);
+                }
+                Err(error) => {
+                    failed.insert(document_id, HandlerError::from(error).into_client_message());
+                }
+            }
+        }
+        let generation_after = access_repository.permission_generation().await?;
+        if generation_after != generation_before {
+            continue;
+        }
+        refuse(
+            requests,
+            |request| !readable.contains_key(&request.document_id),
+            "Document not found",
+        );
+        for request in requests.iter_mut() {
+            if request.refusal.is_none()
+                && let Some(message) = failed.get(&request.document_id)
+            {
+                request.refusal = Some(message.clone());
+            }
+        }
+        refuse(
+            requests,
+            |request| !loaded.contains_key(&request.document_id),
+            "Document not found",
+        );
+        let checked = Instant::now();
+        let revision = super::next_meta_revision();
+        for ((document_id, mode), (updates, awareness, access_events)) in listening {
+            let (Some(document), Some(readable)) =
+                (loaded.get(&document_id), readable.get(&document_id))
+            else {
+                continue;
+            };
+            let task = spawn_subscription_task(
+                events_tx.clone(),
+                document_id,
+                mode.clone(),
+                document.last_event_id,
+                updates,
+                awareness,
+                access_events,
+            );
+            subscriptions.insert(
+                (document_id, mode.clone()),
+                Subscription {
+                    document_id,
+                    mode,
+                    can_write: readable.can_write,
+                    deleted: readable.deleted,
+                    last_access_check: checked,
+                    permission_generation: generation_before,
+                    metas_updated_at: checked,
+                    metas_revision: revision,
+                    metas: readable.metas.clone(),
+                    task,
+                    state_through: document.last_event_id,
                 },
             );
         }
+        return Ok(loaded);
     }
-    refuse(
-        requests,
-        |request| !readable.contains_key(&request.document_id),
-        "Document not found",
-    );
-    let mut listening = HashMap::new();
-    for request in requests.iter().filter(|request| request.refusal.is_none()) {
-        let key = (request.document_id, request.mode.clone());
-        if subscriptions.contains_key(&key) || listening.contains_key(&key) {
-            continue;
-        }
-        let document_id = request.document_id;
-        listening.insert(
-            key,
-            (
-                subscribe_updates(state, document_id),
-                subscribe_awareness(state, document_id),
-                subscribe_access_events(state, access_document_key(document_id)),
-            ),
-        );
-    }
-    let readable_ids: Vec<DocumentId> = wanted
-        .into_iter()
-        .filter(|id| readable.contains_key(id))
-        .collect();
-    let mut loaded = HashMap::with_capacity(readable_ids.len());
-    let mut failed = HashMap::new();
-    let mut known: HashMap<DocumentId, Option<&Bytes>> = HashMap::new();
-    for request in requests.iter().filter(|request| request.refusal.is_none()) {
-        let named = (!request.state_vector.is_empty()
-            && !matches!(request.mode, WsSubscriptionMode::Sections { .. }))
-        .then_some(&request.state_vector);
-        known
-            .entry(request.document_id)
-            .and_modify(|held| {
-                if *held != named {
-                    *held = None;
-                }
-            })
-            .or_insert(named);
-    }
-    let known: HashMap<DocumentId, Vec<u8>> = known
-        .into_iter()
-        .filter_map(|(id, vector)| Some((id, vector?.to_vec())))
-        .collect();
-    for (document_id, document) in repository
-        .load_documents_since(&readable_ids, &known)
-        .await?
-    {
-        match document {
-            Ok(document) => {
-                loaded.insert(document_id, document);
-            }
-            Err(error) => {
-                failed.insert(document_id, HandlerError::from(error).into_client_message());
-            }
-        }
-    }
-    for request in requests.iter_mut() {
-        if request.refusal.is_none()
-            && let Some(message) = failed.get(&request.document_id)
-        {
-            request.refusal = Some(message.clone());
-        }
-    }
-    refuse(
-        requests,
-        |request| !loaded.contains_key(&request.document_id),
-        "Document not found",
-    );
-    let checked = Instant::now();
-    let revision = super::next_meta_revision();
-    for ((document_id, mode), (updates, awareness, access_events)) in listening {
-        let (Some(document), Some(readable)) =
-            (loaded.get(&document_id), readable.get(&document_id))
-        else {
-            continue;
-        };
-        let task = spawn_subscription_task(
-            events_tx.clone(),
-            document_id,
-            mode.clone(),
-            document.last_event_id,
-            updates,
-            awareness,
-            access_events,
-        );
-        subscriptions.insert(
-            (document_id, mode.clone()),
-            Subscription {
-                document_id,
-                mode,
-                can_write: readable.can_write,
-                deleted: readable.deleted,
-                last_access_check: checked,
-                metas_updated_at: checked,
-                metas_revision: revision,
-                metas: readable.metas.clone(),
-                task,
-                state_through: document.last_event_id,
-            },
-        );
-    }
-    Ok(loaded)
+    refuse(requests, |_| true, "Document not found");
+    Ok(HashMap::new())
 }
 fn subscription_frames(
     document_id: DocumentId,

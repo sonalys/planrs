@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import {
     getContextMenuAnchor,
     getContextMenuAnchorRect,
     getContextMenuEnter,
   } from '@/lib/app/core/dialogs.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import type { IconName } from '@/lib/components/common/icons'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import {
     findFolderById,
@@ -126,7 +129,209 @@
     onSelectAllItems,
     onRefreshWorkspace,
   }: Props = $props()
+
+  interface NewMenuAction {
+    icon: IconName
+    label: string
+    run: () => void
+  }
+
+  const uid = $props.id()
+  const newTriggerId = `${uid}-new-trigger`
+  let newTriggerEl = $state<HTMLButtonElement | null>(null)
+  let newSubmenuEl = $state<HTMLDivElement | null>(null)
+  let newSubmenuOpen = $state(false)
+  let newSubmenuEnter = $state(false)
+  let newHoverTimer: ReturnType<typeof setTimeout> | null = null
+  let stopBridgeCleanup: (() => void) | null = null
+
+  function clearNewHoverTimer(): void {
+    if (newHoverTimer !== null) {
+      clearTimeout(newHoverTimer)
+      newHoverTimer = null
+    }
+  }
+
+  function stopSubmenuBridge(): void {
+    stopBridgeCleanup?.()
+    stopBridgeCleanup = null
+  }
+
+  function closeNewSubmenu(restoreTriggerFocus: boolean): void {
+    clearNewHoverTimer()
+    stopSubmenuBridge()
+    if (restoreTriggerFocus && newTriggerEl?.isConnected) {
+      newTriggerEl.focus({ preventScroll: true })
+    }
+    newSubmenuOpen = false
+    newSubmenuEnter = false
+  }
+
+  function focusFirstSubmenuItem(): void {
+    const first = newSubmenuEl?.querySelector<HTMLElement>(
+      '[role="menuitem"]:not([disabled])',
+    )
+    first?.focus({ preventScroll: true })
+  }
+
+  function startSubmenuBridge(
+    submenu: HTMLDivElement,
+    event: PointerEvent,
+  ): void {
+    stopSubmenuBridge()
+    if (
+      typeof window === 'undefined' ||
+      !window.matchMedia?.('(hover: hover)').matches
+    ) {
+      return
+    }
+    if (!submenu.isConnected) return
+    const rect = submenu.getBoundingClientRect()
+    if (rect.width <= 0 && rect.height <= 0) return
+    const left = event.clientX < rect.left
+    if (!left && event.clientX <= rect.right) return
+    submenu.style.setProperty('--pointer-x', `${event.clientX - rect.left}px`)
+    submenu.style.setProperty('--pointer-y', `${event.clientY - rect.top}px`)
+    submenu.dataset.bridge = ''
+    let lastX = event.clientX
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const stop = () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      submenu.removeEventListener('pointermove', extend)
+      submenu.removeEventListener('toggle', stop)
+      delete submenu.dataset.bridge
+      if (stopBridgeCleanup === stop) stopBridgeCleanup = null
+    }
+    const extend = (moveEvent: PointerEvent) => {
+      if (
+        moveEvent.target !== submenu ||
+        (left ? moveEvent.clientX < lastX : moveEvent.clientX > lastX)
+      ) {
+        stop()
+        return
+      }
+      lastX = moveEvent.clientX
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(stop, 300)
+    }
+    timer = setTimeout(stop, 300)
+    submenu.addEventListener('pointermove', extend)
+    submenu.addEventListener('toggle', stop, { once: true })
+    stopBridgeCleanup = stop
+  }
+
+  $effect(() => {
+    void menu
+    clearNewHoverTimer()
+    stopSubmenuBridge()
+    newSubmenuOpen = false
+    newSubmenuEnter = false
+  })
+
+  $effect(() => {
+    const el = newSubmenuEl
+    if (!el || !newSubmenuOpen) return
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft') return
+      event.preventDefault()
+      event.stopPropagation()
+      closeNewSubmenu(true)
+    }
+    el.addEventListener('keydown', onKeydown)
+    return () => el.removeEventListener('keydown', onKeydown)
+  })
+
+  onDestroy(() => {
+    clearNewHoverTimer()
+    stopSubmenuBridge()
+  })
 </script>
+
+{#snippet newSubmenu(actions: NewMenuAction[])}
+  {#if actions.length > 0}
+    <button
+      bind:this={newTriggerEl}
+      id={newTriggerId}
+      type="button"
+      role="menuitem"
+      class="context-menu-submenu-trigger"
+      aria-haspopup="menu"
+      aria-expanded={newSubmenuOpen}
+      onpointerenter={(event) => {
+        if (event.pointerType !== 'mouse' || newSubmenuOpen) return
+        clearNewHoverTimer()
+        newHoverTimer = setTimeout(() => {
+          newHoverTimer = null
+          newSubmenuEnter = false
+          newSubmenuOpen = true
+        }, 80)
+      }}
+      onpointerleave={(event) => {
+        clearNewHoverTimer()
+        if (event.pointerType === 'mouse' && newSubmenuOpen && newSubmenuEl) {
+          startSubmenuBridge(newSubmenuEl, event)
+        }
+      }}
+      onclick={(event) => {
+        clearNewHoverTimer()
+        if (newSubmenuOpen) {
+          closeNewSubmenu(false)
+        } else {
+          newSubmenuEnter = event.detail === 0
+          newSubmenuOpen = true
+        }
+      }}
+      onkeydown={(event) => {
+        if (event.key !== 'ArrowRight') return
+        event.preventDefault()
+        event.stopPropagation()
+        clearNewHoverTimer()
+        if (!newSubmenuOpen) {
+          newSubmenuEnter = true
+          newSubmenuOpen = true
+          return
+        }
+        focusFirstSubmenuItem()
+      }}
+    >
+      <Icon name="plus" />
+      <span class="context-menu-label">New</span>
+      <span class="context-menu-submenu-hint" aria-hidden="true">
+        <Icon name="chevron-right" size={12} />
+      </span>
+    </button>
+    {#if newSubmenuOpen}
+      <FloatingMenu
+        bind:element={newSubmenuEl}
+        anchor={newTriggerEl}
+        placement="right-start"
+        mode="menu"
+        class="context-menu-submenu"
+        initialFocus={newSubmenuEnter ? 'first' : 'none'}
+        restoreFocus="escape"
+        returnFocusTo={newTriggerEl}
+        ariaLabelledBy={newTriggerId}
+        gap={2}
+        blockContextMenu
+        onclose={() => closeNewSubmenu(false)}
+      >
+        {#each actions as action (action.label)}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => action.run()}
+          >
+            <Icon name={action.icon} />
+            {action.label}
+          </button>
+        {/each}
+      </FloatingMenu>
+    {/if}
+  {/if}
+{/snippet}
 
 {#snippet offlinePolicyItems(pageId: DocumentId)}
   {@const policy = offlinePolicyFor(pageId)}
@@ -502,45 +707,51 @@
         Rename {itemKindLabel}
       </button>
     {/if}
-    {#if canNewPage}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderId = target.folderId
-          onClose()
-          onNewPageInFolder(folderId)
-        }}
-      >
-        <Icon name="page" />
-        New page
-      </button>
-    {/if}
-    {#if canNewSubfolder}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderId = target.folderId
-          onClose()
-          onStartCreateFolder(folderId)
-        }}
-      >
-        <Icon name="folder-plus" />
-        {isWorkspaceRoot ? 'New folder' : 'New subfolder'}
-      </button>
-    {/if}
-    {#if canNewChildCollection && onStartCreateCollection}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderId = target.folderId
-          onClose()
-          onStartCreateCollection(folderId)
-        }}
-      >
-        <Icon name="collection" />
-        New collection
-      </button>
-    {/if}
+    {@const folderNewActions = [
+      ...(canNewPage
+        ? [
+            {
+              icon: 'page' as IconName,
+              label: 'Page',
+              run: () => {
+                const folderId = target.folderId
+                closeNewSubmenu(false)
+                onClose()
+                onNewPageInFolder(folderId)
+              },
+            },
+          ]
+        : []),
+      ...(canNewSubfolder
+        ? [
+            {
+              icon: 'folder-plus' as IconName,
+              label: isWorkspaceRoot ? 'Folder' : 'Subfolder',
+              run: () => {
+                const folderId = target.folderId
+                closeNewSubmenu(false)
+                onClose()
+                onStartCreateFolder(folderId)
+              },
+            },
+          ]
+        : []),
+      ...(canNewChildCollection && onStartCreateCollection
+        ? [
+            {
+              icon: 'collection' as IconName,
+              label: 'Collection',
+              run: () => {
+                const folderId = target.folderId
+                closeNewSubmenu(false)
+                onClose()
+                onStartCreateCollection(folderId)
+              },
+            },
+          ]
+        : []),
+    ]}
+    {@render newSubmenu(folderNewActions)}
     {#if (isAdmin && !isCollection) || canDeleteFolder}
       <hr />
     {/if}
@@ -582,42 +793,48 @@
     {@const canNewFolder = isAdmin && indexReady}
     {@const canSelectAll = sidebarRowCount > 0}
     {@const canResolve = indexReady && !treeResolving}
-    {#if canNewPage}
-      <button
-        role="menuitem"
-        onclick={() => {
-          onClose()
-          onNewPage()
-        }}
-      >
-        <Icon name="page" />
-        New page
-      </button>
-    {/if}
-    {#if canNewFolder}
-      <button
-        role="menuitem"
-        onclick={() => {
-          onClose()
-          onStartCreateFolder('root')
-        }}
-      >
-        <Icon name="folder-plus" />
-        New folder
-      </button>
-      {#if onStartCreateCollection}
-        <button
-          role="menuitem"
-          onclick={() => {
-            onClose()
-            onStartCreateCollection('root')
-          }}
-        >
-          <Icon name="collection" />
-          New collection
-        </button>
-      {/if}
-    {/if}
+    {@const rootNewActions = [
+      ...(canNewPage
+        ? [
+            {
+              icon: 'page' as IconName,
+              label: 'Page',
+              run: () => {
+                closeNewSubmenu(false)
+                onClose()
+                onNewPage()
+              },
+            },
+          ]
+        : []),
+      ...(canNewFolder
+        ? [
+            {
+              icon: 'folder-plus' as IconName,
+              label: 'Folder',
+              run: () => {
+                closeNewSubmenu(false)
+                onClose()
+                onStartCreateFolder('root')
+              },
+            },
+          ]
+        : []),
+      ...(canNewFolder && onStartCreateCollection
+        ? [
+            {
+              icon: 'collection' as IconName,
+              label: 'Collection',
+              run: () => {
+                closeNewSubmenu(false)
+                onClose()
+                onStartCreateCollection('root')
+              },
+            },
+          ]
+        : []),
+    ]}
+    {@render newSubmenu(rootNewActions)}
     {#if canSelectAll}
       <button
         role="menuitem"

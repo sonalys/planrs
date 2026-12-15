@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte'
   import {
     canCreateFolderKey,
+    canWriteReference,
     resetReferenceAccessOnChange,
   } from '@/lib/app/core/access.svelte'
   import {
@@ -131,6 +132,14 @@
   import { shareFolder } from '@/lib/app/workspace/share.svelte'
   import { confirmDeleteFolder } from '@/lib/app/workspace/sidebarActions.svelte'
   import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
+  import {
+    documentDisplayTitle,
+    openTrashedPage,
+    restoreTrashedPage,
+    TRASH_RETENTION_DAYS,
+    trashFolderLabel,
+    trashState,
+  } from '@/lib/app/workspace/trash.svelte'
   import { startSso } from '@/lib/app/core/sso'
   import { closeStaleTableColumnMenu } from '@/lib/app/page/tableColumns.svelte'
   import {
@@ -199,6 +208,7 @@
     lazyOtherAccountScreen,
     lazySettingsPage,
     lazySetupScreen,
+    lazyTrashView,
     lazyUserProfile,
     prefetchOfflineViews,
     retryFailedLazyRoutes,
@@ -229,7 +239,9 @@
               ? 'sign-in'
               : settingsState.settingsOpen
                 ? `settings:${settingsState.settingsTab}`
-                : routingState.profileUserId
+                : trashState.trashOpen
+                  ? 'trash'
+                  : routingState.profileUserId
                   ? `profile:${routingState.profileUserId}`
                   : !routingState.selectedId &&
                       (workspaceSeedState.empty || workspaceSeedState.seeding)
@@ -304,7 +316,7 @@
         : discoverWorkspaceProperties(activeFolder.pages),
   )
   const workspaceDocumentOptions = $derived(
-    activeFolder !== null
+    activeFolder !== null || trashState.trashOpen
       ? documentsState.documents
           .filter(
             (doc) =>
@@ -356,6 +368,7 @@
       routingState.selectedId ||
       routingState.profileUserId ||
       settingsState.settingsOpen ||
+      trashState.trashOpen ||
       authState.authMode
     ) {
       untrack(abortFolderQuery)
@@ -590,6 +603,34 @@
           online={connectionState.networkOnline}
           onRetry={() => void lazySettingsPage.retry()}
           onBack={closeSettings}
+        />
+      {/if}
+    {:else if trashState.trashOpen}
+      {@const TrashView = lazyTrashView.get()}
+      {#if TrashView}
+        <TrashView
+          documents={trashState.standaloneDocuments}
+          loading={trashState.trashLoading}
+          error={trashState.trashError}
+          restorableIds={trashState.restorableIds}
+          isAdmin={authState.isAdmin}
+          {canWriteReference}
+          networkOnline={connectionState.networkOnline}
+          retentionDays={TRASH_RETENTION_DAYS}
+          documentTitle={documentDisplayTitle}
+          folderLabel={(key) => trashFolderLabel(key || 'root')}
+          folderOptions={workspaceFolderOptions}
+          userOptions={membersState.userDirectory}
+          documentOptions={workspaceDocumentOptions}
+          onOpenPage={openTrashedPage}
+          onRestorePage={restoreTrashedPage}
+          onkeydown={handleFolderDocumentKeydown}
+        />
+      {:else if lazyTrashView.failed}
+        <LazyRouteFallback
+          title="Could not open Trash"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyTrashView.retry()}
         />
       {/if}
     {:else if routingState.profileUserId}

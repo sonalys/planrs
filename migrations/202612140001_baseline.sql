@@ -524,6 +524,24 @@ CREATE INDEX document_updates_document_id_id_idx
 CREATE INDEX document_updates_created_at_idx
     ON document_updates (created_at);
 
+CREATE TABLE document_snapshot_histories (
+    id BIGSERIAL PRIMARY KEY,
+    document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    event_id BIGINT NOT NULL,
+    snapshot BYTEA NOT NULL,
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX document_snapshot_histories_doc_event_idx
+    ON document_snapshot_histories (document_id, event_id);
+
+CREATE INDEX document_snapshot_histories_doc_created_idx
+    ON document_snapshot_histories (document_id, created_at DESC, id DESC);
+
+CREATE INDEX document_snapshot_histories_created_idx
+    ON document_snapshot_histories (created_at);
+
 CREATE TABLE user_document_activity (
     actor_id UUID NOT NULL,
     document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -678,6 +696,55 @@ CREATE TRIGGER documents_remove_access_relations
     AFTER DELETE ON documents
     FOR EACH ROW
     EXECUTE FUNCTION remove_document_access_relations();
+
+CREATE TABLE access_generation (
+    id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    generation BIGINT NOT NULL DEFAULT 1
+);
+
+INSERT INTO access_generation (id, generation) VALUES (TRUE, 1);
+
+CREATE FUNCTION bump_access_generation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    UPDATE access_generation
+    SET generation = generation + 1
+    WHERE id = TRUE;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER access_relations_bump_access_generation
+    AFTER INSERT OR UPDATE OR DELETE ON access_relations
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION bump_access_generation();
+
+CREATE TRIGGER user_groups_bump_access_generation
+    AFTER INSERT OR UPDATE OR DELETE ON user_groups
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION bump_access_generation();
+
+CREATE TRIGGER users_bump_access_generation
+    AFTER UPDATE OF deleted_at OR DELETE ON users
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION bump_access_generation();
+
+CREATE TRIGGER documents_bump_access_generation_update
+    AFTER UPDATE OF properties, deleted_at ON documents
+    FOR EACH ROW
+    WHEN (
+        OLD.deleted_at IS DISTINCT FROM NEW.deleted_at
+        OR OLD.properties->>'folder' IS DISTINCT FROM NEW.properties->>'folder'
+        OR OLD.properties->>'parent' IS DISTINCT FROM NEW.properties->>'parent'
+    )
+    EXECUTE FUNCTION bump_access_generation();
+
+CREATE TRIGGER documents_bump_access_generation_delete
+    AFTER DELETE ON documents
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION bump_access_generation();
 
 CREATE TABLE invitations (
     id UUID PRIMARY KEY,

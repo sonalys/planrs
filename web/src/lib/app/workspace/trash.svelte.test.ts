@@ -12,8 +12,9 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   clearTrashState,
+  closeTrash,
   loadTrash,
-  toggleTrash,
+  openTrash,
   trashState,
 } from './trash.svelte'
 
@@ -69,8 +70,26 @@ describe('workspace trash state', () => {
     expect(trashState.trashDocuments).toEqual([])
     expect(trashState.trashOpen).toBe(false)
 
-    await toggleTrash()
+    openTrash()
     expect(listDocuments).not.toHaveBeenCalled()
+    expect(trashState.trashOpen).toBe(false)
+  })
+  it('opens the trash page route, loads deleted documents, and closes cleanly', async () => {
+    authState.session = {
+      user_id: MEMBER_ID,
+      username: 'alice',
+      groups: ['member'],
+    }
+    const listDocuments = vi
+      .spyOn(workspace, 'listDocuments')
+      .mockResolvedValue({ items: [], next_cursor: null })
+
+    openTrash()
+    expect(trashState.trashOpen).toBe(true)
+    expect(location.hash).toBe('#/trash')
+    expect(listDocuments).toHaveBeenCalled()
+
+    closeTrash()
     expect(trashState.trashOpen).toBe(false)
   })
   it('omits child table-row documents and marks only writable pages restorable', async () => {
@@ -134,13 +153,9 @@ describe('workspace trash state', () => {
       editablePage.id,
       readOnlyPage.id,
     ])
-    const restorable = new Set(
-      trashState.trashGroups.flatMap((group) => [
-        ...(group.restorableIds ?? []),
-      ]),
-    )
-    expect(restorable.has(editablePage.id)).toBe(true)
-    expect(restorable.has(readOnlyPage.id)).toBe(false)
+    const restorable = trashState.restorableIds
+    expect(restorable?.has(editablePage.id)).toBe(true)
+    expect(restorable?.has(readOnlyPage.id)).toBe(false)
   })
   it('frees temporary WasmAccessControl instances and follows ReBAC for admins', () => {
     const freeSpy = vi.spyOn(WasmAccessControl.prototype, 'free')
@@ -188,16 +203,13 @@ describe('workspace trash state', () => {
     ]
     rebuildAccessControl()
     freeSpy.mockClear()
-    expect(trashState.trashGroups).toEqual([])
+    expect(trashState.restorableIds).toBeUndefined()
     expect(freeSpy).not.toHaveBeenCalled()
     trashState.trashDocuments = [adminWritablePage, directViewerPage]
-    const groups = trashState.trashGroups
-    const restorable = new Set(
-      groups.flatMap((group) => [...(group.restorableIds ?? [])]),
-    )
+    const restorable = trashState.restorableIds
     expect(authState.isAdmin).toBe(true)
-    expect(restorable.has(adminWritablePage.id)).toBe(true)
-    expect(restorable.has(directViewerPage.id)).toBe(false)
+    expect(restorable?.has(adminWritablePage.id)).toBe(true)
+    expect(restorable?.has(directViewerPage.id)).toBe(false)
     expect(freeSpy).toHaveBeenCalledTimes(1)
     expect(writeByIdSpy).toHaveBeenCalledTimes(2)
     expect(writeJsonSpy).not.toHaveBeenCalled()
@@ -242,17 +254,13 @@ describe('workspace trash state', () => {
     })
     rebuildAccessControl()
     expect(accessState.accessControl).toBeNull()
-    expect(trashState.trashGroups[0]?.restorableIds).toBeUndefined()
+    expect(trashState.restorableIds).toBeUndefined()
     stringifySpy.mockRestore()
     rebuildAccessControl()
     expect(accessState.accessControl).not.toBeNull()
 
-    const restorable = new Set(
-      trashState.trashGroups.flatMap((group) => [
-        ...(group.restorableIds ?? []),
-      ]),
-    )
-    expect(restorable.has(adminWritablePage.id)).toBe(true)
-    expect(restorable.has(directViewerPage.id)).toBe(false)
+    const restorable = trashState.restorableIds
+    expect(restorable?.has(adminWritablePage.id)).toBe(true)
+    expect(restorable?.has(directViewerPage.id)).toBe(false)
   })
 })

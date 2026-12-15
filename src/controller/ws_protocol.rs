@@ -297,7 +297,12 @@ impl UpdateRefusal {
             &error,
             HandlerError::Repository(error)
                 if !error.is_caller_error()
-                    || matches!(error, RepositoryError::MissingPredecessors)
+                    || matches!(
+                        error,
+                        RepositoryError::MissingPredecessors
+                            | RepositoryError::ValidationBusy
+                            | RepositoryError::PermissionGenerationChanged
+                    )
         );
         Self {
             message: error.into_client_message(),

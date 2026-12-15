@@ -53,7 +53,6 @@
     closeTableColumnMenu,
     tableColumnsState,
   } from "@/lib/app/page/tableColumns.svelte";
-  import { trashState } from "@/lib/app/workspace/trash.svelte";
   import { getViewChrome } from "@/lib/components/navigation/viewChrome.svelte";
 
   const viewChrome = getViewChrome();
@@ -264,7 +263,6 @@
         exitArrangeMode();
         return;
       }
-      trashState.trashOpen = false;
       dialogsState.contextMenu = null;
       if (
         sidebarSelectionState.selectedPageIds.length > 0 ||

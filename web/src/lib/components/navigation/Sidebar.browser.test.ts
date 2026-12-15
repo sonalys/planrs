@@ -46,7 +46,6 @@ function props(
   const handler = vi.fn()
   return {
     mobileSidebarOpen: false,
-    documentSearchQuery: '',
     connectionDetail: '',
     connectionLabel: 'Connected',
     connectionMenuOpen: false,
@@ -63,20 +62,15 @@ function props(
     publicMode: false,
     renamingFolderId: null,
     renamingPageId: null,
-    searchActive: false,
     selectedFolderId: 'workspace',
     selectedFolderIds: [],
     selectedId: null,
     selectedPageIds: [],
     session: { user_id: userId('0190a000-0000-7000-8000-000000000010') },
-    signOutAvailable: true,
     sidebarRows: [],
     sidebarWidth: 260,
     transportDetail: '',
-    trashDocuments: [],
-    trashError: '',
-    trashGroups: [],
-    trashLoading: false,
+    trashCount: 0,
     trashOpen: false,
     treeResolving: false,
     workspaceTitle: 'planrs',
@@ -86,12 +80,10 @@ function props(
     cancelFolderEdit: handler,
     cancelPageRename: handler,
     canWriteReference: () => true,
-    clearDocumentSearch: handler,
     clearSelection: handler,
     closeContextMenu: handler,
     createFolder: handler,
     displayUsername: () => 'tester',
-    documentDisplayTitle: () => 'Page',
     dragOverFolder: handler,
     dragOverPage: handler,
     dragOverRoot: handler,
@@ -110,20 +102,17 @@ function props(
     openFolderContextMenu: handler,
     openPageContextMenu: handler,
     openSettings: handler,
-    onSignOut: handler,
-    openTrashedPage: handler,
+    openTrash: handler,
     openUserProfile: handler,
     pageMenuVisible: () => false,
     pageTitle: () => 'Quarterly planning notes',
     resetSidebarWidth: handler,
-    restoreTrashedPage: handler,
     saveFolderRename: handler,
     savePageRename: handler,
     startCreateFolder: handler,
     startFolderRename: handler,
     startPageRename: handler,
     toggleFolderCollapsed: handler,
-    toggleTrash: handler,
     ...overrides,
   }
 }
@@ -440,66 +429,95 @@ describe('sidebar footer icon and avatar alignment', () => {
     const rect = element.getBoundingClientRect()
     return rect.left + rect.width / 2
   }
-  it('aligns the user avatar with the trash and footer menu icons and labels', () => {
+  it('places user and right-aligned icon-only Settings below the workspace brand and aligns avatar with trash', () => {
     const { container } = show({ sidebarRows: [pageRow(PAGE, 0)] })
+    const account = container.querySelector('.sidebar-account')
+    const brand = container.querySelector('.workspace-brand')
+    const brandMark = container.querySelector('.workspace-mark')
+    const brandText = container.querySelector('.workspace-brand-text')
+    const workspace = container.querySelector('.sidebar-workspace')
+    const userRow = container.querySelector('.sidebar-user-row')
+    const userBtn = container.querySelector('.sidebar-user')
+    const settingsBtn = container.querySelector('.sidebar-settings-action')
     const avatar = container.querySelector('.sidebar-user .avatar')
     const userLabel = container.querySelector('.sidebar-user-name')
     const trashIcon = container.querySelector('.trash-toggle-label svg')
     const trashLabel = container.querySelector(
       '.trash-toggle-label .sidebar-section-label',
     )
-    const actions = [...container.querySelectorAll('.sidebar-action.with-icon')]
+    expect(account).not.toBeNull()
+    expect(brand).not.toBeNull()
+    expect(brandMark).not.toBeNull()
+    expect(brandText).not.toBeNull()
+    expect(userRow).not.toBeNull()
+    expect(userBtn).not.toBeNull()
+    expect(settingsBtn).not.toBeNull()
     expect(avatar).not.toBeNull()
     expect(userLabel).not.toBeNull()
     expect(trashIcon).not.toBeNull()
     expect(trashLabel).not.toBeNull()
-    expect(actions.length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelector('.sidebar-footer')).toBeNull()
 
-    const expectedCenter = centerX(avatar as Element)
-    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect()
-      .left
-
+    const accountRect = (account as Element).getBoundingClientRect()
+    const brandRect = (brand as Element).getBoundingClientRect()
+    const workspaceRect = (workspace as Element).getBoundingClientRect()
+    const userRowRect = (userRow as Element).getBoundingClientRect()
+    const userBtnRect = (userBtn as Element).getBoundingClientRect()
+    const settingsRect = (settingsBtn as Element).getBoundingClientRect()
+    const connectionDot = container.querySelector('.connection-dot')
+    expect(connectionDot).not.toBeNull()
+    expect(brandRect.bottom).toBeLessThanOrEqual(accountRect.top + 1)
+    expect(accountRect.bottom).toBeLessThanOrEqual(workspaceRect.top + 1)
+    expect(settingsRect.left).toBeGreaterThanOrEqual(userBtnRect.right - 0.5)
+    expect(Math.abs(settingsRect.right - userRowRect.right)).toBeLessThanOrEqual(
+      1,
+    )
     expect(
-      Math.abs(centerX(trashIcon as Element) - expectedCenter),
+      Math.abs(
+        centerX(settingsBtn as Element) - centerX(connectionDot as Element),
+      ),
     ).toBeLessThanOrEqual(0.5)
     expect(
       Math.abs(
-        (trashLabel as Element).getBoundingClientRect().left -
-          expectedLabelLeft,
+        settingsRect.top +
+          settingsRect.height / 2 -
+          (userBtnRect.top + userBtnRect.height / 2),
+      ),
+    ).toBeLessThanOrEqual(1)
+
+    const expectedCenter = centerX(brandMark as Element)
+    const expectedTextLeft = (brandText as Element).getBoundingClientRect().left
+
+    expect(
+      Math.abs(centerX(avatar as Element) - expectedCenter),
+    ).toBeLessThanOrEqual(0.5)
+    expect(
+      Math.abs(
+        (userLabel as Element).getBoundingClientRect().left - expectedTextLeft,
       ),
     ).toBeLessThanOrEqual(0.5)
-
-    for (const action of actions) {
-      const icon = action.querySelector('svg')
-      const label = action.querySelector('span')
-      expect(icon).not.toBeNull()
-      expect(label).not.toBeNull()
-      expect(
-        Math.abs(centerX(icon as Element) - expectedCenter),
-      ).toBeLessThanOrEqual(0.5)
-      expect(
-        Math.abs(
-          (label as Element).getBoundingClientRect().left - expectedLabelLeft,
-        ),
-      ).toBeLessThanOrEqual(0.5)
-    }
+    expect(
+      Math.abs(centerX(trashIcon as Element) - expectedCenter),
+    ).toBeLessThanOrEqual(0.5)
   })
-  it('aligns guest avatar with the theme toggle and sign-in icons and labels', () => {
+  it('aligns guest avatar with the workspace mark and footer action icons', () => {
     const { container } = show({
       session: null,
       publicMode: true,
       sidebarRows: [pageRow(PAGE, 0)],
     })
+    const brandMark = container.querySelector('.workspace-mark')
     const avatar = container.querySelector('.sidebar-user .avatar')
-    const userLabel = container.querySelector('.sidebar-user-name')
     const actions = [...container.querySelectorAll('.sidebar-action.with-icon')]
+    expect(brandMark).not.toBeNull()
     expect(avatar).not.toBeNull()
-    expect(userLabel).not.toBeNull()
     expect(actions).toHaveLength(2)
 
-    const expectedCenter = centerX(avatar as Element)
-    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect()
-      .left
+    const expectedCenter = centerX(brandMark as Element)
+    expect(
+      Math.abs(centerX(avatar as Element) - expectedCenter),
+    ).toBeLessThanOrEqual(0.5)
+    let firstLabelLeft: number | null = null
     for (const action of actions) {
       const icon = action.querySelector('svg')
       const label = action.querySelector('span')
@@ -508,11 +526,12 @@ describe('sidebar footer icon and avatar alignment', () => {
       expect(
         Math.abs(centerX(icon as Element) - expectedCenter),
       ).toBeLessThanOrEqual(0.5)
-      expect(
-        Math.abs(
-          (label as Element).getBoundingClientRect().left - expectedLabelLeft,
-        ),
-      ).toBeLessThanOrEqual(0.5)
+      const labelLeft = (label as Element).getBoundingClientRect().left
+      if (firstLabelLeft === null) {
+        firstLabelLeft = labelLeft
+      } else {
+        expect(Math.abs(labelLeft - firstLabelLeft)).toBeLessThanOrEqual(0.5)
+      }
     }
   })
   it('clamps the footer connection popover within the sidebar and viewport at narrow widths and dismisses on blur or outside click', async () => {

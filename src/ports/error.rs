@@ -20,6 +20,10 @@ pub enum RepositoryError {
     InvalidUpdate(String),
     #[error("The update depends on changes the server does not have")]
     MissingPredecessors,
+    #[error("The server is busy validating updates")]
+    ValidationBusy,
+    #[error("Permissions changed while handling the document")]
+    PermissionGenerationChanged,
     #[error("{0}")]
     InvalidCommand(String),
     #[error("The document would be larger than a document may be")]
@@ -69,6 +73,8 @@ impl RepositoryError {
                 | Self::IdentityTaken
                 | Self::InvalidUpdate(_)
                 | Self::MissingPredecessors
+                | Self::ValidationBusy
+                | Self::PermissionGenerationChanged
                 | Self::InvalidCommand(_)
                 | Self::DocumentTooLarge
                 | Self::ForeignClient
@@ -132,6 +138,8 @@ mod tests {
             RepositoryError::PluginIndexTaken,
             RepositoryError::PluginStorageFull,
             RepositoryError::MissingPredecessors,
+            RepositoryError::ValidationBusy,
+            RepositoryError::PermissionGenerationChanged,
             RepositoryError::InvalidCommand("shape 'task' is not defined".to_string()),
         ] {
             assert!(error.is_caller_error());

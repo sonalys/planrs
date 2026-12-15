@@ -1,4 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
@@ -22,6 +28,7 @@ pub struct InMemoryUserRepository {
     favorites: std::sync::Mutex<HashMap<UserId, Vec<UserFavoriteRecord>>>,
     view_preferences: std::sync::Mutex<HashMap<UserId, BTreeMap<String, UserViewPreferenceRecord>>>,
     pub(super) relations: RelationStore,
+    pub(super) permission_generation: Arc<AtomicI64>,
 }
 
 impl InMemoryUserRepository {
@@ -34,7 +41,12 @@ impl InMemoryUserRepository {
             favorites: std::sync::Mutex::new(HashMap::new()),
             view_preferences: std::sync::Mutex::new(HashMap::new()),
             relations: RelationStore::default(),
+            permission_generation: Arc::new(AtomicI64::new(1)),
         }
+    }
+
+    fn bump_permission_generation(&self) {
+        self.permission_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn set_password_hash(&self, id: UserId, password_hash: &str) {
@@ -130,6 +142,7 @@ impl UserRepository for InMemoryUserRepository {
         let subject = SubjectId::group(name).to_string();
         relations.retain(|(holder, _, _), _| *holder != subject);
         groups.remove(name);
+        self.bump_permission_generation();
         Ok(GroupDeletion::Deleted)
     }
 
@@ -203,7 +216,10 @@ impl UserRepository for InMemoryUserRepository {
             return Err(rejected("User not found"));
         };
         existing.username.clone_from(&user.username);
-        existing.groups = next_groups;
+        if existing.groups != next_groups {
+            existing.groups = next_groups;
+            self.bump_permission_generation();
+        }
         Ok(())
     }
 
@@ -220,7 +236,11 @@ impl UserRepository for InMemoryUserRepository {
         if has_admin(&user.groups) && !another_administrator_remains(&users, &deleted, id) {
             return Err(RepositoryError::LastAdministrator);
         }
-        Ok(deleted.insert(id))
+        let inserted = deleted.insert(id);
+        if inserted {
+            self.bump_permission_generation();
+        }
+        Ok(inserted)
     }
 
     async fn set_user_profile(&self, id: UserId, profile: &UserProfile) -> RepositoryResult<()> {
@@ -363,17 +383,17 @@ impl UserRepository for InMemoryUserRepository {
 }
 
 pub struct InMemoryOnboardingRepository {
-    users: std::sync::Arc<dyn UserRepository>,
+    users: Arc<dyn UserRepository>,
     onboarding_complete: std::sync::Mutex<bool>,
     setup_lock: Mutex<()>,
 }
 
 impl InMemoryOnboardingRepository {
     pub fn new() -> Self {
-        Self::with_users(std::sync::Arc::new(InMemoryUserRepository::new()))
+        Self::with_users(Arc::new(InMemoryUserRepository::new()))
     }
 
-    pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
+    pub fn with_users(users: Arc<dyn UserRepository>) -> Self {
         Self {
             users,
             onboarding_complete: std::sync::Mutex::new(false),
@@ -553,11 +573,11 @@ pub(super) struct MemorySession {
 #[derive(Default)]
 pub struct InMemorySessionRepository {
     pub(super) sessions: Mutex<HashMap<String, MemorySession>>,
-    users: Option<std::sync::Arc<InMemoryUserRepository>>,
+    users: Option<Arc<InMemoryUserRepository>>,
 }
 
 impl InMemorySessionRepository {
-    pub fn with_users(users: std::sync::Arc<InMemoryUserRepository>) -> Self {
+    pub fn with_users(users: Arc<InMemoryUserRepository>) -> Self {
         Self {
             sessions: Mutex::default(),
             users: Some(users),

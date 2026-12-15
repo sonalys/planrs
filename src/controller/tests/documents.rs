@@ -1930,3 +1930,206 @@ async fn filter_readable_documents_prefetches_blob_referrers_and_respects_public
         vec![readable_blob.id]
     );
 }
+
+#[tokio::test]
+async fn graphql_snapshot_histories_can_be_listed_inspected_restored_and_purged() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let admin = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "hist_admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let viewer_id = UserId::new();
+    let viewer = Some(Extension(AuthenticatedUser {
+        user_id: viewer_id,
+        username: "hist_viewer".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+
+    let page = create_document_service(
+        &state,
+        &admin_principal(admin_id),
+        json!({ "content_type": "page", "title": "Version 1" }),
+    )
+    .await
+    .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(viewer_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut crdt = crate::crdt::CrdtDocument::restore(loaded.state(), &[]).unwrap();
+    crdt.declare_page(&page.id.to_string()).unwrap();
+    crdt.enable_update_recording();
+    crdt.set_property("title", &json!("Version 1")).unwrap();
+    let note_id = crdt
+        .create_property(&page.id.to_string(), "note", &json!("initial"), 1000)
+        .unwrap();
+    let v1_update = crdt.take_recorded_update().unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(page.id, admin_id, &v1_update)
+        .await
+        .unwrap();
+    let archived_v1 = state
+        .dependencies
+        .document_repository
+        .archive_document_snapshot(page.id, Some(admin_id))
+        .await
+        .unwrap()
+        .unwrap();
+
+    crdt.set_property("title", &json!("Version 2")).unwrap();
+    crdt.set_property_value(&note_id, &json!("edited")).unwrap();
+    let v2_update = crdt.take_recorded_update().unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(page.id, admin_id, &v2_update)
+        .await
+        .unwrap();
+
+    let list_response = execute_graphql(
+        State(state.clone()),
+        viewer.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ documentSnapshotHistories(id: \"{}\", limit: 10) {{ items {{ id eventId actorId sizeBytes }} nextCursor }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(list_response.status(), StatusCode::OK);
+    let list_body: Value = serde_json::from_slice(
+        &to_bytes(list_response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let items = list_body["data"]["documentSnapshotHistories"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!(archived_v1.id.to_string()));
+    assert!(items[0]["sizeBytes"].as_i64().unwrap() > 0);
+
+    let detail_response = execute_graphql(
+        State(state.clone()),
+        viewer.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ documentSnapshotHistory(id: \"{}\", historyId: \"{}\") {{ id snapshotBase64 }} }}",
+                page.id, archived_v1.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let detail_body: Value = serde_json::from_slice(
+        &to_bytes(detail_response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !detail_body["data"]["documentSnapshotHistory"]["snapshotBase64"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+
+    let viewer_restore = execute_graphql(
+        State(state.clone()),
+        viewer,
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshotHistory(id: \"{}\", historyId: \"{}\") {{ id }} }}",
+                page.id, archived_v1.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let viewer_restore_body: Value = serde_json::from_slice(
+        &to_bytes(viewer_restore.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(viewer_restore_body["errors"].is_array());
+
+    let restore_response = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshotHistory(id: \"{}\", historyId: \"{}\") {{ id eventId }} }}",
+                page.id, archived_v1.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let restore_body: Value = serde_json::from_slice(
+        &to_bytes(restore_response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let pre_restore_id = restore_body["data"]["restoreDocumentSnapshotHistory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(pre_restore_id, archived_v1.id.to_string());
+
+    let after_restore = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let restored_props = after_restore.document().get_properties().unwrap();
+    assert_eq!(restored_props.get("title"), Some(&json!("Version 1")));
+    assert_eq!(restored_props.get("note"), Some(&json!("initial")));
+
+    let purged = state
+        .dependencies
+        .document_repository
+        .purge_snapshot_histories_before(chrono::Utc::now() + chrono::Duration::seconds(1), 1)
+        .await
+        .unwrap();
+    assert_eq!(purged, 1);
+    let remaining = state
+        .dependencies
+        .document_repository
+        .list_snapshot_histories(page.id, None, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id.to_string(), pre_restore_id);
+}

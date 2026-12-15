@@ -55,7 +55,7 @@ export type CollectionPropertyKind =
   | 'timestamp'
 
 export interface BuiltinCollectionProperty {
-  key: 'title' | 'folder' | 'created_at' | 'updated_at'
+  key: 'title' | 'folder' | 'created_at' | 'updated_at' | 'deleted_at'
   label: string
   kind: CollectionPropertyKind
 }
@@ -67,6 +67,12 @@ export const BUILTIN_COLLECTION_PROPERTIES: readonly BuiltinCollectionProperty[]
     { key: 'created_at', label: 'Created at', kind: 'timestamp' },
     { key: 'updated_at', label: 'Updated at', kind: 'timestamp' },
   ]
+
+export const DELETED_AT_COLLECTION_PROPERTY: BuiltinCollectionProperty = {
+  key: 'deleted_at',
+  label: 'Deleted at',
+  kind: 'timestamp',
+}
 
 export function defaultCollectionFilter(): CollectionFilterGroup {
   return { match: 'all', rules: [] }
@@ -445,10 +451,18 @@ function matchesRule(
     }
   }
 
-  if (keyLower === 'created_at' || keyLower === 'updated_at') {
-    const ts = Date.parse(
-      keyLower === 'created_at' ? doc.created_at : doc.updated_at,
-    )
+  if (
+    keyLower === 'created_at' ||
+    keyLower === 'updated_at' ||
+    keyLower === 'deleted_at'
+  ) {
+    const rawTs =
+      keyLower === 'created_at'
+        ? doc.created_at
+        : keyLower === 'updated_at'
+          ? doc.updated_at
+          : (doc.deleted_at ?? '')
+    const ts = rawTs ? Date.parse(rawTs) : Number.NaN
     switch (rule.operator) {
       case 'exists':
       case 'is_not_empty':
@@ -811,13 +825,14 @@ function inferPropertyKind(raw: unknown): PropertyType {
 function discoverPropertiesFromDocuments(
   documents: readonly DocumentSummary[],
   requireContentType: boolean,
+  includeDeleted = false,
 ): DiscoveredProperty[] {
   const byLower = new Map<
     string,
     { name: string; kind: PropertyType; samples: Set<string> }
   >()
   for (const doc of documents) {
-    if (doc.deleted_at) continue
+    if (!includeDeleted && doc.deleted_at) continue
     const props = doc.properties ?? {}
     if (requireContentType && props.content_type !== 'page') continue
     if (!requireContentType && props.content_type !== undefined && props.content_type !== 'page') {
@@ -864,8 +879,9 @@ function discoverPropertiesFromDocuments(
 
 export function discoverWorkspaceProperties(
   documents: readonly DocumentSummary[],
+  includeDeleted = false,
 ): DiscoveredProperty[] {
-  return discoverPropertiesFromDocuments(documents, true)
+  return discoverPropertiesFromDocuments(documents, true, includeDeleted)
 }
 
 export function folderFilterProperties(
@@ -943,7 +959,10 @@ const MONTH_YEAR_FORMAT = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
 })
 
-function dateBucket(iso: string, now: Date): { key: string; label: string } {
+export function dateBucket(
+  iso: string,
+  now: Date,
+): { key: string; label: string } {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) {
     return { key: 'unknown', label: 'Unknown date' }

@@ -226,21 +226,6 @@ export function resolveFolderTree(
   }
 }
 
-export function filterFoldersForSearch(
-  folders: ResolvedFolder[],
-  matched: Set<string>,
-): ResolvedFolder[] {
-  const result: ResolvedFolder[] = []
-  for (const folder of folders) {
-    const pages = folder.pages.filter((page) => matched.has(page.id))
-    const children = filterFoldersForSearch(folder.children, matched)
-    if (pages.length > 0 || children.length > 0) {
-      result.push({ ...folder, pages, children })
-    }
-  }
-  return result
-}
-
 export function findFolderByFilterKey(
   folders: ResolvedFolder[],
   key: string,
@@ -402,10 +387,10 @@ export function buildTreeBackdropGradient(
     kind === 'collection'
       ? 'var(--sidebar-collection-color)'
       : 'var(--sidebar-folder-color)'
-  const childTintFor = (kind: TreeContainerKind) => {
-    const pct = kind === 'collection' ? 7 : 6
-    return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
-  }
+  const childTintFor = (kind: TreeContainerKind) =>
+    kind === 'collection'
+      ? `color-mix(in oklab, ${varFor(kind)} 7%, transparent)`
+      : 'transparent'
   const headerTintFor = (kind: TreeContainerKind) => {
     const pct = kind === 'collection' ? 19 : 18
     return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`

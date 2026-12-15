@@ -17,6 +17,7 @@ import { registerCoreLifecycle } from './lifecycle'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
+  applyRoute,
   closeUserProfile,
   handleHashChange,
   openDocumentReference,
@@ -786,6 +787,101 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       expect(document.title).toBe('✨ Active Sprint · planrs')
     } finally {
       routingState.selectedFolderId = null
+      dispose()
+    }
+  })
+
+  it('renders Trash breadcrumbs, tab title, and trashed-page return breadcrumb', async () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    const workspaceRoot: ResolvedFolder = {
+      id: 'workspace',
+      blockId: 'workspace',
+      name: '🏠 Workspace',
+      depth: 0,
+      filter: { folder: WORKSPACE_FOLDER_KEY },
+      pages: [],
+      children: [],
+    }
+    const openFolderSpy = vi.fn()
+    const openTrash = vi.fn(() => {
+      trashState.trashOpen = true
+    })
+    const closeTrash = vi.fn(() => {
+      trashState.trashOpen = false
+    })
+    const dispose = registerCoreLifecycle({
+      getPageTree: () => [workspaceRoot],
+      openFolder: openFolderSpy,
+      isTrashOpen: () => trashState.trashOpen,
+      openTrash,
+      closeTrash,
+    })
+    try {
+      routingState.profileUserId = AUTHOR_ID
+      const applied = await applyRoute({
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        trash: true,
+      })
+      expect(applied).toBe(true)
+      expect(openTrash).toHaveBeenCalledWith(false)
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+          iconName: item.iconName,
+        })),
+      ).toEqual([
+        { id: 'folder:workspace', label: '🏠 Workspace', iconName: undefined },
+        { id: 'trash', label: 'Trash', iconName: 'trash' },
+      ])
+      routingState.breadcrumbItems[0]?.onSelect?.()
+      expect(openFolderSpy).toHaveBeenCalledWith(workspaceRoot)
+      syncTabTitle()
+      expect(document.title).toBe('Trash · planrs')
+
+      trashState.trashOpen = false
+      const trashedDoc: DocumentSummary = {
+        id: PRIVATE_PAGE,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: '2026-12-02T00:00:00Z',
+        properties: { content_type: 'page', title: 'Archived Notes' },
+      }
+      documentsState.documents = [trashedDoc]
+      documentsState.documentDeletedAt = {
+        [PRIVATE_PAGE]: '2026-12-02T00:00:00Z',
+      }
+      routingState.selectedId = PRIVATE_PAGE
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+          iconName: item.iconName,
+        })),
+      ).toEqual([
+        { id: 'folder:workspace', label: '🏠 Workspace', iconName: undefined },
+        { id: 'trash', label: 'Trash', iconName: 'trash' },
+        {
+          id: `page:${PRIVATE_PAGE}`,
+          label: 'Archived Notes',
+          iconName: undefined,
+        },
+      ])
+      openTrash.mockClear()
+      routingState.breadcrumbItems[1]?.onSelect?.()
+      expect(openTrash).toHaveBeenCalledOnce()
+    } finally {
+      trashState.trashOpen = false
+      routingState.selectedId = null
+      routingState.profileUserId = null
+      documentsState.documents = []
+      documentsState.documentDeletedAt = {}
       dispose()
     }
   })

@@ -90,6 +90,10 @@ export class FrameReader {
     return this.at >= this.frame.length
   }
 
+  get offset(): number {
+    return this.at
+  }
+
   private take(length: number): number {
     const at = this.at
     if (at + length > this.frame.length) {

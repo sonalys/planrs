@@ -5,6 +5,7 @@ import { releaseUnloadGuard } from '@/lib/utils/unloadGuard'
 import { CHUNK_SIZE, ChunkAssembler, chunkFrames } from './chunks'
 import { isUnsyncedDocument, snapshotFromState } from './offline'
 import { reportSessionEnded } from './sessionEnd'
+import { openHubWebSocket, type HubWebSocket } from './sharedWebSocket'
 import {
   clearAllPendingFlushes,
   groupKey,
@@ -116,11 +117,12 @@ class GroupIndex {
 }
 
 class DocumentHub {
-  private ws: WebSocket | null = null
+  private ws: HubWebSocket | null = null
 
   private outbox: ClientMessage[] = []
-  private outboxSocket: WebSocket | null = null
+  private outboxSocket: HubWebSocket | null = null
   private outboxQueued = false
+  private forceSharedReconnect = false
   private readonly groups = new GroupIndex()
   private readonly assemblers = new Map<string, ChunkAssembler>()
   private readonly replica = new Map<string, Y.Doc>()
@@ -241,6 +243,7 @@ class DocumentHub {
     this.offlineKnown = false
     this.sessionEnded = false
     this.reconnectedAccess = false
+    this.forceSharedReconnect = true
     this.closeSocket()
     if (this.hasSubscribers()) {
       this.ensureSocket()
@@ -649,9 +652,11 @@ class DocumentHub {
     const url = new URL('/api/ws', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('wire', String(WIRE_VERSION))
-    let ws: WebSocket
+    const forceReconnect = this.forceSharedReconnect
+    this.forceSharedReconnect = false
+    let ws: HubWebSocket
     try {
-      ws = new WebSocket(url.href)
+      ws = openHubWebSocket(url.href, forceReconnect)
     } catch {
       this.connecting = false
       this.markOffline()

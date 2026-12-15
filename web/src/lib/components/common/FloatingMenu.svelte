@@ -967,6 +967,11 @@
       item.getAttribute("aria-disabled") !== "true" &&
       document.activeElement !== item
     ) {
+      const hit =
+        typeof document.elementFromPoint === "function"
+          ? document.elementFromPoint(event.clientX, event.clientY)
+          : null;
+      if (hit && !item.contains(hit)) return;
       item.focus({ preventScroll: true });
     }
   }

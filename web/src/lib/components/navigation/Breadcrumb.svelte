@@ -3,6 +3,7 @@
   import type { DocumentId } from "@/lib/models/ids";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
+  import type { IconName } from "@/lib/components/common/icons";
 
   export interface BreadcrumbDocument {
     id: DocumentId;
@@ -13,6 +14,7 @@
     id: string;
     label: string;
     icon?: string;
+    iconName?: IconName;
     documents?: BreadcrumbDocument[];
 
     onSelect?: () => void;
@@ -40,7 +42,9 @@
   let visibleCount = $state(0);
   let itemsKey = $derived(items.map((item) => item.id).join("\u0000"));
   let itemsMeasureKey = $derived(
-    items.map((item) => `${item.id}:${item.label}`).join("\u0000"),
+    items
+      .map((item) => `${item.id}:${item.label}:${item.iconName ?? item.icon ?? ""}`)
+      .join("\u0000"),
   );
 
   type Segment =
@@ -186,6 +190,18 @@
   });
 </script>
 
+{#snippet crumbIcon(item: BreadcrumbItem)}
+  {#if item.iconName}
+    <span class="breadcrumb-icon" aria-hidden="true">
+      <Icon name={item.iconName} size={14} />
+    </span>
+  {:else if item.icon}
+    <span class="breadcrumb-icon" aria-hidden="true">
+      {item.icon}
+    </span>
+  {/if}
+{/snippet}
+
 <nav class="breadcrumb" aria-label="Breadcrumb" bind:this={root}>
   <ol class="breadcrumb-list">
     {#each segments as segment, index (segment.key)}
@@ -213,12 +229,8 @@
             aria-current="page"
             title={segment.item.label}
           >
-            {#if segment.item.icon}
-              <span class="breadcrumb-icon" aria-hidden="true">
-                {segment.item.icon}
-              </span>
-            {/if}
-            {segment.item.label}
+            {@render crumbIcon(segment.item)}
+            <span class="breadcrumb-label">{segment.item.label}</span>
           </span>
         {:else if segment.item.onSelect || onselect}
           <button
@@ -228,11 +240,7 @@
             title={`Go to ${segment.item.label}`}
             onclick={() => activateItem(segment.item)}
           >
-            {#if segment.item.icon}
-              <span class="breadcrumb-icon" aria-hidden="true">
-                {segment.item.icon}
-              </span>
-            {/if}
+            {@render crumbIcon(segment.item)}
             <span class="breadcrumb-label">{segment.item.label}</span>
           </button>
         {:else}
@@ -241,12 +249,8 @@
             class:breadcrumb-root={index === 0}
             title={segment.item.label}
           >
-            {#if segment.item.icon}
-              <span class="breadcrumb-icon" aria-hidden="true">
-                {segment.item.icon}
-              </span>
-            {/if}
-            {segment.item.label}
+            {@render crumbIcon(segment.item)}
+            <span class="breadcrumb-label">{segment.item.label}</span>
           </span>
         {/if}
         {#if segment.kind !== "ellipsis" && segment.item.documents}
@@ -277,10 +281,8 @@
             class:breadcrumb-root={index === 0}
             class:breadcrumb-leaf={index === items.length - 1}
           >
-            {#if item.icon}
-              <span class="breadcrumb-icon">{item.icon}</span>
-            {/if}
-            {item.label}
+            {@render crumbIcon(item)}
+            <span class="breadcrumb-label">{item.label}</span>
           </span>
           {#if item.documents}
             <span class="breadcrumb-menu-trigger"></span>
@@ -353,12 +355,8 @@
               title={`Go to ${item.label}`}
               onclick={() => openPathItem(item)}
             >
-              {#if item.icon}
-                <span class="breadcrumb-icon" aria-hidden="true">
-                  {item.icon}
-                </span>
-              {/if}
-              {item.label}
+              {@render crumbIcon(item)}
+              <span class="breadcrumb-label">{item.label}</span>
             </button>
           </li>
         {/each}
@@ -412,10 +410,16 @@
 
   .breadcrumb-folder,
   .breadcrumb-leaf {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .breadcrumb-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .breadcrumb-link {
@@ -431,12 +435,6 @@
     white-space: nowrap;
     cursor: pointer;
     transition: color 120ms ease;
-  }
-
-  .breadcrumb-link .breadcrumb-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .breadcrumb-link:hover,
@@ -472,8 +470,10 @@
   }
 
   .breadcrumb-icon {
+    display: inline-flex;
+    align-items: center;
     flex: none;
-    margin-right: 3px;
+    margin-right: 4px;
   }
 
   .breadcrumb-ellipsis {
@@ -573,6 +573,11 @@
   .breadcrumb-menu-document:hover,
   .breadcrumb-menu-document:focus-visible {
     background: var(--hover);
+  }
+
+  .breadcrumb-path-option {
+    display: flex;
+    align-items: center;
   }
 
   .breadcrumb-path-option.current {

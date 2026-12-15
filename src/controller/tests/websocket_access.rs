@@ -1186,3 +1186,66 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
         .unwrap();
     assert_eq!(server.access.subject_reads(), reads_before_noop);
 }
+
+#[tokio::test]
+async fn permission_generation_fence_rejects_write_immediately_inside_check_window() {
+    let server = TestServer::start().await;
+    let (editor_id, editor_token) = server.session("gen_editor", "member").await;
+    let document = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Fenced page"
+        }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(editor_id),
+            "document",
+            &document.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&editor_token).await;
+    consume_initial_access(&mut socket).await;
+    let initial = subscribe_stream(&mut socket, document.id).await;
+
+    let mut crdt = crate::crdt::CrdtDocument::restore(&initial[16..], &[]).unwrap();
+    crdt.enable_update_recording();
+    crdt.set_property("title", &json!("Allowed write")).unwrap();
+    let first = crdt.take_recorded_update().unwrap();
+    send_binary_frame(&mut socket, document.id, &first).await;
+    let ack = next_text_of_type(&mut socket, "update_ack").await;
+    assert_eq!(ack["type"], json!("update_ack"));
+
+    server
+        .access
+        .set_relation(
+            &SubjectId::user(editor_id),
+            "document",
+            &document.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    crdt.set_property("title", &json!("Revoked inside window"))
+        .unwrap();
+    let second = crdt.take_recorded_update().unwrap();
+    send_binary_frame(&mut socket, document.id, &second).await;
+    let rejected = next_text_of_type(&mut socket, "update_rejected").await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
+
+    let loaded = server
+        .documents
+        .load_document(document.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loaded.document().get_properties().unwrap().get("title"),
+        Some(&json!("Allowed write"))
+    );
+}

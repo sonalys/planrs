@@ -1,7 +1,12 @@
 import { Extension, getSchema } from '@tiptap/core'
 import { generateJSON } from '@tiptap/html'
 import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
-import { type EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+} from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import {
   absolutePositionToRelativePosition,
@@ -163,7 +168,10 @@ const COLLABORATION_SEED_ORIGIN = 'planrs-collaboration-seed'
 
 export async function seedCollaborationFragment(
   config: CollaborationConfig,
-  content: string | Record<string, unknown>,
+  content:
+    | string
+    | Record<string, unknown>
+    | (() => string | Record<string, unknown>),
   flow = false,
   editorSchema?: Schema | null,
 ): Promise<void> {
@@ -177,11 +185,12 @@ export async function seedCollaborationFragment(
     meta.set(flag, true)
     return
   }
+  const initial = typeof content === 'function' ? content() : content
   if (
     !flow &&
-    typeof content === 'string' &&
-    isRichTextEmpty(content) &&
-    !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(content)
+    typeof initial === 'string' &&
+    isRichTextEmpty(initial) &&
+    !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(initial)
   ) {
     meta.set(flag, true)
     return
@@ -199,10 +208,11 @@ export async function seedCollaborationFragment(
   }
 
   try {
+    const resolved = typeof content === 'function' ? content() : content
     const json =
-      typeof content === 'string'
-        ? generateJSON(normalizeRichText(content), extensions)
-        : content
+      typeof resolved === 'string'
+        ? generateJSON(normalizeRichText(resolved), extensions)
+        : resolved
     config.doc.transact(() => {
       prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
       meta.set(flag, true)
@@ -212,7 +222,12 @@ export async function seedCollaborationFragment(
   }
 }
 
-type CaretUser = { name: string; color: string; showLabel?: boolean }
+type CaretUser = {
+  name: string
+  color: string
+  showLabel?: boolean
+  showCaret?: boolean
+}
 type EditorSelectionPayload = {
   scope: string
   anchor: Y.RelativePosition
@@ -266,9 +281,17 @@ function selectionAwareness(awareness: Awareness, scope: string): Awareness {
         (part) =>
           part.block === topBlock && editorPartPayload(part)?.scope === scope,
       )
+    const isRange = parts.some(
+      (entry) =>
+        entry.part.kind === 'opaque' || entry.part.anchor !== entry.part.head,
+    )
     const user =
       state.user && typeof state.user === 'object'
-        ? { ...(state.user as Record<string, unknown>), showLabel: topmost }
+        ? {
+            ...(state.user as Record<string, unknown>),
+            showLabel: topmost,
+            showCaret: topmost || !isRange,
+          }
         : state.user
     return { ...state, user, cursor }
   }
@@ -521,6 +544,27 @@ function editorPosition(
   }
 }
 
+function snapToInline(
+  doc: ProseMirrorNode,
+  pos: number,
+  bias: -1 | 1,
+  min: number,
+  max: number,
+): number {
+  const clamped = Math.max(min, Math.min(max, pos))
+  if (doc.resolve(clamped).parent.inlineContent) return clamped
+  const selection = TextSelection.near(doc.resolve(clamped), bias)
+  const candidate = bias >= 0 ? selection.from : selection.to
+  if (
+    candidate >= min &&
+    candidate <= max &&
+    doc.resolve(candidate).parent.inlineContent
+  ) {
+    return candidate
+  }
+  return clamped
+}
+
 function serializeEditorSelection(
   view: EditorView,
   selection: globalThis.Selection,
@@ -574,6 +618,8 @@ function serializeEditorSelection(
 
   const parts: AwarenessSelectionPart[] = []
   if (!flow) {
+    const snappedFrom = snapToInline(view.state.doc, from, 1, 0, size)
+    const snappedTo = snapToInline(view.state.doc, to, -1, snappedFrom, size)
     return serializeEditorBlock(
       view,
       ystate,
@@ -581,8 +627,8 @@ function serializeEditorSelection(
       0,
       0,
       size,
-      from,
-      to,
+      snappedFrom,
+      snappedTo,
       scope,
     ).slice(0, MAX_SELECTION_PARTS)
   }
@@ -593,9 +639,23 @@ function serializeEditorSelection(
     if (block === '') return
     const contentFrom = offset + 1
     const contentTo = offset + section.nodeSize - 1
-    const localFrom = Math.max(from, contentFrom)
-    const localTo = Math.min(to, contentTo)
-    if (localTo < localFrom) return
+    const rawFrom = Math.max(from, contentFrom)
+    const rawTo = Math.min(to, contentTo)
+    if (rawTo < rawFrom) return
+    const localFrom = snapToInline(
+      view.state.doc,
+      rawFrom,
+      1,
+      contentFrom,
+      contentTo,
+    )
+    const localTo = snapToInline(
+      view.state.doc,
+      rawTo,
+      -1,
+      localFrom,
+      contentTo,
+    )
     parts.push(
       ...serializeEditorBlock(
         view,
@@ -706,6 +766,12 @@ export function collaborationCaret(config: CollaborationConfig, flow: boolean) {
           cursorSection,
           config.section,
           (user: CaretUser) => {
+            if (user.showCaret === false) {
+              const anchor = document.createElement('span')
+              anchor.className = 'collaboration-caret-anchor'
+              anchor.setAttribute('aria-hidden', 'true')
+              return anchor
+            }
             const color = user.color ?? '#888888'
             const cursor = document.createElement('span')
             cursor.classList.add('collaboration-caret')

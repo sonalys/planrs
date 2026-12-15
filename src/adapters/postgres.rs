@@ -24,7 +24,7 @@ use sqlx::{
 use uuid::Uuid;
 
 use self::{
-    documents::PgDocumentStore,
+    documents::{DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
 };
 use super::document_cache::{self, DocumentCache, Flushed};
@@ -185,6 +185,7 @@ pub struct PostgresRepository {
     lifecycle: Arc<PoolLifecycle>,
     documents: DocumentCache<PgDocumentStore>,
     pages_by_id: bool,
+    history_archive_interval: Duration,
 }
 
 impl PostgresRepository {
@@ -237,12 +238,14 @@ impl PostgresRepository {
                             PgDocumentStore {
                                 pool: pool.clone(),
                                 pages_by_id: PAGES_BY_ID,
+                                history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                             },
                             document_cache::DEFAULT_CAPACITY,
                         ),
                         pool,
                         lifecycle,
                         pages_by_id: PAGES_BY_ID,
+                        history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                     });
                 }
                 Err(error)
@@ -377,12 +380,14 @@ impl PostgresRepository {
                 PgDocumentStore {
                     pool: self.pool.clone(),
                     pages_by_id: self.pages_by_id,
+                    history_archive_interval: self.history_archive_interval,
                 },
                 capacity,
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
             pages_by_id: self.pages_by_id,
+            history_archive_interval: self.history_archive_interval,
         }
     }
     #[must_use]
@@ -392,12 +397,31 @@ impl PostgresRepository {
                 PgDocumentStore {
                     pool: self.pool.clone(),
                     pages_by_id,
+                    history_archive_interval: self.history_archive_interval,
                 },
                 self.documents.capacity(),
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
             pages_by_id,
+            history_archive_interval: self.history_archive_interval,
+        }
+    }
+    #[must_use]
+    pub fn with_history_archive_interval(self, interval: Duration) -> Self {
+        Self {
+            documents: DocumentCache::new(
+                PgDocumentStore {
+                    pool: self.pool.clone(),
+                    pages_by_id: self.pages_by_id,
+                    history_archive_interval: interval,
+                },
+                self.documents.capacity(),
+            ),
+            pool: self.pool,
+            lifecycle: self.lifecycle,
+            pages_by_id: self.pages_by_id,
+            history_archive_interval: interval,
         }
     }
     #[must_use]

@@ -8,6 +8,9 @@ pub enum DeleteRelationOutcome {
 
 #[async_trait::async_trait]
 pub trait AccessRepository: Sync + Send {
+    async fn permission_generation(&self) -> RepositoryResult<i64> {
+        Ok(1)
+    }
     async fn list_object_relations(
         &self,
         object_type: &str,

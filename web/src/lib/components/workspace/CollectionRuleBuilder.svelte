@@ -14,6 +14,7 @@
   } from '@/lib/models/types'
   import {
     BUILTIN_COLLECTION_PROPERTIES,
+    DELETED_AT_COLLECTION_PROPERTY,
     MAX_COLLECTION_RULES,
     MAX_FILTER_VALUE_BYTES,
     nextDefaultFilterProperty,
@@ -54,6 +55,7 @@
     showMatchMode?: boolean
     propertyPickerMode?: 'combobox' | 'select'
     includeFolderProperty?: boolean
+    includeDeletedAtProperty?: boolean
     schemaTargeted?: boolean
     embedded?: boolean
     maxRules?: number
@@ -74,6 +76,7 @@
     showMatchMode = true,
     propertyPickerMode = 'combobox',
     includeFolderProperty = true,
+    includeDeletedAtProperty = false,
     schemaTargeted = false,
     embedded = false,
     maxRules = MAX_COLLECTION_RULES,
@@ -104,11 +107,15 @@
   let pendingCallback: ((next: CollectionFilterGroup) => void) | null = null
   let lastEmittedJson: string | null = null
 
-  const builtinProperties = $derived(
-    includeFolderProperty
-      ? BUILTIN_COLLECTION_PROPERTIES
-      : BUILTIN_COLLECTION_PROPERTIES.filter((prop) => prop.key !== 'folder'),
-  )
+  const builtinProperties = $derived.by(() => {
+    const base = includeFolderProperty
+      ? [...BUILTIN_COLLECTION_PROPERTIES]
+      : BUILTIN_COLLECTION_PROPERTIES.filter((prop) => prop.key !== 'folder')
+    if (includeDeletedAtProperty) {
+      base.push(DELETED_AT_COLLECTION_PROPERTY)
+    }
+    return base
+  })
 
   const schemaProperties = $derived(
     discoveredProperties.filter((prop) => prop.fromSchema),
@@ -186,7 +193,7 @@
 
   function propertyKindFor(propertyName: string): CollectionPropertyKind {
     const lower = propertyName.trim().toLowerCase()
-    const builtin = BUILTIN_COLLECTION_PROPERTIES.find((p) => p.key === lower)
+    const builtin = builtinProperties.find((p) => p.key === lower)
     if (builtin) return builtin.kind
     return findDiscovered(propertyName)?.kind ?? 'string'
   }
@@ -318,7 +325,7 @@
 
   function propertyDisplayLabel(propertyName: string): string {
     const lower = propertyName.trim().toLowerCase()
-    const builtin = BUILTIN_COLLECTION_PROPERTIES.find((p) => p.key === lower)
+    const builtin = builtinProperties.find((p) => p.key === lower)
     if (builtin) return builtin.label
     return propertyName
   }

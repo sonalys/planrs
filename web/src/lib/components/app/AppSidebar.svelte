@@ -23,7 +23,6 @@
     openUserProfile,
     routingState,
   } from '@/lib/app/core/routing.svelte'
-  import { requestSignOut, sessionState } from '@/lib/app/core/session.svelte'
   import { themeState, toggleThemePreference } from '@/lib/app/core/theme.svelte'
   import {
     favoritesState,
@@ -51,7 +50,6 @@
     sidebarDragState,
   } from '@/lib/app/workspace/sidebarDrag.svelte'
   import {
-    clearDocumentSearch,
     clearSelection,
     folderMenuVisible,
     handleFolderClick,
@@ -63,13 +61,7 @@
     pageMenuVisible,
     sidebarSelectionState,
   } from '@/lib/app/workspace/sidebarSelection.svelte'
-  import {
-    documentDisplayTitle,
-    openTrashedPage,
-    restoreTrashedPage,
-    toggleTrash,
-    trashState,
-  } from '@/lib/app/workspace/trash.svelte'
+  import { openTrash, trashState } from '@/lib/app/workspace/trash.svelte'
   import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
   import { folderViewSort } from '@/lib/app/workspace/viewPreferences.svelte'
   import {
@@ -118,7 +110,6 @@
 
 <Sidebar
   bind:mobileSidebarOpen={layoutState.mobileSidebarOpen}
-  bind:documentSearchQuery={sidebarSelectionState.documentSearchQuery}
   connectionDetail={connectionState.connectionDetail}
   connectionLabel={connectionState.connectionLabel}
   connectionMenuOpen={connectionState.connectionMenuOpen}
@@ -134,26 +125,23 @@
   publicMode={authState.publicMode}
   renamingFolderId={workspaceTreeState.renamingFolderId}
   renamingPageId={workspaceTreeState.renamingPageId}
-  searchActive={sidebarSelectionState.searchActive}
-  selectedFolderId={routingState.selectedFolderId}
+  selectedFolderId={settingsState.settingsOpen || trashState.trashOpen
+    ? null
+    : routingState.selectedFolderId}
   selectedFolderIds={sidebarSelectionState.selectedFolderIds}
-  selectedId={settingsState.settingsOpen ? null : routingState.selectedId}
+  selectedId={settingsState.settingsOpen || trashState.trashOpen
+    ? null
+    : routingState.selectedId}
   selectedPageIds={sidebarSelectionState.selectedPageIds}
   session={authState.session}
   resolvedTheme={themeState.resolved}
   onToggleTheme={toggleThemePreference}
-  signOutAvailable={connectionState.networkOnline}
-  signingOut={sessionState.signingOut}
-  signOutError={sessionState.signOutError}
   syncProgress={syncProgress.progress}
   syncRing={syncProgress.ring}
   sidebarRows={sidebarSelectionState.sidebarRenderRows}
   sidebarWidth={layoutState.sidebarWidth}
   transportDetail={connectionState.transportDetail}
-  trashDocuments={trashState.trashDocuments}
-  trashError={trashState.trashError}
-  trashGroups={trashState.trashGroups}
-  trashLoading={trashState.trashLoading}
+  trashCount={trashState.standaloneDocuments.length}
   trashOpen={trashState.trashOpen}
   treeResolving={workspaceIndexState.treeResolving}
   workspaceRootFolder={sidebarSelectionState.workspaceRootFolder}
@@ -164,12 +152,10 @@
   {cancelFolderEdit}
   {cancelPageRename}
   {canWriteReference}
-  {clearDocumentSearch}
   {clearSelection}
   {closeContextMenu}
   {createFolder}
   {displayUsername}
-  {documentDisplayTitle}
   {dragOverFolder}
   {dragOverPage}
   {dragOverRoot}
@@ -188,13 +174,11 @@
   {openFolderContextMenu}
   {openPageContextMenu}
   {openSettings}
-  onSignOut={() => void requestSignOut()}
-  {openTrashedPage}
+  {openTrash}
   {openUserProfile}
   {pageMenuVisible}
   {pageTitle}
   {resetSidebarWidth}
-  {restoreTrashedPage}
   {saveFolderRename}
   {savePageRename}
   {startCreateFolder}
@@ -235,7 +219,6 @@
   toggleFolderCollapsed={toggleSidebarFolder}
   onCollapseAllFolders={collapseAllSidebarFolders}
   onExpandNextFolderLevel={expandNextSidebarFolderLevel}
-  {toggleTrash}
 />
 
 {#if layoutState.mobileSidebarOpen}
