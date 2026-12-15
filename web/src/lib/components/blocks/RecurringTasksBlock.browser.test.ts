@@ -1,0 +1,326 @@
+import { cleanup, render, waitFor } from '@testing-library/svelte'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { newSectionId, userId } from '@/lib/models/ids'
+import type { RecurringTaskState } from '@/lib/models/page/recurring'
+import type { UserDirectoryEntry } from '@/lib/models/types'
+import '@/styles/editor.css'
+import '@/styles/blocks.css'
+import RecurringTasksBlock from './RecurringTasksBlock.svelte'
+
+const ALICE_ID = userId('0190a000-0000-7000-8000-0000000000a1')
+const BOB_ID = userId('0190a000-0000-7000-8000-0000000000b2')
+const CAROL_ID = userId('0190a000-0000-7000-8000-0000000000c3')
+
+const USERS: UserDirectoryEntry[] = [
+  { id: ALICE_ID, username: 'alice', first_name: 'Alice', last_name: null },
+  { id: BOB_ID, username: 'bob', first_name: 'Bob', last_name: null },
+  { id: CAROL_ID, username: 'carol', first_name: 'Carol', last_name: null },
+]
+
+function sampleTasks(): RecurringTaskState[] {
+  const now = Date.now()
+  return [
+    {
+      id: newSectionId(),
+      title: 'Clean cat bowl',
+      schedule: { cron: '0 9 * * 1,4', time_zone: 'UTC' },
+      scheduleMode: 'fixed',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+      rotateAfter: 1,
+      rotationSeed: 11,
+      createdAt: new Date(now - 10 * 86_400_000).toISOString(),
+      createdAtMs: now - 10 * 86_400_000,
+      completions: [
+        {
+          id: newSectionId(),
+          count: 1,
+          completedBy: ALICE_ID,
+          completedAt: new Date(now - 3 * 86_400_000).toISOString(),
+          completedAtMs: now - 3 * 86_400_000,
+          conflictCount: 0,
+        },
+      ],
+    },
+    {
+      id: newSectionId(),
+      title: 'Clean cat water fountain',
+      schedule: { every_minutes: 10_080 },
+      scheduleMode: 'fixed',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [],
+      rotateAfter: 2,
+      rotationSeed: 22,
+      createdAt: new Date(now - 10 * 86_400_000).toISOString(),
+      createdAtMs: now - 10 * 86_400_000,
+      completions: [],
+    },
+    {
+      id: newSectionId(),
+      title: 'Clean litterbox',
+      schedule: { cron: '0 9 1 * *', time_zone: 'UTC' },
+      scheduleMode: 'after_completion',
+      rotationMode: 'unassigned',
+      poolMode: 'include',
+      assignees: [],
+      rotateAfter: 1,
+      rotationSeed: 33,
+      createdAt: new Date(now - 10 * 86_400_000).toISOString(),
+      createdAtMs: now - 10 * 86_400_000,
+      completions: [],
+    },
+  ]
+}
+
+describe('RecurringTasksBlock (browser)', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('fits a 664px desktop page column without horizontal scroll in view and edit modes, and stacks cleanly on narrow widths', async () => {
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: sampleTasks(),
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onAddTask: vi.fn(),
+        },
+      })
+
+      const thead = host.querySelector('.recurring-table thead') as HTMLElement
+      const wrap = host.querySelector('.recurring-table-wrap') as HTMLElement
+      await waitFor(() => {
+        expect(getComputedStyle(thead).display).toBe('table-header-group')
+      })
+      expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth + 2)
+
+      const firstRow = host.querySelector(
+        '.recurring-row[data-status="due"]',
+      ) as HTMLElement | null
+      expect(firstRow).not.toBeNull()
+      expect(getComputedStyle(firstRow as HTMLElement).backgroundColor).not.toBe(
+        'rgba(0, 0, 0, 0)',
+      )
+
+      const firstEditAction = host.querySelector(
+        '.recurring-row-action',
+      ) as HTMLButtonElement
+      const expectedIdleOpacity = window.matchMedia(
+        '(hover: none), (pointer: coarse)',
+      ).matches
+        ? 0.7
+        : 0
+      expect(Number(getComputedStyle(firstEditAction).opacity)).toBeCloseTo(
+        expectedIdleOpacity,
+        2,
+      )
+
+      const firstCheckbox = host.querySelector(
+        '.recurring-check-btn',
+      ) as HTMLButtonElement
+      firstCheckbox.focus()
+      await waitFor(() => {
+        expect(Number(getComputedStyle(firstEditAction).opacity)).toBe(1)
+      })
+      expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth + 2)
+
+      host.style.width = '420px'
+      await waitFor(() => {
+        expect(getComputedStyle(thead).display).toBe('none')
+      })
+
+      const card = host.querySelector('.recurring-card') as HTMLElement
+      expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 2)
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('supports expanding rows inline, arrow-key navigation across rows/columns and section edges, completing tasks, and Escape-closing the form', async () => {
+    const onAddTask = vi.fn()
+    const onCompleteTask = vi.fn()
+    const onNavigate = vi.fn()
+    const tasks = sampleTasks()
+    const host = document.createElement('div')
+    host.className = 'rich-text-content'
+    host.style.width = '664px'
+    document.body.append(host)
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks,
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onAddTask,
+          onCompleteTask,
+          onNavigate,
+        },
+      })
+
+      const rowCheckboxes = [
+        ...container.querySelectorAll<HTMLButtonElement>('.recurring-check-btn'),
+      ]
+      expect(rowCheckboxes).toHaveLength(3)
+      rowCheckboxes[0]?.focus()
+      await userEvent.keyboard('{ArrowUp}')
+      expect(onNavigate).toHaveBeenLastCalledWith(-1, 'line')
+
+      await userEvent.keyboard('{ArrowLeft}')
+      expect(onNavigate).toHaveBeenLastCalledWith(-1, 'character')
+
+      await userEvent.keyboard('{ArrowDown}')
+      expect(document.activeElement).toBe(rowCheckboxes[1])
+
+      await userEvent.keyboard('{ArrowRight}')
+      expect(
+        (document.activeElement as HTMLElement | null)?.classList.contains(
+          'recurring-expand-trigger',
+        ),
+      ).toBe(true)
+
+      await userEvent.keyboard('{ArrowLeft}')
+      expect(document.activeElement).toBe(rowCheckboxes[1])
+
+      await userEvent.keyboard('{ArrowDown}')
+      expect(document.activeElement).toBe(rowCheckboxes[2])
+
+      await userEvent.keyboard('{F2}')
+      await waitFor(() => {
+        const editTitle = container.querySelector(
+          'input[name="taskTitle"]',
+        ) as HTMLInputElement | null
+        expect(editTitle).not.toBeNull()
+        expect(document.activeElement).toBe(editTitle)
+      })
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(container.querySelector('.recurring-form')).toBeNull()
+      })
+      expect(document.activeElement).toBe(rowCheckboxes[2])
+
+      await userEvent.keyboard('{ArrowDown}')
+      const addButton = container.querySelector(
+        '.recurring-ghost-add',
+      ) as HTMLButtonElement
+      expect(document.activeElement).toBe(addButton)
+
+      await userEvent.keyboard('{ArrowDown}')
+      expect(onNavigate).toHaveBeenLastCalledWith(1, 'line')
+
+      const expandBowl = container.querySelector(
+        `tr[data-task-id="${tasks[0]?.id}"] .recurring-expand-trigger`,
+      ) as HTMLButtonElement
+      await userEvent.click(expandBowl)
+      await waitFor(() => {
+        expect(
+          container.querySelector('.recurring-expand-panel'),
+        ).not.toBeNull()
+      })
+      const ledger = container.querySelector(
+        '.recurring-ledger',
+      ) as HTMLTableElement
+      expect(ledger).not.toBeNull()
+      expect(ledger.querySelectorAll(':scope > tbody > tr')).toHaveLength(1)
+      expect(
+        getComputedStyle(
+          container.querySelector('.recurring-expand-cell') as HTMLElement,
+        ).paddingLeft,
+      ).toBe('0px')
+
+      const completeLitter = container.querySelector(
+        'button[aria-label="Complete Clean litterbox (#1)"]',
+      ) as HTMLButtonElement
+      await userEvent.click(completeLitter)
+      expect(onCompleteTask).toHaveBeenCalledWith(tasks[2]?.id)
+
+      addButton.focus()
+      await userEvent.keyboard('{Enter}')
+      await waitFor(() => {
+        const titleInput = container.querySelector(
+          'input[name="taskTitle"]',
+        ) as HTMLInputElement | null
+        expect(titleInput).not.toBeNull()
+        expect(document.activeElement).toBe(titleInput)
+      })
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(container.querySelector('.recurring-form')).toBeNull()
+      })
+      expect(document.activeElement).toBe(
+        container.querySelector('.recurring-ghost-add'),
+      )
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('retains the table header and renders an add button in the first row when empty', async () => {
+    const onAddTask = vi.fn()
+    const onNavigate = vi.fn()
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onAddTask,
+          onNavigate,
+        },
+      })
+
+      const headers = [
+        ...container.querySelectorAll('.recurring-table > thead th'),
+      ].map((th) => th.textContent?.trim())
+      expect(headers).toEqual([
+        'Task',
+        'Schedule',
+        'Assignee',
+        'Next due',
+        'Actions',
+      ])
+
+      const firstRow = container.querySelector(
+        '.recurring-table > tbody > tr:first-child',
+      )
+      const addButton = firstRow?.querySelector(
+        '.recurring-empty-add-btn',
+      ) as HTMLButtonElement | null
+      expect(addButton).not.toBeNull()
+      expect(addButton?.textContent?.trim()).toBe('Add task')
+
+      addButton?.focus()
+      await userEvent.keyboard('{ArrowUp}')
+      expect(onNavigate).toHaveBeenLastCalledWith(-1, 'line')
+      await userEvent.keyboard('{ArrowDown}')
+      expect(onNavigate).toHaveBeenLastCalledWith(1, 'line')
+
+      await userEvent.click(addButton as HTMLButtonElement)
+      await waitFor(() => {
+        expect(container.querySelector('input[name="taskTitle"]')).not.toBeNull()
+      })
+    } finally {
+      host.remove()
+    }
+  })
+})

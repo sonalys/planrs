@@ -1013,7 +1013,9 @@ function isListOperand(slot: SlotValue, ctx: ImportRuleCtx): boolean {
         return (
           hit.exprValue.type === 'list' ||
           hit.exprValue.type === 'table' ||
-          hit.exprValue.type === 'checklist'
+          hit.exprValue.type === 'checklist' ||
+          hit.exprValue.type === 'comments' ||
+          hit.exprValue.type === 'recurring'
         )
       }
     }

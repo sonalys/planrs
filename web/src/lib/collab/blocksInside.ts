@@ -27,6 +27,8 @@ const TYPE_RECORD_NAMES: Readonly<Record<string, ReadonlySet<string>>> = {
   map_object: new Set(),
   poll_option: new Set(),
   comment: new Set(),
+  recurring_task: new Set(),
+  recurring_completion: new Set(),
 }
 
 const DECLARED_FIELDS: Readonly<
@@ -101,7 +103,9 @@ function wholeBlock(
     type === 'canvas_object' ||
     type === 'map_object' ||
     type === 'poll_option' ||
-    type === 'comment'
+    type === 'comment' ||
+    type === 'recurring_task' ||
+    type === 'recurring_completion'
   ) {
     for (const key of Object.keys(whole)) {
       if (key !== 'id' && key !== 'type') delete whole[key]

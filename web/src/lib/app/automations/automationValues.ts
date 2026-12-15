@@ -18,13 +18,21 @@ import { isEntryBlock } from '@/lib/models/page/blockFields'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import type { DocumentId } from '@/lib/models/ids'
 import {
+  evaluateRecurringTask,
+  isRecurringCompletionBlock,
+  isRecurringTaskBlock,
+  normalizeRecurringTask,
+} from '@/lib/models/page/recurring'
+import {
   INTERNAL_PROPERTY_KEYS,
   propertyEntry,
   propertyInputValue,
   tableColumnType,
 } from '@/lib/models/page/properties'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
+import { documentsState } from '@/lib/app/core/documents.svelte'
 import { blockChecklistForSection } from '@/lib/app/page/blockChecklists.svelte'
+import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
   pagePropertiesState,
@@ -286,7 +294,8 @@ function blockLabels(
       section.type !== 'table' &&
       section.type !== 'checklist' &&
       section.type !== 'comments' &&
-      section.type !== 'poll'
+      section.type !== 'poll' &&
+      section.type !== 'recurring'
     ) {
       continue
     }
@@ -304,6 +313,14 @@ function blockLabels(
       labels.set(
         section.id,
         short(question) || heading || `Poll ${counts[section.type]}`,
+      )
+      continue
+    }
+    if (section.type === 'recurring') {
+      const ownTitle = section.recurring?.title?.trim() ?? ''
+      labels.set(
+        section.id,
+        short(ownTitle) || heading || `Recurring tasks ${counts[section.type]}`,
       )
       continue
     }
@@ -492,6 +509,123 @@ const POLL_FIELD_SPECS: ReadonlyArray<{
   { key: 'multiple', label: 'Multiple choice', type: 'boolean' },
 ]
 
+type RecurringTaskFieldKey =
+  | 'id'
+  | 'block_id'
+  | 'title'
+  | 'status'
+  | 'assignee'
+  | 'next_assignee'
+  | 'due_at'
+  | 'completed_count'
+  | 'last_completed_by'
+  | 'last_completed_at'
+  | 'schedule'
+  | 'schedule_mode'
+  | 'rotation_mode'
+  | 'pool_mode'
+  | 'assignees'
+  | 'rotate_after'
+  | 'history'
+
+const RECURRING_TASK_FIELD_SPECS: ReadonlyArray<{
+  key: RecurringTaskFieldKey
+  slotName: string
+  label: string
+  type: ValueType
+  item_type?: ValueType
+}> = [
+  { key: 'title', slotName: 'title', label: 'Title', type: 'string' },
+  { key: 'status', slotName: 'status', label: 'Status', type: 'string' },
+  { key: 'assignee', slotName: 'assignee', label: 'Assignee', type: 'user' },
+  {
+    key: 'next_assignee',
+    slotName: 'next_assignee',
+    label: 'Next assignee',
+    type: 'user',
+  },
+  { key: 'due_at', slotName: 'due_at', label: 'Due at', type: 'string' },
+  {
+    key: 'completed_count',
+    slotName: 'completed_count',
+    label: 'Completed count',
+    type: 'integer',
+  },
+  {
+    key: 'last_completed_by',
+    slotName: 'last_completed_by',
+    label: 'Last completed by',
+    type: 'user',
+  },
+  {
+    key: 'last_completed_at',
+    slotName: 'last_completed_at',
+    label: 'Last completed at',
+    type: 'string',
+  },
+  {
+    key: 'history',
+    slotName: 'history',
+    label: 'History',
+    type: 'list',
+    item_type: 'dict',
+  },
+  { key: 'schedule', slotName: 'schedule', label: 'Schedule', type: 'dict' },
+  {
+    key: 'schedule_mode',
+    slotName: 'schedule_mode',
+    label: 'Schedule mode',
+    type: 'string',
+  },
+  {
+    key: 'rotation_mode',
+    slotName: 'rotation_mode',
+    label: 'Rotation mode',
+    type: 'string',
+  },
+  {
+    key: 'pool_mode',
+    slotName: 'pool_mode',
+    label: 'Pool mode',
+    type: 'string',
+  },
+  {
+    key: 'assignees',
+    slotName: 'assignees',
+    label: 'Assignees',
+    type: 'list',
+    item_type: 'user',
+  },
+  {
+    key: 'rotate_after',
+    slotName: 'rotate_after',
+    label: 'Rotate after',
+    type: 'integer',
+  },
+  { key: 'id', slotName: '_task_id', label: 'ID', type: 'string' },
+  {
+    key: 'block_id',
+    slotName: '_recurring_block_id',
+    label: 'Block ID',
+    type: 'string',
+  },
+]
+
+const RECURRING_TASK_LIST_FIELDS: Record<string, Slot> = Object.fromEntries(
+  RECURRING_TASK_FIELD_SPECS.map((spec) => [
+    spec.key,
+    {
+      name: spec.slotName,
+      type: spec.type,
+      ...(spec.item_type ? { item_type: spec.item_type } : {}),
+    },
+  ]),
+)
+
+const RECURRING_TASK_FIELD_LABELS: Record<string, string> = Object.fromEntries(
+  RECURRING_TASK_FIELD_SPECS.map((spec) => [spec.key, spec.label]),
+)
+
 export function entryMember(
   fields: Record<string, Slot>,
   entry: { id: string },
@@ -543,6 +677,12 @@ export function listMembers(list: {
     return inside
       .filter((block) => block.type === 'row')
       .map((row) => entryMember(list.fields, row))
+  }
+  if (section?.type === 'recurring') {
+    const inside = pageDocumentState.snapshot.inside?.[list.block] ?? NO_BLOCKS
+    return inside
+      .filter(isRecurringTaskBlock)
+      .map((task) => entryMember(list.fields, task))
   }
   if (section?.type === 'checklist') {
     const fields = Object.entries(list.fields)
@@ -859,6 +999,154 @@ function blockVariables(): Placed[] {
             },
           },
         })
+      }
+    }
+    if (section.type === 'recurring') {
+      const recurringPath = [`Recurring tasks: ${blockLabel}`]
+      const insideMap = pageDocumentState.snapshot.inside ?? {}
+      const inside = insideMap[section.id] ?? NO_BLOCKS
+      const taskBlocks = inside.filter(isRecurringTaskBlock)
+      const taskCount = taskBlocks.length
+      handles.push({
+        path: [],
+        name: recurringPath[0],
+        preview: taskCount === 1 ? '1 task' : `${taskCount} tasks`,
+        place: { block: section.id },
+        handle: {
+          kind: 'list',
+          block: section.id,
+          in_page: true,
+          fields: { ...RECURRING_TASK_LIST_FIELDS },
+          source: {
+            kind: 'recurring',
+            label: blockLabel,
+            block: section.id,
+            fields: { ...RECURRING_TASK_FIELD_LABELS },
+          },
+        },
+      })
+      const nowMs = Date.now()
+      for (const taskBlock of taskBlocks) {
+        const completions = (insideMap[taskBlock.id] ?? NO_BLOCKS).filter(
+          isRecurringCompletionBlock,
+        )
+        const task = normalizeRecurringTask(taskBlock, completions)
+        if (!task) continue
+        const evalState = evaluateRecurringTask(
+          task,
+          nowMs,
+          nextRecurringOccurrence,
+          documentsState.pageWriters,
+        )
+        const taskName = short(task.title)
+        const taskLabel = `${blockLabel} › ${taskName}`
+        const taskPath = [...recurringPath, taskName]
+        const taskFields: Record<string, Slot> = {}
+        for (const spec of RECURRING_TASK_FIELD_SPECS) {
+          taskFields[spec.key] = {
+            name: spec.slotName,
+            block: task.id,
+            type: spec.type,
+            ...(spec.item_type ? { item_type: spec.item_type } : {}),
+          }
+        }
+        const dueIso =
+          evalState.dueAtMs !== null
+            ? new Date(evalState.dueAtMs).toISOString()
+            : ''
+        handles.push({
+          path: recurringPath,
+          name: taskName,
+          preview: evalState.status,
+          place: { block: section.id, entry: task.id },
+          handle: {
+            kind: 'object',
+            fields: taskFields,
+            source: {
+              kind: 'recurring_task',
+              label: taskLabel,
+              block: task.id,
+              fields: { ...RECURRING_TASK_FIELD_LABELS },
+            },
+          },
+        })
+        for (const spec of RECURRING_TASK_FIELD_SPECS) {
+          if (spec.key === 'id' || spec.key === 'block_id') continue
+          let fieldValue: string | undefined
+          switch (spec.key) {
+            case 'status':
+              fieldValue = evalState.status
+              break
+            case 'title':
+              fieldValue = taskName
+              break
+            case 'assignee':
+              fieldValue = evalState.currentAssignee ?? undefined
+              break
+            case 'next_assignee':
+              fieldValue = evalState.nextAssignee ?? undefined
+              break
+            case 'due_at':
+              fieldValue = dueIso || undefined
+              break
+            case 'completed_count':
+              fieldValue = String(evalState.completedCount)
+              break
+            case 'last_completed_by':
+              fieldValue = evalState.lastCompletion?.completedBy ?? undefined
+              break
+            case 'last_completed_at':
+              fieldValue = evalState.lastCompletion?.completedAt ?? undefined
+              break
+            case 'history':
+              fieldValue =
+                task.completions.length === 1
+                  ? '1 completion'
+                  : `${task.completions.length} completions`
+              break
+            case 'schedule':
+              fieldValue =
+                'every_minutes' in task.schedule
+                  ? `every ${task.schedule.every_minutes}m`
+                  : `${task.schedule.cron} (${task.schedule.time_zone})`
+              break
+            case 'schedule_mode':
+              fieldValue = task.scheduleMode
+              break
+            case 'rotation_mode':
+              fieldValue = task.rotationMode
+              break
+            case 'pool_mode':
+              fieldValue = task.poolMode
+              break
+            case 'assignees':
+              fieldValue =
+                task.assignees.length === 0
+                  ? 'all editors'
+                  : task.assignees.length === 1
+                    ? '1 member'
+                    : `${task.assignees.length} members`
+              break
+            case 'rotate_after':
+              fieldValue = String(task.rotateAfter)
+              break
+          }
+          handles.push({
+            path: taskPath,
+            name: spec.label,
+            ...(fieldValue !== undefined ? { value: fieldValue } : {}),
+            place: { block: section.id, entry: task.id, field: spec.key },
+            handle: {
+              kind: 'property',
+              ...taskFields[spec.key],
+              source: {
+                kind: 'recurring_task_field',
+                label: `${taskLabel} › ${spec.label}`,
+                block: task.id,
+              },
+            },
+          })
+        }
       }
     }
   }

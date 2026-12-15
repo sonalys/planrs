@@ -16,6 +16,7 @@ use crate::engine::{self, Bindings, Item, change_name, dynamic_preview};
 use crate::model::{
     Automation, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction,
     RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger, poll_deadline_payload_type,
+    recurring_due_payload_type,
 };
 use crate::plugins::{
     PluginCatalog, PluginTriggerSubscriptionKey, RecordedPluginCall, canonical_trigger_inputs,
@@ -1405,6 +1406,15 @@ fn exec_actions(
                         block: block.to_owned(),
                         location,
                     }
+                } else if append
+                    && let Some(list) = automation.context.get(&target_name)
+                    && let Some(block) = list.recurring_block()
+                    && let Some(location) = list.members_location()
+                {
+                    PlannedTarget::RecurringTaskAppend {
+                        block: block.to_owned(),
+                        location,
+                    }
                 } else if !append
                     && let Some(handle) = automation.context.get(&target_name)
                     && handle.is_writable_poll_closed()
@@ -1413,6 +1423,16 @@ fn exec_actions(
                 {
                     PlannedTarget::PollClosed {
                         block: block.to_owned(),
+                        location: slot.location(),
+                    }
+                } else if let Some(handle) = automation.context.get(&target_name)
+                    && handle.is_writable_recurring_task_field()
+                    && let Some(block) = handle.recurring_task_block()
+                    && let Some(slot) = automation.slot_at(&target_name)
+                {
+                    PlannedTarget::RecurringTaskField {
+                        block: block.to_owned(),
+                        field: slot.name.trim().to_owned(),
                         location: slot.location(),
                     }
                 } else if let Some(slot) = automation.slot_at(&target_name) {
@@ -1533,7 +1553,8 @@ fn exec_actions(
                 };
                 let list_label = collector.label_for(&origin.value).to_owned();
                 let label = default_label.unwrap_or_else(|| format!("For each in {list_label}"));
-                let Some(Handle::List { fields, .. }) = automation.context.get(&origin.value)
+                let Some(list_handle @ Handle::List { fields, .. }) =
+                    automation.context.get(&origin.value)
                 else {
                     record_loop_error(
                         collector,
@@ -1544,6 +1565,7 @@ fn exec_actions(
                     );
                     return Err(message("goes through no list"));
                 };
+                let is_recurring_list = list_handle.is_recurring_in_page();
                 let item_type = Type::Record {
                     fields: fields
                         .iter()
@@ -1695,7 +1717,15 @@ fn exec_actions(
                                     );
                                     return Err(names_no_value());
                                 };
-                                PlannedTarget::Slot(slot)
+                                if is_recurring_list && let Some(block) = slot.block.clone() {
+                                    PlannedTarget::RecurringTaskField {
+                                        block,
+                                        field: slot.name.trim().to_owned(),
+                                        location: slot.location(),
+                                    }
+                                } else {
+                                    PlannedTarget::Slot(slot)
+                                }
                             }
                             Target::Value(target_val) => {
                                 let target_name = value_name(target_val);
@@ -1734,6 +1764,15 @@ fn exec_actions(
                                         block: block.to_owned(),
                                         location,
                                     }
+                                } else if append
+                                    && let Some(list) = automation.context.get(&target_name)
+                                    && let Some(block) = list.recurring_block()
+                                    && let Some(location) = list.members_location()
+                                {
+                                    PlannedTarget::RecurringTaskAppend {
+                                        block: block.to_owned(),
+                                        location,
+                                    }
                                 } else if !append
                                     && let Some(handle) = automation.context.get(&target_name)
                                     && handle.is_writable_poll_closed()
@@ -1742,6 +1781,16 @@ fn exec_actions(
                                 {
                                     PlannedTarget::PollClosed {
                                         block: block.to_owned(),
+                                        location: slot.location(),
+                                    }
+                                } else if let Some(handle) = automation.context.get(&target_name)
+                                    && handle.is_writable_recurring_task_field()
+                                    && let Some(block) = handle.recurring_task_block()
+                                    && let Some(slot) = automation.slot_at(&target_name)
+                                {
+                                    PlannedTarget::RecurringTaskField {
+                                        block: block.to_owned(),
+                                        field: slot.name.trim().to_owned(),
                                         location: slot.location(),
                                     }
                                 } else {
@@ -2502,6 +2551,62 @@ fn record_rule_triggers(
             );
             Ok(env)
         }
+        Fired::RecurringDue {
+            trigger_block_id,
+            payload,
+            ..
+        } => {
+            let start = collector.begin_step();
+            let matching_meta = rule
+                .triggers
+                .iter()
+                .enumerate()
+                .find_map(|(pos, trig_idx)| {
+                    matches!(
+                        automation.when.get(*trig_idx),
+                        Some(Trigger::RecurringDue { block, .. }) if block == trigger_block_id
+                    )
+                    .then(|| rule.trigger_nodes.get(pos))
+                    .flatten()
+                })
+                .or_else(|| rule.trigger_nodes.first());
+            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+                Ok(env) => env,
+                Err(failure) => {
+                    emit_err(
+                        collector,
+                        start,
+                        matching_meta,
+                        "Recurring task due".to_owned(),
+                        &failure,
+                    );
+                    return Err(failure);
+                }
+            };
+            let payload_ty = recurring_due_payload_type();
+            if let Err(error) = bindings.bind_value(engine::TRIGGER, payload, &payload_ty) {
+                let failure = Failure {
+                    problems: vec![Problem::in_rule(index, Part::Header, error)],
+                };
+                emit_err(
+                    collector,
+                    start,
+                    matching_meta,
+                    "Recurring task due".to_owned(),
+                    &failure,
+                );
+                return Err(failure);
+            }
+            emit(
+                collector,
+                start,
+                matching_meta,
+                "Recurring task due".to_owned(),
+                None,
+                Some(payload.clone()),
+            );
+            Ok(env)
+        }
         _ => {
             let mut first_start = Some(collector.begin_step());
             let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
@@ -2899,6 +3004,22 @@ pub(crate) fn run_rules(
                     matches!(
                         automation.when.get(*trigger),
                         Some(Trigger::PollDeadline { block, .. }) if block == block_id
+                    )
+                })
+            })
+            .map(|(index, _)| index)
+            .collect(),
+        Fired::RecurringDue {
+            trigger_block_id, ..
+        } => automation
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                rule.triggers.iter().any(|trigger| {
+                    matches!(
+                        automation.when.get(*trigger),
+                        Some(Trigger::RecurringDue { block, .. }) if block == trigger_block_id
                     )
                 })
             })

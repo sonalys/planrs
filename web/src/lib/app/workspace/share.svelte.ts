@@ -28,7 +28,10 @@ import {
 import { authState, handleUnauthorized } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
-import { pageTitle } from '@/lib/app/core/documents.svelte'
+import {
+  loadPageWriters,
+  pageTitle,
+} from '@/lib/app/core/documents.svelte'
 import { loadShareUsers, membersState } from './members.svelte'
 import { showNotice, showWarning } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -250,6 +253,7 @@ async function transferShareOwner(
     if (shareState.shareTarget?.id === documentId)
       applyShareRelations(relations)
     applyAccessRelations(ownRelations)
+    if (routingState.selectedId) void loadPageWriters(routingState.selectedId)
     showNotice(`${ownerName} is now the owner of this document.`)
   } catch (error) {
     if (handleUnauthorized(error)) {
@@ -326,6 +330,7 @@ export async function saveShareChanges(): Promise<void> {
     shareRelations = applied
     const pending = workspace.pendingMutations() > 0
     closeShare()
+    if (routingState.selectedId) void loadPageWriters(routingState.selectedId)
     if (pending) {
       showWarning('Sharing changes saved on this device; syncing when online.')
     }

@@ -580,7 +580,8 @@
         return n.events.some(
           (e) =>
             e.kind === "schedule" ||
-            (e.kind === "value_change" && e.event === "deadline"),
+            (e.kind === "value_change" &&
+              (e.event === "deadline" || e.event === "task_due")),
         )
           ? "schedule"
           : n.events.some((e) => e.kind === "plugin_trigger")

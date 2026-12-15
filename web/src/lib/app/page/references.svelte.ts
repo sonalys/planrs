@@ -4,6 +4,7 @@ import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
 import { errorText, parseSnapshot, type WasmCrdtDocument } from '@/lib/api/wasm'
+import { shownBlocksInside } from '@/lib/collab/blocksInside'
 import { shownPageBlocks } from '@/lib/collab/pageBlocks'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
@@ -212,8 +213,24 @@ function modernPageSectionsFromDoc(
     const blocks = shown.length > 0 ? shown : fallbackBlocks
     if (blocks.length === 0) return []
     const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
+    const inside = shownBlocksInside(yDoc)
     const result: ModernSectionEntry[] = []
     for (const block of blocks) {
+      if (block.type === 'recurring') {
+        const tasks = inside.get(block.id) ?? []
+        for (const task of tasks) {
+          if (task.type !== 'recurring_task') continue
+          const title = typeof task.title === 'string' ? task.title.trim() : ''
+          if (title === '') continue
+          result.push({
+            key: task.id,
+            label: 'Recurring task',
+            value: title,
+            offlineUnavailable: false,
+          })
+        }
+        continue
+      }
       if (block.type !== 'text' && block.type !== 'heading') continue
       const content = sectionContent(body, block.id, blocks)
       if (!content) continue

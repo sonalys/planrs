@@ -522,6 +522,15 @@ fn collect_block(collector: &mut SearchTextCollector, whole: &Value) {
                 collector.push_field_str(embed, "url");
             }
         }
+        "recurring" => {
+            if let Some(recurring) = object.get("recurring").and_then(Value::as_object) {
+                collector.push_field_str(recurring, "title");
+            }
+        }
+        "recurring_task" => {
+            collector.push_field_str(object, "title");
+        }
+        "recurring_completion" => {}
         _ => {
             collector.push_field_str(object, "value");
             collector.push_field_str(object, "label");

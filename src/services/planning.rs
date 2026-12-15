@@ -11,8 +11,8 @@ use crate::{
     crdt::{CrdtDocument, MAX_AUTOMATIONS},
     ports::repository::{
         ClientOwners, DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentId,
-        NextRun, PlannedDocument, ProjectedPollDeadline, RepositoryError, RepositoryResult,
-        ScheduledAutomation, UserId,
+        NextRun, PlannedDocument, ProjectedPollDeadline, ProjectedRecurringDue, RepositoryError,
+        RepositoryResult, ScheduledAutomation, UserId,
     },
 };
 #[must_use]
@@ -147,6 +147,24 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
                     })
                     .collect()
             };
+            let recurring_dues = if analysis.recurring_dues.is_empty() {
+                Vec::new()
+            } else {
+                analysis
+                    .recurring_dues
+                    .into_iter()
+                    .flat_map(|trigger_block_id| {
+                        document
+                            .recurring_due_targets(&trigger_block_id, 0, None)
+                            .into_iter()
+                            .map(move |(task_id, due_ms)| ProjectedRecurringDue {
+                                trigger_block_id: trigger_block_id.clone(),
+                                task_id,
+                                due_at: due_ms.and_then(DateTime::from_timestamp_millis),
+                            })
+                    })
+                    .collect()
+            };
             Some(ScheduledAutomation {
                 id,
                 definition,
@@ -154,6 +172,7 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
                 plugin_triggers,
                 plugin_trigger_subscriptions,
                 poll_deadlines,
+                recurring_dues,
             })
         })
         .collect()

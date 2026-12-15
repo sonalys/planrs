@@ -24,6 +24,11 @@ export type ResolvedPageBlock =
       columnId: string
     }
   | {
+      kind: 'recurring-task'
+      sectionId: string
+      taskId: string
+    }
+  | {
       kind: 'canvas-object'
       sectionId: string
       objectId: CanvasObjectId
@@ -129,6 +134,13 @@ export function resolvePageBlock(
         kind: 'table-column',
         sectionId: rootSection.id,
         columnId: child.id,
+      }
+    }
+    if (rootSection.type === 'recurring' && child.type === 'recurring_task') {
+      return {
+        kind: 'recurring-task',
+        sectionId: rootSection.id,
+        taskId: child.id,
       }
     }
   }

@@ -36,6 +36,7 @@ import {
   documentsState,
   documentSummary,
   isDocumentTrashed,
+  loadPageWriters,
 } from './documents.svelte'
 import { showWarning } from './notices.svelte'
 import { offlineState, persistOfflineAccess } from './offline.svelte'
@@ -453,8 +454,12 @@ export function applyAccessRelations(
   } else {
     lastUnseenGroupSyncKey = ''
   }
-  if (refreshNeeded && connectionState.networkOnline)
+  if (refreshNeeded && connectionState.networkOnline) {
     void coreLifecycle.resolvePageTree(true)
+    if (routingState.selectedId && authState.session) {
+      void loadPageWriters(routingState.selectedId)
+    }
+  }
   if (
     !onHold &&
     connectionState.networkOnline &&

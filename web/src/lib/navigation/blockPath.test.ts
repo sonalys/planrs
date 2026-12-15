@@ -11,12 +11,14 @@ import { owningCanvasSectionId, resolvePageBlock } from './blockPath'
 const textId = newSectionId()
 const checklistId = newSectionId()
 const tableId = newSectionId()
+const recurringId = newSectionId()
 const canvasId = newSectionId()
 const viewId = newSectionId()
 
 const topEntryId = newSectionId()
 const topRowId = newRowId()
 const topColId = newColumnId()
+const topTaskId = newSectionId()
 
 const shapeObjId = canvasObjectId('0190a000-0000-7000-8000-00000000c101')
 const canvasChecklistId = canvasObjectId('0190a000-0000-7000-8000-00000000c102')
@@ -29,6 +31,7 @@ const sections: PageSectionEntry[] = [
   { id: textId, type: 'text', value: '<p>Hello</p>' },
   { id: checklistId, type: 'checklist' },
   { id: tableId, type: 'table' },
+  { id: recurringId, type: 'recurring', recurring: { title: 'Chores' } },
   { id: canvasId, type: 'canvas' },
   { id: viewId, type: 'view' },
 ]
@@ -38,6 +41,9 @@ const inside: Record<string, CoreBlock[]> = {
   [tableId]: [
     { id: topColId, type: 'column', parent: tableId },
     { id: topRowId, type: 'row', parent: tableId },
+  ],
+  [recurringId]: [
+    { id: topTaskId, type: 'recurring_task', parent: recurringId },
   ],
   [canvasId]: [
     {
@@ -102,6 +108,11 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
       kind: 'table-column',
       sectionId: tableId,
       columnId: topColId,
+    })
+    expect(resolvePageBlock(sections, inside, topTaskId)).toEqual({
+      kind: 'recurring-task',
+      sectionId: recurringId,
+      taskId: topTaskId,
     })
   })
   it('resolves direct canvas objects and nested canvas checklist/table blocks back to the canvas', () => {

@@ -85,6 +85,7 @@ fn conditions_that_hold_run_every_action_in_order() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
                 Write {
                     document: None,
@@ -100,6 +101,7 @@ fn conditions_that_hold_run_every_action_in_order() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
             ]
         }
@@ -572,6 +574,7 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
                 Write {
                     document: None,
@@ -583,6 +586,7 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
             ]
         }
@@ -1468,6 +1472,7 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
                 Write {
                     document: Some("e1".into()),
@@ -1479,6 +1484,7 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
             ]
         }
@@ -1539,6 +1545,7 @@ fn expressions_read_the_value_before_the_change() {
                 replace_table: false,
                 append_comment: false,
                 set_poll_closed: false,
+                append_recurring_task: false,
             }]
         }
     );
@@ -1983,6 +1990,7 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
                 Write {
                     document: None,
@@ -1994,6 +2002,7 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 },
             ]
         }
@@ -2054,6 +2063,7 @@ fn a_write_to_a_blocks_field_keeps_its_kind() {
             replace_table: false,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }
     );
     let mut adds = with("true", untyped);
@@ -2317,7 +2327,8 @@ fn a_list_above_the_cap_fails_without_comparing_members() {
                 | Fired::Rules { .. }
                 | Fired::Plugin { .. }
                 | Fired::BlockEvent { .. }
-                | Fired::PollDeadline { .. } => false,
+                | Fired::PollDeadline { .. }
+                | Fired::RecurringDue { .. } => false,
             },
             "{when}: {fired:?}"
         );

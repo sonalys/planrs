@@ -28,13 +28,23 @@ import {
 } from '@/lib/models/automations/automations'
 import { isEntryBlock } from '@/lib/models/page/blockFields'
 import { commentBodyPlainText } from '@/lib/models/page/comments'
+import {
+  evaluateRecurringTask,
+  isRecurringCompletionBlock,
+  isRecurringTaskBlock,
+  normalizeRecurringTask,
+} from '@/lib/models/page/recurring'
 import type { DocumentId } from '@/lib/models/ids'
+import type { CoreBlock } from '@/lib/models/types'
 import {
   accessState,
   canReadReference,
   canWriteLocally,
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { automationUserNames } from '@/lib/app/core/automationUsers'
+import { documentsState } from '@/lib/app/core/documents.svelte'
+import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
   automationValuesFor,
   otherPagesOf,
@@ -209,7 +219,9 @@ function misnamedBlock(automation: Automation): string | undefined {
         ? 'table'
         : handle.source?.kind === 'comments'
           ? 'comments'
-          : 'checklist'
+          : handle.source?.kind === 'recurring'
+            ? 'recurring'
+            : 'checklist'
     const type = shownType(handle.block.trim())
     if (type === undefined)
       return `its list ‘${list}’ is no longer on this page`
@@ -220,6 +232,9 @@ function misnamedBlock(automation: Automation): string | undefined {
   for (const [name, handle] of context) {
     const pollHandle =
       handle.source?.kind === 'poll' || handle.source?.kind === 'poll_field'
+    const recurringTaskHandle =
+      handle.source?.kind === 'recurring_task' ||
+      handle.source?.kind === 'recurring_task_field'
     const rowHandle =
       handle.source?.kind === 'row' || handle.source?.kind === 'cell'
     for (const { slot } of handleSlots(handle)) {
@@ -231,6 +246,13 @@ function misnamedBlock(automation: Automation): string | undefined {
         if (!block) return `its poll ‘${label}’ is no longer on this page`
         if (block.type !== 'poll')
           return `its poll ‘${label}’ names no poll of this page`
+        continue
+      }
+      if (recurringTaskHandle) {
+        if (!block)
+          return `its recurring task ‘${label}’ is no longer on this page`
+        if (block.type !== 'recurring_task')
+          return `its recurring task ‘${label}’ names no recurring task of this page`
         continue
       }
       const isRow =
@@ -276,13 +298,17 @@ function membersOf(
           ? 'table'
           : handle.source?.kind === 'comments'
             ? 'comments'
-            : 'checklist'
+            : handle.source?.kind === 'recurring'
+              ? 'recurring'
+              : 'checklist'
       const expectedMember =
         expectedParent === 'table'
           ? 'row'
           : expectedParent === 'comments'
             ? 'comment'
-            : 'entry'
+            : expectedParent === 'recurring'
+              ? 'recurring_task'
+              : 'entry'
       const lying =
         crdt && shownType(block) === expectedParent
           ? readBlocksInside(crdt, block)
@@ -292,7 +318,9 @@ function membersOf(
           ? isEntryBlock(child)
           : expectedMember === 'comment'
             ? child.type === 'comment' && child.deleted !== true
-            : child.type === 'row',
+            : expectedMember === 'recurring_task'
+              ? isRecurringTaskBlock(child)
+              : child.type === 'row',
       )
       const was = inside[block]?.filter(
         (entry) => (entry as { type?: unknown }).type === expectedMember,
@@ -433,6 +461,16 @@ async function readProperties(
   return properties
 }
 
+const RECURRING_TASK_CRDT_FIELDS: Readonly<Record<string, string>> = {
+  title: 'title',
+  schedule: 'schedule',
+  schedule_mode: 'scheduleMode',
+  rotation_mode: 'rotationMode',
+  pool_mode: 'poolMode',
+  assignees: 'assignees',
+  rotate_after: 'rotateAfter',
+}
+
 function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
   const properties = parseSnapshot(copy).properties
   const blocks = new Map<string, Record<string, unknown> | null>()
@@ -445,9 +483,10 @@ function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
       replace_checklist,
       replace_table,
       set_poll_closed,
+      append_recurring_task,
     }) => {
       if (!block) return JSON.stringify(properties[property] ?? null)
-      if (append_entry || append_comment) {
+      if (append_entry || append_comment || append_recurring_task) {
         return String(readBlocksInside(copy, block).length)
       }
       if (replace_checklist || replace_table) {
@@ -458,6 +497,10 @@ function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
       if (set_poll_closed) {
         const poll = isRecord(rec?.poll) ? rec.poll : null
         return JSON.stringify(Boolean(poll?.closed))
+      }
+      if (rec?.type === 'recurring_task') {
+        const crdtKey = RECURRING_TASK_CRDT_FIELDS[property] ?? property
+        return JSON.stringify(rec[crdtKey] ?? null)
       }
       return JSON.stringify(rec?.[property] ?? null)
     },
@@ -571,6 +614,7 @@ async function writeDocument(
       replace_table,
       append_comment,
       set_poll_closed,
+      append_recurring_task,
     }) => ({
       ...(block ? { block } : {}),
       property,
@@ -580,6 +624,7 @@ async function writeDocument(
       ...(replace_table ? { replace_table } : {}),
       ...(append_comment ? { append_comment } : {}),
       ...(set_poll_closed ? { set_poll_closed } : {}),
+      ...(append_recurring_task ? { append_recurring_task } : {}),
     }),
   )
   const json = JSON.stringify(payload)
@@ -590,6 +635,7 @@ async function writeDocument(
     withTrace?: { automationId: string; trace: AutomationTrace },
   ): { update: Uint8Array; changed: Write[]; recordedTrace: boolean } => {
     copy.setActorId?.(actorId)
+    copy.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     const before = storedAt(copy, writes)
     const update = withTrace
       ? applyAutomationWritesWithTrace(copy, payload, withTrace.automationId, {
@@ -792,7 +838,7 @@ function writeLabel(
   members: Members,
   write: Write,
 ): string {
-  if (write.append_comment && write.block) {
+  if ((write.append_comment || write.append_recurring_task) && write.block) {
     for (const [name, handle] of Object.entries(automation.context ?? {})) {
       if (handle.kind === 'list' && handle.block.trim() === write.block) {
         return handle.source?.label ?? name
@@ -828,7 +874,9 @@ function writeLabel(
           ? 'Row'
           : handle.source?.kind === 'comments'
             ? 'Comment'
-            : 'Entry'
+            : handle.source?.kind === 'recurring'
+              ? 'Task'
+              : 'Entry'
       const fieldLabel =
         handle.source?.fields?.[field]?.trim() ||
         (field.startsWith('v_col_') || handle.source?.kind === 'table'
@@ -1373,6 +1421,158 @@ async function run(
       setSynth(pollId, 'options', nowSnap.options, prevPollFor('options'))
     }
 
+    const recurringTaskIds = new Set<string>()
+    for (const [name, handle] of Object.entries(automation.context ?? {})) {
+      if (handle.kind === 'list' && handle.source?.kind === 'recurring') {
+        for (const list of [members[name], membersBefore[name]]) {
+          for (const member of list ?? []) {
+            for (const s of Object.values(member)) {
+              if (s.block) recurringTaskIds.add(s.block)
+            }
+          }
+        }
+      } else if (
+        handle.source?.kind === 'recurring_task' ||
+        handle.source?.kind === 'recurring_task_field'
+      ) {
+        for (const { slot: s } of handleSlots(handle)) {
+          if (s.block) recurringTaskIds.add(s.block)
+        }
+      }
+    }
+    const buildReversedBlock = (
+      id: string,
+      type: string,
+      raw: Record<string, unknown> | null,
+      changedFields?: Record<string, unknown>,
+    ): CoreBlock => {
+      const merged: Record<string, unknown> = { ...(raw ?? {}), id, type }
+      if (changedFields) {
+        for (const [k, beforeVal] of Object.entries(changedFields)) {
+          if (beforeVal === null || beforeVal === undefined) delete merged[k]
+          else merged[k] = beforeVal
+        }
+      }
+      return merged as CoreBlock
+    }
+    const evalRecurringFields = (
+      taskId: string,
+      parentId: string,
+      taskBlock: CoreBlock,
+      compBlocks: readonly CoreBlock[],
+    ): Record<string, unknown> | null => {
+      const task = normalizeRecurringTask(taskBlock, compBlocks)
+      if (!task) return null
+      const evalState = evaluateRecurringTask(
+        task,
+        startedAtMs,
+        nextRecurringOccurrence,
+        documentsState.pageWriters,
+      )
+      const historyStart = Math.max(0, task.completions.length - MAX_MEMBERS)
+      const history = task.completions.slice(historyStart).map((entry) => ({
+        id: entry.id,
+        count: entry.count,
+        completed_by: entry.completedBy,
+        completed_at: entry.completedAt,
+        scheduled_for: entry.scheduledFor ?? '',
+        conflict_count: entry.conflictCount,
+      }))
+      return {
+        _task_id: taskId,
+        _recurring_block_id: parentId,
+        title: task.title,
+        status: evalState.status,
+        assignee: evalState.currentAssignee ?? '',
+        next_assignee: evalState.nextAssignee ?? '',
+        due_at:
+          evalState.dueAtMs !== null
+            ? new Date(evalState.dueAtMs).toISOString()
+            : '',
+        completed_count: evalState.completedCount,
+        last_completed_by: evalState.lastCompletion?.completedBy ?? '',
+        last_completed_at: evalState.lastCompletion?.completedAt ?? '',
+        schedule: task.schedule,
+        schedule_mode: task.scheduleMode,
+        rotation_mode: task.rotationMode,
+        pool_mode: task.poolMode,
+        assignees: task.assignees,
+        rotate_after: task.rotateAfter,
+        history,
+      }
+    }
+    for (const taskId of recurringTaskIds) {
+      const nowRaw = blockOf(taskId)
+      const parentId =
+        typeof nowRaw?.parent === 'string'
+          ? nowRaw.parent
+          : (Object.entries(insideBefore).find(([, children]) =>
+              children.some((c) => c.id === taskId),
+            )?.[0] ?? '')
+      const nowChildren = crdt ? readBlocksInside(crdt, taskId) : []
+      const nowCompBlocks = nowChildren.filter(isRecurringCompletionBlock)
+      const nowTaskBlock = buildReversedBlock(taskId, 'recurring_task', nowRaw)
+      const nowFields = evalRecurringFields(
+        taskId,
+        parentId,
+        nowTaskBlock,
+        nowCompBlocks,
+      )
+      const wasChildren = onPage ? insideBefore[taskId] : undefined
+      const wasCompIds = wasChildren
+        ? wasChildren
+            .filter(
+              (c) =>
+                (c as { type?: unknown }).type === 'recurring_completion',
+            )
+            .map((c) => c.id)
+        : nowCompBlocks.map((c) => c.id)
+      const taskTouched =
+        onPage &&
+        (Object.hasOwn(fieldsBefore, taskId) ||
+          wasChildren !== undefined ||
+          nowCompBlocks.some((c) => Object.hasOwn(fieldsBefore, c.id)) ||
+          wasCompIds.some((id) => Object.hasOwn(fieldsBefore, id)))
+      let wasFields: Record<string, unknown> | null = null
+      if (taskTouched) {
+        const wasCompBlocks = wasCompIds.map((compId) =>
+          buildReversedBlock(
+            compId,
+            'recurring_completion',
+            blockOf(compId),
+            fieldsBefore[compId],
+          ),
+        )
+        const wasTaskBlock = buildReversedBlock(
+          taskId,
+          'recurring_task',
+          nowRaw,
+          fieldsBefore[taskId],
+        )
+        wasFields = evalRecurringFields(
+          taskId,
+          parentId,
+          wasTaskBlock,
+          wasCompBlocks,
+        )
+      }
+      if (nowFields) {
+        for (const [k, val] of Object.entries(nowFields)) {
+          const prevVal = wasFields ? wasFields[k] : undefined
+          const changed =
+            taskTouched &&
+            (wasFields === null ||
+              JSON.stringify(prevVal) !== JSON.stringify(val))
+          setSynth(
+            taskId,
+            k,
+            val,
+            changed ? { changed: true, old: prevVal ?? null } : null,
+          )
+        }
+      }
+    }
+
     const field = (block: string, name: string): unknown =>
       blockOf(block)?.[name] ?? null
     const changedBefore = (
@@ -1433,6 +1633,7 @@ async function run(
         pageId,
         JSON.stringify(handles),
         JSON.stringify(labels),
+        JSON.stringify(automationUserNames()),
       ),
     ) as RunAutomationReport
     if (isAborted()) return

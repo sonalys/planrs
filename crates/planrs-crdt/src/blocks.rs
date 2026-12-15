@@ -115,7 +115,13 @@ pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
 fn all_fields_in_map(block_type: &str) -> bool {
     matches!(
         block_type,
-        "row" | "canvas_object" | "map_object" | "poll_option" | "comment"
+        "row"
+            | "canvas_object"
+            | "map_object"
+            | "poll_option"
+            | "comment"
+            | "recurring_task"
+            | "recurring_completion"
     )
 }
 fn is_optional_routed_field(block_type: &str, name: &str) -> bool {
@@ -137,7 +143,14 @@ fn is_routed_field(block_type: &str, name: &str) -> bool {
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
-        "column" | "row" | "canvas_object" | "map_object" | "poll_option" | "comment" => &[],
+        "column"
+        | "row"
+        | "canvas_object"
+        | "map_object"
+        | "poll_option"
+        | "comment"
+        | "recurring_task"
+        | "recurring_completion" => &[],
         _ => &[
             "value",
             "level",
@@ -154,6 +167,7 @@ fn record_names(block_type: &str) -> &'static [&'static str] {
             "math",
             "embed",
             "comments",
+            "recurring",
         ],
     }
 }

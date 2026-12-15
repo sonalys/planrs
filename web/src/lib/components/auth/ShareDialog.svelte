@@ -10,6 +10,7 @@
     isGroupSubject,
     isInheritSubject,
     tryUserId,
+    WORKSPACE_FOLDER_KEY,
   } from "@/lib/models/ids";
   import type { UserId } from "@/lib/models/ids";
   import type { UserSummary } from "@/lib/models/types";
@@ -149,6 +150,12 @@
                 shareTarget.kind === "document" &&
                 ownerId !== null &&
                 entry.subject_id === ownerId
+              ) &&
+              !(
+                !isGroupSubject(entry.subject_id) &&
+                entry.folder === WORKSPACE_FOLDER_KEY &&
+                entry.relation === "viewer" &&
+                !(entry.subject_id in relations)
               ),
           )
           .map((entry): InheritedRow | null => {

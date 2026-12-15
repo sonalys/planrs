@@ -216,6 +216,12 @@ enum AutomationTrigger<'a> {
         deadline_iso: &'a str,
         expected_source: Option<(DocumentId, &'a str)>,
     },
+    RecurringDue {
+        trigger_block_id: &'a str,
+        task_id: &'a str,
+        expected_due_at_ms: i64,
+        writers: Option<&'a [String]>,
+    },
 }
 #[derive(Clone, Copy)]
 enum Change<'a> {
@@ -371,6 +377,21 @@ fn run_automation(
                 plugins,
             )
         }
+        AutomationTrigger::RecurringDue {
+            trigger_block_id,
+            task_id,
+            expected_due_at_ms,
+            writers,
+        } => document.run_recurring_due_automation_with(
+            id,
+            trigger_block_id,
+            task_id,
+            expected_due_at_ms,
+            writers,
+            Some(&actor),
+            now,
+            plugins,
+        ),
     });
     match outcome {
         (Ok(run), Some(delta)) => Ok((applied(document, delta).map(Made::Changed)?, Some(run))),
@@ -436,7 +457,8 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let should_project_automations = automations_changed
         || ((properties.is_some() || !section_changes.is_empty())
             && document.has_parameterized_plugin_triggers())
-        || ((properties.is_some() || page_blocks_changed) && document.has_poll_deadline_triggers());
+        || ((properties.is_some() || page_blocks_changed) && document.has_poll_deadline_triggers())
+        || (page_blocks_changed && document.has_recurring_due_triggers());
     let automations = should_project_automations.then(|| scheduled_automations(document));
     let search_update = document.take_search_text_update();
     Ok(Applied {
@@ -698,6 +720,36 @@ impl<S: DocumentStore> DocumentCache<S> {
                     block_id,
                     deadline_iso,
                     expected_source,
+                },
+                now,
+                plugins,
+            },
+        )
+        .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_recurring_due_automation(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        trigger_block_id: &str,
+        task_id: &str,
+        expected_due_at_ms: i64,
+        writers: Option<&[String]>,
+        now: i64,
+        plugins: Answers<'_>,
+    ) -> RepositoryResult<Option<AppendOutcome>> {
+        self.append(
+            id,
+            actor_id,
+            Change::Automation {
+                id: automation_id,
+                trigger: AutomationTrigger::RecurringDue {
+                    trigger_block_id,
+                    task_id,
+                    expected_due_at_ms,
+                    writers,
                 },
                 now,
                 plugins,

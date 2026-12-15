@@ -354,6 +354,8 @@ export function blockKindLabel(block: PageSectionEntry): string {
       return 'Embed'
     case 'comments':
       return 'Comments'
+    case 'recurring':
+      return 'Recurring tasks'
     default:
       return 'Text'
   }

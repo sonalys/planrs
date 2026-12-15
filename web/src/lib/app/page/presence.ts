@@ -408,6 +408,7 @@ function nestedTargetSelector(
     | { kind: 'checklist-entry' }
     | { kind: 'table-row' }
     | { kind: 'table-column' }
+    | { kind: 'recurring-task' }
     | { kind: 'canvas-checklist-entry' }
     | { kind: 'canvas-table-row' }
     | { kind: 'canvas-table-column' }
@@ -423,6 +424,8 @@ function nestedTargetSelector(
     case 'table-column':
     case 'canvas-table-column':
       return `[data-table-column="${CSS.escape(resolved.columnId)}"], [data-column-id="${CSS.escape(resolved.columnId)}"]`
+    case 'recurring-task':
+      return `[data-task-id="${CSS.escape(resolved.taskId)}"]`
   }
 }
 
@@ -440,6 +443,14 @@ function focusNestedTarget(
     const cell =
       target.querySelector<HTMLElement>('[data-table-cell]') ?? target
     focusElementAtEnd(cell)
+    return
+  }
+  if (kind === 'recurring-task') {
+    const stop =
+      target.querySelector<HTMLElement>('.recurring-expand-trigger') ??
+      target.querySelector<HTMLElement>('.recurring-nav-stop:not(:disabled)') ??
+      target
+    focusElementAtEnd(stop)
     return
   }
   focusElementAtEnd(target)
@@ -597,7 +608,8 @@ function restoreResolvedBlock(
     resolved &&
     (resolved.kind === 'checklist-entry' ||
       resolved.kind === 'table-row' ||
-      resolved.kind === 'table-column')
+      resolved.kind === 'table-column' ||
+      resolved.kind === 'recurring-task')
   ) {
     const sectionEl = document.querySelector<HTMLElement>(
       `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,

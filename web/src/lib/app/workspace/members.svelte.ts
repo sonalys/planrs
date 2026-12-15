@@ -41,7 +41,9 @@ import {
   workspace,
 } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
+import { loadPageWriters } from '@/lib/app/core/documents.svelte'
 import { showNotice } from '@/lib/app/core/notices.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import { refreshCollaborationIdentity } from '@/lib/app/page/pageDocument.svelte'
 import { endsMemberSession } from '@/lib/app/core/session.svelte'
 import { closeSettings } from './settings.svelte'
@@ -583,6 +585,9 @@ export async function saveUserEdit(): Promise<void> {
       saveLocalAuth(edit.password)
     }
     void refreshUserDirectory()
+    if (groupsChanged && routingState.selectedId) {
+      void loadPageWriters(routingState.selectedId)
+    }
     membersState.editingUser = null
     showNotice(`Updated ${updated.username}.`)
   } catch (error) {
@@ -626,6 +631,9 @@ export function removeUser(user: UserSummary): void {
           membersState.editingUser = null
         showNotice(`Removed ${user.username}.`)
         void refreshUserDirectory()
+        if (routingState.selectedId) {
+          void loadPageWriters(routingState.selectedId)
+        }
       } catch (error) {
         if (handleUnauthorized(error)) {
           closeSettings()

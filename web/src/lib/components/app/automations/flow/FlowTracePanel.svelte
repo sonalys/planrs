@@ -212,6 +212,8 @@
         return "Formula";
       case "poll_deadline":
         return "Poll deadline";
+      case "recurring_due":
+        return "Task due";
     }
   }
 

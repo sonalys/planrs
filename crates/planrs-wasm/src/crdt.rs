@@ -78,6 +78,12 @@ impl WasmCrdtDocument {
             .set_automation_labels(serde_json::from_str(labels_json).map_err(js_error)?);
         Ok(())
     }
+    #[wasm_bindgen(js_name = setAutomationUsers)]
+    pub fn set_automation_users(&mut self, users_json: &str) -> Result<(), JsValue> {
+        self.document
+            .set_automation_users(serde_json::from_str(users_json).map_err(js_error)?);
+        Ok(())
+    }
     #[wasm_bindgen(js_name = automationHandles)]
     pub fn automation_handles(
         &self,
@@ -103,6 +109,22 @@ impl WasmCrdtDocument {
     )]
     pub fn set_actor_id(&mut self, actor_id: Option<String>) {
         self.document.set_actor_id(actor_id.as_deref());
+    }
+    #[wasm_bindgen(js_name = setDocumentWriters)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen hands an optional JSON string over by value"
+    )]
+    pub fn set_document_writers(&mut self, writers_json: Option<String>) -> Result<(), JsValue> {
+        let writers = match writers_json.as_deref() {
+            Some(raw) if !raw.is_empty() => {
+                let parsed: Vec<String> = serde_json::from_str(raw).map_err(js_error)?;
+                Some(parsed)
+            }
+            _ => None,
+        };
+        self.document.set_document_writers(writers);
+        Ok(())
     }
     #[wasm_bindgen(js_name = automationConflicts)]
     pub fn automation_conflicts(&self, id: &str, value_json: &str) -> Result<String, JsValue> {

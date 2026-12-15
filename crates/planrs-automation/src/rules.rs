@@ -375,6 +375,179 @@ pub fn poll_field_handle(block: &str, field: &str, question: Option<&str>) -> Op
         })),
     })
 }
+fn recurring_task_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
+    let slot = |name: &str, value_type: ValueType, item_type: Option<ValueType>| Slot {
+        name: name.to_owned(),
+        document: None,
+        block: block.map(str::to_owned),
+        value_type: Some(value_type),
+        item_type,
+        path: Vec::new(),
+        typed: false,
+    };
+    BTreeMap::from([
+        ("id".to_owned(), slot("_task_id", ValueType::String, None)),
+        (
+            "block_id".to_owned(),
+            slot("_recurring_block_id", ValueType::String, None),
+        ),
+        ("title".to_owned(), slot("title", ValueType::String, None)),
+        ("status".to_owned(), slot("status", ValueType::String, None)),
+        (
+            "assignee".to_owned(),
+            slot("assignee", ValueType::User, None),
+        ),
+        (
+            "next_assignee".to_owned(),
+            slot("next_assignee", ValueType::User, None),
+        ),
+        ("due_at".to_owned(), slot("due_at", ValueType::String, None)),
+        (
+            "completed_count".to_owned(),
+            slot("completed_count", ValueType::Integer, None),
+        ),
+        (
+            "last_completed_by".to_owned(),
+            slot("last_completed_by", ValueType::User, None),
+        ),
+        (
+            "last_completed_at".to_owned(),
+            slot("last_completed_at", ValueType::String, None),
+        ),
+        (
+            "schedule".to_owned(),
+            slot("schedule", ValueType::Dict, None),
+        ),
+        (
+            "schedule_mode".to_owned(),
+            slot("schedule_mode", ValueType::String, None),
+        ),
+        (
+            "rotation_mode".to_owned(),
+            slot("rotation_mode", ValueType::String, None),
+        ),
+        (
+            "pool_mode".to_owned(),
+            slot("pool_mode", ValueType::String, None),
+        ),
+        (
+            "assignees".to_owned(),
+            slot("assignees", ValueType::List, Some(ValueType::User)),
+        ),
+        (
+            "rotate_after".to_owned(),
+            slot("rotate_after", ValueType::Integer, None),
+        ),
+        (
+            "history".to_owned(),
+            slot("history", ValueType::List, Some(ValueType::Dict)),
+        ),
+    ])
+}
+fn recurring_task_field_display_label(field: &str) -> Option<&'static str> {
+    match field {
+        "id" => Some("ID"),
+        "block_id" => Some("Block ID"),
+        "title" => Some("Title"),
+        "status" => Some("Status"),
+        "assignee" => Some("Assignee"),
+        "next_assignee" => Some("Next assignee"),
+        "due_at" => Some("Due at"),
+        "completed_count" => Some("Completed count"),
+        "last_completed_by" => Some("Last completed by"),
+        "last_completed_at" => Some("Last completed at"),
+        "schedule" => Some("Schedule"),
+        "schedule_mode" => Some("Schedule mode"),
+        "rotation_mode" => Some("Rotation mode"),
+        "pool_mode" => Some("Pool mode"),
+        "assignees" => Some("Assignees"),
+        "rotate_after" => Some("Rotate after"),
+        "history" => Some("History"),
+        _ => None,
+    }
+}
+fn recurring_task_field_labels() -> Value {
+    serde_json::json!({
+        "id": "ID",
+        "block_id": "Block ID",
+        "title": "Title",
+        "status": "Status",
+        "assignee": "Assignee",
+        "next_assignee": "Next assignee",
+        "due_at": "Due at",
+        "completed_count": "Completed count",
+        "last_completed_by": "Last completed by",
+        "last_completed_at": "Last completed at",
+        "schedule": "Schedule",
+        "schedule_mode": "Schedule mode",
+        "rotation_mode": "Rotation mode",
+        "pool_mode": "Pool mode",
+        "assignees": "Assignees",
+        "rotate_after": "Rotate after",
+        "history": "History",
+    })
+}
+#[must_use]
+pub fn recurring_handle(block: &str, title: Option<&str>) -> Handle {
+    let label = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Recurring tasks");
+    Handle::List {
+        block: block.to_owned(),
+        in_page: true,
+        fields: recurring_task_fields(None),
+        source: Some(serde_json::json!({
+            "kind": "recurring",
+            "label": label,
+            "block": block,
+            "fields": recurring_task_field_labels(),
+        })),
+    }
+}
+#[must_use]
+pub fn recurring_task_handle(block: &str, title: Option<&str>) -> Handle {
+    let label = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Recurring task");
+    Handle::Object {
+        fields: recurring_task_fields(Some(block)),
+        source: Some(serde_json::json!({
+            "kind": "recurring_task",
+            "label": label,
+            "block": block,
+            "fields": recurring_task_field_labels(),
+        })),
+    }
+}
+#[must_use]
+pub fn recurring_task_field_handle(
+    block: &str,
+    field: &str,
+    title: Option<&str>,
+) -> Option<Handle> {
+    let slot = recurring_task_fields(Some(block)).remove(field)?;
+    let field_label = recurring_task_field_display_label(field)?;
+    let task_label = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Recurring task");
+    Some(Handle::Property {
+        name: slot.name,
+        document: None,
+        block: slot.block,
+        value_type: slot.value_type,
+        item_type: slot.item_type,
+        path: Vec::new(),
+        typed: false,
+        source: Some(serde_json::json!({
+            "kind": "recurring_task_field",
+            "label": format!("{task_label} › {field_label}"),
+            "block": block,
+        })),
+    })
+}
 #[must_use]
 pub fn table_cell_handle(row: &str, column: &TableColumn) -> Handle {
     Handle::Property {
@@ -531,6 +704,19 @@ pub(super) fn trigger(event: &Event) -> Trigger {
                 _ => String::new(),
             };
             Trigger::PollDeadline {
+                handle: value.clone(),
+                block,
+            }
+        }
+        Event::RecurringDue { value } => {
+            let block = match crate::dsl::value_chip(value) {
+                Some(crate::dsl::Address {
+                    at: crate::dsl::At::Block { block },
+                    ..
+                }) => block,
+                _ => String::new(),
+            };
+            Trigger::RecurringDue {
                 handle: value.clone(),
                 block,
             }

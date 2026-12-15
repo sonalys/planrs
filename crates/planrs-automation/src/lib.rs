@@ -5,6 +5,7 @@ mod listing;
 mod model;
 pub mod plugins;
 pub mod poll_deadline;
+pub mod recurring;
 mod rules;
 mod run;
 pub mod schedule;
@@ -15,19 +16,22 @@ pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
     MAX_TRIGGERS, Problem, analyze, analyze_stored, analyze_with, conflicts,
 };
-pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
+pub use engine::{
+    MAX_OPERATIONS, MAX_RUN_OPERATIONS, extract_comment_mention_ids, with_user_names,
+};
 pub use listing::{listing, listing_with};
 pub use model::{
     Action, Automation, BLOCK_KEYS, BlockEventKind, COMMENT_SLOT_FIELDS, COMMENT_WRITABLE_FIELDS,
     ConcurrencyPolicy, ConditionExpr, ENTRY_FIELDS, FLOW_FIELD, FLOW_SCHEMA_VERSION,
     FUNCTIONS_FIELD, FlowNodeData, FlowUi, Handle, Location, MAX_ACTION_DEPTH,
-    MAX_COMMENT_BODY_CHARS, MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPANDED_ACTIONS,
-    MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_FUNCTIONS,
-    MAX_MEMBERS, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members,
-    NodePosition, POLL_SLOT_FIELDS, POLL_WRITABLE_FIELDS, Part, RULES_FIELD, Rule, RuleAction,
+    MAX_COMMENT_BODY_CHARS, MAX_COMMENT_HTML_CHARS, MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS,
+    MAX_EXPANDED_ACTIONS, MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH,
+    MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES,
+    MIN_UI_COORD, Members, NodePosition, POLL_SLOT_FIELDS, POLL_WRITABLE_FIELDS, Part,
+    RECURRING_TASK_SLOT_FIELDS, RECURRING_TASK_WRITABLE_FIELDS, RULES_FIELD, Rule, RuleAction,
     RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target, TraceMeta,
     Trigger, UI_FIELD, Unread, ValueType, has_rules, poll_deadline_payload_type, read_concurrency,
-    split_path,
+    recurring_due_payload_type, split_path,
 };
 pub use poll_deadline::{
     MAX_POLL_DEADLINE_PROPERTY_LEN, PollDeadlineSource, comment_body_plain_text,
@@ -35,11 +39,20 @@ pub use poll_deadline::{
     property_value_at_path, resolve_poll_deadline_from_properties,
     resolve_poll_deadline_from_value,
 };
+pub use recurring::{
+    MAX_RECURRING_ASSIGNEES, MAX_RECURRING_TITLE_CHARS, RecurringCompletionRecord,
+    RecurringTaskEvaluation, RecurringTaskRecord, evaluate_recurring_task,
+    format_recurring_history, format_utc_millis, parse_completion_block,
+    parse_recurring_task_block, recurring_task_crdt_field, resolve_completions,
+    serialize_recurring_schedule, validate_recurring_task_append,
+    validate_recurring_task_field_write,
+};
 pub use rules::{
     Lookup, MAX_RULES, TableColumn, checklist_handle, comments_handle, entry_field_handle,
     entry_handle, labels_of, parse_with, plugin_trigger_subscriptions, poll_field_handle,
-    poll_handle, property_handle, resolve, rewrite_ids, rule_values, table_cell_handle,
-    table_handle, table_row_handle,
+    poll_handle, property_handle, recurring_handle, recurring_task_field_handle,
+    recurring_task_handle, resolve, rewrite_ids, rule_values, table_cell_handle, table_handle,
+    table_row_handle,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, RuleRun, TraceClock, TracedFailure, TracedOutcome,

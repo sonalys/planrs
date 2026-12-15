@@ -243,6 +243,7 @@ fn a_run_stops_at_each_call_it_has_no_answer_for_then_runs_with_the_answers() {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed: false,
+                    append_recurring_task: false,
                 }]
             },
             made: vec![add()],

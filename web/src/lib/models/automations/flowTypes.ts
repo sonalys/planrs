@@ -143,6 +143,8 @@ export type BlockTriggerEventName =
   | 'vote_removed'
   | 'closed'
   | 'deadline'
+  | 'task_completed'
+  | 'task_due'
 
 export type ValueTriggerEventName =
   | 'changed'
@@ -168,9 +170,15 @@ export const POLL_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
   'deadline',
 ]
 
+export const RECURRING_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
+  'task_completed',
+  'task_due',
+]
+
 const BLOCK_TRIGGER_EVENT_SET = new Set<string>([
   ...COMMENTS_TRIGGER_EVENTS,
   ...POLL_TRIGGER_EVENTS,
+  ...RECURRING_TRIGGER_EVENTS,
 ])
 
 export function isBlockTriggerEvent(
@@ -218,6 +226,60 @@ export const POLL_RECORD_TYPE: Extract<DslType, { type: 'record' }> = {
     voter_count: { type: 'integer' },
     voters: { type: 'list', item: { type: 'user' } },
     options: { type: 'list', item: { type: 'dict' } },
+  },
+}
+
+export const RECURRING_TASK_RECORD_TYPE: Extract<
+  DslType,
+  { type: 'record' }
+> = {
+  type: 'record',
+  fields: {
+    id: { type: 'string' },
+    block_id: { type: 'string' },
+    title: { type: 'string' },
+    status: { type: 'string' },
+    assignee: { type: 'user' },
+    next_assignee: { type: 'user' },
+    due_at: { type: 'string' },
+    completed_count: { type: 'integer' },
+    last_completed_by: { type: 'user' },
+    last_completed_at: { type: 'string' },
+    schedule: { type: 'dict' },
+    schedule_mode: { type: 'string' },
+    rotation_mode: { type: 'string' },
+    pool_mode: { type: 'string' },
+    assignees: { type: 'list', item: { type: 'user' } },
+    rotate_after: { type: 'integer' },
+    history: { type: 'list', item: { type: 'dict' } },
+  },
+}
+
+export const RECURRING_TASK_SCHEDULE_RECORD_TYPE: Extract<
+  DslType,
+  { type: 'record' }
+> = {
+  type: 'record',
+  fields: {
+    every_minutes: { type: 'integer' },
+    cron: { type: 'string' },
+    time_zone: { type: 'string' },
+  },
+}
+
+export const RECURRING_TASK_APPEND_RECORD_TYPE: Extract<
+  DslType,
+  { type: 'record' }
+> = {
+  type: 'record',
+  fields: {
+    title: { type: 'string' },
+    schedule: { type: 'dict' },
+    schedule_mode: { type: 'string' },
+    rotation_mode: { type: 'string' },
+    pool_mode: { type: 'string' },
+    assignees: { type: 'list', item: { type: 'user' } },
+    rotate_after: { type: 'integer' },
   },
 }
 
@@ -354,6 +416,80 @@ const POLL_STATUS_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
   },
 }
 
+const RECURRING_TASK_COMPLETED_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
+  about:
+    'Details about a recurring task completion, including who completed it and who is assigned next.',
+  payload: {
+    type: 'record',
+    fields: {
+      kind: { type: 'string' },
+      block_id: { type: 'string' },
+      task_id: { type: 'string' },
+      task_title: { type: 'string' },
+      count: { type: 'integer' },
+      completed_by: { type: 'user' },
+      completed_at: { type: 'string' },
+      was_assigned_to: { type: 'user' },
+      assignee: { type: 'user' },
+      next_assignee: { type: 'user' },
+      due_at: { type: 'string' },
+      status: { type: 'string' },
+      history: { type: 'list', item: { type: 'dict' } },
+    },
+  },
+  fields: {
+    kind: '"task_completed"',
+    block_id: 'Recurring tasks block ID',
+    task_id: 'Completed task block ID',
+    task_title: 'Task title',
+    count: 'Completion number (1-based)',
+    completed_by: 'Member who completed the task',
+    completed_at: 'Completion timestamp (UTC ISO)',
+    was_assigned_to: 'Member assigned when completed',
+    assignee: 'Current assignee after completion',
+    next_assignee: 'Assignee after the next completion',
+    due_at: 'Next due timestamp (UTC ISO)',
+    status: 'Task status after completion',
+    history: 'Task completion history entries',
+  },
+}
+
+const RECURRING_TASK_DUE_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
+  about:
+    'Runs on the server when a recurring task becomes due, including who it is assigned to.',
+  payload: {
+    type: 'record',
+    fields: {
+      kind: { type: 'string' },
+      block_id: { type: 'string' },
+      task_id: { type: 'string' },
+      task_title: { type: 'string' },
+      assignee: { type: 'user' },
+      next_assignee: { type: 'user' },
+      due_at: { type: 'string' },
+      status: { type: 'string' },
+      completed_count: { type: 'integer' },
+      last_completed_by: { type: 'user' },
+      last_completed_at: { type: 'string' },
+      history: { type: 'list', item: { type: 'dict' } },
+    },
+  },
+  fields: {
+    kind: '"task_due"',
+    block_id: 'Recurring tasks block ID',
+    task_id: 'Due task block ID',
+    task_title: 'Task title',
+    assignee: 'Member the task is due to',
+    next_assignee: 'Member assigned after completion',
+    due_at: 'Due timestamp (UTC ISO)',
+    status: 'Current task status',
+    completed_count: 'Total completions so far',
+    last_completed_by: 'Member who last completed it',
+    last_completed_at: 'Last completion timestamp (UTC ISO)',
+    history: 'Task completion history entries',
+  },
+}
+
 export function blockEventPayloadSchema(
   event: BlockTriggerEventName,
 ): BlockEventPayloadSchema {
@@ -374,6 +510,10 @@ export function blockEventPayloadSchema(
     case 'closed':
     case 'deadline':
       return POLL_STATUS_PAYLOAD_SCHEMA
+    case 'task_completed':
+      return RECURRING_TASK_COMPLETED_PAYLOAD_SCHEMA
+    case 'task_due':
+      return RECURRING_TASK_DUE_PAYLOAD_SCHEMA
   }
 }
 
@@ -395,6 +535,17 @@ function isPollRecordType(t: DslType | null | undefined): boolean {
     t.fields.multiple?.type === 'boolean' &&
     t.fields.total_votes?.type === 'integer' &&
     t.fields.options?.type === 'list' &&
+    !('kind' in t.fields)
+  )
+}
+
+function isRecurringTaskRecordType(t: DslType | null | undefined): boolean {
+  if (t?.type !== 'record') return false
+  return (
+    t.fields.title?.type === 'string' &&
+    t.fields.completed_count?.type === 'integer' &&
+    t.fields.assignee?.type === 'user' &&
+    t.fields.schedule_mode?.type === 'string' &&
     !('kind' in t.fields)
   )
 }
@@ -461,11 +612,13 @@ export function compactTypeLabel(t: DslType): string {
   if (isChecklistEntryType(t)) return 'entry'
   if (isCommentEntryType(t)) return 'comment'
   if (isPollRecordType(t)) return 'poll'
+  if (isRecurringTaskRecordType(t)) return 'task'
   if (isCoordinatesRecordShape(t)) return 'place'
   if (t.type === 'record') return 'object'
   if (t.type === 'list') {
     if (isChecklistEntryType(t.item)) return 'checklist'
     if (isCommentEntryType(t.item)) return 'comments'
+    if (isRecurringTaskRecordType(t.item)) return 'recurring'
     return `[]${t.item ? compactTypeLabel(t.item) : 'any'}`
   }
   return flowTypeLabel(t)
@@ -533,12 +686,17 @@ export function isServerSideTriggerEvent(event: TriggerEvent): boolean {
   return (
     event.kind === 'schedule' ||
     event.kind === 'plugin_trigger' ||
-    (event.kind === 'value_change' && event.event === 'deadline')
+    (event.kind === 'value_change' &&
+      (event.event === 'deadline' || event.event === 'task_due'))
   )
 }
 
 export function isDeviceSideTriggerEvent(event: TriggerEvent): boolean {
-  return event.kind === 'value_change' && event.event !== 'deadline'
+  return (
+    event.kind === 'value_change' &&
+    event.event !== 'deadline' &&
+    event.event !== 'task_due'
+  )
 }
 
 export type ConditionOperator =

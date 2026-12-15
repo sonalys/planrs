@@ -29,10 +29,12 @@
     isBlockTriggerEvent,
     isCommentsHandle,
     isPollHandle,
+    isRecurringTargetHandle,
     isTypeCompatible,
     MAX_EVENTS,
     pluginDisplayName,
     POLL_TRIGGER_EVENTS,
+    RECURRING_TRIGGER_EVENTS,
     type SlotValue,
     type TriggerEvent,
     type TriggerNode,
@@ -120,12 +122,14 @@
   const showPluginTriggerButton = $derived(
     availablePluginTriggers.length > 0 || activeKind === "plugin_trigger",
   );
-  const pollVariables = $derived(
-    values.variables.filter((v) => isPollHandle(v.handle)),
+  const serverBlockVariables = $derived(
+    values.variables.filter(
+      (v) => isPollHandle(v.handle) || isRecurringTargetHandle(v.handle),
+    ),
   );
-  const hasPollsOnPage = $derived(pollVariables.length > 0);
+  const hasServerBlocksOnPage = $derived(serverBlockVariables.length > 0);
   const pickerVariables = $derived(
-    hasPluginCall ? pollVariables : values.variables,
+    hasPluginCall ? serverBlockVariables : values.variables,
   );
   const totalBranchEvents = $derived(branchEventCount ?? node.events.length);
   const branchAtLimit = $derived(totalBranchEvents >= MAX_EVENTS);
@@ -144,6 +148,8 @@
     vote_removed: "Vote removed",
     closed: "Poll closed",
     deadline: "Poll deadline reached (server)",
+    task_completed: "Task completed",
+    task_due: "Task becomes due (server)",
   };
 
   let picker = $state<ValueTreePicker | null>(null);
@@ -162,7 +168,9 @@
     const defaultEvent: ValueTriggerEventName =
       hasPluginCall && isPollHandle(variable?.handle)
         ? "deadline"
-        : defaultTriggerEventForAttrs(exprVal.attrs, values);
+        : hasPluginCall && isRecurringTargetHandle(variable?.handle)
+          ? "task_due"
+          : defaultTriggerEventForAttrs(exprVal.attrs, values);
     setSingleEvent({
       kind: "value_change",
       attrs: { ...exprVal.attrs },
@@ -199,6 +207,7 @@
     isChecklist: boolean;
     isComments: boolean;
     isPoll: boolean;
+    isRecurring: boolean;
     tableBlock: string | null;
   } {
     const hit = findVariableByAttrs(event.attrs, values);
@@ -210,6 +219,10 @@
     const isComments =
       isCommentsHandle(handle) || hit?.exprValue.type === "comments";
     const isPoll = isPollHandle(handle) || hit?.exprValue.type === "poll";
+    const isRecurring =
+      isRecurringTargetHandle(handle) ||
+      hit?.exprValue.type === "recurring" ||
+      hit?.exprValue.type === "recurring_task";
     const tableBlock = handle?.kind === "list" ? handle.block : null;
     const parts =
       event.column || event.field || event.keys?.length
@@ -223,6 +236,7 @@
       isChecklist,
       isComments,
       isPoll,
+      isRecurring,
       tableBlock,
     };
   }
@@ -239,8 +253,8 @@
 
   {#if hasPluginCall}
     <p class="muted small" style="margin: 0;">
-      This branch calls a plugin, so only scheduled triggers, poll deadlines, or
-      plugin triggers are allowed.
+      This branch calls a plugin, so only scheduled triggers, poll deadlines,
+      recurring task due triggers, or plugin triggers are allowed.
     </p>
   {/if}
 
@@ -250,7 +264,7 @@
         type="button"
         class="secondary small"
         aria-pressed={activeKind === "value_change" ? "true" : "false"}
-        disabled={emptyAtLimit || (hasPluginCall && !hasPollsOnPage)}
+        disabled={emptyAtLimit || (hasPluginCall && !hasServerBlocksOnPage)}
         onclick={() => {
           void picker?.show();
         }}
@@ -294,7 +308,11 @@
           ? hasPluginCall
             ? ['deadline']
             : POLL_TRIGGER_EVENTS
-          : triggerEventsForParts(info.parts)}
+          : info.isRecurring
+            ? hasPluginCall
+              ? ['task_due']
+              : RECURRING_TRIGGER_EVENTS
+            : triggerEventsForParts(info.parts)}
       {@const displayKinds: readonly ValueTriggerEventName[] = validKinds.includes(
         event.event,
       )
@@ -311,6 +329,7 @@
           )
         : []}
       {@const isPollDeadline = selectedEvent === "deadline"}
+      {@const isRecurringDue = selectedEvent === "task_due"}
       {@const columns = info.tableBlock
         ? values.columns.filter((c) => c.table === info.tableBlock)
         : []}
@@ -386,7 +405,9 @@
         <Select
           id={`${uid}-trig-ev-0`}
           ariaLabel="When"
-          ariaDescribedby={isPollDeadline ? `${uid}-trig-ev-hint` : undefined}
+          ariaDescribedby={isPollDeadline || isRecurringDue
+            ? `${uid}-trig-ev-hint`
+            : undefined}
           {disabled}
           value={selectedEvent}
           options={displayKinds.map((kind) => ({
@@ -409,6 +430,11 @@
           <p id={`${uid}-trig-ev-hint`} class="muted small" style="margin: 0;">
             Runs once on the server when the poll&rsquo;s deadline arrives
             (supports static dates and linked page properties).
+          </p>
+        {:else if isRecurringDue}
+          <p id={`${uid}-trig-ev-hint`} class="muted small" style="margin: 0;">
+            Runs on the server whenever a watched recurring task reaches its due
+            time, including who it is assigned to.
           </p>
         {/if}
       </div>

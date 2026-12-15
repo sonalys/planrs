@@ -212,7 +212,30 @@ pub(crate) fn rewrite_in(
     for (seq, (from, to)) in truths.into_iter().enumerate() {
         let (from, to) = (chars.index(from), chars.index(to));
         edits.push((from, (2, count - seq), "truthy(".to_owned(), from));
-        edits.push((to, (0, seq), ")".to_owned(), to));
+        edits.push((to, (0, 1 + seq), ")".to_owned(), to));
+    }
+    let mut seen_templates = BTreeSet::new();
+    for (from, to) in checker.rich_templates {
+        if !seen_templates.insert((from, to)) {
+            continue;
+        }
+        let (from, to) = (chars.index(from), chars.index(to));
+        edits.push((
+            from,
+            (2, count + 1),
+            format!("{}(", engine::TEMPLATE_RICH),
+            from,
+        ));
+        edits.push((to, (0, 0), ")".to_owned(), to));
+    }
+    let mut seen_users = BTreeSet::new();
+    for (from, to) in checker.user_interpolations {
+        if !seen_users.insert((from, to)) {
+            continue;
+        }
+        let (from, to) = (chars.index(from), chars.index(to));
+        edits.push((from, (1, 1), format!("{}(", engine::TEMPLATE_USER), from));
+        edits.push((to, (0, usize::MAX), ")".to_owned(), to));
     }
     if edits.is_empty() {
         return unchanged(ty);

@@ -501,7 +501,9 @@
                   Needs the server · {schedulesOf(entry.automation) ||
                     (analysis.poll_deadlines?.length
                       ? "on poll deadline"
-                      : "on a schedule")}{analysis.watches.length > 0
+                      : analysis.recurring_dues?.length
+                        ? "on recurring task due"
+                        : "on a schedule")}{analysis.watches.length > 0
                     ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(", ")}`
                     : ""}
                 {/if}

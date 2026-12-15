@@ -119,6 +119,7 @@ pub type PluginAnswer = Result<Value, String>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginAnswers {
     answers: Vec<(PluginCall, PluginAnswer, u64)>,
+    user_names: BTreeMap<String, String>,
 }
 
 impl PluginAnswers {
@@ -167,6 +168,13 @@ impl PluginAnswers {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.answers.is_empty()
+    }
+    pub fn set_user_names(&mut self, users: BTreeMap<String, String>) {
+        self.user_names = users;
+    }
+    #[must_use]
+    pub const fn user_names(&self) -> &BTreeMap<String, String> {
+        &self.user_names
     }
     pub fn calls(&self) -> impl Iterator<Item = &PluginCall> {
         self.answers.iter().map(|(call, _, _)| call)

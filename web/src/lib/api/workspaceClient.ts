@@ -770,6 +770,13 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
+  documentWriters(id: DocumentId): Promise<UserId[]> {
+    return this.call(
+      () => this.remote.documentWriters(id),
+      () => this.local.documentWriters(id),
+    )
+  }
+
   documentEvents(
     id: DocumentId,
     before: string | null,

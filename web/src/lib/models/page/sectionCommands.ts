@@ -97,6 +97,14 @@ export const SECTION_COMMANDS = [
     aliases: 'comments comment discussion thread feedback notes',
   },
   {
+    command: 'recurring',
+    type: 'recurring',
+    label: 'Recurring tasks',
+    icon: '↻',
+    description: 'Scheduled tasks with rotation and history',
+    aliases: 'recurring routine chores habit schedule tasks repeat',
+  },
+  {
     command: 'h1',
     type: 'format',
     label: 'Heading 1',

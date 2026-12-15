@@ -854,6 +854,7 @@ fn for_each_writes_the_pages_entries_in_the_changes_update() {
             replace_table: false,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         };
     let note = write(
         None,
@@ -1897,6 +1898,7 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[shrink], NOW + 3000)
@@ -1922,6 +1924,7 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[grow], NOW + 4000)
@@ -1944,6 +1947,7 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[clear], NOW + 5000)
@@ -2180,6 +2184,7 @@ fn comment_actions_post_flattened_reply_sync_commenters_and_toggle_resolved() {
         replace_table: false,
         append_comment: true,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert!(
         doc.write_automation_properties(std::slice::from_ref(&append_reply), NOW)
@@ -2214,6 +2219,7 @@ fn comment_actions_post_flattened_reply_sync_commenters_and_toggle_resolved() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[resolve], NOW + 2000)
@@ -2232,6 +2238,7 @@ fn comment_actions_post_flattened_reply_sync_commenters_and_toggle_resolved() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[unresolve], NOW + 3000)
@@ -2252,6 +2259,7 @@ fn comment_actions_post_flattened_reply_sync_commenters_and_toggle_resolved() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert!(
         doc.write_automation_properties(&[bad_write], NOW + 4000)
@@ -2401,6 +2409,7 @@ fn poll_vote_and_closure_triggers_and_close_reopen_actions() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: true,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(std::slice::from_ref(&close_write), NOW + 600)
@@ -2428,6 +2437,7 @@ fn poll_vote_and_closure_triggers_and_close_reopen_actions() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: true,
+        append_recurring_task: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[reopen_write], NOW + 700)
@@ -2761,4 +2771,570 @@ fn same_page_poll_deadline_ref_change_triggers_deadline_watchers() {
         "expected cross-page deadlineRef poll watcher to be handed to device runner: {:?}",
         cross_changes.automations
     );
+}
+#[test]
+fn recurring_task_completed_and_due_automations_end_to_end() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111170";
+    const RECURRING: &str = "22222222-2222-4222-8222-222222222270";
+    const TASK: &str = "33333333-3333-4333-8333-333333333370";
+    const COMP_1: &str = "44444444-4444-4444-8444-444444444471";
+    const COMP_2: &str = "44444444-4444-4444-8444-444444444472";
+    const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const BOB: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const CREATED_MS: i64 = 1_797_321_600_000;
+    const DUE_1_MS: i64 = CREATED_MS + 60 * 60 * 1000;
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.set_document_writers(Some(vec![ALICE.to_owned(), BOB.to_owned()]));
+
+    let list_log_id = doc
+        .create_property(
+            PAGE,
+            "ListLog",
+            &json!({ "type": "string", "value": "" }),
+            1,
+        )
+        .unwrap();
+    let task_log_id = doc
+        .create_property(
+            PAGE,
+            "TaskLog",
+            &json!({ "type": "string", "value": "" }),
+            2,
+        )
+        .unwrap();
+    let due_log_id = doc
+        .create_property(PAGE, "DueLog", &json!({ "type": "string", "value": "" }), 3)
+        .unwrap();
+
+    doc.add_blocks(&[
+        NewBlock {
+            block: json!({
+                "id": RECURRING,
+                "type": "recurring",
+                "recurring": { "title": "Cat Care" }
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({
+                "id": TASK,
+                "type": "recurring_task",
+                "title": "Clean cat bowl",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "rotateAfter": 1,
+                "rotationSeed": 1,
+                "createdAt": "2026-12-15T08:00:00.000Z"
+            }),
+            parent: Some(RECURRING.to_owned()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+
+    let recurring_xml = format!(r#"<value doc="{PAGE}" block="{RECURRING}"/>"#);
+    let task_xml = format!(r#"<value doc="{PAGE}" block="{TASK}"/>"#);
+    let task_assignee_xml = format!(r#"<value doc="{PAGE}" block="{TASK}" field="assignee"/>"#);
+
+    doc.set_automation(
+        "list_completed",
+        &json!({
+            "name": "Log any task completion",
+            "enabled": true,
+            "rules": [{
+                "on": format!(r#"<expression v="1">{recurring_xml}.task_completed</expression>"#),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": list_log_id } },
+                    "value": r#"<expression v="1">trigger.task_title + "|" + trigger.completed_by + "|" + trigger.was_assigned_to + "|" + trigger.assignee + "|" + to_string(trigger.count)</expression>"#
+                }]
+            }]
+        }),
+    )
+    .unwrap();
+    doc.set_automation(
+        "single_completed",
+        &json!({
+            "name": "Watch bowl task",
+            "enabled": true,
+            "rules": [{
+                "on": format!(r#"<expression v="1">{task_xml}.task_completed</expression>"#),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": task_log_id } },
+                    "value": format!(r#"<expression v="1">trigger.completed_by + "-&gt;" + {task_assignee_xml}</expression>"#)
+                }]
+            }]
+        }),
+    )
+    .unwrap();
+    doc.set_automation(
+        "task_due_auto",
+        &json!({
+            "name": "Remind on due",
+            "enabled": true,
+            "rules": [{
+                "on": format!(r#"<expression v="1">{recurring_xml}.task_due</expression>"#),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": due_log_id } },
+                    "value": r#"<expression v="1">trigger.task_title + "|" + trigger.assignee + "|" + trigger.status</expression>"#
+                }]
+            }]
+        }),
+    )
+    .unwrap();
+
+    assert!(doc.has_recurring_due_triggers());
+    let targets = doc.recurring_due_targets(
+        RECURRING,
+        CREATED_MS,
+        Some(&[ALICE.to_owned(), BOB.to_owned()]),
+    );
+    assert_eq!(targets, vec![(TASK.to_owned(), Some(DUE_1_MS))]);
+
+    let catalog = planrs_automation::plugins::PluginCatalog::default();
+    let answers = PluginAnswers::new();
+    let due_run = doc
+        .run_recurring_due_automation_with(
+            "task_due_auto",
+            RECURRING,
+            TASK,
+            DUE_1_MS,
+            Some(&[ALICE.to_owned(), BOB.to_owned()]),
+            Some(ALICE),
+            DUE_1_MS,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(due_run.result, AutomationResult::Rules { .. }),
+        "{due_run:?}"
+    );
+    assert_eq!(
+        doc.get_properties().unwrap()["DueLog"]["value"],
+        json!(format!("Clean cat bowl|{ALICE}|due"))
+    );
+
+    let _ = doc.take_local_changes();
+    doc.add_blocks(&[NewBlock {
+        block: json!({
+            "id": COMP_1,
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": BOB,
+            "completedAt": "2026-12-15T09:05:00.000Z",
+            "scheduledFor": "2026-12-15T09:00:00.000Z"
+        }),
+        parent: Some(TASK.to_owned()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, DUE_1_MS + 300_000);
+    assert_eq!(
+        runs.len(),
+        2,
+        "expected both completed automations: {runs:?}"
+    );
+    assert_eq!(
+        doc.get_properties().unwrap()["ListLog"]["value"],
+        json!(format!("Clean cat bowl|{BOB}|{ALICE}|{ALICE}|1"))
+    );
+    assert_eq!(
+        doc.get_properties().unwrap()["TaskLog"]["value"],
+        json!(format!("{BOB}->{ALICE}"))
+    );
+
+    let stale_due = doc
+        .run_recurring_due_automation_with(
+            "task_due_auto",
+            RECURRING,
+            TASK,
+            DUE_1_MS,
+            Some(&[ALICE.to_owned(), BOB.to_owned()]),
+            Some(ALICE),
+            DUE_1_MS + 300_000,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .unwrap();
+    assert!(matches!(stale_due.result, AutomationResult::Skipped { .. }));
+
+    let _ = doc.take_local_changes();
+    doc.add_blocks(&[NewBlock {
+        block: json!({
+            "id": COMP_2,
+            "type": "recurring_completion",
+            "count": 2,
+            "completedBy": ALICE,
+            "completedAt": "2026-12-15T10:05:00.000Z",
+            "scheduledFor": "2026-12-15T10:00:00.000Z"
+        }),
+        parent: Some(TASK.to_owned()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    let mut changes2 = doc.take_local_changes();
+    let runs2 = doc.run_automations_for(&mut changes2, DUE_1_MS + 3_900_000);
+    assert_eq!(runs2.len(), 2);
+    assert_eq!(
+        doc.get_properties().unwrap()["ListLog"]["value"],
+        json!(format!("Clean cat bowl|{ALICE}|{ALICE}|{BOB}|2"))
+    );
+
+    let _ = doc.take_local_changes();
+    doc.remove_block_trees(&[COMP_2.to_owned()]).unwrap();
+    let mut undo_changes = doc.take_local_changes();
+    let undo_runs = doc.run_automations_for(&mut undo_changes, DUE_1_MS + 3_960_000);
+    assert!(
+        undo_runs.is_empty(),
+        "undoing completion must not fire task_completed: {undo_runs:?}"
+    );
+}
+#[test]
+fn recurring_task_history_append_and_edit_end_to_end() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111111";
+    const RECURRING: &str = "22222222-2222-4222-8222-222222222222";
+    const TASK: &str = "33333333-3333-4333-8333-333333333333";
+    const COMP_1: &str = "44444444-4444-4444-8444-444444444444";
+    const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const BOB: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const CAROL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const NOW_MS: i64 = 1_797_325_500_000;
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.set_document_writers(Some(vec![
+        ALICE.to_owned(),
+        BOB.to_owned(),
+        CAROL.to_owned(),
+    ]));
+    let trigger_prop_id = doc
+        .create_property(
+            PAGE,
+            "Trigger",
+            &json!({ "type": "string", "value": "idle" }),
+            1,
+        )
+        .unwrap();
+    let history_summary_id = doc
+        .create_property(
+            PAGE,
+            "HistorySummary",
+            &json!({ "type": "string", "value": "" }),
+            2,
+        )
+        .unwrap();
+
+    doc.add_blocks(&[NewBlock {
+        block: json!({
+            "id": RECURRING,
+            "type": "recurring",
+            "recurring": { "title": "Cat Care" }
+        }),
+        parent: None,
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    doc.add_blocks(&[NewBlock {
+        block: json!({
+            "id": TASK,
+            "type": "recurring_task",
+            "title": "Clean cat bowl",
+            "schedule": { "every_minutes": 60 },
+            "scheduleMode": "fixed",
+            "rotationMode": "rotate",
+            "poolMode": "include",
+            "assignees": [ALICE, BOB],
+            "rotateAfter": 1,
+            "rotationSeed": 1,
+            "createdAt": "2026-12-15T08:00:00.000Z"
+        }),
+        parent: Some(RECURRING.to_owned()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    doc.add_blocks(&[NewBlock {
+        block: json!({
+            "id": COMP_1,
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": ALICE,
+            "completedAt": "2026-12-15T09:05:00.000Z",
+            "scheduledFor": "2026-12-15T09:00:00.000Z"
+        }),
+        parent: Some(TASK.to_owned()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+
+    let trigger_xml = format!(r#"<value doc="{PAGE}" property="{trigger_prop_id}"/>"#);
+    let history_xml = format!(r#"<value doc="{PAGE}" block="{TASK}" field="history"/>"#);
+    doc.set_automation(
+        "manage_tasks",
+        &json!({
+            "name": "Read history, add and edit recurring tasks",
+            "enabled": true,
+            "rules": [{
+                "on": format!(r#"<expression v="1">{trigger_xml}.changed</expression>"#),
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": history_summary_id } },
+                        "value": format!(r#"<expression v="1">to_string(len({history_xml})) + "|" + {history_xml}[0]["completed_by"] + "|" + to_string({history_xml}[0]["count"])</expression>"#)
+                    },
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": RECURRING } },
+                        "value": format!(r#"<expression v="1">#{{ title: "Trim claws", schedule: #{{ every_minutes: 10080 }}, schedule_mode: "after_completion", assignees: [<user id="{ALICE}"/>, <user id="{CAROL}"/>], rotate_after: 2 }}</expression>"#)
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "block": TASK, "field": "title" } },
+                        "value": r#"<expression v="1">"Wash cat bowl"</expression>"#
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "block": TASK, "field": "schedule" } },
+                        "value": r#"<expression v="1">"0 8 * * 1,4"</expression>"#
+                    },
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": TASK, "field": "assignees" } },
+                        "value": format!(r#"<expression v="1"><user id="{CAROL}"/></expression>"#)
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "block": TASK, "field": "rotate_after" } },
+                        "value": r#"<expression v="1">2</expression>"#
+                    }
+                ]
+            }]
+        }),
+    )
+    .unwrap();
+
+    let _ = doc.take_local_changes();
+    doc.set_property_value(
+        &trigger_prop_id,
+        &json!({ "type": "string", "value": "go" }),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW_MS);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(
+        matches!(runs[0].result, AutomationResult::Rules { .. }),
+        "{runs:?}"
+    );
+    assert_eq!(
+        doc.get_properties().unwrap()["HistorySummary"]["value"],
+        json!(format!("1|{ALICE}|1"))
+    );
+
+    let tasks = doc.blocks_inside(RECURRING).unwrap();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    let edited = tasks.iter().find(|b| b["id"] == json!(TASK)).unwrap();
+    assert_eq!(edited["title"], json!("Wash cat bowl"));
+    assert_eq!(
+        edited["schedule"],
+        json!({ "cron": "0 8 * * 1,4", "time_zone": "UTC" })
+    );
+    assert_eq!(edited["assignees"], json!([ALICE, BOB, CAROL]));
+    assert_eq!(edited["rotateAfter"], json!(2));
+
+    let added = tasks.iter().find(|b| b["id"] != json!(TASK)).unwrap();
+    assert_eq!(added["type"], json!("recurring_task"));
+    assert_eq!(added["title"], json!("Trim claws"));
+    assert_eq!(added["schedule"], json!({ "every_minutes": 10_080 }));
+    assert_eq!(added["scheduleMode"], json!("after_completion"));
+    assert_eq!(added["rotationMode"], json!("rotate"));
+    assert_eq!(added["poolMode"], json!("include"));
+    assert_eq!(added["assignees"], json!([ALICE, CAROL]));
+    assert_eq!(added["rotateAfter"], json!(2));
+}
+
+#[test]
+fn string_template_users_resolve_to_mentions_in_rich_targets_and_usernames_in_plain_targets() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111111";
+    const RECURRING: &str = "22222222-2222-4222-8222-222222222222";
+    const TASK: &str = "33333333-3333-4333-8333-333333333333";
+    const COMP1: &str = "44444444-4444-4444-8444-444444444444";
+    const COMMENTS: &str = "55555555-5555-4555-8555-555555555555";
+    const CHECKLIST: &str = "66666666-6666-4666-8666-666666666666";
+    const ENTRY: &str = "77777777-7777-4777-8777-777777777777";
+    const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const BOB: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const NOW_MS: i64 = 1_797_325_500_000;
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.set_actor_id(Some(ALICE));
+    doc.set_automation_users(BTreeMap::from([
+        (ALICE.to_owned(), "alice".to_owned()),
+        (BOB.to_owned(), "bob".to_owned()),
+    ]));
+    let log_prop_id = doc
+        .create_property(
+            PAGE,
+            "LastLog",
+            &json!({ "type": "string", "value": "" }),
+            1,
+        )
+        .unwrap();
+
+    doc.add_block(
+        &json!({ "id": RECURRING, "type": "recurring", "recurring": { "title": "Chores" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    doc.add_block(
+        &json!({
+            "id": TASK,
+            "type": "recurring_task",
+            "title": "Clean cat bowl",
+            "schedule": { "cron": "0 9 * * 1,4", "time_zone": "UTC" },
+            "scheduleMode": "fixed",
+            "rotationMode": "rotate",
+            "poolMode": "include",
+            "assignees": [ALICE, BOB],
+            "rotateAfter": 1,
+            "rotationSeed": 1,
+            "createdAt": "2026-12-01T00:00:00.000Z"
+        }),
+        None,
+        Some(RECURRING),
+    )
+    .unwrap();
+    doc.add_block(
+        &json!({ "id": COMMENTS, "type": "comments", "comments": { "title": "Discussion" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    doc.add_block(&json!({ "id": CHECKLIST, "type": "checklist" }), None, None)
+        .unwrap();
+    doc.add_block(
+        &json!({ "id": ENTRY, "type": "entry", "checked": false, "label": "Pending", "indent": 0 }),
+        None,
+        Some(CHECKLIST),
+    )
+    .unwrap();
+
+    doc.set_automation(
+        "template_users",
+        &json!({
+            "name": "Template users",
+            "rules": [{
+                "on": format!(r#"<expression v="1"><value doc="{PAGE}" block="{RECURRING}"/>.task_completed</expression>"#),
+                "then": [
+                    {
+                        "kind": "let",
+                        "as": "_msg",
+                        "value": r#"<expression v="1"><template>Completed by <code>trigger.completed_by</code></template></expression>"#
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": log_prop_id } },
+                        "value": r#"<expression v="1">_msg</expression>"#
+                    },
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": COMMENTS } },
+                        "value": r#"<expression v="1">_msg</expression>"#
+                    },
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": CHECKLIST } },
+                        "value": r#"<expression v="1">#{ label: _msg, checked: false }</expression>"#
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "block": ENTRY, "field": "label" } },
+                        "value": r#"<expression v="1">_msg</expression>"#
+                    }
+                ]
+            }]
+        }),
+    )
+    .unwrap();
+
+    let _ = doc.take_local_changes();
+    doc.add_block(
+        &json!({
+            "id": COMP1,
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": ALICE,
+            "completedAt": "2026-12-15T09:05:00.000Z"
+        }),
+        None,
+        Some(TASK),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW_MS);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(
+        matches!(runs[0].result, AutomationResult::Rules { .. }),
+        "{runs:?}"
+    );
+
+    assert_eq!(
+        doc.get_properties().unwrap()["LastLog"]["value"],
+        json!("Completed by alice")
+    );
+
+    let comments = doc.blocks_inside(COMMENTS).unwrap();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(
+        comments[0]["body"],
+        json!(format!(
+            r#"<p>Completed by <span class="user-mention" data-user-id="{ALICE}">@alice</span></p>"#
+        ))
+    );
+
+    let entries = doc.blocks_inside(CHECKLIST).unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let txn = doc.doc.transact();
+    for entry in &entries {
+        let entry_id = entry["id"].as_str().unwrap();
+        let xml = crate::labels::label_xml(&txn, entry_id).unwrap();
+        assert!(
+            xml.contains(&format!(r#"<mention label="alice" user="{ALICE}"/>"#)),
+            "expected mention XML in checklist entry {entry_id}: {xml}"
+        );
+    }
+    drop(txn);
+
+    assert!(doc.mentions().contains(&ALICE.to_owned()));
+    assert!(doc.mentioned_members().contains(ALICE));
+    doc.reconcile_mentions();
+    assert!(doc.mentions().contains(&ALICE.to_owned()));
 }

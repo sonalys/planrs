@@ -85,12 +85,14 @@ export class WasmCrdtDocument {
     rewriteAutomationIds(ids_json: string): Uint8Array;
     setActorId(actor_id?: string | null): void;
     setAutomationLabels(labels_json: string): void;
+    setAutomationUsers(users_json: string): void;
     setAutomation(id: string, value_json: string): Uint8Array;
     setBlockFields(id: string, fields_json: string): Uint8Array;
     setBlockParent(id: string, parent?: string | null): Uint8Array;
     setBlock(value_json: string, before?: string | null): Uint8Array;
     setBlocksFields(updates_json: string): Uint8Array;
     setCommenter(id: string, commented: boolean): Uint8Array;
+    setDocumentWriters(writers_json?: string | null): void;
     setMention(id: string, tagged: boolean): Uint8Array;
     setPageBlock(index: number, value_json: string): Uint8Array;
     setPageBlocks(blocks_json: string): Uint8Array;
@@ -188,7 +190,9 @@ export function richTextSerialize(tree_json: string): string;
 
 export function richTextToPmJson(tree_json: string): string;
 
-export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number, page: string, handles_json: string, labels_json: string): string;
+export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number, page: string, handles_json: string, labels_json: string, users_json?: string | null): string;
+
+export function scheduleNextOccurrence(schedule_json: string, anchor: number, after: number): string;
 
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
 
@@ -243,7 +247,8 @@ export interface InitOutput {
     readonly richTextPlain: (a: number, b: number) => [number, number];
     readonly richTextSerialize: (a: number, b: number) => [number, number];
     readonly richTextToPmJson: (a: number, b: number) => [number, number];
-    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number, number, number];
+    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number, number];
+    readonly scheduleNextOccurrence: (a: number, b: number, c: number, d: number) => [number, number];
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number) => [number, number];
     readonly setPluginCatalog: (a: number, b: number) => [number, number];
     readonly skimPropertySchemaVersions: (a: number, b: number) => [number, number, number, number];
@@ -319,11 +324,13 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setActorId: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setAutomationLabels: (a: number, b: number, c: number) => [number, number];
+    readonly wasmcrdtdocument_setAutomationUsers: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlocksFields: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setCommenter: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_setDocumentWriters: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];

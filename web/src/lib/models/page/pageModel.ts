@@ -15,6 +15,7 @@ export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   math: 'Math',
   embed: 'Embed',
   comments: 'Comments',
+  recurring: 'Recurring tasks',
 }
 
 const graphemeSegmenter =

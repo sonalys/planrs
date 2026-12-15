@@ -4,6 +4,7 @@ import type { EmbedBlockConfig } from '@/lib/models/page/embed'
 import type { FileBlockConfig } from '@/lib/models/page/file'
 import type { MathBlockConfig } from '@/lib/models/page/math'
 import type { PollBlockConfig } from '@/lib/models/page/poll'
+import type { RecurringBlockConfig } from '@/lib/models/page/recurring'
 import type { JSONContent } from '@tiptap/core'
 import type {
   ColumnId,
@@ -374,6 +375,7 @@ export interface PageSectionEntry {
   math?: MathBlockConfig
   embed?: EmbedBlockConfig
   comments?: CommentsBlockConfig
+  recurring?: RecurringBlockConfig
 
   draft?: boolean
 }

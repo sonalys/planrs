@@ -13,6 +13,7 @@ export enum BlockType {
   Math = 'math',
   Embed = 'embed',
   Comments = 'comments',
+  Recurring = 'recurring',
 }
 
 export const BLOCK_TYPES: readonly BlockType[] = Object.values(BlockType)
@@ -32,6 +33,7 @@ const VIEWABLE: Readonly<Record<BlockType, boolean>> = {
   [BlockType.Math]: false,
   [BlockType.Embed]: false,
   [BlockType.Comments]: false,
+  [BlockType.Recurring]: false,
 }
 
 export const VIEWABLE_BLOCK_TYPES: readonly BlockType[] = BLOCK_TYPES.filter(

@@ -19,10 +19,11 @@ use crate::{
         DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand,
         DocumentComment, DocumentId, DocumentMention, DocumentRepository, DocumentSectionChange,
         DocumentSnapshotHistory, DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate,
-        DueAutomation, DuePollDeadline, LoadedDocument, PlannedDocument, PollDeadlineCandidate,
-        ProjectedPollDeadline, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
-        RepositoryError, RepositoryResult, ScheduledRun, UpdateOutcome, UploadedBlobIndex,
-        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
+        DueAutomation, DuePollDeadline, DueRecurringTask, LoadedDocument, PlannedDocument,
+        PollDeadlineCandidate, ProjectedPollDeadline, ProjectedRecurringDue,
+        RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError, RepositoryResult,
+        ScheduledRun, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary, UploadedBlobsQuery,
+        UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -66,6 +67,11 @@ struct MemoryPollDeadline {
     source_property: Option<String>,
     fired_deadline_at: Option<DateTime<Utc>>,
 }
+#[derive(Clone, Debug)]
+struct MemoryRecurringDue {
+    due_at: Option<DateTime<Utc>>,
+    fired_due_at: Option<DateTime<Utc>>,
+}
 #[derive(Clone)]
 struct MemoryAutomation {
     author_id: UserId,
@@ -79,6 +85,7 @@ struct MemoryAutomation {
     plugin_triggers: Vec<String>,
     plugin_trigger_subscriptions: Vec<String>,
     poll_deadlines: BTreeMap<String, MemoryPollDeadline>,
+    recurring_dues: BTreeMap<(String, String), MemoryRecurringDue>,
 }
 
 fn resolve_projected_deadline(
@@ -138,6 +145,31 @@ fn merge_poll_deadlines(
     out
 }
 
+fn merge_recurring_dues(
+    previous: Option<&BTreeMap<(String, String), MemoryRecurringDue>>,
+    projected: &[ProjectedRecurringDue],
+    now: DateTime<Utc>,
+) -> BTreeMap<(String, String), MemoryRecurringDue> {
+    let mut out = BTreeMap::new();
+    for item in projected {
+        let key = (item.trigger_block_id.clone(), item.task_id.clone());
+        let prev = previous.and_then(|map| map.get(&key));
+        let fired_due_at = match prev {
+            Some(old) if old.due_at == item.due_at => old.fired_due_at,
+            Some(old) if old.due_at.is_some() && old.fired_due_at.is_none() => None,
+            _ => item.due_at.filter(|at| *at <= now),
+        };
+        out.insert(
+            key,
+            MemoryRecurringDue {
+                due_at: item.due_at,
+                fired_due_at,
+            },
+        );
+    }
+    out
+}
+
 fn collect_live_source_props(
     documents: &HashMap<DocumentId, MemoryDocument>,
     override_doc: Option<(DocumentId, &Value)>,
@@ -190,6 +222,7 @@ fn refresh_memory_poll_deadlines_for_source(
 }
 
 impl MemoryAutomation {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         author_id: UserId,
         definition: Value,
@@ -197,6 +230,7 @@ impl MemoryAutomation {
         plugin_triggers: Vec<String>,
         plugin_trigger_subscriptions: Vec<String>,
         poll_deadlines: BTreeMap<String, MemoryPollDeadline>,
+        recurring_dues: BTreeMap<(String, String), MemoryRecurringDue>,
         now: DateTime<Utc>,
     ) -> Self {
         let next = learnt_schedule(&definition, now);
@@ -212,6 +246,7 @@ impl MemoryAutomation {
             plugin_triggers,
             plugin_trigger_subscriptions,
             poll_deadlines,
+            recurring_dues,
         }
     }
 }
@@ -232,11 +267,17 @@ fn automations_since(
                 source_props,
                 now,
             );
+            let recurring_dues = merge_recurring_dues(
+                previous.map(|p| &p.recurring_dues),
+                &scheduled.recurring_dues,
+                now,
+            );
             let automation = match previous {
                 Some(kept) if kept.definition == scheduled.definition => MemoryAutomation {
                     plugin_triggers: scheduled.plugin_triggers,
                     plugin_trigger_subscriptions: scheduled.plugin_trigger_subscriptions,
                     poll_deadlines,
+                    recurring_dues,
                     ..kept.clone()
                 },
                 _ => MemoryAutomation {
@@ -249,6 +290,7 @@ fn automations_since(
                         scheduled.plugin_triggers,
                         scheduled.plugin_trigger_subscriptions,
                         poll_deadlines,
+                        recurring_dues,
                         now,
                     )
                 },
@@ -693,6 +735,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         )
                     })
                     .collect();
+                let recurring_dues = automation
+                    .recurring_dues
+                    .into_iter()
+                    .map(|(key, rd)| {
+                        let fired_due_at = rd.due_at.filter(|at| *at <= now);
+                        (key, MemoryRecurringDue { fired_due_at, ..rd })
+                    })
+                    .collect();
                 (
                     automation_id,
                     MemoryAutomation::new(
@@ -702,6 +752,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         automation.plugin_triggers,
                         automation.plugin_trigger_subscriptions,
                         poll_deadlines,
+                        recurring_dues,
                         now,
                     ),
                 )
@@ -1996,6 +2047,77 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect())
     }
 
+    async fn claim_due_recurring_tasks(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueRecurringTask>> {
+        let mut documents = self.documents.lock().await;
+        let mut due: Vec<(DateTime<Utc>, DocumentId, String, String, String)> = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .flat_map(|(id, document)| {
+                document
+                    .automations
+                    .iter()
+                    .flat_map(move |(automation_id, automation)| {
+                        automation.recurring_dues.iter().filter_map(
+                            move |((trigger_block_id, task_id), rd)| {
+                                let at = rd.due_at.filter(|at| *at <= now)?;
+                                if rd.fired_due_at == Some(at) {
+                                    return None;
+                                }
+                                Some((
+                                    at,
+                                    *id,
+                                    automation_id.clone(),
+                                    trigger_block_id.clone(),
+                                    task_id.clone(),
+                                ))
+                            },
+                        )
+                    })
+            })
+            .collect();
+        due.sort();
+        due.truncate(row_limit(limit));
+        Ok(due
+            .into_iter()
+            .filter_map(
+                |(due_at, document_id, automation_id, trigger_block_id, task_id)| {
+                    let automation = documents
+                        .get_mut(&document_id)?
+                        .automations
+                        .get_mut(&automation_id)?;
+                    let rd = automation
+                        .recurring_dues
+                        .get_mut(&(trigger_block_id.clone(), task_id.clone()))?;
+                    rd.fired_due_at = Some(due_at);
+                    Some(DueRecurringTask {
+                        due: DueAutomation {
+                            document_id,
+                            name: automation
+                                .definition
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string(),
+                            author_id: automation.author_id,
+                            concurrency: planrs_automation::read_concurrency(
+                                &automation.definition,
+                            ),
+                            automation_id,
+                        },
+                        trigger_block_id,
+                        task_id,
+                        due_at,
+                    })
+                },
+            )
+            .collect())
+    }
+
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64> {
         let mut documents = self.documents.lock().await;
         let mut rescheduled = 0;
@@ -2228,6 +2350,80 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(Some(ScheduledRun { outcome, run }))
     }
 
+    async fn run_recurring_due_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        trigger_block_id: &str,
+        task_id: &str,
+        expected_due_at: DateTime<Utc>,
+        writers: Option<&[String]>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
+        assert!(!panics, "the run of '{automation_id}' panicked");
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
+        }
+        let mut crdt = match document.live.take() {
+            Some(crdt) => crdt,
+            None => document.restored(id, self.pages_by_id)?,
+        };
+        let actor_str = actor_id.to_string();
+        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
+            crdt.run_recurring_due_automation_with(
+                automation_id,
+                trigger_block_id,
+                task_id,
+                expected_due_at.timestamp_millis(),
+                writers,
+                Some(&actor_str),
+                now.timestamp_millis(),
+                plugins,
+            )
+        }) {
+            (Ok(run), Some(delta)) => (run, delta),
+            (Ok(run), None) => {
+                document.live = Some(crdt);
+                return Ok(Some(ScheduledRun {
+                    outcome: UpdateOutcome::Unchanged {
+                        last_event_id: document.last_event_id(),
+                    },
+                    run,
+                }));
+            }
+            (Err(error), None) => {
+                document.live = Some(crdt);
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+            (Err(error), Some(_)) => {
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+        };
+        let source_props = collect_live_source_props(&documents, None);
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        let (outcome, stored_at, updated_props) = self
+            .store_change(id, document, &crdt, &source_props, actor_id, delta)
+            .await?;
+        document.clients.entry(crdt.client_id()).or_insert(None);
+        document.live = Some(crdt);
+        refresh_memory_poll_deadlines_for_source(
+            &mut documents,
+            id,
+            Some(&updated_props),
+            stored_at,
+        );
+        Ok(Some(ScheduledRun { outcome, run }))
+    }
+
     async fn list_plugin_triggered_automations(
         &self,
         installation_id: &str,
@@ -2408,6 +2604,17 @@ impl DocumentRepository for InMemoryDocumentRepository {
                             deadline_at,
                             source_document_id: dl.source_document_id,
                         })
+                    })
+                    .collect(),
+                recurring_dues: automation
+                    .recurring_dues
+                    .values()
+                    .filter_map(|rd| {
+                        let due_at = rd.due_at?;
+                        if rd.fired_due_at == Some(due_at) {
+                            return None;
+                        }
+                        Some(due_at)
                     })
                     .collect(),
             })
@@ -2630,6 +2837,8 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         &source_props,
                         updated_at,
                     );
+                    let recurring_dues =
+                        merge_recurring_dues(None, &scheduled.recurring_dues, updated_at);
                     (
                         scheduled.id,
                         MemoryAutomation::new(
@@ -2639,6 +2848,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                             scheduled.plugin_triggers,
                             scheduled.plugin_trigger_subscriptions,
                             poll_deadlines,
+                            recurring_dues,
                             updated_at,
                         ),
                     )

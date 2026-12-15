@@ -1082,6 +1082,25 @@ impl GraphqlQuery {
         })
     }
 
+    async fn document_writers(context: &GraphqlContext, id: String) -> FieldResult<Vec<String>> {
+        if context.user.is_none() {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        }
+        let document_id = graphql_document_id(&id)?;
+        match super::access::document_writers(&context.state, &context.principal, document_id).await
+        {
+            Ok(Some(writers)) => Ok(writers
+                .into_iter()
+                .map(|user_id| user_id.to_string())
+                .collect()),
+            Ok(None) => Err(graphql_not_found()),
+            Err(error) => Err(graphql_repository_error(error)),
+        }
+    }
+
     async fn document_events(
         context: &GraphqlContext,
         id: String,

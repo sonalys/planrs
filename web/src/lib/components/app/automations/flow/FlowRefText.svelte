@@ -11,13 +11,19 @@
     | { kind: "text"; text: string }
     | {
         kind: "ref";
-        refKind: "checklist" | "table" | "comments" | "poll" | "property";
+        refKind:
+          | "checklist"
+          | "table"
+          | "comments"
+          | "poll"
+          | "recurring"
+          | "property";
         prefix: string;
         name: string;
       };
 
   const REF_STOP_RE =
-    /\s+(?:(?:==|!=|>=|<=|[=><+→])(?=\s|$)|closed(?=\s+or\b|$)|(?:comment added|reply added|reaction added|reaction removed|like added|like removed|dislike added|dislike removed|vote added|vote removed|deadline reached|changed|changes|added|removed|equals|does not equal|contains|does not contain|greater than|greater or equal|less than|less or equal|after|on or after|before|on or before|is empty|is not empty|is set|starts with|ends with|matches|any item|every item)\b)|\s*[›()[\]{},"#]|\.(?:checked|label|changed|added|removed|comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline|trim|lower|upper|length|count|sum|first|last|nth|map|filter)\b/i;
+    /\s+(?:(?:==|!=|>=|<=|[=><+→])(?=\s|$)|closed(?=\s+or\b|$)|(?:comment added|reply added|reaction added|reaction removed|like added|like removed|dislike added|dislike removed|vote added|vote removed|deadline reached|task completed|task due|changed|changes|added|removed|equals|does not equal|contains|does not contain|greater than|greater or equal|less than|less or equal|after|on or after|before|on or before|is empty|is not empty|is set|starts with|ends with|matches|any item|every item)\b)|\s*[›()[\]{},"#]|\.(?:checked|label|changed|added|removed|comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline|task_completed|task_due|trim|lower|upper|length|count|sum|first|last|nth|map|filter)\b/i;
 
   const segments = $derived.by<Segment[]>(() => {
     if (!text.includes("#")) return [{ kind: "text", text }];
@@ -47,8 +53,13 @@
         cursor = hashIdx + 1;
         continue;
       }
-      let refKind: "checklist" | "table" | "comments" | "poll" | "property" =
-        "property";
+      let refKind:
+        | "checklist"
+        | "table"
+        | "comments"
+        | "poll"
+        | "recurring"
+        | "property" = "property";
       let prefix = "#";
       let name = rawToken;
       if (/^Checklist:\s*/i.test(rawToken)) {
@@ -71,6 +82,11 @@
         const m = /^Poll:\s*/i.exec(rawToken);
         prefix = `#${m?.[0] ?? "Poll: "}`;
         name = rawToken.slice(m?.[0].length ?? 0) || "Poll";
+      } else if (/^Recurring tasks:\s*/i.test(rawToken)) {
+        refKind = "recurring";
+        const m = /^Recurring tasks:\s*/i.exec(rawToken);
+        prefix = `#${m?.[0] ?? "Recurring tasks: "}`;
+        name = rawToken.slice(m?.[0].length ?? 0) || "Recurring tasks";
       }
       out.push({ kind: "ref", refKind, prefix, name });
       cursor = hashIdx + 1 + rawToken.length;
@@ -104,6 +120,10 @@
             {seg.prefix}
           </span>{:else if seg.refKind === "poll"}<Icon
             name="poll"
+            size={11}
+            class="flow-ref-icon"
+          /><span class="visually-hidden">{seg.prefix}</span>{:else if seg.refKind === "recurring"}<Icon
+            name="clock"
             size={11}
             class="flow-ref-icon"
           /><span class="visually-hidden">{seg.prefix}</span>{:else}<span

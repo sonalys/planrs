@@ -61,6 +61,8 @@ import {
   isTypeCompatible,
   mapProblemsToNodes,
   nodeSummary,
+  RECURRING_TASK_APPEND_RECORD_TYPE,
+  RECURRING_TASK_SCHEDULE_RECORD_TYPE,
   reachingTriggers,
   resolveMapListOutputType,
   setNodePosition,
@@ -8331,6 +8333,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'vote_removed',
       'closed',
       'deadline',
+      'task_completed',
+      'task_due',
     ] as const) {
       const block =
         suffix.startsWith('vote') ||
@@ -8345,5 +8349,436 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         { kind: 'value_change', attrs: { doc: DOC, block }, event: suffix },
       ])
     }
+    expect(
+      compactTypeLabel(blockEventPayloadSchema('task_completed').payload),
+    ).toBe('object')
+    expect(compactTypeLabel(blockEventPayloadSchema('task_due').payload)).toBe(
+      'object',
+    )
+    expect(blockEventPayloadSchema('task_completed').payload.fields).toMatchObject(
+      {
+        completed_by: { type: 'user' },
+        was_assigned_to: { type: 'user' },
+        assignee: { type: 'user' },
+        task_title: { type: 'string' },
+        count: { type: 'integer' },
+        history: { type: 'list', item: { type: 'dict' } },
+      },
+    )
+    expect(blockEventPayloadSchema('task_due').payload.fields).toMatchObject({
+      assignee: { type: 'user' },
+      next_assignee: { type: 'user' },
+      task_title: { type: 'string' },
+      due_at: { type: 'string' },
+      history: { type: 'list', item: { type: 'dict' } },
+    })
+  })
+
+  it('supports adding recurring tasks, editing writable fields, and reading history through visual Flow Graph and real WASM', () => {
+    const RECURRING_ID = newSectionId()
+    const TASK_ID = newSectionId()
+    const page = new WasmCrdtDocument()
+    page.setPageId(DOC)
+    page.setPageBlocks(
+      JSON.stringify([
+        {
+          id: RECURRING_ID,
+          type: 'recurring',
+          recurring: { title: 'Cat Care' },
+        },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: TASK_ID,
+            type: 'recurring_task',
+            title: 'Clean cat bowl',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'fixed',
+            rotationMode: 'rotate',
+            poolMode: 'include',
+            assignees: [],
+            rotateAfter: 1,
+            rotationSeed: 1,
+            createdAt: '2026-12-15T08:00:00.000Z',
+          },
+          parent: RECURRING_ID,
+        },
+      ]),
+    )
+
+    const recurringHandle: AutomationHandle = {
+      kind: 'list',
+      block: RECURRING_ID,
+      in_page: true,
+      fields: {
+        id: { name: '_task_id', type: 'string' },
+        block_id: { name: '_recurring_block_id', type: 'string' },
+        title: { name: 'title', type: 'string' },
+        status: { name: 'status', type: 'string' },
+        assignee: { name: 'assignee', type: 'user' },
+        next_assignee: { name: 'next_assignee', type: 'user' },
+        due_at: { name: 'due_at', type: 'string' },
+        completed_count: { name: 'completed_count', type: 'integer' },
+        last_completed_by: { name: 'last_completed_by', type: 'user' },
+        last_completed_at: { name: 'last_completed_at', type: 'string' },
+        schedule: { name: 'schedule', type: 'dict' },
+        schedule_mode: { name: 'schedule_mode', type: 'string' },
+        rotation_mode: { name: 'rotation_mode', type: 'string' },
+        pool_mode: { name: 'pool_mode', type: 'string' },
+        assignees: { name: 'assignees', type: 'list', item_type: 'user' },
+        rotate_after: { name: 'rotate_after', type: 'integer' },
+        history: { name: 'history', type: 'list', item_type: 'dict' },
+      },
+      source: {
+        kind: 'recurring',
+        label: 'Cat Care',
+        block: RECURRING_ID,
+      },
+    }
+    const titleFieldHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'title',
+      block: TASK_ID,
+      type: 'string',
+      source: {
+        kind: 'recurring_task_field',
+        label: 'Cat Care › Clean cat bowl › Title',
+        block: TASK_ID,
+      },
+    }
+    const scheduleFieldHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'schedule',
+      block: TASK_ID,
+      type: 'dict',
+      source: {
+        kind: 'recurring_task_field',
+        label: 'Cat Care › Clean cat bowl › Schedule',
+        block: TASK_ID,
+      },
+    }
+    const assigneesFieldHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'assignees',
+      block: TASK_ID,
+      type: 'list',
+      item_type: 'user',
+      source: {
+        kind: 'recurring_task_field',
+        label: 'Cat Care › Clean cat bowl › Assignees',
+        block: TASK_ID,
+      },
+    }
+    const historyFieldHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'history',
+      block: TASK_ID,
+      type: 'list',
+      item_type: 'dict',
+      source: {
+        kind: 'recurring_task_field',
+        label: 'Cat Care › Clean cat bowl › History',
+        block: TASK_ID,
+      },
+    }
+    const vars: PageVariable[] = [
+      {
+        key: variableKey(recurringHandle),
+        label: 'Cat Care',
+        description: 'Recurring tasks',
+        path: [],
+        name: 'Recurring tasks: Cat Care',
+        place: { block: RECURRING_ID },
+        handle: recurringHandle,
+      },
+      {
+        key: variableKey(titleFieldHandle),
+        label: 'Cat Care › Clean cat bowl › Title',
+        description: 'Recurring task field · text',
+        path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+        name: 'Title',
+        place: { block: RECURRING_ID, entry: TASK_ID, field: 'title' },
+        handle: titleFieldHandle,
+      },
+      {
+        key: variableKey(scheduleFieldHandle),
+        label: 'Cat Care › Clean cat bowl › Schedule',
+        description: 'Recurring task field · dictionary',
+        path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+        name: 'Schedule',
+        place: { block: RECURRING_ID, entry: TASK_ID, field: 'schedule' },
+        handle: scheduleFieldHandle,
+      },
+      {
+        key: variableKey(assigneesFieldHandle),
+        label: 'Cat Care › Clean cat bowl › Assignees',
+        description: 'Recurring task field · list',
+        path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+        name: 'Assignees',
+        place: { block: RECURRING_ID, entry: TASK_ID, field: 'assignees' },
+        handle: assigneesFieldHandle,
+      },
+      {
+        key: variableKey(historyFieldHandle),
+        label: 'Cat Care › Clean cat bowl › History',
+        description: 'Recurring task field · list',
+        path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+        name: 'History',
+        place: { block: RECURRING_ID, entry: TASK_ID, field: 'history' },
+        handle: historyFieldHandle,
+      },
+    ]
+    const values: ExpressionValues = {
+      variables: vars,
+      columns: [],
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: RECURRING_ID },
+          name: 'Recurring tasks: Cat Care',
+          path: [],
+          type: 'recurring',
+          key: vars[0].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'title' },
+          name: 'Title',
+          path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+          type: 'string',
+          key: vars[1].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'schedule' },
+          name: 'Schedule',
+          path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+          type: 'dict',
+          key: vars[2].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'assignees' },
+          name: 'Assignees',
+          path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+          type: 'list',
+          key: vars[3].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'history' },
+          name: 'History',
+          path: ['Recurring tasks: Cat Care', 'Clean cat bowl'],
+          type: 'list',
+          key: vars[4].key,
+        },
+      ],
+    }
+
+    const analyzeOnPage = (draft: ReturnType<typeof compileFlowToRules>) => {
+      const auto = automationFromRulesDraft(draft)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(auto), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      return JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(auto),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+        ),
+      ) as AutomationReport
+    }
+
+    let g = createEmptyFlowGraph('recurring-manage', 'rules')
+    g.name = 'Manage recurring tasks'
+    const trig = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, block: RECURRING_ID },
+            event: 'task_completed',
+          },
+        ],
+      }),
+    )
+    const recurringRef = must(
+      addNode(trig.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: RECURRING_ID } },
+        values,
+      }),
+    )
+    const recurringPorts = computeNodePorts(
+      recurringRef.graph.nodes[recurringRef.nodeId],
+      recurringRef.graph,
+      values,
+    )
+    expect(
+      recurringPorts.some((p) => p.side === 'in' && p.id === 'append'),
+    ).toBe(true)
+    expect(recurringPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(
+      false,
+    )
+
+    const titleRef = must(
+      addNode(recurringRef.graph, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'title' },
+        },
+        values,
+      }),
+    )
+    const titlePorts = computeNodePorts(
+      titleRef.graph.nodes[titleRef.nodeId],
+      titleRef.graph,
+      values,
+    )
+    expect(titlePorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(true)
+    expect(titlePorts.some((p) => p.side === 'in' && p.id === 'append')).toBe(
+      false,
+    )
+
+    const assigneesRef = must(
+      addNode(titleRef.graph, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'assignees' },
+        },
+        values,
+      }),
+    )
+    const assigneesPorts = computeNodePorts(
+      assigneesRef.graph.nodes[assigneesRef.nodeId],
+      assigneesRef.graph,
+      values,
+    )
+    expect(assigneesPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(
+      true,
+    )
+    expect(
+      assigneesPorts.some((p) => p.side === 'in' && p.id === 'append'),
+    ).toBe(true)
+
+    const historyRef = must(
+      addNode(assigneesRef.graph, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: TASK_ID, field: 'history' },
+        },
+        values,
+      }),
+    )
+    const historyPorts = computeNodePorts(
+      historyRef.graph.nodes[historyRef.nodeId],
+      historyRef.graph,
+      values,
+    )
+    expect(historyPorts.map((p) => p.id)).toEqual(['out'])
+
+    const newTitle = must(
+      addNode(historyRef.graph, 'value_source', {
+        value: { kind: 'literal', valueType: 'string', value: 'Refill treats' },
+      }),
+    )
+    const editedTitle = must(
+      addNode(newTitle.graph, 'value_source', {
+        value: {
+          kind: 'literal',
+          valueType: 'string',
+          value: 'Clean cat bowls',
+        },
+      }),
+    )
+    let wired = must(
+      connectPorts(
+        editedTitle.graph,
+        trig.nodeId,
+        'out',
+        recurringRef.nodeId,
+        'gate',
+        values,
+      ),
+    )
+    wired = must(
+      connectPorts(
+        wired,
+        newTitle.nodeId,
+        'out',
+        recurringRef.nodeId,
+        'append',
+        values,
+      ),
+    )
+    wired = must(
+      connectPorts(
+        wired,
+        recurringRef.nodeId,
+        'then',
+        titleRef.nodeId,
+        'gate',
+        values,
+      ),
+    )
+    wired = must(
+      connectPorts(
+        wired,
+        editedTitle.nodeId,
+        'out',
+        titleRef.nodeId,
+        'set',
+        values,
+      ),
+    )
+
+    const compiled = compileFlowToRules(wired, values)
+    const report = analyzeOnPage(compiled)
+    expect(report.problems).toEqual([])
+
+    const boolDropTitles = droppableStepsForPort(
+      trig.graph,
+      trig.nodeId,
+      'out',
+      'out',
+      values,
+    ).map((s) => s.title)
+    expect(boolDropTitles).toContain('Add to #Recurring tasks: Cat Care')
+    expect(boolDropTitles).toContain('Set #Clean cat bowl › Title')
+    expect(boolDropTitles).toContain('Set #Clean cat bowl › Schedule')
+    expect(boolDropTitles).toContain('Set / Add to #Clean cat bowl › Assignees')
+    expect(boolDropTitles.some((t) => t.includes('History'))).toBe(false)
+
+    expect(
+      isTypeCompatible({ type: 'string' }, RECURRING_TASK_APPEND_RECORD_TYPE),
+    ).toBe(true)
+    expect(
+      isTypeCompatible(
+        {
+          type: 'record',
+          fields: {
+            title: { type: 'string' },
+            schedule: { type: 'string' },
+            rotate_after: { type: 'integer' },
+          },
+        },
+        RECURRING_TASK_APPEND_RECORD_TYPE,
+      ),
+    ).toBe(true)
+    expect(
+      isTypeCompatible(
+        { type: 'record', fields: { rotate_after: { type: 'integer' } } },
+        RECURRING_TASK_APPEND_RECORD_TYPE,
+      ),
+    ).toBe(false)
+    expect(
+      isTypeCompatible({ type: 'string' }, RECURRING_TASK_SCHEDULE_RECORD_TYPE),
+    ).toBe(true)
+    expect(
+      isTypeCompatible({ type: 'dict' }, RECURRING_TASK_SCHEDULE_RECORD_TYPE),
+    ).toBe(true)
   })
 })

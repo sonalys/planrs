@@ -49,11 +49,13 @@ import {
   connectionState,
   flushWorkspaceQueues,
 } from '@/lib/app/core/connection.svelte'
+import { automationUserNames } from '@/lib/app/core/automationUsers'
 import {
   applySubscriptionActivity,
   documentsState,
   documentSummary,
   loadPageActivity,
+  loadPageWriters,
   schedulePageMetaRefresh,
   touchSelectedDocument,
 } from '@/lib/app/core/documents.svelte'
@@ -287,6 +289,12 @@ function resetPage(
     nextDocument.setActorId?.(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
+    nextDocument.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     pageDocumentState.crdt = nextDocument
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
@@ -519,9 +527,11 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   connectionState.connectionStatus = 'connecting'
   connectionState.connectionDetail = ''
   documentsState.pageActivity = null
+  documentsState.pageWriters = null
   accessState.pageSchemaBlocked = false
   accessState.pageCanWrite = cachedWriteAccess(id)
   void loadPageActivity(id)
+  void loadPageWriters(id)
 
   const handlers = makeHandlers(token)
   earlyUpdates = []
@@ -556,6 +566,12 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     nextDocument.setActorId?.(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
+    nextDocument.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     pageDocumentState.crdt = nextDocument
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
@@ -719,6 +735,7 @@ export function writePageBlocksOutcome(
   }
   const updates: Uint8Array[] = []
   let refused: unknown = null
+  document.setAutomationUsers?.(JSON.stringify(automationUserNames()))
   try {
     write(document, (update) => {
       if (!addsNothing(update)) updates.push(update)
@@ -813,6 +830,7 @@ export function closeSelectedPage(): void {
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   documentsState.pageActivity = null
+  documentsState.pageWriters = null
   accessState.pageSchemaBlocked = false
   accessState.pageCanWrite = true
   pageDocumentState.snapshot = {

@@ -7,8 +7,8 @@ use crate::analysis::{Problem, analyze_in};
 use crate::dsl::Plugins;
 use crate::engine::{self, Bindings, dynamic_preview};
 use crate::model::{
-    Action, Automation, BlockEventKind, Handle, Location, MAX_COMMENT_BODY_CHARS, MAX_MEMBERS,
-    Members, Part, Slot, Trigger, split_path,
+    Action, Automation, BlockEventKind, Handle, Location, MAX_COMMENT_BODY_CHARS,
+    MAX_COMMENT_HTML_CHARS, MAX_MEMBERS, Members, Part, Slot, Trigger, split_path,
 };
 use crate::plugins::{PluginAnswers, PluginCall, PluginCatalog, Stop};
 use crate::trace::{
@@ -47,11 +47,19 @@ pub enum Fired {
         block_id: String,
         deadline: String,
     },
+    RecurringDue {
+        trigger_block_id: String,
+        task_id: String,
+        payload: Value,
+    },
 }
 
 impl Fired {
     pub(crate) fn script_value(&self) -> Value {
-        if let Self::Plugin { payload, .. } | Self::BlockEvent { payload, .. } = self {
+        if let Self::Plugin { payload, .. }
+        | Self::BlockEvent { payload, .. }
+        | Self::RecurringDue { payload, .. } = self
+        {
             return payload.clone();
         }
         let (kind, handle, added, removed): (&str, &str, &[Value], &[Value]) = match self {
@@ -61,7 +69,9 @@ impl Fired {
             Self::Schedule => ("schedule", "", &[], &[]),
             Self::Rules { .. } => ("rules", "", &[], &[]),
             Self::PollDeadline { block_id, .. } => ("deadline", block_id, &[], &[]),
-            Self::Plugin { .. } | Self::BlockEvent { .. } => unreachable!(),
+            Self::Plugin { .. } | Self::BlockEvent { .. } | Self::RecurringDue { .. } => {
+                unreachable!()
+            }
         };
         json!({ "kind": kind, "handle": handle, "added": added, "removed": removed })
     }
@@ -323,7 +333,10 @@ fn eval_trigger_fires(
             event: *event,
             payload,
         }),
-        Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => None,
+        Trigger::Schedule(_)
+        | Trigger::Plugin { .. }
+        | Trigger::PollDeadline { .. }
+        | Trigger::RecurringDue { .. } => None,
     }
 }
 
@@ -651,6 +664,104 @@ pub(crate) fn eval_block_event_payload(
             }
             Some(poll_status_payload("closed", block_id, stored, None))
         }
+        BlockEventKind::TaskCompleted => {
+            if let Some(block_id) = handle.recurring_block() {
+                let now_list = members
+                    .get(handle_name.trim())
+                    .map_or(&[][..], Vec::as_slice);
+                let was_list = before
+                    .get(handle_name.trim())
+                    .map_or(now_list, Vec::as_slice);
+                let was_by_id: BTreeMap<&str, &BTreeMap<String, Slot>> = was_list
+                    .iter()
+                    .filter_map(|m| member_block_id(m).map(|id| (id, m)))
+                    .collect();
+                for member in now_list {
+                    let Some(task_id) = member_block_id(member) else {
+                        continue;
+                    };
+                    let now_obj = values.member(member, false);
+                    let now_count = value_as_i64(now_obj.get("completed_count"));
+                    let (was_count, was_assigned_to) =
+                        if let Some(was_member) = was_by_id.get(task_id) {
+                            let was_obj = values.member(was_member, true);
+                            (
+                                value_as_i64(was_obj.get("completed_count")),
+                                value_as_string(was_obj.get("assignee")),
+                            )
+                        } else {
+                            (0, String::new())
+                        };
+                    if now_count <= was_count {
+                        continue;
+                    }
+                    return Some(json!({
+                        "kind": "task_completed",
+                        "block_id": block_id,
+                        "task_id": task_id,
+                        "task_title": value_as_string(now_obj.get("title")),
+                        "count": now_count,
+                        "completed_by": value_as_string(now_obj.get("last_completed_by")),
+                        "completed_at": value_as_string(now_obj.get("last_completed_at")),
+                        "was_assigned_to": was_assigned_to,
+                        "assignee": value_as_string(now_obj.get("assignee")),
+                        "next_assignee": value_as_string(now_obj.get("next_assignee")),
+                        "due_at": value_as_string(now_obj.get("due_at")),
+                        "status": value_as_string(now_obj.get("status")),
+                        "history": now_obj
+                            .get("history")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                    }));
+                }
+                None
+            } else if let Some(task_id) = handle.recurring_task_block() {
+                let Handle::Object { fields, .. } = handle else {
+                    return None;
+                };
+                let count_slot = fields.get("completed_count")?;
+                let count_loc = count_slot.location().whole();
+                if !previous.contains_key(&count_loc) {
+                    return None;
+                }
+                let was_count = value_as_i64(Some(&values.read(count_slot, true, false)));
+                let now_count = value_as_i64(Some(&values.read(count_slot, false, false)));
+                if now_count <= was_count {
+                    return None;
+                }
+                let read_now = |name: &str| {
+                    fields.get(name).map_or_else(String::new, |slot| {
+                        value_as_string(Some(&values.read(slot, false, false)))
+                    })
+                };
+                let was_assigned_to = fields.get("assignee").map_or_else(String::new, |slot| {
+                    value_as_string(Some(&values.read(slot, true, false)))
+                });
+                let history = fields
+                    .get("history")
+                    .and_then(|slot| values.read(slot, false, false).as_array().cloned())
+                    .unwrap_or_default();
+                let block_id = read_now("block_id");
+                Some(json!({
+                    "kind": "task_completed",
+                    "block_id": if block_id.is_empty() { task_id.to_owned() } else { block_id },
+                    "task_id": task_id,
+                    "task_title": read_now("title"),
+                    "count": now_count,
+                    "completed_by": read_now("last_completed_by"),
+                    "completed_at": read_now("last_completed_at"),
+                    "was_assigned_to": was_assigned_to,
+                    "assignee": read_now("assignee"),
+                    "next_assignee": read_now("next_assignee"),
+                    "due_at": read_now("due_at"),
+                    "status": read_now("status"),
+                    "history": history,
+                }))
+            } else {
+                None
+            }
+        }
     }
 }
 pub(crate) fn trigger_matches_change(
@@ -715,6 +826,8 @@ pub struct Write {
     pub append_comment: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub set_poll_closed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append_recurring_task: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -774,6 +887,15 @@ pub(crate) enum PlannedTarget {
     },
     PollClosed {
         block: String,
+        location: Location,
+    },
+    RecurringTaskAppend {
+        block: String,
+        location: Location,
+    },
+    RecurringTaskField {
+        block: String,
+        field: String,
         location: Location,
     },
 }
@@ -1092,30 +1214,37 @@ fn run_traced_inner(
     }
     let lists = Lists { members, before };
     let (ran, stop) = engine::run_budget(|| {
-        crate::plugins::with_answers(catalog, answers, || {
-            if automation.rules.is_empty() {
-                run_checked(
-                    automation,
-                    stored,
-                    previous,
-                    &lists,
-                    fired,
-                    now,
-                    catalog,
-                    &mut collector,
-                )
-            } else {
-                crate::rules::run_rules(
-                    automation,
-                    (stored, previous),
-                    (lists.members, lists.before),
-                    fired,
-                    now,
-                    catalog,
-                    &mut collector,
-                )
-            }
-        })
+        let mut run_body = || {
+            crate::plugins::with_answers(catalog, answers, || {
+                if automation.rules.is_empty() {
+                    run_checked(
+                        automation,
+                        stored,
+                        previous,
+                        &lists,
+                        fired,
+                        now,
+                        catalog,
+                        &mut collector,
+                    )
+                } else {
+                    crate::rules::run_rules(
+                        automation,
+                        (stored, previous),
+                        (lists.members, lists.before),
+                        fired,
+                        now,
+                        catalog,
+                        &mut collector,
+                    )
+                }
+            })
+        };
+        if answers.user_names().is_empty() {
+            run_body()
+        } else {
+            engine::with_user_names(answers.user_names(), run_body)
+        }
     });
     let part = |failure: &Failure| {
         failure
@@ -1311,6 +1440,7 @@ fn run_checked(
             format!("When {handle} {}", event.display_label())
         }
         Fired::PollDeadline { .. } => "Poll deadline".to_owned(),
+        Fired::RecurringDue { .. } => "Recurring task due".to_owned(),
         Fired::Rules { .. } => "Trigger".to_owned(),
     };
     collector.finish_step(
@@ -1987,17 +2117,26 @@ fn validate_comment_append(value: Value) -> Result<Value, String> {
             );
         }
     };
-    let trimmed = raw_body.trim();
-    if trimmed.is_empty() {
+    let body = if let Some(marked) = engine::rich_template_for(&raw_body)
+        && let Some(html) = engine::template_to_comment_html(&marked)
+    {
+        html
+    } else {
+        raw_body.trim().to_owned()
+    };
+    let plain = crate::poll_deadline::comment_body_plain_text(&body);
+    if body.is_empty() || plain.is_empty() {
         return Err("comment body must not be empty".to_owned());
     }
-    if trimmed.chars().count() > MAX_COMMENT_BODY_CHARS {
+    if plain.chars().count() > MAX_COMMENT_BODY_CHARS
+        || body.chars().count() > MAX_COMMENT_HTML_CHARS
+    {
         return Err(format!(
             "comment body exceeds maximum length of {MAX_COMMENT_BODY_CHARS} characters"
         ));
     }
     let mut normalized = serde_json::Map::new();
-    normalized.insert("body".to_owned(), Value::String(trimmed.to_owned()));
+    normalized.insert("body".to_owned(), Value::String(body));
     if let Some(reply) = raw_reply_to {
         normalized.insert("reply_to".to_owned(), Value::String(reply));
     }
@@ -2028,6 +2167,11 @@ fn validate_checklist_entry(value: Value) -> Result<Value, String> {
                 ));
             }
         }
+    }
+    if let Some(marked) = engine::rich_template_for(&label)
+        && let Some(xml) = engine::template_to_richtext_xml(&marked)
+    {
+        label = xml;
     }
     Ok(serde_json::json!({ "label": label, "checked": checked }))
 }
@@ -2065,6 +2209,7 @@ impl Combined {
                     replace_table: false,
                     append_comment: false,
                     set_poll_closed,
+                    append_recurring_task: false,
                 })
             })
             .collect();
@@ -2108,6 +2253,7 @@ pub(crate) fn combine_write(
                 replace_table: false,
                 append_comment: false,
                 set_poll_closed: false,
+                append_recurring_task: false,
             });
             return Ok(());
         }
@@ -2145,6 +2291,7 @@ pub(crate) fn combine_write(
                 replace_table: false,
                 append_comment: false,
                 set_poll_closed: false,
+                append_recurring_task: false,
             });
             return Ok(());
         }
@@ -2186,6 +2333,7 @@ pub(crate) fn combine_write(
                 replace_table: true,
                 append_comment: false,
                 set_poll_closed: false,
+                append_recurring_task: false,
             });
             return Ok(());
         }
@@ -2208,7 +2356,56 @@ pub(crate) fn combine_write(
                 replace_table: false,
                 append_comment: true,
                 set_poll_closed: false,
+                append_recurring_task: false,
             });
+            return Ok(());
+        }
+        PlannedTarget::RecurringTaskAppend { block, location } => {
+            if combined.appended_entries.len() >= MAX_MEMBERS {
+                return Err(format!(
+                    "'{}' cannot add more than {MAX_MEMBERS} tasks in one run",
+                    automation.location_label(&location)
+                ));
+            }
+            let task = crate::recurring::validate_recurring_task_append(&value)
+                .map_err(|error| format!("'{}' {error}", automation.location_label(&location)))?;
+            combined.appended_entries.push(Write {
+                document: None,
+                block: Some(block),
+                property: String::new(),
+                value: Some(task),
+                append_entry: false,
+                replace_checklist: false,
+                replace_table: false,
+                append_comment: false,
+                set_poll_closed: false,
+                append_recurring_task: true,
+            });
+            return Ok(());
+        }
+        PlannedTarget::RecurringTaskField {
+            block,
+            field,
+            location,
+        } => {
+            let whole = Location::field(block, field.clone());
+            let current = combined
+                .working
+                .get(&whole)
+                .cloned()
+                .unwrap_or_else(|| stored.get(&whole).cloned());
+            let (_, normalized) = crate::recurring::validate_recurring_task_field_write(
+                &field,
+                &value,
+                current.as_ref(),
+                append,
+            )
+            .map_err(|error| format!("'{}' {error}", automation.location_label(&location)))?;
+            if combined.ordered.insert(whole.clone()) {
+                combined.order.push(whole.clone());
+            }
+            touched.insert(whole.clone());
+            combined.working.insert(whole, Some(normalized));
             return Ok(());
         }
         PlannedTarget::PollClosed { block, location } => {
@@ -2234,6 +2431,17 @@ pub(crate) fn combine_write(
             return Ok(());
         }
         PlannedTarget::Slot(slot) => slot,
+    };
+    let value = if !append
+        && slot.is_entry_field()
+        && slot.name.trim() == "label"
+        && let Value::String(ref text) = value
+        && let Some(marked) = engine::rich_template_for(text)
+        && let Some(xml) = engine::template_to_richtext_xml(&marked)
+    {
+        Value::String(xml)
+    } else {
+        value
     };
     let location = slot.location();
     let whole = location.whole();

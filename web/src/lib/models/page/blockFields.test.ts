@@ -17,6 +17,7 @@ import { MAX_COMMENTS_TITLE_LENGTH } from './comments'
 import { EMBED_MAX_HEIGHT, EMBED_MIN_HEIGHT } from './embed'
 import { MAX_MATH_LATEX_LENGTH } from './math'
 import { PROPERTY_TYPE_OPTIONS } from './properties'
+import { MAX_RECURRING_TITLE_LENGTH } from './recurring'
 import type { CoreBlock } from '@/lib/models/types'
 
 const VALUES_PER_FIELD = 500
@@ -36,6 +37,7 @@ const KNOWN_BLOCK_TYPES = [
   'math',
   'embed',
   'comments',
+  'recurring',
 ] as const
 
 const BLOCK_TYPES: readonly string[] = [
@@ -194,6 +196,21 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
         expect(Array.from(comments.title as string).length).toBeLessThanOrEqual(
           MAX_COMMENTS_TITLE_LENGTH,
         )
+      }
+      return
+    }
+    case 'recurring': {
+      if (!isRecord(stored)) {
+        expect(shown).toBeUndefined()
+        return
+      }
+      expect(isRecord(shown)).toBe(true)
+      const recurring = shown as Record<string, unknown>
+      if ('title' in recurring) {
+        expect(isName(recurring.title)).toBe(true)
+        expect(
+          Array.from(recurring.title as string).length,
+        ).toBeLessThanOrEqual(MAX_RECURRING_TITLE_LENGTH)
       }
       return
     }

@@ -113,6 +113,7 @@ impl ValueType {
 }
 pub const ENTRY_FIELDS: [&str; 3] = ["checked", "label", "indent"];
 pub const MAX_COMMENT_BODY_CHARS: usize = 4_000;
+pub const MAX_COMMENT_HTML_CHARS: usize = 32_000;
 pub const COMMENT_SLOT_FIELDS: [&str; 13] = [
     "_comment_id",
     "author",
@@ -140,6 +141,34 @@ pub const POLL_SLOT_FIELDS: [&str; 8] = [
     "options",
 ];
 pub const POLL_WRITABLE_FIELDS: [&str; 1] = ["closed"];
+pub const RECURRING_TASK_SLOT_FIELDS: [&str; 17] = [
+    "_task_id",
+    "_recurring_block_id",
+    "title",
+    "status",
+    "assignee",
+    "next_assignee",
+    "due_at",
+    "completed_count",
+    "last_completed_by",
+    "last_completed_at",
+    "schedule",
+    "schedule_mode",
+    "rotation_mode",
+    "pool_mode",
+    "assignees",
+    "rotate_after",
+    "history",
+];
+pub const RECURRING_TASK_WRITABLE_FIELDS: [&str; 7] = [
+    "title",
+    "schedule",
+    "schedule_mode",
+    "rotation_mode",
+    "pool_mode",
+    "assignees",
+    "rotate_after",
+];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockEventKind {
@@ -154,6 +183,7 @@ pub enum BlockEventKind {
     VoteAdded,
     VoteRemoved,
     Closed,
+    TaskCompleted,
 }
 
 impl BlockEventKind {
@@ -171,6 +201,7 @@ impl BlockEventKind {
             Self::VoteAdded => "vote_added",
             Self::VoteRemoved => "vote_removed",
             Self::Closed => "closed",
+            Self::TaskCompleted => "task_completed",
         }
     }
     #[must_use]
@@ -187,6 +218,7 @@ impl BlockEventKind {
             "vote_added" => Some(Self::VoteAdded),
             "vote_removed" => Some(Self::VoteRemoved),
             "closed" => Some(Self::Closed),
+            "task_completed" => Some(Self::TaskCompleted),
             _ => None,
         }
     }
@@ -209,6 +241,10 @@ impl BlockEventKind {
         matches!(self, Self::VoteAdded | Self::VoteRemoved | Self::Closed)
     }
     #[must_use]
+    pub const fn is_recurring_event(self) -> bool {
+        matches!(self, Self::TaskCompleted)
+    }
+    #[must_use]
     pub const fn display_label(self) -> &'static str {
         match self {
             Self::CommentAdded => "comment added",
@@ -222,6 +258,7 @@ impl BlockEventKind {
             Self::VoteAdded => "vote added",
             Self::VoteRemoved => "vote removed",
             Self::Closed => "closed",
+            Self::TaskCompleted => "task completed",
         }
     }
     #[must_use]
@@ -272,9 +309,51 @@ impl BlockEventKind {
                 fields.insert("voter_count".to_owned(), Type::Integer);
             }
             Self::Closed => return poll_deadline_payload_type(),
+            Self::TaskCompleted => {
+                fields.insert("kind".to_owned(), Type::String);
+                fields.insert("block_id".to_owned(), Type::String);
+                fields.insert("task_id".to_owned(), Type::String);
+                fields.insert("task_title".to_owned(), Type::String);
+                fields.insert("count".to_owned(), Type::Integer);
+                fields.insert("completed_by".to_owned(), Type::User);
+                fields.insert("completed_at".to_owned(), Type::String);
+                fields.insert("was_assigned_to".to_owned(), Type::User);
+                fields.insert("assignee".to_owned(), Type::User);
+                fields.insert("next_assignee".to_owned(), Type::User);
+                fields.insert("due_at".to_owned(), Type::String);
+                fields.insert("status".to_owned(), Type::String);
+                fields.insert(
+                    "history".to_owned(),
+                    Type::List {
+                        item: Some(Box::new(Type::Dict)),
+                    },
+                );
+            }
         }
         Type::Record { fields }
     }
+}
+#[must_use]
+pub fn recurring_due_payload_type() -> Type {
+    let mut fields = BTreeMap::new();
+    fields.insert("kind".to_owned(), Type::String);
+    fields.insert("block_id".to_owned(), Type::String);
+    fields.insert("task_id".to_owned(), Type::String);
+    fields.insert("task_title".to_owned(), Type::String);
+    fields.insert("assignee".to_owned(), Type::User);
+    fields.insert("next_assignee".to_owned(), Type::User);
+    fields.insert("due_at".to_owned(), Type::String);
+    fields.insert("status".to_owned(), Type::String);
+    fields.insert("completed_count".to_owned(), Type::Integer);
+    fields.insert("last_completed_by".to_owned(), Type::User);
+    fields.insert("last_completed_at".to_owned(), Type::String);
+    fields.insert(
+        "history".to_owned(),
+        Type::List {
+            item: Some(Box::new(Type::Dict)),
+        },
+    );
+    Type::Record { fields }
 }
 #[must_use]
 pub fn poll_deadline_payload_type() -> Type {
@@ -350,7 +429,8 @@ impl Slot {
             && !self.typed
             && (ENTRY_FIELDS.contains(&name)
                 || COMMENT_SLOT_FIELDS.contains(&name)
-                || POLL_SLOT_FIELDS.contains(&name))
+                || POLL_SLOT_FIELDS.contains(&name)
+                || RECURRING_TASK_SLOT_FIELDS.contains(&name))
     }
     #[must_use]
     pub fn is_typed_cell(&self) -> bool {
@@ -530,6 +610,8 @@ impl Automation {
                             "Checklist"
                         } else if handle.is_comments_in_page() {
                             "Comments"
+                        } else if handle.is_recurring_in_page() {
+                            "Recurring tasks"
                         } else if handle.is_table_in_page() {
                             "Table"
                         } else {
@@ -782,6 +864,74 @@ impl Handle {
                 && POLL_WRITABLE_FIELDS.contains(&name.trim())
         )
     }
+    #[must_use]
+    pub fn is_recurring_in_page(&self) -> bool {
+        matches!(self, Self::List { in_page: true, .. } if self.source_kind() == Some("recurring"))
+    }
+    #[must_use]
+    pub fn recurring_block(&self) -> Option<&str> {
+        if !self.is_recurring_in_page() {
+            return None;
+        }
+        match self {
+            Self::List { block, .. } => {
+                let id = block.trim();
+                (!id.is_empty()).then_some(id)
+            }
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub fn is_recurring_task_in_page(&self) -> bool {
+        matches!(self, Self::Object { .. } if self.source_kind() == Some("recurring_task"))
+    }
+    #[must_use]
+    pub fn is_recurring_task_field_in_page(&self) -> bool {
+        matches!(self, Self::Property { block: Some(_), .. } if self.source_kind() == Some("recurring_task_field"))
+    }
+    #[must_use]
+    pub fn is_writable_recurring_task_field(&self) -> bool {
+        matches!(
+            self,
+            Self::Property {
+                name,
+                block: Some(_),
+                ..
+            } if self.source_kind() == Some("recurring_task_field")
+                && RECURRING_TASK_WRITABLE_FIELDS.contains(&name.trim())
+        )
+    }
+    #[must_use]
+    pub fn recurring_task_block(&self) -> Option<&str> {
+        match self {
+            Self::Object { fields, source } if self.source_kind() == Some("recurring_task") => {
+                source
+                    .as_ref()
+                    .and_then(|s| s.get("block"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        fields
+                            .values()
+                            .find_map(|slot| slot.block.as_deref().map(str::trim))
+                            .filter(|id| !id.is_empty())
+                    })
+            }
+            Self::Property {
+                block: Some(block), ..
+            } if self.source_kind() == Some("recurring_task_field") => {
+                let id = block.trim();
+                (!id.is_empty()).then_some(id)
+            }
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub fn recurring_target_block(&self) -> Option<&str> {
+        self.recurring_block()
+            .or_else(|| self.recurring_task_block())
+    }
 }
 #[must_use]
 pub fn split_path(path: &str) -> (&str, Option<&str>) {
@@ -875,6 +1025,10 @@ pub enum Trigger {
         handle: String,
         block: String,
     },
+    RecurringDue {
+        handle: String,
+        block: String,
+    },
 }
 
 impl Trigger {
@@ -882,7 +1036,10 @@ impl Trigger {
     pub const fn runs_on_device(&self) -> bool {
         !matches!(
             self,
-            Self::Schedule(_) | Self::Plugin { .. } | Self::PollDeadline { .. }
+            Self::Schedule(_)
+                | Self::Plugin { .. }
+                | Self::PollDeadline { .. }
+                | Self::RecurringDue { .. }
         )
     }
 }

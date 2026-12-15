@@ -4,6 +4,7 @@
   import EmbedBlock from "@/lib/components/blocks/EmbedBlock.svelte";
   import MathBlock from "@/lib/components/blocks/MathBlock.svelte";
   import PollBlock from "@/lib/components/blocks/PollBlock.svelte";
+  import RecurringTasksBlock from "@/lib/components/blocks/RecurringTasksBlock.svelte";
   import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import FileBlock from "@/lib/components/media/FileBlock.svelte";
@@ -25,10 +26,15 @@
   import { opaqueBlockSelection } from "@/lib/editor/blockSelection";
   import type { ChecklistClipboardEntry } from "@/lib/editor/checklistClipboard";
   import type {
+    SchedulePreview,
+    ScheduleTrigger,
+  } from "@/lib/models/automations/automations";
+  import type {
     ColumnId,
     DocumentId,
     SectionId,
     TableRowKey,
+    UserId,
   } from "@/lib/models/ids";
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import type {
@@ -53,6 +59,11 @@
     PollBlockConfig,
     PollOptionState,
   } from "@/lib/models/page/poll";
+  import type {
+    RecurringTaskInput,
+    RecurringTaskState,
+    ScheduleNextOccurrenceFn,
+  } from "@/lib/models/page/recurring";
   import type { PageReference } from "@/lib/models/page/references";
   import type {
     PageSectionEntry,
@@ -149,6 +160,11 @@
       axis?: ArrowAxis,
     ) => void;
     leaveViewedText?: (
+      sectionId: string,
+      direction: -1 | 1,
+      axis: ArrowAxis,
+    ) => void;
+    leaveRecurringSection?: (
       sectionId: string,
       direction: -1 | 1,
       axis: ArrowAxis,
@@ -294,6 +310,32 @@
       sectionId: SectionId,
       next: CommentsBlockConfig,
     ) => unknown;
+    recurringTasksFor?: (sectionId: string) => readonly RecurringTaskState[];
+    recurringWritableUserIds?: readonly UserId[] | null;
+    nextRecurringOccurrence?: ScheduleNextOccurrenceFn;
+    previewRecurringSchedule?: (trigger: ScheduleTrigger) => SchedulePreview;
+    onAddRecurringTask?: (
+      sectionId: SectionId,
+      input: RecurringTaskInput,
+    ) => unknown;
+    onUpdateRecurringTask?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+      input: RecurringTaskInput,
+    ) => unknown;
+    onRemoveRecurringTask?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+    ) => unknown;
+    onCompleteRecurringTask?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+    ) => unknown;
+    onUndoRecurringCompletion?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+      completionId: SectionId,
+    ) => unknown;
     pressImageBlock: (event: MouseEvent, sectionId: string) => void;
     clickImageBlock: (event: MouseEvent, sectionId: string) => void;
     selectWholeBlock: (sectionId: string, focus: HTMLElement) => void;
@@ -364,6 +406,7 @@
     endChecklistDrag,
     focusAdjacentChecklistEntry,
     leaveViewedText,
+    leaveRecurringSection,
     handleChecklistDraftEnter,
     navigateChecklistDraft,
     backspaceEmptyChecklistEntry,
@@ -426,6 +469,15 @@
     onToggleCommentReaction,
     onDeleteComment,
     onUpdateCommentsConfig,
+    recurringTasksFor,
+    recurringWritableUserIds,
+    nextRecurringOccurrence,
+    previewRecurringSchedule,
+    onAddRecurringTask,
+    onUpdateRecurringTask,
+    onRemoveRecurringTask,
+    onCompleteRecurringTask,
+    onUndoRecurringCompletion,
     pressImageBlock,
     clickImageBlock,
     selectWholeBlock,
@@ -1311,6 +1363,71 @@
             ? (next) => onUpdateCommentsConfig(section.id, next)
             : undefined}
           onOpenUser={openUserProfile}
+        />
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, "failed")}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === "recurring"}
+  <section
+    class="block recurring-section page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <RecurringTasksBlock
+          tasks={recurringTasksFor?.(section.id) ?? []}
+          canWrite={pageCanWrite && !pageReorderMode}
+          currentUserId={currentUserSummary?.id ?? null}
+          users={userDirectory}
+          writableUserIds={recurringWritableUserIds}
+          nextOccurrence={nextRecurringOccurrence}
+          previewSchedule={previewRecurringSchedule}
+          onAddTask={onAddRecurringTask
+            ? (input) => onAddRecurringTask(section.id, input)
+            : undefined}
+          onUpdateTask={onUpdateRecurringTask
+            ? (taskId, input) => onUpdateRecurringTask(section.id, taskId, input)
+            : undefined}
+          onRemoveTask={onRemoveRecurringTask
+            ? (taskId) => onRemoveRecurringTask(section.id, taskId)
+            : undefined}
+          onCompleteTask={onCompleteRecurringTask
+            ? (taskId) => onCompleteRecurringTask(section.id, taskId)
+            : undefined}
+          onUndoCompletion={onUndoRecurringCompletion
+            ? (taskId, completionId) =>
+                onUndoRecurringCompletion(section.id, taskId, completionId)
+            : undefined}
+          onOpenUser={openUserProfile}
+          onNavigate={leaveRecurringSection
+            ? (direction, axis) =>
+                leaveRecurringSection(section.id, direction, axis)
+            : undefined}
         />
       </div>
       {#snippet failed()}

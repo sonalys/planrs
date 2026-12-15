@@ -465,7 +465,7 @@ function decompileSingleEvent(
   }
 
   const blockEvMatch =
-    /^([\s\S]+)\.(comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline)$/.exec(
+    /^([\s\S]+)\.(comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline|task_completed|task_due)$/.exec(
       s,
     )
   if (blockEvMatch && isBlockTriggerEvent(blockEvMatch[2])) {

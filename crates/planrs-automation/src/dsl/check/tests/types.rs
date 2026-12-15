@@ -416,27 +416,21 @@ fn templates_are_text_and_their_parts_are_checked() {
     );
     assert_eq!(clean("\"a ${nope}\""), Type::String);
     assert!(checked("\"a ${nope}\" == status").diagnostics.is_empty());
-    for (expression, part, message) in [
-        (
-            "`by ${user}`",
-            "user",
-            "This writes the user's id, not their name",
-        ),
-        (
-            "`see ${page}`",
-            "page",
+    assert_eq!(clean("`by ${user}`"), Type::String);
+    let page_template = "`see ${page}`";
+    let found = checked(page_template);
+    assert_eq!(found.ty, Type::String);
+    let (from, to) = span(page_template, "page");
+    assert_eq!(
+        found.diagnostics,
+        [diagnostic(
+            from,
+            to,
+            Severity::Warning,
             "This writes the page's id, not its title",
-        ),
-    ] {
-        let found = checked(expression);
-        assert_eq!(found.ty, Type::String);
-        let (from, to) = span(expression, part);
-        assert_eq!(
-            found.diagnostics,
-            [diagnostic(from, to, Severity::Warning, message)],
-            "{expression}"
-        );
-    }
+        )],
+        "{page_template}"
+    );
     for (expression, part, ty) in [
         ("`😀 ${tags}`", "tags", "[]text"),
         ("`${task} and ${status}`", "task", "an object"),

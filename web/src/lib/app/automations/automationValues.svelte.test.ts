@@ -722,4 +722,149 @@ describe('the page values an automation may use', () => {
       attrs: { block: pollId, field: 'closed' },
     })
   })
+
+  it('exposes recurring blocks, child tasks, and live task state fields as variables', () => {
+    const recurringId = newSectionId()
+    const taskId = newSectionId()
+    const compId = newSectionId()
+    const aliceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const bobId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+    openPage(
+      [
+        {
+          id: recurringId,
+          type: 'recurring',
+          recurring: { title: 'Cat Care' },
+        },
+      ],
+      {
+        [recurringId]: [
+          {
+            id: taskId,
+            type: 'recurring_task',
+            parent: recurringId,
+            title: 'Clean cat bowl',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'fixed',
+            rotationMode: 'rotate',
+            poolMode: 'include',
+            assignees: [aliceId, bobId],
+            rotateAfter: 1,
+            rotationSeed: 1,
+            createdAt: '2026-12-15T08:00:00.000Z',
+          },
+        ],
+        [taskId]: [
+          {
+            id: compId,
+            type: 'recurring_completion',
+            parent: taskId,
+            count: 1,
+            completedBy: aliceId,
+            completedAt: '2026-12-15T09:05:00.000Z',
+            scheduledFor: '2026-12-15T09:00:00.000Z',
+          },
+        ],
+      },
+    )
+
+    const variables = pageVariables()
+    const recurringNode = nodesAt(variables, []).find(
+      (node) => node.label === 'Recurring tasks: Cat Care',
+    )
+    expect(recurringNode?.variable?.handle).toMatchObject({
+      kind: 'list',
+      block: recurringId,
+      in_page: true,
+      source: {
+        kind: 'recurring',
+        label: 'Cat Care',
+        block: recurringId,
+      },
+    })
+    expect(recurringNode?.variable?.place).toEqual({ block: recurringId })
+    if (recurringNode?.variable?.handle.kind !== 'list') {
+      throw new Error('expected recurring list handle')
+    }
+    expect(listMembers(recurringNode.variable.handle)).toHaveLength(1)
+
+    const taskNodes = nodesAt(variables, ['Recurring tasks: Cat Care'])
+    expect(taskNodes.map((n) => n.label)).toEqual(['Clean cat bowl'])
+    expect(taskNodes[0]?.variable?.handle).toMatchObject({
+      kind: 'object',
+      source: {
+        kind: 'recurring_task',
+        label: 'Cat Care › Clean cat bowl',
+        block: taskId,
+      },
+    })
+    expect(taskNodes[0]?.variable?.place).toEqual({
+      block: recurringId,
+      entry: taskId,
+    })
+
+    const taskFieldNodes = nodesAt(variables, [
+      'Recurring tasks: Cat Care',
+      'Clean cat bowl',
+    ])
+    const assigneeField = taskFieldNodes.find((n) => n.label === 'Assignee')
+    expect(assigneeField?.variable?.value).toBe(bobId)
+    expect(assigneeField?.variable?.place).toEqual({
+      block: recurringId,
+      entry: taskId,
+      field: 'assignee',
+    })
+    const completedCountField = taskFieldNodes.find(
+      (n) => n.label === 'Completed count',
+    )
+    expect(completedCountField?.variable?.value).toBe('1')
+    const historyField = taskFieldNodes.find((n) => n.label === 'History')
+    expect(historyField?.variable?.value).toBe('1 completion')
+    expect(historyField?.variable?.place).toEqual({
+      block: recurringId,
+      entry: taskId,
+      field: 'history',
+    })
+    const scheduleField = taskFieldNodes.find((n) => n.label === 'Schedule')
+    expect(scheduleField?.variable?.value).toBe('every 60m')
+    const assigneesField = taskFieldNodes.find((n) => n.label === 'Assignees')
+    expect(assigneesField?.variable?.value).toBe('2 members')
+    const poolModeField = taskFieldNodes.find((n) => n.label === 'Pool mode')
+    expect(poolModeField?.variable?.value).toBe('include')
+
+    const expr = pageExpressionValues()
+    expect(
+      expr.values.find((v) => v.attrs.block === recurringId && !v.attrs.field),
+    ).toMatchObject({
+      node: 'value',
+      type: 'recurring',
+      attrs: { block: recurringId },
+    })
+    expect(
+      expr.values.find((v) => v.attrs.block === taskId && !v.attrs.field),
+    ).toMatchObject({
+      node: 'value',
+      type: 'recurring_task',
+      attrs: { block: taskId },
+    })
+    expect(
+      expr.values.find(
+        (v) => v.attrs.block === taskId && v.attrs.field === 'assignee',
+      ),
+    ).toMatchObject({
+      node: 'value',
+      type: 'user',
+      attrs: { block: taskId, field: 'assignee' },
+    })
+    expect(
+      expr.values.find(
+        (v) => v.attrs.block === taskId && v.attrs.field === 'history',
+      ),
+    ).toMatchObject({
+      node: 'value',
+      type: 'list',
+      attrs: { block: taskId, field: 'history' },
+    })
+  })
 })

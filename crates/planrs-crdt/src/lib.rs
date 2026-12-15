@@ -16,6 +16,7 @@ mod blocks;
 mod labels;
 mod property_ids;
 mod property_schema;
+mod recurring;
 mod registers;
 mod rich_text_bridge;
 mod search_text;
@@ -39,6 +40,10 @@ pub use property_ids::{
     created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
 };
 pub use property_schema::PROPERTY_SCHEMA_ROOT;
+pub use recurring::{
+    RECURRING_COMPLETION_BLOCK_TYPE, RECURRING_TASK_BLOCK_TYPE, RecurringCompletion,
+    resolve_recurring_completions,
+};
 pub use registers::{
     COMMENTERS_ROOT, MAX_REFERENCES, MENTIONS_ROOT, REFERENCES_ROOT, ReferenceNeed,
 };
@@ -143,6 +148,8 @@ pub struct CrdtDocument {
     automation_page: Option<String>,
     automation_actor: Option<String>,
     automation_labels: BTreeMap<String, String>,
+    automation_users: BTreeMap<String, String>,
+    document_writers: Option<Vec<String>>,
     entries_view: Option<EntriesView>,
     structure_changed: Arc<AtomicBool>,
     shape_cache: Mutex<Option<ObjectShape>>,
@@ -236,6 +243,14 @@ impl CrdtDocument {
             let observed_block_order = page_blocks_changed.clone();
             page_block_order.observe_deep("page_block_order_changed", move |_txn, _events| {
                 observed_block_order.store(true, Ordering::Relaxed);
+            });
+            let observed_block_parents = page_blocks_changed.clone();
+            block_parents.observe_deep("block_parents_changed", move |_txn, _events| {
+                observed_block_parents.store(true, Ordering::Relaxed);
+            });
+            let observed_fields = page_blocks_changed.clone();
+            fields.observe_deep("fields_changed", move |_txn, _events| {
+                observed_fields.store(true, Ordering::Relaxed);
             });
         }
         let automation_traces = doc.get_or_insert_map(AUTOMATION_TRACES_ROOT);
@@ -495,6 +510,8 @@ impl CrdtDocument {
             automation_page: None,
             automation_actor: None,
             automation_labels: BTreeMap::new(),
+            automation_users: BTreeMap::new(),
+            document_writers: None,
             doc,
             shape,
             sections,

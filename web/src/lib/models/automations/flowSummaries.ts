@@ -227,6 +227,8 @@ export function nodeSummary(
             vote_removed: 'vote removed',
             closed: 'closed',
             deadline: 'deadline reached',
+            task_completed: 'task completed',
+            task_due: 'task due',
           }
           const evLabel = Object.hasOwn(eventLabels, e.event)
             ? eventLabels[e.event]

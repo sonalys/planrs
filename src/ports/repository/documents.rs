@@ -294,6 +294,11 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         limit: i64,
     ) -> RepositoryResult<Vec<DuePollDeadline>>;
+    async fn claim_due_recurring_tasks(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueRecurringTask>>;
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64>;
     async fn run_scheduled_automation(
         &self,
@@ -341,6 +346,19 @@ pub trait DocumentRepository: Sync + Send {
         block_id: &str,
         deadline_iso: &str,
         expected_source: Option<(DocumentId, &str)>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>>;
+    #[allow(clippy::too_many_arguments)]
+    async fn run_recurring_due_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        trigger_block_id: &str,
+        task_id: &str,
+        expected_due_at: DateTime<Utc>,
+        writers: Option<&[String]>,
         actor_id: UserId,
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
@@ -422,6 +440,21 @@ pub struct PollDeadlineCandidate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectedRecurringDue {
+    pub trigger_block_id: String,
+    pub task_id: String,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueRecurringTask {
+    pub due: DueAutomation,
+    pub trigger_block_id: String,
+    pub task_id: String,
+    pub due_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledAutomation {
     pub id: String,
     pub definition: Value,
@@ -429,6 +462,7 @@ pub struct ScheduledAutomation {
     pub plugin_triggers: Vec<String>,
     pub plugin_trigger_subscriptions: Vec<String>,
     pub poll_deadlines: Vec<ProjectedPollDeadline>,
+    pub recurring_dues: Vec<ProjectedRecurringDue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,6 +498,8 @@ pub struct AutomationSchedule {
     pub plugin_triggers: Vec<String>,
     #[serde(skip)]
     pub poll_deadlines: Vec<PollDeadlineCandidate>,
+    #[serde(skip)]
+    pub recurring_dues: Vec<DateTime<Utc>>,
 }
 
 pub use planrs_api::{BlobKindFilter, CollectionFilterGroup, DocumentQueryCursor, QueryOrdering};
