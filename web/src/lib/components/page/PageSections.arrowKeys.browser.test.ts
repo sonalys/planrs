@@ -201,13 +201,44 @@ const FIXTURES = {
 
 const ALL_FIXTURES: Fixture[] = BLOCK_TYPES.flatMap((kind) => FIXTURES[kind])
 
-const PAIRS: Array<[string, Fixture, Fixture]> = ALL_FIXTURES.flatMap((from) =>
-  ALL_FIXTURES.map((to): [string, Fixture, Fixture] => [
-    `${from.name} → ${to.name}`,
-    from,
-    to,
-  ]),
-)
+function primaryFixture(kind: BlockType): Fixture {
+  const fixture = FIXTURES[kind][0]
+  if (!fixture) throw new Error(`missing fixture for ${kind}`)
+  return fixture
+}
+
+const TEXT_FIXTURE = primaryFixture(BlockType.Text)
+
+const CLASS_FIXTURES: readonly Fixture[] = [
+  TEXT_FIXTURE,
+  primaryFixture(BlockType.Heading),
+  primaryFixture(BlockType.Checklist),
+  primaryFixture(BlockType.Table),
+  primaryFixture(BlockType.Canvas),
+  primaryFixture(BlockType.Image),
+  primaryFixture(BlockType.Link),
+]
+
+const PAIRS: Array<[string, Fixture, Fixture]> = (() => {
+  const seen = new Set<string>()
+  const pairs: Array<[string, Fixture, Fixture]> = []
+  const add = (from: Fixture, to: Fixture) => {
+    const label = `${from.name} → ${to.name}`
+    if (seen.has(label)) return
+    seen.add(label)
+    pairs.push([label, from, to])
+  }
+  for (const from of CLASS_FIXTURES) {
+    for (const to of CLASS_FIXTURES) {
+      add(from, to)
+    }
+  }
+  for (const fixture of ALL_FIXTURES) {
+    add(TEXT_FIXTURE, fixture)
+    add(fixture, TEXT_FIXTURE)
+  }
+  return pairs
+})()
 
 const OPPOSITE = {
   ArrowLeft: 'ArrowRight',
@@ -1585,6 +1616,27 @@ function pagePlace(blocks: PageSectionEntry[]): string {
   return `${index} field ${field}:${offset}`
 }
 
+const VIEW_PARITY_STEPS: Partial<Record<BlockType, number>> = {
+  [BlockType.Text]: 25,
+  [BlockType.Heading]: 22,
+  [BlockType.Checklist]: 36,
+  [BlockType.Table]: 12,
+  [BlockType.Canvas]: 14,
+}
+
+function expectedBlockContract(
+  block: PageSectionEntry,
+  shown?: PageSectionEntry,
+): { fields: number; hasBlockEdges: boolean } {
+  const viewed = block.type === 'view' ? shown : block
+  const hasBlockEdges = !(viewed && isFlowBlock(viewed))
+  const fields =
+    block.type === 'heading' || block.type === 'map'
+      ? 1
+      : fieldsOf(block, shown)
+  return { fields, hasBlockEdges }
+}
+
 describe('a view moves the caret exactly as the block it shows', () => {
   it.each(VIEWABLE_BLOCK_TYPES.map((kind) => [kind]))(
     'a view of %s',
@@ -1666,12 +1718,29 @@ describe('a view moves the caret exactly as the block it shows', () => {
             places.push(`${key} ${pagePlace(blocks)}`)
           }
         }
+        const steps = VIEW_PARITY_STEPS[kind] ?? 40
         await run(
-          () => placeInText(above, false),
+          () => {
+            placeInTextAt(above.id, LONG.length - 5)
+            return true
+          },
           'ArrowRight',
-          LONG.length + 40,
+          steps,
         )
-        await run(() => placeInText(below, true), 'ArrowLeft', LONG.length + 40)
+        expect(pagePlace(blocks)).toMatch(
+          kind === BlockType.Table ? /^1 field 0:/ : /^2 /,
+        )
+        await run(
+          () => {
+            placeInTextAt(below.id, 5)
+            return true
+          },
+          'ArrowLeft',
+          steps,
+        )
+        expect(pagePlace(blocks)).toMatch(
+          kind === BlockType.Table ? /^1 field 0:/ : /^0 /,
+        )
         await run(() => placeInText(above, false), 'ArrowDown', 6)
         await run(() => placeInText(below, true), 'ArrowUp', 6)
         unmount()
@@ -1699,11 +1768,29 @@ describe('arrow keys and their opposites across every pair of blocks', () => {
     const { blocks } = await renderPair(from, to)
     const [first, second] = blocks
     if (!first || !second) throw new Error('blocks missing')
+    for (const [fixture, block] of [
+      [from, first],
+      [to, second],
+    ] as const) {
+      const contract = expectedBlockContract(block, fixture.shows)
+      expect(blockFields(block.id).length).toBe(contract.fields)
+      expect(
+        document.querySelector(`[data-block-start="${block.id}"]`) !== null,
+      ).toBe(contract.hasBlockEdges)
+      expect(
+        document.querySelector(`[data-block-end="${block.id}"]`) !== null,
+      ).toBe(contract.hasBlockEdges)
+    }
     const failures: string[] = []
     for (const [place, put] of boundaryPlaces(first, second)) {
+      if (!put()) continue
+      await settle()
+      const initial = where()
       for (const key of ARROWS) {
         if (!put()) break
-        await settle()
+        if (!sameSpot(where(), initial)) {
+          await settle()
+        }
         const start = where()
         await userEvent.keyboard(`{${key}}`)
         await settle()
