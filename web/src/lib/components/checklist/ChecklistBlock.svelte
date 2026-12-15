@@ -1,6 +1,11 @@
 <script lang="ts">
   import type { ComponentProps } from "svelte";
-  import type { AwarenessBlockSelection } from "@/lib/collab/awareness";
+  import {
+    type AwarenessBlockSelection,
+    SELECTION_FIELD,
+  } from "@/lib/collab/awareness";
+  import { registerSelectionBlockSerializer } from "@/lib/collab/selectionReport";
+  import { loadedRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
   import type {
     ChecklistDraft,
     ChecklistItemState,
@@ -229,10 +234,89 @@
   });
 
   $effect(() => {
+    if (props.supported && props.items.length > 0) {
+      void loadedRichTextEditor();
+    }
+  });
+
+  $effect(() => {
     const element = checklistElement;
     if (!element) return;
-    const handler = (): void =>
+    return registerSelectionBlockSerializer({
+      handles: (holder) =>
+        domPool.handlesPassiveSelectionHolder(holder, element),
+      serialize: (selection) =>
+        domPool.serializePassiveSelection(selection, element),
+    });
+  });
+
+  $effect(() => {
+    let collab: RichTextEditorProps["collaboration"] = null;
+    for (const entry of props.items) {
+      if (entry.foreign) continue;
+      try {
+        const candidate =
+          props.collaborationFor(`checklist:${entry.targetId}`) ?? null;
+        if (candidate?.awareness) {
+          collab = candidate;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+    const awareness = collab?.awareness ?? null;
+    if (!awareness) {
+      domPool.setRemoteActiveSections(new Set());
+      return;
+    }
+    if (collab?.user && !awareness.getLocalState()?.user) {
+      awareness.setLocalStateField("user", collab.user);
+    }
+    const currentAwareness = awareness;
+    let lastKey = "";
+    const syncRemoteActive = () => {
+      const active = new Set<string>();
+      for (const [clientId, state] of currentAwareness.getStates()) {
+        if (clientId === currentAwareness.clientID || !state) continue;
+        const selection = state[SELECTION_FIELD] as
+          | { parts?: Array<{ block?: unknown }> }
+          | undefined;
+        if (Array.isArray(selection?.parts)) {
+          for (const part of selection.parts) {
+            if (
+              typeof part?.block === "string" &&
+              part.block.startsWith("checklist:")
+            ) {
+              active.add(part.block);
+            }
+          }
+        }
+        for (const [field, value] of Object.entries(state)) {
+          if (field.startsWith("cursor:checklist:") && value != null) {
+            active.add(field.slice("cursor:".length));
+          }
+        }
+      }
+      const nextKey = [...active].sort().join("|");
+      if (nextKey === lastKey) return;
+      lastKey = nextKey;
+      domPool.setRemoteActiveSections(active);
+    };
+    syncRemoteActive();
+    currentAwareness.on("change", syncRemoteActive);
+    return () => {
+      currentAwareness.off("change", syncRemoteActive);
+    };
+  });
+
+  $effect(() => {
+    const element = checklistElement;
+    if (!element) return;
+    const handler = (event: Event): void => {
       selectionClipboard.deactivateSelectionBridge(true);
+      domPool.activateRowForEvent(event);
+    };
     element.addEventListener(PLACE_CARET_EVENT, handler, true);
     return () => element.removeEventListener(PLACE_CARET_EVENT, handler, true);
   });
@@ -305,8 +389,14 @@
 </script>
 
 <svelte:window
-  onpointerup={selectionClipboard.deactivateSelectionBridge}
-  onpointercancel={selectionClipboard.deactivateSelectionBridge}
+  onpointerup={(event) => {
+    selectionClipboard.deactivateSelectionBridge(event);
+    domPool.commitPointerUp();
+  }}
+  onpointercancel={(event) => {
+    selectionClipboard.deactivateSelectionBridge(event);
+    domPool.commitPointerUp();
+  }}
 />
 
 {#if props.supported}
@@ -315,10 +405,20 @@
     class:is-dragging={props.dropActive || props.dragKey !== null}
     bind:this={checklistElement}
     contenteditable={selectionBridge ? "true" : undefined}
-    onpointerdowncapture={selectionClipboard.activateSelectionBridge}
+    onpointerdowncapture={(event) => {
+      domPool.notePointerDown(event);
+      selectionClipboard.activateSelectionBridge(event);
+    }}
     onpointermovecapture={selectionClipboard.extendChecklistSelection}
-    onmousedowncapture={selectionClipboard.activateSelectionBridge}
-    onbeforeinput={selectionClipboard.preventUnlabelledInput}
+    onmousedowncapture={(event) => {
+      domPool.notePointerDown(event);
+      selectionClipboard.activateSelectionBridge(event);
+    }}
+    onfocusincapture={(event) => domPool.activateRowForEvent(event)}
+    onbeforeinput={(event) => {
+      domPool.activateRowForEvent(event);
+      selectionClipboard.preventUnlabelledInput(event);
+    }}
   >
     <div class="checklist-editor" bind:this={listRoot}></div>
     {#if props.canWriteSource() && reorderable && !props.draft && props.items.length > 0}

@@ -1,12 +1,5 @@
 <script lang="ts">
-  import { loadedRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
   import type { ComponentProps } from "svelte";
-  import {
-    entryLabels,
-    labelDocElement,
-  } from "@/lib/collab/entryLabels.svelte";
-  import { PARAGRAPH_NODE } from "@/lib/editor/storedNames";
-  import { remoteSelectionRects } from "@/lib/collab/textSelection";
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import type { ChecklistClipboardEntry } from "@/lib/editor/checklistClipboard";
   import type { RichTextSelectionHandle } from "@/lib/editor/richTextSelection";
@@ -16,12 +9,15 @@
   import BlockPlaceholder, {
     reportBlockError,
   } from "@/lib/components/page/BlockPlaceholder.svelte";
+  import ChecklistRowLabel from "./ChecklistRowLabel.svelte";
   import type { ChecklistRowState } from "./checklistRowState.svelte";
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditorComponent>;
 
   interface Props {
     row: ChecklistRowState;
+    onActivate: (key: string) => void;
+    onDeactivate: (key: string) => void;
     onRemove: (item: ChecklistItemState) => void;
     onEnterItem: (item: ChecklistItemState) => "keep" | undefined;
     onBackspaceEmptyItem?: (item: ChecklistItemState) => void;
@@ -48,6 +44,8 @@
 
   let {
     row,
+    onActivate,
+    onDeactivate,
     onRemove,
     onEnterItem,
     onBackspaceEmptyItem,
@@ -57,104 +55,24 @@
     onRegisterSelectionHandle,
   }: Props = $props();
 
-  const RichTextEditor = $derived(loadedRichTextEditor());
-
   const item = $derived(row.item);
-  const selectionKey = $derived(`checklist:${row.item.targetId}`);
-  const rowSelections = $derived(row.remoteSelections[selectionKey] ?? []);
   const editable = $derived(row.canWriteSource && row.itemCanWrite);
-
-  const collaboration = $derived(
-    row.config.collaborationFor(`checklist:${item.targetId}`),
-  );
-  const labelDoc = $derived.by(() => {
-    if (!collaboration) return null;
-    const label = entryLabels(collaboration.doc).label(item.targetId);
-    return label ? labelDocElement(label) : null;
-  });
-  const plainDoc = $derived({
-    type: "doc",
-    content: [
-      {
-        type: PARAGRAPH_NODE,
-        ...(item.label
-          ? { content: [{ type: "text", text: item.label }] }
-          : {}),
-      },
-    ],
-  });
-  const labelCollaboration = $derived(
-    labelDoc && collaboration
-      ? { ...collaboration, fragment: labelDoc, onSchemaBlocked: undefined }
-      : null,
-  );
 </script>
 
 <svelte:boundary
   onerror={(error) => reportBlockError(row.item.targetId, "entry", error)}
 >
-  <div
-    class="check-label-editor"
-    data-focus-key={`checklist:${item.targetId}`}
-    data-selection-key={selectionKey}
-    data-selection-private="true"
-    use:remoteSelectionRects={rowSelections}
-    ondragstartcapture={(event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    }}
-  >
-    {#if RichTextEditor}
-      {#key labelDoc ?? collaboration?.doc ?? null}
-        <RichTextEditor
-          value={item.label}
-          doc={labelCollaboration ? null : plainDoc}
-          collaboration={labelCollaboration}
-          readOnly={!editable || !labelCollaboration}
-          nativeSelection
-          compact
-          inlineOnly
-          singleLine
-          characterNavigation
-          placeholder={row.config.labelName}
-          ariaLabel={row.config.labelName}
-          referenceOptions={row.config.linkOptions}
-          users={row.config.users}
-          groups={row.config.groups}
-          currentUser={row.config.currentUser}
-          referenceValueResolver={row.config.resolveReferenceValue}
-          referencePropertyValueResolver={row.config
-            .resolveReferencePropertyValue}
-          onOpenReference={row.config.openDocumentReference}
-          onOpenUser={row.config.openUser}
-          loadReferenceTarget={row.config.loadReferenceTarget}
-          onError={row.config.onError}
-          referenceValues={row.referenceValues}
-          onreferenceschange={(ids) => onReferencesChange(row.item, ids)}
-          onpastechecklist={(entries) => onPasteEntries(row.item, entries)}
-          onselectionhandle={(handle) =>
-            onRegisterSelectionHandle(row.item.key, handle)}
-          onNavigateSection={(direction, _sectionId, axis) =>
-            axis
-              ? onFocusAdjacent(
-                  row.item,
-                  direction === "previous" ? -1 : 1,
-                  axis,
-                )
-              : onFocusAdjacent(row.item, direction === "previous" ? -1 : 1)}
-          onchange={() => {}}
-          onEnter={() => onEnterItem(row.item)}
-          onBackspaceEmpty={() => {
-            if (!onBackspaceEmptyItem) return false;
-            onBackspaceEmptyItem(row.item);
-            return true;
-          }}
-        />
-      {/key}
-    {:else}
-      <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-    {/if}
-  </div>
+  <ChecklistRowLabel
+    {row}
+    {onActivate}
+    {onDeactivate}
+    {onEnterItem}
+    {onBackspaceEmptyItem}
+    {onReferencesChange}
+    {onPasteEntries}
+    {onFocusAdjacent}
+    {onRegisterSelectionHandle}
+  />
   {#if editable}
     <div class="check-row-actions">
       <button

@@ -3,7 +3,6 @@
     Editor,
     Extension,
     getMarkRange,
-    getSchema,
     type JSONContent,
   } from "@tiptap/core";
   import Collaboration from "@tiptap/extension-collaboration";
@@ -59,7 +58,10 @@
     selectionTouchesReference,
     syncReferenceLabels,
   } from "@/lib/editor/editorReferences";
-  import { editorSchemaExtensions } from "@/lib/editor/editorSchema";
+  import {
+    cachedEditorSchema,
+    editorSchemaExtensions,
+  } from "@/lib/editor/editorSchema";
   import {
     adoptNativeSelection,
     createFlowSyncController,
@@ -165,6 +167,7 @@
     value: string;
 
     doc?: JSONContent | null;
+    mountTarget?: HTMLElement | null;
     placeholder?: string;
     ariaLabel?: string;
     compact?: boolean;
@@ -286,6 +289,7 @@
   let {
     value,
     doc = null,
+    mountTarget = null,
     placeholder = "",
     ariaLabel = "Rich text",
     compact = false,
@@ -350,6 +354,9 @@
   ];
 
   let editorElement = $state<HTMLDivElement | null>(null);
+  function getEditorHost(): HTMLElement | null {
+    return mountTarget ?? editorElement;
+  }
   let rootElement = $state<HTMLDivElement | null>(null);
   let toolbarElement = $state<HTMLDivElement | null>(null);
   let mentionPickerElement = $state<HTMLDivElement | null>(null);
@@ -879,7 +886,7 @@
     const anchor = event.target.closest("a");
     if (
       !(anchor instanceof HTMLAnchorElement) ||
-      !editorElement?.contains(anchor)
+      !getEditorHost()?.contains(anchor)
     ) {
       return;
     }
@@ -944,7 +951,7 @@
     const anchor = target.closest("a");
     if (
       !(anchor instanceof HTMLAnchorElement) ||
-      !editorElement?.contains(anchor)
+      !getEditorHost()?.contains(anchor)
     ) {
       return null;
     }
@@ -1003,18 +1010,24 @@
     onlinkblockadded(placed.id, placed.replaced);
   }
 
-  function mountEditor(host: HTMLDivElement, writable: boolean): () => void {
+  function ownsElement(node: Node | null): boolean {
+    return Boolean(
+      node && (rootElement?.contains(node) || mountTarget?.contains(node)),
+    );
+  }
+
+  function mountEditor(host: HTMLElement, writable: boolean): () => void {
+    const useMount = mountTarget !== null && host === mountTarget;
+    if (useMount) {
+      host.textContent = "";
+      host.className = "";
+    }
     const sharedText = collaboration
       ? (collaboration.fragment ??
         collaboration.doc.getXmlFragment(richTextRoot(collaboration.section)))
       : null;
     const sharedSchema = sharedText
-      ? getSchema(
-          editorSchemaExtensions({
-            flow: flowMode,
-            sectionWidgets: !!sectionContext,
-          }),
-        )
+      ? cachedEditorSchema(flowMode, !!sectionContext)
       : null;
     const sharedMisfit = (
       type: Y.XmlFragment | Y.XmlText,
@@ -1073,7 +1086,9 @@
       return [ext];
     });
     editor = new Editor({
-      element: host,
+      element: useMount
+        ? ({ mount: host } as unknown as HTMLElement)
+        : host,
       editable: !isLocked(),
       enableInputRules: writable,
       enablePasteRules: writable,
@@ -1515,12 +1530,12 @@
         }
         if (!isLocked()) {
           const related = event?.relatedTarget;
-          if (related instanceof Node && rootElement?.contains(related)) {
+          if (related instanceof Node && ownsElement(related)) {
             return;
           }
           queueMicrotask(() => {
             const active = document.activeElement;
-            if (active instanceof Node && rootElement?.contains(active)) return;
+            if (active instanceof Node && ownsElement(active)) return;
             pickers.closeAllPickers();
           });
           bubbleMenu.scheduleToolbarRelease();
@@ -1603,7 +1618,7 @@
       }
       if (
         mention &&
-        editorElement?.contains(mention) &&
+        getEditorHost()?.contains(mention) &&
         !event.metaKey &&
         !event.ctrlKey
       ) {
@@ -1633,7 +1648,7 @@
           return;
         }
       }
-      if (reference && editorElement?.contains(reference) && editor) {
+      if (reference && getEditorHost()?.contains(reference) && editor) {
         const rawDocId = reference.getAttribute("data-doc-ref") ?? "";
         const docId = isDocumentId(rawDocId) ? rawDocId : null;
         if (docId && onOpenReference) {
@@ -1672,7 +1687,7 @@
         }
       }
       const anchor = target?.closest("a");
-      if (!anchor || !editorElement?.contains(anchor)) return;
+      if (!anchor || !getEditorHost()?.contains(anchor)) return;
       const href = anchor.getAttribute("href");
       if (!href) return;
       event.preventDefault();
@@ -1757,6 +1772,7 @@
     host.addEventListener("click", openLink);
     host.addEventListener("planrs-select-all", selectAllContent);
     host.addEventListener(PLACE_CARET_EVENT, placeCaret);
+    if (useMount) host.addEventListener("focusout", handleRootFocusOut);
     if (flowMode && collaboration) {
       const manager = yUndoPluginKey.getState(editor.state)?.undoManager;
       manager?.addToScope(pageBlockTypes(collaboration.doc));
@@ -1775,6 +1791,9 @@
     });
     host.addEventListener("planrs-focus-section", focusSectionListener);
     ready = true;
+    if (useMount && document.activeElement === host && !isLocked()) {
+      toolbarRequested = true;
+    }
     if (flowMode) flowSync.syncHeadingLevelsSignature();
     if (editor) onselectionhandle?.(clipboard.selectionHandle(editor.view));
     reportReferences();
@@ -1840,6 +1859,7 @@
       lastEditorPointer = null;
       host.removeEventListener("planrs-select-all", selectAllContent);
       host.removeEventListener(PLACE_CARET_EVENT, placeCaret);
+      if (useMount) host.removeEventListener("focusout", handleRootFocusOut);
       releaseClipboard();
       host.removeEventListener("planrs-focus-section", focusSectionListener);
       sharedText?.unobserveDeep(checkSharedText);
@@ -1854,6 +1874,10 @@
       pageUndoTimeline.forget(historyOwner);
       editor?.destroy();
       editor = null;
+      if (useMount) {
+        host.className = "rich-text-content";
+        host.removeAttribute("translate");
+      }
     };
   }
 
@@ -1864,7 +1888,7 @@
   });
 
   $effect(() => {
-    const host = editorElement;
+    const host = getEditorHost();
     const writable = writableSession;
     if (!host) return;
     return untrack(() => mountEditor(host, writable));
@@ -1878,8 +1902,8 @@
   });
 
   $effect(() => {
-    if (!ready || !editorElement || locked) return;
-    const host = editorElement;
+    const host = getEditorHost();
+    if (!ready || !host || locked) return;
     return untrack(() => {
       host.addEventListener(
         "pointerdown",
@@ -2024,7 +2048,7 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (rootElement?.contains(target)) return;
+      if (ownsElement(target)) return;
       pickers.closeReferencePicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2037,7 +2061,7 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (rootElement?.contains(target)) return;
+      if (ownsElement(target)) return;
       pickers.closeMentionPicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2058,7 +2082,7 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (rootElement?.contains(target)) return;
+      if (ownsElement(target)) return;
       pickers.closeSlashPicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2077,7 +2101,7 @@
   function handleRootFocusOut(event: FocusEvent): void {
     if (isLocked()) return;
     const next = event.relatedTarget;
-    if (next instanceof Element && rootElement?.contains(next)) return;
+    if (next instanceof Element && ownsElement(next)) return;
     if (next instanceof Element && toolbarElement?.contains(next)) return;
     if (
       next === null &&
@@ -2087,7 +2111,7 @@
     ) {
       queueMicrotask(() => {
         const active = document.activeElement;
-        if (active instanceof Element && rootElement?.contains(active)) return;
+        if (active instanceof Element && ownsElement(active)) return;
         if (active instanceof Element && toolbarElement?.contains(active))
           return;
         pickers.closeAllPickers();
@@ -2148,10 +2172,11 @@
 {/if}
 
 <div
-  class="rich-text-section"
-  class:compact
-  class:inline-only={inlineOnly}
-  class:read-only={readOnly}
+  class={mountTarget ? "rich-text-overlay-host" : "rich-text-section"}
+  class:compact={!mountTarget && compact}
+  class:inline-only={!mountTarget && inlineOnly}
+  class:read-only={!mountTarget && readOnly}
+  style:display={mountTarget ? "contents" : undefined}
   bind:this={rootElement}
   onfocusout={handleRootFocusOut}
 >
@@ -2503,7 +2528,9 @@
       {/if}
     </div>
   {/if}
-  <div class="rich-text-editor" bind:this={editorElement}></div>
+  {#if !mountTarget}
+    <div class="rich-text-editor" bind:this={editorElement}></div>
+  {/if}
   {#if schemaBlocked}
         <p class="rich-text-schema-note" id={schemaNoteId}>
       {schemaBlockUnknown

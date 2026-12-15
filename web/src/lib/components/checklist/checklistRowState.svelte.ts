@@ -29,6 +29,8 @@ export interface ChecklistRowInitial {
   index: number
   canWriteSource: boolean
   itemCanWrite: boolean
+  active: boolean
+  remoteActive: boolean
   dragKey: string | null
   drop: { index: number } | null
   dropActive: boolean
@@ -43,6 +45,8 @@ export class ChecklistRowState {
   index: number
   canWriteSource: boolean
   itemCanWrite: boolean
+  active: boolean
+  remoteActive: boolean
   dragKey: string | null
   drop: { index: number } | null
   dropActive: boolean
@@ -56,6 +60,8 @@ export class ChecklistRowState {
     this.index = $state.raw(initial.index)
     this.canWriteSource = $state.raw(initial.canWriteSource)
     this.itemCanWrite = $state.raw(initial.itemCanWrite)
+    this.active = $state.raw(initial.active)
+    this.remoteActive = $state.raw(initial.remoteActive)
     this.dragKey = $state.raw(initial.dragKey)
     this.drop = $state.raw(initial.drop)
     this.dropActive = $state.raw(initial.dropActive)

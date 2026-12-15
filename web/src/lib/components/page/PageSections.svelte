@@ -5,6 +5,7 @@
   import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { PAGE_BODY_ROOT } from "@/lib/collab/pageBody";
   import type ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
+  import { loadRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
   import type LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
   import type LocalTableView from "@/lib/components/table/LocalTableView.svelte";
   import type TableBlock from "@/lib/components/table/TableBlock.svelte";
@@ -1204,9 +1205,9 @@
     aria-label="Page text"
   >
     <div class="page-block-content">
-      {#await import("@/lib/components/editor/RichTextEditor.svelte")}
+      {#await loadRichTextEditor()}
         <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-      {:then { default: RichTextEditor }}
+      {:then RichTextEditor}
         {@const collaboration = pageBodyCollaboration}
         {#key collaboration?.doc ?? null}
           <RichTextEditor

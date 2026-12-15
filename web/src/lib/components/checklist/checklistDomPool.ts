@@ -1,12 +1,24 @@
-import { mount, unmount, untrack, type ComponentProps } from 'svelte'
-import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
+import { flushSync, mount, unmount, untrack, type ComponentProps } from 'svelte'
+import type {
+  AwarenessBlockSelection,
+  AwarenessSelectionPart,
+} from '@/lib/collab/awareness'
+import { entryLabels, labelDocElement } from '@/lib/collab/entryLabels.svelte'
 import { richTextToPlainText } from '@/lib/editor/richText'
 import type {
   ChecklistDraft,
   ChecklistItemState,
 } from '@/lib/models/page/checklist'
 import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
-import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+import {
+  PLACE_CARET_EVENT,
+  type PlaceCaretDetail,
+  type RichTextSelectionHandle,
+} from '@/lib/editor/richTextSelection'
+import {
+  isReadOnlyField,
+  moveReadOnlyCaret,
+} from '@/lib/navigation/readOnlyCaret'
 import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
 import { checklistListHTML } from '@/lib/editor/checklistList'
 import { MAX_CHECKLIST_INDENT } from '@/lib/models/page/checklistIndent'
@@ -16,6 +28,11 @@ import BlockPlaceholder, {
 } from '@/lib/components/page/BlockPlaceholder.svelte'
 import { reconcileChildren } from '@/lib/utils/reconcileChildren'
 import ChecklistDraftContent from './ChecklistDraftContent.svelte'
+import {
+  domPointAtTextOffset,
+  serializePassiveLabelSelection,
+  textOffsetInContainer,
+} from './checklistLabelPreview'
 import ChecklistRowContent from './ChecklistRowContent.svelte'
 import {
   createChecklistRowState,
@@ -25,6 +42,7 @@ import {
 
 type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
 const DEFERRED_ROW_START_INDEX = 40
+const MAX_WARM_ROWS = 3
 
 interface ChecklistPoolSnapshot {
   items: ChecklistItemState[]
@@ -87,6 +105,19 @@ interface ChecklistDomPool {
     listRoot: HTMLDivElement | null,
     snapshot: ChecklistPoolSnapshot,
   ) => void
+  setActiveRow: (key: string | null) => void
+  setRemoteActiveSections: (sections: ReadonlySet<string>) => void
+  notePointerDown: (event: Event) => void
+  commitPointerUp: () => void
+  activateRowForEvent: (event: Event) => void
+  handlesPassiveSelectionHolder: (
+    holder: HTMLElement,
+    checklistEl: HTMLElement,
+  ) => boolean
+  serializePassiveSelection: (
+    selection: Selection,
+    checklistEl: HTMLElement,
+  ) => AwarenessSelectionPart[]
   syncDraftIndent: (indent: number) => void
   getDraftElement: () => HTMLLIElement | null
   handleChecklistKeydown: (event: KeyboardEvent) => void
@@ -144,6 +175,253 @@ export function createChecklistDomPool(
   let draftInput: HTMLInputElement | null = null
   let draftInstance: unknown = null
   let draftKey: string | null = null
+  const warmRowKeys: string[] = []
+  let pointerDownKey: string | null = null
+  let remoteActiveSections: ReadonlySet<string> = new Set()
+
+  function evictWarmRows(): void {
+    while (warmRowKeys.length > MAX_WARM_ROWS) {
+      let evictIndex = -1
+      for (let i = warmRowKeys.length - 1; i >= 0; i -= 1) {
+        const candidateKey = warmRowKeys[i]
+        if (!candidateKey) continue
+        const rowEl = rowElements.get(candidateKey)
+        const activeEl = document.activeElement
+        if (rowEl && activeEl && rowEl.contains(activeEl)) continue
+        evictIndex = i
+        break
+      }
+      if (evictIndex < 0) break
+      const [evicted] = warmRowKeys.splice(evictIndex, 1)
+      if (!evicted) continue
+      const evictedState = rowStates.get(evicted)
+      if (evictedState && evictedState.active) evictedState.active = false
+    }
+  }
+
+  function setActiveRow(key: string | null): void {
+    if (!key) return
+    const existing = warmRowKeys.indexOf(key)
+    if (existing >= 0) warmRowKeys.splice(existing, 1)
+    warmRowKeys.unshift(key)
+    const nextState = rowStates.get(key)
+    if (nextState && !nextState.active) nextState.active = true
+    evictWarmRows()
+  }
+
+  function setRemoteActiveSections(sections: ReadonlySet<string>): void {
+    remoteActiveSections = sections
+    for (const state of rowStates.values()) {
+      const next = sections.has(`checklist:${state.item.targetId}`)
+      if (state.remoteActive !== next) state.remoteActive = next
+    }
+  }
+
+  function activateRowSync(key: string): void {
+    const state = rowStates.get(key)
+    if (!state || state.active || !itemEditable(state.item)) return
+    try {
+      flushSync(() => {
+        setActiveRow(key)
+      })
+    } catch {
+      setActiveRow(key)
+    }
+  }
+
+  function deactivateRow(_key: string): void {}
+
+  function eventRowContent(event: Event): {
+    contentEl: HTMLElement
+    key: string
+  } | null {
+    const target = event.target
+    const element =
+      target instanceof Element
+        ? target
+        : target instanceof Node
+          ? target.parentElement
+          : null
+    if (!element) return null
+    const contentEl = element.closest<HTMLElement>('.rich-text-content')
+    if (!contentEl) return null
+    const rowEl = contentEl.closest<HTMLElement>('.check-row')
+    if (!rowEl || rowEl.classList.contains('checklist-draft')) return null
+    const key = rowEl.dataset.checklistKey
+    return key ? { contentEl, key } : null
+  }
+
+  function notePointerDown(event: Event): void {
+    const found = eventRowContent(event)
+    if (!found) {
+      pointerDownKey = null
+      return
+    }
+    const state = rowStates.get(found.key)
+    if (state && !state.active && !state.remoteActive && itemEditable(state.item)) {
+      pointerDownKey = found.key
+    } else {
+      pointerDownKey = null
+    }
+  }
+
+  function commitPointerUp(): void {
+    const key = pointerDownKey
+    pointerDownKey = null
+    if (!key) return
+    const state = rowStates.get(key)
+    if (!state || state.active || state.remoteActive || !itemEditable(state.item)) {
+      return
+    }
+    const rowEl = rowElements.get(key)
+    const contentEl = rowEl?.querySelector<HTMLElement>('.rich-text-content')
+    if (!contentEl) return
+    const selection = window.getSelection()
+    if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+      const anchor = selection.anchorNode
+      const focus = selection.focusNode
+      const anchorInside = Boolean(anchor && contentEl.contains(anchor))
+      const focusInside = Boolean(focus && contentEl.contains(focus))
+      if (!anchorInside && !focusInside) return
+      if (anchorInside !== focusInside) {
+        const other = anchorInside ? focus : anchor
+        const otherEl =
+          other instanceof Element ? other : (other?.parentElement ?? null)
+        const otherEditor = otherEl?.closest('.rich-text-content')
+        if (otherEditor?.classList.contains('ProseMirror')) {
+          return
+        }
+        if (anchorInside && otherEl?.closest('.check-label-editor')) {
+          activateRowSync(key)
+          document.dispatchEvent(new CustomEvent('planrs-show-bubble-menu'))
+        }
+        return
+      }
+      activateRowSync(key)
+      return
+    }
+    if (
+      document.activeElement === contentEl ||
+      (selection?.anchorNode && contentEl.contains(selection.anchorNode))
+    ) {
+      activateRowSync(key)
+    }
+  }
+
+  function activateRowForEvent(event: Event): void {
+    const found = eventRowContent(event)
+    if (!found) return
+    const { contentEl, key } = found
+    const state = rowStates.get(key)
+    if (!state || state.active || state.remoteActive) return
+    if (!itemEditable(state.item)) {
+      if (event.type === PLACE_CARET_EVENT && isReadOnlyField(contentEl)) {
+        const detail = (event as CustomEvent<Partial<PlaceCaretDetail>>).detail
+        if (detail?.node && typeof detail.offset === 'number') {
+          const selection = window.getSelection()
+          try {
+            selection?.setBaseAndExtent(
+              detail.node,
+              detail.offset,
+              detail.node,
+              detail.offset,
+            )
+            contentEl.focus({ preventScroll: true })
+            event.stopPropagation()
+            detail.placed = true
+          } catch {}
+        }
+      }
+      return
+    }
+    if (event.type === 'focusin') {
+      if (pointerDownKey === key) return
+      const selection = window.getSelection()
+      if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+        const range = selection.getRangeAt(0)
+        if (
+          !contentEl.contains(range.startContainer) ||
+          !contentEl.contains(range.endContainer)
+        ) {
+          return
+        }
+      }
+    }
+    if (event.type === PLACE_CARET_EVENT) {
+      const detail = (event as CustomEvent<PlaceCaretDetail>).detail
+      const offset = detail
+        ? textOffsetInContainer(contentEl, detail.node, detail.offset)
+        : 0
+      activateRowSync(key)
+      if (detail) {
+        const mapped = domPointAtTextOffset(contentEl, offset)
+        detail.node = mapped.node
+        detail.offset = mapped.offset
+      }
+      return
+    }
+    activateRowSync(key)
+  }
+
+  function passiveLabelTarget(holder: HTMLElement, checklistEl: HTMLElement) {
+    if (!checklistEl.contains(holder) || !holder.matches('.check-label-editor')) {
+      return null
+    }
+    const contentEl = holder.querySelector<HTMLElement>('.rich-text-content')
+    if (!contentEl || contentEl.classList.contains('ProseMirror')) return null
+    const selectionKey = holder.dataset.selectionKey?.trim() ?? ''
+    if (!selectionKey.startsWith('checklist:')) return null
+    const targetId = selectionKey.slice('checklist:'.length)
+    let collab: ReturnType<ChecklistRowConfig['collaborationFor']> = null
+    try {
+      collab = host.rowConfig.collaborationFor(selectionKey)
+    } catch {
+      return null
+    }
+    if (!collab) return null
+    const label = entryLabels(collab.doc).label(targetId)
+    const labelDoc = label ? labelDocElement(label) : null
+    if (!labelDoc) return null
+    return { contentEl, labelDoc, selectionKey }
+  }
+
+  function handlesPassiveSelectionHolder(
+    holder: HTMLElement,
+    checklistEl: HTMLElement,
+  ): boolean {
+    return passiveLabelTarget(holder, checklistEl) !== null
+  }
+
+  function serializePassiveSelection(
+    selection: Selection,
+    checklistEl: HTMLElement,
+  ): AwarenessSelectionPart[] {
+    if (selection.rangeCount === 0) return []
+    const range = selection.getRangeAt(0)
+    const parts: AwarenessSelectionPart[] = []
+    for (const holder of checklistEl.querySelectorAll<HTMLElement>(
+      '.check-label-editor[data-selection-key]',
+    )) {
+      let intersects = false
+      try {
+        intersects = range.intersectsNode(holder)
+      } catch {
+        intersects = false
+      }
+      if (!intersects) continue
+      const target = passiveLabelTarget(holder, checklistEl)
+      if (!target) continue
+      parts.push(
+        ...serializePassiveLabelSelection(
+          target.labelDoc,
+          target.contentEl,
+          range,
+          target.selectionKey,
+        ),
+      )
+    }
+    return parts
+  }
 
   let latest: ChecklistPoolSnapshot = {
     items: [],
@@ -170,6 +448,8 @@ export function createChecklistDomPool(
   function rowProps(item: ChecklistItemState) {
     return {
       row: rowStates.get(item.key) as ChecklistRowState,
+      onActivate: activateRowSync,
+      onDeactivate: deactivateRow,
       onRemove: host.onRemove,
       onEnterItem: host.onEnterItem,
       onBackspaceEmptyItem: host.onBackspaceEmptyItem,
@@ -298,6 +578,8 @@ export function createChecklistDomPool(
         index,
         canWriteSource: latest.canWriteSource,
         itemCanWrite: latest.itemCanWrite(item),
+        active: warmRowKeys.includes(item.key),
+        remoteActive: remoteActiveSections.has(`checklist:${item.targetId}`),
         dragKey: latest.dragKey,
         drop: latest.drop,
         dropActive: latest.dropActive,
@@ -476,6 +758,8 @@ export function createChecklistDomPool(
     if (state.reorderable !== latest.reorderable) {
       state.reorderable = latest.reorderable
     }
+    const remoteActive = remoteActiveSections.has(`checklist:${item.targetId}`)
+    if (state.remoteActive !== remoteActive) state.remoteActive = remoteActive
   }
 
   function refreshRow(
@@ -521,6 +805,9 @@ export function createChecklistDomPool(
   }
 
   function disposeRow(key: string): void {
+    const warmIdx = warmRowKeys.indexOf(key)
+    if (warmIdx >= 0) warmRowKeys.splice(warmIdx, 1)
+    if (pointerDownKey === key) pointerDownKey = null
     const instance = rowInstances.get(key)
     if (instance) {
       void unmount(instance as Parameters<typeof unmount>[0])
@@ -685,6 +972,40 @@ export function createChecklistDomPool(
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return
     }
+    const rawTarget = event.target
+    if (
+      rawTarget instanceof HTMLElement &&
+      !rawTarget.classList.contains('ProseMirror')
+    ) {
+      if (isReadOnlyField(rawTarget)) {
+        const row = rawTarget.closest<HTMLElement>('.check-row')
+        const key = row?.dataset.checklistKey
+        const item = key ? itemForKey(key) : null
+        if (
+          item &&
+          moveReadOnlyCaret(rawTarget, event, (direction, axis) =>
+            host.onFocusAdjacent(item, direction === 'previous' ? -1 : 1, axis),
+          )
+        ) {
+          return
+        }
+      } else {
+        const contentEl = rawTarget.closest<HTMLElement>('.rich-text-content')
+        if (contentEl && !contentEl.classList.contains('ProseMirror')) {
+          const selection = window.getSelection()
+          const crossSelection =
+            selection &&
+            selection.rangeCount > 0 &&
+            !selection.isCollapsed &&
+            (!contentEl.contains(selection.anchorNode) ||
+              !contentEl.contains(selection.focusNode))
+          if (!crossSelection) {
+            pointerDownKey = null
+            activateRowForEvent(event)
+          }
+        }
+      }
+    }
     const isTab =
       event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey
     const isAltIndent =
@@ -822,6 +1143,13 @@ export function createChecklistDomPool(
       }
       untrack(() => syncRows(listRoot))
     },
+    setActiveRow,
+    setRemoteActiveSections,
+    notePointerDown,
+    commitPointerUp,
+    activateRowForEvent,
+    handlesPassiveSelectionHolder,
+    serializePassiveSelection,
     syncDraftIndent(indent: number): void {
       if (draftElement) {
         draftElement.dataset.indent = String(indent)

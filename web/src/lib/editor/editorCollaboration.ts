@@ -736,6 +736,7 @@ function collaborationCursorPlugin(
         }
       }
       awareness.on('change', onAwarenessChange)
+      queueMicrotask(onAwarenessChange)
       return {
         destroy: () => {
           unregister()

@@ -245,26 +245,65 @@ export function holdLabelsInPageHistory(
 
 const relabelled = $state({ count: 0 })
 
+function ancestorLabelId(
+  root: Y.XmlFragment,
+  target: unknown,
+): string | null {
+  let cursor = target as { parent?: unknown } | null
+  while (cursor && cursor !== root) {
+    if (cursor.parent === root) return labelId(cursor)
+    cursor = (cursor.parent as { parent?: unknown } | null) ?? null
+  }
+  return null
+}
+
 class EntryLabels {
   readonly #doc: Y.Doc
+  readonly #contentListeners = new Map<string, Set<() => void>>()
 
   constructor(doc: Y.Doc) {
     this.#doc = doc
     const root = doc.getXmlFragment(LABELS_ROOT)
     root.observeDeep((events) => {
-      const changed = events.some(
-        (event) =>
+      let structural = false
+      const touched = new Set<string>()
+      for (const event of events) {
+        if (
           event.target === root ||
-          (event.target instanceof Y.XmlElement &&
-            event.target.parent === root),
-      )
-      if (changed) relabelled.count += 1
+          (event.target instanceof Y.XmlElement && event.target.parent === root)
+        ) {
+          structural = true
+        }
+        const id = ancestorLabelId(root, event.target)
+        if (id !== null) touched.add(id)
+      }
+      if (structural) relabelled.count += 1
+      for (const id of touched) {
+        const listeners = this.#contentListeners.get(id)
+        if (!listeners) continue
+        for (const listener of [...listeners]) listener()
+      }
     })
   }
 
   label(id: string): Y.XmlElement | null {
     void relabelled.count
     return entryLabelElement(this.#doc, id)
+  }
+
+  onLabelChange(id: string, listener: () => void): () => void {
+    let listeners = this.#contentListeners.get(id)
+    if (!listeners) {
+      listeners = new Set()
+      this.#contentListeners.set(id, listeners)
+    }
+    listeners.add(listener)
+    return () => {
+      const current = this.#contentListeners.get(id)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.#contentListeners.delete(id)
+    }
   }
 }
 

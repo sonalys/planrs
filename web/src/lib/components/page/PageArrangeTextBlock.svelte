@@ -5,6 +5,7 @@
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import type ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import { loadRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import { sectionContent } from '@/lib/editor/sectionContent'
   import type { PageReference } from '@/lib/models/page/references'
@@ -305,9 +306,9 @@
         data-focus-key={section.id}
         data-page-section={section.id}
       >
-        {#await import('@/lib/components/editor/RichTextEditor.svelte')}
+        {#await loadRichTextEditor()}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-        {:then { default: RichTextEditor }}
+        {:then RichTextEditor}
           {@const collabSection =
             collabDoc && !sectionDrafts.value[section.id]
               ? sectionContent(

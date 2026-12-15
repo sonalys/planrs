@@ -52,6 +52,7 @@ export function createEditorBubbleMenuController(
   let revisionBumpQueued = false
   let bubbleFlipAllowed = true
   let bubblePointerDown = false
+  let outsidePointerDown = false
   let bubbleShiftDown = false
 
   const bubbleMenuController: RichTextBubbleMenuController = {
@@ -91,13 +92,20 @@ export function createEditorBubbleMenuController(
     }
     const range = selection.getRangeAt(0)
     if (!selection.anchorNode || !selection.focusNode) return null
-    if (
-      !ownsDOMPosition(selection.anchorNode, viewDOM) ||
-      ownsDOMPosition(selection.focusNode, viewDOM)
-    ) {
-      return null
+    const ownsAnchor = ownsDOMPosition(selection.anchorNode, viewDOM)
+    const ownsFocus = ownsDOMPosition(selection.focusNode, viewDOM)
+    if (ownsAnchor && !ownsFocus) return range
+    if (!ownsAnchor && ownsFocus) {
+      const anchorEl =
+        selection.anchorNode instanceof Element
+          ? selection.anchorNode
+          : selection.anchorNode.parentElement
+      const anchorEditor = anchorEl?.closest('.rich-text-content')
+      if (anchorEditor && !anchorEditor.classList.contains('ProseMirror')) {
+        return range
+      }
     }
-    return range
+    return null
   }
 
   function crossEditorSelectionRect(): DOMRect | null {
@@ -145,6 +153,7 @@ export function createEditorBubbleMenuController(
     if (
       !editable ||
       bubblePointerDown ||
+      outsidePointerDown ||
       bubbleShiftDown ||
       host.isAnyPickerOpen()
     ) {
@@ -239,9 +248,11 @@ export function createEditorBubbleMenuController(
     if (!ownsDOMPosition(target, editor.view.dom)) {
       if (!host.getToolbarElement()?.contains(target)) {
         bubbleMenuController.hide()
+        outsidePointerDown = true
       }
       return
     }
+    outsidePointerDown = false
     bubblePointerDown = true
     bubbleShiftDown = event.shiftKey
     if (!editor.state.selection.empty) bubbleMenuController.hide()
@@ -266,6 +277,7 @@ export function createEditorBubbleMenuController(
   }
 
   const handleBubblePointerUp = (): void => {
+    outsidePointerDown = false
     if (!bubblePointerDown) return
     bubblePointerDown = false
     if (crossEditorSelectionRange()) {
@@ -286,11 +298,13 @@ export function createEditorBubbleMenuController(
   }
 
   const handleBubblePointerCancel = (): void => {
+    outsidePointerDown = false
     bubblePointerDown = false
     scheduleToolbarRelease()
   }
 
   const handleBubbleWindowBlur = (): void => {
+    outsidePointerDown = false
     bubblePointerDown = false
     bubbleShiftDown = false
     scheduleToolbarRelease()
@@ -485,6 +499,7 @@ export function createEditorBubbleMenuController(
   }
 
   function resetOnUnmount(): void {
+    outsidePointerDown = false
     bubblePointerDown = false
     bubbleShiftDown = false
     bubblePluginAttached = false
