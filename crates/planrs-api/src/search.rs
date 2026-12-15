@@ -1090,10 +1090,9 @@ impl DocumentSearchScorer {
                 )
             };
             let body_marker_match = (!self.body_lower.is_empty()
-                && query
-                    .token_marker_alts
-                    .get(idx)
-                    .is_some_and(|alts| alts.iter().any(|marker| self.body_lower.contains(marker))))
+                && query.token_marker_alts.get(idx).is_some_and(|alts| {
+                    alts.iter().any(|marker| self.body_lower.contains(marker))
+                }))
             .then_some(95);
             let body_match = match (body_text_match, body_marker_match) {
                 (Some(a), Some(b)) => Some(a.max(b)),

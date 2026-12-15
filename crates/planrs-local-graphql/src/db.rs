@@ -683,15 +683,26 @@ impl LocalDatabase {
                     continue;
                 };
                 let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
-                let props: JsonValue =
-                    serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
-                if let Some(title) = props
-                    .get("title")
-                    .and_then(JsonValue::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    doc_titles.insert(id, title.to_owned());
+                match fast_json_top_level_str(props_str, "title") {
+                    FastJsonStr::Found(title) => {
+                        let trimmed = title.trim();
+                        if !trimmed.is_empty() {
+                            doc_titles.insert(id, trimmed.to_owned());
+                        }
+                    }
+                    FastJsonStr::Missing => {}
+                    FastJsonStr::Fallback => {
+                        let props: JsonValue =
+                            serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
+                        if let Some(title) = props
+                            .get("title")
+                            .and_then(JsonValue::as_str)
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                        {
+                            doc_titles.insert(id, title.to_owned());
+                        }
+                    }
                 }
             }
         }

@@ -2370,3 +2370,135 @@ fn search_preserves_four_char_transpositions_stale_index_title_and_escaped_json(
     );
     assert_eq!(escaped["data"]["searchDocuments"][0]["document"]["id"], d4);
 }
+
+#[test]
+fn search_supports_immutable_mention_group_and_reference_tag_markers() {
+    let gql = LocalGraphql::new();
+    let folder = "0194b1a0-0000-7000-8000-000000000901";
+    let bob_id = "0194b1a0-0000-7000-8000-000000000301";
+    let roadmap_id = "0194b1a0-0000-7000-8000-000000000310";
+    let notes_id = "0194b1a0-0000-7000-8000-000000000311";
+    let bob = planrs_api::UserId::parse(bob_id).unwrap();
+    let roadmap = planrs_api::DocumentId::parse(roadmap_id).unwrap();
+
+    {
+        let mut db = gql.database.lock().unwrap();
+        db.replace_users(vec![DirectoryUserInput {
+            id: bob_id.to_string(),
+            username: "robert".to_string(),
+            groups: vec!["engineering".to_string(), "member".to_string()],
+            first_name: Some("Robert".to_string()),
+            last_name: None,
+            avatar_url: None,
+        }])
+        .unwrap();
+        db.replace_groups(vec![
+            GroupSummaryInput {
+                name: "member".to_string(),
+                builtin: true,
+            },
+            GroupSummaryInput {
+                name: "engineering".to_string(),
+                builtin: false,
+            },
+        ])
+        .unwrap();
+    }
+    gql.replace_documents(vec![
+        DocumentInput {
+            id: roadmap_id.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "2027 Strategy",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: notes_id.to_string(),
+            created_at: "2026-01-02T00:00:00Z".to_string(),
+            updated_at: "2026-01-02T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "Kickoff Notes",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+    ])
+    .unwrap();
+    gql.replace_document_search_chunks(
+        roadmap_id,
+        "2027 Strategy",
+        &BTreeMap::from([("body".to_string(), "Long term goals".to_string())]),
+        true,
+    )
+    .unwrap();
+    let body_with_markers = format!(
+        "Ping {} and review {} soon",
+        planrs_api::format_user_search_marker(bob),
+        planrs_api::format_doc_search_marker(roadmap)
+    );
+    gql.replace_document_search_chunks(
+        notes_id,
+        "Kickoff Notes",
+        &BTreeMap::from([("body".to_string(), body_with_markers)]),
+        true,
+    )
+    .unwrap();
+
+    let search_q = "query($q: String!) { searchDocuments(query: $q, limit: 10) { document { id } snippet matchedInContent } }";
+
+    let mention_hit: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"@robert"}"#, None)).unwrap();
+    assert_eq!(
+        mention_hit["data"]["searchDocuments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        mention_hit["data"]["searchDocuments"][0]["document"]["id"],
+        notes_id
+    );
+    assert_eq!(
+        mention_hit["data"]["searchDocuments"][0]["snippet"],
+        json!("Ping @robert and review #2027 Strategy soon")
+    );
+
+    let ref_hit: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r##"{"q":"#strategy"}"##, None)).unwrap();
+    assert_eq!(
+        ref_hit["data"]["searchDocuments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        ref_hit["data"]["searchDocuments"][0]["document"]["id"],
+        notes_id
+    );
+    assert_eq!(
+        ref_hit["data"]["searchDocuments"][0]["snippet"],
+        json!("Ping @robert and review #2027 Strategy soon")
+    );
+
+    let plain_token_hit: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"robert"}"#, None)).unwrap();
+    assert_eq!(
+        plain_token_hit["data"]["searchDocuments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        plain_token_hit["data"]["searchDocuments"][0]["document"]["id"],
+        notes_id
+    );
+}

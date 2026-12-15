@@ -413,34 +413,28 @@ impl LocalSearchIndex {
                 }
             });
             if intersection.as_ref().is_some_and(HashSet::is_empty) {
-                return SearchCandidates {
-                    all_docs: false,
-                    full: HashSet::new(),
-                    title_only: HashSet::new(),
-                };
+                break;
             }
         }
 
-        for group in &query.marker_groups {
-            let mut group_hits: HashSet<u32> = HashSet::new();
-            for marker in group {
-                let hits = self.marker_hits(marker, offline_only);
-                any_body_hits.extend(hits.iter().copied());
-                group_hits.extend(hits);
-            }
-            intersection = Some(match intersection {
-                None => group_hits,
-                Some(mut prev) => {
-                    prev.retain(|slot| group_hits.contains(slot));
-                    prev
+        if !intersection.as_ref().is_some_and(HashSet::is_empty) {
+            for group in &query.marker_groups {
+                let mut group_hits: HashSet<u32> = HashSet::new();
+                for marker in group {
+                    let hits = self.marker_hits(marker, offline_only);
+                    any_body_hits.extend(hits.iter().copied());
+                    group_hits.extend(hits);
                 }
-            });
-            if intersection.as_ref().is_some_and(HashSet::is_empty) {
-                return SearchCandidates {
-                    all_docs: false,
-                    full: HashSet::new(),
-                    title_only: HashSet::new(),
-                };
+                intersection = Some(match intersection {
+                    None => group_hits,
+                    Some(mut prev) => {
+                        prev.retain(|slot| group_hits.contains(slot));
+                        prev
+                    }
+                });
+                if intersection.as_ref().is_some_and(HashSet::is_empty) {
+                    break;
+                }
             }
         }
 
