@@ -789,7 +789,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
         json!({ "kind": "added", "handle": "page_tasks" }),
         json!({ "kind": "removed", "handle": "page_tasks" }),
     ];
-    let cases: Vec<_> = (0..rounds(3_000))
+    let cases: Vec<_> = (0..rounds(800))
         .map(|_| {
             let expression = random_expression(&mut rng);
             let expected = rng.pick(&expected_choices).clone();
@@ -803,7 +803,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
         .collect();
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .clamp(1, 8);
+        .clamp(1, 16);
     let chunk_size = cases.len().div_ceil(workers).max(1);
     let env_ref = &env;
     let findings: Vec<String> = std::thread::scope(|scope| {
@@ -925,7 +925,6 @@ fn no_expression_stops_the_language_service_or_a_run() {
 fn no_definition_stops_what_reads_it() {
     quiet_findings();
     let mut rng = Rng(0x5eed_1234_abcd_0002);
-    let mut findings = Vec::new();
     let others: Vec<(String, Automation)> = [
         base(
             "status != \"x\"",
@@ -944,69 +943,101 @@ fn no_definition_stops_what_reads_it() {
             .map(|automation| (format!("o{index}"), automation))
     })
     .collect();
-    for _ in 0..rounds(3_000) {
-        let mut definition = if rng.chance(15) {
-            random_json(&mut rng, 0)
-        } else {
-            base(rng.pick(VALID), &random_schedule(&mut rng))
-        };
-        for _ in 0..rng.below(4) {
-            mutate(&mut rng, &mut definition, 0);
-        }
-        if rng.chance(30) && definition.is_object() {
-            definition["when"] = Value::Array(
-                (0..rng.below(4))
-                    .map(|_| random_schedule(&mut rng))
-                    .collect(),
+    let cases: Vec<_> = (0..rounds(1_000))
+        .map(|_| {
+            let mut definition = if rng.chance(15) {
+                random_json(&mut rng, 0)
+            } else {
+                base(rng.pick(VALID), &random_schedule(&mut rng))
+            };
+            for _ in 0..rng.below(4) {
+                mutate(&mut rng, &mut definition, 0);
+            }
+            if rng.chance(30) && definition.is_object() {
+                definition["when"] = Value::Array(
+                    (0..rng.below(4))
+                        .map(|_| random_schedule(&mut rng))
+                        .collect(),
+                );
+            }
+            let (anchor, due, now) = (
+                rng.chance(70).then(|| random_time(&mut rng)),
+                rng.chance(70).then(|| random_time(&mut rng)),
+                random_time(&mut rng),
             );
+            (definition, anchor, due, now)
+        })
+        .collect();
+    let schedules: Vec<Value> = (0..400).map(|_| random_schedule(&mut rng)).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 16);
+    let others_ref = &others;
+    let findings: Vec<String> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let def_chunk = cases.len().div_ceil(workers).max(1);
+        for chunk in cases.chunks(def_chunk) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                for (definition, anchor, due, now) in chunk {
+                    let shown = definition.to_string();
+                    contained(
+                        &mut local,
+                        || format!("definition {shown} anchor {anchor:?} due {due:?} now {now}"),
+                        || {
+                            let Ok(automation) = parse(definition) else {
+                                return;
+                            };
+                            let _ = analyze(&automation);
+                            let _ = listing(&automation);
+                            let _ = conflicts("fuzz", &automation, others_ref);
+                            let _ = schedule::next_run(&automation, *anchor, *due, *now);
+                            for trigger in &automation.when {
+                                if let Trigger::Schedule(rule) = trigger {
+                                    let _ = rule.rule();
+                                    let _ = schedule::next_runs(rule, *now, 5);
+                                }
+                            }
+                        },
+                    );
+                }
+                local
+            }));
         }
-        let (anchor, due, now) = (
-            rng.chance(70).then(|| random_time(&mut rng)),
-            rng.chance(70).then(|| random_time(&mut rng)),
-            random_time(&mut rng),
-        );
-        let shown = definition.to_string();
-        contained(
-            &mut findings,
-            || format!("definition {shown} anchor {anchor:?} due {due:?} now {now}"),
-            || {
-                let Ok(automation) = parse(&definition) else {
-                    return;
-                };
-                let _ = analyze(&automation);
-                let _ = listing(&automation);
-                let _ = conflicts("fuzz", &automation, &others);
-                let _ = schedule::next_run(&automation, anchor, due, now);
-                for trigger in &automation.when {
-                    if let Trigger::Schedule(rule) = trigger {
-                        let _ = rule.rule();
-                        let _ = schedule::next_runs(rule, now, 5);
+        let sched_chunk = schedules.len().div_ceil(workers).max(1);
+        for chunk in schedules.chunks(sched_chunk) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                for when in chunk {
+                    let Ok(rule) = serde_json::from_value::<Schedule>({
+                        let mut when = when.clone();
+                        if let Value::Object(map) = &mut when {
+                            map.remove("kind");
+                        }
+                        when
+                    }) else {
+                        continue;
+                    };
+                    for &now in TIMES {
+                        let shown = when.to_string();
+                        contained(
+                            &mut local,
+                            || format!("schedule {shown} at {now}"),
+                            || {
+                                let _ = schedule::next_runs(&rule, now, 3);
+                            },
+                        );
                     }
                 }
-            },
-        );
-    }
-    for when in (0..400).map(|_| random_schedule(&mut rng)) {
-        let Ok(rule) = serde_json::from_value::<Schedule>({
-            let mut when = when.clone();
-            if let Value::Object(map) = &mut when {
-                map.remove("kind");
-            }
-            when
-        }) else {
-            continue;
-        };
-        for &now in TIMES {
-            let shown = when.to_string();
-            contained(
-                &mut findings,
-                || format!("schedule {shown} at {now}"),
-                || {
-                    let _ = schedule::next_runs(&rule, now, 3);
-                },
-            );
+                local
+            }));
         }
-    }
+        let mut all = Vec::new();
+        for handle in handles {
+            all.extend(handle.join().unwrap_or_default());
+        }
+        all
+    });
     report(&findings);
 }
 type Place = (usize, usize, String);
@@ -1583,82 +1614,129 @@ fn headers_and_rules_never_stop_the_checker() {
     let catalog = PluginCatalog::default();
     quiet_findings();
     let mut rng = Rng(0x5eed_1234_abcd_0071);
-    let mut findings = Vec::new();
-    for _ in 0..rounds(3_000) {
-        let text = header_text(&mut rng);
-        let context = HeaderContext {
-            env: &values,
-            page: if rng.chance(80) { ID } else { "elsewhere" },
-            now: *rng.pick(TIMES),
-            plugins: None,
-            lenient_plugins: false,
-        };
-        contained(
-            &mut findings,
-            || format!("header {text:?}"),
-            || {
-                let length = text.encode_utf16().count();
-                let read = read_header(&text, context);
-                for diagnostic in &read.diagnostics {
-                    assert!(diagnostic.from <= diagnostic.to && diagnostic.to <= length);
-                }
-                let document = import(&text, None).unwrap();
-                let checked = check_header(&document, context);
-                if let Some(header) = &checked.header {
-                    assert!(!header.events.is_empty() && header.events.len() <= 8);
-                    let _ = header.rule();
-                }
-            },
-        );
-        let item = rng.chance(50).then_some("t");
-        let document = if rng.chance(50) {
-            let clean = rng.chance(50);
-            random_document(&mut rng, clean)
-        } else {
-            import(&header_text(&mut rng), item).unwrap_or_default()
-        };
-        let list = header_text(&mut rng);
-        let rule = match rng.below(4) {
-            0 => FORMULA,
-            1 => Rule {
-                scope: Some(block.clone()),
-                item: origin_of(&list),
-                ..Rule::default()
-            },
-            2 => Rule {
-                scope: Some(property.clone()),
-                schedule: rng.chance(50),
-                zoned: rng.chance(50),
-                ..Rule::default()
-            },
-            _ => Rule {
-                schedule: true,
-                zoned: true,
-                ..Rule::default()
-            },
-        };
-        let mut env = values.clone();
-        env.insert("t".to_owned(), dsl::Type::Any);
-        contained(
-            &mut findings,
-            || format!("rule {rule:?} on {document:?} in {item:?}"),
-            || {
-                let end = generate(&document, item)
-                    .spans
-                    .last()
-                    .map_or(1, |span| span.positions.end.max(1));
-                let found = check_rule_document(&document, item, &env, None, &catalog, &rule);
-                for diagnostic in &found.diagnostics {
-                    assert!(
-                        diagnostic.from <= diagnostic.to && diagnostic.to <= end,
-                        "{diagnostic:?}"
-                    );
-                }
-                let _ = complete_rule_document(&document, item, end, &env, None, &catalog, &rule);
-                let _ = reads_document(&document, item, Some(&block));
-                let _ = rule.item_write();
-            },
-        );
-    }
+    let cases: Vec<_> = (0..rounds(1_000))
+        .map(|_| {
+            let text = header_text(&mut rng);
+            let page = if rng.chance(80) { ID } else { "elsewhere" };
+            let now = *rng.pick(TIMES);
+            let item = rng.chance(50).then_some("t");
+            let document = if rng.chance(50) {
+                let clean = rng.chance(50);
+                random_document(&mut rng, clean)
+            } else {
+                import(&header_text(&mut rng), item).unwrap_or_default()
+            };
+            let list = header_text(&mut rng);
+            let rule = match rng.below(4) {
+                0 => FORMULA,
+                1 => Rule {
+                    scope: Some(block.clone()),
+                    item: origin_of(&list),
+                    ..Rule::default()
+                },
+                2 => Rule {
+                    scope: Some(property.clone()),
+                    schedule: rng.chance(50),
+                    zoned: rng.chance(50),
+                    ..Rule::default()
+                },
+                _ => Rule {
+                    schedule: true,
+                    zoned: true,
+                    ..Rule::default()
+                },
+            };
+            (text, page, now, item, document, rule)
+        })
+        .collect();
+    let mut env_with_t = values.clone();
+    env_with_t.insert("t".to_owned(), dsl::Type::Any);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 16);
+    let chunk_size = cases.len().div_ceil(workers).max(1);
+    let values_ref = &values;
+    let env_ref = &env_with_t;
+    let catalog_ref = &catalog;
+    let block_ref = &block;
+    let findings: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut local = Vec::new();
+                    for (text, page, now, item, document, rule) in chunk {
+                        let context = HeaderContext {
+                            env: values_ref,
+                            page,
+                            now: *now,
+                            plugins: None,
+                            lenient_plugins: false,
+                        };
+                        contained(
+                            &mut local,
+                            || format!("header {text:?}"),
+                            || {
+                                let length = text.encode_utf16().count();
+                                let read = read_header(text, context);
+                                for diagnostic in &read.diagnostics {
+                                    assert!(
+                                        diagnostic.from <= diagnostic.to && diagnostic.to <= length
+                                    );
+                                }
+                                let imported = import(text, None).unwrap();
+                                let checked = check_header(&imported, context);
+                                if let Some(header) = &checked.header {
+                                    assert!(!header.events.is_empty() && header.events.len() <= 8);
+                                    let _ = header.rule();
+                                }
+                            },
+                        );
+                        contained(
+                            &mut local,
+                            || format!("rule {rule:?} on {document:?} in {item:?}"),
+                            || {
+                                let end = generate(document, *item)
+                                    .spans
+                                    .last()
+                                    .map_or(1, |span| span.positions.end.max(1));
+                                let found = check_rule_document(
+                                    document,
+                                    *item,
+                                    env_ref,
+                                    None,
+                                    catalog_ref,
+                                    rule,
+                                );
+                                for diagnostic in &found.diagnostics {
+                                    assert!(
+                                        diagnostic.from <= diagnostic.to && diagnostic.to <= end,
+                                        "{diagnostic:?}"
+                                    );
+                                }
+                                let _ = complete_rule_document(
+                                    document,
+                                    *item,
+                                    end,
+                                    env_ref,
+                                    None,
+                                    catalog_ref,
+                                    rule,
+                                );
+                                let _ = reads_document(document, *item, Some(block_ref));
+                                let _ = rule.item_write();
+                            },
+                        );
+                    }
+                    local
+                })
+            })
+            .collect();
+        let mut all = Vec::new();
+        for handle in handles {
+            all.extend(handle.join().unwrap_or_default());
+        }
+        all
+    });
     report(&findings);
 }

@@ -13,8 +13,8 @@ use crate::controller::{
     error::INTERNAL_ERROR_MESSAGE,
     ws_protocol::{WIRE_VERSION, WsSubscriptionMode, testing::client_frame},
     ws_session::{
-        MAX_SUBSCRIBE_BATCH, MAX_WRITE_CHECK_BATCH, Subscription, process_ws_message,
-        write_check_batch,
+        MAX_SUBSCRIBE_BATCH, MAX_WRITE_CHECK_BATCH, Subscription, override_write_check_window,
+        process_ws_message, write_check_batch,
     },
 };
 
@@ -607,6 +607,7 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         seed_page_shape(&server.state, entry, &format!("Entry {index}")).await;
         entries.push(entry);
     }
+    let window = override_write_check_window(entries.iter().copied(), Duration::from_millis(20));
     let mut socket = server.connect(&bob_token).await;
     consume_initial_access(&mut socket).await;
     let requests: Vec<WsClientMessage> = entries
@@ -615,7 +616,7 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         .collect();
     send_together(&mut socket, &requests).await;
     next_messages(&mut socket, 2 * entries.len()).await;
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    tokio::time::sleep(Duration::from_millis(35)).await;
 
     let reads = || {
         (
@@ -624,6 +625,7 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         )
     };
     let before = reads();
+    let mut window = Some(window);
     for (index, entry) in entries.iter().enumerate() {
         let update = edit_update(
             &server.state,
@@ -637,6 +639,9 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
             next_update_answer(&mut socket).await["type"],
             json!("update_ack")
         );
+        if index == 0 {
+            window.take();
+        }
     }
     let after = reads();
     assert_eq!((after.0 - before.0, after.1 - before.1), (2, 1));

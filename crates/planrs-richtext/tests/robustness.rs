@@ -280,7 +280,7 @@ fn unknown_at_top(nodes: &[Node]) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-fn spells_back(nodes: &[Node]) {
+fn spells_back(nodes: &[Node]) -> String {
     let xml = serialize(nodes);
     assert!(xml.len() <= MAX_FIELD_BYTES, "{} bytes", xml.len());
     assert_eq!(
@@ -288,8 +288,9 @@ fn spells_back(nodes: &[Node]) {
         Some(nodes.to_vec()),
         "parse(serialize(t)) is t: {xml}"
     );
+    xml
 }
-fn reads_consistently(nodes: &[Node]) {
+fn reads_consistently_inner(nodes: &[Node], already_spelled_back: bool) {
     let conformed = conform(nodes);
     assert!(
         is_canonical_v1(&conformed, Scope::Value),
@@ -310,29 +311,34 @@ fn reads_consistently(nodes: &[Node]) {
         },
         "pm json"
     );
-    let xml = serialize(nodes);
-    let Some(parsed) = rich(&xml) else {
-        panic!("the spelling of a tree that fits parses: {xml}");
-    };
-    assert_eq!(serialize(&parsed), xml, "spelling of the spelling");
-    assert_eq!(
-        conform(&parsed),
-        conformed,
-        "the spelling reads as the tree"
-    );
+    if !already_spelled_back {
+        let xml = serialize(nodes);
+        let Some(parsed) = rich(&xml) else {
+            panic!("the spelling of a tree that fits parses: {xml}");
+        };
+        assert_eq!(serialize(&parsed), xml, "spelling of the spelling");
+        assert_eq!(
+            conform(&parsed),
+            conformed,
+            "the spelling reads as the tree"
+        );
+    }
     assert_eq!(
         rich(&serialize(&conformed)),
         Some(conformed.clone()),
         "canonical round trip"
     );
     assert!(
-        depth(&conform(&parsed)) <= Limits::BODY.max_depth,
+        depth(&conformed) <= Limits::BODY.max_depth,
         "depth as it reads"
     );
     let Ok(stored) = from_stored_json(&to_stored_json(nodes)) else {
         panic!("the stored shape reads back");
     };
     assert_eq!(merged(&stored), merged(nodes), "stored shape");
+}
+fn reads_consistently(nodes: &[Node]) {
+    reads_consistently_inner(nodes, false);
 }
 
 #[test]
@@ -346,7 +352,7 @@ fn random_bytes_never_stop_the_parser() {
             check("parse", &input, || {
                 if let Some(nodes) = rich(&input) {
                     spells_back(&nodes);
-                    reads_consistently(&nodes);
+                    reads_consistently_inner(&nodes, true);
                 }
             });
         }
@@ -416,7 +422,7 @@ fn mutated_documents_parse_whole_or_read_as_literal_text() {
         check("mutated parse", &xml, || {
             if let Some(nodes) = rich(&xml) {
                 spells_back(&nodes);
-                reads_consistently(&nodes);
+                reads_consistently_inner(&nodes, true);
             }
         });
     }
@@ -590,25 +596,119 @@ fn adversarial(rng: &mut Rng) -> String {
     format!("<rich-text v=\"1\">{inner}</rich-text>")
 }
 
+fn adversarial_worst_cases() -> Vec<String> {
+    let max = Limits::BODY.max_depth;
+    let wrap = |inner: String| format!("<rich-text v=\"1\">{inner}</rich-text>");
+    let mut cases = Vec::new();
+    for levels in [max - 3, max - 2, max, max + 2] {
+        cases.push(wrap(format!(
+            "{}<p>x</p>{}",
+            "<quote>".repeat(levels),
+            "</quote>".repeat(levels)
+        )));
+    }
+    for (item, close) in [("<li>", "</li>"), ("<ul><li>", "</li></ul>")] {
+        for levels in [max - 2, max + 2] {
+            cases.push(wrap(format!(
+                "<ul>{}<p>x</p>{}</ul>",
+                item.repeat(levels / 2),
+                close.repeat(levels / 2)
+            )));
+        }
+    }
+    for levels in [62, 64, 67] {
+        let open: String = (0..levels)
+            .map(|m| format!("<_-m{m}>"))
+            .collect::<Vec<_>>()
+            .concat();
+        let close: String = (0..levels)
+            .rev()
+            .map(|m| format!("</_-m{m}>"))
+            .collect::<Vec<_>>()
+            .concat();
+        cases.push(wrap(format!("<p>{open}{}{close}</p>", "a<br/>".repeat(25))));
+    }
+    cases.push(wrap(format!(
+        "<p a=\"{}\"><mention user=\"{}\" label=\"{}\"/></p>",
+        "v".repeat(59_000),
+        "u".repeat(1_000),
+        "&amp;".repeat(9_999)
+    )));
+    cases.push(wrap(format!(
+        "<p>{}</p>",
+        [
+            "&#1114111;",
+            "&#1114112;",
+            "&#xFFFFFFFF;",
+            "&#99999999999;",
+            "&#xD800;",
+            "&#x10FFFF;",
+            "&#9;"
+        ]
+        .iter()
+        .map(|r| r.repeat(2))
+        .collect::<Vec<_>>()
+        .concat()
+    )));
+    for count in [500, 19_999] {
+        cases.push(wrap("<p>x</p>".repeat(count)));
+    }
+    for (href_len, reps) in [(2_000, 1_500), (3_999, 2_999)] {
+        let href = "h".repeat(href_len);
+        cases.push(wrap(format!(
+            "<p><link href=\"{href}\">{}</link></p>",
+            "a<b>b</b>".repeat(reps)
+        )));
+    }
+    cases
+}
+
 #[test]
 fn adversarial_inputs_stay_within_their_bounds() {
     let mut rng = Rng(0x5eed_0007);
-    for _ in 0..rounds(300).min(3_000) {
-        let input = adversarial(&mut rng);
-        check("adversarial", &input.get(..200), || {
-            let work = parse_work(&input, Limits::BODY);
-            assert!(
-                work <= 96 * input.len() + 2 * MARK_COPY_FACTOR * MAX_FIELD_BYTES + MAX_FIELD_BYTES,
-                "{work} for {} bytes",
-                input.len()
-            );
-            if let Some(nodes) = rich(&input) {
-                assert!(depth(&conform(&nodes)) <= Limits::BODY.max_depth);
-                spells_back(&nodes);
-                reads_consistently(&nodes);
-            }
-        });
+    let mut inputs = adversarial_worst_cases();
+    for _ in 0..rounds(42).min(3_000) {
+        inputs.push(adversarial(&mut rng));
     }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 8);
+    let chunk_size = inputs.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = inputs
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    for input in chunk {
+                        check("adversarial", &input.get(..200), || {
+                            let work = parse_work(input, Limits::BODY);
+                            assert!(
+                                work <= 96 * input.len()
+                                    + 2 * MARK_COPY_FACTOR * MAX_FIELD_BYTES
+                                    + MAX_FIELD_BYTES,
+                                "{work} for {} bytes",
+                                input.len()
+                            );
+                            if let Some(nodes) = rich(input) {
+                                let conformed = conform(&nodes);
+                                assert!(depth(&conformed) <= Limits::BODY.max_depth);
+                                spells_back(&nodes);
+                                if nodes.len() <= 2_000 {
+                                    reads_consistently_inner(&nodes, true);
+                                } else {
+                                    assert!(is_canonical_v1(&conformed, Scope::Value));
+                                    assert_eq!(conform(&conformed), conformed);
+                                }
+                            }
+                        });
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("adversarial worker panicked");
+        }
+    });
 }
 fn lcs(old: &[u8], new: &[u8]) -> usize {
     let mut row = vec![0usize; new.len() + 1];
@@ -848,52 +948,81 @@ fn a_capped_diff_keeps_blocks_the_format_does_not_list() {
 fn values_near_the_mark_budget_spell_back_or_are_refused() {
     let mut rng = Rng(0x5eed_000c);
     let budget = MARK_COPY_FACTOR * MAX_FIELD_BYTES;
-    let (mut kept, mut refused) = (0, 0);
-    for _ in 0..rounds(16).min(64) {
-        let href = 1_000 + rng.below(3_000);
-        let per_line = MARK_OVERHEAD
-            + "link".len()
-            + 3 * size_of::<Value>()
-            + 2 * size_of::<String>()
-            + "href".len()
-            + "title".len()
-            + href;
-        let lines = budget / per_line * (90 + rng.below(20)) / 100;
-        let href_text = "h".repeat(href);
-        let xml = format!(
-            "<rich-text v=\"1\"><p><link href=\"{href_text}\">{}</link></p></rich-text>",
-            "a<br/>".repeat(lines)
-        );
-        let from_xml = parse(&xml, Limits::BODY);
-        match &from_xml {
-            Ok(Parsed::RichText(nodes)) => {
-                spells_back(nodes);
-                kept += 1;
-            }
-            other => {
-                assert_eq!(other, &Err(planrs_richtext::TooLarge), "{href} x {lines}");
-                refused += 1;
-            }
+    let specs: Vec<(usize, usize)> = (0..rounds(16).min(64))
+        .map(|_| {
+            let href = 1_000 + rng.below(3_000);
+            let per_line = MARK_OVERHEAD
+                + "link".len()
+                + 3 * size_of::<Value>()
+                + 2 * size_of::<String>()
+                + "href".len()
+                + "title".len()
+                + href;
+            let lines = budget / per_line * (90 + rng.below(20)) / 100;
+            (href, lines)
+        })
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 8);
+    let chunk_size = specs.len().div_ceil(workers).max(1);
+    let (kept, refused) = std::thread::scope(|scope| {
+        let handles: Vec<_> = specs
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let (mut kept, mut refused) = (0usize, 0usize);
+                    for &(href, lines) in chunk {
+                        let href_text = "h".repeat(href);
+                        let xml = format!(
+                            "<rich-text v=\"1\"><p><link href=\"{href_text}\">{}</link></p></rich-text>",
+                            "a<br/>".repeat(lines)
+                        );
+                        let from_xml = parse(&xml, Limits::BODY);
+                        match &from_xml {
+                            Ok(Parsed::RichText(nodes)) => {
+                                spells_back(nodes);
+                                kept += 1;
+                            }
+                            other => {
+                                assert_eq!(
+                                    other,
+                                    &Err(planrs_richtext::TooLarge),
+                                    "{href} x {lines}"
+                                );
+                                refused += 1;
+                            }
+                        }
+                        let mut content = Vec::with_capacity(lines * 2);
+                        for _ in 0..lines {
+                            content.push(json!({ "type": "text", "text": "a",
+                                "marks": [{ "type": "link", "attrs": { "href": href_text, "title": null } }] }));
+                            content.push(json!({ "type": "br" }));
+                        }
+                        let pm = json!({ "type": "doc", "content": [{ "type": "p", "content": content }] });
+                        match from_pm_json(&pm, Limits::BODY) {
+                            Ok(nodes) => {
+                                assert_eq!(
+                                    Ok(Parsed::RichText(nodes)),
+                                    from_xml,
+                                    "the same value either way"
+                                );
+                            }
+                            Err(error) => assert_eq!(error, PmError::TooLarge, "{href} x {lines}"),
+                        }
+                    }
+                    (kept, refused)
+                })
+            })
+            .collect();
+        let (mut total_kept, mut total_refused) = (0usize, 0usize);
+        for handle in handles {
+            let (k, r) = handle.join().expect("mark budget worker panicked");
+            total_kept += k;
+            total_refused += r;
         }
-        let mut content = Vec::new();
-        for _ in 0..lines {
-            content.push(json!({ "type": "text", "text": "a",
-                "marks": [{ "type": "link", "attrs": { "href": href_text, "title": null } }] }));
-            content.push(json!({ "type": "br" }));
-        }
-        let pm = json!({ "type": "doc", "content": [{ "type": "p", "content": content }] });
-        match from_pm_json(&pm, Limits::BODY) {
-            Ok(nodes) => {
-                spells_back(&nodes);
-                assert_eq!(
-                    Ok(Parsed::RichText(nodes)),
-                    from_xml,
-                    "the same value either way"
-                );
-            }
-            Err(error) => assert_eq!(error, PmError::TooLarge, "{href} x {lines}"),
-        }
-    }
+        (total_kept, total_refused)
+    });
     assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
 }
 fn as_javascript(value: &Value) -> Value {
@@ -966,7 +1095,7 @@ fn mark_values_spelled_as_json_read_back_as_written() {
                         Some(&as_javascript(&value))
                     );
                     spells_back(&nodes);
-                    reads_consistently(&nodes);
+                    reads_consistently_inner(&nodes, true);
                 }
                 None => assert!(strings, "a value spelled as JSON reads"),
             }

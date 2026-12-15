@@ -7,7 +7,10 @@
 )]
 #![allow(dead_code)]
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
 
 use authz::{Engine, Error, MemoryStore, Model, Object, RelationshipTuple, Subject, TupleStore};
 use serde::Deserialize;
@@ -116,28 +119,31 @@ pub(crate) struct Fixture {
     pub file_name: String,
     pub case: TestCase,
 }
-pub(crate) fn load_fixtures() -> Vec<Fixture> {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-    let entries = std::fs::read_dir(directory).expect("fixtures directory exists");
-    let mut fixtures = Vec::new();
-    for entry in entries {
-        let path = entry.expect("readable fixture entry").path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("yaml") {
-            continue;
+pub(crate) fn load_fixtures() -> &'static [Fixture] {
+    static FIXTURES: OnceLock<Vec<Fixture>> = OnceLock::new();
+    FIXTURES.get_or_init(|| {
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let entries = std::fs::read_dir(directory).expect("fixtures directory exists");
+        let mut fixtures = Vec::new();
+        for entry in entries {
+            let path = entry.expect("readable fixture entry").path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("yaml") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            let test_file: TestFile = serde_yaml_ng::from_str(&content)
+                .unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()));
+            let file_name = path.file_name().unwrap().to_string_lossy().to_string();
+            for case in test_file.tests {
+                fixtures.push(Fixture {
+                    file_name: file_name.clone(),
+                    case,
+                });
+            }
         }
-        let content = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        let test_file: TestFile = serde_yaml_ng::from_str(&content)
-            .unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()));
-        let file_name = path.file_name().unwrap().to_string_lossy().to_string();
-        for case in test_file.tests {
-            fixtures.push(Fixture {
-                file_name: file_name.clone(),
-                case,
-            });
-        }
-    }
-    fixtures
+        fixtures
+    })
 }
 pub(crate) fn build_engine(stage: &Stage, store: Arc<dyn TupleStore>) -> Engine {
     let model = Model::parse(&stage.model).unwrap_or_else(|error| {

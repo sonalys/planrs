@@ -24,13 +24,73 @@ fn conformance_memory() {
 #[cfg(feature = "gluesql")]
 #[test]
 fn conformance_gluesql() {
-    common::run_suite("gluesql", |tuples| {
-        let store = GlueStore::new().map_err(|error| error.to_string())?;
-        store
-            .replace_tuples(tuples.to_vec())
-            .map_err(|error| error.to_string())?;
-        Ok(Arc::new(store) as Arc<dyn TupleStore>)
+    let fixtures = common::load_fixtures();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 16);
+    let chunk_size = fixtures.len().div_ceil(workers).max(1);
+    let (failures, cases, assertions) = std::thread::scope(|scope| {
+        let handles: Vec<_> = fixtures
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let store =
+                        Arc::new(GlueStore::new().unwrap_or_else(|error| {
+                            panic!("gluesql: failed to build store: {error}")
+                        }));
+                    let dyn_store: Arc<dyn TupleStore> = store.clone();
+                    let mut local_failures = Vec::new();
+                    let mut local_cases = 0usize;
+                    let mut local_assertions = 0usize;
+                    for fixture in chunk {
+                        local_cases += 1;
+                        for (stage_index, stage) in fixture.case.stages.iter().enumerate() {
+                            let tuples = stage.relationship_tuples();
+                            store.replace_tuples(tuples).unwrap_or_else(|error| {
+                                panic!("gluesql: failed to load tuples: {error}");
+                            });
+                            let engine = common::build_engine(stage, Arc::clone(&dyn_store));
+                            local_failures.extend(common::run_stage(
+                                &fixture.file_name,
+                                &fixture.case.name,
+                                stage_index,
+                                stage,
+                                &engine,
+                                &mut local_assertions,
+                            ));
+                        }
+                    }
+                    (local_failures, local_cases, local_assertions)
+                })
+            })
+            .collect();
+        let mut failures = Vec::new();
+        let mut cases = 0usize;
+        let mut assertions = 0usize;
+        for handle in handles {
+            let (f, c, a) = handle.join().expect("gluesql worker panicked");
+            failures.extend(f);
+            cases += c;
+            assertions += a;
+        }
+        (failures, cases, assertions)
     });
+    assert!(cases > 0, "gluesql: no conformance fixtures found");
+    if !failures.is_empty() {
+        let shown = failures
+            .iter()
+            .take(60)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        panic!(
+            "gluesql: {} of {} assertions failed across {} test cases:\n{shown}",
+            failures.len(),
+            assertions,
+            cases
+        );
+    }
+    eprintln!("gluesql: {assertions} assertions across {cases} test cases passed");
 }
 
 #[cfg(not(feature = "gluesql"))]

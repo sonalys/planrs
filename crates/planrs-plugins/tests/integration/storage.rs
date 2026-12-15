@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use planrs_plugins::{CallContext, Limits, Runtime};
+use planrs_plugins::{CallContext, Limits};
 use serde_json::json;
 
-use super::common::{fixture, quiet};
+use super::common::{default_fixture, fixture, quiet, shared_runtime};
 
 fn store(entries: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
     entries
@@ -17,8 +17,7 @@ fn with_store(storage: BTreeMap<String, Vec<u8>>) -> CallContext {
 }
 #[tokio::test]
 async fn a_call_reads_the_store_as_it_started_and_gives_back_its_writes() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
+    let loaded = default_fixture().await;
 
     let first = loaded.call("count", vec![], quiet()).await;
     assert_eq!(first.answer.unwrap(), json!(1));
@@ -41,8 +40,7 @@ async fn a_call_reads_the_store_as_it_started_and_gives_back_its_writes() {
 }
 #[tokio::test]
 async fn a_failed_calls_writes_are_dropped() {
-    let runtime = Runtime::new().unwrap();
-    let loaded = fixture(&runtime, Limits::default()).await;
+    let loaded = default_fixture().await;
     let outcome = loaded
         .call(
             "fail",
@@ -55,9 +53,9 @@ async fn a_failed_calls_writes_are_dropped() {
 }
 #[tokio::test]
 async fn a_write_past_the_quota_is_refused_counting_keys_and_values() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime();
     let loaded = fixture(
-        &runtime,
+        runtime,
         Limits {
             storage_bytes: 16,
             ..Limits::default()
