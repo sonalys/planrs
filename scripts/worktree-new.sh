@@ -2,16 +2,35 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/worktree-new.sh <slug> [base-ref]" >&2
+  echo "usage: scripts/worktree-new.sh [--install] <slug> [base-ref]" >&2
 }
 
-if (($# < 1 || $# > 2)); then
+install=0
+positional=()
+while (($#)); do
+  case $1 in
+    --install) install=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "worktree-new: unknown option '$1'" >&2
+      usage
+      exit 2
+      ;;
+    *) positional+=("$1") ;;
+  esac
+  shift
+done
+
+if ((${#positional[@]} < 1 || ${#positional[@]} > 2)); then
   usage
   exit 2
 fi
 
-slug=$1
-base_ref=${2:-main}
+slug=${positional[0]}
+base_ref=${positional[1]:-main}
 
 if [[ ! $slug =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   echo "worktree-new: invalid slug '$slug' (use [A-Za-z0-9][A-Za-z0-9_.-]*, no slashes)" >&2
@@ -28,6 +47,9 @@ main_root=$(dirname "$common_dir")
 wt_root="$main_root/.worktrees"
 wt_dir="$wt_root/$slug"
 if [[ -f $wt_dir/.git ]]; then
+  if ((install)); then
+    bash "$wt_dir/scripts/web-install.sh" >&2
+  fi
   printf '%s\n' "$wt_dir"
   exit 0
 fi
@@ -43,6 +65,10 @@ if git -C "$main_root" show-ref --verify --quiet "refs/heads/$slug"; then
   git -C "$main_root" worktree add "$wt_dir" "$slug" >&2
 else
   git -C "$main_root" worktree add -b "$slug" "$wt_dir" "$base_ref" >&2
+fi
+
+if ((install)); then
+  bash "$wt_dir/scripts/web-install.sh" >&2
 fi
 
 printf '%s\n' "$wt_dir"

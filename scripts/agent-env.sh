@@ -120,9 +120,11 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/agent-env.sh up [--worktree SLUG|PATH] [--empty] [--fresh] [--rebuild] [--otlp-forward URL]
+  scripts/agent-env.sh reload [--worktree SLUG|PATH] [--no-cache]
   scripts/agent-env.sh wait [--worktree SLUG|PATH] [--page TITLE] [--timeout SECONDS]
-  scripts/agent-env.sh shot [--worktree SLUG|PATH] [--page TITLE] [--out FILE] [--width N] [--height N] [--full]
+  scripts/agent-env.sh shot [--worktree SLUG|PATH] [--page TITLE | --route ROUTE] [--out FILE] [--width N] [--height N] [--full]
   scripts/agent-env.sh blocks [--worktree SLUG|PATH] [--page TITLE]
+  scripts/agent-env.sh user [--worktree SLUG|PATH] <username> [--group GROUPS] [--password PASSWORD]
   scripts/agent-env.sh mark [--worktree SLUG|PATH]
   scripts/agent-env.sh inspect [--worktree SLUG|PATH] [command] [flags]
   scripts/agent-env.sh run [--worktree SLUG|PATH] -- <command...>
@@ -161,7 +163,7 @@ read_env() {
 }
 
 state=starting app_port='' web_port='' db_port='' otel_port='' web_host='' web_url=''
-session_cookie='' preview_id=''
+session_cookie='' preview_id='' reload_gen=0 reload_error=''
 database_url='' pg_container='' backend_pid='' vite_pid='' otel_pid=''
 supervisor_start='' reaper_pid='' step='' step_pid=''
 
@@ -169,6 +171,8 @@ write_env() {
   local tmp=$env_file.tmp.$$
   cat >"$tmp" <<EOF
 STATE=$state
+RELOAD_GEN=$reload_gen
+RELOAD_ERROR=$reload_error
 SUPERVISOR_PID=$$
 SUPERVISOR_START=$supervisor_start
 SUPERVISOR_LOCK=$supervisor_lock
@@ -333,7 +337,7 @@ step_marker() { # step
   esac
 }
 forget_preview() {
-  rm -f "$env_file" "$pages_file" "$credentials_file" "$cookie_jar" "$backend_bin" \
+  rm -f "$env_file" "$pages_file" "$credentials_file" "$cookie_jar" "$backend_bin" "$backend_bin.next" \
     "$otel_db" "$otel_db-wal" "$otel_db-shm" \
     "${preview_logs[@]}" "$deploy/$name".*.png "$supervisor_lock"
 }
@@ -509,7 +513,7 @@ teardown() {
     rm -f "$env_file"
     exec 9<&- 2>/dev/null || true
     if [[ -n $failed ]]; then
-      rm -f "$pages_file" "$backend_bin" "$deploy/$name".*.png "$supervisor_lock"
+      rm -f "$pages_file" "$backend_bin" "$backend_bin.next" "$deploy/$name".*.png "$supervisor_lock"
       [[ -s $reaper_log ]] || rm -f "$reaper_log"
     else
       forget_preview
@@ -620,6 +624,10 @@ cmd_up() {
         echo "failed: a preview is already running; run 'bash scripts/agent-env.sh down' first" >&2
         return 1
       fi
+      if [[ -n $rebuild ]]; then
+        cmd_reload --no-cache && print_ready
+        return
+      fi
       wait_ready 1200 1 && print_ready
       return
     fi
@@ -712,29 +720,66 @@ cmd_up() {
   done
   [[ -n $ok ]] || fail "otel" "$otel_log"
 
-  DATABASE_URL=$database_url \
-    PLANRS_ADDR=127.0.0.1:$app_port \
-    PLANRS_COOKIE_SECURE=false \
-    NO_PROXY=127.0.0.1,localhost \
-    OTEL_SERVICE_NAME=planrs \
-    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:$otel_port \
-    OTEL_EXPORTER_OTLP_PROTOCOL=http/json \
-    OTEL_BSP_SCHEDULE_DELAY=100 \
-    OTEL_BLRP_SCHEDULE_DELAY=100 \
-    RUST_LOG="${RUST_LOG:-info,sqlx::query=debug,planrs::adapters::document_cache=debug,planrs::controller::automations=debug}" \
-    setsid "$backend_bin" >"$backend_log" 2>&1 </dev/null 9<&- &
-  backend_pid=$!
-  write_env
-  ok=''
-  for _ in {1..240}; do
-    if grep -q "Listening on" "$backend_log" 2>/dev/null; then
-      ok=1
-      break
+  start_backend() {
+    : >"$backend_log"
+    DATABASE_URL=$database_url \
+      PLANRS_ADDR=127.0.0.1:$app_port \
+      PLANRS_COOKIE_SECURE=false \
+      NO_PROXY=127.0.0.1,localhost \
+      OTEL_SERVICE_NAME=planrs \
+      OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:$otel_port \
+      OTEL_EXPORTER_OTLP_PROTOCOL=http/json \
+      OTEL_BSP_SCHEDULE_DELAY=100 \
+      OTEL_BLRP_SCHEDULE_DELAY=100 \
+      RUST_LOG="${RUST_LOG:-info,sqlx::query=debug,planrs::adapters::document_cache=debug,planrs::controller::automations=debug}" \
+      setsid "$backend_bin" >"$backend_log" 2>&1 </dev/null 9<&- &
+    backend_pid=$!
+    write_env
+    local ready=''
+    for _ in {1..240}; do
+      if grep -q "Listening on" "$backend_log" 2>/dev/null; then
+        ready=1
+        break
+      fi
+      running "$backend_pid" || break
+      sleep 0.5
+    done
+    [[ -n $ready ]]
+  }
+  reload_backend() {
+    local mode=$1 next_bin=$backend_bin.next reload_wasm_args=(--if-stale) t
+    [[ $mode != nocache ]] || reload_wasm_args=(--no-cache)
+    state=reloading
+    reload_error=''
+    write_env
+    if ! run_step wasm "$build_wasm_log" bun run --cwd web build:wasm "${reload_wasm_args[@]}"; then
+      reload_error=wasm
+      reload_gen=$((reload_gen + 1))
+      state=ready
+      write_env
+      return 0
     fi
-    running "$backend_pid" || break
-    sleep 0.5
-  done
-  [[ -n $ok ]] || fail "backend" "$backend_log"
+    if ! run_step server "$build_server_log" bash scripts/session-build.sh server "$next_bin" ||
+      [[ $(tail -n1 "$build_server_log") != "$next_bin" || ! -x $next_bin ]]; then
+      rm -f "$next_bin"
+      reload_error=server
+      reload_gen=$((reload_gen + 1))
+      state=ready
+      write_env
+      return 0
+    fi
+    t=$(owned_target "$backend_pid" "$backend_bin")
+    [[ -z $t ]] || stop_targets "$t"
+    wait "$backend_pid" 2>/dev/null || true
+    mv -f "$next_bin" "$backend_bin"
+    start_backend || fail "backend" "$backend_log"
+    reload_error=''
+    reload_gen=$((reload_gen + 1))
+    state=ready
+    write_env
+  }
+
+  start_backend || fail "backend" "$backend_log"
 
   PLANRS_API_TARGET=http://127.0.0.1:$app_port \
     PLANRS_AGENT_OTEL_URL=http://127.0.0.1:$otel_port \
@@ -764,14 +809,98 @@ cmd_up() {
   state=ready
   write_env
   trap '' PIPE
+  local reload_req=''
+  trap 'reload_req=stale' USR1
+  trap 'reload_req=nocache' USR2
   say "$(ready_line "$web_url")"
   { read_env && access_lines; } 2>/dev/null || true
   say "close this task, or run 'bash scripts/agent-env.sh down', to stop it"
   while :; do
+    if [[ -n $reload_req ]]; then
+      local mode=$reload_req
+      reload_req=''
+      reload_backend "$mode"
+      continue
+    fi
     wait -n || true
+    if [[ -n $reload_req ]]; then
+      local mode=$reload_req
+      reload_req=''
+      reload_backend "$mode"
+      continue
+    fi
     running "$otel_pid" || fail "otel exited" "$otel_log"
     running "$backend_pid" || fail "backend exited" "$backend_log"
     running "$vite_pid" || fail "vite exited" "$vite_log"
+  done
+}
+
+cmd_reload() {
+  local sig=USR1 timeout=1200
+  while (($#)); do
+    case $1 in
+      --no-cache) sig=USR2 ;;
+      --timeout)
+        timeout=${2:?--timeout needs seconds}
+        shift
+        ;;
+      -h | --help)
+        usage
+        return 0
+        ;;
+      *)
+        echo "failed: unknown option $1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+  if ! read_env || ! live_supervisor; then
+    echo "failed: no preview running; start it with bash scripts/agent-env.sh up" >&2
+    return 1
+  fi
+  wait_ready "$timeout" 1 || return 1
+  read_env || return 1
+  local sup=${E[SUPERVISOR_PID]:-} start=${E[SUPERVISOR_START]:-}
+  if ! is_supervisor "$sup" "$start"; then
+    echo "failed: preview supervisor (pid ${sup:-unknown}) is running in another PID namespace; re-run 'reload' outside the sandbox" >&2
+    return 1
+  fi
+  local prev_gen=${E[RELOAD_GEN]:-0}
+  kill -"$sig" "$sup" 2>/dev/null || {
+    echo "failed: could not signal preview supervisor (pid $sup)" >&2
+    return 1
+  }
+  local deadline=$((SECONDS + timeout)) sent_at=$SECONDS
+  while :; do
+    if ! read_env || ! live_supervisor; then
+      if [[ $(head -n1 "$supervisor_log" 2>/dev/null) == failed:* ]]; then
+        cat "$supervisor_log" >&2
+      else
+        echo "failed: the preview stopped during reload" >&2
+      fi
+      return 1
+    fi
+    if ((${E[RELOAD_GEN]:-0} > prev_gen)) && [[ ${E[STATE]:-} == ready ]]; then
+      if [[ -n ${E[RELOAD_ERROR]:-} ]]; then
+        local err_log=$build_server_log
+        [[ ${E[RELOAD_ERROR]} != wasm ]] || err_log=$build_wasm_log
+        echo "failed: ${E[RELOAD_ERROR]} build" >&2
+        [[ -s $err_log ]] && tail -n 20 "$err_log" >&2
+        return 1
+      fi
+      echo "reloaded ${E[WEB_URL]}"
+      return 0
+    fi
+    if [[ ${E[STATE]:-} == ready ]] && ((SECONDS - sent_at >= 2)); then
+      kill -"$sig" "$sup" 2>/dev/null || true
+      sent_at=$SECONDS
+    fi
+    if ((SECONDS >= deadline)); then
+      echo "failed: timed out waiting for reload (logs: $deploy/$name.*.log)" >&2
+      return 1
+    fi
+    sleep 0.2
   done
 }
 
@@ -806,11 +935,15 @@ require_ready() {
 }
 
 cmd_shot() {
-  local page=() out='' width=1280 height=900 full='' target
+  local page=() route=() out='' width=1280 height=900 full='' target
   while (($#)); do
     case $1 in
       --page)
         page=(--page "${2:?--page needs a title}")
+        shift
+        ;;
+      --route)
+        route=(--route "${2:?--route needs a route}")
         shift
         ;;
       --out)
@@ -833,6 +966,10 @@ cmd_shot() {
     esac
     shift
   done
+  if ((${#page[@]} && ${#route[@]})); then
+    echo "failed: --page and --route cannot be used together" >&2
+    return 2
+  fi
   if [[ ! $width =~ ^[1-9][0-9]*$ || ! $height =~ ^[1-9][0-9]*$ ]]; then
     echo "failed: --width and --height take pixels" >&2
     return 2
@@ -842,7 +979,7 @@ cmd_shot() {
   if [[ -f ${E[OTEL_DB]:-$otel_db} ]]; then
     mark=$("${otel_cmd[@]}" mark --db "${E[OTEL_DB]:-$otel_db}" 2>/dev/null || true)
   fi
-  target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "${E[SESSION_COOKIE]:-session}" --target-json "${page[@]}") ||
+  target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "${E[SESSION_COOKIE]:-session}" --target-json "${page[@]}" "${route[@]}") ||
     return 1
   if [[ -z $out ]]; then
     out=$deploy/$name.$(sed -n 's/.*"slug":"\([^"]*\)".*/\1/p' <<<"$target").png
@@ -892,6 +1029,45 @@ cmd_blocks() {
       --vite-log "$vite_log" --pg-log "$pg_log" --session-log "$session_log" \
       --shot-log "$shot_log" --backend-log "$backend_log" 2>/dev/null || true
   fi
+}
+
+cmd_user() {
+  local username='' group=() password=()
+  while (($#)); do
+    case $1 in
+      --group)
+        group=(--group "${2:?--group needs a group}")
+        shift
+        ;;
+      --password)
+        password=(--password "${2:?--password needs a password}")
+        shift
+        ;;
+      -h | --help)
+        usage
+        return 0
+        ;;
+      -*)
+        echo "failed: unknown option $1" >&2
+        return 2
+        ;;
+      *)
+        if [[ -n $username ]]; then
+          echo "failed: unexpected argument $1" >&2
+          return 2
+        fi
+        username=$1
+        ;;
+    esac
+    shift
+  done
+  if [[ -z $username ]]; then
+    echo "Usage: scripts/agent-env.sh user [--worktree SLUG|PATH] <username> [--group GROUPS] [--password PASSWORD]" >&2
+    return 2
+  fi
+  require_ready || return 1
+  "${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "${E[SESSION_COOKIE]:-session}" \
+    --create-user "$username" "${group[@]}" "${password[@]}"
 }
 
 otel_db_path() {
@@ -996,9 +1172,11 @@ cmd=${1:-up}
 case $cmd in
   up) cmd_up "$@" ;;
   --fresh | --rebuild) cmd_up "$cmd" "$@" ;;
+  reload) cmd_reload "$@" ;;
   wait) cmd_wait "$@" ;;
   shot) cmd_shot "$@" ;;
   blocks) cmd_blocks "$@" ;;
+  user) cmd_user "$@" ;;
   mark) cmd_mark "$@" ;;
   inspect) cmd_inspect "$@" ;;
   run) cmd_run "$@" ;;

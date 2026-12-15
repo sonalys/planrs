@@ -87,6 +87,17 @@ assert_eq "worktree-env linked sets target + sccache + CARGO_INCREMENTAL=0" \
   "$wt_env" \
   "$cargo_default/planrs-worktrees/wt-alpha|$fake_bin/sccache|$build_root/sccache|25G|0"
 
+wt_uds=$(
+  env -i PATH="$fake_bin:/usr/bin:/bin" HOME="$HOME" \
+    PLANRS_CARGO_DEFAULT_TARGET="$cargo_default" \
+    bash -c '. "$1/scripts/worktree-env.sh"; printf "%s" "${SCCACHE_SERVER_UDS:-}"' \
+    _ "$wt_a"
+)
+assert_contains "worktree-env sets per-checkout SCCACHE_SERVER_UDS" "$wt_uds" "planrs-sccache-"
+assert_eq "main and linked worktrees get distinct SCCACHE_SERVER_UDS paths" \
+  "$([[ $wt_uds != "$(bash "$main_wt/scripts/worktree-target.sh" --sccache-uds)" ]] && echo distinct || echo same)" \
+  "distinct"
+
 inc_override_env=$(
   env -i PATH="$fake_bin:/usr/bin:/bin" HOME="$HOME" \
     PLANRS_CARGO_DEFAULT_TARGET="$cargo_default" \

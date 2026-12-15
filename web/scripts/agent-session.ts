@@ -52,7 +52,11 @@ interface Options {
 
   targetJson: boolean
   page: string | null
+  route: string | null
   user: string | null
+  createUser: string | null
+  groups: string[]
+  password: string | null
 }
 
 function parseOptions(argv: readonly string[]): Options {
@@ -88,6 +92,33 @@ function parseOptions(argv: readonly string[]): Options {
       false,
     )
   }
+  const createUser = values.get('create-user') ?? null
+  if (createUser !== null && !USERNAME.test(createUser)) {
+    throw new Failure(
+      '--create-user takes letters, numbers, hyphens, and underscores',
+      false,
+    )
+  }
+  const rawGroup = values.get('group')
+  const groups =
+    rawGroup === undefined
+      ? ['member']
+      : rawGroup
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+  if (rawGroup !== undefined && groups.length === 0) {
+    throw new Failure('--group must not be empty', false)
+  }
+  const password = values.get('password') ?? null
+  if (password !== null && password.length === 0) {
+    throw new Failure('--password must not be empty', false)
+  }
+  const page = values.get('page')?.trim() || null
+  const route = values.get('route')?.trim() || null
+  if (page && route) {
+    throw new Failure('--page and --route cannot be used together', false)
+  }
   const cookieName =
     values.get('cookie-name')?.trim() || DEFAULT_SESSION_COOKIE_NAME
   if (!isValidCookieName(cookieName)) {
@@ -111,8 +142,12 @@ function parseOptions(argv: readonly string[]): Options {
     pageOnly: switches.has('--page-only'),
     blocks: switches.has('--blocks'),
     targetJson: switches.has('--target-json'),
-    page: values.get('page')?.trim() || null,
+    page,
+    route,
     user,
+    createUser,
+    groups,
+    password,
   }
 }
 
@@ -158,11 +193,14 @@ async function request(
   method: string,
   path: string,
   body?: unknown,
+  authenticated = true,
 ): Promise<Answer> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
-  if (sessionCookie) headers.Cookie = `${options.cookieName}=${sessionCookie}`
+  if (authenticated && sessionCookie) {
+    headers.Cookie = `${options.cookieName}=${sessionCookie}`
+  }
   try {
     const response = await fetch(new URL(path, options.url), {
       method,
@@ -729,12 +767,75 @@ function targetJson(target: Target): string {
   })
 }
 
+function normalizeRoute(route: string): string {
+  if (route.startsWith('#')) return route
+  if (route.startsWith('/')) return `#${route}`
+  return `#/${route}`
+}
+
+async function createInvitedUser(
+  username: string,
+  groups: readonly string[],
+  password: string,
+): Promise<void> {
+  const created = await graphql<{ createInvitation: { code: string } }>(
+    `mutation CreateInvitation($groups: [String!], $username: String, $pinUsername: Boolean) {
+      createInvitation(groups: $groups, username: $username, pinUsername: $pinUsername) {
+        code
+      }
+    }`,
+    { groups, username, pinUsername: true },
+  )
+  const answer = await request(
+    'POST',
+    `api/invitations/code/${encodeURIComponent(created.createInvitation.code)}/accept`,
+    { username, password },
+    false,
+  )
+  if (answer.status === 409) {
+    throw new Failure(`user "${username}" already exists`, false)
+  }
+  if (answer.status < 200 || answer.status > 299) {
+    throw new Failure(
+      `creating user "${username}" failed (${answer.status}): ${answer.text.trim() || 'unexpected response'}`,
+    )
+  }
+}
+
 async function main(): Promise<void> {
   if (options.pagesFile) {
     console.log(`page: ${resolveOfflinePage(options.pagesFile)}`)
     return
   }
   const credentials = await ensureSession()
+  if (options.createUser) {
+    const password = options.password ?? newPassword()
+    await createInvitedUser(options.createUser, options.groups, password)
+    console.log(`username: ${options.createUser}`)
+    console.log(`password: ${password}`)
+    console.log(`groups: ${options.groups.join(',')}`)
+    return
+  }
+  if (options.route && !options.demo && !options.writePages) {
+    const hash = normalizeRoute(options.route)
+    const target: Target = {
+      url: `${options.url}${hash}`,
+      pageId: null,
+      blockId: null,
+      title: hash.replace(/^#\/?/, '') || 'home',
+    }
+    if (options.targetJson) {
+      console.log(targetJson(target))
+      return
+    }
+    if (!options.pageOnly) {
+      console.log(
+        `signed in as ${credentials.username} at ${options.url} (cookies: ${options.cookies}, credentials: ${options.credentials})`,
+      )
+    }
+    console.log(`page: ${target.url}`)
+    return
+  }
   const welcomeId = options.demo ? await seedDemo() : null
   const pages = describePages(
     await listDocuments({ content_type: PAGE_CONTENT_TYPE }),

@@ -575,6 +575,17 @@ where
 }
 
 #[cfg(test)]
+pub(crate) fn enable_scoped_subscribers() {
+    static KEEP_MULTI_DISPATCH: OnceLock<(Dispatch, Dispatch)> = OnceLock::new();
+    let _ = KEEP_MULTI_DISPATCH.get_or_init(|| {
+        (
+            Dispatch::new(tracing::subscriber::NoSubscriber::new()),
+            Dispatch::new(tracing::subscriber::NoSubscriber::new()),
+        )
+    });
+}
+
+#[cfg(test)]
 mod tests {
 
     use super::*;
@@ -665,6 +676,7 @@ mod tests {
         use tower::ServiceExt as _;
         use tracing::instrument::WithSubscriber as _;
 
+        enable_scoped_subscribers();
         global::set_text_map_propagator(TraceContextPropagator::new());
         let provider = SdkTracerProvider::builder().build();
         let tracer = provider.tracer("planrs-test");
@@ -775,6 +787,7 @@ mod tests {
                     .event_format(TraceContextFormat::with_dispatch(dispatch)),
             );
 
+        enable_scoped_subscribers();
         let _guard = tracing::subscriber::set_default(subscriber);
         {
             let root = info_span!("http.server.request");

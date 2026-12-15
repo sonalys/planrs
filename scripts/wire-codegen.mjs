@@ -9,6 +9,7 @@ const SCHEMA = 'src/controller/websocket.protocol'
 const RUST_OUT = 'src/controller/ws_messages.rs'
 const TS_OUT = 'web/src/lib/api/wire.ts'
 const TS_TEST_OUT = 'web/src/test/wireCodec.ts'
+const FINGERPRINT_PATH = 'web/src/lib/editor/schemaFingerprint.json'
 
 
 class SchemaError extends Error {
@@ -885,8 +886,27 @@ for (const [path, content] of outputs) {
   if (check) stale.push(relative(root, file))
   else writeFileSync(file, content)
 }
-if (stale.length > 0) {
-  console.error(`Out of date with ${SCHEMA}: ${stale.join(', ')}. Run \`make wire\`.`)
+let lastFingerprintWire = null
+try {
+  const entries = JSON.parse(readFileSync(join(root, FINGERPRINT_PATH), 'utf8'))
+  if (Array.isArray(entries)) lastFingerprintWire = entries.at(-1)?.wire ?? null
+} catch {
+}
+const fingerprintStale = lastFingerprintWire !== schema.version
+if (stale.length > 0 || (check && fingerprintStale)) {
+  if (stale.length > 0) {
+    console.error(`Out of date with ${SCHEMA}: ${stale.join(', ')}. Run \`make wire\`.`)
+  }
+  if (check && fingerprintStale) {
+    console.error(
+      `Out of date with ${SCHEMA}: ${FINGERPRINT_PATH} ends at wire ${lastFingerprintWire}, expected ${schema.version}. Append { "wire": ${schema.version}, "fingerprint": "<hash>" }.`,
+    )
+  }
   process.exit(1)
 }
 console.log(check ? 'Wire codecs are up to date.' : `Wrote ${outputs.map(([path]) => path).join(', ')}.`)
+if (!check && fingerprintStale) {
+  console.warn(
+    `Note: ${FINGERPRINT_PATH} ends at wire ${lastFingerprintWire}, expected ${schema.version}. Update it before running web tests.`,
+  )
+}
