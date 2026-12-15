@@ -21,62 +21,77 @@ use axum::{
 use rand::distr::{Alphanumeric, SampleString};
 use std::{
     collections::{HashMap, hash_map::Entry},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
 const HTTP_POOL_WARM_HOLD: Duration = Duration::from_secs(2);
+static NEXT_LEASE_TOKEN: AtomicU64 = AtomicU64::new(1);
 
-fn http_pool_warm_leases() -> &'static Mutex<HashMap<usize, tokio::time::Instant>> {
-    static LEASES: OnceLock<Mutex<HashMap<usize, tokio::time::Instant>>> = OnceLock::new();
+fn http_pool_warm_leases() -> &'static Mutex<HashMap<usize, (u64, tokio::time::Instant)>> {
+    static LEASES: OnceLock<Mutex<HashMap<usize, (u64, tokio::time::Instant)>>> = OnceLock::new();
     LEASES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-struct LeaseRemovalGuard(usize);
+struct LeaseRemovalGuard(usize, u64);
 
 impl Drop for LeaseRemovalGuard {
     fn drop(&mut self) {
         let mut leases = http_pool_warm_leases()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        leases.remove(&self.0);
+        if leases
+            .get(&self.0)
+            .is_some_and(|(token, _)| *token == self.1)
+        {
+            leases.remove(&self.0);
+        }
     }
 }
 
 fn touch_http_pool_demand_with_hold(demand: &Arc<dyn PoolDemand>, hold: Duration) {
     let key = Arc::as_ptr(demand).cast::<()>() as usize;
     let deadline = tokio::time::Instant::now() + hold;
-    let spawn_reaper = {
+    let spawned_token = {
         let mut leases = http_pool_warm_leases()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match leases.entry(key) {
             Entry::Occupied(mut slot) => {
-                slot.insert(deadline);
-                false
+                slot.get_mut().1 = deadline;
+                None
             }
             Entry::Vacant(slot) => {
-                slot.insert(deadline);
-                true
+                let token = NEXT_LEASE_TOKEN.fetch_add(1, Ordering::Relaxed);
+                slot.insert((token, deadline));
+                Some(token)
             }
         }
     };
-    if spawn_reaper {
+    if let Some(token) = spawned_token {
         let guard = SessionDemandGuard::acquire(Some(demand));
         tokio::spawn(async move {
             let _demand_guard = guard;
-            let _remove_guard = LeaseRemovalGuard(key);
+            let _remove_guard = LeaseRemovalGuard(key, token);
             loop {
                 let next_deadline = {
                     let mut leases = http_pool_warm_leases()
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     match leases.get(&key).copied() {
-                        Some(target) if target > tokio::time::Instant::now() => target,
-                        _ => {
+                        Some((entry_token, target))
+                            if entry_token == token && target > tokio::time::Instant::now() =>
+                        {
+                            target
+                        }
+                        Some((entry_token, _)) if entry_token == token => {
                             leases.remove(&key);
                             return;
                         }
+                        _ => return,
                     }
                 };
                 tokio::time::sleep_until(next_deadline).await;
@@ -341,7 +356,7 @@ mod tests {
     };
     use std::time::Duration;
 
-    use super::touch_http_pool_demand_with_hold;
+    use super::{LeaseRemovalGuard, http_pool_warm_leases, touch_http_pool_demand_with_hold};
     use crate::ports::pool_demand::PoolDemand;
 
     #[derive(Default)]
@@ -388,5 +403,60 @@ mod tests {
         }
         assert_eq!(counter.active.load(Ordering::Acquire), 0);
         assert_eq!(counter.closed.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_pool_demand_guard_drop_preserves_newer_lease_token() {
+        let counter = Arc::new(CountingDemand::default());
+        let demand: Arc<dyn PoolDemand> = counter.clone();
+        let key = Arc::as_ptr(&demand).cast::<()>() as usize;
+
+        touch_http_pool_demand_with_hold(&demand, Duration::from_secs(2));
+        assert_eq!(counter.opened.load(Ordering::Acquire), 1);
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        let stale_token = {
+            let leases = http_pool_warm_leases()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            leases.get(&key).map(|(token, _)| *token).unwrap()
+        };
+        drop(LeaseRemovalGuard(key, stale_token.saturating_sub(1)));
+        assert!(
+            http_pool_warm_leases()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&key)
+        );
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(counter.active.load(Ordering::Acquire), 0);
+        assert_eq!(counter.closed.load(Ordering::Acquire), 1);
+
+        touch_http_pool_demand_with_hold(&demand, Duration::from_secs(2));
+        assert_eq!(counter.opened.load(Ordering::Acquire), 2);
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        drop(LeaseRemovalGuard(key, stale_token));
+        assert!(
+            http_pool_warm_leases()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&key)
+        );
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(counter.active.load(Ordering::Acquire), 0);
+        assert_eq!(counter.closed.load(Ordering::Acquire), 2);
     }
 }
