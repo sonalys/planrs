@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use planrs_api::{
@@ -23,11 +26,12 @@ use crate::{
     crdt::{CrdtDocument, SearchTextUpdate},
     ports::repository::{
         AutomationSchedule, BlobKindFilter, DocumentActivity, DocumentCommand, DocumentComment,
-        DocumentId, DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate,
-        DueAutomation, DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate,
-        RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError,
-        RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary,
-        UploadedBlobsQuery, UserDocumentActivity, UserId,
+        DocumentId, DocumentMention, DocumentRepository, DocumentSnapshotHistory,
+        DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate, DueAutomation,
+        DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate, RepoDocumentQuery,
+        RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError, RepositoryResult,
+        ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
+        UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -1137,10 +1141,13 @@ pub(super) async fn refresh_poll_deadlines_for_sources(
     ))?;
     Ok(())
 }
+pub(super) const DEFAULT_HISTORY_ARCHIVE_INTERVAL: Duration = Duration::from_mins(10);
+
 #[derive(Clone)]
 pub(super) struct PgDocumentStore {
     pub(super) pool: PgPool,
     pub(super) pages_by_id: bool,
+    pub(super) history_archive_interval: Duration,
 }
 
 async fn load_updates_after<'e, E>(
@@ -1285,11 +1292,25 @@ impl DocumentStore for PgDocumentStore {
         let needs_tx = append.automations.is_some()
             || append.properties.is_some()
             || append.search_update.is_some()
-            || !append.moved_index_folders.is_empty();
+            || !append.moved_index_folders.is_empty()
+            || append.expected_permission_generation.is_some();
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document update transaction",
             ))?;
+            if let Some(expected_generation) = append.expected_permission_generation {
+                let current_generation: i64 = sqlx::query_scalar(
+                    "SELECT generation FROM access_generation WHERE id = TRUE FOR SHARE",
+                )
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to verify permission generation",
+                ))?;
+                if current_generation != expected_generation {
+                    return Ok(Appended::PermissionChanged);
+                }
+            }
             if !append.moved_index_folders.is_empty() {
                 let records = load_all_folder_property_schemas_in_tx(&mut transaction).await?;
                 for moved in append.moved_index_folders {
@@ -1434,8 +1455,8 @@ impl DocumentStore for PgDocumentStore {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        let stored_event_id: Option<i64> = sqlx::query_scalar(
-            "SELECT snapshot_event_id FROM documents \
+        let current_row = sqlx::query(
+            "SELECT snapshot, snapshot_event_id, updated_at, author_id FROM documents \
              WHERE id = $1 AND created_at = $2 FOR UPDATE",
         )
         .bind(write.id.as_uuid())
@@ -1443,9 +1464,13 @@ impl DocumentStore for PgDocumentStore {
         .fetch_optional(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
-        let Some(stored_event_id) = stored_event_id else {
+        let Some(current_row) = current_row else {
             return Ok(WroteBack::Gone);
         };
+        let prev_snapshot: Vec<u8> = column(&current_row, "snapshot")?;
+        let stored_event_id: i64 = column(&current_row, "snapshot_event_id")?;
+        let prev_updated_at: DateTime<Utc> = column(&current_row, "updated_at")?;
+        let prev_author_id = optional_user_id_from_row(&current_row, "author_id")?;
         if stored_event_id != write.snapshot_event_id {
             sqlx::query(
                 "UPDATE documents SET updated_at = GREATEST(updated_at, COALESCE($2, updated_at)) \
@@ -1487,6 +1512,50 @@ impl DocumentStore for PgDocumentStore {
             }
         }
         let state = write.document.encode_state();
+        if event_id > stored_event_id && !prev_snapshot.is_empty() {
+            let last_archived_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+                "SELECT created_at FROM document_snapshot_histories \
+                 WHERE document_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1",
+            )
+            .bind(write.id.as_uuid())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+            let min_gap = chrono::Duration::from_std(self.history_archive_interval)
+                .unwrap_or_else(|_| chrono::Duration::minutes(10));
+            let should_archive = last_archived_at
+                .is_none_or(|last| prev_updated_at.signed_duration_since(last) >= min_gap);
+            if should_archive {
+                let history_actor: Option<Uuid> = if stored_event_id > 0 {
+                    sqlx::query_scalar(
+                        "SELECT actor_id FROM document_updates \
+                         WHERE document_id = $1 AND id = $2",
+                    )
+                    .bind(write.id.as_uuid())
+                    .bind(stored_event_id)
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(CONTEXT))?
+                    .or_else(|| prev_author_id.map(|id| id.as_uuid()))
+                } else {
+                    prev_author_id.map(|id| id.as_uuid())
+                };
+                sqlx::query(
+                    "INSERT INTO document_snapshot_histories \
+                         (document_id, event_id, snapshot, actor_id, created_at) \
+                     VALUES ($1, $2, $3, $4, $5) \
+                     ON CONFLICT (document_id, event_id) DO NOTHING",
+                )
+                .bind(write.id.as_uuid())
+                .bind(stored_event_id)
+                .bind(&prev_snapshot)
+                .bind(history_actor)
+                .bind(prev_updated_at)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+            }
+        }
         sqlx::query(
             "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
              updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
@@ -2234,6 +2303,19 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn append_update_fenced(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        update: &[u8],
+        expected_permission_generation: Option<i64>,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.documents
+            .append_update_fenced(id, actor_id, update, expected_permission_generation)
+            .await
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn apply_command(
         &self,
         id: DocumentId,
@@ -2284,6 +2366,161 @@ impl DocumentRepository for PostgresRepository {
                 })
                 .collect::<RepositoryResult<Vec<_>>>()?,
         ))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_snapshot_histories(
+        &self,
+        id: DocumentId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> RepositoryResult<Option<Vec<DocumentSnapshotHistorySummary>>> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
+                .bind(id.as_uuid())
+                .fetch_one(&self.pool)
+                .await
+                .map_err(RepositoryError::storage("Failed to check document"))?;
+        if !exists {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT id, event_id, actor_id, created_at, octet_length(snapshot)::bigint AS size_bytes \
+             FROM document_snapshot_histories \
+             WHERE document_id = $1 AND ($2::bigint IS NULL OR id < $2) \
+             ORDER BY id DESC LIMIT $3",
+        )
+        .bind(id.as_uuid())
+        .bind(before)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list document snapshot histories",
+        ))?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(DocumentSnapshotHistorySummary {
+                    id: column(&row, "id")?,
+                    document_id: id,
+                    event_id: column(&row, "event_id")?,
+                    actor_id: optional_user_id_from_row(&row, "actor_id")?,
+                    created_at: column(&row, "created_at")?,
+                    size_bytes: column(&row, "size_bytes")?,
+                })
+            })
+            .collect::<RepositoryResult<Vec<_>>>()
+            .map(Some)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_snapshot_history(
+        &self,
+        id: DocumentId,
+        history_id: i64,
+    ) -> RepositoryResult<Option<DocumentSnapshotHistory>> {
+        let row = sqlx::query(
+            "SELECT id, event_id, snapshot, actor_id, created_at \
+             FROM document_snapshot_histories \
+             WHERE document_id = $1 AND id = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(history_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load document snapshot history",
+        ))?;
+        row.map(|row| {
+            Ok(DocumentSnapshotHistory {
+                id: column(&row, "id")?,
+                document_id: id,
+                event_id: column(&row, "event_id")?,
+                snapshot: column(&row, "snapshot")?,
+                actor_id: optional_user_id_from_row(&row, "actor_id")?,
+                created_at: column(&row, "created_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn archive_document_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: Option<UserId>,
+    ) -> RepositoryResult<Option<DocumentSnapshotHistorySummary>> {
+        let Some(loaded) = self.load_document(id).await? else {
+            return Ok(None);
+        };
+        let snapshot = loaded.state().to_vec();
+        let event_id = loaded.last_event_id;
+        let size_bytes = i64::try_from(snapshot.len()).unwrap_or(i64::MAX);
+        let row = sqlx::query(
+            "INSERT INTO document_snapshot_histories (document_id, event_id, snapshot, actor_id) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (document_id, event_id) DO UPDATE SET \
+                 snapshot = EXCLUDED.snapshot \
+             RETURNING id, event_id, actor_id, created_at",
+        )
+        .bind(id.as_uuid())
+        .bind(event_id)
+        .bind(&snapshot)
+        .bind(actor_id.map(|id| id.as_uuid()))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to archive document snapshot",
+        ))?;
+        Ok(Some(DocumentSnapshotHistorySummary {
+            id: column(&row, "id")?,
+            document_id: id,
+            event_id: column(&row, "event_id")?,
+            actor_id: optional_user_id_from_row(&row, "actor_id")?,
+            created_at: column(&row, "created_at")?,
+            size_bytes,
+        }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn purge_snapshot_histories_before(
+        &self,
+        before: DateTime<Utc>,
+        keep_per_document: i64,
+    ) -> RepositoryResult<u64> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start snapshot history purge",
+        ))?;
+        allow_long_statements(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to start snapshot history purge",
+            ))?;
+        let result = sqlx::query(
+            "WITH ranked AS ( \
+                 SELECT id, row_number() OVER ( \
+                     PARTITION BY document_id ORDER BY id DESC \
+                 ) AS rn \
+                 FROM document_snapshot_histories \
+                 WHERE created_at < $1 \
+             ) \
+             DELETE FROM document_snapshot_histories \
+             WHERE id IN (SELECT id FROM ranked WHERE rn > $2)",
+        )
+        .bind(before)
+        .bind(keep_per_document.max(0))
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to purge expired snapshot histories",
+        ))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit snapshot history purge",
+            ))?;
+        Ok(result.rows_affected())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

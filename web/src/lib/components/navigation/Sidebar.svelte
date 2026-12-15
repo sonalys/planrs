@@ -4,18 +4,17 @@
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
+  import SidebarAccount from './SidebarAccount.svelte'
   import SidebarFavorites, {
     type SidebarFavoriteItem,
   } from './SidebarFavorites.svelte'
   import SidebarFolderRow from './SidebarFolderRow.svelte'
-  import SidebarFooter from './SidebarFooter.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
   import {
     createSidebarFocusController,
     handleSidebarRowsKeydown,
   } from './sidebarKeyboard'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
-  import { formatTime } from '@/lib/utils/format'
   import {
     buildTreeBackdropGradient,
     type FolderViewSort,
@@ -27,21 +26,8 @@
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
-  import type {
-    DocumentSummary,
-    SortDirection,
-    WhoAmI,
-  } from '@/lib/models/types'
+  import type { SortDirection, WhoAmI } from '@/lib/models/types'
   import type { ResolvedTheme } from '@/lib/storage/jsonCache'
-
-  const TRASH_RETENTION_DAYS = 30
-
-  interface TrashGroup {
-    key: string
-    label: string
-    items: DocumentSummary[]
-    restorableIds?: ReadonlySet<DocumentId>
-  }
 
   type DragState =
     | { kind: 'pages'; ids: DocumentId[] }
@@ -50,7 +36,6 @@
 
   interface Props {
     mobileSidebarOpen: boolean
-    documentSearchQuery: string
     connectionDetail: string
     connectionLabel: string
     connectionMenuOpen: boolean
@@ -67,7 +52,6 @@
     publicMode: boolean
     renamingFolderId: string | null
     renamingPageId: DocumentId | null
-    searchActive: boolean
     selectedFolderId: string | null
     selectedFolderIds: string[]
     selectedId: DocumentId | null
@@ -75,18 +59,12 @@
     session: WhoAmI | null
     resolvedTheme?: ResolvedTheme
     onToggleTheme?: () => void
-    signOutAvailable: boolean
-    signingOut?: boolean
-    signOutError?: string
     sidebarRows: SidebarRow[]
     sidebarWidth: number
     syncRing?: boolean
     syncProgress?: number
     transportDetail: string
-    trashDocuments: DocumentSummary[]
-    trashError: string
-    trashGroups: TrashGroup[]
-    trashLoading: boolean
+    trashCount: number
     trashOpen: boolean
     treeResolving: boolean
     workspaceRootFolder?: ResolvedFolder | null
@@ -100,12 +78,10 @@
       id: DocumentId | null | undefined,
       parentId?: DocumentId,
     ) => boolean
-    clearDocumentSearch: () => void
     clearSelection: () => void
     closeContextMenu: () => void
     createFolder: (parentId: string, draftName: string) => Promise<void>
     displayUsername: () => string
-    documentDisplayTitle: (document: DocumentSummary) => string
     dragOverFolder: (event: DragEvent, folderId: string) => void
     dragOverPage: (event: DragEvent, pageId: DocumentId) => void
     dragOverRoot: (event: DragEvent) => void
@@ -140,13 +116,11 @@
       folderId: string,
     ) => void
     openSettings: (tab: SettingsTab) => void
-    onSignOut: () => void
-    openTrashedPage: (page: DocumentSummary) => Promise<void>
+    openTrash: () => void
     openUserProfile: (userId: UserId | null | undefined) => void
     pageMenuVisible: (pageId: DocumentId, folderId: string) => boolean
     pageTitle: (id: DocumentId) => string
     resetSidebarWidth: () => void
-    restoreTrashedPage: (id: DocumentId) => Promise<void>
     saveFolderRename: (draftName: string) => Promise<void>
     savePageRename: (draftTitle: string) => Promise<void>
     startCreateFolder: (parentId: string) => void
@@ -189,12 +163,10 @@
     toggleFolderCollapsed: (folderId: string) => void
     onCollapseAllFolders?: () => void
     onExpandNextFolderLevel?: () => void
-    toggleTrash: () => Promise<void>
   }
 
   let {
     mobileSidebarOpen = $bindable(),
-    documentSearchQuery = $bindable(),
     connectionDetail,
     connectionLabel,
     connectionMenuOpen,
@@ -211,7 +183,6 @@
     publicMode,
     renamingFolderId,
     renamingPageId,
-    searchActive,
     selectedFolderId,
     selectedFolderIds,
     selectedId,
@@ -219,18 +190,12 @@
     session,
     resolvedTheme = 'light',
     onToggleTheme,
-    signOutAvailable,
-    signingOut = false,
-    signOutError = '',
     sidebarRows,
     sidebarWidth,
     syncRing = false,
     syncProgress = 0,
     transportDetail,
-    trashDocuments,
-    trashError,
-    trashGroups,
-    trashLoading,
+    trashCount,
     trashOpen,
     treeResolving,
     workspaceRootFolder = null,
@@ -241,12 +206,10 @@
     cancelFolderEdit,
     cancelPageRename,
     canWriteReference,
-    clearDocumentSearch,
     clearSelection,
     closeContextMenu,
     createFolder,
     displayUsername,
-    documentDisplayTitle,
     dragOverFolder,
     dragOverPage,
     dragOverRoot,
@@ -265,13 +228,11 @@
     openFolderContextMenu,
     openPageContextMenu,
     openSettings,
-    onSignOut,
-    openTrashedPage,
+    openTrash,
     openUserProfile,
     pageMenuVisible,
     pageTitle,
     resetSidebarWidth,
-    restoreTrashedPage,
     saveFolderRename,
     savePageRename,
     startCreateFolder,
@@ -301,7 +262,6 @@
     toggleFolderCollapsed,
     onCollapseAllFolders,
     onExpandNextFolderLevel,
-    toggleTrash,
   }: Props = $props()
 
   function rowInset(depth: number): number {
@@ -369,11 +329,6 @@
   const workspaceRootName = $derived(workspaceRootFolder?.name ?? 'Workspace')
   const workspaceRootSelected = $derived(
     selectedId === null &&
-      Boolean(workspaceRootFolder) &&
-      selectedFolderId === workspaceRootFolder?.id,
-  )
-  const workspaceRootActiveFolder = $derived(
-    selectedId !== null &&
       Boolean(workspaceRootFolder) &&
       selectedFolderId === workspaceRootFolder?.id,
   )
@@ -455,11 +410,8 @@
     },
   )
 
-  let searchInput = $state<HTMLInputElement | null>(null)
-
   const focusController = createSidebarFocusController({
     getSidebar: () => sidebar,
-    getSearchInput: () => searchInput,
     setMobileOpen: (open) => {
       mobileSidebarOpen = open
     },
@@ -554,13 +506,11 @@
       <button
         type="button"
         class="sidebar-icon-action"
-        title={searchActive
-          ? 'Clear search to expand by level'
-          : nextExpandFolderDepth !== null
-            ? `Expand level ${nextExpandFolderDepth + 1}`
-            : 'All folders expanded'}
+        title={nextExpandFolderDepth !== null
+          ? `Expand level ${nextExpandFolderDepth + 1}`
+          : 'All folders expanded'}
         aria-label="Expand next level"
-        disabled={searchActive || nextExpandFolderDepth === null}
+        disabled={nextExpandFolderDepth === null}
         onclick={onExpandNextFolderLevel}
       >
         <Icon name="expand-level" size={13} />
@@ -570,13 +520,9 @@
       <button
         type="button"
         class="sidebar-icon-action"
-        title={searchActive
-          ? 'Clear search to collapse all'
-          : canCollapseAllFolders
-            ? 'Collapse all'
-            : 'All folders collapsed'}
+        title={canCollapseAllFolders ? 'Collapse all' : 'All folders collapsed'}
         aria-label="Collapse all"
-        disabled={searchActive || !canCollapseAllFolders}
+        disabled={!canCollapseAllFolders}
         onclick={onCollapseAllFolders}
       >
         <Icon name="collapse-all" size={13} />
@@ -648,51 +594,12 @@
   {/snippet}
 
   {#if session || publicMode}
-    {#if session}
-      <div
-        class="sidebar-search-row"
-        class:search-expanded={searchActive}
-      >
-        <div class="sidebar-search">
-          <Icon name="search" class="sidebar-search-icon" />
-          <input
-            bind:this={searchInput}
-            type="text"
-            value={documentSearchQuery}
-            oninput={(event) => (documentSearchQuery = event.currentTarget.value)}
-            onkeydown={(event) => {
-              if (event.key === 'Escape' && documentSearchQuery !== '') {
-                event.preventDefault()
-                clearDocumentSearch()
-              }
-            }}
-            placeholder="Search…"
-            aria-label="Search pages and folders"
-            aria-keyshortcuts="Control+F Meta+F"
-            autocomplete="off"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-          />
-          {#if documentSearchQuery !== ''}
-            <button
-              type="button"
-              class="sidebar-search-clear"
-              aria-label="Clear search"
-              onclick={clearDocumentSearch}
-            >
-              <Icon name="close" size={12} />
-            </button>
-          {/if}
-        </div>
-        {#if onChangeWorkspaceSort || (expandableFolderRows.length > 0 && (onExpandNextFolderLevel || onCollapseAllFolders))}
-          <div class="sidebar-search-actions">
-            {@render treeToolbarActions()}
-          </div>
-        {/if}
-      </div>
-    {/if}
-
+    <SidebarAccount
+      {session}
+      {displayUsername}
+      {openUserProfile}
+      {openSettings}
+    />
     {#if session && (favorites.length > 0 || (dragging !== null && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
       <SidebarFavorites
         items={favorites}
@@ -722,8 +629,6 @@
     <section class="sidebar-workspace" aria-label={workspaceRootName}>
     <div
       class="sidebar-section-header sidebar-workspace-header"
-      class:selected={workspaceRootSelected}
-      class:active-folder={workspaceRootActiveFolder}
       class:drop-target-root={dropTargetId === 'root'}
       role="group"
       aria-label={workspaceRootName}
@@ -754,7 +659,6 @@
           <button
             type="button"
             class="sidebar-workspace-trigger"
-            class:selected={workspaceRootSelected}
             aria-current={workspaceRootSelected ? 'page' : undefined}
             title={canDropOnWorkspaceRoot
               ? `Drop here to move into ${workspaceRootName}`
@@ -778,9 +682,7 @@
           </span>
         {/if}
         <div class="sidebar-section-actions">
-        {#if !session}
-          {@render treeToolbarActions()}
-        {/if}
+        {@render treeToolbarActions()}
         {#if showCreateButton}
           <button
             bind:this={createTrigger}
@@ -869,11 +771,9 @@
         <div class="sidebar-placeholder">Connecting page index…</div>
       {:else if !sidebarRows.some((row) => !row.hidden)}
         <div class="sidebar-placeholder">
-          {searchActive
-            ? 'No readable pages match.'
-            : workspaceRootFolder
-              ? 'No pages or folders yet.'
-              : 'The page index has no folders.'}
+          {workspaceRootFolder
+            ? 'No pages or folders yet.'
+            : 'The page index has no folders.'}
         </div>
       {:else}
         {#each sidebarRows as row (row.id)}
@@ -1037,98 +937,45 @@
     </section>
 
     {#if session}
-      <div class="sidebar-trash" class:expanded={trashOpen}>
+      <div class="sidebar-trash">
         <button
           type="button"
           class="sidebar-section-header trash-toggle"
-          aria-expanded={trashOpen}
-          aria-controls="sidebar-trash-panel"
-          onclick={() => void toggleTrash()}
+          class:active={trashOpen}
+          aria-current={trashOpen ? 'page' : undefined}
+          onclick={() => openTrash()}
         >
           <span class="trash-toggle-label">
             <Icon name="trash" size={14} />
             <span class="sidebar-section-label">Trash</span>
           </span>
-          {#if trashLoading}
-            <Chip size="sm" tabular class="trash-count">…</Chip>
-          {:else if trashDocuments.length > 0}
-            <Chip size="sm" tabular class="trash-count">{trashDocuments.length}</Chip>
+          {#if trashCount > 0}
+            <Chip size="sm" tabular class="trash-count">{trashCount}</Chip>
           {/if}
-          <Icon name="chevron-down" class="trash-chevron" />
         </button>
-        <div
-          class="trash-panel-collapse"
-          class:expanded={trashOpen}
-          inert={!trashOpen}
-        >
-          <div class="sidebar-trash-panel" id="sidebar-trash-panel">
-            {#if trashLoading && trashDocuments.length === 0}
-              <p class="sidebar-placeholder">Loading trash…</p>
-            {:else if trashError}
-              <p class="sidebar-placeholder error-text">{trashError}</p>
-            {:else if trashGroups.length === 0}
-              <p class="sidebar-placeholder">The trash is empty.</p>
-            {:else}
-              {#each trashGroups as group (group.key)}
-                <div class="trash-group">
-                  <div class="trash-group-label">
-                    <span>{group.label}</span>
-                    <span>{group.items.length}</span>
-                  </div>
-                  {#each group.items as page (page.id)}
-                    <div class="trash-row">
-                      <button
-                        type="button"
-                        class="trash-row-open"
-                        title="Open trashed page"
-                        onclick={() => void openTrashedPage(page)}
-                      >
-                        <span class="trash-row-title">
-                          {documentDisplayTitle(page)}
-                        </span>
-                        <span class="trash-row-meta">
-                          {page.deleted_at
-                            ? `Deleted ${formatTime(page.deleted_at)}`
-                            : 'Deleted'}
-                        </span>
-                      </button>
-                      {#if group.restorableIds ? group.restorableIds.has(page.id) : isAdmin || canWriteReference(page.id)}
-                        <button
-                          type="button"
-                          class="tree-action trash-restore"
-                          title="Restore page"
-                          aria-label={`Restore ${documentDisplayTitle(page)}`}
-                          onclick={() => void restoreTrashedPage(page.id)}
-                        >
-                          ↺
-                        </button>
-                      {/if}
-                    </div>
-                  {/each}
-                </div>
-              {/each}
-            {/if}
-            <p class="sidebar-placeholder small">
-              Pages are permanently removed after {TRASH_RETENTION_DAYS} days.
-            </p>
-          </div>
-        </div>
       </div>
     {/if}
 
-    <SidebarFooter
-      {session}
-      {displayUsername}
-      {resolvedTheme}
-      {onToggleTheme}
-      {signOutAvailable}
-      {signingOut}
-      {signOutError}
-      {openUserProfile}
-      {openSettings}
-      {onSignOut}
-      {leavePublicMode}
-    />
+    {#if !session}
+      <div class="sidebar-footer">
+        <button
+          type="button"
+          class="sidebar-action with-icon"
+          onclick={() => onToggleTheme?.()}
+        >
+          <Icon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
+          <span>{resolvedTheme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+        </button>
+        <button
+          type="button"
+          class="sidebar-action with-icon"
+          onclick={leavePublicMode}
+        >
+          <Icon name="log-in" size={14} />
+          <span>Sign in</span>
+        </button>
+      </div>
+    {/if}
   {:else}
     <div class="sidebar-placeholder">Sign in to see pages.</div>
   {/if}

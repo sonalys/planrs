@@ -82,6 +82,7 @@
     "yjs": "^13.6.33"
   },
   "patchedDependencies": {
-    "@tiptap/y-tiptap@3.3.1": "patches/@tiptap%2Fy-tiptap@3.3.1.patch"
+    "@tiptap/y-tiptap@3.3.1": "patches/@tiptap%2Fy-tiptap@3.3.1.patch",
+    "yjs@13.6.33": "patches/yjs@13.6.33.patch"
   }
 }

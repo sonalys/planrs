@@ -145,7 +145,12 @@ import {
   readSsoError,
   ssoErrorMessage,
 } from '@/lib/app/core/sso'
-import { clearTrashState } from '@/lib/app/workspace/trash.svelte'
+import {
+  clearTrashState,
+  closeTrash,
+  openTrash,
+  trashState,
+} from '@/lib/app/workspace/trash.svelte'
 import {
   applySyncedFavorites,
   clearFavoritesState,
@@ -230,6 +235,9 @@ export function registerAppLifecycle(): () => void {
     closeSettings: () => {
       settingsState.settingsOpen = false
     },
+    isTrashOpen: () => trashState.trashOpen,
+    openTrash: (pushHistory) => openTrash(pushHistory),
+    closeTrash: () => closeTrash(),
     getUserDirectory: () => membersState.userDirectory,
     mergeKnownActivityPeople: (people) => mergeKnownActivityPeople(people),
     saveProfileName: (username) => saveProfileName(username),

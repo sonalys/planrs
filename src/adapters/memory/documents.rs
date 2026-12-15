@@ -18,10 +18,11 @@ use crate::{
         AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentBatchEntry,
         DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand,
         DocumentComment, DocumentId, DocumentMention, DocumentRepository, DocumentSectionChange,
-        DocumentSummary, DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument,
-        PlannedDocument, PollDeadlineCandidate, ProjectedPollDeadline, RepoDocumentSearchCandidate,
-        RepoDocumentSearchQuery, RepositoryError, RepositoryResult, ScheduledRun, UpdateOutcome,
-        UploadedBlobIndex, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
+        DocumentSnapshotHistory, DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate,
+        DueAutomation, DuePollDeadline, LoadedDocument, PlannedDocument, PollDeadlineCandidate,
+        ProjectedPollDeadline, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+        RepositoryError, RepositoryResult, ScheduledRun, UpdateOutcome, UploadedBlobIndex,
+        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -56,6 +57,7 @@ pub(super) struct MemoryDocument {
     automations: BTreeMap<String, MemoryAutomation>,
     uploaded_blob: Option<UploadedBlobIndex>,
     search_chunks: BTreeMap<String, String>,
+    histories: Vec<DocumentSnapshotHistory>,
 }
 #[derive(Clone, Debug)]
 struct MemoryPollDeadline {
@@ -371,9 +373,11 @@ pub struct InMemoryDocumentRepository {
     pub(super) documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     property_schemas: Mutex<MemoryPropertySchemas>,
     next_event_id: Mutex<i64>,
+    next_history_id: Mutex<i64>,
     reads: DocumentReads,
     panicking_runs: std::sync::Mutex<HashSet<String>>,
     pages_by_id: bool,
+    permission_generation: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
 }
 
 impl Default for InMemoryDocumentRepository {
@@ -382,9 +386,11 @@ impl Default for InMemoryDocumentRepository {
             documents: Mutex::default(),
             property_schemas: Mutex::default(),
             next_event_id: Mutex::default(),
+            next_history_id: Mutex::default(),
             reads: DocumentReads::default(),
             panicking_runs: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
+            permission_generation: None,
         }
     }
 }
@@ -395,6 +401,14 @@ impl InMemoryDocumentRepository {
             pages_by_id,
             ..Self::default()
         }
+    }
+    #[must_use]
+    pub fn with_permission_generation(
+        mut self,
+        permission_generation: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    ) -> Self {
+        self.permission_generation = Some(permission_generation);
+        self
     }
     pub fn summary_reads(&self) -> usize {
         self.reads.summaries.load(Ordering::Relaxed)
@@ -604,6 +618,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 automations: BTreeMap::new(),
                 uploaded_blob: None,
                 search_chunks: BTreeMap::new(),
+                histories: Vec::new(),
             },
         );
         refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(properties), now);
@@ -712,6 +727,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 clients: ClientOwners::new(),
                 uploaded_blob: None,
                 search_chunks,
+                histories: Vec::new(),
             },
         );
         refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(&merged), now);
@@ -1005,7 +1021,29 @@ impl DocumentRepository for InMemoryDocumentRepository {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.append_update_fenced(id, actor_id, update, None).await
+    }
+
+    async fn append_update_fenced(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        update: &[u8],
+        expected_permission_generation: Option<i64>,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        if let (Some(expected), Some(counter)) =
+            (expected_permission_generation, &self.permission_generation)
+            && counter.load(Ordering::SeqCst) != expected
+        {
+            return Err(RepositoryError::PermissionGenerationChanged);
+        }
         let mut documents = self.documents.lock().await;
+        if let (Some(expected), Some(counter)) =
+            (expected_permission_generation, &self.permission_generation)
+            && counter.load(Ordering::SeqCst) != expected
+        {
+            return Err(RepositoryError::PermissionGenerationChanged);
+        }
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
         };
@@ -1020,6 +1058,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mut crdt = document.restored(id, self.pages_by_id)?;
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
         let (claims, delta) = {
+            crate::services::validation::ValidationPool::global()
+                .validate_update(update.to_vec())
+                .await?;
             let decoded =
                 crate::crdt::decode_update(update).map_err(RepositoryError::from_update_error)?;
             let claims = claim_clients(
@@ -1149,6 +1190,131 @@ impl DocumentRepository for InMemoryDocumentRepository {
             })
             .collect();
         Ok(Some(events))
+    }
+
+    async fn list_snapshot_histories(
+        &self,
+        id: DocumentId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> RepositoryResult<Option<Vec<DocumentSnapshotHistorySummary>>> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        let items = document
+            .histories
+            .iter()
+            .rev()
+            .filter(|history| before.is_none_or(|before| history.id < before))
+            .take(row_limit(limit))
+            .map(|history| DocumentSnapshotHistorySummary {
+                id: history.id,
+                document_id: history.document_id,
+                event_id: history.event_id,
+                actor_id: history.actor_id,
+                created_at: history.created_at,
+                size_bytes: i64::try_from(history.snapshot.len()).unwrap_or(i64::MAX),
+            })
+            .collect();
+        Ok(Some(items))
+    }
+
+    async fn get_snapshot_history(
+        &self,
+        id: DocumentId,
+        history_id: i64,
+    ) -> RepositoryResult<Option<DocumentSnapshotHistory>> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        Ok(document
+            .histories
+            .iter()
+            .find(|history| history.id == history_id)
+            .cloned())
+    }
+
+    async fn archive_document_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: Option<UserId>,
+    ) -> RepositoryResult<Option<DocumentSnapshotHistorySummary>> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        let crdt = match &document.live {
+            Some(live) => live.encode_state(),
+            None => document.restored(id, self.pages_by_id)?.encode_state(),
+        };
+        let event_id = document.last_event_id();
+        let size_bytes = i64::try_from(crdt.len()).unwrap_or(i64::MAX);
+        if let Some(existing) = document
+            .histories
+            .iter_mut()
+            .find(|history| history.event_id == event_id)
+        {
+            existing.snapshot = crdt;
+            return Ok(Some(DocumentSnapshotHistorySummary {
+                id: existing.id,
+                document_id: id,
+                event_id: existing.event_id,
+                actor_id: existing.actor_id,
+                created_at: existing.created_at,
+                size_bytes,
+            }));
+        }
+        let mut next = self.next_history_id.lock().await;
+        *next += 1;
+        let history_id = *next;
+        let now = Utc::now();
+        document.histories.push(DocumentSnapshotHistory {
+            id: history_id,
+            document_id: id,
+            event_id,
+            snapshot: crdt,
+            actor_id,
+            created_at: now,
+        });
+        Ok(Some(DocumentSnapshotHistorySummary {
+            id: history_id,
+            document_id: id,
+            event_id,
+            actor_id,
+            created_at: now,
+            size_bytes,
+        }))
+    }
+
+    async fn purge_snapshot_histories_before(
+        &self,
+        before: DateTime<Utc>,
+        keep_per_document: i64,
+    ) -> RepositoryResult<u64> {
+        let keep = usize::try_from(keep_per_document.max(0)).unwrap_or(0);
+        let mut documents = self.documents.lock().await;
+        let mut removed = 0u64;
+        for document in documents.values_mut() {
+            let mut old_ids: Vec<i64> = document
+                .histories
+                .iter()
+                .filter(|history| history.created_at < before)
+                .map(|history| history.id)
+                .collect();
+            old_ids.sort_unstable_by(|left, right| right.cmp(left));
+            let drop_ids: HashSet<i64> = old_ids.into_iter().skip(keep).collect();
+            if drop_ids.is_empty() {
+                continue;
+            }
+            let before_len = document.histories.len();
+            document
+                .histories
+                .retain(|history| !drop_ids.contains(&history.id));
+            removed += u64::try_from(before_len - document.histories.len()).unwrap_or(0);
+        }
+        Ok(removed)
     }
 
     async fn get_document_activity(
@@ -2505,6 +2671,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     automations: batch_automations,
                     uploaded_blob: entry.uploaded_blob.clone(),
                     search_chunks: plan.search_chunks,
+                    histories: Vec::new(),
                 },
             );
             refresh_memory_poll_deadlines_for_source(

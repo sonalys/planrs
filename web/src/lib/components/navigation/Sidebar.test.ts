@@ -33,7 +33,6 @@ function props(
   const handler = vi.fn()
   return {
     mobileSidebarOpen: false,
-    documentSearchQuery: '',
     connectionDetail: '',
     connectionLabel: 'Connected',
     connectionMenuOpen: false,
@@ -50,20 +49,15 @@ function props(
     publicMode: false,
     renamingFolderId: null,
     renamingPageId: null,
-    searchActive: false,
     selectedFolderId: 'workspace',
     selectedFolderIds: [],
     selectedId: null,
     selectedPageIds: [],
     session: { user_id: userId('0190a000-0000-7000-8000-000000000010') },
-    signOutAvailable: true,
     sidebarRows: [],
     sidebarWidth: 280,
     transportDetail: '',
-    trashDocuments: [],
-    trashError: '',
-    trashGroups: [],
-    trashLoading: false,
+    trashCount: 0,
     trashOpen: false,
     treeResolving: false,
     workspaceTitle: 'planrs',
@@ -73,12 +67,10 @@ function props(
     cancelFolderEdit: handler,
     cancelPageRename: handler,
     canWriteReference: () => true,
-    clearDocumentSearch: handler,
     clearSelection: handler,
     closeContextMenu: handler,
     createFolder: handler,
     displayUsername: () => 'tester',
-    documentDisplayTitle: () => 'Page',
     dragOverFolder: handler,
     dragOverPage: handler,
     dragOverRoot: handler,
@@ -97,20 +89,17 @@ function props(
     openFolderContextMenu: handler,
     openPageContextMenu: handler,
     openSettings: handler,
-    onSignOut: handler,
-    openTrashedPage: handler,
+    openTrash: handler,
     openUserProfile: handler,
     pageMenuVisible: () => false,
     pageTitle: () => 'Page',
     resetSidebarWidth: handler,
-    restoreTrashedPage: handler,
     saveFolderRename: handler,
     savePageRename: handler,
     startCreateFolder: handler,
     startFolderRename: handler,
     startPageRename: handler,
     toggleFolderCollapsed: handler,
-    toggleTrash: handler,
     ...overrides,
   }
 }
@@ -161,50 +150,38 @@ describe('Sidebar', () => {
     expect(footer.querySelector('.avatar img')).toBeNull()
     expect(footer.querySelector('.avatar')?.textContent?.trim()).toBe('A')
   })
-  it('offers Sign out to a signed-in member', async () => {
-    const onSignOut = vi.fn()
-    render(Sidebar, props({ onSignOut }))
+  it('places user and icon-only Settings below the workspace brand and omits Sign out from the sidebar', async () => {
+    const openSettings = vi.fn()
+    const { container } = render(Sidebar, props({ openSettings }))
 
-    const button = screen.getByRole('button', { name: 'Sign out' })
-    expect(button).not.toHaveAttribute('aria-disabled')
-    await userEvent.click(button)
-
-    expect(onSignOut).toHaveBeenCalledOnce()
-  })
-  it('offers no Sign out to a visitor', () => {
-    render(Sidebar, props({ session: null }))
-    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
-  })
-  it('keeps Sign out focusable offline, says why, and ignores it', async () => {
-    const onSignOut = vi.fn()
-    render(Sidebar, props({ onSignOut, signOutAvailable: false }))
-
-    const button = screen.getByRole('button', { name: 'Sign out' })
-    expect(button).toBeEnabled()
-    expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAccessibleDescription(
-      'Signing out needs a connection.',
-    )
-    button.focus()
-    expect(button).toHaveFocus()
-    await userEvent.click(button)
-
-    expect(onSignOut).not.toHaveBeenCalled()
-  })
-  it('shows the sign-out progress and its failure', () => {
-    render(
-      Sidebar,
-      props({
-        signingOut: true,
-        signOutError: 'Signing out failed. Try again.',
-      }),
-    )
+    const account = container.querySelector('.sidebar-account')
+    const brand = container.querySelector('.workspace-brand')
+    const workspace = container.querySelector('.sidebar-workspace')
+    expect(account).not.toBeNull()
+    expect(brand).not.toBeNull()
+    expect(workspace).not.toBeNull()
     expect(
-      screen.getByRole('button', { name: 'Signing out…' }),
-    ).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Signing out failed. Try again.',
-    )
+      brand!.compareDocumentPosition(account!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      account!.compareDocumentPosition(workspace!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    const settingsBtn = screen.getByRole('button', { name: 'Settings' })
+    expect(account?.contains(settingsBtn)).toBe(true)
+    expect(settingsBtn.textContent?.trim()).toBe('')
+    expect(settingsBtn.querySelector('svg')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: /Sign out/i })).toBeNull()
+
+    await userEvent.click(settingsBtn)
+    expect(openSettings).toHaveBeenCalledWith('user')
+  })
+  it('offers no Settings or Sign out to a visitor', () => {
+    render(Sidebar, props({ session: null }))
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
   })
   it('shows the sync indicator as a dot in the connection colour', async () => {
     const { container, rerender } = render(Sidebar, props())
@@ -266,78 +243,38 @@ describe('Sidebar', () => {
       'aria-current',
     )
   })
-  it('hides the trash section and restore controls for guests', () => {
-    const trashedId = tryDocumentId('0190a000-0000-7000-8000-000000000023')
-    if (!trashedId) throw new Error('invalid test id')
-    const trashedDoc = {
-      id: trashedId,
-      created_at: '2026-12-01T00:00:00Z',
-      updated_at: '2026-12-01T00:00:00Z',
-      deleted_at: '2026-12-02T00:00:00Z',
-      deleted_by: null,
-      properties: { content_type: 'page', title: 'Deleted Secret' },
-    } satisfies DocumentSummary
+  it('hides the trash button for guests', () => {
     const { container } = render(
       Sidebar,
       props({
         session: null,
         publicMode: true,
         trashOpen: true,
-        trashDocuments: [trashedDoc],
-        trashGroups: [{ key: 'root', label: 'Workspace', items: [trashedDoc] }],
-        documentDisplayTitle: () => 'Deleted Secret',
+        trashCount: 3,
       }),
     )
     expect(container.querySelector('.sidebar-trash')).toBeNull()
     expect(screen.queryByRole('button', { name: /Trash/i })).toBeNull()
-    expect(
-      screen.queryByRole('button', { name: /Restore Deleted Secret/i }),
-    ).toBeNull()
   })
-  it('shows restore buttons only for trashed pages the member can write', () => {
-    const writableId = tryDocumentId('0190a000-0000-7000-8000-000000000024')
-    const readOnlyId = tryDocumentId('0190a000-0000-7000-8000-000000000025')
-    if (!writableId || !readOnlyId) throw new Error('invalid test ids')
-    const writableDoc = {
-      id: writableId,
-      created_at: '2026-12-01T00:00:00Z',
-      updated_at: '2026-12-01T00:00:00Z',
-      deleted_at: '2026-12-02T00:00:00Z',
-      deleted_by: null,
-      properties: { content_type: 'page', title: 'Writable Page' },
-    } satisfies DocumentSummary
-    const readOnlyDoc = {
-      id: readOnlyId,
-      created_at: '2026-12-01T00:00:00Z',
-      updated_at: '2026-12-01T00:00:00Z',
-      deleted_at: '2026-12-02T00:00:00Z',
-      deleted_by: null,
-      properties: { content_type: 'page', title: 'Read-only Page' },
-    } satisfies DocumentSummary
-    render(
+  it('renders Trash as a single navigation button with count badge and active state', async () => {
+    const openTrash = vi.fn()
+    const { container } = render(
       Sidebar,
       props({
-        isAdmin: false,
+        trashCount: 2,
         trashOpen: true,
-        trashDocuments: [writableDoc, readOnlyDoc],
-        trashGroups: [
-          {
-            key: 'root',
-            label: 'Workspace',
-            items: [writableDoc, readOnlyDoc],
-            restorableIds: new Set([writableId]),
-          },
-        ],
-        documentDisplayTitle: (doc) =>
-          typeof doc.properties.title === 'string' ? doc.properties.title : '',
+        openTrash,
       }),
     )
-    expect(
-      screen.getByRole('button', { name: 'Restore Writable Page' }),
-    ).toBeVisible()
-    expect(
-      screen.queryByRole('button', { name: 'Restore Read-only Page' }),
-    ).toBeNull()
+    const trashBtn = screen.getByRole('button', { name: /Trash/i })
+    expect(trashBtn).toHaveAttribute('aria-current', 'page')
+    expect(trashBtn).not.toHaveAttribute('aria-expanded')
+    expect(container.querySelector('.sidebar-trash-panel')).toBeNull()
+    expect(container.querySelector('.trash-count')?.textContent?.trim()).toBe(
+      '2',
+    )
+    await userEvent.click(trashBtn)
+    expect(openTrash).toHaveBeenCalledOnce()
   })
   it('offers a two-state appearance toggle only in the guest footer', async () => {
     localStorage.clear()
@@ -1058,9 +995,9 @@ describe('Sidebar keyboard', () => {
         ],
       }),
     )
-    expect(
-      container.querySelector('.sidebar-workspace-header'),
-    ).toHaveClass('active-folder')
+    const wsHeader = container.querySelector('.sidebar-workspace-header')
+    expect(wsHeader).not.toHaveClass('active-folder')
+    expect(wsHeader).not.toHaveClass('selected')
     expect(container.querySelector('.page-row')).toHaveClass('selected')
   })
 
@@ -1149,7 +1086,6 @@ describe('Sidebar keyboard', () => {
       props({
         sidebarRows: rows,
         collapsedFolderIds: ['0.0.0'],
-        searchActive: true,
         favorites: [
           {
             key: `document:${docId}`,
@@ -1170,37 +1106,40 @@ describe('Sidebar keyboard', () => {
       }),
     )
     expect(screen.getByRole('region', { name: 'Favorites' })).toBeVisible()
-    expect(expandBtn).toBeDisabled()
-    expect(collapseBtn).toBeDisabled()
+    expect(expandBtn).toBeEnabled()
+    expect(collapseBtn).toBeEnabled()
   })
 
-  it('focuses and selects the sidebar search input on Ctrl+F and restores prior focus on Escape when empty', async () => {
+  it('omits the sidebar search input and does not intercept Ctrl+F', async () => {
     const outside = document.createElement('button')
     outside.textContent = 'Main action'
     document.body.append(outside)
     try {
-      render(Sidebar, props({ documentSearchQuery: 'notes' }))
-      const searchInput = screen.getByLabelText(
-        'Search pages and folders',
-      ) as HTMLInputElement
-      expect(searchInput).toHaveAttribute(
-        'aria-keyshortcuts',
-        'Control+F Meta+F',
-      )
+      render(Sidebar, props())
+      expect(screen.queryByLabelText('Search pages and folders')).toBeNull()
+      expect(screen.queryByPlaceholderText('Search…')).toBeNull()
 
       outside.focus()
       expect(outside).toHaveFocus()
 
-      await fireEvent.keyDown(window, { key: 'f', ctrlKey: true })
-      expect(searchInput).toHaveFocus()
-      expect(searchInput.selectionStart).toBe(0)
-      expect(searchInput.selectionEnd).toBe(5)
+      const ctrlF = new KeyboardEvent('keydown', {
+        key: 'f',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      window.dispatchEvent(ctrlF)
+      expect(ctrlF.defaultPrevented).toBe(false)
+      expect(outside).toHaveFocus()
 
-      await fireEvent.keyDown(searchInput, { key: 'Escape' })
-      expect(searchInput).toHaveFocus()
-
-      await fireEvent.input(searchInput, { target: { value: '' } })
-      await fireEvent.keyDown(searchInput, { key: 'Escape' })
+      const metaF = new KeyboardEvent('keydown', {
+        key: 'f',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      window.dispatchEvent(metaF)
+      expect(metaF.defaultPrevented).toBe(false)
       expect(outside).toHaveFocus()
     } finally {
       outside.remove()

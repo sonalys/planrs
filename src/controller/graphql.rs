@@ -22,10 +22,11 @@ use super::themes::{
     remove_theme_op, theme_error, update_theme_op, upgrade_theme_op,
 };
 use super::users::{create_user_op, delete_user_op, update_user_op};
+use super::ws_session::publish_outcome;
 use crate::{
     ports::repository::{
-        AutomationSchedule, DocumentId, DocumentSummary, Invitation, RepositoryError, SubjectId,
-        UserId, UserSummary,
+        AutomationSchedule, DocumentCommand, DocumentId, DocumentSummary, Invitation,
+        RepositoryError, SubjectId, UserId, UserSummary,
     },
     services::{
         documents::{
@@ -212,6 +213,30 @@ struct GraphqlDocumentEvent {
 struct GraphqlDocumentEventPage {
     items: Vec<GraphqlDocumentEvent>,
     next_cursor: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnapshotHistorySummary {
+    id: String,
+    event_id: String,
+    actor_id: Option<String>,
+    created_at: String,
+    size_bytes: i32,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnapshotHistoryPage {
+    items: Vec<GraphqlDocumentSnapshotHistorySummary>,
+    next_cursor: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnapshotHistory {
+    id: String,
+    event_id: String,
+    actor_id: Option<String>,
+    created_at: String,
+    snapshot_base64: String,
 }
 #[derive(GraphQLObject)]
 struct GraphqlUserMentionEntry {
@@ -1102,6 +1127,82 @@ impl GraphqlQuery {
         })
     }
 
+    async fn document_snapshot_histories(
+        context: &GraphqlContext,
+        id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlDocumentSnapshotHistoryPage> {
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_read() => {}
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let before = before
+            .as_deref()
+            .map(str::parse::<i64>)
+            .transpose()
+            .map_err(|_| graphql_message("Invalid history cursor"))?;
+        let limit = page_size(limit.map(graphql_limit));
+        let mut histories = context
+            .state
+            .dependencies
+            .document_repository
+            .list_snapshot_histories(document_id, before, i64::from(limit) + 1)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let has_more = histories.len() > limit as usize;
+        histories.truncate(limit as usize);
+        let next_cursor = has_more
+            .then(|| histories.last().map(|history| history.id.to_string()))
+            .flatten();
+        Ok(GraphqlDocumentSnapshotHistoryPage {
+            items: histories
+                .into_iter()
+                .map(|history| GraphqlDocumentSnapshotHistorySummary {
+                    id: history.id.to_string(),
+                    event_id: history.event_id.to_string(),
+                    actor_id: history.actor_id.map(|actor| actor.to_string()),
+                    created_at: history.created_at.to_rfc3339(),
+                    size_bytes: i32::try_from(history.size_bytes).unwrap_or(i32::MAX),
+                })
+                .collect(),
+            next_cursor,
+        })
+    }
+
+    async fn document_snapshot_history(
+        context: &GraphqlContext,
+        id: String,
+        history_id: String,
+    ) -> FieldResult<Option<GraphqlDocumentSnapshotHistory>> {
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_read() => {}
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let history_id = history_id
+            .parse::<i64>()
+            .map_err(|_| graphql_message("Invalid history id"))?;
+        let history = context
+            .state
+            .dependencies
+            .document_repository
+            .get_snapshot_history(document_id, history_id)
+            .await
+            .map_err(graphql_repository_error)?;
+        Ok(history.map(|history| GraphqlDocumentSnapshotHistory {
+            id: history.id.to_string(),
+            event_id: history.event_id.to_string(),
+            actor_id: history.actor_id.map(|actor| actor.to_string()),
+            created_at: history.created_at.to_rfc3339(),
+            snapshot_base64: BASE64.encode(history.snapshot),
+        }))
+    }
+
     async fn folder_property_schemas(
         context: &GraphqlContext,
     ) -> FieldResult<Vec<GraphqlFolderPropertySchema>> {
@@ -1758,6 +1859,83 @@ impl GraphqlMutation {
         .await
         .map_err(graphql_service_error)?;
         Ok(graphql_resolved_folder_property_schema(resolved))
+    }
+
+    async fn restore_document_snapshot_history(
+        context: &GraphqlContext,
+        id: String,
+        history_id: String,
+    ) -> FieldResult<GraphqlDocumentSnapshotHistorySummary> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => {
+                return Err(graphql_field_error(
+                    "Forbidden",
+                    GraphqlErrorCode::Forbidden,
+                ));
+            }
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let history_id = history_id
+            .parse::<i64>()
+            .map_err(|_| graphql_message("Invalid history id"))?;
+        let summary = context
+            .state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        if summary.deleted_at.is_some() {
+            return Err(graphql_repository_error(RepositoryError::DocumentTrashed));
+        }
+        let target = context
+            .state
+            .dependencies
+            .document_repository
+            .get_snapshot_history(document_id, history_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let archived = context
+            .state
+            .dependencies
+            .document_repository
+            .archive_document_snapshot(document_id, Some(user.user_id))
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let outcome = context
+            .state
+            .dependencies
+            .document_repository
+            .apply_command(
+                document_id,
+                user.user_id,
+                DocumentCommand::RestoreSnapshot {
+                    snapshot: target.snapshot,
+                },
+            )
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let _ = publish_outcome(&context.state, document_id, outcome);
+        Ok(GraphqlDocumentSnapshotHistorySummary {
+            id: archived.id.to_string(),
+            event_id: archived.event_id.to_string(),
+            actor_id: archived.actor_id.map(|actor| actor.to_string()),
+            created_at: archived.created_at.to_rfc3339(),
+            size_bytes: i32::try_from(archived.size_bytes).unwrap_or(i32::MAX),
+        })
     }
 }
 

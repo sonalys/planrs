@@ -1,6 +1,5 @@
 import {
   buildSidebarRows,
-  filterFoldersForSearch,
   findFolderById,
   findWorkspaceRootFolder,
   SIDEBAR_ENTRY_LIMIT,
@@ -9,14 +8,12 @@ import {
 } from '@/lib/models/workspace/folders'
 import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 import type { DocumentId } from '@/lib/models/ids'
-import { fuzzyScore } from '@/lib/navigation/search'
 import {
   folderMenuAvailable,
   pageMenuAvailable,
 } from '@/lib/models/workspace/sidebarMenus'
 import {
   canCreateFolderKey,
-  canReadReference,
   canWriteReference,
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
@@ -46,22 +43,15 @@ class SidebarSelectionState {
   selectionAnchorId = $state<DocumentId | null>(null)
   selectedFolderIds = $state<string[]>([])
   folderSelectionAnchorId = $state<string | null>(null)
-  documentSearchQuery = $state('')
-  searchActive = $derived(this.documentSearchQuery.trim() !== '')
   workspaceRootFolder = $derived(
     findWorkspaceRootFolder(workspaceIndexState.pageTree),
   )
   sidebarRenderRows = $derived(
     buildSidebarRows(
-      this.searchActive
-        ? filterFoldersForSearch(
-            workspaceIndexState.pageTree,
-            searchPageMatches,
-          )
-        : workspaceIndexState.pageTree,
+      workspaceIndexState.pageTree,
       workspaceTreeState.creatingFolderParentId,
-      !this.searchActive,
-      this.searchActive ? undefined : collapsedFolderIdSet,
+      true,
+      collapsedFolderIdSet,
       true,
       workspaceTreeState.creatingCollectionParentId,
       {
@@ -78,34 +68,6 @@ class SidebarSelectionState {
 }
 
 export const sidebarSelectionState = new SidebarSelectionState()
-
-let searchPageMatches = $derived.by(() => {
-  const query = sidebarSelectionState.documentSearchQuery.trim()
-  const matched = new Set<string>()
-  if (query === '') return matched
-  const visit = (folders: ResolvedFolder[]) => {
-    for (const folder of folders) {
-      const folderKey =
-        typeof folder.filter.folder === 'string' ? folder.filter.folder : ''
-      const folderMatches =
-        fuzzyScore(folder.name, query) !== null ||
-        fuzzyScore(folderKey, query) !== null
-      for (const page of folder.pages) {
-        if (!canReadReference(page.id)) continue
-        if (folderMatches || fuzzyScore(pageTitle(page.id), query) !== null) {
-          matched.add(page.id)
-        }
-      }
-      visit(folder.children)
-    }
-  }
-  visit(workspaceIndexState.pageTree)
-  return matched
-})
-
-export function clearDocumentSearch(): void {
-  sidebarSelectionState.documentSearchQuery = ''
-}
 
 export function clearSelection(): void {
   sidebarSelectionState.selectedPageIds = []
@@ -267,8 +229,7 @@ export function openFolder(folder: ResolvedFolder): void {
 }
 
 export function openFolderShowMore(folder: ResolvedFolder): void {
-  const initialQuery = sidebarSelectionState.documentSearchQuery.trim()
-  requestFolderSearchFocus(folder.blockId, initialQuery)
+  requestFolderSearchFocus(folder.blockId, '')
   openFolder(folder)
 }
 

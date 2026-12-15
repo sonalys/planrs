@@ -7,6 +7,16 @@ use crate::ports::repository::{
 #[async_trait::async_trait]
 impl AccessRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn permission_generation(&self) -> RepositoryResult<i64> {
+        sqlx::query_scalar::<_, i64>("SELECT generation FROM access_generation WHERE id = TRUE")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load permission generation",
+            ))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_object_relations(
         &self,
         object_type: &str,

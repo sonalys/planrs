@@ -21,6 +21,7 @@ import {
   routeHash,
   settingsRouteHash,
   tabTitle,
+  trashRouteHash,
 } from '@/lib/navigation/router'
 import { copyTextFallback } from '@/lib/utils/clipboard'
 import {
@@ -61,6 +62,7 @@ class RoutingState {
       id: string
       label: string
       icon?: string
+      iconName?: 'trash'
       documents?: Array<{ id: DocumentId; label: string }>
       onSelect?: () => void
     }> = []
@@ -74,6 +76,23 @@ class RoutingState {
       for (const crumb of coreLifecycle.getSettingsBreadcrumbs()) {
         items.push(crumb)
       }
+      return items
+    }
+    if (coreLifecycle.isTrashOpen()) {
+      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
+      if (rootFolder) {
+        items.push({
+          id: `folder:${rootFolder.id}`,
+          label: rootFolder.name,
+          documents: coreLifecycle.getFolderDocuments(rootFolder),
+          onSelect: () => coreLifecycle.openFolder(rootFolder),
+        })
+      }
+      items.push({
+        id: 'trash',
+        label: 'Trash',
+        iconName: 'trash',
+      })
       return items
     }
     if (this.profileUserId) {
@@ -96,16 +115,34 @@ class RoutingState {
       return items
     }
     const pageId = documentsState.selectedDocument?.id ?? null
-    const folderId = pageId
-      ? (coreLifecycle.getPageFolderMap()[pageId] ?? null)
-      : (coreLifecycle.getSelectedFolder()?.id ?? null)
-    for (const folder of folderTrail(coreLifecycle.getPageTree(), folderId)) {
+    if (pageId && documentsState.selectedDeletedAt) {
+      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
+      if (rootFolder) {
+        items.push({
+          id: `folder:${rootFolder.id}`,
+          label: rootFolder.name,
+          documents: coreLifecycle.getFolderDocuments(rootFolder),
+          onSelect: () => coreLifecycle.openFolder(rootFolder),
+        })
+      }
       items.push({
-        id: `folder:${folder.id}`,
-        label: folder.name,
-        documents: coreLifecycle.getFolderDocuments(folder),
-        onSelect: () => coreLifecycle.openFolder(folder),
+        id: 'trash',
+        label: 'Trash',
+        iconName: 'trash',
+        onSelect: () => coreLifecycle.openTrash(),
       })
+    } else {
+      const folderId = pageId
+        ? (coreLifecycle.getPageFolderMap()[pageId] ?? null)
+        : (coreLifecycle.getSelectedFolder()?.id ?? null)
+      for (const folder of folderTrail(coreLifecycle.getPageTree(), folderId)) {
+        items.push({
+          id: `folder:${folder.id}`,
+          label: folder.name,
+          documents: coreLifecycle.getFolderDocuments(folder),
+          onSelect: () => coreLifecycle.openFolder(folder),
+        })
+      }
     }
     if (pageId) {
       const automationsOpen = Boolean(coreLifecycle.getAutomationsRoute())
@@ -227,6 +264,7 @@ export function currentRouteHash(): string {
       coreLifecycle.getAppearanceRoute(),
     )
   }
+  if (coreLifecycle.isTrashOpen()) return trashRouteHash()
   if (routingState.profileUserId)
     return profileRouteHash(routingState.profileUserId)
   if (routingState.selectedId) {
@@ -267,6 +305,7 @@ export function pushRoute(
   focus: string | null = null,
 ): void {
   coreLifecycle.closeSettings()
+  coreLifecycle.closeTrash()
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   coreLifecycle.showAutomations(null)
@@ -287,6 +326,7 @@ export function openUserProfile(userId: UserId | null | undefined): void {
     routingState.profileReturnHash = currentRouteHash()
   }
   coreLifecycle.closeSettings()
+  coreLifecycle.closeTrash()
   if (routingState.selectedId) closeOpenPage()
   routingState.profileUserId = userId
   routingState.focusedSectionKey = null
@@ -337,6 +377,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   coreLifecycle.onRouteApplyStart()
   if (route.settingsTab) {
     if (!authState.session) return false
+    coreLifecycle.closeTrash()
     routingState.profileUserId = null
     routingState.profileReturnHash = null
     coreLifecycle.openSettings(
@@ -347,6 +388,15 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     return true
   }
   coreLifecycle.closeSettings()
+  if (route.trash) {
+    if (!authState.session) return false
+    routingState.profileUserId = null
+    routingState.profileReturnHash = null
+    coreLifecycle.showAutomations(null)
+    coreLifecycle.openTrash(false)
+    return true
+  }
+  coreLifecycle.closeTrash()
   if (!route.automations) coreLifecycle.showAutomations(null)
   if (authState.publicMode && !authState.session) {
     if (route.profileId) {

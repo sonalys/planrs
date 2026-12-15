@@ -154,6 +154,7 @@
   <span
     class="page-title-sizer"
     class:emoji-only={emojiOnlyEditable}
+    data-focus-key="title"
     bind:this={sizer}
   >
     <span class="page-title-mirror" aria-hidden="true">
@@ -182,7 +183,6 @@
     <input
       bind:this={titleInput}
       class="page-title-input"
-      data-focus-key="title"
       size={1}
       {value}
       placeholder="Untitled"

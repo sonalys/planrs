@@ -17,7 +17,7 @@
   import * as Y from "yjs";
   import { holdLabelsInPageHistory } from "@/lib/collab/entryLabels.svelte";
   import { type NewPageBlock, pageBlockTypes } from "@/lib/collab/pageBlocks";
-  import { richTextRoot } from "@/lib/collab/pageBody";
+  import { mapRoot, richTextRoot } from "@/lib/collab/pageBody";
   import { iconMarkup } from "@/lib/components/common/icons";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import LinkActionSheet from "@/lib/components/media/LinkActionSheet.svelte";
@@ -1079,6 +1079,17 @@
                 ySyncOptions: {
                   onInvalidContent: () => {
                     if (boundUnitRemoved) return;
+                    if (
+                      flowMode &&
+                      sharedText &&
+                      sharedText.length === 0 &&
+                      !collaboration.fragment &&
+                      collaboration.doc
+                        .getMap(mapRoot("collab"))
+                        .get(`seeded:${collaboration.section}`) !== true
+                    ) {
+                      return;
+                    }
                     blockUnknownSchema(
                       !sharedText ||
                         !sharedSchema ||
@@ -1715,12 +1726,43 @@
     ready = true;
     if (editor) onselectionhandle?.(clipboard.selectionHandle(editor.view));
     reportReferences();
+    const collabMeta =
+      collaboration && !collaboration.fragment
+        ? collaboration.doc.getMap(mapRoot("collab"))
+        : null;
+    const onCollabMetaChange = () => {
+      if (
+        !collaboration ||
+        collaboration.fragment ||
+        schemaBlocked ||
+        !collabMeta
+      ) {
+        return;
+      }
+      const flag = `seeded:${collaboration.section}`;
+      if (collabMeta.has(flag)) return;
+      const fragment = collaboration.doc.getXmlFragment(
+        richTextRoot(collaboration.section),
+      );
+      if (fragment.length > 0) return;
+      void seedCollaborationFragment(
+        collaboration,
+        () =>
+          flowMode
+            ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+            : value,
+        flowMode,
+        editor?.state.schema ?? null,
+      );
+    };
+    collabMeta?.observe(onCollabMetaChange);
     if (collaboration && !collaboration.fragment && !schemaBlocked) {
       void seedCollaborationFragment(
         collaboration,
-        flowMode
-          ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
-          : value,
+        () =>
+          flowMode
+            ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+            : value,
         flowMode,
         editor?.state.schema ?? null,
       );
@@ -1749,6 +1791,7 @@
       releaseClipboard();
       host.removeEventListener("planrs-focus-section", focusSectionListener);
       sharedText?.unobserveDeep(checkSharedText);
+      collabMeta?.unobserve(onCollabMetaChange);
       if (boundUnit) {
         collaboration?.doc.off("beforeObserverCalls", watchBoundUnit);
       }

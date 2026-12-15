@@ -142,6 +142,16 @@ pub trait DocumentRepository: Sync + Send {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>>;
+    async fn append_update_fenced(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        update: &[u8],
+        expected_permission_generation: Option<i64>,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        let _ = expected_permission_generation;
+        self.append_update(id, actor_id, update).await
+    }
     async fn apply_command(
         &self,
         id: DocumentId,
@@ -154,6 +164,39 @@ pub trait DocumentRepository: Sync + Send {
         before: Option<i64>,
         limit: i64,
     ) -> RepositoryResult<Option<Vec<DocumentUpdate>>>;
+    async fn list_snapshot_histories(
+        &self,
+        id: DocumentId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> RepositoryResult<Option<Vec<DocumentSnapshotHistorySummary>>> {
+        let _ = (id, before, limit);
+        Ok(Some(Vec::new()))
+    }
+    async fn get_snapshot_history(
+        &self,
+        id: DocumentId,
+        history_id: i64,
+    ) -> RepositoryResult<Option<DocumentSnapshotHistory>> {
+        let _ = (id, history_id);
+        Ok(None)
+    }
+    async fn archive_document_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: Option<UserId>,
+    ) -> RepositoryResult<Option<DocumentSnapshotHistorySummary>> {
+        let _ = (id, actor_id);
+        Ok(None)
+    }
+    async fn purge_snapshot_histories_before(
+        &self,
+        before: DateTime<Utc>,
+        keep_per_document: i64,
+    ) -> RepositoryResult<u64> {
+        let _ = (before, keep_per_document);
+        Ok(0)
+    }
     async fn get_document_activity(
         &self,
         id: DocumentId,
@@ -591,6 +634,9 @@ pub enum DocumentCommand {
         schema: Vec<PropertySchemaEntry>,
         now: i64,
     },
+    RestoreSnapshot {
+        snapshot: Vec<u8>,
+    },
 }
 
 impl DocumentCommand {
@@ -615,8 +661,29 @@ impl DocumentCommand {
                     *now,
                 )
                 .map(drop),
+            Self::RestoreSnapshot { snapshot } => document.restore_content_from(snapshot),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSnapshotHistorySummary {
+    pub id: i64,
+    pub document_id: DocumentId,
+    pub event_id: i64,
+    pub actor_id: Option<UserId>,
+    pub created_at: DateTime<Utc>,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSnapshotHistory {
+    pub id: i64,
+    pub document_id: DocumentId,
+    pub event_id: i64,
+    pub snapshot: Vec<u8>,
+    pub actor_id: Option<UserId>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug)]

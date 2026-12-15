@@ -2,11 +2,13 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { tick } from 'svelte'
-import { Awareness } from 'y-protocols/awareness'
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { initWasm } from '@/lib/api/wasm'
+import { SELECTION_FIELD } from '@/lib/collab/awareness'
 import { LABELS_ROOT } from '@/lib/collab/entryLabels.svelte'
 import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
+import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import type { DocumentId } from '@/lib/models/ids'
@@ -248,5 +250,99 @@ describe('a checklist label in text:labels (DR-0068 5d-1)', () => {
       expect(labels[0]?.toString()).toContain('!')
       expect(labels[1]?.toString()).not.toContain('!')
     })
+  })
+
+  it('places remote carets inline inside checklist paragraphs without duplicating carets on lower rows', async () => {
+    const firstId = '0190a000-0000-7000-8000-000000000601' as DocumentId
+    const secondId = '0190a000-0000-7000-8000-000000000602' as DocumentId
+    const docA = page([
+      [firstId, 'First item'],
+      [secondId, 'Second item'],
+    ])
+    const docB = new Y.Doc()
+    Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA), REMOTE_ORIGIN)
+    const awarenessA = new Awareness(docA)
+    const awarenessB = new Awareness(docB)
+
+    const itemsA = [
+      entryRow(firstId, 'First item'),
+      entryRow(secondId, 'Second item'),
+    ]
+    const itemsB = [
+      entryRow(firstId, 'First item'),
+      entryRow(secondId, 'Second item'),
+    ]
+
+    const renderedA = render(
+      ChecklistBlock,
+      checklistLabelProps(docA, itemsA, {
+        collaborationFor: (section: string) => ({
+          doc: docA,
+          section,
+          awareness: awarenessA,
+          user: { name: 'Alice', color: '#ff0000' },
+        }),
+      }),
+    )
+    const renderedB = render(
+      ChecklistBlock,
+      checklistLabelProps(docB, itemsB, {
+        collaborationFor: (section: string) => ({
+          doc: docB,
+          section,
+          awareness: awarenessB,
+          user: { name: 'Bob', color: '#0000ff' },
+        }),
+      }),
+    )
+
+    const editorsA = await waitFor(() => {
+      const found = [
+        ...renderedA.container.querySelectorAll<HTMLElement>(
+          '.check-label-editor .rich-text-content',
+        ),
+      ]
+      expect(found).toHaveLength(2)
+      expect(found[0]?.textContent).toContain('First item')
+      expect(found[1]?.textContent).toContain('Second item')
+      return found
+    })
+    const editorsB = await waitFor(() => {
+      const found = [
+        ...renderedB.container.querySelectorAll<HTMLElement>(
+          '.check-label-editor .rich-text-content',
+        ),
+      ]
+      expect(found).toHaveLength(2)
+      expect(found[0]?.textContent).toContain('First item')
+      expect(found[1]?.textContent).toContain('Second item')
+      return found
+    })
+
+    const range = document.createRange()
+    range.setStart(renderedA.container, 0)
+    range.setEnd(renderedA.container, renderedA.container.childNodes.length)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    const report = activeSelectionReport()
+    expect(report?.parts.length).toBeGreaterThanOrEqual(2)
+    awarenessA.setLocalStateField(SELECTION_FIELD, report)
+    applyAwarenessUpdate(
+      awarenessB,
+      encodeAwarenessUpdate(awarenessA, [awarenessA.clientID]),
+      'remote',
+    )
+
+    await waitFor(() => {
+      const caretsB = renderedB.container.querySelectorAll('.collaboration-caret')
+      expect(caretsB).toHaveLength(1)
+      expect(caretsB[0]?.closest('p')).not.toBeNull()
+      expect(caretsB[0]?.parentElement).not.toBe(editorsB[0])
+      expect(editorsB[1]?.querySelector('.collaboration-caret')).toBeNull()
+      expect(editorsB[1]?.querySelector('.collaboration-selection')).not.toBeNull()
+    })
+    expect(editorsA).toHaveLength(2)
+    selection?.removeAllRanges()
   })
 })

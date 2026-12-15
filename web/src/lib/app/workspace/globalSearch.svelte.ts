@@ -45,7 +45,7 @@ import {
   settingsState,
 } from './settings.svelte'
 import { openFolder } from './sidebarSelection.svelte'
-import { toggleTrash, trashState } from './trash.svelte'
+import { closeTrash, openTrash, trashState } from './trash.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 
 const SEARCH_DEBOUNCE_MS = 120
@@ -352,14 +352,14 @@ export function activateGlobalSearchItem(item: GlobalSearchItem): void {
   if (action.kind === 'page') {
     if (settingsState.settingsOpen) closeSettings()
     if (routingState.profileUserId) routingState.profileUserId = null
-    if (trashState.trashOpen) trashState.trashOpen = false
+    if (trashState.trashOpen) closeTrash()
     void openDocumentReference(action.id)
     return
   }
   if (action.kind === 'folder') {
     if (settingsState.settingsOpen) closeSettings()
     if (routingState.profileUserId) routingState.profileUserId = null
-    if (trashState.trashOpen) trashState.trashOpen = false
+    if (trashState.trashOpen) closeTrash()
     openFolder(action.folder)
     return
   }
@@ -370,15 +370,13 @@ export function activateGlobalSearchItem(item: GlobalSearchItem): void {
   }
   if (action.kind === 'profile') {
     if (settingsState.settingsOpen) closeSettings()
-    if (trashState.trashOpen) trashState.trashOpen = false
+    if (trashState.trashOpen) closeTrash()
     const uid = authState.session?.user_id
     if (uid) openUserProfile(uid)
     return
   }
   if (action.kind === 'trash') {
-    if (settingsState.settingsOpen) closeSettings()
-    if (routingState.profileUserId) routingState.profileUserId = null
-    if (!trashState.trashOpen) void toggleTrash()
+    openTrash()
     return
   }
   if (action.kind === 'theme-preference') {

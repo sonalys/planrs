@@ -31,6 +31,10 @@ export const lazyFolderView = createLazyComponent(
   () => import('@/lib/components/workspace/FolderView.svelte'),
 )
 
+export const lazyTrashView = createLazyComponent(
+  () => import('@/lib/components/workspace/TrashView.svelte'),
+)
+
 export const lazyEmptyWorkspace = createLazyComponent(
   () => import('@/lib/components/workspace/EmptyWorkspace.svelte'),
 )
@@ -43,6 +47,7 @@ const OFFLINE_PREFETCH_ROUTES: ReadonlyArray<LazyComponent<unknown>> = [
   lazyUserProfile,
   lazySettingsPage,
   lazyFolderView,
+  lazyTrashView,
   lazyEmptyWorkspace,
   lazyShareDialog,
 ]
@@ -51,6 +56,7 @@ const ALL_LAZY_ROUTES: ReadonlyArray<LazyComponent<unknown>> = [
   lazySettingsPage,
   lazyUserProfile,
   lazyFolderView,
+  lazyTrashView,
   lazyEmptyWorkspace,
   lazyShareDialog,
   lazyAutomationsPage,

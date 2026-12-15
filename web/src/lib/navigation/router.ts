@@ -70,6 +70,7 @@ export interface AppRoute {
   plugins?: PluginsRoute | null
   appearance?: AppearanceRoute | null
   automations?: AutomationsRoute | null
+  trash?: boolean
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -108,6 +109,9 @@ export function parseRoute(hash: string): AppRoute | null {
     return inviteCode
       ? { folderKey: null, pageId: null, focus: null, inviteCode }
       : null
+  }
+  if (raw === '/trash' || raw === '/trash/') {
+    return { folderKey: null, pageId: null, focus: null, trash: true }
   }
   if (raw === '/settings' || raw.startsWith('/settings/')) {
     const rest = raw.slice('/settings'.length).replace(/^\//, '')
@@ -358,6 +362,10 @@ function parsePageAndFocus(value: string): {
 
 export function profileRouteHash(userId: UserId): string {
   return `#/u/${encodeURIComponent(userId)}`
+}
+
+export function trashRouteHash(): string {
+  return '#/trash'
 }
 
 export function settingsRouteHash(

@@ -21,6 +21,7 @@ use crate::{
     services::{
         planning::{claim_clients, commented_members, scheduled_automations, tagged_members},
         property_schemas::{MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot},
+        validation::ValidationPool,
     },
 };
 const SPLIT_GROWTH: usize = 32;
@@ -50,6 +51,7 @@ pub(crate) struct Append<'a> {
     pub(crate) search_update: Option<&'a SearchTextUpdate>,
     pub(crate) claims: &'a [(u64, Option<UserId>)],
     pub(crate) moved_index_folders: &'a [MovedIndexFolder],
+    pub(crate) expected_permission_generation: Option<i64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Appended {
@@ -60,6 +62,7 @@ pub(crate) enum Appended {
     Missing,
     Trashed,
     Stale,
+    PermissionChanged,
 }
 pub(crate) struct WriteBack<'a> {
     pub(crate) id: DocumentId,
@@ -229,25 +232,78 @@ enum Change<'a> {
         trace: &'a AutomationTrace,
     },
 }
-enum Checked<'a> {
-    Update(ClientUpdate),
-    Command(&'a DocumentCommand),
-    Automation {
-        id: &'a str,
-        trigger: AutomationTrigger<'a>,
-        now: i64,
-        plugins: Answers<'a>,
-    },
-    RecordAutomationTrace {
-        automation_id: &'a str,
-        trace: &'a AutomationTrace,
-    },
-}
 type AppendOutcome = (UpdateOutcome, Option<AutomationRun>);
+type AppliedClientUpdate = (Applied, Vec<(u64, Option<UserId>)>);
 enum Made {
     Changed(Applied),
     Unchanged,
     Refused(RepositoryError),
+}
+fn finalize_entry_size(entry: &mut Entry, applied: &Applied, limit: usize) -> RepositoryResult<()> {
+    let known = entry
+        .state_bytes
+        .or_else(|| entry.encoded.as_ref().map(|encoded| encoded.len()));
+    let measure = |entry: &Entry| entry.document.encode_state().len();
+    let mut size = known.map_or_else(
+        || measure(entry),
+        |before| before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH)),
+    );
+    if known.is_some() && size > limit {
+        size = measure(entry);
+    }
+    if size > limit {
+        return Err(RepositoryError::DocumentTooLarge);
+    }
+    entry.state_bytes = Some(size);
+    entry.encoded = None;
+    Ok(())
+}
+fn apply_client_update_on_entry(
+    mut entry: Entry,
+    update: &[u8],
+    actor_id: UserId,
+    limit: usize,
+) -> (Option<Entry>, RepositoryResult<Option<AppliedClientUpdate>>) {
+    let decoded = match decode_update(update).map_err(RepositoryError::from_update_error) {
+        Ok(decoded) => decoded,
+        Err(error) => return (Some(entry), Err(error)),
+    };
+    if let Err(error) = entry
+        .document
+        .check_update(&decoded)
+        .map_err(RepositoryError::from_update_error)
+    {
+        return (Some(entry), Err(error));
+    }
+    let claims: Vec<(u64, Option<UserId>)> = match claim_clients(
+        &entry.clients,
+        decoded.clients(),
+        Some(actor_id),
+        entry.document.held_clocks(),
+    ) {
+        Ok(clients) => clients
+            .into_iter()
+            .map(|client| (client, Some(actor_id)))
+            .collect(),
+        Err(error) => return (Some(entry), Err(error)),
+    };
+    let before_index_folders = entry
+        .is_workspace_index
+        .then(|| index_folder_snapshot(&entry.document));
+    let applied = match apply(&mut entry.document, decoded) {
+        Ok(Some(applied)) => applied,
+        Ok(None) => return (Some(entry), Ok(None)),
+        Err(error) => return (None, Err(error)),
+    };
+    let mut applied = applied;
+    if let Some(before_folders) = before_index_folders {
+        let after_folders = index_folder_snapshot(&entry.document);
+        applied.moved_index_folders = diff_moved_index_folders(&before_folders, &after_folders);
+    }
+    if let Err(error) = finalize_entry_size(&mut entry, &applied, limit) {
+        return (None, Err(error));
+    }
+    (Some(entry), Ok(Some((applied, claims))))
 }
 fn apply(document: &mut CrdtDocument, update: ClientUpdate) -> RepositoryResult<Option<Applied>> {
     let Some(delta) = document
@@ -546,9 +602,23 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        self.append(id, actor_id, Change::Update(update))
-            .await
-            .map(|outcome| outcome.map(|(outcome, _)| outcome))
+        self.append_update_fenced(id, actor_id, update, None).await
+    }
+    pub(crate) async fn append_update_fenced(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        update: &[u8],
+        expected_permission_generation: Option<i64>,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.append_with_generation(
+            id,
+            actor_id,
+            Change::Update(update),
+            expected_permission_generation,
+        )
+        .await
+        .map(|outcome| outcome.map(|(outcome, _)| outcome))
     }
     pub(crate) async fn apply_command(
         &self,
@@ -659,15 +729,37 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         change: Change<'_>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
+        self.append_with_generation(id, actor_id, change, None)
+            .await
+    }
+    async fn append_with_generation(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        change: Change<'_>,
+        expected_permission_generation: Option<i64>,
+    ) -> RepositoryResult<Option<AppendOutcome>> {
         let slot = self.touch(id);
         let result = async {
             let mut guard = slot.entry.lock().await;
             let mut reloaded = false;
             loop {
-                match self.append_once(&mut guard, id, actor_id, change).await? {
+                match self
+                    .append_once(
+                        &mut guard,
+                        id,
+                        actor_id,
+                        change,
+                        expected_permission_generation,
+                    )
+                    .await?
+                {
                     Ok(event) => return Ok(event),
                     Err(Appended::Missing) => return Ok(None),
                     Err(Appended::Trashed) => return Err(RepositoryError::DocumentTrashed),
+                    Err(Appended::PermissionChanged) => {
+                        return Err(RepositoryError::PermissionGenerationChanged);
+                    }
                     Err(Appended::Stale) if !reloaded => reloaded = true,
                     Err(Appended::Stale | Appended::Stored { .. }) => {
                         return Err(RepositoryError::storage(
@@ -689,61 +781,56 @@ impl<S: DocumentStore> DocumentCache<S> {
         id: DocumentId,
         actor_id: UserId,
         change: Change<'_>,
+        expected_permission_generation: Option<i64>,
     ) -> RepositoryResult<Result<Option<AppendOutcome>, Appended>> {
-        let Some(entry) = self.fill(guard, id).await? else {
+        let Some(_entry) = self.fill(guard, id).await? else {
             return Ok(Ok(None));
         };
         let mut claims: Vec<(u64, Option<UserId>)> = Vec::new();
         let mut run = None;
-        let (mut entry, applied) = {
-            let change = match change {
-                Change::Update(update) => {
-                    let update =
-                        decode_update(update).map_err(RepositoryError::from_update_error)?;
-                    entry
-                        .document
-                        .check_update(&update)
-                        .map_err(RepositoryError::from_update_error)?;
-                    claims = claim_clients(
-                        &entry.clients,
-                        update.clients(),
-                        Some(actor_id),
-                        entry.document.held_clocks(),
-                    )?
-                    .into_iter()
-                    .map(|client| (client, Some(actor_id)))
-                    .collect();
-                    Checked::Update(update)
-                }
-                Change::Command(command) => Checked::Command(command),
-                Change::Automation {
-                    id,
-                    trigger,
-                    now,
-                    plugins,
-                } => Checked::Automation {
-                    id,
-                    trigger,
-                    now,
-                    plugins,
-                },
-                Change::RecordAutomationTrace {
-                    automation_id,
-                    trace,
-                } => Checked::RecordAutomationTrace {
-                    automation_id,
-                    trace,
-                },
+        let (mut entry, applied) = if let Change::Update(update) = change {
+            let Some(entry) = guard.take() else {
+                return Ok(Ok(None));
             };
-            if !matches!(change, Checked::Update(_)) {
-                let client = entry.document.client_id();
-                match entry.clients.get(&client) {
-                    None => claims.push((client, None)),
-                    Some(None) => {}
-                    Some(Some(_)) => {
-                        guard.take();
-                        return Ok(Err(Appended::Stale));
+            let bytes = update.to_vec();
+            let limit = self.inner.max_state_bytes;
+            let (restored, outcome) = ValidationPool::global()
+                .run(move || apply_client_update_on_entry(entry, &bytes, actor_id, limit))
+                .await
+                .map_err(RepositoryError::from)?;
+            match outcome {
+                Ok(Some((applied, update_claims))) => {
+                    let Some(entry) = restored else {
+                        return Err(RepositoryError::storage(
+                            "Document entry disappeared after update",
+                        )("missing entry"));
+                    };
+                    claims = update_claims;
+                    (entry, applied)
+                }
+                Ok(None) => {
+                    let last_event_id = restored.as_ref().map_or(0, |entry| entry.last_event_id);
+                    *guard = restored;
+                    return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, None))));
+                }
+                Err(error) => {
+                    if let Some(entry) = restored {
+                        *guard = Some(entry);
                     }
+                    return Err(error);
+                }
+            }
+        } else {
+            let Some(entry) = guard.as_ref() else {
+                return Ok(Ok(None));
+            };
+            let client = entry.document.client_id();
+            match entry.clients.get(&client) {
+                None => claims.push((client, None)),
+                Some(None) => {}
+                Some(Some(_)) => {
+                    guard.take();
+                    return Ok(Err(Appended::Stale));
                 }
             }
             let Some(mut entry) = guard.take() else {
@@ -753,11 +840,9 @@ impl<S: DocumentStore> DocumentCache<S> {
                 .is_workspace_index
                 .then(|| index_folder_snapshot(&entry.document));
             let made = match change {
-                Checked::Update(update) => {
-                    apply(&mut entry.document, update)?.map_or(Made::Unchanged, Made::Changed)
-                }
-                Checked::Command(command) => edit(&mut entry.document, command)?,
-                Checked::Automation {
+                Change::Update(_) => unreachable!(),
+                Change::Command(command) => edit(&mut entry.document, command)?,
+                Change::Automation {
                     id,
                     trigger,
                     now,
@@ -768,7 +853,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                     run = ran;
                     made
                 }
-                Checked::RecordAutomationTrace {
+                Change::RecordAutomationTrace {
                     automation_id,
                     trace,
                 } => record_automation_trace(&mut entry.document, automation_id, trace)?,
@@ -780,25 +865,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                         applied.moved_index_folders =
                             diff_moved_index_folders(&before_folders, &after_folders);
                     }
-                    let limit = self.inner.max_state_bytes;
-                    let known = entry
-                        .state_bytes
-                        .or_else(|| entry.encoded.as_ref().map(|encoded| encoded.len()));
-                    let measure = |entry: &Entry| entry.document.encode_state().len();
-                    let mut size = known.map_or_else(
-                        || measure(&entry),
-                        |before| {
-                            before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH))
-                        },
-                    );
-                    if known.is_some() && size > limit {
-                        size = measure(&entry);
-                    }
-                    if size > limit {
-                        return Err(RepositoryError::DocumentTooLarge);
-                    }
-                    entry.state_bytes = Some(size);
-                    entry.encoded = None;
+                    finalize_entry_size(&mut entry, &applied, self.inner.max_state_bytes)?;
                     (entry, applied)
                 }
                 Made::Unchanged => {
@@ -828,6 +895,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 search_update: applied.search_update.as_ref(),
                 claims: &claims,
                 moved_index_folders: &applied.moved_index_folders,
+                expected_permission_generation,
             })
             .await?;
         let Appended::Stored {

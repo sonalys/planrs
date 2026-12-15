@@ -19,7 +19,8 @@ use crate::{
         },
     },
     crdt::PROPERTIES_SECTION,
-    ports::repository::{DocumentCommand, DocumentId, UpdateOutcome, UserId},
+    ports::repository::{DocumentCommand, DocumentId, RepositoryError, UpdateOutcome, UserId},
+    services::validation::ValidationPool,
 };
 use axum::extract::ws::WebSocket;
 use std::{
@@ -45,8 +46,19 @@ impl WsSession<'_> {
                     .is_ok();
             }
         };
-        let update_id = crate::crdt::update_id(&update)
-            .unwrap_or_else(|_| crate::crdt::update_hash_id(&update));
+        let update_id = match ValidationPool::global().update_id(update.clone()).await {
+            Ok(update_id) => update_id,
+            Err(error) => {
+                return send_update_rejected(
+                    socket,
+                    document_id,
+                    None,
+                    UpdateRefusal::for_now(error.to_string()),
+                )
+                .await
+                .is_ok();
+            }
+        };
         match self.store_update(socket, document_id, &update).await {
             Ok(id) => send_ws_message(
                 socket,
@@ -75,25 +87,35 @@ impl WsSession<'_> {
         let actor_id = match (has_writable_mode, self.actor_id) {
             (false, _) => return Err(UpdateRefusal::for_now("No writable subscription")),
             (true, None) => return Err(UpdateRefusal::for_now("Authentication required")),
-            (true, Some(actor_id)) => match revalidate_write_access(
+            (true, Some(actor_id)) => actor_id,
+        };
+        for force in [false, true] {
+            let (can_write, generation) = revalidate_write_access(
                 self.state,
                 socket,
                 self.session_id,
                 self.principal,
                 document_id,
                 self.subscriptions,
+                force,
             )
             .await
-            {
-                Ok(true) => actor_id,
-                Ok(false) => return Err(UpdateRefusal::of_update("Forbidden")),
-                Err(error) => return Err(UpdateRefusal::from_error(error)),
-            },
-        };
-        let outcome = persist_update(self.state, document_id, actor_id, update)
-            .await
             .map_err(UpdateRefusal::from_error)?;
-        Ok(outcome.event_id())
+            if !can_write {
+                return Err(UpdateRefusal::of_update("Forbidden"));
+            }
+            match persist_update_fenced(self.state, document_id, actor_id, update, Some(generation))
+                .await
+            {
+                Ok(outcome) => return Ok(outcome.event_id()),
+                Err(HandlerError::Repository(RepositoryError::PermissionGenerationChanged))
+                    if !force => {}
+                Err(error) => return Err(UpdateRefusal::from_error(error)),
+            }
+        }
+        Err(UpdateRefusal::from_error(
+            RepositoryError::PermissionGenerationChanged.into(),
+        ))
     }
 }
 
@@ -137,8 +159,10 @@ pub(super) async fn handle_ws_command(
             principal,
             document_id,
             subscriptions,
+            false,
         )
         .await?
+        .0
     {
         return Err("Forbidden".to_string().into());
     }
@@ -155,23 +179,39 @@ async fn revalidate_write_access(
     principal: &AccessPrincipal,
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
-) -> Result<bool, HandlerError> {
+    force: bool,
+) -> Result<(bool, i64), HandlerError> {
     let now = Instant::now();
+    let current_generation = state
+        .dependencies
+        .access_repository
+        .permission_generation()
+        .await?;
     {
         let writable = subscriptions
             .values()
             .filter(|subscription| subscription.document_id == document_id)
             .collect::<Vec<_>>();
         if writable.is_empty() {
-            return Ok(false);
+            return Ok((false, current_generation));
         }
-        if writable
-            .iter()
-            .all(|subscription| !subscription.check_due(now))
+        if !force
+            && writable.iter().all(|subscription| {
+                subscription.permission_generation == current_generation
+                    && !subscription.check_due(now)
+            })
         {
-            return Ok(writable.iter().any(|subscription| subscription.can_write));
+            return Ok((
+                writable.iter().any(|subscription| subscription.can_write),
+                current_generation,
+            ));
         }
     }
+    let generation = state
+        .dependencies
+        .access_repository
+        .permission_generation()
+        .await?;
     let due = write_check_batch(subscriptions, document_id, now);
     let due_set: HashSet<DocumentId> = due.iter().copied().collect();
     let (summaries, relations) = tokio::try_join!(
@@ -204,6 +244,7 @@ async fn revalidate_write_access(
             subscription.deleted = *deleted;
             subscription.metas.clone_from(metas);
             subscription.last_access_check = checked;
+            subscription.permission_generation = generation;
             subscription.metas_updated_at = checked;
             subscription.metas_revision = revision;
         } else {
@@ -236,9 +277,12 @@ async fn revalidate_write_access(
             send_frame(socket, writer.finish()).await?;
         }
     }
-    Ok(alive
-        .get(&document_id)
-        .is_some_and(|(can_write, _, _)| *can_write))
+    Ok((
+        alive
+            .get(&document_id)
+            .is_some_and(|(can_write, _, _)| *can_write),
+        generation,
+    ))
 }
 pub(in crate::controller) fn write_check_batch(
     subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
@@ -343,13 +387,22 @@ pub(super) async fn apply_access_relations(
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     relations: Vec<AccessRelation>,
 ) -> Result<(), HandlerError> {
+    let generation = state
+        .dependencies
+        .access_repository
+        .permission_generation()
+        .await?;
     let revoked = if subscriptions.is_empty() {
         Vec::new()
     } else {
         let metas = freshest_subscription_metas(subscriptions);
         let mut eval_relations = relations.clone();
         append_inheritance_breaks_for_metas(state, &metas, &mut eval_relations).await?;
-        evaluate_access_relations(principal, subscriptions, &eval_relations)
+        let revoked = evaluate_access_relations(principal, subscriptions, &eval_relations);
+        for subscription in subscriptions.values_mut() {
+            subscription.permission_generation = generation;
+        }
+        revoked
     };
     let mut writer = FrameWriter::new();
     for key in revoked {
@@ -380,6 +433,11 @@ pub(super) async fn revalidate_document_access(
     if keys.is_empty() {
         return Ok(());
     }
+    let generation = state
+        .dependencies
+        .access_repository
+        .permission_generation()
+        .await?;
     let Some(summary) = state
         .dependencies
         .document_repository
@@ -414,6 +472,7 @@ pub(super) async fn revalidate_document_access(
             subscription.can_write = access.can_write();
             subscription.deleted = deleted;
             subscription.last_access_check = checked;
+            subscription.permission_generation = generation;
             subscription.metas_updated_at = checked;
             subscription.metas_revision = revision;
         }
@@ -505,21 +564,37 @@ pub(in crate::controller) async fn process_ws_message(
     })
 }
 
-#[tracing::instrument(
-    name = "crdt.persist_update",
-    skip_all,
-    fields(document_id = %document_id, actor_id = %actor_id, update_bytes = update.len())
-)]
+#[cfg(test)]
 pub(in crate::controller) async fn persist_update(
     state: &AppState,
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
 ) -> Result<Persisted, HandlerError> {
+    persist_update_fenced(state, document_id, actor_id, update, None).await
+}
+
+#[tracing::instrument(
+    name = "crdt.persist_update",
+    skip_all,
+    fields(document_id = %document_id, actor_id = %actor_id, update_bytes = update.len())
+)]
+async fn persist_update_fenced(
+    state: &AppState,
+    document_id: DocumentId,
+    actor_id: UserId,
+    update: &[u8],
+    expected_permission_generation: Option<i64>,
+) -> Result<Persisted, HandlerError> {
     let outcome = state
         .dependencies
         .document_repository
-        .append_update(document_id, actor_id, update)
+        .append_update_fenced(
+            document_id,
+            actor_id,
+            update,
+            expected_permission_generation,
+        )
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
     Ok(publish_outcome(state, document_id, outcome))

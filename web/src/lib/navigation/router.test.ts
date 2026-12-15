@@ -16,6 +16,7 @@ import {
   SETTINGS_TABS,
   settingsRouteHash,
   tabTitle,
+  trashRouteHash,
 } from './router'
 
 describe('invitation routes', () => {
@@ -39,6 +40,24 @@ describe('invitation routes', () => {
 
   it('ignores an empty invitation route', () => {
     expect(parseRoute('#/join/')).toBeNull()
+  })
+})
+
+describe('trash routes', () => {
+  it('parses and formats the trash page route', () => {
+    expect(trashRouteHash()).toBe('#/trash')
+    expect(parseRoute('#/trash')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      trash: true,
+    })
+    expect(parseRoute('#/trash/')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      trash: true,
+    })
   })
 })
 

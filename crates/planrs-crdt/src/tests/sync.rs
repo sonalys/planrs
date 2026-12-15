@@ -728,3 +728,137 @@ fn restoring_in_one_transaction_matches_applying_updates_one_by_one() {
 
     assert!(CrdtDocument::restore(&snapshot, &[tail[0].clone(), b"invalid".to_vec()]).is_err());
 }
+
+#[cfg(feature = "server")]
+#[test]
+fn restore_content_from_emits_forward_delta_for_maps_lists_and_rich_text() {
+    use yrs::{XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
+
+    let mut original = note_document();
+    original.set_section(&title("v1")).unwrap();
+    original.set_property("status", &json!("open")).unwrap();
+    original
+        .set_page_blocks(&json!([
+            { "id": "b1", "type": "text", "value": "first" }
+        ]))
+        .unwrap();
+    {
+        let body = original.doc.get_or_insert_xml_fragment(BODY_ROOT);
+        let mut txn = original.doc.transact_mut();
+        let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        paragraph.push_back(&mut txn, XmlTextPrelim::new("Original paragraph"));
+    }
+    let historical_snapshot = original.encode_state();
+
+    let mut live = CrdtDocument::restore(&historical_snapshot, &[]).unwrap();
+    let mut peer = CrdtDocument::restore(&historical_snapshot, &[]).unwrap();
+    live.set_section(&title("v2")).unwrap();
+    live.set_property("status", &json!("closed")).unwrap();
+    live.set_property("extra", &json!("remove-me")).unwrap();
+    live.set_page_blocks(&json!([
+        { "id": "b1", "type": "text", "value": "first" },
+        { "id": "b2", "type": "text", "value": "second" }
+    ]))
+    .unwrap();
+    {
+        let body = live.doc.get_or_insert_xml_fragment(BODY_ROOT);
+        let mut txn = live.doc.transact_mut();
+        let len = body.len(&txn);
+        body.remove_range(&mut txn, 0, len);
+        let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        paragraph.push_back(&mut txn, XmlTextPrelim::new("Mutated paragraph"));
+    }
+    peer.apply_update(&live.encode_state()).unwrap();
+
+    let (result, delta) =
+        live.edit_and_encode_delta(|doc| doc.restore_content_from(&historical_snapshot));
+    result.unwrap();
+    let forward_delta = delta.expect("restoring historical snapshot emits a forward CRDT delta");
+
+    peer.apply_update(&forward_delta).unwrap();
+    assert_eq!(peer.get_section("title").unwrap(), Some(json!("v1")));
+    let props = peer.get_properties().unwrap();
+    assert_eq!(props.get("status"), Some(&json!("open")));
+    assert_eq!(props.get("extra"), None);
+    assert_eq!(
+        peer.get_page_blocks().unwrap(),
+        vec![json!({ "id": "b1", "type": "text", "value": "first" })]
+    );
+    assert!(peer.extract_search_text().contains("Original paragraph"));
+    assert!(!peer.extract_search_text().contains("Mutated paragraph"));
+}
+
+#[test]
+fn restore_content_from_preserves_flow_sections_refs_widgets_and_labels() {
+    use yrs::{GetString as _, Xml as _, XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
+
+    let original = CrdtDocument::new();
+    {
+        let body = original.doc.get_or_insert_xml_fragment(BODY_ROOT);
+        let labels = original.doc.get_or_insert_xml_fragment(LABELS_ROOT);
+        let mut txn = original.doc.transact_mut();
+        let section = body.push_back(&mut txn, XmlElementPrelim::empty("section"));
+        section.insert_attribute(&mut txn, "id", "sec-1");
+        section.insert_attribute(&mut txn, "kind", "text");
+        let p = section.push_back(&mut txn, XmlElementPrelim::empty("p"));
+        p.push_back(&mut txn, XmlTextPrelim::new("See "));
+        let reference = p.push_back(&mut txn, XmlElementPrelim::empty("ref"));
+        reference.insert_attribute(&mut txn, "doc", "0190a000-0000-7000-8000-000000000001");
+        reference.insert_attribute(&mut txn, "label", "Feature tour");
+        let widget = body.push_back(&mut txn, XmlElementPrelim::empty("widget"));
+        widget.insert_attribute(&mut txn, "id", "wid-1");
+        widget.insert_attribute(&mut txn, "kind", "checklist");
+
+        let label = labels.push_back(&mut txn, XmlElementPrelim::empty("label"));
+        label.insert_attribute(&mut txn, "id", "item-1");
+        let doc_el = label.push_back(&mut txn, XmlElementPrelim::empty("doc"));
+        let lp = doc_el.push_back(&mut txn, XmlElementPrelim::empty("p"));
+        lp.push_back(&mut txn, XmlTextPrelim::new("Keep me"));
+    }
+    let historical = original.encode_state();
+    let expected_labels = {
+        let labels = original.doc.get_or_insert_xml_fragment(LABELS_ROOT);
+        let txn = original.doc.transact();
+        labels.get_string(&txn)
+    };
+
+    let mut live = CrdtDocument::restore(&historical, &[]).unwrap();
+    {
+        let body = live.doc.get_or_insert_xml_fragment(BODY_ROOT);
+        let mut txn = live.doc.transact_mut();
+        let len = body.len(&txn);
+        body.remove_range(&mut txn, 0, len);
+        let section = body.push_back(&mut txn, XmlElementPrelim::empty("section"));
+        section.insert_attribute(&mut txn, "id", "sec-1");
+        section.insert_attribute(&mut txn, "kind", "text");
+        let p = section.push_back(&mut txn, XmlElementPrelim::empty("p"));
+        p.push_back(&mut txn, XmlTextPrelim::new("Edited body"));
+    }
+    let mut peer = CrdtDocument::restore(&live.encode_state(), &[]).unwrap();
+
+    let (result, delta) = live.edit_and_encode_delta(|doc| doc.restore_content_from(&historical));
+    result.unwrap();
+    peer.apply_update(&delta.unwrap()).unwrap();
+
+    let orig_body = original.doc.get_or_insert_xml_fragment(BODY_ROOT);
+    let peer_body = peer.doc.get_or_insert_xml_fragment(BODY_ROOT);
+    let orig_txn = original.doc.transact();
+    let peer_txn = peer.doc.transact();
+    assert!(xml_fragment_eq(
+        &orig_txn, &orig_body, &peer_txn, &peer_body
+    ));
+    let restored_body = peer_body.get_string(&peer_txn);
+    assert!(restored_body.contains("See "));
+    assert!(restored_body.contains("0190a000-0000-7000-8000-000000000001"));
+    assert!(restored_body.contains("Feature tour"));
+    assert!(restored_body.contains("<widget"));
+    assert!(restored_body.contains("wid-1"));
+    drop(orig_txn);
+    drop(peer_txn);
+    let restored_labels = {
+        let labels = peer.doc.get_or_insert_xml_fragment(LABELS_ROOT);
+        let txn = peer.doc.transact();
+        labels.get_string(&txn)
+    };
+    assert_eq!(restored_labels, expected_labels);
+}

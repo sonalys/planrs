@@ -39,8 +39,10 @@ use tracing::{Instrument, error, info};
 
 const TRASH_RETENTION_DAYS: i64 = 30;
 const UPDATE_RETENTION_DAYS: i64 = 30;
+const SNAPSHOT_HISTORY_RETENTION_DAYS: i64 = 90;
 const PLUGIN_LOG_RETENTION_DAYS: i64 = 7;
 const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
+const KEPT_SNAPSHOT_HISTORIES_PER_DOCUMENT: i64 = 10;
 const MAX_FLUSH_INTERVAL_SECS: u64 = 86_400;
 const DEFAULT_AUTOMATION_TICK_SECS: u64 = 15;
 const MAX_AUTOMATION_TICK_SECS: u64 = 86_400;
@@ -198,6 +200,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => error!(
                         error = &error as &dyn std::error::Error,
                         "Failed to compact CRDT updates"
+                    ),
+                }
+                let history_before =
+                    Utc::now() - ChronoDuration::days(SNAPSHOT_HISTORY_RETENTION_DAYS);
+                match maintenance_repository
+                    .purge_snapshot_histories_before(
+                        history_before,
+                        KEPT_SNAPSHOT_HISTORIES_PER_DOCUMENT,
+                    )
+                    .await
+                {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "Purged expired document snapshot histories"),
+                    Err(error) => error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to purge expired document snapshot histories"
                     ),
                 }
                 match maintenance_sessions.purge_expired_sessions().await {

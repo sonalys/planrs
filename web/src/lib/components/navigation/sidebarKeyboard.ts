@@ -9,7 +9,6 @@ import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 
 interface SidebarFocusOptions {
   getSidebar: () => HTMLElement | null
-  getSearchInput?: () => HTMLInputElement | null
   setMobileOpen: (open: boolean) => void
   hasSelection: () => boolean
   clearSelection: () => void
@@ -27,12 +26,6 @@ function isNarrowSidebar(): boolean {
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(max-width: 860px)').matches
   )
-}
-
-function isSidebarSearchShortcut(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.altKey || event.shiftKey) return false
-  if (!event.ctrlKey && !event.metaKey) return false
-  return event.key.toLowerCase() === 'f'
 }
 
 function keyboardRows(sidebar: HTMLElement | null): HTMLElement[] {
@@ -102,27 +95,6 @@ export function createSidebarFocusController(
     row.focus()
   }
 
-  async function enterSidebarSearch(): Promise<void> {
-    const sidebar = options.getSidebar()
-    const input = options.getSearchInput?.() ?? null
-    if (!sidebar || !input) return
-    if (returnFocus === null) {
-      returnFocus = captureFocus(sidebar)
-    }
-    if (!isNarrowSidebar()) {
-      input.focus()
-      input.select()
-      return
-    }
-    options.setMobileOpen(true)
-    await options.afterOpen()
-    const liveInput = options.getSearchInput?.() ?? null
-    if (!liveInput) return
-    await waitForRowVisible(liveInput)
-    liveInput.focus()
-    liveInput.select()
-  }
-
   function leaveSidebar(): void {
     const saved = returnFocus
     returnFocus = null
@@ -134,13 +106,6 @@ export function createSidebarFocusController(
   function handleWindowKeydown(event: KeyboardEvent): void {
     const sidebar = options.getSidebar()
     if (!sidebar || getComputedStyle(sidebar).display === 'none') return
-    if (isSidebarSearchShortcut(event)) {
-      const input = options.getSearchInput?.() ?? null
-      if (!input || document.querySelector('dialog[open]')) return
-      event.preventDefault()
-      void enterSidebarSearch()
-      return
-    }
     if (!isCtrlBracket(event, '[')) return
     event.preventDefault()
     const active = document.activeElement
