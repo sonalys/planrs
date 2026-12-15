@@ -258,6 +258,7 @@
   let formError = $state("");
   let formEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
+  let interacted = false;
 
   onMount(() => {
     titleInputEl?.focus();
@@ -419,8 +420,13 @@
       : null,
   );
 
+  function shouldIgnoreUntouchedEmptySubmit(): boolean {
+    return !isEditing && title.trim() === "" && !interacted;
+  }
+
   function handleSubmit(event: SubmitEvent): void {
     event.preventDefault();
+    if (shouldIgnoreUntouchedEmptySubmit()) return;
     const trimmedTitle = title.trim();
     if (trimmedTitle === "") {
       formError = "Enter a task name.";
@@ -522,6 +528,24 @@
       aria-invalid={formError ? "true" : "false"}
       aria-describedby={formError ? `${uid}-error` : undefined}
       bind:value={title}
+      oninput={() => {
+        interacted = true;
+        if (formError) formError = "";
+      }}
+      onkeydown={(event) => {
+        if (event.key !== "Enter") return;
+        if (event.isComposing || event.keyCode === 229) return;
+        if (shouldIgnoreUntouchedEmptySubmit()) {
+          event.preventDefault();
+        }
+      }}
+      onkeypress={(event) => {
+        if (event.key !== "Enter") return;
+        if (event.isComposing || event.keyCode === 229) return;
+        if (shouldIgnoreUntouchedEmptySubmit()) {
+          event.preventDefault();
+        }
+      }}
     />
   </div>
 
@@ -855,11 +879,26 @@
   </div>
 
   <div class="recurring-form-actions">
-    <button type="submit" class="primary small">
-      {isEditing ? "Save task" : "Add task"}
-    </button>
     <button type="button" class="secondary small" onclick={oncancel}>
       Cancel
+    </button>
+    <button
+      type="submit"
+      class="primary small"
+      onpointerdown={() => {
+        interacted = true;
+      }}
+      onclick={(event) => {
+        if (
+          event.detail > 0 ||
+          !event.isTrusted ||
+          document.activeElement === event.currentTarget
+        ) {
+          interacted = true;
+        }
+      }}
+    >
+      {isEditing ? "Save task" : "Add task"}
     </button>
   </div>
 </form>

@@ -1248,6 +1248,7 @@
             onFlowBlur={handleFlowBlur}
             onDiscardEmptySection={(id) => saveSection(id, "")}
             onBackspaceEmptySection={caretNav.handleBackspaceEmptySection}
+            onDeleteEmptySection={removeEmptyTextSection}
             onRemoveCoveredSections={removeCoveredSections}
             onreferenceschange={handleFlowReferences}
             onEnterAtEnd={handleFlowEnter}

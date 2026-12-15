@@ -115,6 +115,12 @@
     pollOptionsFor?: ComponentProps<typeof PageSections>["pollOptionsFor"];
     commentsFor?: ComponentProps<typeof PageSections>["commentsFor"];
     onAddComment?: ComponentProps<typeof PageSections>["onAddComment"];
+    recurringTasksFor?: ComponentProps<
+      typeof PageSections
+    >["recurringTasksFor"];
+    onAddRecurringTask?: ComponentProps<
+      typeof PageSections
+    >["onAddRecurringTask"];
     onNewSectionKeydown?: ComponentProps<
       typeof PageSections
     >["handleNewSectionKeydown"];
@@ -187,6 +193,8 @@
     pollOptionsFor,
     commentsFor,
     onAddComment,
+    recurringTasksFor,
+    onAddRecurringTask,
     onNewSectionKeydown,
     blobUrl,
     readQueuedImage,
@@ -442,6 +450,8 @@
   {pollOptionsFor}
   {commentsFor}
   {onAddComment}
+  {recurringTasksFor}
+  {onAddRecurringTask}
   {blobUrl}
   {readQueuedImage}
   {queuedImageStatus}

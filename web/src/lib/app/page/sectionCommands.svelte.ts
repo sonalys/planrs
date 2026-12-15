@@ -254,7 +254,7 @@ function builtInBlock(
           }
           if (!opened) {
             const addBtn = host.querySelector<HTMLButtonElement>(
-              '.recurring-add-btn, .recurring-empty-add',
+              '.recurring-empty-add-btn, .recurring-ghost-add',
             )
             if (addBtn) {
               opened = true

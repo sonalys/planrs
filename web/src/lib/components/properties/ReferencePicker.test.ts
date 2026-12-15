@@ -52,44 +52,61 @@ describe('ReferencePicker', () => {
   })
   it('scrolls the active row into view when arrow navigation moves it', async () => {
     const scrolled: Element[] = []
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'scrollIntoView',
+    )
     Object.defineProperty(Element.prototype, 'scrollIntoView', {
       configurable: true,
+      writable: true,
       value: vi.fn(function (this: Element) {
         scrolled.push(this)
       }),
     })
-    const rows = ['First', 'Second', 'Third'].map((name) => ({
-      type: 'property',
-      name,
-      value: `${name} value`,
-      depth: 0,
-      missing: false,
-      section: null,
-      property: name.toLowerCase(),
-    }))
-    const { rerender } = render(ReferencePicker, {
-      props: {
-        stage: 'section',
-        target: { id: 'doc-1', title: 'Target page' },
-        documents: [],
-        rows,
-        activeIndex: 0,
-        anchor,
-        onchooseDocument: vi.fn(),
-        onback: vi.fn(),
-        onselectRow: vi.fn(),
-      },
-    })
-    await tick()
-    await tick()
-    scrolled.length = 0
+    try {
+      const rows = ['First', 'Second', 'Third'].map((name) => ({
+        type: 'property',
+        name,
+        value: `${name} value`,
+        depth: 0,
+        missing: false,
+        section: null,
+        property: name.toLowerCase(),
+      }))
+      const { rerender } = render(ReferencePicker, {
+        props: {
+          stage: 'section',
+          target: { id: 'doc-1', title: 'Target page' },
+          documents: [],
+          rows,
+          activeIndex: 0,
+          anchor,
+          onchooseDocument: vi.fn(),
+          onback: vi.fn(),
+          onselectRow: vi.fn(),
+        },
+      })
+      await tick()
+      await tick()
+      scrolled.length = 0
 
-    await rerender({ activeIndex: 2 })
-    await tick()
-    await tick()
+      await rerender({ activeIndex: 2 })
+      await tick()
+      await tick()
 
-    const active = screen.getByText('Third').closest('button')
-    expect(scrolled.at(-1)).toBe(active)
+      const active = screen.getByText('Third').closest('button')
+      expect(scrolled.at(-1)).toBe(active)
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(
+          Element.prototype,
+          'scrollIntoView',
+          originalDescriptor,
+        )
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      }
+    }
   })
   it('ignores stationary pointer hover until the pointer actually moves', async () => {
     const onactive = vi.fn()

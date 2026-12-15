@@ -435,4 +435,191 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
       ),
     )
   })
+  it('inserts /recurring via real Y.Doc flow editor slash menu + Enter into edit mode with zero premature error and no extra empty line', async () => {
+    let blocks: PageSectionEntry[] = []
+    const onAddRecurringTask = vi.fn()
+    const { container } = render(PageStructureHarness, {
+      sections: [text('<p>Before</p>'), text('<p></p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+      recurringTasksFor: () => [],
+      onAddRecurringTask,
+    })
+
+    const emptyParagraph = await waitFor(() => {
+      const paragraphs = container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (paragraphs.length < 2) throw new Error('paragraphs missing')
+      return paragraphs[1]
+    })
+
+    await userEvent.click(emptyParagraph)
+    await userEvent.keyboard('/recurring')
+
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+
+    await userEvent.keyboard('{Enter}')
+
+    const recurringSection = await waitFor(() => {
+      const found = blocks.find((b) => b.type === 'recurring')
+      if (!found) throw new Error('recurring block not inserted')
+      return found
+    })
+
+    const titleInput = await waitFor(() => {
+      const el = container.querySelector<HTMLInputElement>(
+        `[data-page-section="${recurringSection.id}"] .recurring-form input[name="taskTitle"]`,
+      )
+      if (!el) throw new Error('recurring taskTitle input missing')
+      return el
+    })
+    await waitFor(() => expect(document.activeElement).toBe(titleInput))
+
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'recurring'])
+    expect(titleInput.getAttribute('aria-invalid')).toBe('false')
+    expect(
+      container.querySelector<HTMLElement>(
+        `[data-page-section="${recurringSection.id}"] .recurring-form-error`,
+      ),
+    ).toBeNull()
+
+    const recurringForm = container.querySelector<HTMLFormElement>(
+      `[data-page-section="${recurringSection.id}"] form.recurring-form`,
+    )
+    const submitBtn = container.querySelector<HTMLButtonElement>(
+      `[data-page-section="${recurringSection.id}"] form.recurring-form button[type="submit"]`,
+    )
+    if (!recurringForm || !submitBtn) {
+      throw new Error('Recurring form or submit button missing')
+    }
+
+    await userEvent.keyboard('{Enter}')
+    recurringForm.dispatchEvent(
+      new SubmitEvent('submit', {
+        bubbles: true,
+        cancelable: true,
+        submitter: submitBtn,
+      }),
+    )
+    expect(titleInput.getAttribute('aria-invalid')).toBe('false')
+    expect(
+      container.querySelector<HTMLElement>(
+        `[data-page-section="${recurringSection.id}"] .recurring-form-error`,
+      ),
+    ).toBeNull()
+
+    await userEvent.click(submitBtn)
+    await waitFor(() =>
+      expect(titleInput.getAttribute('aria-invalid')).toBe('true'),
+    )
+    expect(
+      container
+        .querySelector<HTMLElement>(
+          `[data-page-section="${recurringSection.id}"] .recurring-form-error`,
+        )
+        ?.textContent?.trim(),
+    ).toBe('Enter a task name.')
+    expect(onAddRecurringTask).not.toHaveBeenCalled()
+  })
+  it('removes empty slash paragraph when inserting /recurring inside a multi-paragraph text block without leaving extra empty lines', async () => {
+    let blocks: PageSectionEntry[] = []
+    const { container } = render(PageStructureHarness, {
+      sections: [text('<p>Before</p><p></p><p>After</p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+      recurringTasksFor: () => [],
+      onAddRecurringTask: vi.fn(),
+    })
+
+    const middleParagraph = await waitFor(() => {
+      const paragraphs = container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (paragraphs.length < 3) throw new Error('paragraphs missing')
+      return paragraphs[1]
+    })
+
+    await userEvent.click(middleParagraph)
+    await userEvent.keyboard('/recurring')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(blocks.map((b) => b.type)).toEqual([
+        'text',
+        'recurring',
+        'text',
+      ]),
+    )
+
+    const textSections = container.querySelectorAll<HTMLElement>(
+      '[data-flow-editor] [data-section-kind="text"]',
+    )
+    expect(textSections).toHaveLength(2)
+    expect(
+      [...textSections[0]!.querySelectorAll('p')].map((p) => p.textContent),
+    ).toEqual(['Before'])
+    expect(
+      [...textSections[1]!.querySelectorAll('p')].map((p) => p.textContent),
+    ).toEqual(['After'])
+  })
+  it('removes leading empty slash paragraph when inserting /recurring before text in the same block', async () => {
+    let blocks: PageSectionEntry[] = []
+    const { container } = render(PageStructureHarness, {
+      sections: [text('<p></p><p>After</p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+      recurringTasksFor: () => [],
+      onAddRecurringTask: vi.fn(),
+    })
+
+    const firstParagraph = await waitFor(() => {
+      const paragraphs = container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (paragraphs.length < 2) throw new Error('paragraphs missing')
+      return paragraphs[0]
+    })
+
+    await userEvent.click(firstParagraph)
+    await userEvent.keyboard('/recurring')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(blocks.map((b) => b.type)).toEqual(['recurring', 'text']),
+    )
+
+    const textSection = container.querySelector<HTMLElement>(
+      '[data-flow-editor] [data-section-kind="text"]',
+    )
+    expect(textSection).not.toBeNull()
+    expect(
+      [...textSection!.querySelectorAll('p')].map((p) => p.textContent),
+    ).toEqual(['After'])
+  })
 })
