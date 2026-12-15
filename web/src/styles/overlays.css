@@ -496,10 +496,6 @@ dialog:modal::backdrop {
   filter: none;
 }
 
-.global-search-option.active {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
 .global-search-option-icon {
   display: inline-grid;
   flex: none;

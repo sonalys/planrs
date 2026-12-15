@@ -1,20 +1,96 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vitest/config'
+
+const WEB_ROOT = fileURLToPath(new URL('.', import.meta.url))
+const SRC_ROOT = fileURLToPath(new URL('./src', import.meta.url))
+
+const ISOLATION_PATTERN =
+  /\b(?:vi\.(?:mock|doMock|resetModules)|stopDeviceWrites|clearDeviceData)\(|Object\.defineProperty\((?:globalThis|window|document|navigator|location|history|[A-Z][A-Za-z]*\.prototype)\b/
+const WASM_FALLBACK_PATTERN =
+  /\b(?:isWasmLoaded|entryLabelPayload|entryLabelHtml|clipboardEntryNewBlocks|pageSectionsFromClipboard)\b/
+const WASM_INIT_PATTERN = /\binitWasm\(/
+
+function collectUnitTestFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectUnitTestFiles(full, out)
+      continue
+    }
+    if (
+      entry.isFile() &&
+      entry.name.endsWith('.test.ts') &&
+      !entry.name.endsWith('.browser.test.ts')
+    ) {
+      out.push(relative(WEB_ROOT, full).replaceAll('\\', '/'))
+    }
+  }
+  return out
+}
+
+function partitionUnitTestFiles(): {
+  isolatedFiles: string[]
+  sharedFiles: string[]
+} {
+  const isolatedFiles: string[] = []
+  const sharedFiles: string[] = []
+  for (const rel of collectUnitTestFiles(SRC_ROOT).sort()) {
+    const source = readFileSync(join(WEB_ROOT, rel), 'utf8')
+    const needsWasmUnloaded =
+      WASM_FALLBACK_PATTERN.test(source) && !WASM_INIT_PATTERN.test(source)
+    if (
+      rel.startsWith('src/lib/app/') ||
+      ISOLATION_PATTERN.test(source) ||
+      needsWasmUnloaded
+    ) {
+      isolatedFiles.push(rel)
+    } else {
+      sharedFiles.push(rel)
+    }
+  }
+  return { isolatedFiles, sharedFiles }
+}
+
+const { isolatedFiles, sharedFiles } = partitionUnitTestFiles()
+const maxWorkers = Math.max(1, Math.floor(availableParallelism() / 2))
 
 export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      '@': SRC_ROOT,
     },
     conditions: ['browser'],
   },
   test: {
-    environment: 'jsdom',
-    include: ['src/**/*.test.ts'],
-    exclude: ['**/*.browser.test.ts', '**/node_modules/**'],
+    pool: 'forks',
+    maxWorkers,
     globalSetup: ['./src/test/global-setup.ts'],
-    setupFiles: ['./src/test/setup.ts'],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'isolated',
+          environment: 'jsdom',
+          isolate: true,
+          include: isolatedFiles,
+          setupFiles: ['./src/test/setup.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'shared',
+          environment: 'jsdom',
+          isolate: false,
+          include: sharedFiles,
+          setupFiles: ['./src/test/setup.ts'],
+        },
+      },
+    ],
   },
 })

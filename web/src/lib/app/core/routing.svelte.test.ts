@@ -1,12 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api/client'
-import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+import { membersState } from '@/lib/app/workspace/members.svelte'
+import {
+  getSettingsBreadcrumbs,
+  settingsState,
+} from '@/lib/app/workspace/settings.svelte'
+import { trashState } from '@/lib/app/workspace/trash.svelte'
+import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+import { leavePublicMode } from '@/lib/app/workspace/workspaceLoad'
 import {
   documentId,
   newSectionId,
   userId,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
+import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
 import type { DocumentSummary } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import * as accessModule from './access.svelte'
@@ -14,8 +23,6 @@ import { authState } from './auth.svelte'
 import { connectionState } from './connection.svelte'
 import { documentsState, metadataSockets } from './documents.svelte'
 import { registerCoreLifecycle } from './lifecycle'
-import { membersState } from '@/lib/app/workspace/members.svelte'
-import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
   applyRoute,
   closeUserProfile,
@@ -29,13 +36,6 @@ import {
   syncTabTitle,
 } from './routing.svelte'
 import { sessionState } from './session.svelte'
-import {
-  getSettingsBreadcrumbs,
-  settingsState,
-} from '@/lib/app/workspace/settings.svelte'
-import { trashState } from '@/lib/app/workspace/trash.svelte'
-import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
-import { leavePublicMode } from '@/lib/app/workspace/workspaceLoad'
 
 const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000002001')
 const PRIVATE_PAGE = documentId('0190a000-0000-7000-8000-000000002002')
@@ -43,6 +43,7 @@ const AUTHOR_ID = userId('0190a000-0000-7000-8000-00000000a009')
 
 beforeEach(() => {
   localStorage.clear()
+  accessModule.accessState.accessControl = null
   authState.booting = false
   authState.setupRequired = false
   authState.session = null

@@ -46,7 +46,12 @@ import {
 import { caretInsertPlace } from './imageDropPreview'
 import { isPlainEnter, isRichTextEmpty } from './richText'
 import type { MovePageBlocksResult } from './richTextSelection'
-import { SECTION_NODE, WIDGET_NODE } from './storedNames'
+import {
+  BREAK_NODE,
+  PARAGRAPH_NODE,
+  SECTION_NODE,
+  WIDGET_NODE,
+} from './storedNames'
 import {
   deleteTextAcrossSections,
   type FlowSectionInput,
@@ -167,6 +172,68 @@ export function flowSectionValueEmpty(section: SerializedFlowSection): boolean {
   return section.type === 'heading'
     ? section.value.trim() === ''
     : isRichTextEmpty(section.value)
+}
+
+function isEmptyParagraph(node: ProseMirrorNode): boolean {
+  if (node.type.name !== PARAGRAPH_NODE) return false
+  let empty = true
+  node.forEach((child) => {
+    if (!child.isText || (child.text ?? '').trim() !== '') empty = false
+  })
+  return empty
+}
+
+function leadingBreakEnd(node: ProseMirrorNode): number | null {
+  if (node.type.name !== PARAGRAPH_NODE) return null
+  let offset = 0
+  for (let index = 0; index < node.childCount; index += 1) {
+    const child = node.child(index)
+    if (child.type.name === BREAK_NODE) return offset + child.nodeSize
+    if (!child.isText || (child.text ?? '').trim() !== '') return null
+    offset += child.nodeSize
+  }
+  return null
+}
+
+function hasLeafInRange(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): boolean {
+  if (from >= to) return false
+  let found = false
+  doc.nodesBetween(from, to, (node) => {
+    if (found) return false
+    if (node.isLeaf) {
+      found = true
+      return false
+    }
+    return true
+  })
+  return found
+}
+
+function holdsMeaningfulContent(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): boolean {
+  if (from >= to) return false
+  let found = false
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (found || !node.isLeaf) return !found
+    if (node.isText) {
+      const start = Math.max(from - pos, 0)
+      const end = Math.min(to - pos, node.nodeSize)
+      if ((node.text ?? '').slice(start, end).trim() !== '') {
+        found = true
+      }
+    } else {
+      found = true
+    }
+    return !found
+  })
+  return found
 }
 
 export function editorIsYBound(editor: Editor | null): boolean {
@@ -494,6 +561,7 @@ export interface FlowSyncHost {
     | undefined
   getOnDiscardEmptySection: () => ((sectionId: string) => void) | undefined
   getOnBackspaceEmptySection: () => ((sectionId: string) => boolean) | undefined
+  getOnDeleteEmptySection?: () => ((sectionId: string) => void) | undefined
   getOnEnterAtEnd: () => ((sectionId?: string) => void) | undefined
   getOnNavigateSection: () =>
     | ((
@@ -563,6 +631,7 @@ export interface FlowSyncController {
     view: EditorView,
     event: KeyboardEvent,
   ) => boolean
+  handleDeleteEmptyNextLine: (view: EditorView, event: KeyboardEvent) => boolean
   handleEnterAtEnd: (
     view: EditorView,
     event: KeyboardEvent,
@@ -943,10 +1012,52 @@ export function createFlowSyncController(
       target.node.type.name === SECTION_NODE &&
       caret > target.from &&
       caret < target.to
-    const place: 'before' | 'split' | 'after' =
-      within && target
-        ? caretInsertPlace(doc, target.from, target.to, caret)
-        : 'after'
+    const $caret = within && target ? doc.resolve(caret) : null
+    const emptyCaretParagraph =
+      $caret &&
+      target &&
+      $caret.depth === 2 &&
+      isEmptyParagraph($caret.parent) &&
+      target.node.childCount > 1
+        ? { from: $caret.before(2), to: $caret.after(2) }
+        : null
+    let place: 'before' | 'split' | 'after' = 'after'
+    if (within && target) {
+      if (emptyCaretParagraph) {
+        const beforeHasContent = holdsMeaningfulContent(
+          doc,
+          target.from,
+          emptyCaretParagraph.from,
+        )
+        const afterHasContent = holdsMeaningfulContent(
+          doc,
+          emptyCaretParagraph.to,
+          target.to,
+        )
+        place = !afterHasContent
+          ? 'after'
+          : beforeHasContent
+            ? 'split'
+            : 'before'
+      } else {
+        const rawPlace = caretInsertPlace(doc, target.from, target.to, caret)
+        if (rawPlace === 'split') {
+          const beforeHasContent = holdsMeaningfulContent(
+            doc,
+            target.from,
+            caret,
+          )
+          const afterHasContent = holdsMeaningfulContent(doc, caret, target.to)
+          place = !afterHasContent
+            ? 'after'
+            : beforeHasContent
+              ? 'split'
+              : 'before'
+        } else {
+          place = rawPlace
+        }
+      }
+    }
     const added = schema.nodeFromJSON(
       flowDocumentJSON(sections, flowContentExtensions()),
     ).content
@@ -954,7 +1065,22 @@ export function createFlowSyncController(
     page.manager.stopCapturing()
     const transaction = view.state.tr.setMeta(flowStructureUpdate, true)
     let at = target ? target.to : doc.content.size
-    if (target && place === 'before') {
+    if (target && emptyCaretParagraph) {
+      transaction.delete(emptyCaretParagraph.from, emptyCaretParagraph.to)
+      if (place === 'before') {
+        at = target.from
+      } else if (tailId) {
+        transaction.split(emptyCaretParagraph.from, 1, [
+          {
+            type: target.node.type,
+            attrs: { ...target.node.attrs, id: tailId },
+          },
+        ])
+        at = emptyCaretParagraph.from + 1
+      } else {
+        at = transaction.mapping.map(target.to)
+      }
+    } else if (target && place === 'before') {
       at = target.from
     } else if (target && tailId) {
       const depth = doc.resolve(caret).depth
@@ -1480,6 +1606,106 @@ export function createFlowSyncController(
     return true
   }
 
+  function handleDeleteEmptyNextLine(
+    view: EditorView,
+    event: KeyboardEvent,
+  ): boolean {
+    if (
+      !host.isFlowMode() ||
+      host.isReadOnly() ||
+      !view.editable ||
+      event.key !== 'Delete' ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      !view.state.selection.empty
+    ) {
+      return false
+    }
+    const { doc, selection } = view.state
+    const $pos = doc.resolve(selection.from)
+    if ($pos.depth < 1) return false
+    const currentIndex = $pos.index(0)
+    const currentNode = doc.child(currentIndex)
+    if (
+      currentNode.type.name !== SECTION_NODE ||
+      currentNode.attrs.kind === 'heading'
+    ) {
+      return false
+    }
+    const currentId = String(currentNode.attrs.id ?? '')
+    const currentRange = currentId ? sectionTextRange(doc, currentId) : null
+    if (!currentRange || selection.to < currentRange.to) return false
+    const currentOffset = $pos.before(1)
+    if (
+      hasLeafInRange(doc, selection.to, currentOffset + currentNode.nodeSize - 1)
+    ) {
+      return false
+    }
+    const nextIndex = currentIndex + 1
+    if (nextIndex >= doc.childCount) return false
+    const nextNode = doc.child(nextIndex)
+    const nextId = String(nextNode.attrs.id ?? '')
+    if (
+      nextNode.type.name !== SECTION_NODE ||
+      nextNode.attrs.kind === 'heading' ||
+      !nextId
+    ) {
+      return false
+    }
+    const firstChild = nextNode.firstChild
+    if (!firstChild || firstChild.type.name !== PARAGRAPH_NODE) return false
+    const nextOffset = currentOffset + currentNode.nodeSize
+    const breakEnd = leadingBreakEnd(firstChild)
+    if (breakEnd !== null) {
+      event.preventDefault()
+      pageStructureHistory()?.manager.stopCapturing()
+      view.dispatch(
+        view.state.tr
+          .delete(nextOffset + 2, nextOffset + 2 + breakEnd)
+          .setMeta('uiEvent', 'delete'),
+      )
+      return true
+    }
+    if (!isEmptyParagraph(firstChild)) return false
+    if (nextNode.childCount > 1) {
+      event.preventDefault()
+      pageStructureHistory()?.manager.stopCapturing()
+      view.dispatch(
+        view.state.tr
+          .delete(nextOffset + 1, nextOffset + 1 + firstChild.nodeSize)
+          .setMeta('uiEvent', 'delete'),
+      )
+      return true
+    }
+    if (pageStructureHistory() || host.getOnRemoveCoveredSections()) {
+      const removal = applyCrossSectionDeletion(view, doc, view.state.tr, [
+        nextId,
+      ])
+      if (removal.restore) {
+        event.preventDefault()
+        coveredSectionsUndo = removal.recorded ? null : removal.restore
+        return true
+      }
+    }
+    const onDeleteEmptySection = host.getOnDeleteEmptySection?.()
+    if (!onDeleteEmptySection) return false
+    suppressEmptySectionDiscard = true
+    try {
+      onDeleteEmptySection(nextId)
+    } finally {
+      suppressEmptySectionDiscard = false
+    }
+    event.preventDefault()
+    if (view.state.doc.childCount > 1) {
+      pruneFlowSections(new Set([nextId]))
+    }
+    return true
+  }
+
   function handleEnterAtEnd(
     view: EditorView,
     event: KeyboardEvent,
@@ -1706,6 +1932,7 @@ export function createFlowSyncController(
     },
     handleCoveredSectionsUndoKeyDown,
     handleBackspaceEmptySection,
+    handleDeleteEmptyNextLine,
     handleEnterAtEnd,
     handleArrowNavigation,
     syncFlowSectionsEffect,

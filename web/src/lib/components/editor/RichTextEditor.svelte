@@ -229,6 +229,8 @@
 
     onBackspaceEmptySection?: (sectionId: string) => boolean;
 
+    onDeleteEmptySection?: (sectionId: string) => void;
+
     onBackspaceEmpty?: () => boolean;
 
     onRemoveCoveredSections?: (
@@ -310,6 +312,7 @@
     onFlowSectionsChange,
     onDiscardEmptySection,
     onBackspaceEmptySection,
+    onDeleteEmptySection,
     onBackspaceEmpty,
     onRemoveCoveredSections,
     onFlowBlur,
@@ -527,6 +530,7 @@
     getOnFlowSectionsChange: () => onFlowSectionsChange,
     getOnDiscardEmptySection: () => onDiscardEmptySection,
     getOnBackspaceEmptySection: () => onBackspaceEmptySection,
+    getOnDeleteEmptySection: () => onDeleteEmptySection,
     getOnEnterAtEnd: () => onEnterAtEnd,
     getOnNavigateSection: () => onNavigateSection,
     getOnRemoveCoveredSections: () => onRemoveCoveredSections,
@@ -1376,6 +1380,7 @@
             return true;
           }
           if (flowSync.handleBackspaceEmptySection(view, event)) return true;
+          if (flowSync.handleDeleteEmptyNextLine(view, event)) return true;
           if (flowSync.handleEnterAtEnd(view, event, singleLine)) return true;
           if (singleLine && event.key === "Enter" && !event.shiftKey) {
             if (event.isComposing || event.keyCode === 229) return false;

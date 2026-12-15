@@ -88,6 +88,12 @@
     onLinkBlockAdded?: ComponentProps<
       typeof PageSectionsHarness
     >["onLinkBlockAdded"];
+    recurringTasksFor?: ComponentProps<
+      typeof PageSectionsHarness
+    >["recurringTasksFor"];
+    onAddRecurringTask?: ComponentProps<
+      typeof PageSectionsHarness
+    >["onAddRecurringTask"];
   }
 
   let {
@@ -111,6 +117,8 @@
     onSetLinkBlockLayout,
     onSetLinkBlockAlign,
     onLinkBlockAdded,
+    recurringTasksFor,
+    onAddRecurringTask,
   }: Props = $props();
 
   function viewBlock(view: ViewBlockConfig): PageSectionEntry | null {
@@ -346,6 +354,8 @@
   {onSetLinkBlockLayout}
   {onSetLinkBlockAlign}
   {onLinkBlockAdded}
+  {recurringTasksFor}
+  {onAddRecurringTask}
   onSetImageLayout={setImageLayout}
   networkOnline={connectionState.networkOnline}
   {blobUrl}

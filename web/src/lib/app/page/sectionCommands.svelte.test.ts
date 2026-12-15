@@ -187,4 +187,47 @@ describe('sectionCommands checklist settle', () => {
     expect(inserted[3]?.block.embed).toBeUndefined()
     expect(inserted[4]?.block.comments).toEqual({})
   })
+  it('opens the new recurring task form and focuses taskTitle when /recurring settles', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb)
+      return frames.length
+    })
+
+    let createdBlock: PageSectionEntry | null = null
+    const sourceId = newSectionId()
+    applyTextSectionCommand(sourceId, 'recurring', '<p></p>', (sections) => {
+      createdBlock = sections[0] ?? null
+      return { replaced: true }
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(createdBlock).not.toBeNull()
+    if (!createdBlock) throw new Error('recurring block not created')
+    const createdId = (createdBlock as PageSectionEntry).id
+
+    const host = document.createElement('section')
+    host.dataset.pageSection = createdId
+    const addBtn = document.createElement('button')
+    addBtn.className = 'recurring-empty-add-btn'
+    let titleInput: HTMLInputElement | null = null
+    addBtn.addEventListener('click', () => {
+      const form = document.createElement('form')
+      form.className = 'recurring-form'
+      titleInput = document.createElement('input')
+      titleInput.name = 'taskTitle'
+      form.appendChild(titleInput)
+      host.appendChild(form)
+    })
+    host.appendChild(addBtn)
+    document.body.appendChild(host)
+
+    frames.shift()?.(16)
+    expect(titleInput).not.toBeNull()
+    expect(frames.length).toBeGreaterThan(0)
+    frames.shift()?.(32)
+    expect(document.activeElement).toBe(titleInput)
+    expect(frames).toHaveLength(0)
+  })
 })
