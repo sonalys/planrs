@@ -1,8 +1,8 @@
 use std::{
-    borrow::Borrow,
+    borrow::{Borrow, Cow},
     collections::{BTreeSet, HashMap, HashSet},
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use crate::{
@@ -33,6 +33,14 @@ impl Tuple {
 }
 pub trait TupleStore: Send + Sync {
     fn tuples_for_object(&self, object_type: &str, object_id: &str, relation: &str) -> Vec<Tuple>;
+    fn tuples_for_object_ref<'a>(
+        &'a self,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Cow<'a, [Tuple]> {
+        Cow::Owned(self.tuples_for_object(object_type, object_id, relation))
+    }
     fn object_ids(&self, object_type: &str) -> Vec<String>;
     fn subject_refs(&self, subject_type: &str) -> Vec<String>;
 }
@@ -98,17 +106,37 @@ impl Hash for dyn ObjectRelationRef + '_ {
         self.parts().hash(state);
     }
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct MemoryStore {
     by_object: HashMap<ObjectRelationKey, Vec<Tuple>>,
-    objects_by_type: HashMap<String, HashSet<String>>,
-    subjects_by_type: HashMap<String, HashSet<String>>,
-    seen: HashSet<Tuple>,
+    count: usize,
+    objects_by_type: OnceLock<HashMap<String, Vec<String>>>,
+    subjects_by_type: OnceLock<HashMap<String, Vec<String>>>,
+}
+
+impl Clone for MemoryStore {
+    fn clone(&self) -> Self {
+        Self {
+            by_object: self.by_object.clone(),
+            count: self.count,
+            objects_by_type: OnceLock::new(),
+            subjects_by_type: OnceLock::new(),
+        }
+    }
 }
 
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            by_object: HashMap::with_capacity(capacity),
+            count: 0,
+            objects_by_type: OnceLock::new(),
+            subjects_by_type: OnceLock::new(),
+        }
     }
 
     pub fn from_tuples(tuples: impl IntoIterator<Item = Tuple>) -> Self {
@@ -126,26 +154,33 @@ impl MemoryStore {
         }
         Ok(store)
     }
+
     pub fn insert(&mut self, tuple: Tuple) {
-        if !self.seen.insert(tuple.clone()) {
-            return;
-        }
-        self.objects_by_type
-            .entry(tuple.object.type_name.clone())
-            .or_default()
-            .insert(tuple.object.id.clone());
-        self.subjects_by_type
-            .entry(tuple.subject.type_name().to_string())
-            .or_default()
-            .insert(tuple.subject.to_string_form());
-        self.by_object
-            .entry(ObjectRelationKey::new(
+        let lookup: &dyn ObjectRelationRef = &(
+            tuple.object.type_name.as_str(),
+            tuple.object.id.as_str(),
+            tuple.relation.as_str(),
+        );
+        if let Some(bucket) = self.by_object.get_mut(lookup) {
+            if bucket.contains(&tuple) {
+                return;
+            }
+            bucket.push(tuple);
+        } else {
+            let key = ObjectRelationKey::new(
                 tuple.object.type_name.clone(),
                 tuple.object.id.clone(),
                 tuple.relation.clone(),
-            ))
-            .or_default()
-            .push(tuple);
+            );
+            self.by_object.insert(key, vec![tuple]);
+        }
+        self.count += 1;
+        if self.objects_by_type.get().is_some() {
+            let _ = self.objects_by_type.take();
+        }
+        if self.subjects_by_type.get().is_some() {
+            let _ = self.subjects_by_type.take();
+        }
     }
 
     pub fn add(
@@ -167,14 +202,25 @@ impl MemoryStore {
     }
 
     pub fn len(&self) -> usize {
-        self.seen.len()
+        self.count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.seen.is_empty()
+        self.count == 0
     }
+
+    pub fn tuples_for_object_slice(
+        &self,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> &[Tuple] {
+        let key: &dyn ObjectRelationRef = &(object_type, object_id, relation);
+        self.by_object.get(key).map_or(&[], Vec::as_slice)
+    }
+
     pub fn tuples(&self) -> Vec<Tuple> {
-        let mut tuples: Vec<Tuple> = self.seen.iter().cloned().collect();
+        let mut tuples: Vec<Tuple> = self.by_object.values().flatten().cloned().collect();
         tuples.sort_by(|left, right| {
             left.object
                 .to_string_form()
@@ -188,33 +234,79 @@ impl MemoryStore {
         });
         tuples
     }
+
     pub fn shared(self) -> Arc<dyn TupleStore> {
         Arc::new(self)
+    }
+
+    fn objects_index(&self) -> &HashMap<String, Vec<String>> {
+        self.objects_by_type.get_or_init(|| {
+            let mut by_type: HashMap<String, HashSet<String>> = HashMap::new();
+            for key in self.by_object.keys() {
+                by_type
+                    .entry(key.object_type.clone())
+                    .or_default()
+                    .insert(key.object_id.clone());
+            }
+            by_type
+                .into_iter()
+                .map(|(type_name, ids)| {
+                    let mut sorted: Vec<String> = ids.into_iter().collect();
+                    sorted.sort();
+                    (type_name, sorted)
+                })
+                .collect()
+        })
+    }
+
+    fn subjects_index(&self) -> &HashMap<String, Vec<String>> {
+        self.subjects_by_type.get_or_init(|| {
+            let mut by_type: HashMap<String, HashSet<String>> = HashMap::new();
+            for tuple in self.by_object.values().flatten() {
+                by_type
+                    .entry(tuple.subject.type_name().to_string())
+                    .or_default()
+                    .insert(tuple.subject.to_string_form());
+            }
+            by_type
+                .into_iter()
+                .map(|(type_name, refs)| {
+                    let mut sorted: Vec<String> = refs.into_iter().collect();
+                    sorted.sort();
+                    (type_name, sorted)
+                })
+                .collect()
+        })
     }
 }
 
 impl TupleStore for MemoryStore {
     fn tuples_for_object(&self, object_type: &str, object_id: &str, relation: &str) -> Vec<Tuple> {
-        let key: &dyn ObjectRelationRef = &(object_type, object_id, relation);
-        self.by_object.get(key).cloned().unwrap_or_default()
+        self.tuples_for_object_slice(object_type, object_id, relation)
+            .to_vec()
+    }
+
+    fn tuples_for_object_ref<'a>(
+        &'a self,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Cow<'a, [Tuple]> {
+        Cow::Borrowed(self.tuples_for_object_slice(object_type, object_id, relation))
     }
 
     fn object_ids(&self, object_type: &str) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .objects_by_type
+        self.objects_index()
             .get(object_type)
-            .map_or_default(|set| set.iter().cloned().collect());
-        ids.sort();
-        ids
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn subject_refs(&self, subject_type: &str) -> Vec<String> {
-        let mut refs: Vec<String> = self
-            .subjects_by_type
+        self.subjects_index()
             .get(subject_type)
-            .map_or_default(|set| set.iter().cloned().collect());
-        refs.sort();
-        refs
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -222,6 +314,16 @@ impl TupleStore for Arc<dyn TupleStore> {
     fn tuples_for_object(&self, object_type: &str, object_id: &str, relation: &str) -> Vec<Tuple> {
         self.as_ref()
             .tuples_for_object(object_type, object_id, relation)
+    }
+
+    fn tuples_for_object_ref<'a>(
+        &'a self,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Cow<'a, [Tuple]> {
+        self.as_ref()
+            .tuples_for_object_ref(object_type, object_id, relation)
     }
 
     fn object_ids(&self, object_type: &str) -> Vec<String> {

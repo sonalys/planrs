@@ -20,7 +20,22 @@ use crate::{
 };
 
 use analysis::{Analysis, RelationInfo, TypeRelationKey, TypeRelationRef};
-use resolver::Resolver;
+use resolver::{DepthMemoKey, Resolver};
+
+#[derive(Default)]
+pub struct CheckMemo {
+    by_subject: HashMap<Subject, HashMap<DepthMemoKey, bool>>,
+}
+
+impl CheckMemo {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.by_subject.clear();
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub check_depth: usize,
@@ -244,6 +259,7 @@ impl Engine {
         not(target_arch = "wasm32"),
         tracing::instrument(
             name = "authz.check",
+            level = "trace",
             skip_all,
             fields(
                 relation = %relation,
@@ -265,6 +281,35 @@ impl Engine {
         let context = self.parse_context(contextual)?;
         let resolver = Resolver::new(self, &context, limits);
         resolver.check(subject, relation, object)
+    }
+
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.check",
+            level = "trace",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object.type_name,
+                object_id = %object.id
+            )
+        )
+    )]
+    pub fn check_with_memo(
+        &self,
+        subject: &Subject,
+        relation: &str,
+        object: &Object,
+        memo: &mut CheckMemo,
+    ) -> Result<bool> {
+        let resolver = Resolver::new(self, &[], Limits::default());
+        let subject_memo = if let Some(existing) = memo.by_subject.get_mut(subject) {
+            existing
+        } else {
+            memo.by_subject.entry(subject.clone()).or_default()
+        };
+        resolver.check_with_external_memo(subject, relation, object, subject_memo)
     }
     pub fn check_result(
         &self,

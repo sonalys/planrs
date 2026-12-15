@@ -827,6 +827,17 @@ pub(crate) async fn document_writers(
         .chain(folder_relations)
         .chain(system_relations)
         .collect();
+    let mut shared_relations: Vec<&crate::auth::AccessRelation> = Vec::new();
+    let mut by_user: HashMap<crate::ports::repository::UserId, Vec<&crate::auth::AccessRelation>> =
+        HashMap::new();
+    for relation in &all_relations {
+        if relation.subject_id.is_inherit() || relation.subject_id.is_group() {
+            shared_relations.push(relation);
+        } else if let Some(uid) = relation.subject_id.user_id() {
+            by_user.entry(uid).or_default().push(relation);
+        }
+    }
+    let mut group_can_write: HashMap<Vec<String>, bool> = HashMap::new();
     let mut writers = Vec::new();
     for user in users {
         let user_principal = if user.groups.is_empty() {
@@ -834,21 +845,46 @@ pub(crate) async fn document_writers(
         } else {
             Principal::authenticated(user.groups)
         };
-        let user_subject = SubjectId::user(user.id);
-        let user_relations: Vec<crate::auth::AccessRelation> = all_relations
-            .iter()
-            .filter(|relation| {
-                relation.subject_id.is_inherit()
-                    || relation.subject_id == user_subject
-                    || relation
-                        .subject_id
-                        .group_name()
-                        .is_some_and(|group| user_principal.has_group(group))
-            })
-            .cloned()
-            .collect();
-        let control = AccessControl::for_principal(user_principal, user_relations, chain.clone());
-        if control.can_write_document(&meta) {
+        let can_write = if let Some(direct_rels) = by_user.get(&user.id) {
+            let mut user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            user_relations.extend(direct_rels.iter().copied().cloned());
+            let control =
+                AccessControl::for_principal(user_principal, user_relations, chain.clone());
+            control.can_write_document(&meta)
+        } else if let Some(&cached) = group_can_write.get(user_principal.groups()) {
+            cached
+        } else {
+            let groups_key = user_principal.groups().to_vec();
+            let user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            let control =
+                AccessControl::for_principal(user_principal, user_relations, chain.clone());
+            let allowed = control.can_write_document(&meta);
+            group_can_write.insert(groups_key, allowed);
+            allowed
+        };
+        if can_write {
             writers.push(user.id);
         }
     }
