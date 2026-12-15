@@ -226,6 +226,10 @@ async fn reset_schema(pool: &PgPool, slot: &SchemaSlot) {
     .execute(pool)
     .await
     .expect("reset access generation");
+    sqlx::query("INSERT INTO groups (name) VALUES ('member') ON CONFLICT (name) DO NOTHING")
+        .execute(pool)
+        .await
+        .expect("re-seed builtin member group");
 }
 
 fn test_database_url() -> Option<String> {
