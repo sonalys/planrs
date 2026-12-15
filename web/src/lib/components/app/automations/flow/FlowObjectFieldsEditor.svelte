@@ -38,7 +38,9 @@
     depth?: number;
     disabled?: boolean;
     personOptions: Array<{ value: string; label: string }>;
-    wiredField?: (key: string) => WiredObjectField | null;
+    wiredField?: (
+      key: string,
+    ) => WiredObjectField | readonly WiredObjectField[] | null;
     onchange: (
       nextFields: Record<string, SlotValue>,
       unlockSchema?: boolean,
@@ -216,7 +218,9 @@
       return "string";
     }
     if (slot.kind === "record") return "record";
-    if (slot.kind === "literal") return slot.valueType;
+    if (slot.kind === "literal") {
+      return slot.valueType === "group" ? "string" : slot.valueType;
+    }
     return "string";
   }
 
@@ -319,9 +323,20 @@
   bind:this={root}
 >
   {#each keys as key (rowId(key))}
-    {@const wired = depth === 0 ? (wiredField?.(key) ?? null) : null}
+    {@const rawWired = depth === 0 ? (wiredField?.(key) ?? null) : null}
+    {@const wiredList = Array.isArray(rawWired)
+      ? rawWired
+      : rawWired
+        ? [rawWired]
+        : []}
     {@const expectedField =
       recordType?.type === "record" ? recordType.fields[key] : undefined}
+    {@const fieldAllowsMultiple = Boolean(
+      depth === 0 &&
+        expectedField?.type === "list" &&
+        expectedField.item &&
+        expectedField.item.type !== "any",
+    )}
     {@const slot = fields[key] ?? { kind: "empty" }}
     {@const fieldLocked = lockedKeys.has(key)}
     {@const fieldKind = effectiveFieldKind(slot, expectedField)}
@@ -352,7 +367,7 @@
           <span class="flow-type-badge" title={flowTypeLabel(expectedField)}>
             {compactTypeLabel(expectedField)}
           </span>
-        {:else if !wired && !disabled}
+        {:else if wiredList.length === 0 && !disabled}
           <span class="flow-object-field-type">
             <Select
               ariaLabel={`Type of ${key}`}
@@ -377,32 +392,47 @@
         {/if}
       </div>
 
-      {#if wired}
-        <div class="flow-wired-pill-row">
-          <button
-            type="button"
-            class="flow-wire-target-btn"
-            onclick={() => onselectnode?.(wired.fromNodeId)}
-          >
-            <FlowRefText text={wired.label} />
-            {#if wired.type.type !== "any"}
-              <span class="flow-type-badge" title={flowTypeLabel(wired.type)}>
-                {compactTypeLabel(wired.type)}
-              </span>
-            {/if}
-          </button>
-          {#if !disabled && ondisconnect}
+      {#if wiredList.length > 0}
+        {#each wiredList as wired (wired.edgeId)}
+          <div class="flow-wired-pill-row">
             <button
               type="button"
-              class="flow-node-action-btn danger"
-              aria-label={`Disconnect ${wired.label} from ${key}`}
-              title="Disconnect"
-              onclick={() => ondisconnect(wired.edgeId)}
+              class="flow-wire-target-btn"
+              onclick={() => onselectnode?.(wired.fromNodeId)}
             >
-              <Icon name="close" size={13} />
+              <FlowRefText text={wired.label} />
+              {#if wired.type.type !== "any"}
+                <span class="flow-type-badge" title={flowTypeLabel(wired.type)}>
+                  {compactTypeLabel(wired.type)}
+                </span>
+              {/if}
             </button>
-          {/if}
-        </div>
+            {#if !disabled && ondisconnect}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Disconnect ${wired.label} from ${key}`}
+                title="Disconnect"
+                onclick={() => ondisconnect(wired.edgeId)}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            {/if}
+          </div>
+        {/each}
+        {#if fieldAllowsMultiple && !disabled && onrequestvalue}
+          <div>
+            <button
+              type="button"
+              class="secondary small"
+              aria-label={`Add another value to ${key}`}
+              onclick={(event) =>
+                onrequestvalue(`field:${key}`, event.currentTarget)}
+            >
+              <Icon name="plus" size={12} /> Add another
+            </button>
+          </div>
+        {/if}
       {:else}
         <div class="flow-object-field-value">
           {#if fieldKind === "boolean"}

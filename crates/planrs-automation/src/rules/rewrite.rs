@@ -177,9 +177,26 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
             return;
         };
         for action in then {
-            for key in ["value", "list"] {
+            for key in [
+                "value",
+                "list",
+                "title",
+                "body",
+                "recipient",
+                "action_label",
+                "link",
+            ] {
                 if let Some(Value::String(text)) = action.get_mut(key) {
                     *text = moved_document(text, ids);
+                }
+            }
+            if let Some(Value::Object(link)) = action.get_mut("link") {
+                for key in ["$ref", "section"] {
+                    if let Some(Value::String(id)) = link.get_mut(key)
+                        && let Some(to) = ids.get(id.as_str())
+                    {
+                        to.clone_into(id);
+                    }
                 }
             }
             if let Some(condition) = action.get_mut("condition") {
@@ -218,7 +235,7 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
                 }
             }
             Value::Object(map) => {
-                for key in ["doc", "row"] {
+                for key in ["doc", "row", "$ref"] {
                     if let Some(Value::String(id)) = map.get_mut(key)
                         && let Some(to) = ids.get(id.as_str())
                     {

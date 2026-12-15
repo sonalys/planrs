@@ -9,6 +9,7 @@ mod groups;
 mod hub;
 mod invitations;
 mod link_previews;
+pub(crate) mod notifications;
 mod oidc;
 mod plugins;
 pub mod router;

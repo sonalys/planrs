@@ -4,6 +4,7 @@
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
+  import NotificationBell from './NotificationBell.svelte'
   import SidebarAccount from './SidebarAccount.svelte'
   import SidebarFavorites, {
     type SidebarFavoriteItem,
@@ -27,6 +28,7 @@
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { SortDirection, WhoAmI } from '@/lib/models/types'
+  import type { UserNotification } from '@/lib/models/workspace/notifications'
   import type { ResolvedTheme } from '@/lib/storage/jsonCache'
 
   type DragState =
@@ -163,6 +165,19 @@
     toggleFolderCollapsed: (folderId: string) => void
     onCollapseAllFolders?: () => void
     onExpandNextFolderLevel?: () => void
+    notificationItems?: readonly UserNotification[]
+    unreadNotificationCount?: number
+    notificationPopoverOpen?: boolean
+    notificationsPageOpen?: boolean
+    notificationsLoading?: boolean
+    notificationsError?: string
+    isNotificationUnread?: (notification: UserNotification) => boolean
+    onToggleNotificationsPopover?: () => void
+    onCloseNotificationsPopover?: () => void
+    onSelectNotification?: (notification: UserNotification) => void
+    onMarkNotificationRead?: (notification: UserNotification) => void
+    onMarkAllNotificationsRead?: () => void
+    onOpenAllNotifications?: () => void
   }
 
   let {
@@ -262,6 +277,19 @@
     toggleFolderCollapsed,
     onCollapseAllFolders,
     onExpandNextFolderLevel,
+    notificationItems,
+    unreadNotificationCount,
+    notificationPopoverOpen,
+    notificationsPageOpen,
+    notificationsLoading,
+    notificationsError,
+    isNotificationUnread,
+    onToggleNotificationsPopover,
+    onCloseNotificationsPopover,
+    onSelectNotification,
+    onMarkNotificationRead,
+    onMarkAllNotificationsRead,
+    onOpenAllNotifications,
   }: Props = $props()
 
   function rowInset(depth: number): number {
@@ -453,49 +481,79 @@
       <span class="workspace-subtitle">Workspace</span>
     </div>
     {#if session || publicMode}
-      <div class="connection-menu">
-        <button
-          bind:this={connectionTrigger}
-          type="button"
-          class="connection-trigger"
-          title={transportDetail || connectionDetail || connectionLabel}
-          aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
-          aria-haspopup="dialog"
-          aria-expanded={connectionMenuOpen}
-          aria-controls={connectionMenuOpen ? connectionPopoverId : undefined}
-          onclick={toggleConnectionMenu}
-          onfocusout={handleConnectionTriggerFocusOut}
-        >
-          <span
-            class="connection-dot"
-            class:online={connectionOnline}
-            class:syncing={syncRing}
-            style:--sync-progress={syncProgress}
-            aria-hidden="true"
-          ></span>
-        </button>
-        {#if connectionMenuOpen}
-          <FloatingMenu
-            bind:element={connectionPopoverEl}
-            id={connectionPopoverId}
-            class="connection-popover"
-            anchor={connectionTrigger}
-            placement="bottom-end"
-            gap={8}
-            mode="dialog"
-            initialFocus="none"
-            restoreFocus="escape"
-            ariaLabel="Connection status"
-            onclose={closeConnectionMenu}
+      <div class="workspace-brand-actions">
+        <div class="connection-menu">
+          <button
+            bind:this={connectionTrigger}
+            type="button"
+            class="connection-trigger"
+            title={transportDetail || connectionDetail || connectionLabel}
+            aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
+            aria-haspopup="dialog"
+            aria-expanded={connectionMenuOpen}
+            aria-controls={connectionMenuOpen ? connectionPopoverId : undefined}
+            onclick={toggleConnectionMenu}
+            onfocusout={handleConnectionTriggerFocusOut}
           >
-            <div role="status" aria-live="polite">
-              <strong>{connectionLabel}</strong>
-              <p>{pendingSyncStatus}</p>
-              {#if transportDetail || connectionDetail}
-                <p class="muted small">{transportDetail || connectionDetail}</p>
-              {/if}
-            </div>
-          </FloatingMenu>
+            <span
+              class="connection-dot"
+              class:online={connectionOnline}
+              class:syncing={syncRing}
+              style:--sync-progress={syncProgress}
+              aria-hidden="true"
+            ></span>
+          </button>
+          {#if connectionMenuOpen}
+            <FloatingMenu
+              bind:element={connectionPopoverEl}
+              id={connectionPopoverId}
+              class="connection-popover"
+              anchor={connectionTrigger}
+              placement="bottom-end"
+              gap={8}
+              mode="dialog"
+              initialFocus="none"
+              restoreFocus="escape"
+              ariaLabel="Connection status"
+              onclose={closeConnectionMenu}
+            >
+              <div role="status" aria-live="polite">
+                <strong>{connectionLabel}</strong>
+                <p>{pendingSyncStatus}</p>
+                {#if transportDetail || connectionDetail}
+                  <p class="muted small">{transportDetail || connectionDetail}</p>
+                {/if}
+              </div>
+            </FloatingMenu>
+          {/if}
+        </div>
+        {#if session}
+          {#if onToggleNotificationsPopover && onCloseNotificationsPopover && onSelectNotification && onMarkAllNotificationsRead && onOpenAllNotifications}
+            <NotificationBell
+              items={notificationItems ?? []}
+              unreadCount={unreadNotificationCount ?? 0}
+              open={notificationPopoverOpen ?? false}
+              pageOpen={notificationsPageOpen ?? false}
+              loading={notificationsLoading ?? false}
+              error={notificationsError ?? ''}
+              isUnread={isNotificationUnread ?? (() => false)}
+              onToggle={onToggleNotificationsPopover}
+              onClose={onCloseNotificationsPopover}
+              onSelect={onSelectNotification}
+              onMarkRead={onMarkNotificationRead}
+              onMarkAllRead={onMarkAllNotificationsRead}
+              onOpenAll={onOpenAllNotifications}
+            />
+          {/if}
+          <button
+            type="button"
+            class="sidebar-icon-action sidebar-settings-action"
+            title="Settings"
+            aria-label="Settings"
+            onclick={() => openSettings('user')}
+          >
+            <Icon name="settings" size={15} />
+          </button>
         {/if}
       </div>
     {/if}
@@ -598,7 +656,6 @@
       {session}
       {displayUsername}
       {openUserProfile}
-      {openSettings}
     />
     {#if session && (favorites.length > 0 || (dragging !== null && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
       <SidebarFavorites

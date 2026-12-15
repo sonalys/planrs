@@ -136,6 +136,7 @@ pub fn run_automation(
     handles_json: &str,
     labels_json: &str,
     users_json: Option<String>,
+    groups_json: Option<String>,
 ) -> Result<String, JsValue> {
     #[derive(serde::Deserialize)]
     struct Stored {
@@ -155,6 +156,10 @@ pub fn run_automation(
         .map_err(|error| JsValue::from_str(&error))?;
     let labels: BTreeMap<String, String> = serde_json::from_str(labels_json).map_err(js_error)?;
     let users: BTreeMap<String, String> = match users_json.as_deref() {
+        Some(raw) if !raw.is_empty() => serde_json::from_str(raw).map_err(js_error)?,
+        _ => BTreeMap::new(),
+    };
+    let groups: BTreeMap<String, Vec<String>> = match groups_json.as_deref() {
         Some(raw) if !raw.is_empty() => serde_json::from_str(raw).map_err(js_error)?,
         _ => BTreeMap::new(),
     };
@@ -279,17 +284,19 @@ pub fn run_automation(
     let trigger_kind = planrs_automation::trigger_kind_for(&automation, &fired);
     let run_id = planrs_crdt::generate_trace_run_id(now).unwrap_or_default();
     let report = match planrs_automation::with_user_names(&users, || {
-        planrs_automation::run_in_traced(
-            &automation,
-            &values,
-            &previous,
-            &members,
-            &before,
-            &fired,
-            now,
-            Some(&clock),
-            Some(&names),
-        )
+        planrs_automation::with_group_members(&groups, || {
+            planrs_automation::run_in_traced(
+                &automation,
+                &values,
+                &previous,
+                &members,
+                &before,
+                &fired,
+                now,
+                Some(&clock),
+                Some(&names),
+            )
+        })
     }) {
         Ok(traced) => {
             let status = planrs_automation::status_for_outcome(&traced.outcome);

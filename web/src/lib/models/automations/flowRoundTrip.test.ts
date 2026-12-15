@@ -135,6 +135,12 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
         if (act.elseActions) walk(act.elseActions)
       } else if (act.kind === 'invoke') {
         expect(act.function).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      } else if (act.kind === 'notify') {
+        assertCanonicalWasmXml(act.title)
+        if (act.body) assertCanonicalWasmXml(act.body)
+        if (act.recipient) assertCanonicalWasmXml(act.recipient)
+        if (act.action_label) assertCanonicalWasmXml(act.action_label)
+        if (typeof act.link === 'string') assertCanonicalWasmXml(act.link)
       } else {
         assertCanonicalWasmXml(act.value)
       }
@@ -8788,5 +8794,1065 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(
       isTypeCompatible({ type: 'dict' }, RECURRING_TASK_SCHEDULE_RECORD_TYPE),
     ).toBe(true)
+  })
+
+  it('compiles, analyzes, and runs multi-wired T and [T] inputs on Notify.recipient and Set [T] gates via WASM', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    const USER_A = '0190a000-0000-7000-8000-00000000a001'
+    const USER_B = '0190a000-0000-7000-8000-00000000a002'
+    const USER_C = '0190a000-0000-7000-8000-00000000a003'
+    const USER_D = '0190a000-0000-7000-8000-00000000a004'
+    const USER_E = '0190a000-0000-7000-8000-00000000a005'
+    const USER_F = '0190a000-0000-7000-8000-00000000a006'
+    writePageProperty(page, DOC, 'Status', {
+      type: 'string',
+      value: 'Draft',
+    })
+    writePageProperty(page, DOC, 'Owner', {
+      type: 'user',
+      value: { $user: USER_A },
+    })
+    writePageProperty(page, DOC, 'Reviewers', {
+      type: 'list',
+      item_type: 'user',
+      value: [{ $user: USER_B }],
+    })
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: ['init'],
+    })
+
+    const props = propertiesById(page)
+    const idOf = (name: string) => must(props.find((p) => p.name === name)?.id)
+    const statusId = idOf('Status')
+    const ownerId = idOf('Owner')
+    const reviewersId = idOf('Reviewers')
+    const tagsId = idOf('Tags')
+
+    const vars: PageVariable[] = []
+    const vals: Array<ExpressionValues['values'][number]> = []
+    const register = (
+      id: string,
+      name: string,
+      type: 'string' | 'user' | 'list',
+      itemType?: 'string' | 'user',
+    ) => {
+      const handle: AutomationHandle = {
+        kind: 'property',
+        name,
+        type,
+        ...(itemType ? { item_type: itemType } : {}),
+        source: { kind: 'property', label: name },
+      }
+      const key = variableKey(handle)
+      vars.push({
+        key,
+        label: name,
+        description: `Page property · ${type}`,
+        path: ['Properties'],
+        name,
+        handle,
+      })
+      vals.push({
+        node: 'value',
+        key,
+        name,
+        path: ['Properties'],
+        type,
+        attrs: { doc: DOC, property: id },
+      })
+    }
+    register(statusId, 'Status', 'string')
+    register(ownerId, 'Owner', 'user')
+    register(reviewersId, 'Reviewers', 'list', 'user')
+    register(tagsId, 'Tags', 'list', 'string')
+    const values: ExpressionValues = {
+      variables: vars,
+      values: vals,
+      columns: [],
+    }
+
+    const analyzeOnPage = (draft: RulesDraft): AutomationReport => {
+      const stored = automationFromRulesDraft(draft)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(stored), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      return JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+          '[]',
+        ),
+      ) as AutomationReport
+    }
+
+    let g = createEmptyFlowGraph('multi-recipients', 'rules')
+    g.name = 'Multi recipients'
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: statusId },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const notify = must(addNode(g, 'notify', { afterNodeId: 'n1', values }))
+    g = updateNode(
+      notify.graph,
+      notify.nodeId,
+      (n) =>
+        n.kind === 'notify'
+          ? {
+              ...n,
+              title: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'Multi recipient alert',
+              },
+            }
+          : n,
+      values,
+    )
+    g = must(
+      spawnValueForPort(
+        g,
+        notify.nodeId,
+        'recipient',
+        { kind: 'page_value', attrs: { doc: DOC, property: reviewersId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g = must(
+      spawnValueForPort(
+        g,
+        notify.nodeId,
+        'recipient',
+        { kind: 'page_value', attrs: { doc: DOC, property: ownerId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    for (const uid of [USER_C, USER_D, USER_E, USER_F]) {
+      g = must(
+        spawnConstantForPort(
+          g,
+          notify.nodeId,
+          'recipient',
+          { kind: 'literal', valueType: 'user', value: uid },
+          { values },
+        ),
+      ).graph
+    }
+    const setTags = must(
+      addNode(g, 'set', { afterNodeId: notify.nodeId, values }),
+    )
+    g = must(
+      spawnValueForPort(
+        setTags.graph,
+        setTags.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: tagsId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g = must(
+      spawnConstantForPort(
+        g,
+        setTags.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'string', value: 'one' },
+        { values },
+      ),
+    ).graph
+    g = must(
+      spawnConstantForPort(
+        g,
+        setTags.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'string', value: 'two' },
+        { values },
+      ),
+    ).graph
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    expect(analyzeOnPage(compiled).problems).toEqual([])
+
+    const saved = automationFromRulesDraft(compiled)
+    const roundTripped = deserializeFlowGraph(
+      must(serializeFlowGraph(g)),
+      g.id,
+      g.name,
+      g.enabled,
+    )
+    expect(roundTripped?.edges.filter((e) => e.toPortId === 'recipient')).toHaveLength(6)
+
+    page.setAutomation('multi-recipients', JSON.stringify(saved))
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Ready' })
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      result: 'rules',
+      notifications: [
+        {
+          title: 'Multi recipient alert',
+          recipients: [USER_B, USER_A, USER_C, USER_D, USER_E, USER_F],
+        },
+      ],
+    })
+    const updatedTags = propertiesById(page).find((p) => p.id === tagsId)?.value
+    expect(updatedTags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['one', 'two'],
+    })
+  })
+
+  it('compiles, analyzes, and runs Notify with call to action and static or wired reference links via WASM', () => {
+    const TARGET_DOC = '0190a000-0000-7000-8000-000000000901'
+    const RELATED_DOC = '0190a000-0000-7000-8000-000000000902'
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Draft' })
+    writePageProperty(page, DOC, 'Related', {
+      type: 'reference',
+      value: { $ref: RELATED_DOC },
+    })
+    const props = propertiesById(page)
+    const statusId = props.find((p) => p.name === 'Status')!.id
+    const relatedId = props.find((p) => p.name === 'Related')!.id
+
+    const vars: PageVariable[] = []
+    const vals: ExpressionValues['values'][number][] = []
+    const register = (id: string, name: string, type: 'string' | 'reference') => {
+      const handle: AutomationHandle = {
+        kind: 'property',
+        name,
+        type,
+        source: { kind: 'property', label: name },
+      }
+      const key = variableKey(handle)
+      vars.push({
+        key,
+        label: name,
+        description: `Page property · ${type}`,
+        path: ['Properties'],
+        name,
+        handle,
+      })
+      vals.push({
+        node: 'value',
+        key,
+        name,
+        path: ['Properties'],
+        type,
+        attrs: { doc: DOC, property: id },
+      })
+    }
+    register(statusId, 'Status', 'string')
+    register(relatedId, 'Related', 'reference')
+    const values: ExpressionValues = {
+      variables: vars,
+      values: vals,
+      columns: [],
+    }
+
+    let g = createEmptyFlowGraph('notify-cta-links', 'rules')
+    g.name = 'Notify CTA & Links'
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: statusId },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const notifyStatic = must(addNode(g, 'notify', { afterNodeId: 'n1', values }))
+    g = updateNode(
+      notifyStatic.graph,
+      notifyStatic.nodeId,
+      (n) =>
+        n.kind === 'notify'
+          ? {
+              ...n,
+              title: { kind: 'literal', valueType: 'string', value: 'Static jump' },
+              actionLabel: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'Open section',
+              },
+              linkTarget: {
+                $ref: TARGET_DOC,
+                section: 'sec-77',
+                property: 'Budget',
+              },
+            }
+          : n,
+      values,
+    )
+    const notifyDynamic = must(
+      addNode(g, 'notify', { afterNodeId: notifyStatic.nodeId, values }),
+    )
+    g = updateNode(
+      notifyDynamic.graph,
+      notifyDynamic.nodeId,
+      (n) =>
+        n.kind === 'notify'
+          ? {
+              ...n,
+              title: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'Dynamic jump',
+              },
+              actionLabel: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'View related page',
+              },
+            }
+          : n,
+      values,
+    )
+    g = must(
+      spawnValueForPort(
+        g,
+        notifyDynamic.nodeId,
+        'link',
+        { kind: 'page_value', attrs: { doc: DOC, property: relatedId } },
+        undefined,
+        values,
+      ),
+    ).graph
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const saved = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(saved), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(saved),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(automationLabels(handles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    const roundTripped = deserializeFlowGraph(
+      must(serializeFlowGraph(g)),
+      g.id,
+      g.name,
+      g.enabled,
+    )
+    const rtStatic = roundTripped?.nodes[notifyStatic.nodeId]
+    expect(rtStatic?.kind === 'notify' ? rtStatic.linkTarget : null).toEqual({
+      $ref: TARGET_DOC,
+      section: 'sec-77',
+      property: 'Budget',
+    })
+
+    page.setAutomation('notify-cta-links', JSON.stringify(saved))
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Done' })
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      result: 'rules',
+      notifications: [
+        {
+          title: 'Static jump',
+          action_label: 'Open section',
+          document_id: TARGET_DOC,
+          block_id: 'sec-77',
+          property: 'Budget',
+        },
+        {
+          title: 'Dynamic jump',
+          action_label: 'View related page',
+          document_id: RELATED_DOC,
+        },
+      ],
+    })
+  })
+
+  it('types group references as [User], rejects singular User ports, and expands group members via WASM', () => {
+    const ALICE = '0190a000-0000-7000-8000-00000000b001'
+    const BOB = '0190a000-0000-7000-8000-00000000b002'
+    const CAROL = '0190a000-0000-7000-8000-00000000b003'
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'Owner', {
+      type: 'user',
+      value: { $user: ALICE },
+    })
+    writePageProperty(page, DOC, 'Reviewers', {
+      type: 'list',
+      item_type: 'user',
+      value: [],
+    })
+    const props = propertiesById(page)
+    const idOf = (name: string) => must(props.find((p) => p.name === name)?.id)
+    const statusId = idOf('Status')
+    const ownerId = idOf('Owner')
+    const reviewersId = idOf('Reviewers')
+
+    const vars: PageVariable[] = []
+    const vals: Array<ExpressionValues['values'][number]> = []
+    const register = (
+      id: string,
+      name: string,
+      type: 'string' | 'user' | 'list',
+      itemType?: 'user',
+    ) => {
+      const handle: AutomationHandle = {
+        kind: 'property',
+        name,
+        type,
+        ...(itemType ? { item_type: itemType } : {}),
+        source: { kind: 'property', label: name },
+      }
+      const key = variableKey(handle)
+      vars.push({
+        key,
+        label: name,
+        description: `Page property · ${type}`,
+        path: ['Properties'],
+        name,
+        handle,
+      })
+      vals.push({
+        node: 'value',
+        key,
+        name,
+        path: ['Properties'],
+        type,
+        attrs: { doc: DOC, property: id },
+      })
+    }
+    register(statusId, 'Status', 'string')
+    register(ownerId, 'Owner', 'user')
+    register(reviewersId, 'Reviewers', 'list', 'user')
+    const values: ExpressionValues = {
+      variables: vars,
+      values: vals,
+      columns: [],
+    }
+
+    let g = createEmptyFlowGraph('group-user-list', 'rules')
+    g.name = 'Group user list'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+
+    const groupVal = must(addNode(g, 'value_source', { values }))
+    g = updateNode(
+      groupVal.graph,
+      groupVal.nodeId,
+      (n) =>
+        n.kind === 'value_source'
+          ? {
+              ...n,
+              value: { kind: 'literal', valueType: 'group', value: 'engineering' },
+            }
+          : n,
+      values,
+    )
+    const carolVal = must(addNode(g, 'value_source', { values }))
+    g = updateNode(
+      carolVal.graph,
+      carolVal.nodeId,
+      (n) =>
+        n.kind === 'value_source'
+          ? {
+              ...n,
+              value: { kind: 'literal', valueType: 'user', value: CAROL },
+            }
+          : n,
+      values,
+    )
+
+    const notify = must(addNode(g, 'notify', { afterNodeId: 'n1', values }))
+    g = updateNode(
+      notify.graph,
+      notify.nodeId,
+      (n) =>
+        n.kind === 'notify'
+          ? {
+              ...n,
+              title: { kind: 'literal', valueType: 'string', value: 'Group ping' },
+            }
+          : n,
+      values,
+    )
+    const setReviewers = must(
+      addNode(g, 'set', { afterNodeId: notify.nodeId, values }),
+    )
+    g = updateNode(
+      setReviewers.graph,
+      setReviewers.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: reviewersId },
+            }
+          : n,
+      values,
+    )
+    const setOwner = must(addNode(g, 'set', { values }))
+    g = updateNode(
+      setOwner.graph,
+      setOwner.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: ownerId },
+            }
+          : n,
+      values,
+    )
+
+    expect(
+      canConnectPorts(
+        g,
+        groupVal.nodeId,
+        'out',
+        setOwner.nodeId,
+        'value',
+        values,
+        null,
+      ).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(
+        g,
+        groupVal.nodeId,
+        'out',
+        setReviewers.nodeId,
+        'value',
+        values,
+        null,
+      ).ok,
+    ).toBe(true)
+    expect(
+      canConnectPorts(
+        g,
+        groupVal.nodeId,
+        'out',
+        notify.nodeId,
+        'recipient',
+        values,
+        null,
+      ).ok,
+    ).toBe(true)
+
+    const { [setOwner.nodeId]: _drop, ...keptNodes } = g.nodes
+    g = { ...g, nodes: keptNodes }
+
+    const connectOrThrow = (
+      fromNode: string,
+      fromPort: string,
+      toNode: string,
+      toPort: string,
+    ) => {
+      const check = canConnectPorts(
+        g,
+        fromNode,
+        fromPort,
+        toNode,
+        toPort,
+        values,
+        null,
+      )
+      expect(check.ok, check.ok ? '' : check.reason).toBe(true)
+      g = connectPorts(g, fromNode, fromPort, toNode, toPort, values, null)
+    }
+    connectOrThrow(groupVal.nodeId, 'out', notify.nodeId, 'recipient')
+    connectOrThrow(carolVal.nodeId, 'out', notify.nodeId, 'recipient')
+    connectOrThrow(groupVal.nodeId, 'out', setReviewers.nodeId, 'value')
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const saved = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(saved), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(saved),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(automationLabels(handles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    const roundTripped = deserializeFlowGraph(
+      must(serializeFlowGraph(g)),
+      g.id,
+      g.name,
+      g.enabled,
+    )
+    const rtGroup = roundTripped?.nodes[groupVal.nodeId]
+    expect(rtGroup?.kind === 'value_source' ? rtGroup.value : null).toEqual({
+      kind: 'literal',
+      valueType: 'group',
+      value: 'engineering',
+    })
+
+    page.setAutomationGroups(JSON.stringify({ engineering: [ALICE, BOB] }))
+    page.setAutomation('group-user-list', JSON.stringify(saved))
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Ready' })
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      result: 'rules',
+      notifications: [
+        {
+          title: 'Group ping',
+          recipients: [ALICE, BOB, CAROL],
+        },
+      ],
+    })
+    const updatedReviewers = propertiesById(page).find(
+      (p) => p.id === reviewersId,
+    )?.value
+    expect(updatedReviewers).toEqual({
+      type: 'list',
+      item_type: 'user',
+      value: [{ $user: ALICE }, { $user: BOB }],
+    })
+  })
+
+  it('merges multiple T wires from different causal chain depths like a merge block and rejects loops', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: '  Alpha  ' })
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+    writePageProperty(page, DOC, 'Archive', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+    const props = propertiesById(page)
+    const statusId = must(props.find((p) => p.name === 'Status')).id
+    const tagsId = must(props.find((p) => p.name === 'Tags')).id
+    const archiveId = must(props.find((p) => p.name === 'Archive')).id
+    const vars: PageVariable[] = []
+    const vals: Array<ExpressionValues['values'][number]> = []
+    const register = (
+      id: string,
+      name: string,
+      type: 'string' | 'list',
+      itemType?: 'string',
+    ) => {
+      const handle: AutomationHandle = {
+        kind: 'property',
+        name,
+        type,
+        ...(itemType ? { item_type: itemType } : {}),
+        source: { kind: 'property', label: name },
+      }
+      const key = variableKey(handle)
+      vars.push({
+        key,
+        label: name,
+        description: `Page property · ${type}`,
+        path: ['Properties'],
+        name,
+        handle,
+      })
+      vals.push({
+        node: 'value',
+        key,
+        name,
+        path: ['Properties'],
+        type,
+        attrs: { doc: DOC, property: id },
+      })
+    }
+    register(statusId, 'Status', 'string')
+    register(tagsId, 'Tags', 'list', 'string')
+    register(archiveId, 'Archive', 'list', 'string')
+    const values: ExpressionValues = {
+      variables: vars,
+      values: vals,
+      columns: [],
+    }
+
+    const analyzeAndRun = (g: FlowGraph, nextStatus: string) => {
+      expect(graphProblems(g, values)).toEqual([])
+      const compiled = compileFlowToRules(g, values)
+      assertAllDraftXmlCanonical(compiled)
+      const saved = automationFromRulesDraft(compiled)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(saved), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      const report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(saved),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+          '[]',
+        ),
+      ) as AutomationReport
+      expect(report.problems).toEqual([])
+      page.setAutomation(g.id, JSON.stringify(saved))
+      page.takeAutomationRuns()
+      writePageProperty(page, DOC, 'Status', {
+        type: 'string',
+        value: nextStatus,
+      })
+      const runs = parseAutomationRuns(page.takeAutomationRuns())
+      page.removeAutomation(g.id)
+      return { compiled, runs }
+    }
+
+    let forked = createEmptyFlowGraph('multi-depth-fork-merge', 'rules')
+    forked.name = 'Forked multi-depth merge'
+    forked = updateNode(forked, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const vStatus = must(
+      addNode(forked, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: statusId } },
+        values,
+      }),
+    )
+    const constZero = must(
+      addNode(vStatus.graph, 'value_source', {
+        value: { kind: 'literal', valueType: 'string', value: 'depth0' },
+        values,
+      }),
+    )
+    const d1 = must(
+      addNode(constZero.graph, 'string_op', {
+        afterNodeId: 'n1',
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const d2a = must(
+      addNode(d1.graph, 'string_op', {
+        afterNodeId: 'n1',
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const d2b = must(
+      addNode(d2a.graph, 'string_op', {
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const d3a = must(
+      addNode(d2b.graph, 'string_op', {
+        afterNodeId: 'n1',
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const d3b = must(
+      addNode(d3a.graph, 'string_op', {
+        transformConfig: {
+          kind: 'string_op',
+          op: 'lower',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const d3c = must(
+      addNode(d3b.graph, 'string_op', {
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const setTags = must(
+      addNode(d3c.graph, 'set', {
+        values,
+      }),
+    )
+    forked = updateNode(setTags.graph, setTags.nodeId, (n) =>
+      n.kind === 'set' ? { ...n, target: { doc: DOC, property: tagsId } } : n,
+    )
+    forked = connectPorts(forked, vStatus.nodeId, 'out', d1.nodeId, 'input', values)
+    forked = connectPorts(forked, vStatus.nodeId, 'out', d2a.nodeId, 'input', values)
+    forked = connectPorts(forked, d2a.nodeId, 'out', d2b.nodeId, 'input', values)
+    forked = connectPorts(forked, vStatus.nodeId, 'out', d3a.nodeId, 'input', values)
+    forked = connectPorts(forked, d3a.nodeId, 'out', d3b.nodeId, 'input', values)
+    forked = connectPorts(forked, d3b.nodeId, 'out', d3c.nodeId, 'input', values)
+    forked = connectPorts(forked, constZero.nodeId, 'out', setTags.nodeId, 'value', values)
+    forked = connectPorts(forked, d1.nodeId, 'out', setTags.nodeId, 'value', values)
+    forked = connectPorts(forked, d2b.nodeId, 'out', setTags.nodeId, 'value', values)
+    forked = connectPorts(forked, d3c.nodeId, 'out', setTags.nodeId, 'value', values)
+
+    expect(
+      canConnectPorts(forked, setTags.nodeId, 'then', d1.nodeId, 'gate', values).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(forked, setTags.nodeId, 'then', d3a.nodeId, 'gate', values).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(forked, d3c.nodeId, 'out', d3a.nodeId, 'input', values).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(forked, d2b.nodeId, 'then', d2a.nodeId, 'gate', values).ok,
+    ).toBe(false)
+
+    const forkedRes = analyzeAndRun(forked, '  Beta  ')
+    expect(forkedRes.compiled.functions ?? []).toEqual([])
+    expect(forkedRes.runs).toHaveLength(1)
+    expect(
+      propertiesById(page).find((p) => p.id === tagsId)?.value,
+    ).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['depth0', 'Beta', 'BETA', 'beta'],
+    })
+
+    for (const shallowFirst of [true, false]) {
+      let sameChain = createEmptyFlowGraph(
+        shallowFirst ? 'same-chain-shallow-first' : 'same-chain-deep-first',
+        'rules',
+      )
+      sameChain.name = 'Same causal chain multi-depth'
+      sameChain = updateNode(sameChain, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: statusId },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      )
+      const sVal = must(
+        addNode(sameChain, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: statusId } },
+          values,
+        }),
+      )
+      const c1 = must(
+        addNode(sVal.graph, 'string_op', {
+          afterNodeId: 'n1',
+          transformConfig: {
+            kind: 'string_op',
+            op: 'trim',
+            input: { kind: 'empty' },
+          },
+          values,
+        }),
+      )
+      const c2 = must(
+        addNode(c1.graph, 'string_op', {
+          transformConfig: {
+            kind: 'string_op',
+            op: 'upper',
+            input: { kind: 'empty' },
+          },
+          values,
+        }),
+      )
+      const c3 = must(
+        addNode(c2.graph, 'string_op', {
+          transformConfig: {
+            kind: 'string_op',
+            op: 'lower',
+            input: { kind: 'empty' },
+          },
+          values,
+        }),
+      )
+      const setArchive = must(addNode(c3.graph, 'set', { values }))
+      sameChain = updateNode(setArchive.graph, setArchive.nodeId, (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: archiveId } }
+          : n,
+      )
+      sameChain = connectPorts(sameChain, sVal.nodeId, 'out', c1.nodeId, 'input', values)
+      sameChain = connectPorts(sameChain, c1.nodeId, 'out', c2.nodeId, 'input', values)
+      sameChain = connectPorts(sameChain, c2.nodeId, 'out', c3.nodeId, 'input', values)
+      if (shallowFirst) {
+        sameChain = connectPorts(sameChain, c1.nodeId, 'out', setArchive.nodeId, 'value', values)
+        sameChain = connectPorts(sameChain, c3.nodeId, 'out', setArchive.nodeId, 'value', values)
+      } else {
+        sameChain = connectPorts(sameChain, c3.nodeId, 'out', setArchive.nodeId, 'value', values)
+        sameChain = connectPorts(sameChain, c1.nodeId, 'out', setArchive.nodeId, 'value', values)
+      }
+
+      expect(
+        canConnectPorts(sameChain, setArchive.nodeId, 'then', c1.nodeId, 'gate', values).ok,
+      ).toBe(false)
+      expect(
+        canConnectPorts(sameChain, setArchive.nodeId, 'then', c2.nodeId, 'gate', values).ok,
+      ).toBe(false)
+      expect(
+        canConnectPorts(sameChain, setArchive.nodeId, 'then', c3.nodeId, 'gate', values).ok,
+      ).toBe(false)
+
+      const res = analyzeAndRun(
+        sameChain,
+        shallowFirst ? '  Delta  ' : '  Delta ',
+      )
+      expect(res.compiled.functions ?? []).toEqual([])
+      expect(res.runs).toHaveLength(1)
+      expect(
+        propertiesById(page).find((p) => p.id === archiveId)?.value,
+      ).toEqual({
+        type: 'list',
+        item_type: 'string',
+        value: shallowFirst ? ['Delta', 'delta'] : ['delta', 'Delta'],
+      })
+    }
+
+    let multiTransform = createEmptyFlowGraph('multi-t-loop-guard', 'rules')
+    const arrA = must(
+      addNode(multiTransform, 'object_transform', {
+        afterNodeId: 'n1',
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'item',
+          mode: 'object',
+          fields: [
+            {
+              id: 'f1',
+              key: 'tags',
+              value: { kind: 'empty' },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    const txMid = must(
+      addNode(arrA.graph, 'object_transform', {
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'item',
+          mode: 'extract',
+          extractField: 'tags',
+          fields: [],
+        },
+        values,
+      }),
+    )
+    multiTransform = connectPorts(
+      txMid.graph,
+      arrA.nodeId,
+      'out',
+      txMid.nodeId,
+      'source',
+      values,
+    )
+    const selfLoop = canConnectPorts(
+      multiTransform,
+      arrA.nodeId,
+      'out',
+      arrA.nodeId,
+      'field:f1',
+      values,
+    )
+    expect(selfLoop.ok).toBe(false)
+    const backLoop = canConnectPorts(
+      multiTransform,
+      txMid.nodeId,
+      'out',
+      arrA.nodeId,
+      'field:f1',
+      values,
+    )
+    expect(backLoop.ok).toBe(false)
+    if (!backLoop.ok) {
+      expect(backLoop.reason).toBe('Connection would create a cycle')
+    }
   })
 })

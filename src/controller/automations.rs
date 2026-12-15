@@ -431,12 +431,28 @@ async fn run_one_cancellable(
     let ext_props_ref = (!external_properties.is_empty()).then_some(&external_properties);
     let mut answers = PluginAnswers::new();
     if let Ok(users) = state.dependencies.user_repository.list_users().await {
-        answers.set_user_names(
-            users
-                .into_iter()
-                .map(|user| (user.id.to_string(), user.username))
-                .collect(),
-        );
+        let mut user_names = BTreeMap::new();
+        let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for user in users {
+            let user_id = user.id.to_string();
+            user_names.insert(user_id.clone(), user.username);
+            group_members
+                .entry(crate::auth::MEMBER_GROUP.to_string())
+                .or_default()
+                .push(user_id.clone());
+            for group in user.groups {
+                group_members
+                    .entry(group)
+                    .or_default()
+                    .push(user_id.clone());
+            }
+        }
+        for members in group_members.values_mut() {
+            members.sort();
+            members.dedup();
+        }
+        answers.set_user_names(user_names);
+        answers.set_group_members(group_members);
     }
     let mut commands: Vec<(Part, PluginCall)> = Vec::new();
     for _ in 0..=MAX_PLUGIN_CALLS {
@@ -529,10 +545,22 @@ async fn run_one_cancellable(
             Err(error) => return Some((failed(client_message(error)), false)),
         };
         let AutomationResult::NeedsCall { call, part } = run.result else {
-            let stored = matches!(
-                publish_outcome(state, due.document_id, outcome),
-                Persisted::Stored(_)
-            );
+            let persisted = publish_outcome(state, due.document_id, outcome);
+            let stored = matches!(persisted, Persisted::Stored(_));
+            if let AutomationResult::Rules {
+                ref notifications, ..
+            } = run.result
+                && !notifications.is_empty()
+            {
+                super::notifications::dispatch_automation_notifications(
+                    state,
+                    due.document_id,
+                    due.author_id,
+                    &run.name,
+                    notifications,
+                )
+                .await;
+            }
             return Some((run, stored));
         };
         let named = call.display_name(catalog);
@@ -1127,6 +1155,17 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                         }
                     };
                     for item in due_triggers {
+                        if item.notification.is_some() {
+                            let state = Arc::clone(&state);
+                            let item_for_notify = item.clone();
+                            active_runs.spawn(async move {
+                                super::notifications::dispatch_trigger_notification(
+                                    &state,
+                                    &item_for_notify,
+                                )
+                                .await;
+                            });
+                        }
                         let shared = Arc::new((
                             item.owner_kind,
                             item.owner_id,

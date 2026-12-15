@@ -43,11 +43,15 @@ pub(super) async fn create_user_op(
     }
     let groups = match groups {
         Some(raw) => {
-            let groups = normalize_groups(raw);
+            let mut groups = normalize_groups(raw);
             if groups.is_empty() {
                 return Err(ApiOpError::BadRequest(
                     "At least one group is required".to_string(),
                 ));
+            }
+            if !groups.iter().any(|group| group == MEMBER_GROUP) {
+                groups.push(MEMBER_GROUP.to_string());
+                groups = normalize_groups(groups);
             }
             groups
         }
@@ -202,11 +206,15 @@ pub(super) async fn update_user_op(
             if !can_manage {
                 return Err(ApiOpError::Forbidden("Forbidden".to_string()));
             }
-            let groups = normalize_groups(raw);
+            let mut groups = normalize_groups(raw);
             if groups.is_empty() {
                 return Err(ApiOpError::BadRequest(
                     "At least one group is required".to_string(),
                 ));
+            }
+            if !groups.iter().any(|group| group == MEMBER_GROUP) {
+                groups.push(MEMBER_GROUP.to_string());
+                groups = normalize_groups(groups);
             }
             let was_admin = existing_groups.iter().any(|group| group == ADMIN_GROUP);
             let stays_admin = groups.iter().any(|group| group == ADMIN_GROUP);

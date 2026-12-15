@@ -108,7 +108,7 @@ pub(super) async fn create_initial_admin(
         Err(refusal) => return refusal.into_response(),
     };
     let user = ports::repository::User::new(username.clone(), password_hash)
-        .with_groups([crate::auth::ADMIN_GROUP]);
+        .with_groups([crate::auth::ADMIN_GROUP, crate::auth::MEMBER_GROUP]);
     let user_id = user.id;
     match state
         .dependencies

@@ -97,6 +97,16 @@ fn rule_actions_hold_nul(actions: &[crate::model::RuleAction]) -> bool {
     actions.iter().any(|action| match action {
         crate::model::RuleAction::Set { trace, .. }
         | crate::model::RuleAction::Append { trace, .. } => trace_nul(trace),
+        crate::model::RuleAction::Notify { link, trace, .. } => {
+            let link_nul = matches!(
+                link,
+                Some(crate::model::NotificationLink::Target(target))
+                    if target.document_id.contains('\0')
+                        || target.section.as_deref().is_some_and(|s| s.contains('\0'))
+                        || target.property.as_deref().is_some_and(|p| p.contains('\0'))
+            );
+            link_nul || trace_nul(trace)
+        }
         crate::model::RuleAction::ForEach {
             item, then, trace, ..
         } => item.contains('\0') || trace_nul(trace) || rule_actions_hold_nul(then),

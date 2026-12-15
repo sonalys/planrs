@@ -80,8 +80,16 @@ fn push_search_predicates(
     qb: &mut QueryBuilder<sqlx::Postgres>,
     search: &planrs_api::ParsedSearchQuery,
 ) {
-    for token in &search.tokens {
+    if search.has_unresolvable_tag() {
+        qb.push(" AND false");
+        return;
+    }
+    for (idx, token) in search.tokens.iter().enumerate() {
         let like_pattern = escape_like_pattern(token);
+        let alts = search
+            .token_marker_alts
+            .get(idx)
+            .map_or(&[][..], Vec::as_slice);
         if token.chars().count() >= 3 {
             qb.push(" AND (s.title_lower LIKE ")
                 .push_bind(like_pattern.clone())
@@ -91,14 +99,44 @@ fn push_search_predicates(
                 .push_bind(like_pattern)
                 .push(" ESCAPE '\\' OR ")
                 .push_bind(token.clone())
-                .push(" OPERATOR(public.<%) c.chunk_text_lower)))");
+                .push(" OPERATOR(public.<%) c.chunk_text_lower");
+            for marker in alts {
+                qb.push(" OR c.chunk_text_lower LIKE ")
+                    .push_bind(escape_like_pattern(marker))
+                    .push(" ESCAPE '\\'");
+            }
+            qb.push(")))");
         } else {
             qb.push(" AND (s.title_lower LIKE ")
                 .push_bind(like_pattern.clone())
-                .push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND c.chunk_text_lower LIKE ")
+                .push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND (c.chunk_text_lower LIKE ")
                 .push_bind(like_pattern)
-                .push(" ESCAPE '\\'))");
+                .push(" ESCAPE '\\'");
+            for marker in alts {
+                qb.push(" OR c.chunk_text_lower LIKE ")
+                    .push_bind(escape_like_pattern(marker))
+                    .push(" ESCAPE '\\'");
+            }
+            qb.push(")))");
         }
+    }
+    for group in &search.marker_groups {
+        if group.is_empty() {
+            qb.push(" AND false");
+            return;
+        }
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND (",
+        );
+        for (idx, marker) in group.iter().enumerate() {
+            if idx > 0 {
+                qb.push(" OR ");
+            }
+            qb.push("c.chunk_text_lower LIKE ")
+                .push_bind(escape_like_pattern(marker))
+                .push(" ESCAPE '\\'");
+        }
+        qb.push("))");
     }
 }
 
@@ -2486,7 +2524,7 @@ impl DocumentRepository for PostgresRepository {
         &self,
         query: &RepoDocumentSearchQuery,
     ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
-        if query.query.tokens.is_empty() || query.limit <= 0 {
+        if query.query.is_empty_search() || query.query.has_unresolvable_tag() || query.limit <= 0 {
             return Ok(Vec::new());
         }
         let mut transaction = self
@@ -2499,6 +2537,19 @@ impl DocumentRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage("Failed to search documents"))?;
 
+        let all_tag_markers: Vec<&str> = query
+            .query
+            .marker_groups
+            .iter()
+            .flat_map(|group| group.iter().map(String::as_str))
+            .collect();
+        let all_alt_markers: Vec<&str> = query
+            .query
+            .token_marker_alts
+            .iter()
+            .flat_map(|alts| alts.iter().map(String::as_str))
+            .collect();
+
         let mut qb = QueryBuilder::<sqlx::Postgres>::new(
             "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
                     s.title_text, COALESCE(mc.body_text, '') AS body_text \
@@ -2508,15 +2559,32 @@ impl DocumentRepository for PostgresRepository {
                  SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text, \
                         MAX(sub.chunk_rank) AS max_chunk_rank \
                  FROM ( \
-                     SELECT c.chunk_key, c.chunk_text, \
-                            public.word_similarity(",
+                     SELECT c.chunk_key, c.chunk_text, ",
         );
-        qb.push_bind(query.query.normalized.clone())
-            .push(", c.chunk_text_lower) AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (");
-        for (index, token) in query.query.tokens.iter().enumerate() {
-            if index > 0 {
+        if all_tag_markers.is_empty() {
+            qb.push("public.word_similarity(")
+                .push_bind(query.query.normalized.clone())
+                .push(", c.chunk_text_lower) AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (");
+        } else {
+            qb.push("(CASE WHEN ");
+            for (idx, marker) in all_tag_markers.iter().enumerate() {
+                if idx > 0 {
+                    qb.push(" OR ");
+                }
+                qb.push("c.chunk_text_lower LIKE ")
+                    .push_bind(escape_like_pattern(marker))
+                    .push(" ESCAPE '\\'");
+            }
+            qb.push(" THEN 1.0 ELSE 0.0 END + public.word_similarity(");
+            qb.push_bind(query.query.normalized.clone())
+                .push(", c.chunk_text_lower)) AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (");
+        }
+        let mut clause_count = 0usize;
+        for token in &query.query.tokens {
+            if clause_count > 0 {
                 qb.push(" OR ");
             }
+            clause_count += 1;
             let like_pattern = escape_like_pattern(token);
             if token.chars().count() >= 3 {
                 qb.push("(c.chunk_text_lower LIKE ")
@@ -2529,6 +2597,18 @@ impl DocumentRepository for PostgresRepository {
                     .push_bind(like_pattern)
                     .push(" ESCAPE '\\'");
             }
+        }
+        for marker in all_tag_markers.iter().chain(all_alt_markers.iter()) {
+            if clause_count > 0 {
+                qb.push(" OR ");
+            }
+            clause_count += 1;
+            qb.push("c.chunk_text_lower LIKE ")
+                .push_bind(escape_like_pattern(marker))
+                .push(" ESCAPE '\\'");
+        }
+        if clause_count == 0 {
+            qb.push("false");
         }
         qb.push(
             ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
@@ -2774,6 +2854,7 @@ impl DocumentRepository for PostgresRepository {
                         created_at: column(&row, "created_at")?,
                         update: column(&row, "update_data")?,
                         section_changes: Vec::new(),
+                        detected_notifications: Vec::new(),
                     })
                 })
                 .collect::<RepositoryResult<Vec<_>>>()?,

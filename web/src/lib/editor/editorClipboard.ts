@@ -294,6 +294,7 @@ export interface EditorClipboardHost {
   isReadOnly: () => boolean
   hasSectionContext: () => boolean
   getUsers: () => MentionUser[]
+  getGroups?: () => readonly { name: string }[]
   flowSync: FlowSyncController
   clearCommandUndo: () => void
   getOnPastePage: () =>
@@ -1077,7 +1078,9 @@ export function createEditorClipboardController(
       return true
     }
     if (view.state.selection.$from.parent.type.spec.code) return false
-    const mentionSlice = slice ? mentionifySlice(slice, host.getUsers()) : null
+    const mentionSlice = slice
+      ? mentionifySlice(slice, host.getUsers(), host.getGroups?.() ?? [])
+      : null
     if (mentionSlice && insertClipboardSlice(view, mentionSlice)) {
       event.preventDefault()
       return true

@@ -40,6 +40,7 @@
     ariaLabel={config.labelName}
     referenceOptions={config.linkOptions}
     users={config.users}
+    groups={config.groups}
     currentUser={config.currentUser}
     referenceValueResolver={config.resolveReferenceValue}
     referencePropertyValueResolver={config.resolveReferencePropertyValue}

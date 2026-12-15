@@ -43,7 +43,10 @@ import {
   canWriteLocally,
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { automationUserNames } from '@/lib/app/core/automationUsers'
+import {
+  automationGroupMembers,
+  automationUserNames,
+} from '@/lib/app/core/automationUsers'
 import { documentsState } from '@/lib/app/core/documents.svelte'
 import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
@@ -54,6 +57,7 @@ import {
 } from './automationHandles'
 import { entryMember, listMembers } from './automationValues'
 import { showError, showNotice } from '@/lib/app/core/notices.svelte'
+import { recordOfflineAutomationNotifications } from '@/lib/app/workspace/notifications.svelte'
 import {
   pageDocumentState,
   refreshSnapshot,
@@ -529,6 +533,7 @@ async function writeDocument(
   ): { update: Uint8Array; changed: Write[]; recordedTrace: boolean } => {
     copy.setActorId?.(actorId)
     copy.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+    copy.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
     const before = storedAt(copy, writes)
     const update = withTrace
       ? applyAutomationWritesWithTrace(copy, payload, withTrace.automationId, {
@@ -1527,6 +1532,7 @@ async function run(
         JSON.stringify(handles),
         JSON.stringify(labels),
         JSON.stringify(automationUserNames()),
+        JSON.stringify(automationGroupMembers()),
       ),
     ) as RunAutomationReport
     if (isAborted()) return
@@ -1615,6 +1621,9 @@ async function run(
     if (isAborted()) return
     if (!traceRecorded && !owningWriteSkipped && report.trace) {
       await persistClientTrace(pageId, automationId, report.trace, isAborted)
+    }
+    if (report.outcome === 'rules' && report.notifications?.length) {
+      recordOfflineAutomationNotifications(pageId, name, report.notifications)
     }
     if (written.length > 0)
       showNotice(`Automation “${name}” changed ${changedLabels()}`)

@@ -46,6 +46,7 @@ export {
   type Diagnostic,
   type DslFunction,
   type DslType,
+  type EmittedNotification,
   describeRun,
   handleNameFor,
   handleSlots,

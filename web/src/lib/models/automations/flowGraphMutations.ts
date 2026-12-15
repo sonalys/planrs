@@ -28,6 +28,7 @@ import {
   isDeviceSideTriggerEvent,
   isLoopContainerNode,
   isLoopReadOnly,
+  isMultiArityListPort,
   isReferenceWriteGate,
   isSettableReferenceNode,
   isTriggerSpecificRef,
@@ -139,6 +140,7 @@ export function canAddNodeKind(
         !opts?.parentLoopId) ||
       kind === 'append' ||
       kind === 'call' ||
+      kind === 'notify' ||
       kind === 'plugin_query'
     ) {
       return {
@@ -162,7 +164,12 @@ export function canAddNodeKind(
         reason: `Triggers cannot live inside a ${containerLabel}`,
       }
     }
-    if (kind === 'set' || kind === 'append' || kind === 'call') {
+    if (
+      kind === 'set' ||
+      kind === 'append' ||
+      kind === 'call' ||
+      kind === 'notify'
+    ) {
       return {
         allowed: false,
         reason: `Actions cannot run inside a ${containerLabel}; return the list result and wire it to Set Value`,
@@ -313,6 +320,7 @@ function defaultPreferredPosForKind(
     case 'set':
     case 'append':
     case 'call':
+    case 'notify':
       return { x: 400, y: 40 }
   }
 }
@@ -354,6 +362,10 @@ function collectInlineSlotRefs(
   } else if (slot.kind === 'record') {
     for (const val of Object.values(slot.fields)) {
       collectInlineSlotRefs(val, out)
+    }
+  } else if (slot.kind === 'list') {
+    for (const item of slot.items) {
+      collectInlineSlotRefs(item, out)
     }
   } else if (slot.kind === 'conditional') {
     collectInlineGroupRefs(slot.condition, out)
@@ -517,6 +529,23 @@ export function collectDirectConsumedRefs(
           collectInlineSlotRefs(arg, out)
         }
       })
+      break
+    case 'notify':
+      if (!incomingDataEdge(graph, node.id, 'title')) {
+        collectInlineSlotRefs(node.title, out)
+      }
+      if (!incomingDataEdge(graph, node.id, 'body')) {
+        collectInlineSlotRefs(node.body, out)
+      }
+      if (!incomingDataEdge(graph, node.id, 'recipient')) {
+        collectInlineSlotRefs(node.recipient, out)
+      }
+      if (!incomingDataEdge(graph, node.id, 'action_label')) {
+        collectInlineSlotRefs(node.actionLabel, out)
+      }
+      if (!incomingDataEdge(graph, node.id, 'link')) {
+        collectInlineSlotRefs(node.link, out)
+      }
       break
     default:
       break
@@ -744,6 +773,14 @@ function scrubDeletedNodeFromSlot(
       nextFields[k] = scrubDeletedNodeFromSlot(v, deletedIds)
     }
     return { kind: 'record', fields: nextFields }
+  }
+  if (slot.kind === 'list') {
+    return {
+      kind: 'list',
+      items: slot.items.map((item) =>
+        scrubDeletedNodeFromSlot(item, deletedIds),
+      ),
+    }
   }
   if (slot.kind === 'conditional') {
     return {
@@ -1135,6 +1172,20 @@ export function addNode(
       }
       break
     }
+    case 'notify':
+      created = {
+        id: nodeId,
+        category: 'action',
+        kind: 'notify',
+        pos,
+        ...(parentLoopId ? { parentLoopId } : {}),
+        title: { kind: 'empty' },
+        body: { kind: 'empty' },
+        recipient: { kind: 'empty' },
+        actionLabel: { kind: 'empty' },
+        link: { kind: 'empty' },
+      }
+      break
   }
 
   const nextNodes: Record<string, FlowNode> = {
@@ -2001,6 +2052,7 @@ export function canConnectPorts(
       toNode.kind === 'set' ||
       toNode.kind === 'append' ||
       toNode.kind === 'call' ||
+      toNode.kind === 'notify' ||
       (toNode.kind === 'value_source' &&
         (toPortId === 'set' || toPortId === 'append'))
     if (isActionTarget) {
@@ -2340,7 +2392,12 @@ export function connectPorts(
       inputId: newInputId,
     }
   }
-  const isMultiArityTarget = actualToPortId === 'gate'
+  const isClearSource =
+    fromNode.kind === 'value_source' && fromNode.value?.kind === 'clear'
+  const isMultiArityListTarget =
+    fromPort.kind === 'data' &&
+    !isClearSource &&
+    isMultiArityListPort(toNode, actualToPortId, graph, values, catalog)
   const oppositeRefWritePort =
     toNode.kind === 'value_source' && actualToPortId === 'set'
       ? 'append'
@@ -2353,21 +2410,42 @@ export function connectPorts(
       : toNode.kind === 'loop_end' && actualToPortId === 'discard'
         ? 'keep'
         : null
-  const rawEdges = isMultiArityTarget
-    ? [...graph.edges]
-    : graph.edges.filter(
-        (e) =>
-          !(
-            e.toNodeId === toNodeId &&
-            (e.toPortId === actualToPortId ||
-              (oppositeRefWritePort !== null &&
-                e.toPortId === oppositeRefWritePort) ||
-              (oppositeFilterPort !== null &&
-                e.toPortId === oppositeFilterPort &&
-                graph.nodes[e.fromNodeId]?.kind === 'loop_start' &&
-                e.fromPortId === 'always'))
-          ),
-      )
+  const rawEdges =
+    actualToPortId === 'gate'
+      ? [...graph.edges]
+      : isMultiArityListTarget
+        ? graph.edges.filter((e) => {
+            if (e.toNodeId !== toNodeId) return true
+            if (
+              oppositeRefWritePort !== null &&
+              e.toPortId === oppositeRefWritePort
+            ) {
+              return false
+            }
+            if (e.toPortId === actualToPortId) {
+              const existingFrom = graph.nodes[e.fromNodeId]
+              if (
+                existingFrom?.kind === 'value_source' &&
+                existingFrom.value?.kind === 'clear'
+              ) {
+                return false
+              }
+            }
+            return true
+          })
+        : graph.edges.filter(
+            (e) =>
+              !(
+                e.toNodeId === toNodeId &&
+                (e.toPortId === actualToPortId ||
+                  (oppositeRefWritePort !== null &&
+                    e.toPortId === oppositeRefWritePort) ||
+                  (oppositeFilterPort !== null &&
+                    e.toPortId === oppositeFilterPort &&
+                    graph.nodes[e.fromNodeId]?.kind === 'loop_start' &&
+                    e.fromPortId === 'always'))
+              ),
+          )
   const nextEdges = repointOutgoingDataTo
     ? rawEdges.map((e) =>
         e.kind === 'data' && e.fromNodeId === fromNodeId
@@ -3369,6 +3447,7 @@ function findSwappableActionPair(
         (n.kind === 'set' ||
           n.kind === 'append' ||
           n.kind === 'call' ||
+          n.kind === 'notify' ||
           isReferenceWriteGate(graph, n)),
     )
   if (!isTopAction(node)) return null

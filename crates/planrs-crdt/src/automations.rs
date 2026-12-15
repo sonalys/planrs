@@ -44,6 +44,8 @@ pub enum AutomationResult {
         changed: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         made: Vec<planrs_automation::plugins::PluginCall>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notifications: Vec<planrs_automation::EmittedNotification>,
     },
     Failed {
         message: String,
@@ -2365,6 +2367,9 @@ impl CrdtDocument {
     pub fn set_automation_users(&mut self, users: BTreeMap<String, String>) {
         self.automation_users = users;
     }
+    pub fn set_automation_groups(&mut self, groups: BTreeMap<String, Vec<String>>) {
+        self.automation_groups = groups;
+    }
     fn labels_for(&self, automation: &planrs_automation::Automation) -> BTreeMap<String, String> {
         let mut labels = planrs_automation::labels_of(automation);
         labels.extend(
@@ -2883,42 +2888,44 @@ impl CrdtDocument {
         let scheduled = plugins.is_some();
         let labels = self.labels_for(automation);
         let contained_outcome = planrs_automation::with_user_names(&self.automation_users, || {
-            planrs_automation::contained(|| {
-                if let Some(plugins) = plugins {
-                    planrs_automation::run_answered_traced(
-                        automation,
-                        &inputs.stored,
-                        &inputs.previous,
-                        &inputs.members,
-                        &inputs.before,
-                        fired,
-                        now,
-                        plugins,
-                        clock,
-                        Some(&labels),
-                    )
-                } else {
-                    planrs_automation::run_in_traced(
-                        automation,
-                        &inputs.stored,
-                        &inputs.previous,
-                        &inputs.members,
-                        &inputs.before,
-                        fired,
-                        now,
-                        clock,
-                        Some(&labels),
-                    )
-                    .map(|traced| planrs_automation::TracedRound {
-                        round: planrs_automation::Round::Done {
-                            outcome: traced.outcome,
-                            made: Vec::new(),
-                        },
-                        steps: traced.steps,
-                        duration_us: traced.duration_us,
-                        truncated: traced.truncated,
-                    })
-                }
+            planrs_automation::with_group_members(&self.automation_groups, || {
+                planrs_automation::contained(|| {
+                    if let Some(plugins) = plugins {
+                        planrs_automation::run_answered_traced(
+                            automation,
+                            &inputs.stored,
+                            &inputs.previous,
+                            &inputs.members,
+                            &inputs.before,
+                            fired,
+                            now,
+                            plugins,
+                            clock,
+                            Some(&labels),
+                        )
+                    } else {
+                        planrs_automation::run_in_traced(
+                            automation,
+                            &inputs.stored,
+                            &inputs.previous,
+                            &inputs.members,
+                            &inputs.before,
+                            fired,
+                            now,
+                            clock,
+                            Some(&labels),
+                        )
+                        .map(|traced| planrs_automation::TracedRound {
+                            round: planrs_automation::Round::Done {
+                                outcome: traced.outcome,
+                                made: Vec::new(),
+                            },
+                            steps: traced.steps,
+                            duration_us: traced.duration_us,
+                            truncated: traced.truncated,
+                        })
+                    }
+                })
             })
         });
         let result = match contained_outcome {
@@ -3058,12 +3065,14 @@ impl CrdtDocument {
                         ref outcome @ planrs_automation::Outcome::Rules {
                             ref rules,
                             ref writes,
+                            ref notifications,
                         },
                     made,
                 } => {
                     let trace_status = status_for_outcome(outcome);
                     let rules = rules.clone();
                     let writes = writes.clone();
+                    let notifications = notifications.clone();
                     let (write_result, write_us) = if writes.is_empty() {
                         (Ok(Vec::new()), 0)
                     } else {
@@ -3100,6 +3109,7 @@ impl CrdtDocument {
                                 rules,
                                 changed,
                                 made,
+                                notifications,
                             }
                         }
                         Err(error) => {

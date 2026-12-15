@@ -95,6 +95,7 @@ export function cardCategory(
       return 'map_anchor'
     case 'set':
     case 'append':
+    case 'notify':
       return 'action'
     case 'call':
       return 'plugin'
@@ -170,6 +171,8 @@ export function cardIcon(
       return 'set'
     case 'append':
       return 'append'
+    case 'notify':
+      return 'bell'
     case 'call':
       return 'plugin'
   }
@@ -240,6 +243,8 @@ export function nodeKindLabel(
       return 'Set Value'
     case 'append':
       return 'Add to List'
+    case 'notify':
+      return 'Send Notification'
     case 'call':
       return 'Plugin Call'
   }
@@ -324,6 +329,8 @@ export function nodeTitle(
       return 'Set Value'
     case 'append':
       return 'Add to List'
+    case 'notify':
+      return 'Send Notification'
     case 'call':
       return node.pluginInstallationId && node.functionName
         ? `${pluginDisplayName(node.pluginInstallationId, catalog)}.${node.functionName}`

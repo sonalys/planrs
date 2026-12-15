@@ -71,6 +71,7 @@ export interface AppRoute {
   appearance?: AppearanceRoute | null
   automations?: AutomationsRoute | null
   trash?: boolean
+  notifications?: boolean
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -112,6 +113,9 @@ export function parseRoute(hash: string): AppRoute | null {
   }
   if (raw === '/trash' || raw === '/trash/') {
     return { folderKey: null, pageId: null, focus: null, trash: true }
+  }
+  if (raw === '/notifications' || raw === '/notifications/') {
+    return { folderKey: null, pageId: null, focus: null, notifications: true }
   }
   if (raw === '/settings' || raw.startsWith('/settings/')) {
     const rest = raw.slice('/settings'.length).replace(/^\//, '')
@@ -366,6 +370,10 @@ export function profileRouteHash(userId: UserId): string {
 
 export function trashRouteHash(): string {
   return '#/trash'
+}
+
+export function notificationsRouteHash(): string {
+  return '#/notifications'
 }
 
 export function settingsRouteHash(

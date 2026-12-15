@@ -11,6 +11,8 @@ import {
   fuzzyScore,
   highlightQuerySegments,
   rankSearchItems,
+  resolveSearchHighlightTerms,
+  rewriteOfflineSearchQuery,
 } from './globalSearch'
 
 describe('globalSearch model', () => {
@@ -46,6 +48,41 @@ describe('globalSearch model', () => {
       'quarterly',
       'budget',
     ])
+
+    const extraTerms = resolveSearchHighlightTerms(
+      '@robert #strategy',
+      [
+        {
+          id: '0190a000-0000-7000-8000-000000000002',
+          username: 'robert',
+          groups: ['engineering', 'member'],
+        },
+      ],
+      [{ name: 'engineering' }, { name: 'member' }],
+      [{ id: '0190b000-0000-7000-8000-000000000010', title: '2027 Strategy' }],
+      null,
+    )
+    expect(extraTerms).toContain('@robert')
+    expect(extraTerms).toContain('@engineering')
+    expect(extraTerms).toContain('@member')
+    expect(extraTerms).toContain('#2027 strategy')
+
+    const groupHit = highlightQuerySegments(
+      'Heads up @engineering about #2027 Strategy',
+      '@robert #strategy',
+      extraTerms,
+    )
+    expect(groupHit.filter((s) => s.match).map((s) => s.text)).toEqual([
+      '@engineering',
+      '#2027 Strategy',
+    ])
+
+    expect(
+      rewriteOfflineSearchQuery(
+        'Check @me notes',
+        '0190a000-0000-7000-8000-000000000002',
+      ),
+    ).toBe('Check @u:0190a000-0000-7000-8000-000000000002 notes')
   })
 
   it('builds settings, extensions, themes, and folder catalogs with proper admin gating', () => {

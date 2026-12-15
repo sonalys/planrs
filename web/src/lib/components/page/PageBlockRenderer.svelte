@@ -310,6 +310,7 @@
       sectionId: SectionId,
       next: CommentsBlockConfig,
     ) => unknown;
+    focusedBlockId?: string | null;
     recurringTasksFor?: (sectionId: string) => readonly RecurringTaskState[];
     recurringWritableUserIds?: readonly UserId[] | null;
     nextRecurringOccurrence?: ScheduleNextOccurrenceFn;
@@ -345,6 +346,7 @@
     linkOptions: ChecklistProps["linkOptions"];
     currentUserSummary: ChecklistProps["currentUser"];
     userDirectory: ChecklistProps["users"];
+    groups?: ChecklistProps["groups"];
     referenceValues: ChecklistProps["referenceValues"];
     resolveReferenceValue: ChecklistProps["resolveReferenceValue"];
     resolveReferencePropertyValue: ChecklistProps["resolveReferencePropertyValue"];
@@ -469,6 +471,7 @@
     onToggleCommentReaction,
     onDeleteComment,
     onUpdateCommentsConfig,
+    focusedBlockId = null,
     recurringTasksFor,
     recurringWritableUserIds,
     nextRecurringOccurrence,
@@ -487,6 +490,7 @@
     linkOptions,
     currentUserSummary,
     userDirectory,
+    groups = [],
     referenceValues,
     resolveReferenceValue,
     resolveReferencePropertyValue,
@@ -678,6 +682,7 @@
           {linkOptions}
           currentUser={currentUserSummary}
           users={userDirectory}
+          {groups}
           {referenceValues}
           {resolveReferenceValue}
           {resolveReferencePropertyValue}
@@ -784,6 +789,7 @@
               openUser: openUserProfile,
               loadReferenceTarget,
               users: userDirectory,
+              groups,
               currentUser: currentUserSummary,
               linkOptions,
             }}
@@ -1324,10 +1330,13 @@
         <CommentsBlock
           commentsConfig={section.comments}
           comments={commentsFor?.(section.id) ?? []}
+          focusedCommentId={focusedBlockId}
+          sectionFocused={focusedBlockId === section.id}
           canWrite={pageCanWrite && !pageReorderMode}
           currentUserId={currentUserSummary?.id ?? null}
           currentUser={currentUserSummary}
           users={userDirectory}
+          {groups}
           {linkOptions}
           {referenceValues}
           {resolveReferenceValue}
@@ -1363,6 +1372,10 @@
             ? (next) => onUpdateCommentsConfig(section.id, next)
             : undefined}
           onOpenUser={openUserProfile}
+          onNavigate={leaveRecurringSection
+            ? (direction, axis) =>
+                leaveRecurringSection(section.id, direction, axis)
+            : undefined}
         />
       </div>
       {#snippet failed()}

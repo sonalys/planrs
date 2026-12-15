@@ -90,6 +90,16 @@
     setOfflinePolicy,
     trackOfflineDependencies,
   } from '@/lib/app/core/offline.svelte'
+  import {
+    isUnreadNotification,
+    loadMoreNotifications,
+    loadNotifications,
+    markAllNotificationsRead,
+    markNotificationRead,
+    notificationsState,
+    performNotificationAction,
+    watchOpenPageRecurringNotifications,
+  } from '@/lib/app/workspace/notifications.svelte'
   import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
   import {
     displayUsername,
@@ -205,6 +215,7 @@
     lazyEmptyWorkspace,
     lazyFolderView,
     lazyInvitationScreen,
+    lazyNotificationsView,
     lazyOtherAccountScreen,
     lazySettingsPage,
     lazySetupScreen,
@@ -241,7 +252,9 @@
                 ? `settings:${settingsState.settingsTab}`
                 : trashState.trashOpen
                   ? 'trash'
-                  : routingState.profileUserId
+                  : notificationsState.pageOpen
+                    ? 'notifications'
+                    : routingState.profileUserId
                   ? `profile:${routingState.profileUserId}`
                   : !routingState.selectedId &&
                       (workspaceSeedState.empty || workspaceSeedState.seeding)
@@ -279,6 +292,7 @@
   $effect(scheduleWorkspaceCache)
   $effect(paintRemoteSectionFocus)
   $effect(watchOpenPageRow)
+  $effect(watchOpenPageRecurringNotifications)
   installPageLifecycle(prefetchOfflineViews)
   let wasNetworkOnline = untrack(() => connectionState.networkOnline)
   $effect(() => {
@@ -369,6 +383,7 @@
       routingState.profileUserId ||
       settingsState.settingsOpen ||
       trashState.trashOpen ||
+      notificationsState.pageOpen ||
       authState.authMode
     ) {
       untrack(abortFolderQuery)
@@ -631,6 +646,32 @@
           title="Could not open Trash"
           online={connectionState.networkOnline}
           onRetry={() => void lazyTrashView.retry()}
+        />
+      {/if}
+    {:else if notificationsState.pageOpen}
+      {@const NotificationsView = lazyNotificationsView.get()}
+      {#if NotificationsView}
+        <NotificationsView
+          items={notificationsState.items}
+          unreadCount={notificationsState.unreadCount}
+          loading={notificationsState.loading}
+          loadingMore={notificationsState.loadingMore}
+          hasMore={notificationsState.nextCursor !== null}
+          error={notificationsState.error}
+          cursorSyncPending={notificationsState.cursorSyncPending}
+          isUnread={isUnreadNotification}
+          onSelect={(notification) =>
+            void performNotificationAction(notification)}
+          onMarkRead={(notification) => void markNotificationRead(notification)}
+          onMarkAllRead={() => void markAllNotificationsRead()}
+          onRefresh={() => void loadNotifications()}
+          onLoadMore={() => void loadMoreNotifications()}
+        />
+      {:else if lazyNotificationsView.failed}
+        <LazyRouteFallback
+          title="Could not open Notifications"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyNotificationsView.retry()}
         />
       {/if}
     {:else if routingState.profileUserId}

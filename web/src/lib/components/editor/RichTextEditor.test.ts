@@ -597,6 +597,49 @@ describe('RichTextEditor', () => {
     )
     expect(editor).toHaveTextContent('@ada_l')
   })
+
+  it('offers groups in the mention picker and inserts a group mention chip', async () => {
+    const adaId = userId('0190a000-0000-7000-8000-000000000081')
+    const bobId = userId('0190a000-0000-7000-8000-000000000082')
+    const onOpenUser = vi.fn()
+    const { editor, onchange } = await setup({
+      value: '',
+      users: [
+        { id: adaId, username: 'ada', groups: ['member', 'engineering'] },
+        { id: bobId, username: 'bob', groups: ['member', 'engineering'] },
+      ],
+      groups: [
+        { name: 'member', builtin: true },
+        { name: 'engineering', builtin: false },
+      ],
+      onOpenUser,
+    })
+
+    await userEvent.type(editor, '@eng')
+    const picker = await screen.findByRole('dialog', { name: 'Mention a user' })
+    await waitFor(() =>
+      expect(picker.querySelectorAll('[role="option"]')).toHaveLength(1),
+    )
+    const option = picker.querySelector<HTMLElement>('[role="option"]')
+    expect(option).toHaveTextContent('@engineering')
+    expect(option).toHaveTextContent('2 members')
+    if (!option) throw new Error('group option missing')
+    await userEvent.click(option)
+
+    await waitFor(() =>
+      expect(onchange.mock.calls.at(-1)?.[0] ?? '').toContain(
+        'data-user-id="group:engineering"',
+      ),
+    )
+    const chip = editor.querySelector<HTMLElement>(
+      '[data-user-id="group:engineering"]',
+    )
+    expect(chip).not.toBeNull()
+    expect(chip).toHaveClass('group-mention')
+    expect(chip).toHaveTextContent('@engineering')
+    if (chip) await userEvent.click(chip)
+    expect(onOpenUser).not.toHaveBeenCalled()
+  })
   it("stores a mention's and a reference's label without the characters XML forbids", async () => {
     const adaId = userId('0190a000-0000-7000-8000-000000000095')
     const referenceId = documentId('0190a000-0000-7000-8000-000000000098')
@@ -1272,5 +1315,72 @@ describe('RichTextEditor', () => {
     backBtn.dispatchEvent(backEnter)
     expect(backEnter.defaultPrevented).toBe(false)
     expect(editor.querySelector('[data-doc-ref]')).toBeNull()
+  })
+
+  it('highlights self and own-group mentions in orange and expands group members on click with Show all', async () => {
+    const makeId = (n: number) =>
+      `0190a000-0000-7000-8000-00000000e${String(n).padStart(3, '0')}` as never
+    const users = Array.from({ length: 7 }, (_, i) => ({
+      id: makeId(i + 1),
+      username: `eng_${i + 1}`,
+      groups: i === 0 ? ['engineering', 'admin'] : ['engineering'],
+    }))
+    const outsider = {
+      id: makeId(99),
+      username: 'outsider',
+      groups: ['design'],
+    }
+    const allUsers = [...users, outsider]
+    const onOpenUser = vi.fn()
+
+    const { editor } = await setup({
+      value:
+        `<p>` +
+        `<span data-user-id="${users[0].id}" class="user-mention">@eng_1</span> ` +
+        `<span data-user-id="${outsider.id}" class="user-mention">@outsider</span> ` +
+        `<span data-user-id="group:engineering" class="user-mention group-mention">@engineering</span> ` +
+        `<span data-user-id="group:design" class="user-mention group-mention">@design</span>` +
+        `</p>`,
+      readOnly: true,
+      users: allUsers,
+      currentUser: users[0],
+      groups: [{ name: 'engineering' }, { name: 'design' }],
+      onOpenUser,
+    })
+
+    const selfChip = editor.querySelector<HTMLElement>(
+      `[data-user-id="${users[0].id}"]`,
+    )
+    const otherChip = editor.querySelector<HTMLElement>(
+      `[data-user-id="${outsider.id}"]`,
+    )
+    const ownGroupChip = editor.querySelector<HTMLElement>(
+      '[data-user-id="group:engineering"]',
+    )
+    const otherGroupChip = editor.querySelector<HTMLElement>(
+      '[data-user-id="group:design"]',
+    )
+    expect(selfChip).toHaveClass('user-mention-self')
+    expect(otherChip).not.toHaveClass('user-mention-self')
+    expect(ownGroupChip).toHaveClass('user-mention-self')
+    expect(otherGroupChip).not.toHaveClass('user-mention-self')
+
+    await userEvent.click(ownGroupChip!)
+    const popover = await screen.findByRole('group', {
+      name: 'Members of @engineering',
+    })
+    expect(popover.querySelectorAll('.group-mention-popover-item')).toHaveLength(
+      5,
+    )
+    const expandBtn = screen.getByRole('button', {
+      name: /Show all 7 members/i,
+    })
+    await userEvent.click(expandBtn)
+    expect(popover.querySelectorAll('.group-mention-popover-item')).toHaveLength(
+      7,
+    )
+    const memberBtn = screen.getByRole('button', { name: /eng_7/i })
+    await userEvent.click(memberBtn)
+    expect(onOpenUser).toHaveBeenCalledExactlyOnceWith(users[6].id)
   })
 })

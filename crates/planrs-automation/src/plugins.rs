@@ -120,6 +120,7 @@ pub type PluginAnswer = Result<Value, String>;
 pub struct PluginAnswers {
     answers: Vec<(PluginCall, PluginAnswer, u64)>,
     user_names: BTreeMap<String, String>,
+    group_members: BTreeMap<String, Vec<String>>,
 }
 
 impl PluginAnswers {
@@ -175,6 +176,13 @@ impl PluginAnswers {
     #[must_use]
     pub const fn user_names(&self) -> &BTreeMap<String, String> {
         &self.user_names
+    }
+    pub fn set_group_members(&mut self, groups: BTreeMap<String, Vec<String>>) {
+        self.group_members = groups;
+    }
+    #[must_use]
+    pub const fn group_members(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.group_members
     }
     pub fn calls(&self) -> impl Iterator<Item = &PluginCall> {
         self.answers.iter().map(|(call, _, _)| call)

@@ -2,7 +2,7 @@ use super::events::end_live_sessions;
 use super::router::AppState;
 use super::session::{issue_session_cookie, session_cookie_secure};
 use crate::{
-    auth::ADMIN_GROUP,
+    auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
         GroupSummary, RepositoryError, SubjectId, User, UserProfile, UserSummary, normalize_groups,
     },
@@ -381,11 +381,16 @@ async fn sign_in(
     Ok((user, session))
 }
 fn chosen_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> Vec<String> {
-    if config.group_sync {
+    let mut groups = if config.group_sync {
         let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
-        return config.resolve_groups(&claim_groups);
+        config.resolve_groups(&claim_groups)
+    } else {
+        vec![config.default_group.clone()]
+    };
+    if !groups.iter().any(|group| group == MEMBER_GROUP) {
+        groups.push(MEMBER_GROUP.to_string());
     }
-    vec![config.default_group.clone()]
+    normalize_groups(groups)
 }
 async fn ensure_groups(
     state: &AppState,
@@ -559,7 +564,7 @@ async fn first_administrator(
     let username =
         oidc::username(&identity.claims, &config.username_claim).ok_or(Refusal::Provider)?;
     let mut user = User::new(username, password::unusable_hash())
-        .with_groups([ADMIN_GROUP])
+        .with_groups([ADMIN_GROUP, MEMBER_GROUP])
         .with_profile(profile.clone());
     match state
         .dependencies
@@ -572,6 +577,7 @@ async fn first_administrator(
                 let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
                 let mut synced = config.resolve_claim_groups(&claim_groups);
                 synced.push(ADMIN_GROUP.to_string());
+                synced.push(MEMBER_GROUP.to_string());
                 let synced = normalize_groups(synced);
                 if synced != user.groups {
                     let known_groups = state

@@ -76,6 +76,12 @@ describe('editor schema fingerprint', () => {
     expect(fingerprint(10)).toBeDefined()
     expect(fingerprint(10)).toBe(fingerprint(9))
   })
+  it('records the layout bump of wire 11 with an unchanged schema', () => {
+    const fingerprint = (wire: number) =>
+      entries.find((entry) => entry.wire === wire)?.fingerprint
+    expect(fingerprint(11)).toBeDefined()
+    expect(fingerprint(11)).toBe(fingerprint(10))
+  })
   it('describes the schema without depending on extension order', () => {
     const description = JSON.parse(editorSchemaDescription())
     expect(Object.keys(description)).toEqual(['page', 'sectionContent', 'text'])

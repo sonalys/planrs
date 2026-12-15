@@ -12,6 +12,7 @@ import {
   fieldTypeOnListOrRecord,
   flowTypeLabel,
   incomingDataEdge,
+  incomingDataEdges,
   isAppendableReferenceNode,
   isLoopContainerNode,
   isSettableReferenceNode,
@@ -582,11 +583,13 @@ export function computeNodePorts(
               ? (node.recordType.fields[key] ?? null)
               : null
           if (!fieldType && node.value?.kind === 'record') {
-            const wiredEdge = incomingDataEdge(graph, node.id, `field:${key}`)
-            const slot = wiredEdge
-              ? edgeSourceSlot(graph, wiredEdge)
-              : node.value.fields[key]
-            if (slot && slot.kind !== 'empty') {
+            const slot = effectivePortSlot(
+              graph,
+              node.id,
+              `field:${key}`,
+              node.value.fields[key],
+            )
+            if (slot.kind !== 'empty') {
               const resolved = resolveSlotValueType(
                 slot,
                 graph,
@@ -987,13 +990,27 @@ export function computeNodePorts(
           })
           cfg.fields.forEach((row, idx) => {
             const portId = `field:${row.id}`
-            const wiredEdge = incomingDataEdge(graph, node.id, portId)
-            if ((!row.fromField && !row.fromColumn) || wiredEdge) {
+            const wiredEdges = incomingDataEdges(graph, node.id, portId)
+            if ((!row.fromField && !row.fromColumn) || wiredEdges.length > 0) {
               let portType: DslType | null = null
               if (values) {
-                if (wiredEdge) {
-                  const slot = edgeSourceSlot(graph, wiredEdge)
-                  if (slot) {
+                const expected = resolvePortExpectedType(
+                  node,
+                  portId,
+                  graph,
+                  values,
+                  catalog,
+                )
+                if (expected && expected.type !== 'any') {
+                  portType = expected
+                } else if (wiredEdges.length > 0) {
+                  const slot = effectivePortSlot(
+                    graph,
+                    node.id,
+                    portId,
+                    undefined,
+                  )
+                  if (slot.kind !== 'empty') {
                     const resolved = resolveSlotValueType(
                       slot,
                       graph,
@@ -1002,25 +1019,14 @@ export function computeNodePorts(
                     )
                     if (resolved.type !== 'any') portType = resolved
                   }
-                } else {
-                  const expected = resolvePortExpectedType(
-                    node,
-                    portId,
+                } else if (row.value.kind !== 'empty') {
+                  const resolved = resolveSlotValueType(
+                    row.value,
                     graph,
                     values,
                     catalog,
                   )
-                  if (expected && expected.type !== 'any') {
-                    portType = expected
-                  } else if (row.value.kind !== 'empty') {
-                    const resolved = resolveSlotValueType(
-                      row.value,
-                      graph,
-                      values,
-                      catalog,
-                    )
-                    if (resolved.type !== 'any') portType = resolved
-                  }
+                  if (resolved.type !== 'any') portType = resolved
                 }
               }
               leftPorts.push({
@@ -1304,6 +1310,70 @@ export function computeNodePorts(
             ? targetExpectedType(effTarget, node.kind, values)
             : null,
           offsetY: portRowCenter(2),
+        },
+      ]
+      return [
+        ...leftPorts,
+        {
+          id: 'then',
+          side: 'out',
+          kind: 'bool',
+          label: 'Then',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(0),
+        },
+      ]
+    }
+
+    case 'notify': {
+      const leftPorts: NodePort[] = [
+        {
+          id: 'gate',
+          side: 'in',
+          kind: 'bool',
+          label: 'When',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(0),
+        },
+        {
+          id: 'title',
+          side: 'in',
+          kind: 'data',
+          label: 'Title',
+          valueType: { type: 'string' },
+          offsetY: portRowCenter(1),
+        },
+        {
+          id: 'body',
+          side: 'in',
+          kind: 'data',
+          label: 'Message',
+          valueType: { type: 'string' },
+          offsetY: portRowCenter(2),
+        },
+        {
+          id: 'recipient',
+          side: 'in',
+          kind: 'data',
+          label: 'Recipients',
+          valueType: { type: 'list', item: { type: 'user' } },
+          offsetY: portRowCenter(3),
+        },
+        {
+          id: 'action_label',
+          side: 'in',
+          kind: 'data',
+          label: 'Action',
+          valueType: { type: 'string' },
+          offsetY: portRowCenter(4),
+        },
+        {
+          id: 'link',
+          side: 'in',
+          kind: 'data',
+          label: 'Link',
+          valueType: { type: 'reference' },
+          offsetY: portRowCenter(5),
         },
       ]
       return [

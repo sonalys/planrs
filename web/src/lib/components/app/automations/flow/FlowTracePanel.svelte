@@ -24,6 +24,8 @@
         return "loop";
       case "append":
         return "append";
+      case "notify":
+        return "bell";
       case "set":
       case "write":
         return "set";
@@ -58,6 +60,8 @@
         return "For each";
       case "invoke":
         return "Shared branch";
+      case "notify":
+        return "Send notification";
       case "write":
         return "Write";
     }

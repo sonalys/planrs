@@ -14,11 +14,15 @@ use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
         GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
-        OnboardingRepository, RepositoryError, RepositoryResult, SessionRepository, SubjectId,
-        User, UserFavoriteRecord, UserId, UserProfile, UserRepository, UserSummary,
-        UserViewPreferenceRecord, normalize_groups,
+        NewUserNotification, NotificationReadCursor, OnboardingRepository, RepositoryError,
+        RepositoryResult, SessionRepository, SubjectId, User, UserFavoriteRecord, UserId,
+        UserNotificationRecord, UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord,
+        normalize_groups,
     },
 };
+
+type StoredNotificationEntry = (DateTime<Utc>, uuid::Uuid, UserNotificationRecord);
+type StoredNotificationCursor = (DateTime<Utc>, Option<String>);
 
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
@@ -27,6 +31,8 @@ pub struct InMemoryUserRepository {
     identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
     favorites: std::sync::Mutex<HashMap<UserId, Vec<UserFavoriteRecord>>>,
     view_preferences: std::sync::Mutex<HashMap<UserId, BTreeMap<String, UserViewPreferenceRecord>>>,
+    notifications: std::sync::Mutex<HashMap<UserId, Vec<StoredNotificationEntry>>>,
+    notification_cursors: std::sync::Mutex<HashMap<UserId, StoredNotificationCursor>>,
     pub(super) relations: RelationStore,
     pub(super) permission_generation: Arc<AtomicI64>,
 }
@@ -40,6 +46,8 @@ impl InMemoryUserRepository {
             identities: std::sync::Mutex::new(HashMap::new()),
             favorites: std::sync::Mutex::new(HashMap::new()),
             view_preferences: std::sync::Mutex::new(HashMap::new()),
+            notifications: std::sync::Mutex::new(HashMap::new()),
+            notification_cursors: std::sync::Mutex::new(HashMap::new()),
             relations: RelationStore::default(),
             permission_generation: Arc::new(AtomicI64::new(1)),
         }
@@ -379,6 +387,126 @@ impl UserRepository for InMemoryUserRepository {
         }
         map.insert(preference.scope_key.clone(), preference.clone());
         Ok(preference.clone())
+    }
+
+    async fn insert_user_notifications(
+        &self,
+        notifications: &[NewUserNotification],
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        if notifications.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut guard = self.notifications.lock().unwrap();
+        let mut inserted = Vec::with_capacity(notifications.len());
+        for item in notifications {
+            let bucket = guard.entry(item.user_id).or_default();
+            if let Some(key) = item.dedup_key.as_deref()
+                && bucket
+                    .iter()
+                    .any(|(_, _, existing)| existing.dedup_key.as_deref() == Some(key))
+            {
+                continue;
+            }
+            let id = uuid::Uuid::now_v7();
+            let created_at = item.created_at.unwrap_or_else(Utc::now);
+            let record = UserNotificationRecord {
+                id: id.to_string(),
+                user_id: item.user_id,
+                kind: item.kind,
+                title: item.title.clone(),
+                body: item.body.clone(),
+                actor_id: item.actor_id,
+                document_id: item.document_id,
+                action: item.action.clone(),
+                dedup_key: item.dedup_key.clone(),
+                created_at: created_at.to_rfc3339(),
+                read_at: None,
+            };
+            bucket.push((created_at, id, record.clone()));
+            inserted.push(record);
+        }
+        Ok(inserted)
+    }
+
+    async fn list_user_notifications(
+        &self,
+        user_id: UserId,
+        before: Option<(DateTime<Utc>, uuid::Uuid)>,
+        limit: usize,
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let guard = self.notifications.lock().unwrap();
+        let Some(bucket) = guard.get(&user_id) else {
+            return Ok(Vec::new());
+        };
+        let mut entries = bucket.clone();
+        entries.sort_by(|(ts_a, id_a, _), (ts_b, id_b, _)| {
+            ts_b.cmp(ts_a).then_with(|| id_b.cmp(id_a))
+        });
+        Ok(entries
+            .into_iter()
+            .filter(|(ts, id, _)| match before {
+                Some((before_ts, before_id)) => {
+                    *ts < before_ts || (*ts == before_ts && *id < before_id)
+                }
+                None => true,
+            })
+            .take(limit)
+            .map(|(_, _, record)| record)
+            .collect())
+    }
+
+    async fn get_notification_read_cursor(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Option<NotificationReadCursor>> {
+        let guard = self.notification_cursors.lock().unwrap();
+        Ok(guard
+            .get(&user_id)
+            .map(|(read_at, notification_id)| NotificationReadCursor {
+                read_at: read_at.to_rfc3339(),
+                notification_id: notification_id.clone(),
+            }))
+    }
+
+    async fn advance_notification_read_cursor(
+        &self,
+        user_id: UserId,
+        read_at: DateTime<Utc>,
+        notification_id: Option<&str>,
+    ) -> RepositoryResult<NotificationReadCursor> {
+        let mut guard = self.notification_cursors.lock().unwrap();
+        let existing = guard.get(&user_id).cloned();
+        let merged = planrs_api::merge_read_cursors_monotonic(
+            existing,
+            (read_at, notification_id.map(ToOwned::to_owned)),
+        );
+        guard.insert(user_id, merged.clone());
+        Ok(NotificationReadCursor {
+            read_at: merged.0.to_rfc3339(),
+            notification_id: merged.1,
+        })
+    }
+
+    async fn mark_user_notification_read(
+        &self,
+        user_id: UserId,
+        notification_id: uuid::Uuid,
+    ) -> RepositoryResult<Option<UserNotificationRecord>> {
+        let mut guard = self.notifications.lock().unwrap();
+        let Some(bucket) = guard.get_mut(&user_id) else {
+            return Ok(None);
+        };
+        let Some((_, _, record)) = bucket.iter_mut().find(|(_, id, _)| *id == notification_id)
+        else {
+            return Ok(None);
+        };
+        if record.read_at.is_none() {
+            record.read_at = Some(Utc::now().to_rfc3339());
+        }
+        Ok(Some(record.clone()))
     }
 }
 

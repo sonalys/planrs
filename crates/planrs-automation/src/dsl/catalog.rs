@@ -92,6 +92,7 @@ pub(super) enum Returns {
     Mean,
     Extreme,
     User,
+    Users,
     Old,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -220,6 +221,7 @@ const YMDHM: &[Param] = &[
 ];
 const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
 pub(super) const USER: &str = "user";
+pub(super) const GROUP: &str = "group";
 pub(super) const OLD_AT: &str = "old";
 
 static FUNCTIONS: &[Function] = &[
@@ -645,6 +647,15 @@ static FUNCTIONS: &[Function] = &[
         "The user of that id, written by typing @ and picking one: user(\"…\").",
         &[param("id", Class::Text)],
         Returns::User,
+    ),
+    entry(
+        GROUP,
+        GROUP,
+        Form::Call,
+        "the group",
+        "The members of that group as a list of users: group(\"…\").",
+        &[param("name", Class::Text)],
+        Returns::Users,
     ),
     entry(
         OLD_AT,
@@ -1616,6 +1627,10 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
         (Returns::User, _) => Type::User.name(),
+        (Returns::Users, _) => Type::List {
+            item: Some(Box::new(Type::User)),
+        }
+        .name(),
         (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {

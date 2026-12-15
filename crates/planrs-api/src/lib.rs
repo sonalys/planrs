@@ -6,6 +6,7 @@ pub mod blobs;
 #[cfg(feature = "graphql")]
 pub mod graphql;
 mod ids;
+pub mod notifications;
 pub mod property_schema;
 pub mod query;
 pub mod search;
@@ -16,6 +17,12 @@ pub use blobs::{
     parse_blob_search_tokens,
 };
 pub use ids::{DocumentId, InvitationId, ObjectId, PageSectionId, SubjectId, UserId};
+pub use notifications::{
+    DEFAULT_NOTIFICATIONS_LIMIT, MAX_NOTIFICATION_CURSOR_ID_LEN, MAX_NOTIFICATIONS_LIMIT,
+    NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
+    UserNotificationRecord, clamp_notifications_limit, format_notification_page_cursor,
+    merge_read_cursors_monotonic, parse_notification_page_cursor, validate_read_cursor_input,
+};
 pub use property_schema::{
     EffectivePropertySchemaEntry, FolderPropertySchemaRecord, ListItemType, MAX_ENUM_OPTIONS,
     MAX_FOLDER_SCHEMA_PROPERTIES, MAX_SCHEMA_PROPERTY_NAME_LEN, PropertySchemaEntry, PropertyType,
@@ -41,8 +48,14 @@ pub use query::{
 pub use search::{
     DEFAULT_DOCUMENT_SEARCH_LIMIT, DEFAULT_SNIPPET_MAX_CHARS, DocumentSearchHit,
     DocumentSearchQuery, DocumentSearchScore, MAX_DOCUMENT_SEARCH_CHARS, MAX_DOCUMENT_SEARCH_LIMIT,
-    MAX_DOCUMENT_SEARCH_TOKENS, ParsedSearchQuery, clamp_document_search_limit,
-    extract_search_snippet, extract_trigrams, parse_document_search_query, score_document_search,
+    MAX_DOCUMENT_SEARCH_TOKENS, ParsedSearchQuery, SEARCH_DOC_MARKER_PREFIX,
+    SEARCH_GROUP_MARKER_PREFIX, SEARCH_MARKER_SUFFIX, SEARCH_USER_MARKER_PREFIX, SearchMarker,
+    SearchTagKind, SearchTagTerm, SearchableDocument, SearchableUser, canonical_search_group_name,
+    clamp_document_search_limit, collect_search_markers, expand_search_query_tags,
+    extract_search_snippet, extract_search_snippet_resolved, extract_trigrams,
+    format_doc_search_marker, format_doc_search_marker_str, format_group_search_marker,
+    format_mention_search_marker, format_user_search_marker, parse_document_search_query,
+    parse_search_marker, resolve_search_markers, score_document_search, strip_search_markers,
 };
 
 pub const CONTRACT_VERSION: u32 = 1;

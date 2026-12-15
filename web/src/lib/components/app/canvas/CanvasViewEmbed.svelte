@@ -137,6 +137,7 @@
           linkOptions={referencesState.linkOptions}
           currentUser={authState.currentUserSummary}
           users={membersState.userDirectory}
+          groups={membersState.groups}
           referenceValues={referencesState.referenceValues}
           {resolveReferenceValue}
           {resolveReferencePropertyValue}
@@ -173,6 +174,7 @@
               openUser: openUserProfile,
               loadReferenceTarget,
               users: membersState.userDirectory,
+              groups: membersState.groups,
               currentUser: authState.currentUserSummary,
               linkOptions: referencesState.linkOptions,
             }}

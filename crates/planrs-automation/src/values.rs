@@ -111,6 +111,45 @@ pub(crate) fn with_value_at(
         None => typed_value("dict", Value::Object(held), None),
     }))
 }
+fn coerce_typed_list_item(item_kind: &str, value: Value) -> Value {
+    let item = match (item_kind, value) {
+        ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
+        ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
+        ("date", Value::String(text))
+            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
+        {
+            Value::String(text[..10].to_owned())
+        }
+        (_, value) => value,
+    };
+    if item_kind == "url" {
+        url_value(item)
+    } else {
+        item
+    }
+}
+fn coerce_typed_list(kind: &str, item_type: Option<&str>, value: Value) -> Value {
+    if kind != "list" || value.is_null() {
+        return value;
+    }
+    let Some(item_kind) = item_type else {
+        return value;
+    };
+    if let Value::Array(items) = value {
+        return Value::Array(
+            items
+                .into_iter()
+                .map(|item| coerce_typed_list_item(item_kind, item))
+                .collect(),
+        );
+    }
+    let item = coerce_typed_list_item(item_kind, value);
+    if !fits(item_kind, &item) {
+        return item;
+    }
+    Value::Array(vec![item])
+}
+
 pub(crate) fn stored_value(
     property: Option<&str>,
     current: Option<&Value>,
@@ -137,6 +176,7 @@ pub(crate) fn stored_value(
         }));
     };
     let item_type = record.get("item_type").and_then(Value::as_str);
+    let value = coerce_typed_list(kind, item_type, value);
     let value = match (kind, value) {
         ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
         ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
@@ -217,6 +257,7 @@ pub(crate) fn cell_value(
             .and_then(typed)
             .and_then(|(_, record)| record.get("item_type").and_then(Value::as_str))
     });
+    let value = coerce_typed_list(kind, item_type, value);
     let value = match (kind, value) {
         ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
         ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),

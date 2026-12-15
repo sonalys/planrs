@@ -102,6 +102,7 @@ class AuthState {
       ? {
           id: this.session.user_id,
           username: this.session.username?.trim() || this.session.user_id,
+          ...(this.session.groups ? { groups: this.session.groups } : {}),
           first_name: this.session.first_name ?? null,
           last_name: this.session.last_name ?? null,
           avatar_url: this.session.avatar_url ?? null,

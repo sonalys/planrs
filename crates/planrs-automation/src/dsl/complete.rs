@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::catalog::{Form, Function, OLD_AT, USER, functions, returns_name, signature};
+use super::catalog::{Form, Function, GROUP, OLD_AT, USER, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of_in,
@@ -603,9 +603,9 @@ fn members(
         }
         _ => {}
     }
-    for function in
-        calls().filter(|function| function.id != USER && !CHANGES.contains(&function.id))
-    {
+    for function in calls().filter(|function| {
+        function.id != USER && function.id != GROUP && !CHANGES.contains(&function.id)
+    }) {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -796,7 +796,10 @@ fn names(
             from_dot: false,
             gives: result(function, &args),
         };
-        if function.id == USER && expected == Some(&Type::User) {
+        if (function.id == USER && expected == Some(&Type::User))
+            || (function.id == GROUP
+                && matches!(expected, Some(Type::List { item: Some(item) }) if **item == Type::User))
+        {
             offers.insert(0, offer);
         } else {
             offers.push(offer);

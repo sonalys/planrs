@@ -764,6 +764,26 @@ describe('WorkspaceCore offline parity', () => {
       savedAt: Date.now(),
     })
 
+    const bobId = userId('0190a000-0000-7000-8000-0000000000b2')
+    const coreModule = await import('./workspaceCore')
+    await coreModule.workspaceCoreReplaceUsers([
+      {
+        id: searchAdminId,
+        username: 'admin',
+        groups: ['admin', 'member'],
+      },
+      {
+        id: bobId,
+        username: 'robert',
+        groups: ['engineering', 'member'],
+      },
+    ])
+    await coreModule.workspaceCoreReplaceGroups([
+      { name: 'admin', builtin: true },
+      { name: 'member', builtin: true },
+      { name: 'engineering', builtin: false },
+    ])
+
     const crdt = new WasmCrdtDocument()
     crdt.setProperty('title', JSON.stringify('Offline Architecture Notes'))
     crdt.addBlock(
@@ -771,6 +791,15 @@ describe('WorkspaceCore offline parity', () => {
         id: 'b1',
         type: 'text',
         value: 'Indexed quarterly budget telemetry works offline.',
+      }),
+      null,
+      null,
+    )
+    crdt.addBlock(
+      JSON.stringify({
+        id: 'c1',
+        type: 'comment',
+        body: `<p>Replying to <span data-user-id="${searchAdminId}" data-user-label="" class="user-mention">@</span> and <span data-user-id="group:engineering" class="user-mention group-mention">@engineering</span> about <span data-doc-ref="${remoteOnlyPage.id}" data-doc-property="title" class="document-reference">Old Name</span></p>`,
       }),
       null,
       null,
@@ -784,6 +813,20 @@ describe('WorkspaceCore offline parity', () => {
     expect(hits[0]?.document.id).toBe(offlinePage.id)
     expect(hits[0]?.matched_in_content).toBe(true)
     expect(hits[0]?.snippet).toContain('quarterly budget')
+
+    const mentionHits = await socket.searchDocuments({ query: '@robert' })
+    expect(mentionHits).toHaveLength(1)
+    expect(mentionHits[0]?.document.id).toBe(offlinePage.id)
+    expect(mentionHits[0]?.snippet).toContain('@engineering')
+
+    const replyingHits = await socket.searchDocuments({ query: 'Replying' })
+    expect(replyingHits).toHaveLength(1)
+    expect(replyingHits[0]?.snippet).toContain('Replying to @admin and @engineering')
+
+    const refHits = await socket.searchDocuments({ query: '#Remote' })
+    expect(refHits).toHaveLength(1)
+    expect(refHits[0]?.document.id).toBe(offlinePage.id)
+    expect(refHits[0]?.snippet).toContain('#Remote Budget')
 
     const dirPage = await socket.queryDocuments({
       folder: WORKSPACE_FOLDER_KEY,

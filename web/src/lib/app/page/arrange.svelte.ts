@@ -24,6 +24,7 @@ import {
   closeTableColumnEditor,
   tableColumnsState,
 } from './tableColumns.svelte'
+import { notificationsState } from '@/lib/app/workspace/notifications.svelte'
 import { trashState } from '@/lib/app/workspace/trash.svelte'
 import { closeViewSourceEditor, viewSourceState } from './viewSource.svelte'
 
@@ -260,6 +261,8 @@ export function arrangeShortcutsBlocked(): boolean {
       dialogsState.confirmDialog ||
       settingsState.settingsOpen ||
       trashState.trashOpen ||
+      notificationsState.pageOpen ||
+      notificationsState.popoverOpen ||
       pagePropertiesState.editingProperty ||
       viewSourceState.viewSourceEditor ||
       tableColumnsState.tableColumnEditor ||

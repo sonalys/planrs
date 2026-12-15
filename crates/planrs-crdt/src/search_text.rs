@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use planrs_api::{format_doc_search_marker_str, format_mention_search_marker};
 use serde_json::Value;
 use yrs::{
     Any, BranchID, Map, Out, ReadTxn, Transact, Xml as _, XmlFragmentRef, XmlOut, types::Event,
@@ -8,7 +9,7 @@ use yrs::{
 use crate::{
     BODY_ROOT, CrdtDocument, PROPERTIES_SECTION, any_to_json,
     blocks::{page_block_id, split_field_key, whole_block},
-    labels::{LABEL_ELEMENT, LABEL_ID_ATTR, label_element, label_plain_text, root_labels},
+    labels::{LABEL_ELEMENT, LABEL_ID_ATTR, label_doc, label_element, label_elements},
     lock, rich_text_bridge,
 };
 
@@ -332,23 +333,69 @@ fn looks_like_hex_color(s: &str) -> bool {
     matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn extract_html_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let mut cursor = 0usize;
+    while let Some(rel) = tag[cursor..].find(attr) {
+        let start = cursor + rel;
+        let boundary_ok = start == 0 || tag[..start].ends_with(|ch: char| ch.is_ascii_whitespace());
+        let after_name = &tag[start + attr.len()..];
+        if boundary_ok {
+            let trimmed = after_name.trim_start();
+            if let Some(after_eq) = trimmed.strip_prefix('=') {
+                let value_part = after_eq.trim_start();
+                let mut chars = value_part.chars();
+                if let Some(quote @ ('"' | '\'')) = chars.next() {
+                    let rest = &value_part[quote.len_utf8()..];
+                    if let Some(end) = rest.find(quote) {
+                        return Some(&rest[..end]);
+                    }
+                }
+            }
+        }
+        cursor = start + attr.len();
+    }
+    None
+}
+
 fn strip_html_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    for ch in raw.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                out.push(' ');
+    let mut rest = raw;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = &after_lt[..gt];
+        rest = &after_lt[gt + 1..];
+        if !tag.trim_start().starts_with('/') {
+            let marker = extract_html_attr(tag, "data-user-id")
+                .and_then(format_mention_search_marker)
+                .or_else(|| {
+                    extract_html_attr(tag, "data-doc-ref").and_then(format_doc_search_marker_str)
+                });
+            if let Some(marker) = marker {
+                if out.chars().last().is_some_and(char::is_alphanumeric) {
+                    out.push(' ');
+                }
+                out.push_str(&marker);
+                if !tag.trim_end().ends_with('/')
+                    && let Some(next_lt) = rest.find('<')
+                    && rest[next_lt..].starts_with("</")
+                    && let Some(close_gt) = rest[next_lt..].find('>')
+                {
+                    rest = &rest[next_lt + close_gt + 1..];
+                }
+                if rest.chars().next().is_some_and(char::is_alphanumeric) {
+                    out.push(' ');
+                }
+                continue;
             }
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
         }
+        out.push(' ');
     }
+    out.push_str(rest);
     decode_basic_entities(&out)
 }
 
@@ -377,12 +424,70 @@ fn collect_link_object(collector: &mut SearchTextCollector, link: &Value) {
     collector.push_field_str(object, "href");
 }
 
+fn collect_user_marker_value(collector: &mut SearchTextCollector, value: &Value) {
+    if collector.is_full() {
+        return;
+    }
+    match value {
+        Value::String(raw) => {
+            if let Some(marker) = format_mention_search_marker(raw) {
+                collector.push_str(&marker);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(raw) = map.get("$user").and_then(Value::as_str)
+                && let Some(marker) = format_mention_search_marker(raw)
+            {
+                collector.push_str(&marker);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_user_marker_value(collector, item);
+                if collector.is_full() {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_doc_marker_value(collector: &mut SearchTextCollector, value: &Value) {
+    if collector.is_full() {
+        return;
+    }
+    match value {
+        Value::String(raw) => {
+            if let Some(marker) = format_doc_search_marker_str(raw) {
+                collector.push_str(&marker);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(raw) = map.get("$ref").and_then(Value::as_str)
+                && let Some(marker) = format_doc_search_marker_str(raw)
+            {
+                collector.push_str(&marker);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_doc_marker_value(collector, item);
+                if collector.is_full() {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_json_value(collector: &mut SearchTextCollector, value: &Value, depth: usize) {
     if collector.is_full() || depth > MAX_JSON_DEPTH {
         return;
     }
     match value {
-        Value::String(text) => collector.push_str(text),
+        Value::String(text) => collector.push_html_or_text(text),
         Value::Number(num) => collector.push_str(&num.to_string()),
         Value::Array(items) => {
             for item in items {
@@ -412,16 +517,36 @@ fn collect_json_value(collector: &mut SearchTextCollector, value: &Value, depth:
                         | "color"
                 )
             {
-                if matches!(
-                    kind,
-                    "boolean" | "color" | "coordinates" | "reference" | "user"
-                ) {
-                    return;
+                match kind {
+                    "boolean" | "color" | "coordinates" => return,
+                    "user" => {
+                        collect_user_marker_value(collector, inner);
+                        return;
+                    }
+                    "reference" => {
+                        collect_doc_marker_value(collector, inner);
+                        return;
+                    }
+                    "list" => {
+                        match map.get("item_type").and_then(Value::as_str) {
+                            Some("user") => collect_user_marker_value(collector, inner),
+                            Some("reference") => collect_doc_marker_value(collector, inner),
+                            _ => collect_json_value(collector, inner, depth + 1),
+                        }
+                        return;
+                    }
+                    _ => {
+                        collect_json_value(collector, inner, depth + 1);
+                        return;
+                    }
                 }
-                collect_json_value(collector, inner, depth + 1);
+            }
+            if map.contains_key("$user") {
+                collect_user_marker_value(collector, value);
                 return;
             }
-            if map.contains_key("$ref") || map.contains_key("$user") {
+            if map.contains_key("$ref") {
+                collect_doc_marker_value(collector, value);
                 return;
             }
             if map.contains_key("href") || map.contains_key("preview") {
@@ -457,7 +582,9 @@ fn collect_block(collector: &mut SearchTextCollector, whole: &Value) {
             }
         }
         "entry" | "poll_option" => {
-            collector.push_field_str(object, "label");
+            if let Some(label) = object.get("label").and_then(Value::as_str) {
+                collector.push_html_or_text(label);
+            }
         }
         "column" => {
             collector.push_field_str(object, "name");
@@ -554,6 +681,105 @@ fn body_child_chunk_key(node: &Out) -> Option<String> {
     }
 }
 
+fn collect_richtext_search_text(
+    nodes: &[planrs_richtext::Node],
+    collector: &mut SearchTextCollector,
+) {
+    fn walk(nodes: &[planrs_richtext::Node], depth: usize, out: &mut String) {
+        if depth > 64 {
+            return;
+        }
+        for node in nodes {
+            match node {
+                planrs_richtext::Node::Text(text) => {
+                    for run in &text.runs {
+                        if out.ends_with("]]")
+                            && run.text.chars().next().is_some_and(char::is_alphanumeric)
+                        {
+                            out.push(' ');
+                        }
+                        out.push_str(&run.text);
+                    }
+                }
+                planrs_richtext::Node::Element(element) => match element.name.as_str() {
+                    "br" | "hr" => out.push(' '),
+                    "mention" => {
+                        if let Some(user) = element.attrs.get("user").and_then(|v| v.as_str())
+                            && let Some(marker) = format_mention_search_marker(user)
+                        {
+                            if out.chars().last().is_some_and(char::is_alphanumeric) {
+                                out.push(' ');
+                            }
+                            out.push_str(&marker);
+                        } else if let Some(label) =
+                            element.attrs.get("label").and_then(|v| v.as_str())
+                            && !label.is_empty()
+                        {
+                            out.push('@');
+                            out.push_str(label);
+                        }
+                    }
+                    "ref" => {
+                        if let Some(doc) = element.attrs.get("doc").and_then(|v| v.as_str())
+                            && let Some(marker) = format_doc_search_marker_str(doc)
+                        {
+                            if out.chars().last().is_some_and(char::is_alphanumeric) {
+                                out.push(' ');
+                            }
+                            out.push_str(&marker);
+                        } else if let Some(label) =
+                            element.attrs.get("label").and_then(|v| v.as_str())
+                            && !label.is_empty()
+                        {
+                            out.push_str(label);
+                        }
+                    }
+                    _ => {
+                        let is_block = matches!(
+                            element.name.as_str(),
+                            "p" | "h" | "pre" | "ul" | "ol" | "li" | "quote"
+                        );
+                        if is_block && !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                            out.push(' ');
+                        }
+                        walk(&element.children, depth + 1, out);
+                        if is_block && !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                            out.push(' ');
+                        }
+                    }
+                },
+            }
+        }
+    }
+    let mut buf = String::new();
+    walk(nodes, 0, &mut buf);
+    collector.push_str(&buf);
+}
+
+fn label_search_text<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> String {
+    let mut collector = SearchTextCollector::new(MAX_SEARCH_CHUNK_BYTES);
+    if let Some(doc) = label_doc(txn, label)
+        && let Ok(nodes) = rich_text_bridge::read(
+            txn,
+            &rich_text_bridge::Unit::element(&doc),
+            planrs_richtext::Embeds::Skip,
+        )
+    {
+        collect_richtext_search_text(&nodes, &mut collector);
+    }
+    collector.finish()
+}
+
+fn root_search_labels<T: ReadTxn>(txn: &T) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    for (id, label) in label_elements(txn) {
+        if let std::collections::hash_map::Entry::Vacant(vacant) = labels.entry(id) {
+            vacant.insert(label_search_text(txn, &label));
+        }
+    }
+    labels
+}
+
 fn extract_body_child_text<T: ReadTxn>(txn: &T, node: &Out) -> String {
     let mut collector = SearchTextCollector::new(MAX_SEARCH_CHUNK_BYTES);
     match node {
@@ -563,8 +789,7 @@ fn extract_body_child_text<T: ReadTxn>(txn: &T, node: &Out) -> String {
                 &rich_text_bridge::Unit::element(el),
                 planrs_richtext::Embeds::Skip,
             ) {
-                let plain = planrs_richtext::plain_text(&nodes);
-                collector.push_str(&plain);
+                collect_richtext_search_text(&nodes, &mut collector);
             }
         }
         Out::YXmlText(txt) => {
@@ -577,8 +802,7 @@ fn extract_body_child_text<T: ReadTxn>(txn: &T, node: &Out) -> String {
                 &rich_text_bridge::Unit::root(frag.clone()),
                 planrs_richtext::Embeds::Skip,
             ) {
-                let plain = planrs_richtext::plain_text(&nodes);
-                collector.push_str(&plain);
+                collect_richtext_search_text(&nodes, &mut collector);
             }
         }
         _ => {}
@@ -694,7 +918,7 @@ impl CrdtDocument {
         let label = if let Some(labels) = labels_cache {
             labels.get(block_id)
         } else if block.get("type").and_then(Value::as_str) == Some("entry") {
-            inline_label = label_element(txn, block_id).map(|el| label_plain_text(txn, &el));
+            inline_label = label_element(txn, block_id).map(|el| label_search_text(txn, &el));
             inline_label.as_ref()
         } else {
             None
@@ -741,7 +965,7 @@ impl CrdtDocument {
 
             let shown = self.shown_blocks(&txn);
             let fields = self.stored_fields(&txn);
-            let labels = root_labels(&txn);
+            let labels = root_search_labels(&txn);
             for (_, block) in &shown.blocks {
                 let Some(id) = page_block_id(block) else {
                     continue;
@@ -888,7 +1112,7 @@ impl CrdtDocument {
                 }
 
                 let labels_cache = if dirty.has(DIRTY_LABELS_ORDER) {
-                    let labels = root_labels(&txn);
+                    let labels = root_search_labels(&txn);
                     for id in labels.keys() {
                         if shown_order.contains(id) {
                             dirty.blocks.insert(id.clone());
@@ -1171,5 +1395,46 @@ mod tests {
                 deletes: Vec::new(),
             }))
         );
+    }
+
+    #[test]
+    fn emits_immutable_markers_for_mentions_groups_doc_refs_and_properties() {
+        let mut doc = CrdtDocument::new();
+        let alice = "0190a000-0000-7000-8000-000000000001";
+        let target_doc = "0190b000-0000-7000-8000-000000000002";
+
+        doc.set_property(
+            "Owner",
+            &json!({ "type": "user", "value": { "$user": alice } }),
+        )
+        .unwrap();
+        doc.set_property(
+            "Spec",
+            &json!({ "type": "reference", "value": { "$ref": target_doc } }),
+        )
+        .unwrap();
+
+        doc.add_block(
+            &json!({
+                "id": "b-comment",
+                "type": "comment",
+                "body": format!(
+                    r#"<p>Replying to <span data-user-id="{alice}" data-user-label="" class="user-mention">@</span> and <span data-user-id="group:all" class="user-mention group-mention">@all</span> about <span data-doc-ref="{target_doc}" data-doc-property="title" class="document-reference">Old Title</span>.</p>"#
+                )
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let chunks = doc.extract_search_chunks();
+        let comment = chunks.get("block:b-comment").unwrap();
+        assert_eq!(
+            comment,
+            "Replying to [[@u:0190a000000070008000000000000001]] and [[@g:member]] about [[#d:0190b000000070008000000000000002]]."
+        );
+        let props = chunks.get("__props__").unwrap();
+        assert!(props.contains("[[@u:0190a000000070008000000000000001]]"));
+        assert!(props.contains("[[#d:0190b000000070008000000000000002]]"));
     }
 }

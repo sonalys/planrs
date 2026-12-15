@@ -300,7 +300,7 @@
           </p>
         {:else}
           <p class="muted">
-            Type to search document titles, page content, folders, settings,
+            Type to search pages, @mentions, #references, folders, settings,
             extensions, and themes.
           </p>
         {/if}
@@ -354,7 +354,7 @@
                 {#if item.snippet}
                   <span class="global-search-option-snippet">
                     {#if trimmedQuery !== ''}
-                      {#each highlightQuerySegments(item.snippet, trimmedQuery) as segment}
+                      {#each highlightQuerySegments(item.snippet, trimmedQuery, item.highlightTerms) as segment}
                         {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
                       {/each}
                     {:else}

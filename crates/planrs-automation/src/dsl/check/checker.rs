@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::super::catalog::{
-    Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, param_at, takes_count,
+    Class, Form, Function, GROUP, OLD_AT, Returns, USER, aggregated, functions, param_at,
+    takes_count,
 };
-use super::super::functions::is_user_id;
+use super::super::functions::{is_group_name, is_user_id};
 use super::super::parser::{Expr, Ident, Kind};
 use super::super::rhai_own::is_rhai_function;
 use super::super::scan::{column_chip, plugin_chip, value_chip};
@@ -520,6 +521,9 @@ impl<'a> Checker<'a> {
                             if chosen.id == USER {
                                 self.user_id(arg_exprs);
                             }
+                            if chosen.id == GROUP {
+                                self.group_name(arg_exprs);
+                            }
                             if chosen.id == OLD_AT && self.rule.is_none() {
                                 return Typed::plain(self.old_value(
                                     function,
@@ -774,6 +778,21 @@ impl<'a> Checker<'a> {
             _ => "A user is written by their id, as text: type @ and pick a user".to_owned(),
         };
         self.report(id.from, id.to, Severity::Error, message);
+    }
+    fn group_name(&mut self, args: &[Expr]) {
+        let Some(name) = args.first() else {
+            return;
+        };
+        let message = match &name.kind {
+            Kind::Str(text) if is_group_name(text) => return,
+            Kind::Str(text) => {
+                format!(
+                    "‘{text}’ is no group name: use lowercase letters, numbers, hyphens, and underscores"
+                )
+            }
+            _ => "A group is written by its name, as text: group(\"…\")".to_owned(),
+        };
+        self.report(name.from, name.to, Severity::Error, message);
     }
 
     fn name(&mut self, name: &Ident) -> Typed {

@@ -232,6 +232,7 @@
       sectionId: SectionId,
       next: CommentsBlockConfig,
     ) => unknown;
+    focusedBlockId?: string | null;
     recurringTasksFor?: (sectionId: string) => readonly RecurringTaskState[];
     recurringWritableUserIds?: readonly UserId[] | null;
     nextRecurringOccurrence?: ScheduleNextOccurrenceFn;
@@ -321,6 +322,7 @@
     linkOptions: ChecklistProps["linkOptions"];
     currentUserSummary: ChecklistProps["currentUser"];
     userDirectory: ChecklistProps["users"];
+    groups?: ChecklistProps["groups"];
     referenceValues: ChecklistProps["referenceValues"];
     resolveReferenceValue: ChecklistProps["resolveReferenceValue"];
     resolveReferencePropertyValue: ChecklistProps["resolveReferencePropertyValue"];
@@ -537,6 +539,7 @@
     onToggleCommentReaction,
     onDeleteComment,
     onUpdateCommentsConfig,
+    focusedBlockId = null,
     recurringTasksFor,
     recurringWritableUserIds,
     nextRecurringOccurrence,
@@ -568,6 +571,7 @@
     linkOptions,
     currentUserSummary,
     userDirectory,
+    groups = [],
     referenceValues,
     resolveReferenceValue,
     resolveReferencePropertyValue,
@@ -1170,6 +1174,7 @@
     {onToggleCommentReaction}
     {onDeleteComment}
     {onUpdateCommentsConfig}
+    {focusedBlockId}
     {recurringTasksFor}
     {recurringWritableUserIds}
     {nextRecurringOccurrence}
@@ -1188,6 +1193,7 @@
     {linkOptions}
     {currentUserSummary}
     {userDirectory}
+    {groups}
     {referenceValues}
     {resolveReferenceValue}
     {resolveReferencePropertyValue}
@@ -1229,6 +1235,7 @@
             ariaLabel="Page text"
             referenceOptions={linkOptions}
             users={userDirectory}
+            {groups}
             currentUser={currentUserSummary}
             referenceValueResolver={resolveReferenceValue}
             referencePropertyValueResolver={resolveReferencePropertyValue}
@@ -1367,6 +1374,7 @@
           {linkOptions}
           {currentUserSummary}
           {userDirectory}
+          {groups}
           {referenceValues}
           {resolveReferenceValue}
           {resolveReferencePropertyValue}

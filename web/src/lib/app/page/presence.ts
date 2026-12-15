@@ -409,6 +409,7 @@ function nestedTargetSelector(
     | { kind: 'table-row' }
     | { kind: 'table-column' }
     | { kind: 'recurring-task' }
+    | { kind: 'comment' }
     | { kind: 'canvas-checklist-entry' }
     | { kind: 'canvas-table-row' }
     | { kind: 'canvas-table-column' }
@@ -426,6 +427,8 @@ function nestedTargetSelector(
       return `[data-table-column="${CSS.escape(resolved.columnId)}"], [data-column-id="${CSS.escape(resolved.columnId)}"]`
     case 'recurring-task':
       return `[data-task-id="${CSS.escape(resolved.taskId)}"]`
+    case 'comment':
+      return `[data-comment-id="${CSS.escape(resolved.commentId)}"]`
   }
 }
 
@@ -609,7 +612,8 @@ function restoreResolvedBlock(
     (resolved.kind === 'checklist-entry' ||
       resolved.kind === 'table-row' ||
       resolved.kind === 'table-column' ||
-      resolved.kind === 'recurring-task')
+      resolved.kind === 'recurring-task' ||
+      resolved.kind === 'comment')
   ) {
     const sectionEl = document.querySelector<HTMLElement>(
       `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,

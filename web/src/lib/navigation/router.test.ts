@@ -10,6 +10,7 @@ import {
   cacheRoute,
   invitationLink,
   invitationRouteHash,
+  notificationsRouteHash,
   parseRoute,
   readCachedRoute,
   routeHash,
@@ -57,6 +58,24 @@ describe('trash routes', () => {
       pageId: null,
       focus: null,
       trash: true,
+    })
+  })
+})
+
+describe('notifications routes', () => {
+  it('parses and formats the notifications page route', () => {
+    expect(notificationsRouteHash()).toBe('#/notifications')
+    expect(parseRoute('#/notifications')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      notifications: true,
+    })
+    expect(parseRoute('#/notifications/')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      notifications: true,
     })
   })
 })

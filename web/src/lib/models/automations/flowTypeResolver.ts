@@ -231,6 +231,15 @@ export function isTypeCompatible(
     )
   }
   if (
+    expected.type === 'list' &&
+    source.type !== 'list' &&
+    expected.item &&
+    expected.item.type !== 'any' &&
+    isTypeCompatible(source, expected.item)
+  ) {
+    return true
+  }
+  if (
     expected.type === 'string' &&
     (source.type === 'url' ||
       source.type === 'color' ||
@@ -746,7 +755,12 @@ export function hasWhenGatePort(
   values?: ExpressionValues,
 ): boolean {
   if (!node || node.parentLoopId) return false
-  if (node.kind === 'set' || node.kind === 'append' || node.kind === 'call') {
+  if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'call' ||
+    node.kind === 'notify'
+  ) {
     return true
   }
   if (node.kind === 'condition') return mode !== 'formula'
@@ -764,6 +778,7 @@ export function hasThenPort(
     node.kind === 'set' ||
     node.kind === 'append' ||
     node.kind === 'call' ||
+    node.kind === 'notify' ||
     isCausalOperationNode(node)
   ) {
     return true
@@ -781,6 +796,7 @@ export function hasActiveCausalityOut(
     node.kind === 'set' ||
     node.kind === 'append' ||
     node.kind === 'call' ||
+    node.kind === 'notify' ||
     isCausalOperationNode(node)
   ) {
     return true
@@ -882,6 +898,44 @@ export function incomingDataEdge(
 ): FlowEdge | undefined {
   return graph.edges.find(
     (e) => e.kind === 'data' && e.toNodeId === nodeId && e.toPortId === portId,
+  )
+}
+
+export function incomingDataEdges(
+  graph: FlowGraph,
+  nodeId: string,
+  portId: string,
+): FlowEdge[] {
+  return graph.edges.filter(
+    (e) => e.kind === 'data' && e.toNodeId === nodeId && e.toPortId === portId,
+  )
+}
+
+export function isMultiArityListPort(
+  node: FlowNode | undefined,
+  portId: string,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): boolean {
+  if (!node) return false
+  if (
+    (node.kind === 'transform' &&
+      (node.config.kind === 'filter_rows' ||
+        node.config.kind === 'column_aggregate' ||
+        node.config.kind === 'list_item') &&
+      portId === 'source') ||
+    (isLoopContainerNode(node) && portId === 'list') ||
+    ((node.kind === 'set' || node.kind === 'append') && portId === 'target')
+  ) {
+    return false
+  }
+  const expected = resolvePortExpectedType(node, portId, graph, values, catalog)
+  return Boolean(
+    expected &&
+      expected.type === 'list' &&
+      expected.item &&
+      expected.item.type !== 'any',
   )
 }
 
@@ -1119,12 +1173,26 @@ export function effectiveValueSourceSlot(
   nextVisited.add(node.id)
   const fields: Record<string, SlotValue> = {}
   for (const key of valueSourceFieldKeys(graph, node)) {
-    const edge = incomingDataEdge(graph, node.id, `field:${key}`)
+    const edges = incomingDataEdges(graph, node.id, `field:${key}`)
     const fallback = node.value.fields[key]
-    if (edge) {
-      const srcSlot = edgeSourceSlot(graph, edge, nextVisited)
+    if (edges.length === 1) {
+      const srcSlot = edgeSourceSlot(graph, edges[0], nextVisited)
       if (srcSlot) {
         fields[key] = srcSlot
+        continue
+      }
+    } else if (edges.length > 1) {
+      const items: SlotValue[] = []
+      for (const edge of edges) {
+        const srcSlot = edgeSourceSlot(graph, edge, nextVisited)
+        if (srcSlot) items.push(srcSlot)
+      }
+      if (items.length === 1) {
+        fields[key] = items[0]
+        continue
+      }
+      if (items.length > 1) {
+        fields[key] = { kind: 'list', items }
         continue
       }
     }
@@ -1657,10 +1725,18 @@ export function effectivePortSlot(
   portId: string,
   fallback: SlotValue | undefined,
 ): SlotValue {
-  const edge = incomingDataEdge(graph, nodeId, portId)
-  if (edge) {
-    const slot = edgeSourceSlot(graph, edge)
+  const edges = incomingDataEdges(graph, nodeId, portId)
+  if (edges.length === 1) {
+    const slot = edgeSourceSlot(graph, edges[0])
     if (slot) return slot
+  } else if (edges.length > 1) {
+    const items: SlotValue[] = []
+    for (const edge of edges) {
+      const slot = edgeSourceSlot(graph, edge)
+      if (slot) items.push(slot)
+    }
+    if (items.length === 1) return items[0]
+    if (items.length > 1) return { kind: 'list', items }
   }
   return fallback ?? { kind: 'empty' }
 }
@@ -1860,7 +1936,9 @@ export function resolveSlotValueType(
     case 'literal':
       return slot.valueType === 'date'
         ? { type: 'time' }
-        : { type: slot.valueType }
+        : slot.valueType === 'group'
+          ? { type: 'list', item: { type: 'user' } }
+          : { type: slot.valueType }
     case 'ref':
       return resolveValueRefType(slot.ref, graph, values, catalog, visited)
     case 'record': {
@@ -1870,6 +1948,28 @@ export function resolveSlotValueType(
         fields[k] = resolveSlotValueType(v, graph, values, catalog, visited)
       }
       return { type: 'record', fields }
+    }
+    case 'list': {
+      let common: DslType | null = null
+      for (const item of slot.items) {
+        if (item.kind === 'empty') continue
+        const raw = resolveSlotValueType(item, graph, values, catalog, visited)
+        const elem =
+          raw.type === 'list' ? (raw.item ?? { type: 'any' as const }) : raw
+        if (!common || common.type === 'any') {
+          common = elem
+        } else if (elem.type !== 'any' && common.type !== elem.type) {
+          if (
+            (common.type === 'integer' && elem.type === 'float') ||
+            (common.type === 'float' && elem.type === 'integer')
+          ) {
+            common = { type: 'float' }
+          } else {
+            common = { type: 'any' }
+          }
+        }
+      }
+      return { type: 'list', item: common ?? { type: 'any' } }
     }
     case 'conditional': {
       const t = resolveSlotValueType(
@@ -2093,14 +2193,20 @@ function computeTransformOutputType(
           key = `v_col_${row.keyColumn.replaceAll('-', '_')}`
         }
         if (!key) continue
-        const wiredEdge = nodeId
-          ? incomingDataEdge(graph, nodeId, `field:${row.id}`)
-          : undefined
-        if (wiredEdge) {
-          const slot = edgeSourceSlot(graph, wiredEdge)
-          fields[key] = slot
-            ? resolveSlotValueType(slot, graph, values, catalog, visited)
-            : { type: 'any' }
+        const wiredEdges = nodeId
+          ? incomingDataEdges(graph, nodeId, `field:${row.id}`)
+          : []
+        if (wiredEdges.length > 0 && nodeId) {
+          const slot = effectivePortSlot(
+            graph,
+            nodeId,
+            `field:${row.id}`,
+            undefined,
+          )
+          fields[key] =
+            slot.kind !== 'empty'
+              ? resolveSlotValueType(slot, graph, values, catalog, visited)
+              : { type: 'any' }
         } else if (row.fromColumn) {
           fields[key] = fieldTypeOnListOrRecord(
             sourceType,
@@ -2617,6 +2723,17 @@ export function resolvePortExpectedType(
       const fn = plugin?.functions.find((f) => f.name === node.functionName)
       return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
     }
+    case 'notify':
+      if (
+        portId === 'title' ||
+        portId === 'body' ||
+        portId === 'action_label'
+      ) {
+        return { type: 'string' }
+      }
+      if (portId === 'recipient') return { type: 'list', item: { type: 'user' } }
+      if (portId === 'link') return { type: 'reference' }
+      return null
     default:
       return null
   }
@@ -2657,6 +2774,7 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     node.kind === 'set' ||
     node.kind === 'append' ||
     node.kind === 'call' ||
+    node.kind === 'notify' ||
     isReferenceWriteGate(graph, node)
   ) {
     return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
@@ -2688,6 +2806,7 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
       cn.kind === 'set' ||
       cn.kind === 'append' ||
       cn.kind === 'call' ||
+      cn.kind === 'notify' ||
       isReferenceWriteGate(graph, cn)
     ) {
       for (const tid of reverseBoolTriggers(cn.id)) found.add(tid)
@@ -2955,7 +3074,9 @@ export function precedingCallNodes(
   } else if (
     node.kind === 'set' ||
     node.kind === 'append' ||
-    node.kind === 'call'
+    node.kind === 'call' ||
+    node.kind === 'notify' ||
+    isReferenceWriteGate(graph, node)
   ) {
     addAncestorsOf(node.id)
   } else if (node.kind === 'transform' || isLoopContainerNode(node)) {
@@ -2974,7 +3095,9 @@ export function precedingCallNodes(
         if (
           tn?.kind === 'set' ||
           tn?.kind === 'append' ||
-          tn?.kind === 'call'
+          tn?.kind === 'call' ||
+          tn?.kind === 'notify' ||
+          (tn && isReferenceWriteGate(graph, tn))
         ) {
           consumerActionIds.push(tn.id)
         } else if (tn?.kind === 'transform' || isLoopContainerNode(tn)) {
@@ -3470,6 +3593,10 @@ export function slotShortSummary(
     case 'clear':
       return 'empty (clear)'
     case 'literal':
+      if (slot.valueType === 'group') {
+        const name = String(slot.value).trim()
+        return name ? `@${name}` : '@group'
+      }
       return slot.valueType === 'string' || slot.valueType === 'url'
         ? `"${String(slot.value)}"`
         : String(slot.value)
@@ -3494,6 +3621,12 @@ export function slotShortSummary(
         .filter(([, v]) => v.kind !== 'empty')
         .map(([k, v]) => `${k}: ${slotShortSummary(v, values, graph)}`)
       return entries.length > 0 ? `{ ${entries.join(', ')} }` : '{ … }'
+    }
+    case 'list': {
+      const items = slot.items
+        .filter((v) => v.kind !== 'empty')
+        .map((v) => slotShortSummary(v, values, graph))
+      return items.length > 0 ? `[${items.join(', ')}]` : '[ … ]'
     }
     case 'conditional':
       return 'If / Else value'

@@ -25,6 +25,7 @@ export type TraceStepKind =
   | 'call'
   | 'for_each'
   | 'invoke'
+  | 'notify'
   | 'write'
 
 export type TraceStepStatus = 'ok' | 'skipped' | 'error'
@@ -118,6 +119,7 @@ const VALID_STEP_KINDS = new Set<TraceStepKind>([
   'call',
   'for_each',
   'invoke',
+  'notify',
   'write',
 ])
 const VALID_STEP_STATUSES = new Set<TraceStepStatus>(['ok', 'skipped', 'error'])

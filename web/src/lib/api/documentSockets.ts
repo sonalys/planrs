@@ -160,7 +160,7 @@ async function write(
     if (!addsNothing(reconciledCommenters)) {
       pageSocket.sendUpdate(reconciledCommenters)
     }
-    reportAutomationRuns(document.takeAutomationRuns())
+    reportAutomationRuns(id, document.takeAutomationRuns())
     reportLocalChanges(id, document.takeLocalChanges())
     if (barrierSection) await pageSocket.requestSection(barrierSection)
   } catch (error) {

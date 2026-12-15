@@ -10,7 +10,11 @@ import {
   REDACTED_REASON,
   REDACTED_REFERENCE,
 } from '@/lib/models/page/references'
-import type { MentionUser } from '@/lib/models/workspace/users'
+import {
+  groupNameFromMentionId,
+  isSelfOrMemberGroupMention,
+  type MentionUser,
+} from '@/lib/models/workspace/users'
 import { DocumentReferenceNode, UserMentionNode } from './editorSchema'
 import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from './offlinePlaceholder'
 import {
@@ -47,6 +51,7 @@ export interface DocumentReferenceExtensionHost {
 
 export interface UserMentionExtensionHost {
   getUsers: () => MentionUser[]
+  getCurrentUser?: () => MentionUser | null
 }
 
 export function hideReferenceTooltips(): void {
@@ -431,10 +436,25 @@ export function createUserMentionExtension(host: UserMentionExtensionHost) {
               : ''
           const label =
             typeof current.attrs.label === 'string' ? current.attrs.label : ''
-          const username = host
-            .getUsers()
-            .find((user) => user.id === id)?.username
-          dom.textContent = `@${username || label || 'user'}`
+          const groupName = groupNameFromMentionId(id)
+          const users = host.getUsers()
+          const isSelf = isSelfOrMemberGroupMention(
+            id,
+            host.getCurrentUser?.() ?? null,
+            users,
+          )
+          if (groupName) {
+            dom.className = isSelf
+              ? 'user-mention group-mention user-mention-self'
+              : 'user-mention group-mention'
+            dom.textContent = `@${groupName}`
+          } else {
+            dom.className = isSelf
+              ? 'user-mention user-mention-self'
+              : 'user-mention'
+            const username = users.find((user) => user.id === id)?.username
+            dom.textContent = `@${username || label || 'user'}`
+          }
           if (id === '') dom.removeAttribute('data-user-id')
           else dom.setAttribute('data-user-id', id)
         }
@@ -620,6 +640,7 @@ export function decorateUserMentionLabels(
   editor: Editor | null,
   ready: boolean,
   users: MentionUser[],
+  currentUser: MentionUser | null = null,
 ): void {
   if (!ready || !editor || !docHasNodeType(editor.state.doc, MENTION_NODE)) {
     return
@@ -629,6 +650,16 @@ export function decorateUserMentionLabels(
   )) {
     const id = element.getAttribute('data-user-id') ?? ''
     if (id === '') continue
+    const isSelf = isSelfOrMemberGroupMention(id, currentUser, users)
+    element.classList.toggle('user-mention-self', isSelf)
+    const groupName = groupNameFromMentionId(id)
+    if (groupName) {
+      element.classList.add('group-mention')
+      const nextText = `@${groupName}`
+      if (element.textContent !== nextText) element.textContent = nextText
+      continue
+    }
+    element.classList.remove('group-mention')
     const username = users.find((user) => user.id === id)?.username
     if (username) {
       const nextText = `@${username}`

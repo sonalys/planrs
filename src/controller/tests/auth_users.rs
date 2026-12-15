@@ -160,7 +160,7 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let admin: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(admin["username"], "admin");
-    assert_eq!(admin["groups"], json!(["admin"]));
+    assert_eq!(admin["groups"], json!(["admin", "member"]));
 
     let users = state
         .dependencies
@@ -169,7 +169,10 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
         .await
         .unwrap();
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0].groups, vec!["admin".to_string()]);
+    assert_eq!(
+        users[0].groups,
+        vec!["admin".to_string(), "member".to_string()]
+    );
     let documents = state
         .dependencies
         .document_repository
@@ -263,7 +266,10 @@ async fn concurrent_setup_creates_exactly_one_admin() {
         .await
         .unwrap();
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0].groups, vec!["admin".to_string()]);
+    assert_eq!(
+        users[0].groups,
+        vec!["admin".to_string(), "member".to_string()]
+    );
 }
 #[tokio::test]
 async fn invitations_create_members_and_can_be_cancelled() {

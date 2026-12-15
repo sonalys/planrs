@@ -850,6 +850,10 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
         if (act.elseActions) walk(act.elseActions)
       } else if (act.kind === 'invoke') {
         expect(act.function).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      } else if (act.kind === 'notify') {
+        assertCanonicalWasmXml(act.title)
+        if (act.body) assertCanonicalWasmXml(act.body)
+        if (act.recipient) assertCanonicalWasmXml(act.recipient)
       } else {
         assertCanonicalWasmXml(act.value)
       }

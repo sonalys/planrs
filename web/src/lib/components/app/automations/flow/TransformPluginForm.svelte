@@ -18,7 +18,7 @@
   import { edgeEndLabel } from "./flowCanvasPresentation";
   import {
     type QueryPluginOption,
-    resolveWiredTransformPort,
+    resolveWiredTransformPorts,
   } from "./transformFormHelpers";
 
   type PluginQueryConfig = Extract<TransformConfig, { kind: "plugin_query" }>;
@@ -231,12 +231,17 @@
 
 {#if activeFn}
   {#each activeFn.params as param, paramIdx (param.name)}
-    {@const wiredArg = resolveWiredTransformPort(
+    {@const wiredArg = resolveWiredTransformPorts(
       graph,
       nodeId,
       `arg:${paramIdx}`,
       values,
       catalog,
+    )}
+    {@const allowMultipleArg = Boolean(
+      param.type.type === "list" &&
+        param.type.item &&
+        param.type.item.type !== "any",
     )}
     <WiredPortField
       label={param.name}
@@ -244,9 +249,8 @@
       portLabel={param.name}
       wired={wiredArg}
       expectedType={param.type}
-      incompatible={Boolean(
-        wiredArg && !isTypeCompatible(wiredArg.type, param.type),
-      )}
+      multiple={allowMultipleArg}
+      isItemIncompatible={(item) => !isTypeCompatible(item.type, param.type)}
       {disabled}
       {onselectnode}
       {ondisconnect}

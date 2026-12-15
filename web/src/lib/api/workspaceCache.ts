@@ -13,6 +13,11 @@ import type {
 } from '@/lib/models/automations/automations'
 import type { ThemeCatalog, UserAppearance } from '@/lib/models/theme/schema'
 import type {
+  NotificationPage,
+  NotificationReadCursor,
+  UserNotification,
+} from '@/lib/models/workspace/notifications'
+import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
@@ -44,7 +49,11 @@ import {
   cacheJson,
   isUnsyncedDocument,
   listQueuedBlobUploads,
+  cacheNotificationCursor,
   queueAppearancePatch,
+  queueNotificationCursor,
+  readCachedNotificationCursor,
+  readCachedServerNotifications,
   queueDocumentMutation,
   queueFavorites,
   queuePropertyPatch,
@@ -248,6 +257,14 @@ export interface WorkspaceSocket {
   setMyFavorites(items: readonly UserFavoriteInput[]): Promise<UserFavorite[]>
   myViewPreferences(): Promise<UserViewPreference[]>
   setMyViewPreference(input: UserViewPreference): Promise<UserViewPreference>
+  myNotifications(
+    before?: string | null,
+    limit?: number,
+  ): Promise<NotificationPage>
+  setMyNotificationReadCursor(
+    cursor: NotificationReadCursor,
+  ): Promise<NotificationReadCursor>
+  markMyNotificationRead(id: string): Promise<UserNotification | null>
   folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]>
   folderPropertySchema(folderKey: string): Promise<ResolvedFolderPropertySchema>
   setFolderPropertySchema(
@@ -1247,6 +1264,25 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     } catch {
       return { ...input }
     }
+  }
+
+  async myNotifications(): Promise<NotificationPage> {
+    return {
+      items: readCachedServerNotifications(),
+      next_cursor: null,
+      read_cursor: readCachedNotificationCursor(),
+    }
+  }
+
+  async setMyNotificationReadCursor(
+    cursor: NotificationReadCursor,
+  ): Promise<NotificationReadCursor> {
+    const entry = queueNotificationCursor(cursor)
+    return cacheNotificationCursor(entry.cursor) ?? entry.cursor
+  }
+
+  async markMyNotificationRead(_id: string): Promise<UserNotification | null> {
+    return null
   }
 
   async folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {

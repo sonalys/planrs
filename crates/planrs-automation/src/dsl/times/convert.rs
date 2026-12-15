@@ -104,6 +104,11 @@ pub(crate) fn to_plugin(value: &Dynamic, ty: &Type) -> Result<Value, String> {
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array);
     }
+    if let Type::List { item: Some(item) } = ty
+        && !matches!(item.as_ref(), Type::Any)
+    {
+        return Ok(Value::Array(vec![to_plugin(value, item)?]));
+    }
     if let Ok(entries) = value.as_map_ref() {
         let fields = match ty {
             Type::Record { fields } => Some(fields),

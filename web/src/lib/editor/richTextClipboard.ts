@@ -5,6 +5,11 @@ import type {
   Schema,
 } from '@tiptap/pm/model'
 import {
+  groupMentionId,
+  groupNameFromMentionId,
+  MEMBER_GROUP,
+} from '@/lib/models/workspace/users'
+import {
   BREAK_NODE,
   CODE_MARK,
   HEADING_NODE,
@@ -44,7 +49,9 @@ export function clipboardTextFromSlice(
           typeof node.attrs.label === 'string' ? node.attrs.label : ''
         const user = node.attrs[MENTION_USER_ATTR]
         const userId = typeof user === 'string' ? user : ''
-        const name = resolveMention?.(userId, label) || label || 'user'
+        const groupName = groupNameFromMentionId(userId)
+        const name =
+          groupName || resolveMention?.(userId, label) || label || 'user'
         return `@${name}`
       }
       if (node.type.name === BREAK_NODE) return '\n'
@@ -56,15 +63,27 @@ export function clipboardTextFromSlice(
 export function mentionifySlice(
   slice: Slice,
   users: readonly ClipboardMentionUser[],
+  groups: readonly { name: string }[] = [],
 ): Slice | null {
   const schema = slice.content.firstChild?.type.schema
   const mentionType = schema?.nodes[MENTION_NODE]
-  if (!schema || !mentionType || users.length === 0) return null
+  if (!schema || !mentionType || (users.length === 0 && groups.length === 0)) {
+    return null
+  }
 
-  const byName = new Map<string, ClipboardMentionUser>()
+  const byName = new Map<string, { id: string; label: string }>()
+  for (const group of groups) {
+    const name = group.name.trim().toLowerCase()
+    if (name !== '') byName.set(name, { id: groupMentionId(name), label: name })
+    if (name === MEMBER_GROUP) {
+      byName.set('all', { id: groupMentionId(MEMBER_GROUP), label: MEMBER_GROUP })
+    }
+  }
   for (const user of users) {
     const name = user.username.trim()
-    if (name !== '') byName.set(name.toLowerCase(), user)
+    if (name !== '') {
+      byName.set(name.toLowerCase(), { id: user.id, label: user.username })
+    }
   }
   if (byName.size === 0) return null
 
@@ -78,16 +97,16 @@ export function mentionifySlice(
     let matched = false
     for (const match of text.matchAll(/(?<![\p{L}\p{N}._%+-])@([^\s@]+)/gu)) {
       const token = (match[1] ?? '').replace(/[.,;:!?)\]}"']+$/u, '')
-      const user = byName.get(token.toLowerCase())
-      if (!user) continue
+      const target = byName.get(token.toLowerCase())
+      if (!target) continue
       const start = match.index ?? 0
       if (start > cursor) {
         parts.push(schema.text(text.slice(cursor, start), node.marks))
       }
       parts.push(
         mentionType.create({
-          [MENTION_USER_ATTR]: user.id,
-          label: user.username,
+          [MENTION_USER_ATTR]: target.id,
+          label: target.label,
         }),
       )
       cursor = start + 1 + token.length

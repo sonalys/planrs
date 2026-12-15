@@ -21,6 +21,13 @@ import type {
   ThemeSelection,
   UserAppearance,
 } from '@/lib/models/theme/schema'
+import {
+  type NotificationPage,
+  type NotificationReadCursor,
+  parseReadCursor,
+  parseServerNotification,
+  type UserNotification,
+} from '@/lib/models/workspace/notifications'
 import type {
   AccessGrant,
   AccessRelation,
@@ -1334,6 +1341,129 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       await workspaceCoreSetMyViewPreference(saved).catch(() => undefined)
     }
     return saved
+  }
+
+  async myNotifications(
+    before?: string | null,
+    limit?: number,
+  ): Promise<NotificationPage> {
+    const data = await graphqlRequest<{
+      myNotifications: {
+        items: Array<{
+          id: string
+          kind: string
+          title: string
+          body: string
+          actorId: string | null
+          documentId: string | null
+          actionJson: string
+          dedupKey: string | null
+          createdAt: string
+          readAt: string | null
+        }>
+        nextCursor: string | null
+        readCursor: {
+          readAt: string
+          notificationId: string | null
+        } | null
+      }
+    }>(
+      `query MyNotifications($before: String, $limit: Int) {
+        myNotifications(before: $before, limit: $limit) {
+          items {
+            id
+            kind
+            title
+            body
+            actorId
+            documentId
+            actionJson
+            dedupKey
+            createdAt
+            readAt
+          }
+          nextCursor
+          readCursor {
+            readAt
+            notificationId
+          }
+        }
+      }`,
+      {
+        before: before ?? null,
+        limit: limit ?? null,
+      },
+    )
+    const items: UserNotification[] = data.myNotifications.items
+      .map(parseServerNotification)
+      .filter((item): item is UserNotification => item !== null)
+    return {
+      items,
+      next_cursor: data.myNotifications.nextCursor ?? null,
+      read_cursor: parseReadCursor(data.myNotifications.readCursor),
+    }
+  }
+
+  async setMyNotificationReadCursor(
+    cursor: NotificationReadCursor,
+  ): Promise<NotificationReadCursor> {
+    const data = await graphqlRequest<{
+      setMyNotificationReadCursor: {
+        readAt: string
+        notificationId: string | null
+      }
+    }>(
+      `mutation SetMyNotificationReadCursor($readAt: String!, $notificationId: String) {
+        setMyNotificationReadCursor(readAt: $readAt, notificationId: $notificationId) {
+          readAt
+          notificationId
+        }
+      }`,
+      {
+        readAt: cursor.read_at,
+        notificationId: cursor.notification_id ?? null,
+      },
+    )
+    return (
+      parseReadCursor(data.setMyNotificationReadCursor) ?? {
+        read_at: cursor.read_at,
+        notification_id: cursor.notification_id ?? null,
+      }
+    )
+  }
+
+  async markMyNotificationRead(id: string): Promise<UserNotification | null> {
+    const data = await graphqlRequest<{
+      markMyNotificationRead: {
+        id: string
+        kind: string
+        title: string
+        body: string
+        actorId: string | null
+        documentId: string | null
+        actionJson: string
+        dedupKey: string | null
+        createdAt: string
+        readAt: string | null
+      } | null
+    }>(
+      `mutation MarkMyNotificationRead($id: String!) {
+        markMyNotificationRead(id: $id) {
+          id
+          kind
+          title
+          body
+          actorId
+          documentId
+          actionJson
+          dedupKey
+          createdAt
+          readAt
+        }
+      }`,
+      { id },
+    )
+    return parseServerNotification(data.markMyNotificationRead)
   }
 
   async folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {

@@ -1092,7 +1092,7 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    assert_eq!(ada.groups, ["engineering"]);
+    assert_eq!(ada.groups, ["engineering", "member"]);
     assert_eq!(ada.profile.first_name.as_deref(), Some("Ada"));
     harness
         .sign_in_with(
@@ -1113,7 +1113,10 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
         )
         .await
         .assert_refused("provider");
-    assert_eq!(harness.user("ada").await.unwrap().groups, ["engineering"]);
+    assert_eq!(
+        harness.user("ada").await.unwrap().groups,
+        ["engineering", "member"]
+    );
     harness
         .provider
         .publish_userinfo
@@ -1148,7 +1151,7 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    assert_eq!(ada.groups, ["design", "engineering"]);
+    assert_eq!(ada.groups, ["design", "engineering", "member"]);
     let groups = harness.groups().await;
     assert!(groups.contains(&"engineering".to_string()));
     assert!(groups.contains(&"design".to_string()));
@@ -1166,7 +1169,7 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
         .assert_signed_in();
     assert_eq!(
         harness.user("ada").await.unwrap().groups,
-        ["admin", "engineering"]
+        ["admin", "engineering", "member"]
     );
     assert!(matches!(
         revoked.try_recv(),
@@ -1181,7 +1184,10 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
         }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().groups, ["engineering"]);
+    assert_eq!(
+        harness.user("ada").await.unwrap().groups,
+        ["engineering", "member"]
+    );
     harness
         .sign_in(json!({ "sub": "ada-1", "preferred_username": "ada", "groups": [] }))
         .await
@@ -1225,7 +1231,7 @@ async fn without_group_sync_groups_are_left_alone() {
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    assert_eq!(ada.groups, ["guest"]);
+    assert_eq!(ada.groups, ["guest", "member"]);
     assert!(harness.groups().await.contains(&"guest".to_string()));
     harness
         .users
@@ -1334,7 +1340,7 @@ async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace(
 
     let users = harness.users.list_users().await.unwrap();
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0].groups, ["admin"]);
+    assert_eq!(users[0].groups, ["admin", "member"]);
     assert!(harness.onboarding.is_onboarding_complete().await.unwrap());
     assert_eq!(
         harness
@@ -1357,7 +1363,7 @@ async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace(
         .assert_signed_in();
     let me = harness.me(&session).await;
     assert_eq!(me["username"], winner);
-    assert_eq!(me["groups"], json!(["admin"]));
+    assert_eq!(me["groups"], json!(["admin", "member"]));
 }
 
 fn pending_with(cookie: &str, change: impl FnOnce(&mut Value)) -> String {
@@ -1607,7 +1613,7 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
         .assert_signed_in();
     assert_eq!(
         harness.me(&session).await["groups"],
-        json!(["admin", "engineering"])
+        json!(["admin", "engineering", "member"])
     );
     assert!(can_admin(&session).await);
     assert!(can_read(&session, workspace_doc).await);
@@ -1624,7 +1630,10 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
         }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.me(&session).await["groups"], json!(["design"]));
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["design", "member"])
+    );
     assert!(!can_admin(&session).await);
     assert!(!can_write(&session, workspace_doc).await.0);
     assert!(!can_write(&session, eng_doc).await.0);
@@ -1651,7 +1660,7 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         .assert_signed_in();
     assert_eq!(
         harness.me(&session).await["groups"],
-        json!(["admin", "design", "engineering"])
+        json!(["admin", "design", "engineering", "member"])
     );
     let groups = harness.groups().await;
     assert!(groups.contains(&"design".to_string()));
@@ -1678,7 +1687,7 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         .assert_signed_in();
     assert_eq!(
         harness.me(&session).await["groups"],
-        json!(["admin", "design", "engineering"])
+        json!(["admin", "design", "engineering", "member"])
     );
     let empty_claim = Harness::start(&[
         ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
@@ -1694,7 +1703,10 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         }))
         .await
         .assert_signed_in();
-    assert_eq!(empty_claim.me(&session).await["groups"], json!(["admin"]));
+    assert_eq!(
+        empty_claim.me(&session).await["groups"],
+        json!(["admin", "member"])
+    );
     assert!(!empty_claim.groups().await.contains(&"guest".to_string()));
     let sync_off = Harness::start(&[
         ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
@@ -1709,7 +1721,10 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         }))
         .await
         .assert_signed_in();
-    assert_eq!(sync_off.me(&session).await["groups"], json!(["admin"]));
+    assert_eq!(
+        sync_off.me(&session).await["groups"],
+        json!(["admin", "member"])
+    );
     assert!(!sync_off.groups().await.contains(&"engineering".to_string()));
 }
 #[tokio::test]
@@ -1752,7 +1767,7 @@ async fn concurrent_initial_sso_setup_does_not_create_groups_for_unauthorized_lo
     } else {
         ("beta", "alpha")
     };
-    assert_eq!(me["groups"], json!(["admin", expected_group]));
+    assert_eq!(me["groups"], json!(["admin", expected_group, "member"]));
     let groups = harness.groups().await;
     assert!(groups.contains(&expected_group.to_string()));
     assert!(!groups.contains(&loser_group.to_string()));
@@ -1774,7 +1789,7 @@ async fn group_sync_skips_redundant_writes_for_hyphenated_and_underscored_groups
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    assert_eq!(ada.groups, ["eng-ops", "eng_lead", "engineering"]);
+    assert_eq!(ada.groups, ["eng-ops", "eng_lead", "engineering", "member"]);
 
     let (logs, _guard) = CapturedLogs::start();
     let mut quiet =

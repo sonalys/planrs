@@ -24,19 +24,21 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DEFAULT_SNIPPET_MAX_CHARS, DEFAULT_UPLOADED_BLOBS_LIMIT,
     DeleteRelationInput, DocumentQuery, DocumentQueryCursor, DocumentSearchHit,
-    DocumentSearchQuery, DocumentSummary as ApiDocumentSummary, DocumentsQuery,
-    MAX_UPLOADED_BLOBS_LIMIT, Page as ApiPage, QueryOrdering, SetRelationInput,
+    DocumentSearchQuery, DocumentSearchScore, DocumentSummary as ApiDocumentSummary,
+    DocumentsQuery, MAX_UPLOADED_BLOBS_LIMIT, Page as ApiPage, ParsedSearchQuery, QueryOrdering,
+    SearchTagKind, SearchableDocument, SearchableUser, SetRelationInput,
     UploadedBlobSummary as ApiUploadedBlobSummary, UploadedBlobsQuery,
     UserActivityEntry as ApiUserActivityEntry, UserCommentEntry as ApiUserCommentEntry,
     UserMentionEntry as ApiUserMentionEntry, UserPageQuery, WorkspaceBackend, WorkspaceError,
-    clamp_document_search_limit, cursor_for_document, extract_search_snippet, format_blob_cursor,
+    clamp_document_search_limit, collect_search_markers, cursor_for_document,
+    expand_search_query_tags, extract_search_snippet_resolved, format_blob_cursor,
     parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens, parse_document_search_query,
     score_document_search,
 };
 use planrs_plugins::secrets::Sealed;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const DEFAULT_PAGE_SIZE: u32 = 50;
 
@@ -498,6 +500,144 @@ impl ServerWorkspaceBackend<'_> {
             affected_document,
         })
     }
+    async fn expand_search_query(
+        &self,
+        parsed: &mut ParsedSearchQuery,
+        relations: &[crate::auth::AccessRelation],
+    ) -> Result<HashMap<UserId, String>, WorkspaceError> {
+        let (users, groups) = if self.principal.is_public() {
+            (Vec::new(), Vec::new())
+        } else {
+            let users = self
+                .state
+                .dependencies
+                .user_repository
+                .list_users()
+                .await
+                .map_err(workspace_backend_error)?;
+            let groups = self
+                .state
+                .dependencies
+                .user_repository
+                .list_groups()
+                .await
+                .map_err(workspace_backend_error)?;
+            (users, groups)
+        };
+
+        let mut readable_doc_titles: Vec<(DocumentId, String)> = Vec::new();
+        let has_ref_tags = parsed
+            .tags
+            .iter()
+            .any(|tag| tag.kind == SearchTagKind::Reference);
+        if has_ref_tags {
+            let mut explicit_ids: Vec<DocumentId> = Vec::new();
+            let mut candidate_summaries: Vec<DocumentSummary> = Vec::new();
+            let mut seen_candidate_ids: HashSet<DocumentId> = HashSet::new();
+            for tag in &parsed.tags {
+                if tag.kind != SearchTagKind::Reference {
+                    continue;
+                }
+                let explicit = tag
+                    .term
+                    .strip_prefix("d:")
+                    .and_then(|raw| DocumentId::parse(raw).ok())
+                    .or_else(|| DocumentId::parse(&tag.term).ok());
+                if let Some(did) = explicit {
+                    if seen_candidate_ids.insert(did) {
+                        explicit_ids.push(did);
+                    }
+                    continue;
+                }
+                if let Ok(Some(ref_query)) = parse_document_search_query(Some(&tag.term)) {
+                    let found = self
+                        .state
+                        .dependencies
+                        .document_repository
+                        .search_documents(&RepoDocumentSearchQuery {
+                            query: ref_query.clone(),
+                            folder: None,
+                            include_subfolders: true,
+                            exclude_ids: Vec::new(),
+                            limit: 50,
+                        })
+                        .await
+                        .map_err(workspace_backend_error)?;
+                    for candidate in found {
+                        if score_document_search(&ref_query, &candidate.title_text, "").is_some()
+                            && seen_candidate_ids.insert(candidate.document.id)
+                        {
+                            candidate_summaries.push(candidate.document);
+                        }
+                    }
+                }
+            }
+            if !explicit_ids.is_empty() {
+                let explicit_summaries = self
+                    .state
+                    .dependencies
+                    .document_repository
+                    .get_document_summaries(&explicit_ids)
+                    .await
+                    .map_err(workspace_backend_error)?;
+                candidate_summaries.extend(
+                    explicit_summaries
+                        .into_iter()
+                        .filter(|doc| doc.deleted_at.is_none()),
+                );
+            }
+            if !candidate_summaries.is_empty() {
+                let readable = filter_readable_documents_with_relations(
+                    self.state,
+                    self.principal,
+                    relations,
+                    candidate_summaries,
+                )
+                .await
+                .map_err(workspace_backend_error)?;
+                for doc in readable {
+                    let title = doc
+                        .properties
+                        .get("title")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    readable_doc_titles.push((doc.id, title));
+                }
+            }
+        }
+
+        let searchable_users: Vec<SearchableUser<'_>> = users
+            .iter()
+            .map(|user| SearchableUser {
+                id: user.id,
+                username: &user.username,
+                first_name: user.profile.first_name.as_deref(),
+                last_name: user.profile.last_name.as_deref(),
+                groups: &user.groups,
+            })
+            .collect();
+        let group_names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        let searchable_docs: Vec<SearchableDocument<'_>> = readable_doc_titles
+            .iter()
+            .map(|(id, title)| SearchableDocument {
+                id: *id,
+                title: title.as_str(),
+            })
+            .collect();
+        expand_search_query_tags(
+            parsed,
+            &searchable_users,
+            &group_names,
+            &searchable_docs,
+            self.principal.subject_id.user_id(),
+        );
+        let user_names = users
+            .into_iter()
+            .map(|user| (user.id, user.username))
+            .collect();
+        Ok(user_names)
+    }
 }
 
 #[async_trait::async_trait]
@@ -578,7 +718,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         if let Some(filter) = &query.filter {
             filter.validate().map_err(|msg| workspace_invalid(&msg))?;
         }
-        let parsed_search =
+        let mut parsed_search =
             parse_document_search_query(query.search.as_deref()).map_err(workspace_invalid)?;
         let ordering = QueryOrdering::resolve(query.group_by, query.sort_by, query.sort_dir);
         let cursor_aad_scope = query_cursor_scope_aad(
@@ -616,6 +756,15 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
                 items: Vec::new(),
                 next_cursor: None,
             });
+        }
+        if let Some(search) = parsed_search.as_mut() {
+            let _ = self.expand_search_query(search, &relations).await?;
+            if search.has_unresolvable_tag() {
+                return Ok(ApiPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                });
+            }
         }
         let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, 200);
         let mut scan = PageScan::new_with_min_batch(limit, cursor, 100);
@@ -683,7 +832,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         &self,
         query: DocumentSearchQuery,
     ) -> Result<Vec<DocumentSearchHit>, WorkspaceError> {
-        let Some(parsed) =
+        let Some(mut parsed) =
             parse_document_search_query(Some(&query.query)).map_err(workspace_invalid)?
         else {
             return Ok(Vec::new());
@@ -707,6 +856,10 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         if !has_positive_read {
             return Ok(Vec::new());
         }
+        let user_names = self.expand_search_query(&mut parsed, &relations).await?;
+        if parsed.has_unresolvable_tag() {
+            return Ok(Vec::new());
+        }
 
         let limit = usize::try_from(clamp_document_search_limit(
             query.limit.and_then(|value| i32::try_from(value).ok()),
@@ -714,7 +867,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         .unwrap_or(20);
         let batch_limit = i64::try_from((limit.saturating_mul(4)).clamp(100, 300)).unwrap_or(200);
         let mut seen_ids: Vec<DocumentId> = Vec::new();
-        let mut hits: Vec<(chrono::DateTime<chrono::Utc>, DocumentSearchHit)> = Vec::new();
+        let mut matched: Vec<(DocumentSummary, String, DocumentSearchScore)> = Vec::new();
 
         for _ in 0..5 {
             let candidates = self
@@ -759,43 +912,96 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
                 else {
                     continue;
                 };
-                let snippet = scored
-                    .matched_in_content
-                    .then(|| {
-                        extract_search_snippet(
-                            &candidate.body_text,
-                            &parsed,
-                            DEFAULT_SNIPPET_MAX_CHARS,
-                        )
-                    })
-                    .flatten();
-                let updated_at = candidate.document.updated_at;
-                hits.push((
-                    updated_at,
-                    DocumentSearchHit {
-                        document: api_document_summary(candidate.document),
-                        snippet,
-                        matched_in_title: scored.matched_in_title,
-                        matched_in_content: scored.matched_in_content,
-                        score: scored.score,
-                    },
-                ));
+                matched.push((candidate.document, candidate.body_text, scored));
             }
-            if hits.len() >= limit || i64::try_from(fetched).unwrap_or(0) < batch_limit {
+            if matched.len() >= limit || i64::try_from(fetched).unwrap_or(0) < batch_limit {
                 break;
             }
         }
 
-        hits.sort_by(|left, right| {
+        matched.sort_by(|left, right| {
             right
-                .1
+                .2
                 .score
-                .cmp(&left.1.score)
-                .then_with(|| right.0.cmp(&left.0))
-                .then_with(|| right.1.document.id.cmp(&left.1.document.id))
+                .cmp(&left.2.score)
+                .then_with(|| right.0.updated_at.cmp(&left.0.updated_at))
+                .then_with(|| right.0.id.cmp(&left.0.id))
         });
-        hits.truncate(limit);
-        Ok(hits.into_iter().map(|(_, hit)| hit).collect())
+        matched.truncate(limit);
+
+        let mut snippet_doc_ids: Vec<DocumentId> = Vec::new();
+        let mut seen_snippet_docs: HashSet<DocumentId> = HashSet::new();
+        for (_, body_text, scored) in &matched {
+            if !scored.matched_in_content {
+                continue;
+            }
+            let (_, doc_ids) = collect_search_markers(body_text);
+            for did in doc_ids {
+                if seen_snippet_docs.insert(did) {
+                    snippet_doc_ids.push(did);
+                }
+            }
+        }
+        let mut doc_titles: HashMap<DocumentId, String> = HashMap::new();
+        if !snippet_doc_ids.is_empty() {
+            let summaries = self
+                .state
+                .dependencies
+                .document_repository
+                .get_document_summaries(&snippet_doc_ids)
+                .await
+                .map_err(workspace_backend_error)?;
+            let active: Vec<DocumentSummary> = summaries
+                .into_iter()
+                .filter(|doc| doc.deleted_at.is_none())
+                .collect();
+            if !active.is_empty() {
+                let readable = filter_readable_documents_with_relations(
+                    self.state,
+                    self.principal,
+                    &relations,
+                    active,
+                )
+                .await
+                .map_err(workspace_backend_error)?;
+                for doc in readable {
+                    if let Some(title) = doc
+                        .properties
+                        .get("title")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                    {
+                        doc_titles.insert(doc.id, title.to_owned());
+                    }
+                }
+            }
+        }
+
+        Ok(matched
+            .into_iter()
+            .map(|(document, body_text, scored)| {
+                let snippet = scored
+                    .matched_in_content
+                    .then(|| {
+                        extract_search_snippet_resolved(
+                            &body_text,
+                            &parsed,
+                            DEFAULT_SNIPPET_MAX_CHARS,
+                            |uid| user_names.get(&uid).cloned(),
+                            |did| doc_titles.get(&did).cloned(),
+                        )
+                    })
+                    .flatten();
+                DocumentSearchHit {
+                    document: api_document_summary(document),
+                    snippet,
+                    matched_in_title: scored.matched_in_title,
+                    matched_in_content: scored.matched_in_content,
+                    score: scored.score,
+                }
+            })
+            .collect())
     }
 
     async fn document(&self, id: DocumentId) -> Result<Option<ApiDocumentSummary>, WorkspaceError> {

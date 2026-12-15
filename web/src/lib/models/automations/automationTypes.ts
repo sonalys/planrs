@@ -262,18 +262,34 @@ export interface AutomationReport {
   unread?: 'newer' | 'damaged'
 }
 
+export interface EmittedNotification {
+  title: string
+  body?: string
+  recipients?: string[]
+  document_id?: string | null
+  block_id?: string | null
+  property?: string | null
+  action_label?: string | null
+}
+
 export interface RuleRun {
   rule: number
 
   skipped?: number
   writes: unknown[]
+  notifications?: EmittedNotification[]
 }
 
-type AutomationRun = { automation: string; name: string } & (
+export type AutomationRun = { automation: string; name: string } & (
   | { result: 'ran'; changed: string[] }
   | { result: 'skipped'; condition: number }
   | { result: 'failed'; message: string }
-  | { result: 'rules'; rules: RuleRun[]; changed: string[] }
+  | {
+      result: 'rules'
+      rules: RuleRun[]
+      changed: string[]
+      notifications?: EmittedNotification[]
+    }
 )
 
 export interface AutomationServerStatus {

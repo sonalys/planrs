@@ -64,6 +64,21 @@ export const navigationIcons = {
       { type: 'circle', cx: 8, cy: 8, r: 2.2 },
     ],
   },
+  bell: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M12.5 10.5h-9c.8-.8 1.25-1.8 1.25-3.25a3.25 3.25 0 0 1 6.5 0c0 1.45.45 2.45 1.25 3.25Z',
+      },
+      { type: 'path', d: 'M6.6 12.75a1.5 1.5 0 0 0 2.8 0' },
+    ],
+  },
   'log-out': {
     viewBox: '0 0 16 16',
     width: 16,

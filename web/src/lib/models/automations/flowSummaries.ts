@@ -343,5 +343,12 @@ export function nodeSummary(
         return 'Pick a plugin command'
       }
       return `${pluginDisplayName(node.pluginInstallationId, catalog)}.${node.functionName}(…)${node.as ? ` → ${node.as}` : ''}`
+    case 'notify': {
+      const titleSlot = graph
+        ? effectivePortSlot(graph, node.id, 'title', node.title)
+        : node.title
+      if (titleSlot.kind === 'empty') return 'Set notification title'
+      return `Notify: ${slotShortSummary(titleSlot, values, graph)}`
+    }
   }
 }

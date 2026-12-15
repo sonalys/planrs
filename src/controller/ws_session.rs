@@ -9,12 +9,13 @@ pub(super) use self::writes::{
     evaluate_access_relations, persist_update, process_ws_message, write_check_batch,
 };
 
-use self::subscribe::spawn_access_task;
+use self::subscribe::{spawn_access_task, spawn_notifications_task};
 use self::writes::handle_ws_command;
 use super::access::{AccessPrincipal, effective_relations};
 use super::error::HandlerError;
 use super::events::{
-    HubEvent, access_subject_key, release_all_awareness, release_awareness, subscribe_access_events,
+    HubEvent, access_subject_key, release_all_awareness, release_awareness,
+    subscribe_access_events, subscribe_notifications,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
@@ -290,6 +291,10 @@ async fn run_websocket_session(
         access_events,
         events_tx.clone(),
     );
+    let notifications_task = actor_id.map(|user_id| {
+        let rx = subscribe_notifications(&state, user_id);
+        spawn_notifications_task(rx, events_tx.clone())
+    });
 
     let result: Result<(), HandlerError> = loop {
         tokio::select! {
@@ -356,6 +361,9 @@ async fn run_websocket_session(
         }
     };
     access_task.abort();
+    if let Some(task) = notifications_task {
+        task.abort();
+    }
     for subscription in subscriptions.values() {
         subscription.task.abort();
     }
@@ -433,6 +441,7 @@ pub(super) fn ws_event_span(
         HubEvent::Update { .. } | HubEvent::Awareness { .. } => return None,
         HubEvent::Resync { document_id, .. } => ("resync", Some(*document_id)),
         HubEvent::AccessChanged { document_id, .. } => ("access_changed", *document_id),
+        HubEvent::NotificationsChanged { .. } => ("notifications_changed", None),
         HubEvent::Revoked => ("revoked", None),
     };
     Some(tracing::info_span!(

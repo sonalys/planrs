@@ -55,6 +55,13 @@ import {
   type TaggedMembers,
   updateMentionsCache,
 } from './offlineMentionsStore'
+import {
+  mergeReadCursors,
+  type NotificationReadCursor,
+  parseReadCursor,
+  parseServerNotification,
+  type UserNotification,
+} from '@/lib/models/workspace/notifications'
 import { loadedCopy } from './pageDeclaration'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 
@@ -62,6 +69,13 @@ const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const APPEARANCE_PATCH_KEY = 'appearancePatch'
 const FAVORITES_OUTBOX_KEY = 'favoritesOutbox'
 const VIEW_PREFERENCES_OUTBOX_KEY = 'viewPreferencesOutbox'
+const NOTIFICATIONS_CACHE_KEY = 'notificationsCache'
+const OFFLINE_NOTIFICATIONS_KEY = 'offlineNotifications'
+const NOTIFICATION_READ_CURSOR_KEY = 'notificationReadCursor'
+const NOTIFICATION_READ_IDS_KEY = 'notificationReadIds'
+const NOTIFICATION_CURSOR_OUTBOX_KEY = 'notificationCursorOutbox'
+const MAX_CACHED_NOTIFICATIONS = 200
+const MAX_CACHED_NOTIFICATION_READ_IDS = 500
 
 const OFFLINE_RECENT_KEY = 'offlineRecent'
 const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
@@ -1404,6 +1418,138 @@ export function removeQueuedViewPreference(
 
 export function hasQueuedViewPreferences(): boolean {
   return Object.keys(readQueuedViewPreferences()).length > 0
+}
+
+export interface QueuedNotificationCursorEntry {
+  cursor: NotificationReadCursor
+  queuedAt: number
+  revision: number
+}
+
+let notificationCursorRevisionCounter = 0
+
+export function readCachedServerNotifications(): UserNotification[] {
+  const raw = readJson<unknown>(NOTIFICATIONS_CACHE_KEY, [])
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map(parseServerNotification)
+    .filter((item): item is UserNotification => item !== null)
+    .slice(0, MAX_CACHED_NOTIFICATIONS)
+}
+
+export function cacheServerNotifications(
+  items: readonly UserNotification[],
+): void {
+  cacheJson(NOTIFICATIONS_CACHE_KEY, items.slice(0, MAX_CACHED_NOTIFICATIONS))
+}
+
+export function readOfflineNotifications(): UserNotification[] {
+  const raw = readJson<unknown>(OFFLINE_NOTIFICATIONS_KEY, [])
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map(parseServerNotification)
+    .filter((item): item is UserNotification => item !== null)
+    .map((item) => ({ ...item, source: 'offline' as const }))
+    .slice(0, MAX_CACHED_NOTIFICATIONS)
+}
+
+export function cacheOfflineNotifications(
+  items: readonly UserNotification[],
+): void {
+  cacheJson(OFFLINE_NOTIFICATIONS_KEY, items.slice(0, MAX_CACHED_NOTIFICATIONS))
+}
+
+export function readCachedNotificationCursor(): NotificationReadCursor | null {
+  return parseReadCursor(readJson<unknown>(NOTIFICATION_READ_CURSOR_KEY, null))
+}
+
+export function readCachedNotificationReadIds(): string[] {
+  const raw = readJson<unknown>(NOTIFICATION_READ_IDS_KEY, [])
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is string => typeof item === 'string' && item !== '')
+    .slice(-MAX_CACHED_NOTIFICATION_READ_IDS)
+}
+
+export function cacheNotificationReadIds(ids: Iterable<string>): void {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    unique.push(id)
+  }
+  cacheJson(
+    NOTIFICATION_READ_IDS_KEY,
+    unique.slice(-MAX_CACHED_NOTIFICATION_READ_IDS),
+  )
+}
+
+export function cacheNotificationCursor(
+  cursor: NotificationReadCursor | null,
+): NotificationReadCursor | null {
+  if (!cursor) return readCachedNotificationCursor()
+  const merged = mergeReadCursors(readCachedNotificationCursor(), cursor)
+  if (merged) cacheJson(NOTIFICATION_READ_CURSOR_KEY, merged)
+  return merged
+}
+
+export function readQueuedNotificationCursor(): QueuedNotificationCursorEntry | null {
+  const stored = readJson<unknown>(NOTIFICATION_CURSOR_OUTBOX_KEY, null)
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return null
+  }
+  const record = stored as {
+    cursor?: unknown
+    queuedAt?: unknown
+    revision?: unknown
+  }
+  const cursor = parseReadCursor(record.cursor)
+  if (!cursor) return null
+  const queuedAt =
+    typeof record.queuedAt === 'number' && Number.isFinite(record.queuedAt)
+      ? record.queuedAt
+      : 0
+  const revision =
+    typeof record.revision === 'number' && Number.isFinite(record.revision)
+      ? record.revision
+      : queuedAt
+  return { cursor, queuedAt, revision }
+}
+
+export function queueNotificationCursor(
+  cursor: NotificationReadCursor,
+): QueuedNotificationCursorEntry {
+  const existing = readQueuedNotificationCursor()
+  const merged =
+    mergeReadCursors(existing?.cursor ?? null, cursor) ?? { ...cursor }
+  notificationCursorRevisionCounter =
+    Math.max(notificationCursorRevisionCounter, existing?.revision ?? 0) + 1
+  const entry: QueuedNotificationCursorEntry = {
+    cursor: merged,
+    queuedAt: Date.now(),
+    revision: notificationCursorRevisionCounter,
+  }
+  cacheNotificationCursor(merged)
+  cacheJson(NOTIFICATION_CURSOR_OUTBOX_KEY, entry)
+  notifyUnsentChange()
+  return entry
+}
+
+export function removeQueuedNotificationCursor(
+  expectedRevision?: number,
+): void {
+  const existing = readQueuedNotificationCursor()
+  if (!existing) return
+  if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+    return
+  }
+  removeJson(NOTIFICATION_CURSOR_OUTBOX_KEY)
+  notifyUnsentChange()
+}
+
+export function hasQueuedNotificationCursor(): boolean {
+  return readQueuedNotificationCursor() !== null
 }
 
 function clearDocumentStoreMemory(): void {

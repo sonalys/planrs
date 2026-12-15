@@ -147,9 +147,15 @@
     type SectionCommand,
     type SectionCommandId,
   } from "@/lib/models/page/sectionCommands";
-  import type { MentionUser } from "@/lib/models/workspace/users";
+  import {
+    groupMentionMembers,
+    groupNameFromMentionId,
+    type MentionGroup,
+    type MentionUser,
+  } from "@/lib/models/workspace/users";
   import { watchLongPress } from "@/lib/utils/longPress";
   import AlignmentMenu from "./AlignmentMenu.svelte";
+  import GroupMentionPopover from "./GroupMentionPopover.svelte";
   import LinkHoverPopup from "./LinkHoverPopup.svelte";
   import MentionPicker from "./MentionPicker.svelte";
   import SlashCommandMenu from "./SlashCommandMenu.svelte";
@@ -172,6 +178,7 @@
     collaboration?: CollaborationConfig | null;
     referenceOptions?: ReferenceDocumentOption[];
     users?: MentionUser[];
+    groups?: readonly MentionGroup[];
     currentUser?: MentionUser | null;
     onDocumentReferencePick?: (option: ReferenceDocumentOption) => void;
     onOpenReference?: (
@@ -291,6 +298,7 @@
     collaboration = null,
     referenceOptions = [],
     users = [],
+    groups = [],
     currentUser = null,
     onDocumentReferencePick,
     onOpenReference,
@@ -437,7 +445,15 @@
 
   const UserMention = createUserMentionExtension({
     getUsers: () => users,
+    getCurrentUser: () => currentUser,
   });
+  let activeGroupMention = $state<{
+    name: string;
+    anchor: HTMLElement;
+  } | null>(null);
+  const activeGroupMembers = $derived(
+    activeGroupMention ? groupMentionMembers(activeGroupMention.name, users) : [],
+  );
   const historyOwner = {};
   let historyUndoDepth = 0;
   let historyRedoDepth = 0;
@@ -544,6 +560,7 @@
     isLocked,
     getReferenceOptions: () => referenceOptions,
     getUsers: () => users,
+    getGroups: () => groups,
     getCurrentUser: () => currentUser,
     getSectionCommands: () => sectionCommands,
     getMentionPickerElement: () => mentionPickerElement,
@@ -563,6 +580,7 @@
     isReadOnly: () => readOnly,
     hasSectionContext: () => Boolean(sectionContext),
     getUsers: () => users,
+    getGroups: () => groups,
     flowSync,
     clearCommandUndo: () => pickers.clearCommandUndo(),
     getOnPastePage: () => onpastepage,
@@ -1419,7 +1437,7 @@
             referenceValues,
             storedReferenceLabels,
           );
-          decorateUserMentionLabels(editor, ready, users);
+          decorateUserMentionLabels(editor, ready, users, currentUser);
           return;
         }
         if (!syncing && !schemaBlocked) {
@@ -1575,15 +1593,32 @@
       if (
         mention &&
         editorElement?.contains(mention) &&
-        onOpenUser &&
         !event.metaKey &&
         !event.ctrlKey
       ) {
-        const userId = mention.getAttribute("data-user-id") ?? "";
-        if (isUserId(userId)) {
+        const rawMentionId = mention.getAttribute("data-user-id") ?? "";
+        const groupName = groupNameFromMentionId(rawMentionId);
+        if (groupName) {
           event.preventDefault();
           event.stopPropagation();
-          onOpenUser(userId);
+          if (
+            activeGroupMention &&
+            activeGroupMention.anchor === mention &&
+            activeGroupMention.name === groupName
+          ) {
+            activeGroupMention = null;
+          } else {
+            activeGroupMention = {
+              name: groupName,
+              anchor: mention as HTMLElement,
+            };
+          }
+          return;
+        }
+        if (onOpenUser && isUserId(rawMentionId)) {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenUser(rawMentionId);
           return;
         }
       }
@@ -2058,6 +2093,7 @@
   $effect(() => {
     referenceValues;
     users;
+    currentUser;
     if (!ready || !editor) return;
     untrack(() => {
       syncReferenceLabels(editor, ready, referenceValues);
@@ -2067,7 +2103,7 @@
         referenceValues,
         storedReferenceLabels,
       );
-      decorateUserMentionLabels(editor, ready, users);
+      decorateUserMentionLabels(editor, ready, users, currentUser);
     });
   });
 </script>
@@ -2519,6 +2555,7 @@
       activeIndex={pickerState.mentionIndex}
       position={pickerState.mentionPosition}
       {currentUser}
+      hasGroups={groups.length > 0}
       bind:element={mentionPickerElement}
       onqueryinput={() => (pickerState.mentionIndex = 0)}
       onactivechange={(index) => (pickerState.mentionIndex = index)}
@@ -2537,6 +2574,18 @@
       bind:element={slashPickerElement}
       onhover={(index) => (pickerState.slashIndex = index)}
       onselect={pickers.chooseSectionCommand}
+    />
+  {/if}
+  {#if activeGroupMention}
+    <GroupMentionPopover
+      groupName={activeGroupMention.name}
+      members={activeGroupMembers}
+      currentUserId={currentUser?.id ?? null}
+      anchor={activeGroupMention.anchor}
+      {onOpenUser}
+      onClose={() => {
+        activeGroupMention = null;
+      }}
     />
   {/if}
 </div>

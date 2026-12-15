@@ -1,5 +1,5 @@
 
-version 10
+version 11
 const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426
 
 import rust "crate::crdt::SectionType"
@@ -75,4 +75,5 @@ server ServerMessage {
   9 awareness_request (document_id: id<DocumentId>)
   10 access_changed (relations: list<AccessRelation>)
   11 error (document_id: opt<id<DocumentId>>, message: str)
+  12 notifications_changed (notification: opt<json>, read_cursor: opt<json>)
 }

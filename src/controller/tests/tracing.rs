@@ -82,6 +82,7 @@ fn websocket_event_spans_skip_cheap_relay_events() {
                 created_at: chrono::Utc::now(),
                 update: Vec::new(),
                 section_changes: Vec::new(),
+                detected_notifications: Vec::new(),
             },
         )),
     };

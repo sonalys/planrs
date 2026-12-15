@@ -18,6 +18,7 @@
     hasAdminGroup,
     hasFullName,
     isAdminGroup,
+    MEMBER_GROUP,
     memberDisplayName,
     sortGroups,
     type UserEditState,
@@ -206,11 +207,20 @@
                     : ""}
                 groups={groupOptions}
                 selected={editingUser.groups}
-                lockedGroups={adminLocked ? new Set([ADMIN_GROUP]) : new Set()}
+                lockedGroups={
+                  adminLocked
+                    ? new Set([ADMIN_GROUP, MEMBER_GROUP])
+                    : new Set([MEMBER_GROUP])
+                }
                 disabled={savingUser}
                 onchange={(next) => {
                   if (editingUser) {
-                    editingUser = { ...editingUser, groups: next };
+                    editingUser = {
+                      ...editingUser,
+                      groups: next.includes(MEMBER_GROUP)
+                        ? next
+                        : sortGroups([MEMBER_GROUP, ...next]),
+                    };
                   }
                 }}
               />

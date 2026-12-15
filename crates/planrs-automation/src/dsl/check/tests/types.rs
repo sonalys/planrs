@@ -8,7 +8,7 @@ use super::super::{MISSING, NOT_CHECKED, Rewrite, check, diagnostic, rewrite, to
 use super::{
     STATUS_CHIP, checked, checklist, clean, env, error, holds, only, span, stored, values,
 };
-use crate::dsl::catalog::{Class, Form, Function, OLD_AT, USER, functions};
+use crate::dsl::catalog::{Class, Form, Function, GROUP, OLD_AT, USER, functions};
 use crate::dsl::testing::run;
 use crate::dsl::times::{from_script, to_script};
 use crate::dsl::{Env, Severity, Type};
@@ -739,6 +739,52 @@ fn users_are_written_by_their_id() {
     }
 }
 #[test]
+fn groups_are_typed_as_user_lists() {
+    let users = Type::List {
+        item: Some(Box::new(Type::User)),
+    };
+    assert_eq!(clean("group(\"engineering\")"), users);
+    assert_eq!(
+        check("group(\"engineering\")", &env(), Some(&users)).diagnostics,
+        []
+    );
+    assert!(
+        !check("group(\"engineering\")", &env(), Some(&Type::User))
+            .diagnostics
+            .is_empty()
+    );
+    assert_eq!(
+        clean(&format!("group(\"engineering\").append(user(\"{ANA}\"))")),
+        users
+    );
+    assert_eq!(
+        clean("group(\"engineering\").append_all(group(\"admins\"))"),
+        users
+    );
+    for invalid in [
+        "group(\"Engineering\")",
+        "group(\"bad name\")",
+        "group(\"public\")",
+        "group(\"\")",
+        "group(status)",
+        "group(())",
+    ] {
+        assert!(
+            !check(invalid, &env(), None).diagnostics.is_empty(),
+            "{invalid}"
+        );
+    }
+    let groups = BTreeMap::from([(
+        "engineering".to_owned(),
+        vec![ANA.to_owned(), BEN.to_owned()],
+    )]);
+    let members = engine::with_group_members(&groups, || stored("group(\"engineering\")"));
+    assert_eq!(members, json!([ANA, BEN]));
+    let empty = engine::with_group_members(&groups, || stored("group(\"design\")"));
+    assert_eq!(empty, json!([]));
+    assert_eq!(stored("group(\"Bad\")"), Value::Null);
+}
+#[test]
 fn users_compare_by_id_and_lists_contain_them() {
     let (env, values) = with_users();
     for (expression, expected) in [
@@ -1298,6 +1344,7 @@ fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
         ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
         ("nth", Class::Integer) => &["0"],
         (USER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
+        (GROUP, _) => &["\"engineering\""],
         (OLD_AT, _) => &[STATUS_CHIP],
         (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
         (_, Class::Text) => &["\"abc\"", "status"],
@@ -1429,7 +1476,7 @@ fn every_entry_takes_a_value_that_is_not_there() {
             let found = check(&expression, &env(), None);
             let value = run(&to_run(&expression, &env()), &values())
                 .unwrap_or_else(|error| panic!("{expression}: {error}"));
-            if matches!(function.id, USER | OLD_AT) {
+            if matches!(function.id, USER | GROUP | OLD_AT) {
                 assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
                 assert!(value.is_unit(), "{expression} gave {value:?}");
                 continue;

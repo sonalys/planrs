@@ -11,6 +11,7 @@ export interface ChecklistRowConfig {
   linkOptions: RichTextEditorProps['referenceOptions']
   currentUser: RichTextEditorProps['currentUser']
   users: RichTextEditorProps['users']
+  groups?: RichTextEditorProps['groups']
   resolveReferenceValue: NonNullable<
     RichTextEditorProps['referenceValueResolver']
   >

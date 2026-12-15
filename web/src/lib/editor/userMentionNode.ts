@@ -55,9 +55,16 @@ export const UserMentionNode = Node.create({
     const label =
       typeof HTMLAttributes.label === 'string' ? HTMLAttributes.label : ''
     const { label: _label, ...attributes } = HTMLAttributes
+    const rawId =
+      typeof attributes['data-user-id'] === 'string'
+        ? attributes['data-user-id']
+        : ''
+    const className = rawId.startsWith('group:')
+      ? 'user-mention group-mention'
+      : 'user-mention'
     return [
       'span',
-      mergeAttributes(attributes, { class: 'user-mention' }),
+      mergeAttributes(attributes, { class: className }),
       `@${label}`,
     ]
   },

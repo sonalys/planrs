@@ -8,7 +8,7 @@ use bytes::Bytes;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub(super) const WIRE_VERSION: u32 = 10;
+pub(super) const WIRE_VERSION: u32 = 11;
 
 pub(super) const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426;
 
@@ -417,6 +417,12 @@ pub(super) enum ServerMessage {
         document_id: Option<DocumentId>,
         message: String,
     },
+    NotificationsChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notification: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_cursor: Option<serde_json::Value>,
+    },
 }
 
 impl ServerMessage {
@@ -513,6 +519,10 @@ impl ServerMessage {
                 },
                 message: r.string()?,
             }),
+            12 => Ok(Self::NotificationsChanged {
+                notification: if r.present()? { Some(r.json()?) } else { None },
+                read_cursor: if r.present()? { Some(r.json()?) } else { None },
+            }),
             tag => Err(format!("unknown message tag {tag}")),
         }
     }
@@ -606,6 +616,12 @@ impl ServerMessage {
                 message,
             } => {
                 write_error(w, document_id.as_ref(), message)?;
+            }
+            Self::NotificationsChanged {
+                notification,
+                read_cursor,
+            } => {
+                write_notifications_changed(w, notification.as_ref(), read_cursor.as_ref())?;
             }
         }
         Ok(())
@@ -798,5 +814,28 @@ pub(super) fn write_error(
         None => w.u8(0),
     }
     w.str(message)?;
+    Ok(())
+}
+
+pub(super) fn write_notifications_changed(
+    w: &mut Writer,
+    notification: Option<&serde_json::Value>,
+    read_cursor: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    w.u8(12);
+    match notification {
+        Some(value1) => {
+            w.u8(1);
+            w.json(value1)?;
+        }
+        None => w.u8(0),
+    }
+    match read_cursor {
+        Some(value1) => {
+            w.u8(1);
+            w.json(value1)?;
+        }
+        None => w.u8(0),
+    }
     Ok(())
 }

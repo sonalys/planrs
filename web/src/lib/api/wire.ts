@@ -1,7 +1,7 @@
 import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'
 import type { AccessRelation } from '@/lib/models/types'
 
-export const WIRE_VERSION = 10
+export const WIRE_VERSION = 11
 
 export const WIRE_MISMATCH_CLOSE_CODE = 4426
 
@@ -95,6 +95,12 @@ export interface ErrorMessage {
   message: string
 }
 
+export interface NotificationsChangedMessage {
+  type: 'notifications_changed'
+  notification?: unknown
+  read_cursor?: unknown
+}
+
 export type ServerMessage =
   | UpdateMessage
   | AwarenessMessage
@@ -107,6 +113,7 @@ export type ServerMessage =
   | AwarenessRequestMessage
   | AccessChangedMessage
   | ErrorMessage
+  | NotificationsChangedMessage
 
 export type ClientMessage =
   | { type: 'update'; document_id: string; payload: Uint8Array }
@@ -246,6 +253,12 @@ function readServerMessage(r: FrameReader): ServerMessage {
         type: 'error',
         document_id: r.present() ? r.id() : undefined,
         message: r.str(),
+      }
+    case 12:
+      return {
+        type: 'notifications_changed',
+        notification: r.present() ? r.json() : undefined,
+        read_cursor: r.present() ? r.json() : undefined,
       }
     default:
       throw new Error(`The server sent an unknown message ${tag}`)

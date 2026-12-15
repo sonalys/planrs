@@ -28,6 +28,7 @@ import type {
   Checked,
   Completion,
   DslType,
+  EmittedNotification,
   RuleRun,
 } from '@/lib/models/automations/automations'
 import {
@@ -68,6 +69,7 @@ export type RunAutomationReport =
       outcome: 'rules'
       rules: RuleRun[]
       writes: AutomationWrite[]
+      notifications?: EmittedNotification[]
       trace?: AutomationTrace
     }
 

@@ -382,14 +382,14 @@ describe('SettingsPage', () => {
         { name: 'engineering', builtin: false },
       ],
       managedUsers: [
-        { id: alice, username: 'alice', groups: ['admin'] },
+        { id: alice, username: 'alice', groups: ['admin', 'member'] },
         { id: bob, username: 'bob', groups: ['member'] },
       ],
       editingUser: {
         id: alice,
         username: 'alice',
         password: '',
-        groups: ['admin'],
+        groups: ['admin', 'member'],
       },
     })
 
@@ -400,8 +400,8 @@ describe('SettingsPage', () => {
       name: 'Groups',
     })
     expect(
-      within(inviteCard).getByRole('button', { name: 'Remove member group' }),
-    ).toBeVisible()
+      within(inviteCard).queryByRole('button', { name: 'Remove member group' }),
+    ).toBeNull()
     await user.click(inviteCombobox)
     await user.type(inviteCombobox, 'eng')
     await user.keyboard('{Enter}')

@@ -23,6 +23,7 @@ pub fn register(engine: &mut Engine) {
     );
     engine.register_fn("has", |(): (), _: Dynamic| false);
     engine.register_fn("user", |id: Dynamic| user(&id));
+    engine.register_fn("group", |name: Dynamic| group(&name));
     engine.register_fn("old", |_: Dynamic| Dynamic::UNIT);
     engine.register_fn("count", |list: Array| count(list.len()));
     engine.register_fn("count", |(): ()| ZERO);
@@ -219,6 +220,26 @@ pub(super) fn is_user_id(text: &str) -> bool {
 fn user(id: &Dynamic) -> Dynamic {
     match id.as_immutable_string_ref() {
         Ok(text) if is_user_id(text.as_str()) => Dynamic::from(text.clone()),
+        _ => Dynamic::UNIT,
+    }
+}
+pub(super) fn is_group_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text != "public"
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+fn group(name: &Dynamic) -> Dynamic {
+    match name.as_immutable_string_ref() {
+        Ok(text) if is_group_name(text.as_str()) => {
+            let members: Array = crate::engine::group_member_ids(text.as_str())
+                .into_iter()
+                .map(Dynamic::from)
+                .collect();
+            Dynamic::from_array(members)
+        }
         _ => Dynamic::UNIT,
     }
 }

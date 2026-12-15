@@ -597,7 +597,19 @@ async fn persist_update_fenced(
         )
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    Ok(publish_outcome(state, document_id, outcome))
+    let persisted = publish_outcome(state, document_id, outcome);
+    if let Persisted::Stored(ref published) = persisted
+        && !published.detected_notifications.is_empty()
+    {
+        crate::controller::notifications::dispatch_document_notifications(
+            state,
+            document_id,
+            published.actor_id,
+            &published.detected_notifications,
+        )
+        .await;
+    }
+    Ok(persisted)
 }
 pub(in crate::controller) enum Persisted {
     Stored(Arc<PublishedUpdate>),
@@ -638,7 +650,19 @@ async fn persist_command(
         .apply_command(document_id, actor_id, command)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    Ok(publish_outcome(state, document_id, outcome))
+    let persisted = publish_outcome(state, document_id, outcome);
+    if let Persisted::Stored(ref published) = persisted
+        && !published.detected_notifications.is_empty()
+    {
+        crate::controller::notifications::dispatch_document_notifications(
+            state,
+            document_id,
+            published.actor_id,
+            &published.detected_notifications,
+        )
+        .await;
+    }
+    Ok(persisted)
 }
 pub(in crate::controller) fn publish_outcome(
     state: &AppState,

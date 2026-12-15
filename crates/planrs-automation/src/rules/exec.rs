@@ -14,15 +14,17 @@ use crate::dsl::scope::{Part as ScopePart, Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, Plugins, Type};
 use crate::engine::{self, Bindings, Item, change_name, dynamic_preview};
 use crate::model::{
-    Automation, BlockEventKind, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part,
-    Rule, RuleAction, RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger,
+    Automation, BlockEventKind, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members,
+    NotificationLink, Part, Rule, RuleAction, RuleFunction, Slot, StoredFlowGraph, Target,
+    TraceMeta, Trigger,
 };
 use crate::plugins::{
     PluginCatalog, PluginTriggerSubscriptionKey, RecordedPluginCall, canonical_trigger_inputs,
 };
 use crate::run::{
-    Combined, Failure, Fired, Outcome, PlannedTarget, RuleRun, Values, combine_write,
-    eval_block_event_payload, gained, items_of, trigger_matches_change,
+    Combined, EmittedNotification, Failure, Fired, MAX_NOTIFICATION_ACTION_LABEL_CHARS,
+    MAX_NOTIFICATION_BODY_CHARS, MAX_NOTIFICATION_TITLE_CHARS, Outcome, PlannedTarget, RuleRun,
+    Values, combine_write, eval_block_event_payload, gained, items_of, trigger_matches_change,
 };
 use crate::trace::{StepRecord, TraceBranch, TraceCollector, TraceStepKind, TraceStepStatus};
 use crate::triggers::{
@@ -2252,9 +2254,378 @@ fn exec_actions(
                 }
                 res?;
             }
+            RuleAction::Notify {
+                title,
+                body,
+                recipient,
+                action_label,
+                link,
+                trace,
+            } => {
+                let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                record_doc_reads(inputs, node_id.as_deref(), title, bindings, collector);
+                if let Some(body) = body {
+                    record_doc_reads(inputs, node_id.as_deref(), body, bindings, collector);
+                }
+                if let Some(recipient) = recipient {
+                    record_doc_reads(inputs, node_id.as_deref(), recipient, bindings, collector);
+                }
+                if let Some(action_label) = action_label {
+                    record_doc_reads(
+                        inputs,
+                        node_id.as_deref(),
+                        action_label,
+                        bindings,
+                        collector,
+                    );
+                }
+                if let Some(NotificationLink::Expression(link_expr)) = link {
+                    record_doc_reads(inputs, node_id.as_deref(), link_expr, bindings, collector);
+                }
+                let start = collector.begin_step();
+                let label = trace
+                    .as_ref()
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Send notification".to_owned());
+                let eval_expr =
+                    |expr: &Expression, bindings: &mut Bindings| -> Result<Value, RunError> {
+                        let doc = RunDoc::new(expr, (None, env, scope), catalog, bindings)?;
+                        doc.json(bindings)
+                    };
+                let title_val = match eval_expr(title, bindings) {
+                    Ok(v) => v,
+                    Err(error) => {
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: TraceStepKind::Notify,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                };
+                let body_val = match body {
+                    Some(expr) => match eval_expr(expr, bindings) {
+                        Ok(v) => Some(v),
+                        Err(error) => {
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id,
+                                    kind: TraceStepKind::Notify,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: None,
+                                    output: None,
+                                    error: Some(error.message.clone()),
+                                    extra_plugin_us: 0,
+                                },
+                            );
+                            return Err(fail(error));
+                        }
+                    },
+                    None => None,
+                };
+                let recipient_val = match recipient {
+                    Some(expr) => match eval_expr(expr, bindings) {
+                        Ok(v) => Some(v),
+                        Err(error) => {
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id,
+                                    kind: TraceStepKind::Notify,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: None,
+                                    output: None,
+                                    error: Some(error.message.clone()),
+                                    extra_plugin_us: 0,
+                                },
+                            );
+                            return Err(fail(error));
+                        }
+                    },
+                    None => None,
+                };
+                let action_label_val = match action_label {
+                    Some(expr) => match eval_expr(expr, bindings) {
+                        Ok(v) => Some(v),
+                        Err(error) => {
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id,
+                                    kind: TraceStepKind::Notify,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: None,
+                                    output: None,
+                                    error: Some(error.message.clone()),
+                                    extra_plugin_us: 0,
+                                },
+                            );
+                            return Err(fail(error));
+                        }
+                    },
+                    None => None,
+                };
+                let resolved_link = match link {
+                    Some(NotificationLink::Target(target)) => Some((
+                        target.document_id.clone(),
+                        target.section.clone(),
+                        target.property.clone(),
+                    )),
+                    Some(NotificationLink::Expression(expr)) => match eval_expr(expr, bindings) {
+                        Ok(v) => extract_notification_link(&v),
+                        Err(error) => {
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id,
+                                    kind: TraceStepKind::Notify,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: None,
+                                    output: None,
+                                    error: Some(error.message.clone()),
+                                    extra_plugin_us: 0,
+                                },
+                            );
+                            return Err(fail(error));
+                        }
+                    },
+                    None => None,
+                };
+                let mut rendered_title =
+                    render_notification_text(&title_val, MAX_NOTIFICATION_TITLE_CHARS);
+                let rendered_body = body_val
+                    .as_ref()
+                    .map_or_default(|v| render_notification_text(v, MAX_NOTIFICATION_BODY_CHARS));
+                let rendered_action_label = action_label_val
+                    .as_ref()
+                    .map(|v| render_notification_text(v, MAX_NOTIFICATION_ACTION_LABEL_CHARS))
+                    .filter(|text| !text.is_empty());
+                if rendered_title.is_empty() {
+                    if rendered_body.is_empty() {
+                        let msg = "notification needs a title or message";
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: TraceStepKind::Notify,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(msg.to_owned()),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(make_problem(part, msg));
+                    }
+                    let fallback = automation.name.trim();
+                    rendered_title = if fallback.is_empty() {
+                        "Notification".to_owned()
+                    } else {
+                        fallback
+                            .chars()
+                            .take(MAX_NOTIFICATION_TITLE_CHARS)
+                            .collect()
+                    };
+                }
+                let recipients = recipient_val
+                    .as_ref()
+                    .map_or_default(extract_notification_recipients);
+                let default_document_id =
+                    (!automation.page.trim().is_empty()).then(|| automation.page.trim().to_owned());
+                let (document_id, block_id, property) = match resolved_link {
+                    Some((doc_id, blk_id, prop)) => (Some(doc_id), blk_id, prop),
+                    None => (default_document_id, combined.trigger_block_id.clone(), None),
+                };
+                let emitted = EmittedNotification {
+                    title: rendered_title,
+                    body: rendered_body,
+                    recipients,
+                    document_id,
+                    block_id,
+                    property,
+                    action_label: rendered_action_label,
+                };
+                let mut step_input_map = serde_json::Map::new();
+                step_input_map.insert("title".to_owned(), json!(emitted.title));
+                step_input_map.insert("body".to_owned(), json!(emitted.body));
+                step_input_map.insert("recipients".to_owned(), json!(emitted.recipients));
+                if let Some(cta) = &emitted.action_label {
+                    step_input_map.insert("action_label".to_owned(), json!(cta));
+                }
+                if let Some(doc_id) = &emitted.document_id {
+                    step_input_map.insert("document_id".to_owned(), json!(doc_id));
+                }
+                if let Some(blk_id) = &emitted.block_id {
+                    step_input_map.insert("block_id".to_owned(), json!(blk_id));
+                }
+                if let Some(prop) = &emitted.property {
+                    step_input_map.insert("property".to_owned(), json!(prop));
+                }
+                let step_input = Value::Object(step_input_map);
+                if let Err(msg) = combined.push_notification(emitted) {
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id,
+                            kind: TraceStepKind::Notify,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: Some(step_input),
+                            output: None,
+                            error: Some(msg.clone()),
+                            extra_plugin_us: 0,
+                        },
+                    );
+                    return Err(make_problem(part, &msg));
+                }
+                collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id,
+                        kind: TraceStepKind::Notify,
+                        label,
+                        status: TraceStepStatus::Ok,
+                        branch: None,
+                        input: Some(step_input),
+                        output: Some(Value::Bool(true)),
+                        error: None,
+                        extra_plugin_us: 0,
+                    },
+                );
+            }
         }
     }
     Ok(())
+}
+
+fn render_notification_text(value: &Value, max_chars: usize) -> String {
+    let raw = match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(num) => num.to_string(),
+        Value::Object(map) => map
+            .get("$user")
+            .and_then(Value::as_str)
+            .map_or_else(|| value.to_string(), str::to_owned),
+        Value::Array(_) => value.to_string(),
+    };
+    raw.trim().chars().take(max_chars).collect()
+}
+
+fn extract_notification_link(value: &Value) -> Option<(String, Option<String>, Option<String>)> {
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| (trimmed.to_owned(), None, None))
+        }
+        Value::Object(map) => {
+            let doc = map
+                .get("$ref")
+                .or_else(|| map.get("document_id"))
+                .or_else(|| map.get("doc"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let block = map
+                .get("section")
+                .or_else(|| map.get("block_id"))
+                .or_else(|| map.get("block"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let property = map
+                .get("property")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Some((doc.to_owned(), block, property))
+        }
+        _ => None,
+    }
+}
+
+fn extract_notification_recipients(value: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push_id = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    };
+    match value {
+        Value::String(text) => push_id(text),
+        Value::Object(map) => {
+            if let Some(id) = map.get("$user").and_then(Value::as_str) {
+                push_id(id);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::String(text) => push_id(text),
+                    Value::Object(map) => {
+                        if let Some(id) = map.get("$user").and_then(Value::as_str) {
+                            push_id(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn payload_block_id(payload: &Value) -> Option<String> {
+    for key in ["comment_id", "task_id", "block_id"] {
+        if let Some(id) = payload.get(key).and_then(Value::as_str) {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn fired_block_id(fired: &Fired) -> Option<String> {
+    if let Fired::BlockTrigger { fired, .. } = fired {
+        if let Some(id) = payload_block_id(&fired.payload) {
+            return Some(id);
+        }
+        let owner = fired.owner_id.trim();
+        if !owner.is_empty() {
+            return Some(owner.to_owned());
+        }
+    }
+    None
 }
 fn scope_of(automation: &Automation, rule: &Rule, env: &Env, catalog: &PluginCatalog) -> ScopeRule {
     let plugins = Plugins {
@@ -2751,6 +3122,11 @@ fn run_rule(
     let mut env = record_rule_triggers(
         inputs, index, rule, scope, fired, now, snapshot, bindings, base, collector,
     )?;
+    combined.trigger_block_id = fired_block_id(fired).or_else(|| {
+        bindings
+            .preview(engine::TRIGGER)
+            .and_then(|val| payload_block_id(&val))
+    });
     for (number, condition) in rule.conditions.iter().enumerate() {
         let part = Part::Condition(number);
         let fallback_meta = rule.condition_nodes.get(number).and_then(Option::as_ref);
@@ -2771,11 +3147,13 @@ fn run_rule(
                 rule: index,
                 skipped: Some(number),
                 writes: Vec::new(),
+                notifications: Vec::new(),
             });
         }
     }
     let mut touched = BTreeSet::new();
     let entry_start = combined.appended_entry_count();
+    let notif_start = combined.notification_count();
     exec_actions(
         inputs,
         index,
@@ -2793,10 +3171,12 @@ fn run_rule(
         1,
     )?;
     let entry_end = combined.appended_entry_count();
+    let notif_end = combined.notification_count();
     Ok(RuleRun {
         rule: index,
         skipped: None,
         writes: combined.writes(Some(&touched), Some(entry_start..entry_end)),
+        notifications: combined.notifications(Some(notif_start..notif_end)),
     })
 }
 fn evaluate_plugin_trigger_inputs(
@@ -3149,5 +3529,6 @@ pub(crate) fn run_rules(
     Ok(Outcome::Rules {
         rules: runs,
         writes: combined.writes(None, None),
+        notifications: combined.notifications(None),
     })
 }

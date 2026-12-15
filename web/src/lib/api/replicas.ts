@@ -187,7 +187,7 @@ function perform(
     doc.reconcileMentions(),
     doc.reconcileCommenters(),
   ].filter((update) => !addsNothing(update))
-  reportAutomationRuns(doc.takeAutomationRuns())
+  reportAutomationRuns(entry.id, doc.takeAutomationRuns())
   reportLocalChanges(entry.id, doc.takeLocalChanges())
   if (updates.length === 0) {
     return { key: null, outcome: Promise.resolve('stored') }

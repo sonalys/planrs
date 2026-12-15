@@ -152,6 +152,15 @@ import {
   trashState,
 } from '@/lib/app/workspace/trash.svelte'
 import {
+  applySyncedNotificationCursor,
+  clearNotificationsState,
+  closeNotifications,
+  handleLiveNotificationEvent,
+  notificationsState,
+  openNotifications,
+  stopOfflineNotificationScanner,
+} from '@/lib/app/workspace/notifications.svelte'
+import {
   applySyncedFavorites,
   clearFavoritesState,
 } from '@/lib/app/workspace/favorites.svelte'
@@ -204,6 +213,8 @@ export function registerAppLifecycle(): () => void {
     },
     onFavoritesSynced: (items) => applySyncedFavorites(items),
     onViewPreferenceSynced: (pref) => applySyncedViewPreference(pref),
+    onNotificationCursorSynced: (cursor) =>
+      applySyncedNotificationCursor(cursor),
 
     loadWorkspace: () => loadWorkspace(),
     loadPublicWorkspace: () => loadPublicWorkspace(),
@@ -212,6 +223,7 @@ export function registerAppLifecycle(): () => void {
     onSessionClear: () => {
       closeBlobPicker()
       clearTrashState()
+      clearNotificationsState()
       clearFavoritesState()
       clearPropertySchemasState()
       clearViewPreferencesState()
@@ -238,6 +250,9 @@ export function registerAppLifecycle(): () => void {
     isTrashOpen: () => trashState.trashOpen,
     openTrash: (pushHistory) => openTrash(pushHistory),
     closeTrash: () => closeTrash(),
+    isNotificationsOpen: () => notificationsState.pageOpen,
+    openNotifications: (pushHistory) => openNotifications(pushHistory),
+    closeNotifications: () => closeNotifications(),
     getUserDirectory: () => membersState.userDirectory,
     mergeKnownActivityPeople: (people) => mergeKnownActivityPeople(people),
     saveProfileName: (username) => saveProfileName(username),
@@ -394,6 +409,7 @@ export function startApp() {
       } else {
         closeSettings()
         clearTrashState()
+        clearNotificationsState()
       }
     } catch {}
   }
@@ -410,6 +426,9 @@ export function startApp() {
   document.addEventListener('selectstart', selectStartListener, true)
   document.addEventListener('drop', internalDragListener, true)
   const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
+  const unsubscribeNotifications = workspace.subscribeNotifications(
+    handleLiveNotificationEvent,
+  )
   const stopUpdateWatcher = startAppUpdateWatcher()
   let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
@@ -599,6 +618,8 @@ export function startApp() {
     document.removeEventListener('selectstart', selectStartListener, true)
     document.removeEventListener('drop', internalDragListener, true)
     unsubscribeAccess()
+    unsubscribeNotifications()
+    stopOfflineNotificationScanner()
     unsubscribeConnection()
     if (documentsState.pageMetaRefreshTimer)
       clearTimeout(documentsState.pageMetaRefreshTimer)

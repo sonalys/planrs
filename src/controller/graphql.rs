@@ -1,7 +1,11 @@
-use super::access::{AccessPrincipal, can_manage_workspace, document_access_by_id};
+use super::access::{
+    AccessPrincipal, can_manage_workspace, document_access_by_id,
+    document_access_contexts_with_relations, effective_access, effective_relations,
+};
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
 use super::error::{ApiOpError, ServiceError, client_message};
+use super::events::{NotificationEvent, publish_notification_event};
 use super::groups::{create_group_op, delete_group_op};
 use super::invitations::{
     CreatedInvitationResult, archive_invitation_op, create_invitation_op, list_invitations_op,
@@ -259,6 +263,59 @@ struct GraphqlUserCommentEntry {
 struct GraphqlUserCommentPage {
     items: Vec<GraphqlUserCommentEntry>,
     next_cursor: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlUserNotification {
+    id: String,
+    kind: String,
+    title: String,
+    body: String,
+    actor_id: Option<String>,
+    document_id: Option<String>,
+    action_json: String,
+    dedup_key: Option<String>,
+    created_at: String,
+    read_at: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlNotificationReadCursor {
+    read_at: String,
+    notification_id: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlNotificationPage {
+    items: Vec<GraphqlUserNotification>,
+    next_cursor: Option<String>,
+    read_cursor: Option<GraphqlNotificationReadCursor>,
+}
+
+fn graphql_user_notification(
+    record: crate::ports::repository::UserNotificationRecord,
+) -> GraphqlUserNotification {
+    GraphqlUserNotification {
+        id: record.id,
+        kind: record.kind.as_str().to_string(),
+        title: record.title,
+        body: record.body,
+        actor_id: record.actor_id.map(|id| id.to_string()),
+        document_id: record.document_id.map(|id| id.to_string()),
+        action_json: serde_json::to_string(&record.action).unwrap_or_else(|_| "{}".to_string()),
+        dedup_key: record.dedup_key,
+        created_at: record.created_at,
+        read_at: record.read_at,
+    }
+}
+
+fn graphql_notification_read_cursor(
+    cursor: crate::ports::repository::NotificationReadCursor,
+) -> GraphqlNotificationReadCursor {
+    GraphqlNotificationReadCursor {
+        read_at: cursor.read_at,
+        notification_id: cursor.notification_id,
+    }
 }
 #[derive(GraphQLObject)]
 struct GraphqlUserInfo {
@@ -828,6 +885,144 @@ impl GraphqlQuery {
                 group_by: entry.group_by.as_str().to_string(),
             })
             .collect())
+    }
+
+    async fn my_notifications(
+        context: &GraphqlContext,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlNotificationPage> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let mut cursor = match before.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(planrs_api::parse_notification_page_cursor(raw).map_err(graphql_message)?)
+            }
+            _ => None,
+        };
+        let page_limit = planrs_api::clamp_notifications_limit(limit);
+        let (read_cursor, relations) = tokio::try_join!(
+            async {
+                context
+                    .state
+                    .dependencies
+                    .user_repository
+                    .get_notification_read_cursor(user.user_id)
+                    .await
+                    .map_err(graphql_repository_error)
+            },
+            async {
+                effective_relations(&context.state, &context.principal)
+                    .await
+                    .map_err(graphql_repository_error)
+            },
+        )?;
+        let mut kept: Vec<crate::ports::repository::UserNotificationRecord> =
+            Vec::with_capacity(page_limit + 1);
+        let mut has_more = false;
+        for _ in 0..5 {
+            let batch = context
+                .state
+                .dependencies
+                .user_repository
+                .list_user_notifications(user.user_id, cursor, page_limit + 1)
+                .await
+                .map_err(graphql_repository_error)?;
+            if batch.is_empty() {
+                break;
+            }
+            let fetched_full = batch.len() > page_limit;
+            let last_batch_key = batch.last().and_then(|item| {
+                let ts = chrono::DateTime::parse_from_rfc3339(&item.created_at)
+                    .ok()?
+                    .with_timezone(&chrono::Utc);
+                let id = uuid::Uuid::parse_str(&item.id).ok()?;
+                Some((ts, id))
+            });
+            let mut doc_ids = Vec::new();
+            let mut seen_docs = HashSet::new();
+            for item in &batch {
+                if let Some(doc_id) = item.document_id
+                    && seen_docs.insert(doc_id)
+                {
+                    doc_ids.push(doc_id);
+                }
+            }
+            let readable_docs: HashSet<DocumentId> = if doc_ids.is_empty() {
+                HashSet::new()
+            } else {
+                let summaries = context
+                    .state
+                    .dependencies
+                    .document_repository
+                    .get_document_summaries(&doc_ids)
+                    .await
+                    .map_err(graphql_repository_error)?;
+                let (control, chains) = document_access_contexts_with_relations(
+                    &context.state,
+                    &context.principal,
+                    &summaries,
+                    relations.clone(),
+                )
+                .await
+                .map_err(graphql_repository_error)?;
+                summaries
+                    .iter()
+                    .zip(chains)
+                    .filter_map(|(summary, metas)| {
+                        if summary.deleted_at.is_some() {
+                            return None;
+                        }
+                        let access = effective_access(
+                            &context.principal,
+                            control.document_access(&metas[0]),
+                            false,
+                        );
+                        access.can_read().then_some(summary.id)
+                    })
+                    .collect()
+            };
+            for item in batch {
+                if item
+                    .document_id
+                    .is_some_and(|doc_id| !readable_docs.contains(&doc_id))
+                {
+                    continue;
+                }
+                if kept.len() == page_limit {
+                    has_more = true;
+                    break;
+                }
+                kept.push(item);
+            }
+            if has_more || !fetched_full {
+                break;
+            }
+            let Some(next_key) = last_batch_key else {
+                break;
+            };
+            cursor = Some(next_key);
+        }
+        let next_cursor = if has_more {
+            kept.last().and_then(|item| {
+                let ts = chrono::DateTime::parse_from_rfc3339(&item.created_at)
+                    .ok()?
+                    .with_timezone(&chrono::Utc);
+                let id = uuid::Uuid::parse_str(&item.id).ok()?;
+                Some(planrs_api::format_notification_page_cursor(ts, id))
+            })
+        } else {
+            None
+        };
+        Ok(GraphqlNotificationPage {
+            items: kept.into_iter().map(graphql_user_notification).collect(),
+            next_cursor,
+            read_cursor: read_cursor.map(graphql_notification_read_cursor),
+        })
     }
 
     async fn document(
@@ -1860,6 +2055,64 @@ impl GraphqlMutation {
             sort_dir: saved.sort_dir.as_str().to_string(),
             group_by: saved.group_by.as_str().to_string(),
         })
+    }
+
+    async fn set_my_notification_read_cursor(
+        context: &GraphqlContext,
+        read_at: String,
+        notification_id: Option<String>,
+    ) -> FieldResult<GraphqlNotificationReadCursor> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let (parsed_read_at, parsed_id) =
+            planrs_api::validate_read_cursor_input(&read_at, notification_id.as_deref())
+                .map_err(graphql_message)?;
+        let saved = context
+            .state
+            .dependencies
+            .user_repository
+            .advance_notification_read_cursor(user.user_id, parsed_read_at, parsed_id.as_deref())
+            .await
+            .map_err(graphql_repository_error)?;
+        publish_notification_event(
+            &context.state,
+            user.user_id,
+            NotificationEvent::CursorUpdated(saved.clone()),
+        );
+        Ok(graphql_notification_read_cursor(saved))
+    }
+
+    async fn mark_my_notification_read(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<Option<GraphqlUserNotification>> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let parsed_id = uuid::Uuid::parse_str(id.trim())
+            .map_err(|_| graphql_message("Invalid notification id"))?;
+        let updated = context
+            .state
+            .dependencies
+            .user_repository
+            .mark_user_notification_read(user.user_id, parsed_id)
+            .await
+            .map_err(graphql_repository_error)?;
+        if let Some(ref record) = updated {
+            publish_notification_event(
+                &context.state,
+                user.user_id,
+                NotificationEvent::Created(Box::new(record.clone())),
+            );
+        }
+        Ok(updated.map(graphql_user_notification))
     }
 
     async fn set_folder_property_schema(

@@ -32,6 +32,10 @@ export function blockFields(sectionId: string): HTMLElement[] {
   if (!wrapper) return []
   const content =
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
+  const commentsCard = content.querySelector<HTMLElement>('.comments-card')
+  if (commentsCard) {
+    return [...commentsCard.querySelectorAll<HTMLElement>('[data-comment-id]')]
+  }
   return [
     ...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR),
   ].filter((field) => !field.closest('.comments-card'))
@@ -177,6 +181,10 @@ export function routeFocusKeyFromTarget(
   if (taskEl?.dataset.taskId) {
     return tryUuid(taskEl.dataset.taskId) ?? taskEl.dataset.taskId
   }
+  const commentEl = target.closest<HTMLElement>('[data-comment-id]')
+  if (commentEl?.dataset.commentId) {
+    return tryUuid(commentEl.dataset.commentId) ?? commentEl.dataset.commentId
+  }
   const checklistRowTarget = target.closest<HTMLElement>(
     '[data-checklist-target]',
   )?.dataset.checklistTarget
@@ -259,7 +267,8 @@ export function focusElementForKey(key: string): HTMLElement | null {
     `[data-focus-key="${CSS.escape(key)}"]`,
   )
   if (!wrapper) return null
-  if (wrapper.querySelector('.comments-card')) return wrapper
+  const commentsCard = wrapper.querySelector<HTMLElement>('.comments-card')
+  if (commentsCard) return commentsCard
   return (
     wrapper.querySelector<HTMLElement>(
       ':scope > .canvas-slot .canvas-surface',

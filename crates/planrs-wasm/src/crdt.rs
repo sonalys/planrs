@@ -84,6 +84,12 @@ impl WasmCrdtDocument {
             .set_automation_users(serde_json::from_str(users_json).map_err(js_error)?);
         Ok(())
     }
+    #[wasm_bindgen(js_name = setAutomationGroups)]
+    pub fn set_automation_groups(&mut self, groups_json: &str) -> Result<(), JsValue> {
+        self.document
+            .set_automation_groups(serde_json::from_str(groups_json).map_err(js_error)?);
+        Ok(())
+    }
     #[wasm_bindgen(js_name = automationHandles)]
     pub fn automation_handles(
         &self,

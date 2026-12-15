@@ -470,6 +470,30 @@
       }
     }
     if (
+      allowGroup("Write Page Value") &&
+      allowKind("notify") &&
+      !opts.parentLoopId &&
+      graph.mode === "rules"
+    ) {
+      const notifyCheck = canAddNodeKind(graph, "notify", {
+        parentLoopId: opts.parentLoopId,
+        afterNodeId: opts.afterNodeId,
+        catalog: opts.catalog,
+      });
+      out.push({
+        id: "action:notify",
+        kind: "notify",
+        group: "Write Page Value",
+        category: "action",
+        icon: "bell",
+        title: "Send Notification",
+        description:
+          "Send a notification card (works offline on this device or on server).",
+        disabledReason: notifyCheck.allowed ? null : notifyCheck.reason,
+        preset: { connectGate: true },
+      });
+    }
+    if (
       allowGroup("Plugin Triggers") &&
       allowKind("trigger") &&
       !opts.parentLoopId
@@ -612,6 +636,8 @@
         return "set";
       case "append":
         return "append";
+      case "notify":
+        return "bell";
       case "plugin_query":
       case "call":
         return "plugin";
@@ -650,6 +676,8 @@
         return "set";
       case "append":
         return "append";
+      case "notify":
+        return "bell";
       case "plugin_query":
       case "call":
         return "plugin";

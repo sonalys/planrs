@@ -6,6 +6,7 @@ import {
 } from '@/lib/navigation/router'
 import { accessState } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 import { loadMembers, membersState } from './members.svelte'
@@ -293,6 +294,7 @@ export function openSettings(
   if (!authState.session) return
   layoutState.mobileSidebarOpen = false
   trashState.trashOpen = false
+  coreLifecycle.closeNotifications()
   settingsState.settingsOpen = true
   setSettingsTab(tab, plugins, appearance)
 }

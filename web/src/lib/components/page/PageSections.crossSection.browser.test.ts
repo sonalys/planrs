@@ -259,6 +259,15 @@ function sectionParagraphs(
   ]
 }
 
+function sectionHeading(
+  container: HTMLElement,
+  id: string,
+): HTMLElement | null {
+  return container.querySelector<HTMLElement>(
+    `[data-page-section="${id}"] [data-selection-key] > :is(h1, h2, h3, h4, h5, h6)`,
+  )
+}
+
 describe('PageSections Delete at end of text block', () => {
   it('removes a leading empty line in the next text block while keeping remaining lines and caret', async () => {
     const { container } = render(PageStructureHarness, {
@@ -417,7 +426,7 @@ describe('PageSections Delete at end of text block', () => {
     expect(sectionIds(container)).toEqual([textA, textB])
   })
 
-  it('does not alter the next block when not at the last line and position or when next block has no leading empty line', async () => {
+  it('does not alter the next block when not at the last line and position', async () => {
     const { container } = render(PageStructureHarness, {
       sections: [
         section(textA, { type: 'text', value: '<p>Line 1</p><p>Line 2</p>' }),
@@ -451,31 +460,233 @@ describe('PageSections Delete at end of text block', () => {
       )
     })
     expect(sectionIds(container)).toEqual([textA, textB])
+  })
+
+  it('merges two text blocks together while preserving inline formatting and restores both on undo', async () => {
+    let blocks: PageSectionEntry[] = []
+    const { container } = render(PageStructureHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>First</p>' }),
+        section(textB, {
+          type: 'text',
+          value: '<p><strong>Next</strong> tail</p>',
+        }),
+      ],
+      lists: {},
+      onBlocks: (next) => {
+        blocks = next
+      },
+    })
+
+    await waitFor(() => {
+      expect(sectionIds(container)).toEqual([textA, textB])
+    })
+
+    focusFlowSection(container, textA, true)
+    await waitFor(() => {
+      const firstP = sectionParagraphs(container, textA)[0]
+      expect(firstP?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        true,
+      )
+    })
+
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(container)).toEqual([textA])
+      expect(blocks.map((block) => block.id)).toEqual([textA])
+    })
+    const mergedP = sectionParagraphs(container, textA)[0]
+    expect(mergedP).toHaveTextContent('FirstNext tail')
+    expect(mergedP?.querySelector('strong')).toHaveTextContent('Next')
+    const selection = window.getSelection()
+    expect(selection?.isCollapsed).toBe(true)
+    expect(mergedP?.contains(selection?.anchorNode ?? null)).toBe(true)
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(sectionIds(container)).toEqual([textA, textB])
+      expect(blocks.map((block) => block.id)).toEqual([textA, textB])
+      expect(sectionParagraphs(container, textA)[0]).toHaveTextContent('First')
+      expect(sectionParagraphs(container, textB)[0]).toHaveTextContent(
+        'Next tail',
+      )
+    })
+  })
+
+  it('merges multi-paragraph text blocks into the current text block and restores on undo', async () => {
+    let blocks: PageSectionEntry[] = []
+    const { container } = render(PageStructureHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>L1</p><p>L2</p>' }),
+        section(textB, { type: 'text', value: '<p>L3</p><p>L4</p>' }),
+      ],
+      lists: {},
+      onBlocks: (next) => {
+        blocks = next
+      },
+    })
+
+    await waitFor(() => {
+      expect(sectionParagraphs(container, textA)).toHaveLength(2)
+      expect(sectionParagraphs(container, textB)).toHaveLength(2)
+    })
+
+    focusFlowSection(container, textA, true)
+    await waitFor(() => {
+      const lastP = sectionParagraphs(container, textA)[1]
+      expect(lastP?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        true,
+      )
+    })
+
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(container)).toEqual([textA])
+      expect(blocks.map((block) => block.id)).toEqual([textA])
+      const paragraphs = sectionParagraphs(container, textA)
+      expect(paragraphs).toHaveLength(3)
+      expect(paragraphs[0]).toHaveTextContent('L1')
+      expect(paragraphs[1]).toHaveTextContent('L2L3')
+      expect(paragraphs[2]).toHaveTextContent('L4')
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(sectionIds(container)).toEqual([textA, textB])
+      expect(sectionParagraphs(container, textA)).toHaveLength(2)
+      expect(sectionParagraphs(container, textB)).toHaveLength(2)
+    })
+  })
+
+  it('merges a heading with the next text block, pulling one line at a time when multi-paragraph or soft-broken', async () => {
+    let blocks: PageSectionEntry[] = []
+    const single = render(PageStructureHarness, {
+      sections: [
+        section(heading, { type: 'heading', value: 'Title', level: 2 }),
+        section(textB, { type: 'text', value: '<p>Body</p>' }),
+      ],
+      lists: {},
+      onBlocks: (next) => {
+        blocks = next
+      },
+    }).container
+
+    await waitFor(() => {
+      expect(sectionIds(single)).toEqual([heading, textB])
+    })
+
+    focusFlowSection(single, heading, true)
+    await waitFor(() => {
+      const h = sectionHeading(single, heading)
+      expect(h?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+    })
+
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(single)).toEqual([heading])
+      expect(blocks.map((block) => block.id)).toEqual([heading])
+      expect(sectionHeading(single, heading)).toHaveTextContent('TitleBody')
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(sectionIds(single)).toEqual([heading, textB])
+      expect(sectionHeading(single, heading)).toHaveTextContent('Title')
+      expect(sectionParagraphs(single, textB)[0]).toHaveTextContent('Body')
+    })
 
     cleanup()
 
-    const nonEmptyNext = render(PageStructureHarness, {
+    const multi = render(PageStructureHarness, {
       sections: [
-        section(textA, { type: 'text', value: '<p>First</p>' }),
-        section(textB, { type: 'text', value: '<p>Next</p>' }),
+        section(heading, { type: 'heading', value: 'Title', level: 2 }),
+        section(textB, {
+          type: 'text',
+          value: '<p>Line A<br>Line B</p><p>Para 2</p>',
+        }),
       ],
       lists: {},
     }).container
 
     await waitFor(() => {
-      expect(sectionIds(nonEmptyNext)).toEqual([textA, textB])
+      expect(sectionIds(multi)).toEqual([heading, textB])
     })
-    focusFlowSection(nonEmptyNext, textA, true)
+
+    focusFlowSection(multi, heading, true)
     await waitFor(() => {
-      const firstP = sectionParagraphs(nonEmptyNext, textA)[0]
+      const h = sectionHeading(multi, heading)
+      expect(h?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+    })
+
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionHeading(multi, heading)).toHaveTextContent('TitleLine A')
+      const nextPs = sectionParagraphs(multi, textB)
+      expect(nextPs).toHaveLength(2)
+      expect(nextPs[0]).toHaveTextContent('Line B')
+      expect(nextPs[1]).toHaveTextContent('Para 2')
+    })
+
+    focusFlowSection(multi, heading, true)
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionHeading(multi, heading)).toHaveTextContent(
+        'TitleLine ALine B',
+      )
+      const nextPs = sectionParagraphs(multi, textB)
+      expect(nextPs).toHaveLength(1)
+      expect(nextPs[0]).toHaveTextContent('Para 2')
+    })
+
+    focusFlowSection(multi, heading, true)
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(multi)).toEqual([heading])
+      expect(sectionHeading(multi, heading)).toHaveTextContent(
+        'TitleLine ALine BPara 2',
+      )
+    })
+  })
+
+  it('merges a text block with a following heading, removes an empty heading, and preserves a heading after an empty text block', async () => {
+    let blocks: PageSectionEntry[] = []
+    const textBeforeHeading = render(PageStructureHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>First</p>' }),
+        section(heading, { type: 'heading', value: 'Heading', level: 2 }),
+      ],
+      lists: {},
+      onBlocks: (next) => {
+        blocks = next
+      },
+    }).container
+
+    await waitFor(() => {
+      expect(sectionIds(textBeforeHeading)).toEqual([textA, heading])
+    })
+    focusFlowSection(textBeforeHeading, textA, true)
+    await waitFor(() => {
+      const firstP = sectionParagraphs(textBeforeHeading, textA)[0]
       expect(firstP?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
         true,
       )
     })
     await userEvent.keyboard('{Delete}')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(sectionIds(nonEmptyNext)).toEqual([textA, textB])
-    expect(sectionParagraphs(nonEmptyNext, textB)[0]).toHaveTextContent('Next')
+    await waitFor(() => {
+      expect(sectionIds(textBeforeHeading)).toEqual([textA])
+      expect(blocks.map((block) => block.id)).toEqual([textA])
+      expect(sectionParagraphs(textBeforeHeading, textA)[0]).toHaveTextContent(
+        'FirstHeading',
+      )
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(sectionIds(textBeforeHeading)).toEqual([textA, heading])
+      expect(sectionHeading(textBeforeHeading, heading)).toHaveTextContent(
+        'Heading',
+      )
+    })
 
     cleanup()
 
@@ -498,8 +709,99 @@ describe('PageSections Delete at end of text block', () => {
       )
     })
     await userEvent.keyboard('{Delete}')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(sectionIds(emptyHeadingNext)).toEqual([textA, heading])
+    await waitFor(() => {
+      expect(sectionIds(emptyHeadingNext)).toEqual([textA])
+      expect(sectionParagraphs(emptyHeadingNext, textA)[0]).toHaveTextContent(
+        'First',
+      )
+    })
+
+    cleanup()
+
+    const emptyTextBeforeHeading = render(PageStructureHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p></p>' }),
+        section(heading, { type: 'heading', value: 'Heading', level: 2 }),
+      ],
+      lists: {},
+    }).container
+
+    await waitFor(() => {
+      expect(sectionIds(emptyTextBeforeHeading)).toEqual([textA, heading])
+    })
+    focusFlowSection(emptyTextBeforeHeading, textA, true)
+    await waitFor(() => {
+      const firstP = sectionParagraphs(emptyTextBeforeHeading, textA)[0]
+      expect(firstP?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        true,
+      )
+    })
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(emptyTextBeforeHeading)).toEqual([heading])
+      const h = sectionHeading(emptyTextBeforeHeading, heading)
+      expect(h).toHaveTextContent('Heading')
+      expect(h?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+    })
+  })
+
+  it('merges two headings together and unwraps a leading bullet list item when merging into text', async () => {
+    const headingB = textC
+    const headings = render(PageStructureHarness, {
+      sections: [
+        section(heading, { type: 'heading', value: 'First', level: 2 }),
+        section(headingB, { type: 'heading', value: 'Second', level: 3 }),
+      ],
+      lists: {},
+    }).container
+
+    await waitFor(() => {
+      expect(sectionIds(headings)).toEqual([heading, headingB])
+    })
+    focusFlowSection(headings, heading, true)
+    await waitFor(() => {
+      const h = sectionHeading(headings, heading)
+      expect(h?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+    })
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(headings)).toEqual([heading])
+      expect(sectionHeading(headings, heading)).toHaveTextContent('FirstSecond')
+    })
+
+    cleanup()
+
+    const withList = render(PageStructureHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>Intro</p>' }),
+        section(textB, {
+          type: 'text',
+          value: '<ul><li><p>One</p></li><li><p>Two</p></li></ul>',
+        }),
+      ],
+      lists: {},
+    }).container
+
+    await waitFor(() => {
+      expect(sectionIds(withList)).toEqual([textA, textB])
+    })
+    focusFlowSection(withList, textA, true)
+    await waitFor(() => {
+      const firstP = sectionParagraphs(withList, textA)[0]
+      expect(firstP?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        true,
+      )
+    })
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => {
+      expect(sectionIds(withList)).toEqual([textA])
+      expect(sectionParagraphs(withList, textA)[0]).toHaveTextContent('IntroOne')
+      const items = withList.querySelectorAll(
+        `[data-page-section="${textA}"] ul > li`,
+      )
+      expect(items).toHaveLength(1)
+      expect(items[0]).toHaveTextContent('Two')
+    })
   })
 })
 

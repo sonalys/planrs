@@ -216,29 +216,54 @@ impl LocalSearchIndex {
             .is_some_and(|entry| entry.offline_available)
     }
 
+    fn marker_hits(&self, marker: &str, offline_only: bool) -> HashSet<String> {
+        let payload = marker
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .max_by_key(|part| part.len())
+            .unwrap_or(marker);
+        let trigrams = extract_trigrams(payload);
+        let mut intersection: Option<HashSet<String>> = None;
+        for tri in &trigrams {
+            let Some(posting) = self.postings.get(tri) else {
+                return HashSet::new();
+            };
+            intersection = Some(match intersection {
+                None => posting
+                    .keys()
+                    .filter(|doc_id| !offline_only || self.is_offline_available(doc_id))
+                    .cloned()
+                    .collect(),
+                Some(mut prev) => {
+                    prev.retain(|doc_id| posting.contains_key(doc_id));
+                    prev
+                }
+            });
+            if intersection.as_ref().is_some_and(HashSet::is_empty) {
+                return HashSet::new();
+            }
+        }
+        intersection.unwrap_or_default()
+    }
+
     pub(crate) fn candidate_ids(
         &self,
         query: &ParsedSearchQuery,
         offline_only: bool,
     ) -> HashSet<String> {
-        let trigram_tokens: Vec<&str> = query
-            .tokens
-            .iter()
-            .map(String::as_str)
-            .filter(|token| token.chars().count() >= 3)
-            .collect();
-
-        if trigram_tokens.is_empty() {
-            return self
-                .entries
-                .iter()
-                .filter(|(_, entry)| !offline_only || entry.offline_available)
-                .map(|(doc_id, _)| doc_id.clone())
-                .collect();
+        if query.is_empty_search() || query.has_unresolvable_tag() {
+            return HashSet::new();
         }
-
         let mut intersection: Option<HashSet<String>> = None;
-        for token in trigram_tokens {
+
+        for (idx, token) in query.tokens.iter().enumerate() {
+            let alts = query
+                .token_marker_alts
+                .get(idx)
+                .map_or(&[][..], Vec::as_slice);
+            if token.chars().count() < 3 {
+                continue;
+            }
             let token_trigrams = extract_trigrams(token);
             let mut token_hits: HashSet<String> = HashSet::new();
             for tri in &token_trigrams {
@@ -250,6 +275,9 @@ impl LocalSearchIndex {
                     }
                 }
             }
+            for marker in alts {
+                token_hits.extend(self.marker_hits(marker, offline_only));
+            }
             intersection = Some(match intersection {
                 None => token_hits,
                 Some(mut prev) => {
@@ -258,12 +286,40 @@ impl LocalSearchIndex {
                 }
             });
             if intersection.as_ref().is_some_and(HashSet::is_empty) {
-                break;
+                return HashSet::new();
             }
         }
 
-        let mut candidates = intersection.unwrap_or_default();
-        if query.tokens.len() == 1 && query.tokens[0].chars().count() >= 3 {
+        for group in &query.marker_groups {
+            let mut group_hits: HashSet<String> = HashSet::new();
+            for marker in group {
+                group_hits.extend(self.marker_hits(marker, offline_only));
+            }
+            intersection = Some(match intersection {
+                None => group_hits,
+                Some(mut prev) => {
+                    prev.retain(|doc_id| group_hits.contains(doc_id));
+                    prev
+                }
+            });
+            if intersection.as_ref().is_some_and(HashSet::is_empty) {
+                return HashSet::new();
+            }
+        }
+
+        let Some(mut candidates) = intersection else {
+            return self
+                .entries
+                .iter()
+                .filter(|(_, entry)| !offline_only || entry.offline_available)
+                .map(|(doc_id, _)| doc_id.clone())
+                .collect();
+        };
+
+        if query.tokens.len() == 1
+            && query.marker_groups.is_empty()
+            && query.tokens[0].chars().count() >= 3
+        {
             for (doc_id, entry) in &self.entries {
                 if (!offline_only || entry.offline_available) && !entry.title_text.is_empty() {
                     candidates.insert(doc_id.clone());

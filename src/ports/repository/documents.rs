@@ -696,6 +696,7 @@ pub struct DocumentUpdate {
     pub created_at: DateTime<Utc>,
     pub update: Vec<u8>,
     pub section_changes: Vec<DocumentSectionChange>,
+    pub detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
 }
 
 #[derive(Clone, Debug)]

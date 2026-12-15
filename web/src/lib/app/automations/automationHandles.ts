@@ -15,7 +15,10 @@ import {
 import type { DocumentId } from '@/lib/models/ids'
 import { canReadReference } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { automationUserNames } from '@/lib/app/core/automationUsers'
+import {
+  automationGroupMembers,
+  automationUserNames,
+} from '@/lib/app/core/automationUsers'
 import { documentsState } from '@/lib/app/core/documents.svelte'
 import { pageExpressionValues } from './automationValues'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
@@ -615,5 +618,6 @@ export function tellAutomationValues(
       : null,
   )
   crdt.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+  crdt.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
   crdt.setAutomationLabels(JSON.stringify(labels))
 }

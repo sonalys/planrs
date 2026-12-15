@@ -178,6 +178,27 @@ function writeServerMessage(w: FrameWriter, message: ServerMessage): void {
       }
       w.str(message.message)
       break
+    case 'notifications_changed':
+      w.u8(12)
+      {
+        const value1 = message.notification
+        if (value1 === undefined) {
+          w.u8(0)
+        } else {
+          w.u8(1)
+          w.json(value1)
+        }
+      }
+      {
+        const value1 = message.read_cursor
+        if (value1 === undefined) {
+          w.u8(0)
+        } else {
+          w.u8(1)
+          w.json(value1)
+        }
+      }
+      break
   }
 }
 

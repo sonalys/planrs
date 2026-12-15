@@ -12,6 +12,7 @@ import type {
 } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import type { IndexTree } from '@/lib/models/workspace/indexTree'
+import type { NotificationReadCursor } from '@/lib/models/workspace/notifications'
 import type {
   AppearanceRoute,
   AutomationsRoute,
@@ -50,6 +51,7 @@ export interface CoreLifecycleHooks {
   refreshPropertySchemas: () => Promise<void>
   onFavoritesSynced: (favorites: UserFavorite[]) => void
   onViewPreferenceSynced: (preference: UserViewPreference) => void
+  onNotificationCursorSynced: (cursor: NotificationReadCursor) => void
 
   loadWorkspace: () => Promise<void>
   loadPublicWorkspace: () => Promise<void>
@@ -70,6 +72,9 @@ export interface CoreLifecycleHooks {
   isTrashOpen: () => boolean
   openTrash: (pushHistory?: boolean) => void
   closeTrash: () => void
+  isNotificationsOpen: () => boolean
+  openNotifications: (pushHistory?: boolean) => void
+  closeNotifications: () => void
   getUserDirectory: () => UserDirectoryEntry[]
   mergeKnownActivityPeople: (
     people: ReadonlyArray<ActivityPerson | null | undefined>,
@@ -121,6 +126,7 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   refreshPropertySchemas: async () => {},
   onFavoritesSynced: () => {},
   onViewPreferenceSynced: () => {},
+  onNotificationCursorSynced: () => {},
 
   loadWorkspace: async () => {},
   loadPublicWorkspace: async () => {},
@@ -137,6 +143,9 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   isTrashOpen: () => false,
   openTrash: () => {},
   closeTrash: () => {},
+  isNotificationsOpen: () => false,
+  openNotifications: () => {},
+  closeNotifications: () => {},
   getUserDirectory: () => [],
   mergeKnownActivityPeople: () => {},
   saveProfileName: async () => null,

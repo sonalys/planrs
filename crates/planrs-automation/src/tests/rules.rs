@@ -755,3 +755,384 @@ fn automation_concurrency_policy_round_trips_and_rejects_unknown_values() {
         ConcurrencyPolicy::AbortPrevious
     );
 }
+
+#[test]
+fn notify_action_analyzes_and_emits_notification() {
+    let raw = json!({
+        "name": "Notify on status change",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "notify",
+                "title": document("&quot;Status updated&quot;"),
+                "body": document(&format!("&quot;Now: &quot; + {}", property(STATUS))),
+                "recipient": document("<user id=\"01900000-0000-7000-8000-000000000001\"/>")
+            }, {
+                "kind": "notify",
+                "title": document("&quot;Team update&quot;"),
+                "recipient": document("[<user id=\"01900000-0000-7000-8000-000000000001\"/>, <user id=\"01900000-0000-7000-8000-000000000002\"/>]")
+            }]
+        }]
+    });
+    let auto = parse_with(&raw, DOC, &|node| match &node.at {
+        planrs_richtext::expression::ValueAt::Property { property } if property == STATUS => {
+            Lookup::Found(property_handle(
+                "Status",
+                None,
+                &json!({ "type": "string", "value": "Open" }),
+            ))
+        }
+        _ => Lookup::Gone,
+    })
+    .unwrap();
+    let analysis = analyze(&auto).expect("notify rule should analyze cleanly");
+    assert!(!analysis.needs_server);
+    let mut stored = BTreeMap::new();
+    stored.insert(
+        Location::property(None, "Status".to_owned()),
+        json!({ "type": "string", "value": "Done" }),
+    );
+    let mut previous = BTreeMap::new();
+    previous.insert(
+        Location::property(None, "Status".to_owned()),
+        Some(json!({ "type": "string", "value": "Open" })),
+    );
+    let fired = fired_in(&auto, &stored, &previous, &Members::new(), &Members::new())
+        .expect("status change should fire");
+    let traced = run_in_traced(
+        &auto,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        1_700_000_000_000,
+        None,
+        None,
+    )
+    .expect("notify rule should run");
+    let Outcome::Rules {
+        writes,
+        notifications,
+        ..
+    } = traced.outcome
+    else {
+        panic!("expected rules outcome");
+    };
+    assert!(writes.is_empty());
+    assert_eq!(notifications.len(), 2);
+    assert_eq!(notifications[0].title, "Status updated");
+    assert_eq!(notifications[0].body, "Now: Done");
+    assert_eq!(
+        notifications[0].recipients,
+        vec!["01900000-0000-7000-8000-000000000001"]
+    );
+    assert_eq!(notifications[0].document_id.as_deref(), Some(DOC));
+    assert_eq!(notifications[1].title, "Team update");
+    assert_eq!(
+        notifications[1].recipients,
+        vec![
+            "01900000-0000-7000-8000-000000000001",
+            "01900000-0000-7000-8000-000000000002"
+        ]
+    );
+    assert!(
+        traced
+            .steps
+            .iter()
+            .any(|step| step.kind == TraceStepKind::Notify && step.status == TraceStepStatus::Ok)
+    );
+
+    let invalid = json!({
+        "name": "Bad recipient",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "notify",
+                "title": document("&quot;Oops&quot;"),
+                "recipient": document("42")
+            }]
+        }]
+    });
+    let invalid_auto = parse_with(&invalid, DOC, &|node| match &node.at {
+        planrs_richtext::expression::ValueAt::Property { property } if property == STATUS => {
+            Lookup::Found(property_handle(
+                "Status",
+                None,
+                &json!({ "type": "string", "value": "Open" }),
+            ))
+        }
+        _ => Lookup::Gone,
+    })
+    .unwrap();
+    assert!(analyze(&invalid_auto).is_err());
+}
+
+#[test]
+fn notify_action_supports_call_to_action_and_reference_links() {
+    let target_doc = "01900000-0000-7000-8000-0000000000aa";
+    let dynamic_doc = "01900000-0000-7000-8000-0000000000bb";
+    let related_prop = "01900000-0000-7000-8000-0000000000cc";
+    let raw = json!({
+        "name": "Notify with CTA and links",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "notify",
+                "title": document("&quot;Static target&quot;"),
+                "action_label": document("&quot;Open section&quot;"),
+                "link": {
+                    "$ref": target_doc,
+                    "section": "blk-42",
+                    "property": "Budget"
+                }
+            }, {
+                "kind": "notify",
+                "title": document("&quot;Dynamic target&quot;"),
+                "action_label": document("&quot;Jump to related&quot;"),
+                "link": document(&property(related_prop))
+            }]
+        }]
+    });
+    let auto = parse_with(&raw, DOC, &|node| match &node.at {
+        planrs_richtext::expression::ValueAt::Property { property } if property == STATUS => {
+            Lookup::Found(property_handle(
+                "Status",
+                None,
+                &json!({ "type": "string", "value": "Open" }),
+            ))
+        }
+        planrs_richtext::expression::ValueAt::Property { property } if property == related_prop => {
+            Lookup::Found(property_handle(
+                "Related",
+                None,
+                &json!({ "type": "reference", "value": { "$ref": dynamic_doc } }),
+            ))
+        }
+        _ => Lookup::Gone,
+    })
+    .unwrap();
+    analyze(&auto).expect("notify with CTA and links should analyze cleanly");
+
+    let mut stored = BTreeMap::new();
+    stored.insert(
+        Location::property(None, "Status".to_owned()),
+        json!({ "type": "string", "value": "Done" }),
+    );
+    stored.insert(
+        Location::property(None, "Related".to_owned()),
+        json!({ "type": "reference", "value": { "$ref": dynamic_doc } }),
+    );
+    let mut previous = BTreeMap::new();
+    previous.insert(
+        Location::property(None, "Status".to_owned()),
+        Some(json!({ "type": "string", "value": "Open" })),
+    );
+    let fired = fired_in(&auto, &stored, &previous, &Members::new(), &Members::new())
+        .expect("status change should fire");
+    let traced = run_in_traced(
+        &auto,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        1_700_000_000_000,
+        None,
+        None,
+    )
+    .expect("notify rule should run");
+    let Outcome::Rules { notifications, .. } = traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(notifications.len(), 2);
+    assert_eq!(
+        notifications[0].action_label.as_deref(),
+        Some("Open section")
+    );
+    assert_eq!(notifications[0].document_id.as_deref(), Some(target_doc));
+    assert_eq!(notifications[0].block_id.as_deref(), Some("blk-42"));
+    assert_eq!(notifications[0].property.as_deref(), Some("Budget"));
+    assert_eq!(
+        notifications[1].action_label.as_deref(),
+        Some("Jump to related")
+    );
+    assert_eq!(notifications[1].document_id.as_deref(), Some(dynamic_doc));
+    assert_eq!(notifications[1].block_id, None);
+    assert_eq!(notifications[1].property, None);
+
+    let invalid_link = json!({
+        "name": "Bad link type",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "notify",
+                "title": document("&quot;Oops&quot;"),
+                "link": document("42")
+            }]
+        }]
+    });
+    let invalid_auto = parse_with(&invalid_link, DOC, &|node| match &node.at {
+        planrs_richtext::expression::ValueAt::Property { property } if property == STATUS => {
+            Lookup::Found(property_handle(
+                "Status",
+                None,
+                &json!({ "type": "string", "value": "Open" }),
+            ))
+        }
+        _ => Lookup::Gone,
+    })
+    .unwrap();
+    assert!(analyze(&invalid_auto).is_err());
+}
+
+#[test]
+fn notify_and_set_actions_expand_group_references_as_user_lists() {
+    let alice = "0190a000-0000-7000-8000-00000000c001";
+    let bob = "0190a000-0000-7000-8000-00000000c002";
+    let carol = "0190a000-0000-7000-8000-00000000c003";
+    let reviewers_id = "0190a000-0000-7000-8000-000000000099";
+    let owner_id = "0190a000-0000-7000-8000-000000000098";
+    let raw = json!({
+        "name": "Group recipients",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [
+                {
+                    "kind": "notify",
+                    "recipient": document(&format!("group(&quot;engineering&quot;).append(<user id=\"{carol}\"/>)")),
+                    "title": document("&quot;Ship ready&quot;")
+                },
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": reviewers_id } },
+                    "value": document("group(&quot;engineering&quot;)")
+                }
+            ]
+        }]
+    });
+    let lookup = |node: &planrs_richtext::expression::ValueNode| match &node.at {
+        planrs_richtext::expression::ValueAt::Property { property } if property == STATUS => {
+            Lookup::Found(property_handle(
+                "Status",
+                None,
+                &json!({ "type": "string", "value": "Open" }),
+            ))
+        }
+        planrs_richtext::expression::ValueAt::Property { property } if property == reviewers_id => {
+            Lookup::Found(property_handle(
+                "Reviewers",
+                None,
+                &json!({ "type": "list", "item_type": "user", "value": [] }),
+            ))
+        }
+        planrs_richtext::expression::ValueAt::Property { property } if property == owner_id => {
+            Lookup::Found(property_handle(
+                "Owner",
+                None,
+                &json!({ "type": "user", "value": null }),
+            ))
+        }
+        _ => Lookup::Gone,
+    };
+    let auto = parse_with(&raw, DOC, &lookup).unwrap();
+    analyze(&auto).expect("group([User]) should typecheck for notify and [User] property");
+
+    let mut stored = BTreeMap::new();
+    stored.insert(
+        Location::property(None, "Status".to_owned()),
+        json!({ "type": "string", "value": "Ready" }),
+    );
+    stored.insert(
+        Location::property(None, "Reviewers".to_owned()),
+        json!({ "type": "list", "item_type": "user", "value": [] }),
+    );
+    let mut previous = BTreeMap::new();
+    previous.insert(
+        Location::property(None, "Status".to_owned()),
+        Some(json!({ "type": "string", "value": "Open" })),
+    );
+    let fired = fired_in(&auto, &stored, &previous, &Members::new(), &Members::new()).unwrap();
+    let groups = BTreeMap::from([
+        (
+            "engineering".to_owned(),
+            vec![alice.to_owned(), bob.to_owned()],
+        ),
+        (
+            "member".to_owned(),
+            vec![alice.to_owned(), bob.to_owned(), carol.to_owned()],
+        ),
+    ]);
+    assert_eq!(
+        with_group_members(&groups, || engine::group_member_ids("all")),
+        vec![alice.to_owned(), bob.to_owned(), carol.to_owned()]
+    );
+    let traced = with_group_members(&groups, || {
+        run_in_traced(
+            &auto,
+            &stored,
+            &previous,
+            &Members::new(),
+            &Members::new(),
+            &fired,
+            1_700_000_000_000,
+            None,
+            None,
+        )
+    })
+    .expect("group rule should run");
+    let Outcome::Rules {
+        writes,
+        notifications,
+        ..
+    } = traced.outcome
+    else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].recipients, vec![alice, bob, carol]);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        writes[0].value,
+        Some(json!({
+            "type": "list",
+            "item_type": "user",
+            "value": [{ "$user": alice }, { "$user": bob }]
+        }))
+    );
+
+    let bad_single_user = json!({
+        "name": "Group into scalar property",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": DOC, "property": STATUS } },
+                "value": document("group(&quot;engineering&quot;)")
+            }]
+        }]
+    });
+    let bad_auto = parse_with(&bad_single_user, DOC, &lookup).unwrap();
+    assert!(analyze(&bad_auto).is_err());
+
+    let bad_append_user = json!({
+        "name": "Append group into single user",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "append",
+                "target": { "value": { "doc": DOC, "property": owner_id } },
+                "value": document("group(&quot;engineering&quot;)")
+            }]
+        }]
+    });
+    let bad_append = parse_with(&bad_append_user, DOC, &lookup).unwrap();
+    assert!(analyze(&bad_append).is_err());
+}

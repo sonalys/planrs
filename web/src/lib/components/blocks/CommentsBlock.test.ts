@@ -768,4 +768,101 @@ describe('CommentsBlock', () => {
       expect(svg?.querySelector('path')).not.toBeNull()
     }
   })
+
+  it('marks focused comments, replies, and cards and reveals resolved deep-link targets', async () => {
+    const parent = makeComment({
+      author: ALICE_ID,
+      body: 'Resolved root thread',
+      resolved: true,
+    })
+    const reply = makeComment({
+      author: BOB_ID,
+      body: 'Nested reply',
+      replyTo: parent.id,
+    })
+    const { container, rerender } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [parent, reply],
+      users: USERS,
+      canWrite: false,
+      focusedCommentId: reply.id,
+    })
+
+    const parentEl = container.querySelector<HTMLElement>(
+      `li.comments-item[data-comment-id="${parent.id}"]`,
+    )
+    const replyEl = container.querySelector<HTMLElement>(
+      `li.comments-reply-item[data-comment-id="${reply.id}"]`,
+    )
+    const cardEl = container.querySelector<HTMLElement>('article.comments-card')
+    expect(parentEl?.getAttribute('tabindex')).toBe('-1')
+    expect(replyEl?.getAttribute('tabindex')).toBe('-1')
+    expect(cardEl?.getAttribute('tabindex')).toBe('-1')
+    expect(parentEl?.classList.contains('is-focused')).toBe(false)
+    expect(replyEl?.classList.contains('is-focused')).toBe(true)
+
+    await rerender({
+      commentsConfig: {},
+      comments: [parent, reply],
+      users: USERS,
+      canWrite: false,
+      focusedCommentId: parent.id,
+    })
+    expect(parentEl?.classList.contains('is-focused')).toBe(true)
+    expect(replyEl?.classList.contains('is-focused')).toBe(false)
+
+    await rerender({
+      commentsConfig: {},
+      comments: [parent, reply],
+      users: USERS,
+      canWrite: false,
+      sectionFocused: true,
+    })
+    expect(cardEl?.classList.contains('is-focused')).toBe(true)
+  })
+
+  it('navigates up and down across comments and replies and hands off at block edges', async () => {
+    const first = makeComment({ author: ALICE_ID, body: 'First' })
+    const reply = makeComment({
+      author: BOB_ID,
+      body: 'Reply',
+      replyTo: first.id,
+    })
+    const second = makeComment({ author: ALICE_ID, body: 'Second' })
+    const onNavigate = vi.fn()
+    const { container } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [first, reply, second],
+      users: USERS,
+      canWrite: false,
+      onNavigate,
+    })
+
+    const firstEl = container.querySelector<HTMLElement>(
+      `[data-comment-id="${first.id}"]`,
+    )!
+    const replyEl = container.querySelector<HTMLElement>(
+      `[data-comment-id="${reply.id}"]`,
+    )!
+    const secondEl = container.querySelector<HTMLElement>(
+      `[data-comment-id="${second.id}"]`,
+    )!
+    firstEl.focus()
+    expect(document.activeElement).toBe(firstEl)
+
+    await fireEvent.keyDown(firstEl, { key: 'ArrowUp' })
+    expect(onNavigate).toHaveBeenCalledWith(-1, 'line')
+
+    await fireEvent.keyDown(firstEl, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(replyEl)
+
+    await fireEvent.keyDown(replyEl, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(secondEl)
+
+    await fireEvent.keyDown(secondEl, { key: 'ArrowDown' })
+    expect(onNavigate).toHaveBeenCalledWith(1, 'line')
+
+    await fireEvent.keyDown(secondEl, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(replyEl)
+  })
 })

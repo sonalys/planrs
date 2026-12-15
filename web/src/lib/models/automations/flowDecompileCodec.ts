@@ -370,6 +370,13 @@ function decompileTriggerArg(
   if (direct?.kind === 'user') {
     return { kind: 'literal', valueType: 'user', value: direct.id }
   }
+  const groupCall = /^group\(\s*("(?:[^"\\]|\\.)*")\s*\)$/.exec(s)
+  if (groupCall) {
+    const name = unquoteRhaiString(groupCall[1])
+    if (name !== null && name.trim() !== '') {
+      return { kind: 'literal', valueType: 'group', value: name }
+    }
+  }
   if (direct?.kind === 'value') {
     const { of: _, ...cleanAttrs } = direct.attrs
     return { kind: 'ref', ref: { kind: 'page_value', attrs: cleanAttrs } }

@@ -253,10 +253,11 @@ function setGroups(next: GroupSummary[], persist = false): void {
     MEMBER_GROUP,
     ...membersState.groups.map((group) => group.name),
   ])
-  const kept = sortGroups(
-    membersState.inviteGroupsDraft.filter((group) => available.has(group)),
-  )
-  membersState.inviteGroupsDraft = kept.length > 0 ? kept : [MEMBER_GROUP]
+  const kept = sortGroups([
+    MEMBER_GROUP,
+    ...membersState.inviteGroupsDraft.filter((group) => available.has(group)),
+  ])
+  membersState.inviteGroupsDraft = kept
 }
 
 export async function loadGroups(): Promise<void> {
@@ -314,7 +315,9 @@ const GROUP_NAME_RULE =
 function newGroupProblem(name: string): string | null {
   if (name === '') return 'Enter a group name.'
   if (!/^[a-z0-9_-]+$/.test(name)) return GROUP_NAME_RULE
-  if (name === 'public') return 'The name public is reserved.'
+  if (name === 'public' || name === 'all') {
+    return `The name ${name} is reserved.`
+  }
   if (membersState.groups.some((group) => group.name === name)) {
     return 'Group already exists.'
   }
@@ -413,7 +416,7 @@ export async function createInvitation(): Promise<void> {
     membersState.invitationsError = 'Creating an invitation needs a connection.'
     return
   }
-  const groups = sortGroups(membersState.inviteGroupsDraft)
+  const groups = sortGroups([MEMBER_GROUP, ...membersState.inviteGroupsDraft])
   if (groups.length === 0) {
     membersState.invitationsError = 'Select at least one group.'
     return
@@ -535,7 +538,7 @@ export function startUserEdit(user: UserSummary): void {
     id: user.id,
     username: user.username,
     password: '',
-    groups: sortGroups(user.groups),
+    groups: sortGroups([MEMBER_GROUP, ...user.groups]),
   }
   membersState.usersError = ''
 }
@@ -553,7 +556,7 @@ export async function saveUserEdit(): Promise<void> {
     membersState.usersError = 'Username must not be empty.'
     return
   }
-  const groups = sortGroups(edit.groups)
+  const groups = sortGroups([MEMBER_GROUP, ...edit.groups])
   if (groups.length === 0) {
     membersState.usersError = 'Select at least one group.'
     return

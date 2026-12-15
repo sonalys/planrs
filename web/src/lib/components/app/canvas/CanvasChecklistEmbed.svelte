@@ -101,6 +101,7 @@
     linkOptions={referencesState.linkOptions}
     currentUser={authState.currentUserSummary}
     users={membersState.userDirectory}
+    groups={membersState.groups}
     referenceValues={referencesState.referenceValues}
     {resolveReferenceValue}
     {resolveReferencePropertyValue}
