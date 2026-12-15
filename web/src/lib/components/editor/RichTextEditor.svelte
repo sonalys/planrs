@@ -354,9 +354,7 @@
   ];
 
   let editorElement = $state<HTMLDivElement | null>(null);
-  function getEditorHost(): HTMLElement | null {
-    return mountTarget ?? editorElement;
-  }
+  const editorHost = $derived<HTMLElement | null>(mountTarget ?? editorElement);
   let rootElement = $state<HTMLDivElement | null>(null);
   let toolbarElement = $state<HTMLDivElement | null>(null);
   let mentionPickerElement = $state<HTMLDivElement | null>(null);
@@ -501,7 +499,7 @@
 
   const sectionReferencesCache = new WeakMap<
     object,
-    { references: PageReference[]; key: string }
+    { references: ReferenceSelection[]; key: string }
   >();
 
   function reportReferences(): void {
@@ -886,7 +884,7 @@
     const anchor = event.target.closest("a");
     if (
       !(anchor instanceof HTMLAnchorElement) ||
-      !getEditorHost()?.contains(anchor)
+      !editorHost?.contains(anchor)
     ) {
       return;
     }
@@ -951,7 +949,7 @@
     const anchor = target.closest("a");
     if (
       !(anchor instanceof HTMLAnchorElement) ||
-      !getEditorHost()?.contains(anchor)
+      !editorHost?.contains(anchor)
     ) {
       return null;
     }
@@ -1618,7 +1616,7 @@
       }
       if (
         mention &&
-        getEditorHost()?.contains(mention) &&
+        editorHost?.contains(mention) &&
         !event.metaKey &&
         !event.ctrlKey
       ) {
@@ -1648,7 +1646,7 @@
           return;
         }
       }
-      if (reference && getEditorHost()?.contains(reference) && editor) {
+      if (reference && editorHost?.contains(reference) && editor) {
         const rawDocId = reference.getAttribute("data-doc-ref") ?? "";
         const docId = isDocumentId(rawDocId) ? rawDocId : null;
         if (docId && onOpenReference) {
@@ -1687,7 +1685,7 @@
         }
       }
       const anchor = target?.closest("a");
-      if (!anchor || !getEditorHost()?.contains(anchor)) return;
+      if (!anchor || !editorHost?.contains(anchor)) return;
       const href = anchor.getAttribute("href");
       if (!href) return;
       event.preventDefault();
@@ -1888,7 +1886,7 @@
   });
 
   $effect(() => {
-    const host = getEditorHost();
+    const host = editorHost;
     const writable = writableSession;
     if (!host) return;
     return untrack(() => mountEditor(host, writable));
@@ -1902,7 +1900,7 @@
   });
 
   $effect(() => {
-    const host = getEditorHost();
+    const host = editorHost;
     if (!ready || !host || locked) return;
     return untrack(() => {
       host.addEventListener(

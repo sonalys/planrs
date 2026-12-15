@@ -123,6 +123,10 @@ export {
   reportCanvasView,
 } from './pageCollaboration.svelte'
 
+function disposeCrdt(doc: WasmCrdtDocument | null): void {
+  if (doc && typeof doc.free === 'function') doc.free()
+}
+
 function createShallowSnapshot(initial: Snapshot): Snapshot {
   let shape = $state.raw(initial.shape)
   let sections = $state.raw(initial.sections)
@@ -371,12 +375,12 @@ function resetPage(
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    const previousCrdt = pageDocumentState.crdt
+    const previousCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
     const installedDocument = nextDocument
     pageDocumentState.crdt = installedDocument
     nextDocument = null
     if (previousCrdt && previousCrdt !== installedDocument) {
-      if (typeof previousCrdt.free === 'function') previousCrdt.free()
+      disposeCrdt(previousCrdt)
     }
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
@@ -392,9 +396,7 @@ function resetPage(
     takeAutomationTracesChanged(installedDocument)
     pageDocumentState.tracesVersion += 1
   } catch (error) {
-    if (nextDocument && typeof nextDocument.free === 'function') {
-      nextDocument.free()
-    }
+    disposeCrdt(nextDocument)
     noticesState.editorError = errorText(error)
   }
   pageTitleState.titleEditing =
@@ -589,11 +591,9 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   ) {
     void forgetSyncedDocument(previousId)
   }
-  const previousCrdt = pageDocumentState.crdt
+  const previousCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
   pageDocumentState.crdt = null
-  if (previousCrdt && typeof previousCrdt.free === 'function') {
-    previousCrdt.free()
-  }
+  disposeCrdt(previousCrdt)
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   pageDocumentState.snapshot = {
@@ -653,7 +653,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     }
     cacheJson('pageAccess', accessState.pageAccessCache)
     if (token !== connectToken) {
-      if (typeof nextDocument.free === 'function') nextDocument.free()
+      disposeCrdt(nextDocument)
       nextDocument = null
       return
     }
@@ -667,12 +667,12 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    const previous = pageDocumentState.crdt
+    const previous: WasmCrdtDocument | null = pageDocumentState.crdt
     const installedDocument = nextDocument
     pageDocumentState.crdt = installedDocument
     nextDocument = null
     if (previous && previous !== installedDocument) {
-      if (typeof previous.free === 'function') previous.free()
+      disposeCrdt(previous)
     }
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
@@ -695,9 +695,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     pageDocumentState.tracesVersion += 1
     recordOfflineAccess(id)
   } catch (error) {
-    if (nextDocument && typeof nextDocument.free === 'function') {
-      nextDocument.free()
-    }
+    disposeCrdt(nextDocument)
     if (token !== connectToken) return
     noticesState.editorError = errorText(error)
   }
@@ -931,11 +929,9 @@ export function closeSelectedPage(): void {
   arrangeState.pageReorderMode = false
   arrangeState.arrangeActiveSection = null
   endChecklistDrag()
-  const closedCrdt = pageDocumentState.crdt
+  const closedCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
   pageDocumentState.crdt = null
-  if (closedCrdt && typeof closedCrdt.free === 'function') {
-    closedCrdt.free()
-  }
+  disposeCrdt(closedCrdt)
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   documentsState.pageActivity = null

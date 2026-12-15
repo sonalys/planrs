@@ -262,7 +262,6 @@
           break;
         }
       } catch {
-        continue;
       }
     }
     const awareness = collab?.awareness ?? null;

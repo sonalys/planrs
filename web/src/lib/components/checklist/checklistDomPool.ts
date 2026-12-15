@@ -195,7 +195,7 @@ export function createChecklistDomPool(
       const [evicted] = warmRowKeys.splice(evictIndex, 1)
       if (!evicted) continue
       const evictedState = rowStates.get(evicted)
-      if (evictedState && evictedState.active) evictedState.active = false
+      if (evictedState?.active) evictedState.active = false
     }
   }
 
