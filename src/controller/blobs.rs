@@ -247,7 +247,7 @@ pub(super) async fn upload_blob(
     if from_another_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let principal = AccessPrincipal::from_user(&user);
+    let principal = AccessPrincipal::from_user(&user).with_relations_memo();
     let Ok(Query(query)) = query else {
         return plain(StatusCode::BAD_REQUEST, "Invalid query parameters");
     };
@@ -333,6 +333,7 @@ pub(super) async fn upload_blob(
             return internal_error();
         }
     };
+    principal.invalidate_relations();
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
@@ -448,7 +449,7 @@ pub(super) async fn download_blob(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let principal = AccessPrincipal::from_extension(user.as_ref());
+    let principal = AccessPrincipal::from_extension(user.as_ref()).with_relations_memo();
     let document = match readable_blob_summary(&state, &principal, &id).await {
         Ok(document) => document,
         Err(ServiceError::NotFound) => return not_found(),

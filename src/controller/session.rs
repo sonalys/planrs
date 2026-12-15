@@ -4,7 +4,7 @@ use super::router::AppState;
 use crate::{
     ports::{
         pool_demand::{PoolDemand, SessionDemandGuard},
-        repository::{User, UserId},
+        repository::{User, UserId, UserProfile},
     },
     services::password,
 };
@@ -95,6 +95,8 @@ pub(super) struct AuthenticatedUser {
     pub username: String,
     pub groups: Vec<String>,
 }
+#[derive(Clone)]
+pub(super) struct AuthenticatedUserProfile(pub UserProfile);
 pub(super) fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
         .get(COOKIE)
@@ -204,6 +206,7 @@ pub(super) async fn recover_session(
                     username: user.username,
                     groups: user.groups,
                 });
+                extensions.insert(AuthenticatedUserProfile(user.profile));
                 extensions.insert(SessionHash(token_hash));
             }
             Ok(None) => {
