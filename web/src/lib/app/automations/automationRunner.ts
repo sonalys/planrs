@@ -907,11 +907,14 @@ async function run(
       inside: insideBefore,
       blocks: blocksBefore = {},
     } = changed.changes
-    const crdt = pageDocumentState.crdt
+    const currentCrdt = (): WasmCrdtDocument | null =>
+      routingState.selectedId === pageId ? pageDocumentState.crdt : null
     const blocks = new Map<string, Record<string, unknown> | null>()
     const blockOf = (block: string): Record<string, unknown> | null => {
-      if (!blocks.has(block))
-        blocks.set(block, crdt ? readBlock(crdt, block) : null)
+      if (!blocks.has(block)) {
+        const live = currentCrdt()
+        blocks.set(block, live ? readBlock(live, block) : null)
+      }
       return blocks.get(block) ?? null
     }
     const pollBlockIds = new Set<string>()
@@ -1192,7 +1195,10 @@ async function run(
       const nowMultiple = nowPoll?.multiple === true
       const nowClosed = nowPoll?.closed === true
       const nowDeadline = resolvePollDeadlineUtc(nowPoll, propsNowFor)
-      const nowChildren = crdt ? readBlocksInside(crdt, pollId) : []
+      const livePollCrdt = currentCrdt()
+      const nowChildren = livePollCrdt
+        ? readBlocksInside(livePollCrdt, pollId)
+        : []
       const nowOptIds = nowChildren
         .filter((c) => c.type === 'poll_option')
         .map((c) => c.id)
@@ -1407,7 +1413,10 @@ async function run(
           : (Object.entries(insideBefore).find(([, children]) =>
               children.some((c) => c.id === taskId),
             )?.[0] ?? '')
-      const nowChildren = crdt ? readBlocksInside(crdt, taskId) : []
+      const liveTaskCrdt = currentCrdt()
+      const nowChildren = liveTaskCrdt
+        ? readBlocksInside(liveTaskCrdt, taskId)
+        : []
       const nowCompBlocks = nowChildren.filter(isRecurringCompletionBlock)
       const nowTaskBlock = buildReversedBlock(taskId, 'recurring_task', nowRaw)
       const nowFields = evalRecurringFields(

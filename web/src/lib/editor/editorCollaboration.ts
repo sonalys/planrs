@@ -736,6 +736,7 @@ function collaborationCursorPlugin(
         }
       }
       awareness.on('change', onAwarenessChange)
+      queueMicrotask(onAwarenessChange)
       return {
         destroy: () => {
           unregister()
@@ -796,4 +797,91 @@ export function collaborationCaret(config: CollaborationConfig, flow: boolean) {
       ]
     },
   })
+}
+
+type InternalUndoManager = Y.UndoManager & {
+  restore?: () => void
+  afterTransactionHandler?: (transaction: Y.Transaction) => void
+}
+
+export interface PreservedFragmentUndo {
+  readonly fragment: Y.XmlElement
+  readonly owner: object
+  readonly step: (direction: 'undo' | 'redo') => void
+  manager: InternalUndoManager | null
+  stepMounted: ((direction: 'undo' | 'redo') => void) | null
+}
+
+const preservedFragmentUndos = new WeakMap<
+  Y.XmlElement,
+  PreservedFragmentUndo
+>()
+
+export function acquireFragmentUndo(
+  fragment: Y.XmlElement,
+): PreservedFragmentUndo {
+  const existing = preservedFragmentUndos.get(fragment)
+  if (existing) return existing
+  const entry: PreservedFragmentUndo = {
+    fragment,
+    owner: {},
+    manager: null,
+    stepMounted: null,
+    step: (direction) => {
+      if (entry.stepMounted) {
+        entry.stepMounted(direction)
+        return
+      }
+      const manager = entry.manager
+      if (!manager?.doc || unitRemoved(fragment)) return
+      const doc = manager.doc
+      const handler = manager.afterTransactionHandler
+      manager.trackedOrigins.add(manager)
+      if (handler) doc.on('afterTransaction', handler)
+      try {
+        if (direction === 'undo') manager.undo()
+        else manager.redo()
+      } finally {
+        if (handler) doc.off('afterTransaction', handler)
+        manager.trackedOrigins.delete(manager)
+      }
+    },
+  }
+  preservedFragmentUndos.set(fragment, entry)
+  return entry
+}
+
+export function prepareFragmentUndoForMount(
+  entry: PreservedFragmentUndo,
+): Y.UndoManager | null {
+  const manager = entry.manager
+  if (!manager?.doc) return null
+  delete manager.restore
+  manager.trackedOrigins.add(manager)
+  if (manager.afterTransactionHandler) {
+    manager.doc.on('afterTransaction', manager.afterTransactionHandler)
+  }
+  manager.doc.on('destroy', manager.destroy)
+  return manager
+}
+
+export function suspendFragmentUndoAfterDestroy(
+  entry: PreservedFragmentUndo,
+  manager: Y.UndoManager | null,
+  keep: boolean,
+): boolean {
+  entry.stepMounted = null
+  if (
+    keep &&
+    manager &&
+    (manager.undoStack.length > 0 || manager.redoStack.length > 0)
+  ) {
+    const internal = manager as InternalUndoManager
+    delete internal.restore
+    entry.manager = internal
+    return true
+  }
+  entry.manager = null
+  preservedFragmentUndos.delete(entry.fragment)
+  return false
 }

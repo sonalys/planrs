@@ -105,26 +105,114 @@ function blocksForTableSource(source: BlockTableSource): readonly CoreBlock[] {
     : (pageDocumentState.snapshot.inside?.[source.blockId] ?? [])
 }
 
+function reuseRowCells(
+  prior: Record<string, unknown>,
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  const nextKeys = Object.keys(next)
+  let changed = false
+  const merged: Record<string, unknown> = {}
+  for (const key of nextKeys) {
+    const nextVal = next[key]
+    if (key in prior && sameValue(prior[key], nextVal)) {
+      merged[key] = prior[key]
+    } else {
+      merged[key] = nextVal
+      changed = true
+    }
+  }
+  if (!changed && Object.keys(prior).length === nextKeys.length) {
+    return prior
+  }
+  return merged
+}
+
+function reuseTableConfig(
+  previous: TableSectionConfig | undefined,
+  next: TableSectionConfig,
+): TableSectionConfig {
+  if (!previous) return next
+  let columnsSame = previous.columns.length === next.columns.length
+  const previousColumns = new Map(
+    previous.columns.map((column) => [column.id, column]),
+  )
+  const columns = next.columns.map((column, index) => {
+    const prior = previousColumns.get(column.id)
+    const kept =
+      prior && prior.name === column.name && prior.type === column.type
+        ? prior
+        : column
+    if (columnsSame && previous.columns[index] !== kept) columnsSame = false
+    return kept
+  })
+  const finalColumns = columnsSame ? previous.columns : columns
+
+  let rowsSame = previous.rows.length === next.rows.length
+  const previousRows = new Map(previous.rows.map((row) => [row.id, row]))
+  const rows = next.rows.map((row, index) => {
+    const prior = previousRows.get(row.id)
+    if (!prior) {
+      rowsSame = false
+      return row
+    }
+    const mergedCells = reuseRowCells(prior.cells, row.cells)
+    const kept =
+      mergedCells === prior.cells ? prior : { id: row.id, cells: mergedCells }
+    if (rowsSame && previous.rows[index] !== kept) rowsSame = false
+    return kept
+  })
+  const finalRows = rowsSame ? previous.rows : rows
+
+  if (finalColumns === previous.columns && finalRows === previous.rows) {
+    return previous
+  }
+  return { columns: finalColumns, rows: finalRows }
+}
+
+const cachedTableConfigs = new Map<string, TableSectionConfig>()
+
 class BlockTablesState {
-  tables = $derived.by(() => {
-    const result: Record<string, BlockTableState> = {}
+  sources = $derived.by(() => {
+    const result: Record<string, BlockTableSource> = {}
     for (const section of pageSectionsState.pageAndCanvasSections) {
       const source = blockTableSource(section)
-      if (!source) continue
+      if (source) result[section.id] = source
+    }
+    return result
+  })
+  tables = $derived.by(() => {
+    const result: Record<string, BlockTableState> = {}
+    const liveIds = new Set<string>()
+    for (const [sectionId, source] of Object.entries(this.sources)) {
+      liveIds.add(sectionId)
       const blocks = blocksForTableSource(source)
-      result[section.id] = {
+      const config = reuseTableConfig(
+        cachedTableConfigs.get(sectionId),
+        tableFromBlocks(blocks),
+      )
+      cachedTableConfigs.set(sectionId, config)
+      result[sectionId] = {
         sourceId: source.pageId,
-        sectionId: section.id,
-        config: tableFromBlocks(blocks),
+        sectionId,
+        config,
         source,
         blocks,
       }
+    }
+    for (const id of cachedTableConfigs.keys()) {
+      if (!liveIds.has(id)) cachedTableConfigs.delete(id)
     }
     return result
   })
 }
 
 export const blockTablesState = new BlockTablesState()
+
+export function blockTableSourceForSection(
+  sectionId: string,
+): BlockTableSource | null {
+  return blockTablesState.sources[sectionId] ?? null
+}
 
 export function blockTableForSection(
   sectionId: string,

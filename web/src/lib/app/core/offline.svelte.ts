@@ -646,7 +646,11 @@ async function prefetchOfflineLevel(
       statusBatch[id] = 'cached'
       hasStatusUpdates = true
       const document = loadedCopy(initial.value, id)
-      links.push(linkedDocumentIds(parseSnapshot(document)))
+      try {
+        links.push(linkedDocumentIds(parseSnapshot(document)))
+      } finally {
+        if (typeof document.free === 'function') document.free()
+      }
     } catch {
       statusBatch[id] = 'error'
       hasStatusUpdates = true

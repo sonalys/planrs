@@ -206,11 +206,11 @@ async function persistSection(id: string, html: string): Promise<void> {
 }
 
 export function scheduleSectionSave(id: string, html: string): void {
+  if (pageDocumentState.collabDoc) return
   pageSectionsState.sectionDrafts.value = {
     ...pageSectionsState.sectionDrafts.value,
     [id]: html,
   }
-  if (pageDocumentState.collabDoc) return
   const timer = sectionSaveTimers.get(id)
   if (timer) clearTimeout(timer)
   sectionSaveTimers.set(
@@ -250,11 +250,11 @@ async function persistHeadingSection(id: string, value: string): Promise<void> {
 }
 
 export function scheduleHeadingSave(id: string, value: string): void {
+  if (pageDocumentState.collabDoc) return
   pageSectionsState.headingDrafts.value = {
     ...pageSectionsState.headingDrafts.value,
     [id]: value,
   }
-  if (pageDocumentState.collabDoc) return
   const timer = sectionSaveTimers.get(id)
   if (timer) clearTimeout(timer)
   sectionSaveTimers.set(

@@ -7,9 +7,10 @@
     renderSnippet,
     tableFeatures,
   } from "@tanstack/svelte-table";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import type { ColumnId, TableRowKey } from "@/lib/models/ids";
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
   import TableBlock from "./TableBlock.svelte";
 
   const features = tableFeatures({});
@@ -85,30 +86,77 @@
     toolsHeaderSnippet,
   }: Props = $props();
 
+  const model = new ReactiveTableModel(untrack(() => config), true);
+
+  $effect.pre(() => {
+    model.sync(config);
+  });
+
+  const columnKey = $derived(
+    model.columns.map((column) => column.id).join("\0"),
+  );
+  let lastColumnNames: Record<string, string> = {};
+  const columnNames = $derived.by(() => {
+    const cols = model.columns;
+    const prevKeys = Object.keys(lastColumnNames);
+    if (
+      prevKeys.length === cols.length &&
+      cols.every((column) => lastColumnNames[column.id] === column.name)
+    ) {
+      return lastColumnNames;
+    }
+    const next: Record<string, string> = {};
+    for (const column of cols) next[column.id] = column.name;
+    lastColumnNames = next;
+    return next;
+  });
   const columns = $derived.by(() => {
-    const result: Array<ColumnDef<typeof features, TableRowConfig>> =
-      config.columns.map((column) => ({
-        id: column.id,
+    const ids = columnKey === "" ? [] : columnKey.split("\0");
+    const writable = pageCanWrite;
+    const header = headerSnippet;
+    const cell = cellSnippet;
+    const toolsHeader = toolsHeaderSnippet;
+    const actions = actionsSnippet;
+    const stableConfig = model.config;
+    const result: Array<ColumnDef<typeof features, TableRowConfig>> = ids.map(
+      (id) => ({
+        id,
         header: (context) =>
-          renderSnippet(headerSnippet, { sectionId, config, context }),
+          renderSnippet(header, {
+            get sectionId() {
+              return sectionId;
+            },
+            config: stableConfig,
+            context,
+          }),
         cell: (context) =>
-          renderSnippet(cellSnippet, { sectionId, config, context }),
-      }));
-    if (pageCanWrite) {
+          renderSnippet(cell, {
+            get sectionId() {
+              return sectionId;
+            },
+            config: stableConfig,
+            context,
+          }),
+      }),
+    );
+    if (writable) {
       result.push({
         id: "__tools",
-        header: () => renderSnippet(toolsHeaderSnippet, { sectionId }),
+        header: () =>
+          renderSnippet(toolsHeader, {
+            get sectionId() {
+              return sectionId;
+            },
+          }),
         cell: (context) =>
-          renderSnippet(actionsSnippet, { sectionId, context }),
+          renderSnippet(actions, {
+            get sectionId() {
+              return sectionId;
+            },
+            context,
+          }),
       });
     }
-    return result;
-  });
-  const firstRowIndex = $derived.by(() => {
-    const result = new Map<TableRowKey, number>();
-    config.rows.forEach((row, index) => {
-      if (!result.has(row.id)) result.set(row.id, index);
-    });
     return result;
   });
 
@@ -118,19 +166,16 @@
       return columns;
     },
     get data() {
-      return config.rows;
+      return model.stableRows;
     },
-    getRowId: (row, index) =>
-      firstRowIndex.get(row.id) === index ? row.id : `${row.id}#${index}`,
+    getRowId: (row) => (row as { rowKey?: string }).rowKey ?? row.id,
   });
 </script>
 
 <TableBlock
   {table}
   tableId={sectionId}
-  columnNames={Object.fromEntries(
-    config.columns.map((column) => [column.id, column.name]),
-  )}
+  {columnNames}
   {pageCanWrite}
   {dragEnabled}
   {columnDrag}

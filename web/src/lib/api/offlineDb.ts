@@ -374,13 +374,18 @@ async function deleteOfflineDatabase(): Promise<void> {
   })
 }
 
-export async function resetLegacyWorkspaceCaches(): Promise<void> {
-  if (typeof localStorage === 'undefined') return
-  if (localStorage.getItem(DATA_VERSION_KEY) === DATA_VERSION) return
+export function purgeLegacyLocalStorageCaches(): boolean {
+  if (typeof localStorage === 'undefined') return false
+  if (localStorage.getItem(DATA_VERSION_KEY) === DATA_VERSION) return false
   for (const key of LEGACY_WORKSPACE_KEYS) {
     localStorage.removeItem(`${JSON_PREFIX}${key}`)
   }
   localStorage.removeItem('planrs:route')
+  return true
+}
+
+export async function resetLegacyWorkspaceCaches(): Promise<void> {
+  if (!purgeLegacyLocalStorageCaches()) return
   await deleteOfflineDatabase()
   localStorage.setItem(DATA_VERSION_KEY, DATA_VERSION)
 }

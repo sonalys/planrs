@@ -16,7 +16,6 @@
     floatCellEditor,
   } from "@/lib/table/cellEditorSurface";
   import {
-    glueLeadingIcon,
     tableCellDisplayEmpty,
     tableCellKey,
     tableCellSelectionText,
@@ -55,7 +54,6 @@
     tableCellEditorValue,
     tableCellRedactedValue,
     tableCellSaves,
-    tableCellValueFrom,
     tableCellsState,
     tableFeatureSet,
   } from "@/lib/app/page/tableCells.svelte";
@@ -76,24 +74,10 @@
 
   const row = $derived(currentRow());
   const column = $derived(currentColumn());
-  const displayDocuments = $derived(
-    pagePropertiesState.propertyDocumentOptions.map((entry) => ({
-      ...entry,
-      title: glueLeadingIcon(entry.title),
-    })),
-  );
-  const displayReferenceValues = $derived(
-    Object.fromEntries(
-      Object.entries(referencesState.referenceValues).map(([key, text]) => [
-        key,
-        glueLeadingIcon(text),
-      ]),
-    ),
-  );
+  const cellValue = $derived(column ? row.cells[column.id] : undefined);
 </script>
 
 {#if column}
-  {@const cellValue = tableCellValueFrom(config, row.id, column)}
   {@const cellRedacted = tableCellRedactedValue(cellValue)}
   {@const cellSelectionKey = tableCellKey(row.id, column.id)}
   {@const cellSelections = cellRedacted
@@ -106,10 +90,13 @@
       (selection) =>
         selection.references.length > 0 && selection.ranges.length === 0,
     )?.color ?? null}
-  {@const cellSelectionText = tableCellSelectionText(cellValue, {
-    documents: pagePropertiesState.propertyDocumentOptions,
-    users: pagePropertiesState.propertyUserOptions,
-  })}
+  {@const cellSelectionText =
+    cellSelections.length > 0
+      ? tableCellSelectionText(cellValue, {
+          documents: pagePropertiesState.propertyDocumentOptions,
+          users: pagePropertiesState.propertyUserOptions,
+        })
+      : null}
   {@const canWrite = tableCellCanWrite(sectionId)}
   {@const editing =
     canWrite &&
@@ -212,9 +199,9 @@
     {:else}
       <PropertyValueDisplay
         value={cellDisplayValue}
-        documents={displayDocuments}
+        documents={pagePropertiesState.displayDocumentOptions}
         users={pagePropertiesState.propertyUserOptions}
-        referenceValues={displayReferenceValues}
+        referenceValues={referencesState.displayReferenceValues}
         referenceAccess={referenceDisplayAccess}
         booleanLabel={column.name}
         linkLoading={pageId !== null &&

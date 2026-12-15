@@ -34,7 +34,7 @@ import type {
 import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { BLOCK_CARET_SELECTOR } from '@/lib/editor/blockCaret'
 import type { DocumentId } from '@/lib/models/ids'
-import type { Snapshot } from '@/lib/models/types'
+import type { CoreBlock, Snapshot } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { announceAutomationRuns } from '@/lib/app/automations/automationRuns'
 import {
@@ -123,6 +123,118 @@ export {
   reportCanvasView,
 } from './pageCollaboration.svelte'
 
+function disposeCrdt(doc: WasmCrdtDocument | null): void {
+  if (doc && typeof doc.free === 'function') doc.free()
+}
+
+function mergeInside(
+  previous: Snapshot['inside'],
+  next: Snapshot['inside'],
+): Snapshot['inside'] {
+  if (previous === next) return previous
+  if (!previous || !next) return next
+  const nextKeys = Object.keys(next)
+  const prevKeys = Object.keys(previous)
+  let changed = nextKeys.length !== prevKeys.length
+  const merged: Record<string, CoreBlock[]> = {}
+  for (const key of nextKeys) {
+    const nextBlocks = next[key]
+    if (!nextBlocks) continue
+    const prevBlocks = previous[key]
+    if (prevBlocks && sameValue(prevBlocks, nextBlocks)) {
+      merged[key] = prevBlocks
+    } else {
+      merged[key] = nextBlocks
+      changed = true
+    }
+  }
+  return changed ? merged : previous
+}
+
+function createShallowSnapshot(initial: Snapshot): {
+  snapshot: Snapshot
+  update: (next: Snapshot) => void
+} {
+  let shape = $state.raw(initial.shape)
+  let sections = $state.raw(initial.sections)
+  let properties = $state.raw(initial.properties)
+  let propertiesById = $state.raw(initial.propertiesById)
+  let blocks = $state.raw(initial.blocks)
+  let parents = $state.raw(initial.parents)
+  let inside = $state.raw(initial.inside)
+  const snapshot = {} as Snapshot
+  Object.defineProperties(snapshot, {
+    shape: {
+      enumerable: true,
+      get: () => shape,
+      set: (value: Snapshot['shape']) => {
+        shape = value
+      },
+    },
+    sections: {
+      enumerable: true,
+      get: () => sections,
+      set: (value: Snapshot['sections']) => {
+        sections = value
+      },
+    },
+    properties: {
+      enumerable: true,
+      get: () => properties,
+      set: (value: Snapshot['properties']) => {
+        properties = value
+      },
+    },
+    propertiesById: {
+      enumerable: true,
+      get: () => propertiesById,
+      set: (value: Snapshot['propertiesById']) => {
+        propertiesById = value
+      },
+    },
+    blocks: {
+      enumerable: true,
+      get: () => blocks,
+      set: (value: Snapshot['blocks']) => {
+        blocks = value
+      },
+    },
+    parents: {
+      enumerable: true,
+      get: () => parents,
+      set: (value: Snapshot['parents']) => {
+        parents = value
+      },
+    },
+    inside: {
+      enumerable: true,
+      get: () => inside,
+      set: (value: Snapshot['inside']) => {
+        inside = value
+      },
+    },
+  })
+  return {
+    snapshot,
+    update(next: Snapshot) {
+      untrack(() => {
+        if (!sameValue(shape, next.shape)) shape = next.shape
+        if (!sameValue(sections, next.sections)) sections = next.sections
+        if (!sameValue(properties, next.properties)) {
+          properties = next.properties
+        }
+        if (!sameValue(propertiesById, next.propertiesById)) {
+          propertiesById = next.propertiesById
+        }
+        if (!sameValue(blocks, next.blocks)) blocks = next.blocks
+        if (!sameValue(parents, next.parents)) parents = next.parents
+        const nextInside = mergeInside(inside, next.inside)
+        if (nextInside !== inside) inside = nextInside
+      })
+    },
+  }
+}
+
 class PageDocumentState {
   collabDoc = $state.raw<Y.Doc | null>(null)
   collabAwareness = $state.raw<Awareness | null>(null)
@@ -150,12 +262,20 @@ class PageDocumentState {
 
   readsById = $state(false)
   initialLoaded = $state(false)
-  snapshot = $state<Snapshot>({
+  readonly #snapshotStore = createShallowSnapshot({
     shape: null,
     sections: {},
     properties: {},
     blocks: null,
   })
+  snapshotVersion = $state(0)
+  get snapshot(): Snapshot {
+    return this.#snapshotStore.snapshot
+  }
+  set snapshot(next: Snapshot) {
+    this.#snapshotStore.update(next)
+    this.snapshotVersion += 1
+  }
   newPropertyName = $state('')
 
   tracesVersion = $state(0)
@@ -287,8 +407,9 @@ function resetPage(
   pageSectionsState.sectionDrafts.value = {}
   pageSectionsState.headingDrafts.value = {}
   const focus = focusedBlock()
+  let nextDocument: WasmCrdtDocument | null = null
   try {
-    const nextDocument = loadedCopy(state, routingState.selectedId ?? '')
+    nextDocument = loadedCopy(state, routingState.selectedId ?? '')
     nextDocument.setActorId?.(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
@@ -299,10 +420,16 @@ function resetPage(
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    pageDocumentState.crdt = nextDocument
+    const previousCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
+    const installedDocument = nextDocument
+    pageDocumentState.crdt = installedDocument
+    nextDocument = null
+    if (previousCrdt && previousCrdt !== installedDocument) {
+      disposeCrdt(previousCrdt)
+    }
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
-      Object.entries(propertySchemaVersions(nextDocument)),
+      Object.entries(propertySchemaVersions(installedDocument)),
     )
     if (stale.length > 0) {
       void ensureParentSchemasForPairs(stale).then(() => {
@@ -311,9 +438,12 @@ function resetPage(
     }
     createCollaboration(state, token, pageSocket)
     refreshSnapshot()
-    takeAutomationTracesChanged(nextDocument)
+    if (pageDocumentState.crdt) {
+      takeAutomationTracesChanged(pageDocumentState.crdt)
+    }
     pageDocumentState.tracesVersion += 1
   } catch (error) {
+    disposeCrdt(nextDocument)
     noticesState.editorError = errorText(error)
   }
   pageTitleState.titleEditing =
@@ -508,7 +638,9 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   ) {
     void forgetSyncedDocument(previousId)
   }
+  const previousCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
   pageDocumentState.crdt = null
+  disposeCrdt(previousCrdt)
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   pageDocumentState.snapshot = {
@@ -543,13 +675,14 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   pageDocumentState.socket = nextSocket
   nextSocket.connect()
 
+  let nextDocument: WasmCrdtDocument | null = null
   try {
     const loaded = await nextSocket.waitForInitial(30_000)
     if (token !== connectToken) return
     const reset = pendingReset?.token === token ? pendingReset : null
     pendingReset = null
     const initial = reset ? reset.state : loaded
-    const nextDocument = loadedCopy(initial, id)
+    nextDocument = loadedCopy(initial, id)
     const summary = documentSummary(id)
     const deletedAt =
       summary?.deleted_at ?? documentsState.documentDeletedAt[id] ?? null
@@ -566,7 +699,11 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       [id]: { read: readAccess, write: writeAccess },
     }
     cacheJson('pageAccess', accessState.pageAccessCache)
-    if (token !== connectToken) return
+    if (token !== connectToken) {
+      disposeCrdt(nextDocument)
+      nextDocument = null
+      return
+    }
     nextDocument.setActorId?.(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
@@ -577,10 +714,16 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    pageDocumentState.crdt = nextDocument
+    const previous: WasmCrdtDocument | null = pageDocumentState.crdt
+    const installedDocument = nextDocument
+    pageDocumentState.crdt = installedDocument
+    nextDocument = null
+    if (previous && previous !== installedDocument) {
+      disposeCrdt(previous)
+    }
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
-      Object.entries(propertySchemaVersions(nextDocument)),
+      Object.entries(propertySchemaVersions(installedDocument)),
     )
     if (stale.length > 0) {
       await ensureParentSchemasForPairs(stale)
@@ -595,10 +738,13 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       if (early.token === token) handlers.onUpdate(early.update, null)
     }
     refreshSnapshot()
-    takeAutomationTracesChanged(nextDocument)
+    if (pageDocumentState.crdt) {
+      takeAutomationTracesChanged(pageDocumentState.crdt)
+    }
     pageDocumentState.tracesVersion += 1
     recordOfflineAccess(id)
   } catch (error) {
+    disposeCrdt(nextDocument)
     if (token !== connectToken) return
     noticesState.editorError = errorText(error)
   }
@@ -832,7 +978,9 @@ export function closeSelectedPage(): void {
   arrangeState.pageReorderMode = false
   arrangeState.arrangeActiveSection = null
   endChecklistDrag()
+  const closedCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
   pageDocumentState.crdt = null
+  disposeCrdt(closedCrdt)
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   documentsState.pageActivity = null

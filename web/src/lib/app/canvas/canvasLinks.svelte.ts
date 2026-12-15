@@ -450,7 +450,14 @@ export function unbindDeletedCanvasLinks(): void {
             target,
             summary.properties.content_type,
           )
-          next = { state: 'deleted', last: parseSnapshot(document).properties }
+          try {
+            next = {
+              state: 'deleted',
+              last: parseSnapshot(document).properties,
+            }
+          } finally {
+            if (typeof document.free === 'function') document.free()
+          }
         }
       } catch {
         next = { state: 'failed' }

@@ -402,13 +402,17 @@ function withContentProperties(
 ): Record<string, unknown> {
   try {
     const document = loadedCopy(state, id, properties.content_type)
-    const merged = { ...properties }
-    for (const [name, value] of Object.entries(
-      parseSnapshot(document).properties,
-    )) {
-      if (!STRUCTURAL_PROPERTIES.has(name)) merged[name] = value
+    try {
+      const merged = { ...properties }
+      for (const [name, value] of Object.entries(
+        parseSnapshot(document).properties,
+      )) {
+        if (!STRUCTURAL_PROPERTIES.has(name)) merged[name] = value
+      }
+      return merged
+    } finally {
+      if (typeof document.free === 'function') document.free()
     }
-    return merged
   } catch {
     return properties
   }
@@ -549,40 +553,46 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     id: DocumentId,
   ): Promise<DocumentSummary> {
     await initWasm()
-    const crdt = new WasmCrdtDocument()
     let storedProperties = properties
-    const folderKey =
-      typeof properties.folder === 'string' ? properties.folder.trim() : ''
-    const isRootPage =
-      properties.content_type === 'page' &&
-      folderKey !== '' &&
-      (properties.parent === undefined ||
-        properties.parent === null ||
-        properties.parent === '')
-    if (isRootPage) {
-      declarePage(crdt, id)
-      const cachedSchemas = readJsonArray<FolderPropertySchemaRecord>(
-        'folderPropertySchemas',
-      )
-      const resolved = resolveFolderPropertySchema(folderKey, cachedSchemas)
-      const customEntries = customEffectiveEntries(resolved)
-      if (customEntries.length > 0) {
-        reconcilePropertiesWithSchema(
-          crdt,
-          id,
-          folderKey,
-          resolved.effective_version,
-          customEntries,
-          Date.now(),
+    let initialState: Uint8Array
+    const crdt = new WasmCrdtDocument()
+    try {
+      const folderKey =
+        typeof properties.folder === 'string' ? properties.folder.trim() : ''
+      const isRootPage =
+        properties.content_type === 'page' &&
+        folderKey !== '' &&
+        (properties.parent === undefined ||
+          properties.parent === null ||
+          properties.parent === '')
+      if (isRootPage) {
+        declarePage(crdt, id)
+        const cachedSchemas = readJsonArray<FolderPropertySchemaRecord>(
+          'folderPropertySchemas',
         )
-        storedProperties = withContentProperties(
-          id,
-          properties,
-          crdt.encodeState(),
-        )
+        const resolved = resolveFolderPropertySchema(folderKey, cachedSchemas)
+        const customEntries = customEffectiveEntries(resolved)
+        if (customEntries.length > 0) {
+          reconcilePropertiesWithSchema(
+            crdt,
+            id,
+            folderKey,
+            resolved.effective_version,
+            customEntries,
+            Date.now(),
+          )
+          storedProperties = withContentProperties(
+            id,
+            properties,
+            crdt.encodeState(),
+          )
+        }
       }
+      initialState = crdt.encodeState()
+    } finally {
+      if (typeof crdt.free === 'function') crdt.free()
     }
-    await cacheDocumentInitial(id, crdt.encodeState())
+    await cacheDocumentInitial(id, initialState)
     return rememberLocalDocument({
       kind: 'create',
       id,
@@ -673,13 +683,22 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
         }
         properties = { ...merged, ...properties }
       } else {
-        state = new WasmCrdtDocument().encodeState()
+        const empty = new WasmCrdtDocument()
+        try {
+          state = empty.encodeState()
+        } finally {
+          if (typeof empty.free === 'function') empty.free()
+        }
       }
       if (operation.update && operation.update.length > 0) {
         const document = new WasmCrdtDocument()
-        document.loadSnapshot(state)
-        document.applyUpdate(operation.update)
-        state = document.encodeState()
+        try {
+          document.loadSnapshot(state)
+          document.applyUpdate(operation.update)
+          state = document.encodeState()
+        } finally {
+          if (typeof document.free === 'function') document.free()
+        }
         properties = withContentProperties(operation.id, properties, state)
       }
       planned.set(operation.id, { state, properties })

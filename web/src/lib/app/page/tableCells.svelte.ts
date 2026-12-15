@@ -43,7 +43,7 @@ import {
 } from '@/lib/app/core/access.svelte'
 import {
   blockTableConfig,
-  blockTableForSection,
+  blockTableSourceForSection,
   setTableCellField,
   updateTableCellField,
 } from './blockTables.svelte'
@@ -133,8 +133,8 @@ export function tableCellCanWrite(
   sectionId: string | undefined = tableDataState.tableSection?.id,
 ): boolean {
   if (!accessState.pageCanWrite || !sectionId) return false
-  const table = blockTableForSection(sectionId)
-  return table !== null && !table.source.view
+  const source = blockTableSourceForSection(sectionId)
+  return source !== null && !source.view
 }
 
 export function tableCellRedactedValue(value: unknown): boolean {

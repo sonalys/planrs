@@ -62,8 +62,11 @@ import {
 import {
   deleteTextAcrossSections,
   type FlowSectionInput,
+  type FlowSectionStructure,
   flowDocumentJSON,
+  flowSectionStructure,
   flowStructureUpdate,
+  isPmFlowSectionEmpty,
   replaceAcrossSections,
   type SerializedFlowSection,
   sectionAt,
@@ -437,19 +440,20 @@ function sameFlowSections(
     if (section.type === 'heading') {
       return (other.value ?? '').trim() === (section.value ?? '').trim()
     }
+    if (other.value === section.value) return true
     if (
       isRichTextEmpty(other.value ?? '') &&
       isRichTextEmpty(section.value ?? '')
     ) {
       return true
     }
-    return other.value === section.value
+    return false
   })
 }
 
 function sameFlowStructure(
   left: readonly FlowSectionInput[],
-  right: readonly SerializedFlowSection[],
+  right: readonly Pick<FlowSectionStructure, 'id' | 'type' | 'widget'>[],
 ): boolean {
   if (left.length !== right.length) return false
   return left.every(
@@ -757,6 +761,8 @@ export interface FlowSyncHost {
 export interface FlowSyncController {
   currentFlowSections: () => SerializedFlowSection[]
   emitFlowSections: () => SerializedFlowSection[]
+  blurFlowSections: () => SerializedFlowSection[]
+  syncHeadingLevelsSignature: () => void
   setFlowContent: (sections: readonly FlowSectionInput[]) => void
   updatePageStructure: (sections: FlowSectionInput[]) => void
   pruneFlowSections: (prune: ReadonlySet<string>, recorded?: boolean) => boolean
@@ -831,7 +837,38 @@ export function createFlowSyncController(
   let lastSelectionSection: string | null = null
   let suppressEmptySectionDiscard = false
   let lastFlowSignature = ''
+  let lastHeadingLevelsSignature = ''
   let coveredSectionsUndo: (() => void) | null = null
+
+  function isCollabEditor(editor: Editor): boolean {
+    return Boolean(host.getCollaboration()) || editorIsYBound(editor)
+  }
+
+  function headingLevelsSignature(doc: ProseMirrorNode): string {
+    let sig = ''
+    doc.forEach((section) => {
+      if (
+        section.type.name === SECTION_NODE &&
+        section.attrs.kind === 'heading'
+      ) {
+        const id = String(section.attrs.id ?? '')
+        if (id === '') return
+        const first = section.firstChild
+        const level =
+          first && typeof first.attrs.level === 'number'
+            ? first.attrs.level
+            : 2
+        sig += `${id}:${level}|`
+      }
+    })
+    return sig
+  }
+
+  function syncHeadingLevelsSignature(): void {
+    const editor = host.getEditor()
+    if (!editor) return
+    lastHeadingLevelsSignature = headingLevelsSignature(editor.state.doc)
+  }
 
   function currentFlowSections(): SerializedFlowSection[] {
     const editor = host.getEditor()
@@ -839,13 +876,62 @@ export function createFlowSyncController(
   }
 
   function emitFlowSections(): SerializedFlowSection[] {
-    const sections = currentFlowSections()
+    const editor = host.getEditor()
+    if (!editor) return []
+    if (isCollabEditor(editor)) {
+      const signature = headingLevelsSignature(editor.state.doc)
+      if (signature === lastHeadingLevelsSignature) return []
+      lastHeadingLevelsSignature = signature
+      const headings: SerializedFlowSection[] = []
+      for (const entry of flowSectionStructure(editor.state.doc)) {
+        if (entry.type !== 'heading') continue
+        headings.push({
+          id: entry.id,
+          type: 'heading',
+          value: entry.node.textBetween(0, entry.node.content.size, ' '),
+          level: entry.level,
+        })
+      }
+      if (headings.length > 0) host.getOnFlowSectionsChange()?.(headings)
+      return headings
+    }
+    const sections = serializeFlowSections(editor.state.doc)
     const signature = JSON.stringify(sections)
     if (signature !== lastFlowSignature) {
       lastFlowSignature = signature
       host.getOnFlowSectionsChange()?.(sections)
     }
     return sections
+  }
+
+  function blurFlowSections(): SerializedFlowSection[] {
+    const editor = host.getEditor()
+    if (!editor) return []
+    if (!isCollabEditor(editor)) return emitFlowSections()
+    emitFlowSections()
+    return flowSectionStructure(editor.state.doc).map((entry) => {
+      if (entry.type === 'widget') {
+        return {
+          id: entry.id,
+          type: 'widget',
+          value: '',
+          widget: entry.widget,
+        }
+      }
+      if (entry.type === 'heading') {
+        return {
+          id: entry.id,
+          type: 'heading',
+          value: entry.node.textBetween(0, entry.node.content.size, ' '),
+          level: entry.level,
+        }
+      }
+      return {
+        id: entry.id,
+        type: 'text',
+        value: isPmFlowSectionEmpty(entry.node) ? '' : '<hr>',
+      }
+    })
   }
 
   function setFlowContent(sections: readonly FlowSectionInput[]): void {
@@ -874,7 +960,11 @@ export function createFlowSyncController(
     )
     const currentById = new Map<string, ProseMirrorNode>()
     const yBound = editorIsYBound(editor)
-    if (yBound && currentFlowSections().length === 0 && next.childCount > 0) {
+    if (
+      yBound &&
+      flowSectionStructure(state.doc).length === 0 &&
+      next.childCount > 0
+    ) {
       return
     }
     if (host.getCollaboration() || ySyncPluginKey.getState(state)) {
@@ -922,7 +1012,11 @@ export function createFlowSyncController(
     } finally {
       host.setSyncing(false)
     }
-    lastFlowSignature = JSON.stringify(currentFlowSections())
+    if (isCollabEditor(editor)) {
+      lastHeadingLevelsSignature = headingLevelsSignature(editor.state.doc)
+    } else {
+      lastFlowSignature = JSON.stringify(currentFlowSections())
+    }
     host.reportReferences()
   }
 
@@ -1722,14 +1816,10 @@ export function createFlowSyncController(
     const onDiscardEmptySection = host.getOnDiscardEmptySection()
     if (!previous || previous === id || !onDiscardEmptySection) return
     if (suppressEmptySectionDiscard) return
-    const sections = serializeFlowSections(current.state.doc)
-    const last = sections[sections.length - 1]
-    if (!last || last.id !== previous) return
-    if (last.type === 'heading') {
-      if (last.value.trim() !== '') return
-    } else if (!isRichTextEmpty(last.value)) {
-      return
-    }
+    const structure = flowSectionStructure(current.state.doc)
+    const last = structure[structure.length - 1]
+    if (!last || last.id !== previous || last.type === 'widget') return
+    if (!isPmFlowSectionEmpty(last.node)) return
     onDiscardEmptySection(previous)
   }
 
@@ -2255,7 +2345,6 @@ export function createFlowSyncController(
     if (!editor) return
     const yBound = editorIsYBound(editor)
     if (yBound) pendingFlowValue = null
-    const current = currentFlowSections()
     if (currentRevision !== lastFlowRevision) {
       lastFlowRevision = currentRevision
       allowFlowPrune = true
@@ -2263,45 +2352,52 @@ export function createFlowSyncController(
         allowFlowPrune = false
       }, 1000)
     }
-    if (sameFlowSections(next, current)) {
-      pendingFlowValue = null
-      return
-    }
-    if ((collab || yBound) && current.length === 0) {
-      return
-    }
-    if (host.hasSectionContext() && !sameFlowStructure(next, current)) {
-      pendingFlowValue = null
-      updatePageStructure(next)
-      return
-    }
     if (collab || yBound) {
+      const structure = flowSectionStructure(editor.state.doc)
+      lastHeadingLevelsSignature = headingLevelsSignature(editor.state.doc)
+      if (structure.length === 0) return
+      if (sameFlowStructure(next, structure)) {
+        pendingFlowValue = null
+        return
+      }
+      if (host.hasSectionContext()) {
+        pendingFlowValue = null
+        updatePageStructure(next)
+        return
+      }
       const incomingIds = new Set(next.map((section) => section.id))
-      const extra = current.filter((section) => !incomingIds.has(section.id))
+      const extra = structure.filter((section) => !incomingIds.has(section.id))
       if (extra.length > 0) {
         const pruneIds = new Set(
           extra
             .filter(
               (section) =>
                 allowFlowPrune ||
-                (section.type !== 'widget' && flowSectionValueEmpty(section)),
+                (section.type !== 'widget' &&
+                  isPmFlowSectionEmpty(section.node)),
             )
             .map((section) => section.id),
         )
         if (pruneIds.size === 0) return
         allowFlowPrune = false
         if (pruneFlowSections(pruneIds)) {
-          lastFlowSignature = JSON.stringify(
-            serializeFlowSections(editor.state.doc),
-          )
+          lastHeadingLevelsSignature = headingLevelsSignature(editor.state.doc)
           host.reportReferences()
           return
         }
       }
-      if (!sameFlowStructure(next, current)) {
-        if (yBound) updatePageStructure(next)
-        else setFlowContent(next)
-      }
+      if (yBound) updatePageStructure(next)
+      else setFlowContent(next)
+      return
+    }
+    const current = currentFlowSections()
+    if (sameFlowSections(next, current)) {
+      pendingFlowValue = null
+      return
+    }
+    if (host.hasSectionContext() && !sameFlowStructure(next, current)) {
+      pendingFlowValue = null
+      updatePageStructure(next)
       return
     }
     if (editor.isFocused) {
@@ -2322,6 +2418,8 @@ export function createFlowSyncController(
   return {
     currentFlowSections,
     emitFlowSections,
+    blurFlowSections,
+    syncHeadingLevelsSignature,
     setFlowContent,
     updatePageStructure,
     pruneFlowSections,

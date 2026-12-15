@@ -46,7 +46,10 @@ export { flowStructureUpdate }
 export {
   deleteTextAcrossSections,
   type FlowSectionInput,
+  type FlowSectionStructure,
   flowDocumentJSON,
+  flowSectionStructure,
+  isPmFlowSectionEmpty,
   type PageRangeSection,
   pageRangeSections,
   replaceAcrossSections,

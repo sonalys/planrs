@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { CellContext } from '@tanstack/svelte-table'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import type { ColumnId } from '@/lib/models/ids'
   import type { TableRowConfig } from '@/lib/models/types'
   import { accessState } from '@/lib/app/core/access.svelte'
   import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
@@ -23,7 +24,23 @@
   } = $props()
 
   const row = $derived(context.row.original)
-  const label = $derived(tableRowLabel(row.id, blockTableConfig(sectionId)))
+  const firstColumnId = $derived(
+    (context.table
+      ?.getAllLeafColumns()
+      .find((column) => column.id !== '__tools')?.id as ColumnId | undefined) ??
+      null,
+  )
+  const firstCellValue = $derived(
+    firstColumnId ? row.cells[firstColumnId] : undefined,
+  )
+  const label = $derived(
+    firstColumnId
+      ? tableRowLabel(row.id, {
+          columns: [{ id: firstColumnId, name: '', type: 'string' }],
+          rows: [{ id: row.id, cells: { [firstColumnId]: firstCellValue } }],
+        })
+      : tableRowLabel(row.id, blockTableConfig(sectionId)),
+  )
 </script>
 
 {#if accessState.pageCanWrite}

@@ -1,7 +1,9 @@
+import '@/lib/api/legacyCacheBoot'
 import { mount } from 'svelte'
 import './app.css'
 import { resetLegacyWorkspaceCaches } from '@/lib/api/offline'
 import { watchServiceWorkerRegistration } from '@/lib/app/core/appUpdate.svelte'
+import App from './App.svelte'
 if (
   import.meta.env.DEV &&
   typeof __PLANRS_AGENT_OTEL__ === 'boolean' &&
@@ -14,7 +16,6 @@ if (
 void import('@/lib/api/wasm').then(({ initWasm }) => initWasm()).catch(() => {})
 
 await resetLegacyWorkspaceCaches()
-const { default: App } = await import('./App.svelte')
 
 const target = document.getElementById('app')
 if (!target) throw new Error('Missing #app mount point')

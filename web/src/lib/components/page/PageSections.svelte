@@ -5,6 +5,7 @@
   import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { PAGE_BODY_ROOT } from "@/lib/collab/pageBody";
   import type ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
+  import { loadRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
   import type LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
   import type LocalTableView from "@/lib/components/table/LocalTableView.svelte";
   import type TableBlock from "@/lib/components/table/TableBlock.svelte";
@@ -838,22 +839,6 @@
   const sectionIndex = (id: string): number =>
     pageSections.findIndex((section) => section.id === id);
 
-  function setFlowDraft(section: SerializedFlowSection): void {
-    if (section.type === "heading") {
-      if (headingDrafts.value[section.id] === section.value) return;
-      headingDrafts.value = {
-        ...headingDrafts.value,
-        [section.id]: section.value,
-      };
-      return;
-    }
-    if (sectionDrafts.value[section.id] === section.value) return;
-    sectionDrafts.value = {
-      ...sectionDrafts.value,
-      [section.id]: section.value,
-    };
-  }
-
   function handleFlowChange(sections: SerializedFlowSection[]): void {
     for (const section of sections) {
       if (section.type === "widget") continue;
@@ -871,13 +856,13 @@
           };
           void setHeadingLevel(source, level as 1 | 2 | 3);
         }
+        if (pageBodyCollaboration) continue;
         if (headingDrafts.value[section.id] === section.value) continue;
-        if (collabDoc) setFlowDraft(section);
         scheduleHeadingSave(section.id, section.value);
         continue;
       }
+      if (pageBodyCollaboration) continue;
       if (sectionDrafts.value[section.id] === section.value) continue;
-      if (collabDoc) setFlowDraft(section);
       scheduleSectionSave(section.id, section.value);
     }
   }
@@ -1220,9 +1205,9 @@
     aria-label="Page text"
   >
     <div class="page-block-content">
-      {#await import("@/lib/components/editor/RichTextEditor.svelte")}
+      {#await loadRichTextEditor()}
         <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-      {:then { default: RichTextEditor }}
+      {:then RichTextEditor}
         {@const collaboration = pageBodyCollaboration}
         {#key collaboration?.doc ?? null}
           <RichTextEditor

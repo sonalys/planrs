@@ -7,6 +7,14 @@
   width: 100%;
 }
 
+.check-label-editor .rich-text-content {
+  white-space: break-spaces;
+  word-wrap: break-word;
+  -webkit-font-variant-ligatures: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0;
+}
+
 .checklist > .checklist-editor {
   display: contents;
 }

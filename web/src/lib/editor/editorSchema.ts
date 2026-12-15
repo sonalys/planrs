@@ -1,9 +1,11 @@
 import {
   type AnyExtension,
   type Extensions,
+  getSchema,
   mergeAttributes,
   Node,
 } from '@tiptap/core'
+import type { Schema } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import { nonEmptyString, withoutForbidden } from './formatConstraints'
 import {
@@ -198,4 +200,19 @@ export function editorSchemaExtensions({
     TextAlign,
     formatWriteCheck,
   ]
+}
+
+const cachedSchemas = new Map<string, Schema>()
+
+export function cachedEditorSchema(
+  flow = false,
+  sectionWidgets = false,
+): Schema {
+  const key = `${flow ? 1 : 0}:${sectionWidgets ? 1 : 0}`
+  let schema = cachedSchemas.get(key)
+  if (!schema) {
+    schema = getSchema(editorSchemaExtensions({ flow, sectionWidgets }))
+    cachedSchemas.set(key, schema)
+  }
+  return schema
 }

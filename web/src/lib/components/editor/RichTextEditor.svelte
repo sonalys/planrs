@@ -3,7 +3,6 @@
     Editor,
     Extension,
     getMarkRange,
-    getSchema,
     type JSONContent,
   } from "@tiptap/core";
   import Collaboration from "@tiptap/extension-collaboration";
@@ -39,12 +38,15 @@
     safeLinkHref,
   } from "@/lib/editor/editorClipboard";
   import {
+    acquireFragmentUndo,
     type CollaborationConfig,
     collaborationCaret,
     flowContentExtensions,
     HardBreakFill,
     OpaqueInlineMarks,
+    prepareFragmentUndoForMount,
     seedCollaborationFragment,
+    suspendFragmentUndoAfterDestroy,
     unitRemoved,
   } from "@/lib/editor/editorCollaboration";
   import {
@@ -59,7 +61,10 @@
     selectionTouchesReference,
     syncReferenceLabels,
   } from "@/lib/editor/editorReferences";
-  import { editorSchemaExtensions } from "@/lib/editor/editorSchema";
+  import {
+    cachedEditorSchema,
+    editorSchemaExtensions,
+  } from "@/lib/editor/editorSchema";
   import {
     adoptNativeSelection,
     createFlowSyncController,
@@ -118,7 +123,6 @@
     SectionWidgetNode,
     type SerializedFlowSection,
     sectionIdAt,
-    serializeFlowSections,
   } from "@/lib/editor/virtualSections";
   import { revealRectInView } from "@/lib/navigation/caretScroll";
   import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
@@ -166,6 +170,7 @@
     value: string;
 
     doc?: JSONContent | null;
+    mountTarget?: HTMLElement | null;
     placeholder?: string;
     ariaLabel?: string;
     compact?: boolean;
@@ -287,6 +292,7 @@
   let {
     value,
     doc = null,
+    mountTarget = null,
     placeholder = "",
     ariaLabel = "Rich text",
     compact = false,
@@ -351,6 +357,7 @@
   ];
 
   let editorElement = $state<HTMLDivElement | null>(null);
+  const editorHost = $derived<HTMLElement | null>(mountTarget ?? editorElement);
   let rootElement = $state<HTMLDivElement | null>(null);
   let toolbarElement = $state<HTMLDivElement | null>(null);
   let mentionPickerElement = $state<HTMLDivElement | null>(null);
@@ -454,7 +461,9 @@
   const activeGroupMembers = $derived(
     activeGroupMention ? groupMentionMembers(activeGroupMention.name, users) : [],
   );
-  const historyOwner = {};
+  const defaultHistoryOwner = {};
+  let activeHistoryOwner: object = defaultHistoryOwner;
+  let activeHistoryStep: (direction: "undo" | "redo") => void = stepOwnHistory;
   let historyUndoDepth = 0;
   let historyRedoDepth = 0;
 
@@ -478,20 +487,25 @@
         undoNow === historyUndoDepth + 1 &&
         redoNow === historyRedoDepth - 1
       ) {
-        pageUndoTimeline.moved(historyOwner, "redo");
+        pageUndoTimeline.moved(activeHistoryOwner, "redo");
       } else if (undoNow > historyUndoDepth) {
         for (let step = historyUndoDepth; step < undoNow; step += 1) {
-          pageUndoTimeline.record(historyOwner, stepOwnHistory);
+          pageUndoTimeline.record(activeHistoryOwner, activeHistoryStep);
         }
       } else {
         for (let step = undoNow; step < historyUndoDepth; step += 1) {
-          pageUndoTimeline.moved(historyOwner, "undo");
+          pageUndoTimeline.moved(activeHistoryOwner, "undo");
         }
       }
     }
     historyUndoDepth = undoNow;
     historyRedoDepth = redoNow;
   }
+
+  const sectionReferencesCache = new WeakMap<
+    object,
+    { references: ReferenceSelection[]; key: string }
+  >();
 
   function reportReferences(): void {
     if (!editor || !onreferenceschange) return;
@@ -506,14 +520,21 @@
         }
         const id = String(section.attrs.id ?? "");
         if (id === "") return;
-        const references =
-          section.type.name === SECTION_NODE && section.attrs.kind !== "heading"
-            ? extractReferencesFromNode(section)
-            : [];
-        const key = references.length === 0 ? "[]" : JSON.stringify(references);
-        next.set(id, key);
-        if (lastSectionReferenceKeys.get(id) !== key) {
-          onreferenceschange(references, id);
+        let cached = sectionReferencesCache.get(section);
+        if (!cached) {
+          const references =
+            section.type.name === SECTION_NODE &&
+            section.attrs.kind !== "heading"
+              ? extractReferencesFromNode(section)
+              : [];
+          const key =
+            references.length === 0 ? "[]" : JSON.stringify(references);
+          cached = { references, key };
+          sectionReferencesCache.set(section, cached);
+        }
+        next.set(id, cached.key);
+        if (lastSectionReferenceKeys.get(id) !== cached.key) {
+          onreferenceschange(cached.references, id);
         }
       });
       for (const id of lastSectionReferenceKeys.keys()) {
@@ -868,7 +889,7 @@
     const anchor = event.target.closest("a");
     if (
       !(anchor instanceof HTMLAnchorElement) ||
-      !editorElement?.contains(anchor)
+      !editorHost?.contains(anchor)
     ) {
       return;
     }
@@ -933,7 +954,7 @@
     const anchor = target.closest("a");
     if (
       !(anchor instanceof HTMLAnchorElement) ||
-      !editorElement?.contains(anchor)
+      !editorHost?.contains(anchor)
     ) {
       return null;
     }
@@ -992,18 +1013,24 @@
     onlinkblockadded(placed.id, placed.replaced);
   }
 
-  function mountEditor(host: HTMLDivElement, writable: boolean): () => void {
+  function ownsElement(node: Node | null): boolean {
+    return Boolean(
+      node && (rootElement?.contains(node) || mountTarget?.contains(node)),
+    );
+  }
+
+  function mountEditor(host: HTMLElement, writable: boolean): () => void {
+    const useMount = mountTarget !== null && host === mountTarget;
+    if (useMount) {
+      host.textContent = "";
+      host.className = "";
+    }
     const sharedText = collaboration
       ? (collaboration.fragment ??
         collaboration.doc.getXmlFragment(richTextRoot(collaboration.section)))
       : null;
     const sharedSchema = sharedText
-      ? getSchema(
-          editorSchemaExtensions({
-            flow: flowMode,
-            sectionWidgets: !!sectionContext,
-          }),
-        )
+      ? cachedEditorSchema(flowMode, !!sectionContext)
       : null;
     const sharedMisfit = (
       type: Y.XmlFragment | Y.XmlText,
@@ -1032,6 +1059,15 @@
     }
     sharedText?.observeDeep(checkSharedText);
     const boundUnit = collaboration?.fragment ?? null;
+    const preservedUndo =
+      boundUnit && writable ? acquireFragmentUndo(boundUnit) : null;
+    const reusedUndoManager = preservedUndo
+      ? prepareFragmentUndoForMount(preservedUndo)
+      : null;
+    activeHistoryOwner = preservedUndo
+      ? preservedUndo.owner
+      : defaultHistoryOwner;
+    activeHistoryStep = preservedUndo ? preservedUndo.step : stepOwnHistory;
     const watchBoundUnit = () => {
       if (boundUnit && !boundUnitRemoved && unitRemoved(boundUnit)) {
         boundUnitRemoved = true;
@@ -1062,7 +1098,9 @@
       return [ext];
     });
     editor = new Editor({
-      element: host,
+      element: useMount
+        ? ({ mount: host } as unknown as HTMLElement)
+        : host,
       editable: !isLocked(),
       enableInputRules: writable,
       enablePasteRules: writable,
@@ -1119,7 +1157,12 @@
                     );
                   },
                 },
-                yUndoOptions: { protectedNodes: new Set([PARAGRAPH_NODE]) },
+                yUndoOptions: {
+                  protectedNodes: new Set([PARAGRAPH_NODE]),
+                  ...(reusedUndoManager
+                    ? { undoManager: reusedUndoManager }
+                    : {}),
+                },
               }),
               collaborationCaret(collaboration, flowMode),
             ]
@@ -1497,19 +1540,19 @@
         pendingExternalValue = null;
         if (!schemaBlocked) {
           if (flowMode) {
-            const sections = flowSync.emitFlowSections();
+            const sections = flowSync.blurFlowSections();
             onFlowBlur?.(sections);
           }
           onblur?.(current.getHTML());
         }
         if (!isLocked()) {
           const related = event?.relatedTarget;
-          if (related instanceof Node && rootElement?.contains(related)) {
+          if (related instanceof Node && ownsElement(related)) {
             return;
           }
           queueMicrotask(() => {
             const active = document.activeElement;
-            if (active instanceof Node && rootElement?.contains(active)) return;
+            if (active instanceof Node && ownsElement(active)) return;
             pickers.closeAllPickers();
           });
           bubbleMenu.scheduleToolbarRelease();
@@ -1592,7 +1635,7 @@
       }
       if (
         mention &&
-        editorElement?.contains(mention) &&
+        editorHost?.contains(mention) &&
         !event.metaKey &&
         !event.ctrlKey
       ) {
@@ -1622,7 +1665,7 @@
           return;
         }
       }
-      if (reference && editorElement?.contains(reference) && editor) {
+      if (reference && editorHost?.contains(reference) && editor) {
         const rawDocId = reference.getAttribute("data-doc-ref") ?? "";
         const docId = isDocumentId(rawDocId) ? rawDocId : null;
         if (docId && onOpenReference) {
@@ -1661,7 +1704,7 @@
         }
       }
       const anchor = target?.closest("a");
-      if (!anchor || !editorElement?.contains(anchor)) return;
+      if (!anchor || !editorHost?.contains(anchor)) return;
       const href = anchor.getAttribute("href");
       if (!href) return;
       event.preventDefault();
@@ -1746,6 +1789,7 @@
     host.addEventListener("click", openLink);
     host.addEventListener("planrs-select-all", selectAllContent);
     host.addEventListener(PLACE_CARET_EVENT, placeCaret);
+    if (useMount) host.addEventListener("focusout", handleRootFocusOut);
     if (flowMode && collaboration) {
       const manager = yUndoPluginKey.getState(editor.state)?.undoManager;
       manager?.addToScope(pageBlockTypes(collaboration.doc));
@@ -1763,7 +1807,18 @@
       paste: (request) => clipboard.pasteFromClipboard(clipboardView, request),
     });
     host.addEventListener("planrs-focus-section", focusSectionListener);
+    if (preservedUndo && editor) {
+      preservedUndo.stepMounted = stepOwnHistory;
+      [historyUndoDepth, historyRedoDepth] = historyDepths(editor);
+    } else {
+      historyUndoDepth = 0;
+      historyRedoDepth = 0;
+    }
     ready = true;
+    if (useMount && document.activeElement === host && !isLocked()) {
+      toolbarRequested = true;
+    }
+    if (flowMode) flowSync.syncHeadingLevelsSignature();
     if (editor) onselectionhandle?.(clipboard.selectionHandle(editor.view));
     reportReferences();
     const collabMeta =
@@ -1828,6 +1883,7 @@
       lastEditorPointer = null;
       host.removeEventListener("planrs-select-all", selectAllContent);
       host.removeEventListener(PLACE_CARET_EVENT, placeCaret);
+      if (useMount) host.removeEventListener("focusout", handleRootFocusOut);
       releaseClipboard();
       host.removeEventListener("planrs-focus-section", focusSectionListener);
       sharedText?.unobserveDeep(checkSharedText);
@@ -1836,12 +1892,31 @@
         collaboration?.doc.off("beforeObserverCalls", watchBoundUnit);
       }
       if (writable && flowMode && editor && !schemaBlocked) {
-        onFlowBlur?.(serializeFlowSections(editor.state.doc));
+        onFlowBlur?.(flowSync.blurFlowSections());
+      }
+      const currentManager = editor
+        ? (yUndoPluginKey.getState(editor.state)?.undoManager ?? null)
+        : null;
+      if (preservedUndo && currentManager && !boundUnitRemoved) {
+        currentManager.stopCapturing();
       }
       onselectionhandle?.(null);
-      pageUndoTimeline.forget(historyOwner);
       editor?.destroy();
       editor = null;
+      const keptUndo =
+        preservedUndo !== null &&
+        suspendFragmentUndoAfterDestroy(
+          preservedUndo,
+          currentManager,
+          !boundUnitRemoved && writable,
+        );
+      if (!keptUndo) {
+        pageUndoTimeline.forget(activeHistoryOwner);
+      }
+      if (useMount) {
+        host.className = "rich-text-content";
+        host.removeAttribute("translate");
+      }
     };
   }
 
@@ -1852,7 +1927,7 @@
   });
 
   $effect(() => {
-    const host = editorElement;
+    const host = editorHost;
     const writable = writableSession;
     if (!host) return;
     return untrack(() => mountEditor(host, writable));
@@ -1866,8 +1941,8 @@
   });
 
   $effect(() => {
-    if (!ready || !editorElement || locked) return;
-    const host = editorElement;
+    const host = editorHost;
+    if (!ready || !host || locked) return;
     return untrack(() => {
       host.addEventListener(
         "pointerdown",
@@ -2012,7 +2087,7 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (rootElement?.contains(target)) return;
+      if (ownsElement(target)) return;
       pickers.closeReferencePicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2025,7 +2100,7 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (rootElement?.contains(target)) return;
+      if (ownsElement(target)) return;
       pickers.closeMentionPicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2046,7 +2121,7 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (rootElement?.contains(target)) return;
+      if (ownsElement(target)) return;
       pickers.closeSlashPicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2065,7 +2140,7 @@
   function handleRootFocusOut(event: FocusEvent): void {
     if (isLocked()) return;
     const next = event.relatedTarget;
-    if (next instanceof Element && rootElement?.contains(next)) return;
+    if (next instanceof Element && ownsElement(next)) return;
     if (next instanceof Element && toolbarElement?.contains(next)) return;
     if (
       next === null &&
@@ -2075,7 +2150,7 @@
     ) {
       queueMicrotask(() => {
         const active = document.activeElement;
-        if (active instanceof Element && rootElement?.contains(active)) return;
+        if (active instanceof Element && ownsElement(active)) return;
         if (active instanceof Element && toolbarElement?.contains(active))
           return;
         pickers.closeAllPickers();
@@ -2136,10 +2211,11 @@
 {/if}
 
 <div
-  class="rich-text-section"
-  class:compact
-  class:inline-only={inlineOnly}
-  class:read-only={readOnly}
+  class={mountTarget ? "rich-text-overlay-host" : "rich-text-section"}
+  class:compact={!mountTarget && compact}
+  class:inline-only={!mountTarget && inlineOnly}
+  class:read-only={!mountTarget && readOnly}
+  style:display={mountTarget ? "contents" : undefined}
   bind:this={rootElement}
   onfocusout={handleRootFocusOut}
 >
@@ -2491,7 +2567,9 @@
       {/if}
     </div>
   {/if}
-  <div class="rich-text-editor" bind:this={editorElement}></div>
+  {#if !mountTarget}
+    <div class="rich-text-editor" bind:this={editorElement}></div>
+  {/if}
   {#if schemaBlocked}
         <p class="rich-text-schema-note" id={schemaNoteId}>
       {schemaBlockUnknown
