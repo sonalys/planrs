@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::Duration,
 };
 
@@ -7,6 +7,12 @@ use chrono::{DateTime, Utc};
 use planrs_api::{
     FolderPropertySchemaRecord, PropertySchemaEntry, folder_ancestors_chain,
     resolve_folder_property_schema, validate_properties_map_against_schema,
+};
+use planrs_automation::{
+    DocumentTriggerProjection, ExecutionLocality, ExistingTriggerState, MissedFirePolicy,
+    TriggerDependency, TriggerKey, TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind,
+    TriggerRecurrence, TriggerRegistry, advance_after_fire, apply_missed_policy_on_restore,
+    compute_spec_hash, reconcile_dependency_refresh, reconcile_triggers,
 };
 use serde_json::Value;
 use sqlx::{PgPool, QueryBuilder, postgres::PgRow, types::Json};
@@ -25,18 +31,19 @@ use crate::{
     },
     crdt::{CrdtDocument, SearchTextUpdate},
     ports::repository::{
-        AutomationSchedule, BlobKindFilter, DocumentActivity, DocumentCommand, DocumentComment,
-        DocumentId, DocumentMention, DocumentRepository, DocumentSnapshotHistory,
-        DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate, DueAutomation,
-        DuePollDeadline, DueRecurringTask, LoadedDocument, NextRun, PollDeadlineCandidate,
-        RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError,
-        RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary,
-        UploadedBlobsQuery, UserDocumentActivity, UserId,
+        AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency,
+        DocumentActivity, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
+        DocumentRepository, DocumentSnapshotHistory, DocumentSnapshotHistorySummary,
+        DocumentSummary, DocumentUpdate, DueAutomation, LoadedDocument, NextRun, RepoDocumentQuery,
+        RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepoTriggerInvocation,
+        RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun,
+        ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
+        UserDocumentActivity, UserId,
     },
     services::{
         planning::{
             clone_properties, commented_members, learnt_schedule, next_scheduled_run,
-            reread_schedule, tagged_members, whole_milliseconds,
+            projected_triggers, reread_schedule, tagged_members, whole_milliseconds,
         },
         property_schemas::validate_moved_index_folder,
     },
@@ -717,8 +724,6 @@ fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc
         "next_run_at": next.at,
         "schedule_error": next.error,
         "anchor_at": now,
-        "plugin_triggers": automation.plugin_triggers,
-        "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
     })
 }
 macro_rules! projected_properties {
@@ -790,13 +795,11 @@ const APPEND_UPDATE: &str = concat!(
      scheduled AS ( \
          INSERT INTO document_automations \
              (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
-              schedule_error, anchor_at, plugin_triggers, plugin_trigger_subscriptions) \
+              schedule_error, anchor_at) \
          SELECT $1, entry->>'id', $2, entry->'definition', \
                 (entry->>'every_minutes')::integer, \
                 (entry->>'next_run_at')::timestamptz, entry->>'schedule_error', \
-                (entry->>'anchor_at')::timestamptz, \
-                COALESCE(ARRAY(SELECT jsonb_array_elements_text(entry->'plugin_triggers')), '{}'::text[]), \
-                COALESCE(ARRAY(SELECT jsonb_array_elements_text(entry->'plugin_trigger_subscriptions')), '{}'::text[]) \
+                (entry->>'anchor_at')::timestamptz \
          FROM event, jsonb_array_elements($9::jsonb) AS entry \
          ON CONFLICT (document_id, automation_id) DO UPDATE SET \
              author_id = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.author_id ELSE document_automations.author_id END, \
@@ -804,12 +807,8 @@ const APPEND_UPDATE: &str = concat!(
              every_minutes = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.every_minutes ELSE document_automations.every_minutes END, \
              next_run_at = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.next_run_at ELSE document_automations.next_run_at END, \
              schedule_error = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.schedule_error ELSE document_automations.schedule_error END, \
-             anchor_at = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.anchor_at ELSE document_automations.anchor_at END, \
-             plugin_triggers = EXCLUDED.plugin_triggers, \
-             plugin_trigger_subscriptions = EXCLUDED.plugin_trigger_subscriptions \
+             anchor_at = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.anchor_at ELSE document_automations.anchor_at END \
          WHERE document_automations.definition IS DISTINCT FROM EXCLUDED.definition \
-            OR document_automations.plugin_triggers IS DISTINCT FROM EXCLUDED.plugin_triggers \
-            OR document_automations.plugin_trigger_subscriptions IS DISTINCT FROM EXCLUDED.plugin_trigger_subscriptions \
      ), \
      row_update AS ( \
          UPDATE documents SET state_current = false, \
@@ -827,27 +826,111 @@ const APPEND_UPDATE: &str = concat!(
      ) \
      SELECT id, created_at FROM event"
 );
-pub(super) async fn sync_poll_deadlines(
+
+pub(super) async fn mark_triggers_indexed_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: DocumentId,
+    updated_at: DateTime<Utc>,
+) -> RepositoryResult<()> {
+    sqlx::query(
+        "INSERT INTO document_trigger_index (document_id, indexed, updated_at) \
+         VALUES ($1, true, $2) \
+         ON CONFLICT (document_id) DO UPDATE SET \
+             indexed = true, \
+             updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at)",
+    )
+    .bind(document_id.as_uuid())
+    .bind(updated_at)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to mark document trigger index",
+    ))?;
+    Ok(())
+}
+
+pub(super) async fn sync_automation_trigger_subscriptions(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: DocumentId,
     automations: &[ScheduledAutomation],
-    now: DateTime<Utc>,
 ) -> RepositoryResult<()> {
-    let mut source_ids: Vec<Uuid> = Vec::new();
+    sqlx::query("DELETE FROM automation_trigger_subscriptions WHERE document_id = $1")
+        .bind(document_id.as_uuid())
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to clear stale automation trigger subscriptions",
+        ))?;
+    let mut auto_ids: Vec<String> = Vec::new();
+    let mut owner_kinds: Vec<String> = Vec::new();
+    let mut owner_ids: Vec<String> = Vec::new();
+    let mut trigger_kinds: Vec<String> = Vec::new();
+    let mut match_scopes: Vec<String> = Vec::new();
+    let mut inputs_jsons: Vec<String> = Vec::new();
     for auto in automations {
-        for dl in &auto.poll_deadlines {
-            if !dl.closed
-                && dl.deadline_at.is_none()
-                && let Some(src) = dl.source_document_id
-            {
-                let uuid = src.as_uuid();
+        for sub in &auto.trigger_subscriptions {
+            auto_ids.push(auto.id.clone());
+            owner_kinds.push(sub.target_owner_kind.as_str().to_owned());
+            owner_ids.push(sub.target_owner_id.clone());
+            trigger_kinds.push(sub.trigger_kind.clone());
+            match_scopes.push(sub.match_scope.as_str().to_owned());
+            inputs_jsons.push(sub.inputs_json.clone());
+        }
+    }
+    if auto_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO automation_trigger_subscriptions \
+             (document_id, automation_id, target_owner_kind, target_owner_id, \
+              trigger_kind, match_scope, inputs_json) \
+         SELECT $1, entry.automation_id, entry.owner_kind, entry.owner_id, \
+                entry.trigger_kind, entry.match_scope, entry.inputs_json \
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) \
+              AS entry(automation_id, owner_kind, owner_id, trigger_kind, match_scope, inputs_json) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(document_id.as_uuid())
+    .bind(&auto_ids)
+    .bind(&owner_kinds)
+    .bind(&owner_ids)
+    .bind(&trigger_kinds)
+    .bind(&match_scopes)
+    .bind(&inputs_jsons)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to upsert automation trigger subscriptions",
+    ))?;
+    Ok(())
+}
+
+pub(super) async fn sync_document_triggers(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: DocumentId,
+    projection: &DocumentTriggerProjection,
+    now: DateTime<Utc>,
+    suppress_past_on_insert: bool,
+) -> RepositoryResult<()> {
+    let mut resolved_projection = projection.clone();
+    let mut source_ids: Vec<Uuid> = Vec::new();
+    for trig in &resolved_projection.triggers {
+        if trig.fire_at_ms.is_some() {
+            continue;
+        }
+        for dep in &trig.dependencies {
+            let TriggerDependency::DocumentProperty {
+                document_id: src_doc_str,
+                ..
+            } = dep;
+            if let Ok(src_doc) = DocumentId::parse(src_doc_str) {
+                let uuid = src_doc.as_uuid();
                 if !source_ids.contains(&uuid) {
                     source_ids.push(uuid);
                 }
             }
         }
     }
-    let mut source_props: HashMap<DocumentId, Value> = HashMap::new();
     if !source_ids.is_empty() {
         let rows = sqlx::query(
             "SELECT id, properties FROM documents \
@@ -859,362 +942,607 @@ pub(super) async fn sync_poll_deadlines(
         .fetch_all(&mut **transaction)
         .await
         .map_err(RepositoryError::storage(
-            "Failed to read poll deadline source documents",
+            "Failed to read trigger dependency source documents",
         ))?;
+        let mut source_props: HashMap<DocumentId, Value> = HashMap::with_capacity(rows.len());
         for row in &rows {
             let doc_id = DocumentId::from(column::<Uuid>(row, "id")?);
             let props = column::<Json<Value>>(row, "properties")?.0;
             source_props.insert(doc_id, props);
         }
-    }
-    let mut auto_ids: Vec<String> = Vec::new();
-    let mut block_ids: Vec<String> = Vec::new();
-    let mut deadlines: Vec<Option<DateTime<Utc>>> = Vec::new();
-    let mut src_docs: Vec<Option<Uuid>> = Vec::new();
-    let mut src_props: Vec<Option<String>> = Vec::new();
-    for auto in automations {
-        for dl in &auto.poll_deadlines {
-            let resolved = if dl.closed {
-                None
-            } else if let Some(at) = dl.deadline_at {
-                Some(at)
-            } else if let (Some(src), Some(prop)) =
-                (dl.source_document_id, dl.source_property.as_deref())
-            {
-                source_props.get(&src).and_then(|props| {
-                    planrs_automation::resolve_poll_deadline_from_properties(
-                        props.as_object()?,
-                        prop,
-                    )
-                    .and_then(DateTime::from_timestamp_millis)
-                })
-            } else {
-                None
-            };
-            auto_ids.push(auto.id.clone());
-            block_ids.push(dl.block_id.clone());
-            deadlines.push(resolved);
-            src_docs.push(if dl.closed {
-                None
-            } else {
-                dl.source_document_id.map(|id| id.as_uuid())
-            });
-            src_props.push(if dl.closed {
-                None
-            } else {
-                dl.source_property.clone()
-            });
+        let registry = TriggerRegistry::global();
+        for trig in &mut resolved_projection.triggers {
+            if trig.fire_at_ms.is_some() {
+                continue;
+            }
+            for dep in &trig.dependencies {
+                let TriggerDependency::DocumentProperty {
+                    document_id: src_doc_str,
+                    property,
+                } = dep;
+                let Ok(src_doc) = DocumentId::parse(src_doc_str) else {
+                    continue;
+                };
+                let Some(props) = source_props.get(&src_doc).and_then(Value::as_object) else {
+                    continue;
+                };
+                if let Some((ms, occ)) =
+                    registry.resolve_property_dependency(&trig.trigger_kind, props, property)
+                {
+                    trig.fire_at_ms = Some(ms);
+                    trig.occurrence_key = Some(occ);
+                    trig.recompute_spec_hash();
+                    break;
+                }
+            }
         }
     }
-    sqlx::query(
-        "DELETE FROM document_automation_poll_deadlines target \
-         WHERE target.document_id = $1 \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM unnest($2::text[], $3::text[]) AS keep(automation_id, block_id) \
-               WHERE keep.automation_id = target.automation_id \
-                 AND keep.block_id = target.block_id \
-           )",
-    )
-    .bind(document_id.as_uuid())
-    .bind(&auto_ids)
-    .bind(&block_ids)
-    .execute(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to remove stale poll deadline projections",
-    ))?;
-    if auto_ids.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(
-        "INSERT INTO document_automation_poll_deadlines \
-             (document_id, automation_id, block_id, deadline_at, source_document_id, \
-              source_property, fired_deadline_at) \
-         SELECT $1, entry.automation_id, entry.block_id, entry.deadline_at, \
-                entry.source_document_id, entry.source_property, \
-                CASE WHEN entry.deadline_at IS NOT NULL AND entry.deadline_at <= $7 \
-                     THEN entry.deadline_at ELSE NULL END \
-         FROM unnest($2::text[], $3::text[], $4::timestamptz[], $5::uuid[], $6::text[]) \
-              AS entry(automation_id, block_id, deadline_at, source_document_id, source_property) \
-         ON CONFLICT (document_id, automation_id, block_id) DO UPDATE SET \
-             deadline_at = EXCLUDED.deadline_at, \
-             source_document_id = EXCLUDED.source_document_id, \
-             source_property = EXCLUDED.source_property, \
-             fired_deadline_at = CASE \
-                 WHEN document_automation_poll_deadlines.deadline_at IS NOT DISTINCT FROM EXCLUDED.deadline_at \
-                     THEN document_automation_poll_deadlines.fired_deadline_at \
-                 WHEN EXCLUDED.deadline_at IS NOT NULL \
-                      AND EXCLUDED.deadline_at <= $7 \
-                      AND NOT (document_automation_poll_deadlines.deadline_at IS NOT NULL \
-                               AND document_automation_poll_deadlines.fired_deadline_at IS NULL) \
-                     THEN EXCLUDED.deadline_at \
-                 ELSE NULL \
-             END",
-    )
-    .bind(document_id.as_uuid())
-    .bind(&auto_ids)
-    .bind(&block_ids)
-    .bind(&deadlines)
-    .bind(&src_docs)
-    .bind(&src_props)
-    .bind(now)
-    .execute(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to upsert poll deadline projections",
-    ))?;
-    Ok(())
-}
-pub(super) async fn sync_recurring_dues(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: DocumentId,
-    automations: &[ScheduledAutomation],
-    now: DateTime<Utc>,
-) -> RepositoryResult<()> {
-    let mut auto_ids: Vec<String> = Vec::new();
-    let mut trigger_block_ids: Vec<String> = Vec::new();
-    let mut task_ids: Vec<String> = Vec::new();
-    let mut due_ats: Vec<Option<DateTime<Utc>>> = Vec::new();
-    for auto in automations {
-        for item in &auto.recurring_dues {
-            auto_ids.push(auto.id.clone());
-            trigger_block_ids.push(item.trigger_block_id.clone());
-            task_ids.push(item.task_id.clone());
-            due_ats.push(item.due_at);
-        }
-    }
-    sqlx::query(
-        "DELETE FROM document_automation_recurring_due target \
-         WHERE target.document_id = $1 \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) \
-                   AS keep(automation_id, trigger_block_id, task_id) \
-               WHERE keep.automation_id = target.automation_id \
-                 AND keep.trigger_block_id = target.trigger_block_id \
-                 AND keep.task_id = target.task_id \
-           )",
-    )
-    .bind(document_id.as_uuid())
-    .bind(&auto_ids)
-    .bind(&trigger_block_ids)
-    .bind(&task_ids)
-    .execute(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to remove stale recurring task due projections",
-    ))?;
-    if auto_ids.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(
-        "INSERT INTO document_automation_recurring_due \
-             (document_id, automation_id, trigger_block_id, task_id, due_at, fired_due_at) \
-         SELECT $1, entry.automation_id, entry.trigger_block_id, entry.task_id, entry.due_at, \
-                CASE WHEN entry.due_at IS NOT NULL AND entry.due_at <= $6 \
-                     THEN entry.due_at ELSE NULL END \
-         FROM unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[]) \
-              AS entry(automation_id, trigger_block_id, task_id, due_at) \
-         ON CONFLICT (document_id, automation_id, trigger_block_id, task_id) DO UPDATE SET \
-             due_at = EXCLUDED.due_at, \
-             fired_due_at = CASE \
-                 WHEN document_automation_recurring_due.due_at IS NOT DISTINCT FROM EXCLUDED.due_at \
-                     THEN document_automation_recurring_due.fired_due_at \
-                 WHEN EXCLUDED.due_at IS NOT NULL \
-                      AND EXCLUDED.due_at <= $6 \
-                      AND NOT (document_automation_recurring_due.due_at IS NOT NULL \
-                               AND document_automation_recurring_due.fired_due_at IS NULL) \
-                     THEN EXCLUDED.due_at \
-                 ELSE NULL \
-             END",
-    )
-    .bind(document_id.as_uuid())
-    .bind(&auto_ids)
-    .bind(&trigger_block_ids)
-    .bind(&task_ids)
-    .bind(&due_ats)
-    .bind(now)
-    .execute(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to upsert recurring task due projections",
-    ))?;
-    Ok(())
-}
-pub(super) async fn refresh_poll_deadlines_for_source(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    source_document_id: DocumentId,
-    source_props: Option<&Value>,
-    now: DateTime<Utc>,
-) -> RepositoryResult<()> {
-    let Some(props) = source_props else {
-        sqlx::query(
-            "WITH locked AS ( \
-                 SELECT document_id, automation_id, block_id \
-                 FROM document_automation_poll_deadlines \
-                 WHERE source_document_id = $1 \
-                 ORDER BY document_id, automation_id, block_id \
-                 FOR UPDATE \
-             ) \
-             UPDATE document_automation_poll_deadlines target \
-             SET deadline_at = NULL, fired_deadline_at = NULL \
-             FROM locked \
-             WHERE target.document_id = locked.document_id \
-               AND target.automation_id = locked.automation_id \
-               AND target.block_id = locked.block_id",
-        )
-        .bind(source_document_id.as_uuid())
-        .execute(&mut **transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to clear poll deadlines for trashed source document",
-        ))?;
-        return Ok(());
-    };
-    let rows = sqlx::query(
-        "SELECT document_id, automation_id, block_id, source_property \
-         FROM document_automation_poll_deadlines \
-         WHERE source_document_id = $1 \
-         ORDER BY document_id, automation_id, block_id \
+
+    let owner_rows = sqlx::query(
+        "SELECT owner_kind, owner_id \
+         FROM document_trigger_owners \
+         WHERE document_id = $1 \
+         ORDER BY owner_kind, owner_id \
          FOR UPDATE",
     )
-    .bind(source_document_id.as_uuid())
+    .bind(document_id.as_uuid())
     .fetch_all(&mut **transaction)
     .await
     .map_err(RepositoryError::storage(
-        "Failed to query poll deadlines referencing source document",
+        "Failed to read existing document trigger owners",
     ))?;
-    if rows.is_empty() {
-        return Ok(());
+    let mut existing_owners: Vec<(TriggerOwnerKind, String)> = Vec::with_capacity(owner_rows.len());
+    for row in &owner_rows {
+        let kind_str: String = column(row, "owner_kind")?;
+        let owner_id: String = column(row, "owner_id")?;
+        if let Some(kind) = TriggerOwnerKind::parse(&kind_str) {
+            existing_owners.push((kind, owner_id));
+        }
     }
-    let mut doc_ids = Vec::with_capacity(rows.len());
-    let mut auto_ids = Vec::with_capacity(rows.len());
-    let mut block_ids = Vec::with_capacity(rows.len());
-    let mut deadlines: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let prop: Option<String> = column(row, "source_property")?;
-        let resolved = prop.as_deref().and_then(|path| {
-            planrs_automation::resolve_poll_deadline_from_properties(props.as_object()?, path)
-                .and_then(DateTime::from_timestamp_millis)
-        });
-        doc_ids.push(column::<Uuid>(row, "document_id")?);
-        auto_ids.push(column::<String>(row, "automation_id")?);
-        block_ids.push(column::<String>(row, "block_id")?);
-        deadlines.push(resolved);
-    }
-    sqlx::query(
-        "UPDATE document_automation_poll_deadlines target \
-         SET deadline_at = updated.deadline_at, \
-             fired_deadline_at = CASE \
-                 WHEN target.deadline_at IS NOT DISTINCT FROM updated.deadline_at \
-                     THEN target.fired_deadline_at \
-                 WHEN updated.deadline_at IS NOT NULL \
-                      AND updated.deadline_at <= $5 \
-                      AND NOT (target.deadline_at IS NOT NULL \
-                               AND target.fired_deadline_at IS NULL) \
-                     THEN updated.deadline_at \
-                 ELSE NULL \
-             END \
-         FROM unnest($1::uuid[], $2::text[], $3::text[], $4::timestamptz[]) \
-              AS updated(document_id, automation_id, block_id, deadline_at) \
-         WHERE target.document_id = updated.document_id \
-           AND target.automation_id = updated.automation_id \
-           AND target.block_id = updated.block_id",
+
+    let trigger_rows = sqlx::query(
+        "SELECT owner_kind, owner_id, trigger_kind, slot_key, \
+                fire_at, occurrence_key, last_fired_occurrence_key, last_fired_at, spec_hash \
+         FROM document_triggers \
+         WHERE document_id = $1 \
+         ORDER BY owner_kind, owner_id, trigger_kind, slot_key \
+         FOR UPDATE",
     )
-    .bind(&doc_ids)
-    .bind(&auto_ids)
-    .bind(&block_ids)
-    .bind(&deadlines)
-    .bind(now)
-    .execute(&mut **transaction)
+    .bind(document_id.as_uuid())
+    .fetch_all(&mut **transaction)
     .await
     .map_err(RepositoryError::storage(
-        "Failed to refresh poll deadlines for updated source document",
+        "Failed to read existing document triggers",
     ))?;
+    let mut existing_triggers: Vec<ExistingTriggerState> = Vec::with_capacity(trigger_rows.len());
+    for row in &trigger_rows {
+        let kind_str: String = column(row, "owner_kind")?;
+        let Some(owner_kind) = TriggerOwnerKind::parse(&kind_str) else {
+            continue;
+        };
+        existing_triggers.push(ExistingTriggerState {
+            key: TriggerKey {
+                owner_kind,
+                owner_id: column(row, "owner_id")?,
+                trigger_kind: column(row, "trigger_kind")?,
+                slot_key: column(row, "slot_key")?,
+            },
+            fire_at_ms: column::<Option<DateTime<Utc>>>(row, "fire_at")?
+                .map(|at| at.timestamp_millis()),
+            occurrence_key: column(row, "occurrence_key")?,
+            last_fired_occurrence_key: column(row, "last_fired_occurrence_key")?,
+            last_fired_at_ms: column::<Option<DateTime<Utc>>>(row, "last_fired_at")?
+                .map(|at| at.timestamp_millis()),
+            spec_hash: column(row, "spec_hash")?,
+        });
+    }
+
+    let plan = reconcile_triggers(
+        &existing_owners,
+        &existing_triggers,
+        &resolved_projection,
+        now.timestamp_millis(),
+        suppress_past_on_insert,
+    );
+
+    if !plan.remove_owners.is_empty() {
+        let rm_kinds: Vec<String> = plan
+            .remove_owners
+            .iter()
+            .map(|(kind, _)| kind.as_str().to_owned())
+            .collect();
+        let rm_ids: Vec<String> = plan
+            .remove_owners
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        sqlx::query(
+            "DELETE FROM document_trigger_owners target \
+             USING unnest($2::text[], $3::text[]) AS rm(owner_kind, owner_id) \
+             WHERE target.document_id = $1 \
+               AND target.owner_kind = rm.owner_kind \
+               AND target.owner_id = rm.owner_id",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&rm_kinds)
+        .bind(&rm_ids)
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to delete removed document trigger owners",
+        ))?;
+    }
+
+    if !plan.remove_triggers.is_empty() {
+        let rm_kinds: Vec<String> = plan
+            .remove_triggers
+            .iter()
+            .map(|key| key.owner_kind.as_str().to_owned())
+            .collect();
+        let rm_ids: Vec<String> = plan
+            .remove_triggers
+            .iter()
+            .map(|key| key.owner_id.clone())
+            .collect();
+        let rm_tks: Vec<String> = plan
+            .remove_triggers
+            .iter()
+            .map(|key| key.trigger_kind.clone())
+            .collect();
+        let rm_slots: Vec<String> = plan
+            .remove_triggers
+            .iter()
+            .map(|key| key.slot_key.clone())
+            .collect();
+        sqlx::query(
+            "DELETE FROM document_triggers target \
+             USING unnest($2::text[], $3::text[], $4::text[], $5::text[]) \
+                   AS rm(owner_kind, owner_id, trigger_kind, slot_key) \
+             WHERE target.document_id = $1 \
+               AND target.owner_kind = rm.owner_kind \
+               AND target.owner_id = rm.owner_id \
+               AND target.trigger_kind = rm.trigger_kind \
+               AND target.slot_key = rm.slot_key",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&rm_kinds)
+        .bind(&rm_ids)
+        .bind(&rm_tks)
+        .bind(&rm_slots)
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to delete removed document triggers",
+        ))?;
+    }
+
+    if !plan.upsert_owners.is_empty() {
+        let up_kinds: Vec<String> = plan
+            .upsert_owners
+            .iter()
+            .map(|owner| owner.kind.as_str().to_owned())
+            .collect();
+        let up_ids: Vec<String> = plan
+            .upsert_owners
+            .iter()
+            .map(|owner| owner.id.clone())
+            .collect();
+        let up_types: Vec<String> = plan
+            .upsert_owners
+            .iter()
+            .map(|owner| owner.owner_type.clone())
+            .collect();
+        let up_parents: Vec<Option<String>> = plan
+            .upsert_owners
+            .iter()
+            .map(|owner| owner.parent_block_id.clone())
+            .collect();
+        sqlx::query(
+            "INSERT INTO document_trigger_owners \
+                 (document_id, owner_kind, owner_id, owner_type, parent_block_id) \
+             SELECT $1, entry.owner_kind, entry.owner_id, entry.owner_type, entry.parent_block_id \
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) \
+                  AS entry(owner_kind, owner_id, owner_type, parent_block_id) \
+             ON CONFLICT (document_id, owner_kind, owner_id) DO UPDATE SET \
+                 owner_type = EXCLUDED.owner_type, \
+                 parent_block_id = EXCLUDED.parent_block_id \
+             WHERE document_trigger_owners.owner_type IS DISTINCT FROM EXCLUDED.owner_type \
+                OR document_trigger_owners.parent_block_id IS DISTINCT FROM EXCLUDED.parent_block_id",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&up_kinds)
+        .bind(&up_ids)
+        .bind(&up_types)
+        .bind(&up_parents)
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to upsert document trigger owners",
+        ))?;
+    }
+
+    if !plan.upsert_triggers.is_empty() {
+        let len = plan.upsert_triggers.len();
+        let mut owner_kinds = Vec::with_capacity(len);
+        let mut owner_ids = Vec::with_capacity(len);
+        let mut trigger_kinds = Vec::with_capacity(len);
+        let mut slot_keys = Vec::with_capacity(len);
+        let mut parent_block_ids: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut recurrence_kinds = Vec::with_capacity(len);
+        let mut recurrence_jsons: Vec<Option<Value>> = Vec::with_capacity(len);
+        let mut missed_policies = Vec::with_capacity(len);
+        let mut missed_windows: Vec<Option<i64>> = Vec::with_capacity(len);
+        let mut localities = Vec::with_capacity(len);
+        let mut fire_ats: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(len);
+        let mut occ_keys: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut last_fired_occ_keys: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut last_fired_ats: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(len);
+        let mut notification_jsons: Vec<Option<Value>> = Vec::with_capacity(len);
+        let mut spec_hashes = Vec::with_capacity(len);
+
+        let mut dep_owner_kinds = Vec::new();
+        let mut dep_owner_ids = Vec::new();
+        let mut dep_trigger_kinds = Vec::new();
+        let mut dep_slot_keys = Vec::new();
+        let mut dep_source_docs: Vec<Uuid> = Vec::new();
+        let mut dep_source_props = Vec::new();
+
+        for write in &plan.upsert_triggers {
+            let trig = &write.trigger;
+            owner_kinds.push(trig.owner.kind.as_str().to_owned());
+            owner_ids.push(trig.owner.id.clone());
+            trigger_kinds.push(trig.trigger_kind.clone());
+            slot_keys.push(trig.slot_key.clone());
+            parent_block_ids.push(trig.owner.parent_block_id.clone());
+            recurrence_kinds.push(trig.recurrence.kind_str().to_owned());
+            recurrence_jsons.push(serde_json::to_value(&trig.recurrence).ok());
+            missed_policies.push(trig.missed_policy.kind_str().to_owned());
+            missed_windows.push(trig.missed_policy.window_ms());
+            localities.push(trig.locality.as_str().to_owned());
+            fire_ats.push(trig.fire_at_ms.and_then(DateTime::from_timestamp_millis));
+            occ_keys.push(trig.occurrence_key.clone());
+            last_fired_occ_keys.push(write.last_fired_occurrence_key.clone());
+            last_fired_ats.push(
+                write
+                    .last_fired_at_ms
+                    .and_then(DateTime::from_timestamp_millis),
+            );
+            notification_jsons.push(
+                trig.notification
+                    .as_ref()
+                    .and_then(|spec| serde_json::to_value(spec).ok()),
+            );
+            spec_hashes.push(trig.spec_hash.clone());
+            for dep in &trig.dependencies {
+                let TriggerDependency::DocumentProperty {
+                    document_id: src_doc_str,
+                    property,
+                } = dep;
+                if let Ok(src_doc) = DocumentId::parse(src_doc_str) {
+                    dep_owner_kinds.push(trig.owner.kind.as_str().to_owned());
+                    dep_owner_ids.push(trig.owner.id.clone());
+                    dep_trigger_kinds.push(trig.trigger_kind.clone());
+                    dep_slot_keys.push(trig.slot_key.clone());
+                    dep_source_docs.push(src_doc.as_uuid());
+                    dep_source_props.push(property.clone());
+                }
+            }
+        }
+
+        sqlx::query(
+            "INSERT INTO document_triggers ( \
+                 document_id, owner_kind, owner_id, trigger_kind, slot_key, parent_block_id, \
+                 recurrence_kind, recurrence_json, missed_policy, missed_window_ms, locality, \
+                 fire_at, occurrence_key, last_fired_occurrence_key, last_fired_at, \
+                 notification_json, spec_hash, updated_at \
+             ) \
+             SELECT $1, entry.owner_kind, entry.owner_id, entry.trigger_kind, entry.slot_key, \
+                    entry.parent_block_id, entry.recurrence_kind, entry.recurrence_json, \
+                    entry.missed_policy, entry.missed_window_ms, entry.locality, \
+                    entry.fire_at, entry.occurrence_key, entry.last_fired_occurrence_key, \
+                    entry.last_fired_at, entry.notification_json, entry.spec_hash, $18 \
+             FROM unnest( \
+                 $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], \
+                 $7::text[], $8::jsonb[], $9::text[], $10::bigint[], $11::text[], \
+                 $12::timestamptz[], $13::text[], $14::text[], $15::timestamptz[], \
+                 $16::jsonb[], $17::text[] \
+             ) AS entry( \
+                 owner_kind, owner_id, trigger_kind, slot_key, parent_block_id, \
+                 recurrence_kind, recurrence_json, missed_policy, missed_window_ms, locality, \
+                 fire_at, occurrence_key, last_fired_occurrence_key, last_fired_at, \
+                 notification_json, spec_hash \
+             ) \
+             ON CONFLICT (document_id, owner_kind, owner_id, trigger_kind, slot_key) DO UPDATE SET \
+                 parent_block_id = EXCLUDED.parent_block_id, \
+                 recurrence_kind = EXCLUDED.recurrence_kind, \
+                 recurrence_json = EXCLUDED.recurrence_json, \
+                 missed_policy = EXCLUDED.missed_policy, \
+                 missed_window_ms = EXCLUDED.missed_window_ms, \
+                 locality = EXCLUDED.locality, \
+                 fire_at = EXCLUDED.fire_at, \
+                 occurrence_key = EXCLUDED.occurrence_key, \
+                 last_fired_occurrence_key = EXCLUDED.last_fired_occurrence_key, \
+                 last_fired_at = EXCLUDED.last_fired_at, \
+                 notification_json = EXCLUDED.notification_json, \
+                 spec_hash = EXCLUDED.spec_hash, \
+                 updated_at = EXCLUDED.updated_at",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&owner_kinds)
+        .bind(&owner_ids)
+        .bind(&trigger_kinds)
+        .bind(&slot_keys)
+        .bind(&parent_block_ids)
+        .bind(&recurrence_kinds)
+        .bind(&recurrence_jsons)
+        .bind(&missed_policies)
+        .bind(&missed_windows)
+        .bind(&localities)
+        .bind(&fire_ats)
+        .bind(&occ_keys)
+        .bind(&last_fired_occ_keys)
+        .bind(&last_fired_ats)
+        .bind(&notification_jsons)
+        .bind(&spec_hashes)
+        .bind(now)
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to upsert document triggers",
+        ))?;
+
+        sqlx::query(
+            "DELETE FROM document_trigger_dependencies target \
+             USING unnest($2::text[], $3::text[], $4::text[], $5::text[]) \
+                   AS touched(owner_kind, owner_id, trigger_kind, slot_key) \
+             WHERE target.document_id = $1 \
+               AND target.owner_kind = touched.owner_kind \
+               AND target.owner_id = touched.owner_id \
+               AND target.trigger_kind = touched.trigger_kind \
+               AND target.slot_key = touched.slot_key",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&owner_kinds)
+        .bind(&owner_ids)
+        .bind(&trigger_kinds)
+        .bind(&slot_keys)
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to clear old document trigger dependencies",
+        ))?;
+
+        if !dep_source_docs.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_trigger_dependencies \
+                     (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                      source_document_id, source_property) \
+                 SELECT $1, entry.owner_kind, entry.owner_id, entry.trigger_kind, \
+                        entry.slot_key, entry.source_document_id, entry.source_property \
+                 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::uuid[], $7::text[]) \
+                      AS entry(owner_kind, owner_id, trigger_kind, slot_key, source_document_id, source_property) \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(document_id.as_uuid())
+            .bind(&dep_owner_kinds)
+            .bind(&dep_owner_ids)
+            .bind(&dep_trigger_kinds)
+            .bind(&dep_slot_keys)
+            .bind(&dep_source_docs)
+            .bind(&dep_source_props)
+            .execute(&mut **transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to upsert document trigger dependencies",
+            ))?;
+        }
+    }
+
+    mark_triggers_indexed_in_tx(transaction, document_id, now).await?;
     Ok(())
 }
-pub(super) async fn refresh_poll_deadlines_for_sources(
+
+async fn refresh_dependent_triggers_for_map(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    summaries: &[DocumentSummary],
+    sources: &HashMap<Uuid, (Option<&Value>, DateTime<Utc>)>,
 ) -> RepositoryResult<()> {
-    if summaries.is_empty() {
+    if sources.is_empty() {
         return Ok(());
     }
-    let source_ids: Vec<Uuid> = summaries.iter().map(|s| s.id.as_uuid()).collect();
+    let source_ids: Vec<Uuid> = sources.keys().copied().collect();
     let rows = sqlx::query(
-        "SELECT document_id, automation_id, block_id, source_document_id, source_property \
-         FROM document_automation_poll_deadlines \
-         WHERE source_document_id = ANY($1) \
-         ORDER BY document_id, automation_id, block_id \
-         FOR UPDATE",
+        "SELECT t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
+                t.parent_block_id, t.recurrence_kind, t.recurrence_json, \
+                t.missed_policy, t.missed_window_ms, t.locality, \
+                t.fire_at, t.occurrence_key, t.last_fired_occurrence_key, \
+                t.notification_json, d.source_document_id, d.source_property, \
+                o.owner_type \
+         FROM document_trigger_dependencies d \
+         JOIN document_triggers t \
+           ON t.document_id = d.document_id \
+          AND t.owner_kind = d.owner_kind \
+          AND t.owner_id = d.owner_id \
+          AND t.trigger_kind = d.trigger_kind \
+          AND t.slot_key = d.slot_key \
+         JOIN document_trigger_owners o \
+           ON o.document_id = t.document_id \
+          AND o.owner_kind = t.owner_kind \
+          AND o.owner_id = t.owner_id \
+         WHERE d.source_document_id = ANY($1) \
+         ORDER BY t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key \
+         FOR UPDATE OF t",
     )
     .bind(&source_ids)
     .fetch_all(&mut **transaction)
     .await
     .map_err(RepositoryError::storage(
-        "Failed to query poll deadlines referencing batch documents",
+        "Failed to query triggers dependent on source documents",
     ))?;
     if rows.is_empty() {
         return Ok(());
     }
-    let by_source: HashMap<Uuid, &DocumentSummary> =
-        summaries.iter().map(|s| (s.id.as_uuid(), s)).collect();
-    let mut doc_ids = Vec::with_capacity(rows.len());
-    let mut auto_ids = Vec::with_capacity(rows.len());
-    let mut block_ids = Vec::with_capacity(rows.len());
-    let mut deadlines: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(rows.len());
-    let mut nows: Vec<DateTime<Utc>> = Vec::with_capacity(rows.len());
+    let registry = TriggerRegistry::global();
+    let mut doc_ids = Vec::new();
+    let mut owner_kinds = Vec::new();
+    let mut owner_ids = Vec::new();
+    let mut trigger_kinds = Vec::new();
+    let mut slot_keys = Vec::new();
+    let mut fire_ats: Vec<Option<DateTime<Utc>>> = Vec::new();
+    let mut occ_keys: Vec<Option<String>> = Vec::new();
+    let mut last_fired_occs: Vec<Option<String>> = Vec::new();
+    let mut spec_hashes = Vec::new();
+    let mut updated_ats = Vec::new();
+
     for row in &rows {
-        let src_id: Uuid = column(row, "source_document_id")?;
-        let prop: Option<String> = column(row, "source_property")?;
-        let Some(summary) = by_source.get(&src_id) else {
+        let src_uuid: Uuid = column(row, "source_document_id")?;
+        let Some(&(props, now)) = sources.get(&src_uuid) else {
             continue;
         };
-        let resolved = prop.as_deref().and_then(|path| {
-            planrs_automation::resolve_poll_deadline_from_properties(
-                summary.properties.as_object()?,
-                path,
-            )
-            .and_then(DateTime::from_timestamp_millis)
+        let doc_uuid: Uuid = column(row, "document_id")?;
+        let owner_kind_str: String = column(row, "owner_kind")?;
+        let Some(owner_kind) = TriggerOwnerKind::parse(&owner_kind_str) else {
+            continue;
+        };
+        let owner_id: String = column(row, "owner_id")?;
+        let owner_type: String = column(row, "owner_type")?;
+        let parent_block_id: Option<String> = column(row, "parent_block_id")?;
+        let trigger_kind: String = column(row, "trigger_kind")?;
+        let slot_key: String = column(row, "slot_key")?;
+        let recurrence_kind: String = column(row, "recurrence_kind")?;
+        let recurrence_json: Option<Value> =
+            column::<Option<Json<Value>>>(row, "recurrence_json")?.map(|Json(value)| value);
+        let recurrence = TriggerRecurrence::from_parts(&recurrence_kind, recurrence_json.as_ref());
+        let missed_policy_str: String = column(row, "missed_policy")?;
+        let missed_window_ms: Option<i64> = column(row, "missed_window_ms")?;
+        let missed_policy = MissedFirePolicy::from_parts(&missed_policy_str, missed_window_ms);
+        let locality_str: String = column(row, "locality")?;
+        let locality =
+            ExecutionLocality::parse(&locality_str).unwrap_or(ExecutionLocality::ServerOnly);
+        let old_fire_at: Option<DateTime<Utc>> = column(row, "fire_at")?;
+        let old_occ: Option<String> = column(row, "occurrence_key")?;
+        let old_last_fired: Option<String> = column(row, "last_fired_occurrence_key")?;
+        let notification: Option<TriggerNotificationSpec> =
+            column::<Option<Json<Value>>>(row, "notification_json")?
+                .and_then(|Json(value)| serde_json::from_value(value).ok());
+        let source_property: String = column(row, "source_property")?;
+
+        let resolved = props.and_then(Value::as_object).and_then(|map| {
+            registry.resolve_property_dependency(&trigger_kind, map, &source_property)
         });
-        doc_ids.push(column::<Uuid>(row, "document_id")?);
-        auto_ids.push(column::<String>(row, "automation_id")?);
-        block_ids.push(column::<String>(row, "block_id")?);
-        deadlines.push(resolved);
-        nows.push(summary.updated_at);
+        let refreshed = reconcile_dependency_refresh(
+            &recurrence,
+            missed_policy,
+            old_fire_at.map(|at| at.timestamp_millis()),
+            old_occ.as_deref(),
+            old_last_fired.as_deref(),
+            resolved,
+            now.timestamp_millis(),
+        );
+        if !refreshed.changed {
+            continue;
+        }
+        let owner = TriggerOwner {
+            kind: owner_kind,
+            id: owner_id.clone(),
+            owner_type,
+            parent_block_id,
+        };
+        let deps = vec![TriggerDependency::DocumentProperty {
+            document_id: DocumentId::from(src_uuid).to_string(),
+            property: source_property,
+        }];
+        let spec_hash = compute_spec_hash(
+            &owner,
+            &trigger_kind,
+            &slot_key,
+            &recurrence,
+            missed_policy,
+            locality,
+            refreshed.fire_at_ms,
+            refreshed.occurrence_key.as_deref(),
+            &deps,
+            notification.as_ref(),
+        );
+        doc_ids.push(doc_uuid);
+        owner_kinds.push(owner_kind_str);
+        owner_ids.push(owner_id);
+        trigger_kinds.push(trigger_kind);
+        slot_keys.push(slot_key);
+        fire_ats.push(
+            refreshed
+                .fire_at_ms
+                .and_then(DateTime::from_timestamp_millis),
+        );
+        occ_keys.push(refreshed.occurrence_key);
+        last_fired_occs.push(refreshed.last_fired_occurrence_key);
+        spec_hashes.push(spec_hash);
+        updated_ats.push(now);
     }
+
     if doc_ids.is_empty() {
         return Ok(());
     }
     sqlx::query(
-        "UPDATE document_automation_poll_deadlines target \
-         SET deadline_at = updated.deadline_at, \
-             fired_deadline_at = CASE \
-                 WHEN target.deadline_at IS NOT DISTINCT FROM updated.deadline_at \
-                     THEN target.fired_deadline_at \
-                 WHEN updated.deadline_at IS NOT NULL \
-                      AND updated.deadline_at <= updated.now_at \
-                      AND NOT (target.deadline_at IS NOT NULL \
-                               AND target.fired_deadline_at IS NULL) \
-                     THEN updated.deadline_at \
-                 ELSE NULL \
-             END \
-         FROM unnest($1::uuid[], $2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[]) \
-              AS updated(document_id, automation_id, block_id, deadline_at, now_at) \
+        "UPDATE document_triggers target \
+         SET fire_at = updated.fire_at, \
+             occurrence_key = updated.occurrence_key, \
+             last_fired_occurrence_key = updated.last_fired_occurrence_key, \
+             spec_hash = updated.spec_hash, \
+             updated_at = updated.updated_at \
+         FROM unnest( \
+             $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], \
+             $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::timestamptz[] \
+         ) AS updated( \
+             document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+             fire_at, occurrence_key, last_fired_occurrence_key, spec_hash, updated_at \
+         ) \
          WHERE target.document_id = updated.document_id \
-           AND target.automation_id = updated.automation_id \
-           AND target.block_id = updated.block_id",
+           AND target.owner_kind = updated.owner_kind \
+           AND target.owner_id = updated.owner_id \
+           AND target.trigger_kind = updated.trigger_kind \
+           AND target.slot_key = updated.slot_key",
     )
     .bind(&doc_ids)
-    .bind(&auto_ids)
-    .bind(&block_ids)
-    .bind(&deadlines)
-    .bind(&nows)
+    .bind(&owner_kinds)
+    .bind(&owner_ids)
+    .bind(&trigger_kinds)
+    .bind(&slot_keys)
+    .bind(&fire_ats)
+    .bind(&occ_keys)
+    .bind(&last_fired_occs)
+    .bind(&spec_hashes)
+    .bind(&updated_ats)
     .execute(&mut **transaction)
     .await
     .map_err(RepositoryError::storage(
-        "Failed to refresh poll deadlines for batch source documents",
+        "Failed to update triggers dependent on source documents",
     ))?;
     Ok(())
+}
+
+pub(super) async fn refresh_dependent_triggers_for_source(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_document_id: DocumentId,
+    source_props: Option<&Value>,
+    now: DateTime<Utc>,
+) -> RepositoryResult<()> {
+    let mut sources = HashMap::with_capacity(1);
+    sources.insert(source_document_id.as_uuid(), (source_props, now));
+    refresh_dependent_triggers_for_map(transaction, &sources).await
+}
+
+pub(super) async fn refresh_dependent_triggers_for_sources(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    summaries: &[DocumentSummary],
+) -> RepositoryResult<()> {
+    let mut sources = HashMap::with_capacity(summaries.len());
+    for summary in summaries {
+        sources.insert(
+            summary.id.as_uuid(),
+            (Some(&summary.properties), summary.updated_at),
+        );
+    }
+    refresh_dependent_triggers_for_map(transaction, &sources).await
 }
 pub(super) const DEFAULT_HISTORY_ARCHIVE_INTERVAL: Duration = Duration::from_mins(10);
 
@@ -1365,6 +1693,7 @@ impl DocumentStore for PgDocumentStore {
             ))
         });
         let needs_tx = append.automations.is_some()
+            || append.triggers.is_some()
             || append.properties.is_some()
             || append.search_update.is_some()
             || !append.moved_index_folders.is_empty()
@@ -1455,13 +1784,15 @@ impl DocumentStore for PgDocumentStore {
             if let Some(ref row) = row {
                 let stored_at: DateTime<Utc> = column(row, "created_at")?;
                 if let Some(automations) = append.automations {
-                    sync_poll_deadlines(&mut transaction, append.id, automations, stored_at)
+                    sync_automation_trigger_subscriptions(&mut transaction, append.id, automations)
                         .await?;
-                    sync_recurring_dues(&mut transaction, append.id, automations, stored_at)
+                }
+                if let Some(triggers) = append.triggers {
+                    sync_document_triggers(&mut transaction, append.id, triggers, stored_at, true)
                         .await?;
                 }
                 if let Some(props) = append.properties {
-                    refresh_poll_deadlines_for_source(
+                    refresh_dependent_triggers_for_source(
                         &mut transaction,
                         append.id,
                         Some(&Value::Object(props.clone())),
@@ -1691,7 +2022,8 @@ impl DocumentRepository for PostgresRepository {
         .map_err(document_insert_error(id, "Failed to create document"))?;
         let summary = document_summary_from_row(&row)?;
         mark_search_indexed_in_tx(&mut transaction, id, summary.updated_at).await?;
-        refresh_poll_deadlines_for_source(
+        mark_triggers_indexed_in_tx(&mut transaction, id, summary.updated_at).await?;
+        refresh_dependent_triggers_for_source(
             &mut transaction,
             id,
             Some(&summary.properties),
@@ -1739,6 +2071,13 @@ impl DocumentRepository for PostgresRepository {
             .flatten();
 
         let merged = clone_properties(&source_summary.properties, properties);
+        let doc_id_str = id.to_string();
+        let _ = cloned_doc.declare_from_row(
+            self.pages_by_id,
+            &doc_id_str,
+            merged.get("content_type").and_then(Value::as_str),
+        );
+        let cloned_triggers = projected_triggers(&cloned_doc, Some(&doc_id_str));
 
         let mut transaction = self
             .pool
@@ -1828,8 +2167,7 @@ impl DocumentRepository for PostgresRepository {
             ))?;
         }
         let scheduled = sqlx::query(
-            "SELECT automation_id, author_id, definition, every_minutes, \
-                    plugin_triggers, plugin_trigger_subscriptions \
+            "SELECT automation_id, author_id, definition, every_minutes \
              FROM document_automations WHERE document_id = $1",
         )
         .bind(source.as_uuid())
@@ -1845,9 +2183,8 @@ impl DocumentRepository for PostgresRepository {
             sqlx::query(
                 "INSERT INTO document_automations \
                      (document_id, automation_id, author_id, definition, every_minutes, \
-                      next_run_at, schedule_error, anchor_at, plugin_triggers, \
-                      plugin_trigger_subscriptions) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                      next_run_at, schedule_error, anchor_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(id.as_uuid())
             .bind(column::<String>(row, "automation_id")?)
@@ -1857,8 +2194,6 @@ impl DocumentRepository for PostgresRepository {
             .bind(next.at)
             .bind(next.error)
             .bind(now)
-            .bind(column::<Vec<String>>(row, "plugin_triggers")?)
-            .bind(column::<Vec<String>>(row, "plugin_trigger_subscriptions")?)
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(
@@ -1866,45 +2201,28 @@ impl DocumentRepository for PostgresRepository {
             ))?;
         }
         sqlx::query(
-            "INSERT INTO document_automation_poll_deadlines \
-                 (document_id, automation_id, block_id, deadline_at, source_document_id, \
-                  source_property, fired_deadline_at) \
-             SELECT $1, automation_id, block_id, deadline_at, source_document_id, source_property, \
-                    CASE WHEN deadline_at IS NOT NULL AND deadline_at <= $3 \
-                         THEN deadline_at ELSE NULL END \
-             FROM document_automation_poll_deadlines \
-             WHERE document_id = $2",
+            "INSERT INTO automation_trigger_subscriptions \
+                 (document_id, automation_id, target_owner_kind, target_owner_id, \
+                  trigger_kind, match_scope, inputs_json) \
+             SELECT $1, automation_id, target_owner_kind, target_owner_id, \
+                    trigger_kind, match_scope, inputs_json \
+             FROM automation_trigger_subscriptions \
+             WHERE document_id = $2 \
+             ON CONFLICT DO NOTHING",
         )
         .bind(id.as_uuid())
         .bind(source.as_uuid())
-        .bind(now)
         .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
-            "Failed to record cloned poll deadline projections",
-        ))?;
-        sqlx::query(
-            "INSERT INTO document_automation_recurring_due \
-                 (document_id, automation_id, trigger_block_id, task_id, due_at, fired_due_at) \
-             SELECT $1, automation_id, trigger_block_id, task_id, due_at, \
-                    CASE WHEN due_at IS NOT NULL AND due_at <= $3 \
-                         THEN due_at ELSE NULL END \
-             FROM document_automation_recurring_due \
-             WHERE document_id = $2",
-        )
-        .bind(id.as_uuid())
-        .bind(source.as_uuid())
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to record cloned recurring task due projections",
+            "Failed to record cloned automation trigger subscriptions",
         ))?;
 
         let summary = document_summary_from_row(&row)?;
         replace_search_chunks_in_tx(&mut transaction, id, &search_chunks, summary.updated_at)
             .await?;
-        refresh_poll_deadlines_for_source(&mut transaction, id, Some(&summary.properties), now)
+        sync_document_triggers(&mut transaction, id, &cloned_triggers, now, true).await?;
+        refresh_dependent_triggers_for_source(&mut transaction, id, Some(&summary.properties), now)
             .await?;
 
         transaction
@@ -2836,7 +3154,7 @@ impl DocumentRepository for PostgresRepository {
         ))?;
         let summary = row.map(|row| document_summary_from_row(&row)).transpose()?;
         if let Some(ref summary) = summary {
-            refresh_poll_deadlines_for_source(
+            refresh_dependent_triggers_for_source(
                 &mut transaction,
                 id,
                 Some(&summary.properties),
@@ -2895,27 +3213,12 @@ impl DocumentRepository for PostgresRepository {
             "Failed to move document subtree to trash",
         ))?;
         if !affected.is_empty() {
-            sqlx::query(
-                "WITH locked AS ( \
-                     SELECT document_id, automation_id, block_id \
-                     FROM document_automation_poll_deadlines \
-                     WHERE source_document_id = ANY($1) \
-                     ORDER BY document_id, automation_id, block_id \
-                     FOR UPDATE \
-                 ) \
-                 UPDATE document_automation_poll_deadlines target \
-                 SET deadline_at = NULL, fired_deadline_at = NULL \
-                 FROM locked \
-                 WHERE target.document_id = locked.document_id \
-                   AND target.automation_id = locked.automation_id \
-                   AND target.block_id = locked.block_id",
-            )
-            .bind(&affected)
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to clear poll deadlines referencing trashed documents",
-            ))?;
+            let now = whole_milliseconds(Utc::now());
+            let mut trashed_sources = HashMap::with_capacity(affected.len());
+            for &uuid in &affected {
+                trashed_sources.insert(uuid, (None, now));
+            }
+            refresh_dependent_triggers_for_map(&mut transaction, &trashed_sources).await?;
         }
         transaction
             .commit()
@@ -2978,33 +3281,102 @@ impl DocumentRepository for PostgresRepository {
             }
             summaries.push(summary);
         }
-        refresh_poll_deadlines_for_sources(&mut transaction, &summaries).await?;
+        refresh_dependent_triggers_for_sources(&mut transaction, &summaries).await?;
         if !affected_uuids.is_empty() {
-            sqlx::query(
-                "WITH locked AS ( \
-                     SELECT document_id, automation_id, block_id \
-                     FROM document_automation_poll_deadlines \
-                     WHERE document_id = ANY($1) \
-                       AND deadline_at IS NOT NULL \
-                       AND deadline_at <= $2 \
-                       AND fired_deadline_at IS NULL \
-                     ORDER BY document_id, automation_id, block_id \
-                     FOR UPDATE \
-                 ) \
-                 UPDATE document_automation_poll_deadlines target \
-                 SET fired_deadline_at = target.deadline_at \
-                 FROM locked \
-                 WHERE target.document_id = locked.document_id \
-                   AND target.automation_id = locked.automation_id \
-                   AND target.block_id = locked.block_id",
+            let restore_rows = sqlx::query(
+                "SELECT document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                        recurrence_kind, recurrence_json, missed_policy, missed_window_ms, \
+                        fire_at, occurrence_key, last_fired_occurrence_key \
+                 FROM document_triggers \
+                 WHERE document_id = ANY($1) \
+                   AND fire_at IS NOT NULL \
+                   AND fire_at <= $2 \
+                   AND (last_fired_occurrence_key IS NULL \
+                        OR last_fired_occurrence_key IS DISTINCT FROM occurrence_key) \
+                 ORDER BY document_id, owner_kind, owner_id, trigger_kind, slot_key \
+                 FOR UPDATE",
             )
             .bind(&affected_uuids)
             .bind(restored_now)
-            .execute(&mut *transaction)
+            .fetch_all(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(
-                "Failed to suppress past poll deadlines for restored documents",
+                "Failed to inspect past triggers for restored documents",
             ))?;
+            let now_ms = restored_now.timestamp_millis();
+            let mut r_docs = Vec::new();
+            let mut r_owner_kinds = Vec::new();
+            let mut r_owner_ids = Vec::new();
+            let mut r_trigger_kinds = Vec::new();
+            let mut r_slot_keys = Vec::new();
+            let mut r_fire_ats: Vec<Option<DateTime<Utc>>> = Vec::new();
+            let mut r_occs: Vec<Option<String>> = Vec::new();
+            let mut r_last_fireds: Vec<Option<String>> = Vec::new();
+            for row in &restore_rows {
+                let rec_kind: String = column(row, "recurrence_kind")?;
+                let rec_json: Option<Value> =
+                    column::<Option<Json<Value>>>(row, "recurrence_json")?.map(|Json(value)| value);
+                let recurrence = TriggerRecurrence::from_parts(&rec_kind, rec_json.as_ref());
+                let missed_str: String = column(row, "missed_policy")?;
+                let missed_window: Option<i64> = column(row, "missed_window_ms")?;
+                let missed_policy = MissedFirePolicy::from_parts(&missed_str, missed_window);
+                let mut fire_at_ms = column::<Option<DateTime<Utc>>>(row, "fire_at")?
+                    .map(|at| at.timestamp_millis());
+                let mut occ: Option<String> = column(row, "occurrence_key")?;
+                let mut last_fired: Option<String> = column(row, "last_fired_occurrence_key")?;
+                if apply_missed_policy_on_restore(
+                    &recurrence,
+                    missed_policy,
+                    &mut fire_at_ms,
+                    &mut occ,
+                    &mut last_fired,
+                    now_ms,
+                ) {
+                    r_docs.push(column::<Uuid>(row, "document_id")?);
+                    r_owner_kinds.push(column::<String>(row, "owner_kind")?);
+                    r_owner_ids.push(column::<String>(row, "owner_id")?);
+                    r_trigger_kinds.push(column::<String>(row, "trigger_kind")?);
+                    r_slot_keys.push(column::<String>(row, "slot_key")?);
+                    r_fire_ats.push(fire_at_ms.and_then(DateTime::from_timestamp_millis));
+                    r_occs.push(occ);
+                    r_last_fireds.push(last_fired);
+                }
+            }
+            if !r_docs.is_empty() {
+                sqlx::query(
+                    "UPDATE document_triggers target \
+                     SET fire_at = updated.fire_at, \
+                         occurrence_key = updated.occurrence_key, \
+                         last_fired_occurrence_key = updated.last_fired_occurrence_key, \
+                         updated_at = $9 \
+                     FROM unnest( \
+                         $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], \
+                         $6::timestamptz[], $7::text[], $8::text[] \
+                     ) AS updated( \
+                         document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                         fire_at, occurrence_key, last_fired_occurrence_key \
+                     ) \
+                     WHERE target.document_id = updated.document_id \
+                       AND target.owner_kind = updated.owner_kind \
+                       AND target.owner_id = updated.owner_id \
+                       AND target.trigger_kind = updated.trigger_kind \
+                       AND target.slot_key = updated.slot_key",
+                )
+                .bind(&r_docs)
+                .bind(&r_owner_kinds)
+                .bind(&r_owner_ids)
+                .bind(&r_trigger_kinds)
+                .bind(&r_slot_keys)
+                .bind(&r_fire_ats)
+                .bind(&r_occs)
+                .bind(&r_last_fireds)
+                .bind(restored_now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to apply missed-fire policy for restored document triggers",
+                ))?;
+            }
         }
         transaction
             .commit()
@@ -3502,148 +3874,262 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn claim_due_poll_deadlines(
+    async fn claim_due_triggers(
         &self,
         now: DateTime<Utc>,
         limit: i64,
-    ) -> RepositoryResult<Vec<DuePollDeadline>> {
+    ) -> RepositoryResult<Vec<ClaimedTrigger>> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage("Failed to claim due triggers"))?;
         let rows = sqlx::query(
-            "WITH due AS ( \
-                 SELECT dl.document_id, dl.automation_id, dl.block_id, dl.deadline_at, \
-                        dl.source_document_id, dl.source_property, \
-                        automation.author_id, automation.definition, \
-                        COALESCE(btrim(automation.definition->>'name'), '') AS name \
-                 FROM document_automation_poll_deadlines dl \
-                 JOIN document_automations automation \
-                   ON automation.document_id = dl.document_id \
-                  AND automation.automation_id = dl.automation_id \
-                 JOIN documents document \
-                   ON document.id = dl.document_id \
-                 WHERE dl.deadline_at IS NOT NULL \
-                   AND dl.deadline_at <= $1 \
-                   AND (dl.fired_deadline_at IS NULL \
-                        OR dl.fired_deadline_at IS DISTINCT FROM dl.deadline_at) \
-                   AND document.deleted_at IS NULL \
-                 ORDER BY dl.deadline_at, dl.document_id, dl.automation_id, dl.block_id \
-                 LIMIT $2 \
-                 FOR UPDATE OF dl SKIP LOCKED \
-             ), \
-             marked AS ( \
-                 UPDATE document_automation_poll_deadlines target \
-                 SET fired_deadline_at = due.deadline_at \
-                 FROM due \
-                 WHERE target.document_id = due.document_id \
-                   AND target.automation_id = due.automation_id \
-                   AND target.block_id = due.block_id \
-                 RETURNING target.document_id, target.automation_id, target.block_id \
-             ) \
-             SELECT due.document_id, due.automation_id, due.block_id, due.deadline_at, \
-                    due.source_document_id, due.source_property, due.author_id, \
-                    due.definition, due.name \
-             FROM due \
-             JOIN marked \
-               ON marked.document_id = due.document_id \
-              AND marked.automation_id = due.automation_id \
-              AND marked.block_id = due.block_id \
-             ORDER BY due.deadline_at, due.document_id, due.automation_id, due.block_id",
+            "SELECT t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
+                    t.parent_block_id, t.recurrence_kind, t.recurrence_json, \
+                    t.fire_at, t.occurrence_key, t.notification_json \
+             FROM document_triggers t \
+             JOIN documents d ON d.id = t.document_id \
+             WHERE t.fire_at IS NOT NULL \
+               AND t.fire_at <= $1 \
+               AND (t.last_fired_occurrence_key IS NULL \
+                    OR t.last_fired_occurrence_key IS DISTINCT FROM t.occurrence_key) \
+               AND d.deleted_at IS NULL \
+             ORDER BY t.fire_at, t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key \
+             LIMIT $2 \
+             FOR UPDATE OF t SKIP LOCKED",
         )
         .bind(now)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *transaction)
         .await
-        .map_err(RepositoryError::storage(
-            "Failed to claim due poll deadlines",
-        ))?;
+        .map_err(RepositoryError::storage("Failed to claim due triggers"))?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let now_ms = now.timestamp_millis();
+        let mut u_docs = Vec::with_capacity(rows.len());
+        let mut u_owner_kinds = Vec::with_capacity(rows.len());
+        let mut u_owner_ids = Vec::with_capacity(rows.len());
+        let mut u_trigger_kinds = Vec::with_capacity(rows.len());
+        let mut u_slot_keys = Vec::with_capacity(rows.len());
+        let mut u_next_fire_ats: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(rows.len());
+        let mut u_next_occs: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut u_last_fired_occs: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        let mut u_parents: Vec<Option<String>> = Vec::with_capacity(rows.len());
+
         let mut claimed = Vec::with_capacity(rows.len());
         for row in &rows {
-            let definition = column::<Json<Value>>(row, "definition")?.0;
-            claimed.push(DuePollDeadline {
-                due: DueAutomation {
-                    document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
-                    automation_id: column(row, "automation_id")?,
-                    author_id: user_id_from_row(row, "author_id")?,
-                    name: column(row, "name")?,
-                    concurrency: planrs_automation::read_concurrency(&definition),
-                },
-                block_id: column(row, "block_id")?,
-                deadline_at: column(row, "deadline_at")?,
-                source_document_id: column::<Option<Uuid>>(row, "source_document_id")?
-                    .map(DocumentId::from),
-                source_property: column(row, "source_property")?,
+            let doc_uuid: Uuid = column(row, "document_id")?;
+            let owner_kind_str: String = column(row, "owner_kind")?;
+            let Some(owner_kind) = TriggerOwnerKind::parse(&owner_kind_str) else {
+                continue;
+            };
+            let owner_id: String = column(row, "owner_id")?;
+            let trigger_kind: String = column(row, "trigger_kind")?;
+            let slot_key: String = column(row, "slot_key")?;
+            let parent_block_id: Option<String> = column(row, "parent_block_id")?;
+            let rec_kind: String = column(row, "recurrence_kind")?;
+            let rec_json: Option<Value> =
+                column::<Option<Json<Value>>>(row, "recurrence_json")?.map(|Json(value)| value);
+            let recurrence = TriggerRecurrence::from_parts(&rec_kind, rec_json.as_ref());
+            let fire_at: DateTime<Utc> = column(row, "fire_at")?;
+            let occ: Option<String> = column(row, "occurrence_key")?;
+            let notification: Option<TriggerNotificationSpec> =
+                column::<Option<Json<Value>>>(row, "notification_json")?
+                    .and_then(|Json(value)| serde_json::from_value(value).ok());
+
+            let (next_fire_at, next_occ) =
+                if let Some((next_ms, next_o)) = advance_after_fire(&recurrence, now_ms) {
+                    (DateTime::from_timestamp_millis(next_ms), Some(next_o))
+                } else {
+                    (Some(fire_at), occ.clone())
+                };
+
+            u_docs.push(doc_uuid);
+            u_owner_kinds.push(owner_kind_str);
+            u_owner_ids.push(owner_id.clone());
+            u_trigger_kinds.push(trigger_kind.clone());
+            u_slot_keys.push(slot_key.clone());
+            u_next_fire_ats.push(next_fire_at);
+            u_next_occs.push(next_occ);
+            u_last_fired_occs.push(occ.clone());
+            u_parents.push(parent_block_id.clone());
+
+            claimed.push(ClaimedTrigger {
+                document_id: DocumentId::from(doc_uuid),
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                parent_block_id,
+                fire_at,
+                occurrence_key: occ,
+                dependencies: Vec::new(),
+                notification,
+                automations: Vec::new(),
             });
         }
-        Ok(claimed)
-    }
 
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn claim_due_recurring_tasks(
-        &self,
-        now: DateTime<Utc>,
-        limit: i64,
-    ) -> RepositoryResult<Vec<DueRecurringTask>> {
-        let rows = sqlx::query(
-            "WITH due AS ( \
-                 SELECT rd.document_id, rd.automation_id, rd.trigger_block_id, rd.task_id, \
-                        rd.due_at, automation.author_id, automation.definition, \
-                        COALESCE(btrim(automation.definition->>'name'), '') AS name \
-                 FROM document_automation_recurring_due rd \
-                 JOIN document_automations automation \
-                   ON automation.document_id = rd.document_id \
-                  AND automation.automation_id = rd.automation_id \
-                 JOIN documents document \
-                   ON document.id = rd.document_id \
-                 WHERE rd.due_at IS NOT NULL \
-                   AND rd.due_at <= $1 \
-                   AND (rd.fired_due_at IS NULL \
-                        OR rd.fired_due_at IS DISTINCT FROM rd.due_at) \
-                   AND document.deleted_at IS NULL \
-                 ORDER BY rd.due_at, rd.document_id, rd.automation_id, rd.trigger_block_id, rd.task_id \
-                 LIMIT $2 \
-                 FOR UPDATE OF rd SKIP LOCKED \
-             ), \
-             marked AS ( \
-                 UPDATE document_automation_recurring_due target \
-                 SET fired_due_at = due.due_at \
-                 FROM due \
-                 WHERE target.document_id = due.document_id \
-                   AND target.automation_id = due.automation_id \
-                   AND target.trigger_block_id = due.trigger_block_id \
-                   AND target.task_id = due.task_id \
-                 RETURNING target.document_id, target.automation_id, \
-                           target.trigger_block_id, target.task_id \
+        if u_docs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        sqlx::query(
+            "UPDATE document_triggers target \
+             SET fire_at = claimed.fire_at, \
+                 occurrence_key = claimed.occurrence_key, \
+                 last_fired_occurrence_key = claimed.last_fired_occurrence_key, \
+                 last_fired_at = $9, \
+                 updated_at = $9 \
+             FROM unnest( \
+                 $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], \
+                 $6::timestamptz[], $7::text[], $8::text[] \
+             ) AS claimed( \
+                 document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                 fire_at, occurrence_key, last_fired_occurrence_key \
              ) \
-             SELECT due.document_id, due.automation_id, due.trigger_block_id, due.task_id, \
-                    due.due_at, due.author_id, due.definition, due.name \
-             FROM due \
-             JOIN marked \
-               ON marked.document_id = due.document_id \
-              AND marked.automation_id = due.automation_id \
-              AND marked.trigger_block_id = due.trigger_block_id \
-              AND marked.task_id = due.task_id \
-             ORDER BY due.due_at, due.document_id, due.automation_id, due.trigger_block_id, due.task_id",
+             WHERE target.document_id = claimed.document_id \
+               AND target.owner_kind = claimed.owner_kind \
+               AND target.owner_id = claimed.owner_id \
+               AND target.trigger_kind = claimed.trigger_kind \
+               AND target.slot_key = claimed.slot_key",
         )
+        .bind(&u_docs)
+        .bind(&u_owner_kinds)
+        .bind(&u_owner_ids)
+        .bind(&u_trigger_kinds)
+        .bind(&u_slot_keys)
+        .bind(&u_next_fire_ats)
+        .bind(&u_next_occs)
+        .bind(&u_last_fired_occs)
         .bind(now)
-        .bind(limit)
-        .fetch_all(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
-            "Failed to claim due recurring tasks",
+            "Failed to mark claimed triggers fired",
         ))?;
-        let mut claimed = Vec::with_capacity(rows.len());
-        for row in &rows {
+
+        let dep_rows = sqlx::query(
+            "SELECT d.document_id, d.owner_kind, d.owner_id, d.trigger_kind, d.slot_key, \
+                    d.source_document_id, d.source_property \
+             FROM document_trigger_dependencies d \
+             JOIN unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) \
+                  AS c(document_id, owner_kind, owner_id, trigger_kind, slot_key) \
+               ON d.document_id = c.document_id \
+              AND d.owner_kind = c.owner_kind \
+              AND d.owner_id = c.owner_id \
+              AND d.trigger_kind = c.trigger_kind \
+              AND d.slot_key = c.slot_key",
+        )
+        .bind(&u_docs)
+        .bind(&u_owner_kinds)
+        .bind(&u_owner_ids)
+        .bind(&u_trigger_kinds)
+        .bind(&u_slot_keys)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load dependencies for claimed triggers",
+        ))?;
+
+        let mut deps_by_key: HashMap<
+            (Uuid, String, String, String, String),
+            Vec<ClaimedTriggerDependency>,
+        > = HashMap::new();
+        for row in &dep_rows {
+            let key = (
+                column::<Uuid>(row, "document_id")?,
+                column::<String>(row, "owner_kind")?,
+                column::<String>(row, "owner_id")?,
+                column::<String>(row, "trigger_kind")?,
+                column::<String>(row, "slot_key")?,
+            );
+            deps_by_key
+                .entry(key)
+                .or_default()
+                .push(ClaimedTriggerDependency {
+                    source_document_id: DocumentId::from(column::<Uuid>(
+                        row,
+                        "source_document_id",
+                    )?),
+                    source_property: column(row, "source_property")?,
+                });
+        }
+
+        let sub_rows = sqlx::query(
+            "SELECT DISTINCT ON (c.idx, a.automation_id) \
+                    c.idx, a.document_id, a.automation_id, a.author_id, a.definition, \
+                    COALESCE(btrim(a.definition->>'name'), '') AS name \
+             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) \
+                  WITH ORDINALITY AS c(document_id, owner_kind, owner_id, parent_block_id, trigger_kind, idx) \
+             JOIN automation_trigger_subscriptions s \
+               ON s.document_id = c.document_id \
+              AND s.trigger_kind = c.trigger_kind \
+              AND ( \
+                  (s.match_scope = 'exact' \
+                   AND s.target_owner_kind = c.owner_kind \
+                   AND s.target_owner_id = c.owner_id) \
+                  OR \
+                  (s.match_scope = 'children' \
+                   AND s.target_owner_kind = 'block' \
+                   AND c.parent_block_id IS NOT NULL \
+                   AND s.target_owner_id = c.parent_block_id) \
+              ) \
+             JOIN document_automations a \
+               ON a.document_id = s.document_id \
+              AND a.automation_id = s.automation_id \
+             ORDER BY c.idx, a.automation_id",
+        )
+        .bind(&u_docs)
+        .bind(&u_owner_kinds)
+        .bind(&u_owner_ids)
+        .bind(&u_parents)
+        .bind(&u_trigger_kinds)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load subscribed automations for claimed triggers",
+        ))?;
+
+        let mut subs_by_idx: HashMap<usize, Vec<DueAutomation>> = HashMap::new();
+        for row in &sub_rows {
+            let idx_raw: i64 = column(row, "idx")?;
+            let Ok(idx) = usize::try_from(idx_raw.saturating_sub(1)) else {
+                continue;
+            };
             let definition = column::<Json<Value>>(row, "definition")?.0;
-            claimed.push(DueRecurringTask {
-                due: DueAutomation {
-                    document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
-                    automation_id: column(row, "automation_id")?,
-                    author_id: user_id_from_row(row, "author_id")?,
-                    name: column(row, "name")?,
-                    concurrency: planrs_automation::read_concurrency(&definition),
-                },
-                trigger_block_id: column(row, "trigger_block_id")?,
-                task_id: column(row, "task_id")?,
-                due_at: column(row, "due_at")?,
+            subs_by_idx.entry(idx).or_default().push(DueAutomation {
+                document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
+                automation_id: column(row, "automation_id")?,
+                author_id: user_id_from_row(row, "author_id")?,
+                name: column(row, "name")?,
+                concurrency: planrs_automation::read_concurrency(&definition),
             });
+        }
+
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit claimed triggers",
+            ))?;
+
+        for (idx, item) in claimed.iter_mut().enumerate() {
+            let key = (
+                item.document_id.as_uuid(),
+                item.owner_kind.as_str().to_owned(),
+                item.owner_id.clone(),
+                item.trigger_kind.clone(),
+                item.slot_key.clone(),
+            );
+            if let Some(deps) = deps_by_key.remove(&key) {
+                item.dependencies = deps;
+            }
+            if let Some(autos) = subs_by_idx.remove(&idx) {
+                item.automations = autos;
+            }
         }
         Ok(claimed)
     }
@@ -3710,92 +4196,22 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn run_plugin_triggered_automation_with(
+    async fn run_trigger_automation_with(
         &self,
         id: DocumentId,
         automation_id: &str,
-        event: crate::ports::repository::PluginTriggerInvocation<'_>,
+        invocation: RepoTriggerInvocation<'_>,
         actor_id: UserId,
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>> {
         let Some((outcome, run)) = self
             .documents
-            .run_plugin_triggered_automation(
+            .run_trigger_automation(
                 id,
                 actor_id,
                 automation_id,
-                event,
-                now.timestamp_millis(),
-                plugins,
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        let run = run.ok_or_else(|| {
-            RepositoryError::InvalidCommand(format!("automation '{automation_id}' did not run"))
-        })?;
-        Ok(Some(ScheduledRun { outcome, run }))
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn run_poll_deadline_automation_with(
-        &self,
-        id: DocumentId,
-        automation_id: &str,
-        block_id: &str,
-        deadline_iso: &str,
-        expected_source: Option<(DocumentId, &str)>,
-        actor_id: UserId,
-        now: DateTime<Utc>,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> RepositoryResult<Option<ScheduledRun>> {
-        let Some((outcome, run)) = self
-            .documents
-            .run_poll_deadline_automation(
-                id,
-                actor_id,
-                automation_id,
-                block_id,
-                deadline_iso,
-                expected_source,
-                now.timestamp_millis(),
-                plugins,
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        let run = run.ok_or_else(|| {
-            RepositoryError::InvalidCommand(format!("automation '{automation_id}' did not run"))
-        })?;
-        Ok(Some(ScheduledRun { outcome, run }))
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn run_recurring_due_automation_with(
-        &self,
-        id: DocumentId,
-        automation_id: &str,
-        trigger_block_id: &str,
-        task_id: &str,
-        expected_due_at: DateTime<Utc>,
-        writers: Option<&[String]>,
-        actor_id: UserId,
-        now: DateTime<Utc>,
-        plugins: planrs_automation::Answers<'_>,
-    ) -> RepositoryResult<Option<ScheduledRun>> {
-        let Some((outcome, run)) = self
-            .documents
-            .run_recurring_due_automation(
-                id,
-                actor_id,
-                automation_id,
-                trigger_block_id,
-                task_id,
-                expected_due_at.timestamp_millis(),
-                writers,
+                invocation,
                 now.timestamp_millis(),
                 plugins,
             )
@@ -3817,24 +4233,27 @@ impl DocumentRepository for PostgresRepository {
         inputs_json: &str,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>> {
-        let subscription_key = planrs_automation::plugins::PluginTriggerSubscriptionKey {
-            installation_id: installation_id.to_owned(),
-            trigger: trigger.to_owned(),
-            inputs_json: inputs_json.to_owned(),
-        }
-        .encode();
         let rows = sqlx::query(
-            "SELECT automation.document_id, automation.automation_id, automation.author_id, \
+            "SELECT DISTINCT ON (automation.document_id, automation.automation_id) \
+                    automation.document_id, automation.automation_id, automation.author_id, \
                     automation.definition, \
                     COALESCE(btrim(automation.definition->>'name'), '') AS name \
-             FROM document_automations automation \
+             FROM automation_trigger_subscriptions sub \
+             JOIN document_automations automation \
+               ON automation.document_id = sub.document_id \
+              AND automation.automation_id = sub.automation_id \
              JOIN documents document ON document.id = automation.document_id \
-             WHERE automation.plugin_trigger_subscriptions @> ARRAY[$1::text] \
+             WHERE sub.target_owner_kind = 'plugin' \
+               AND sub.target_owner_id = $1 \
+               AND sub.trigger_kind = $2 \
+               AND sub.inputs_json = $3 \
                AND document.deleted_at IS NULL \
              ORDER BY automation.document_id, automation.automation_id \
-             LIMIT $2",
+             LIMIT $4",
         )
-        .bind(&subscription_key)
+        .bind(installation_id)
+        .bind(trigger)
+        .bind(inputs_json)
         .bind(limit)
         .fetch_all(&self.pool)
         .await
@@ -3860,38 +4279,29 @@ impl DocumentRepository for PostgresRepository {
         &self,
         installation_id: &str,
     ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>> {
-        let prefix = format!("{installation_id}.%");
         let rows = sqlx::query(
-            "SELECT DISTINCT sub \
-             FROM document_automations automation \
-             JOIN documents document ON document.id = automation.document_id \
-               AND document.deleted_at IS NULL, \
-             unnest(automation.plugin_trigger_subscriptions) AS sub \
-             WHERE EXISTS ( \
-                 SELECT 1 FROM unnest(automation.plugin_triggers) AS trig \
-                 WHERE trig LIKE $1 \
-             )",
+            "SELECT DISTINCT sub.trigger_kind, sub.inputs_json \
+             FROM automation_trigger_subscriptions sub \
+             JOIN documents document ON document.id = sub.document_id \
+               AND document.deleted_at IS NULL \
+             WHERE sub.target_owner_kind = 'plugin' \
+               AND sub.target_owner_id = $1 \
+             ORDER BY sub.trigger_kind, sub.inputs_json",
         )
-        .bind(&prefix)
+        .bind(installation_id)
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage(
             "Failed to list active plugin trigger subscriptions",
         ))?;
-        let mut dedup = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
-            let raw: String = column(row, "sub")?;
-            if let Some(key) =
-                planrs_automation::plugins::PluginTriggerSubscriptionKey::decode(&raw)
-                && key.installation_id == installation_id
-            {
-                dedup.insert(planrs_plugins::TriggerSubscription {
-                    trigger: key.trigger,
-                    inputs_json: key.inputs_json,
-                });
-            }
+            out.push(planrs_plugins::TriggerSubscription {
+                trigger: column(row, "trigger_kind")?,
+                inputs_json: column(row, "inputs_json")?,
+            });
         }
-        Ok(dedup.into_iter().collect())
+        Ok(out)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -3938,7 +4348,7 @@ impl DocumentRepository for PostgresRepository {
     ) -> RepositoryResult<Vec<AutomationSchedule>> {
         let rows = sqlx::query(
             "SELECT automation_id, every_minutes, next_run_at, schedule_error, anchor_at, \
-                    last_run_at, last_result, plugin_triggers \
+                    last_run_at, last_result \
              FROM document_automations WHERE document_id = $1 ORDER BY automation_id",
         )
         .bind(id.as_uuid())
@@ -3947,57 +4357,85 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to list a document's automations",
         ))?;
-        let dl_rows = sqlx::query(
-            "SELECT automation_id, deadline_at, source_document_id \
-             FROM document_automation_poll_deadlines \
-             WHERE document_id = $1 \
-               AND deadline_at IS NOT NULL \
-               AND (fired_deadline_at IS NULL OR fired_deadline_at IS DISTINCT FROM deadline_at)",
+        let plugin_rows = sqlx::query(
+            "SELECT DISTINCT automation_id, target_owner_id || '.' || trigger_kind AS key \
+             FROM automation_trigger_subscriptions \
+             WHERE document_id = $1 AND target_owner_kind = 'plugin' \
+             ORDER BY automation_id, key",
         )
         .bind(id.as_uuid())
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage(
-            "Failed to list a document's poll deadline projections",
+            "Failed to list a document's plugin trigger subscriptions",
         ))?;
-        let mut by_auto: HashMap<String, Vec<PollDeadlineCandidate>> = HashMap::new();
-        for dl in &dl_rows {
-            let auto_id: String = column(dl, "automation_id")?;
-            let deadline_at: DateTime<Utc> = column(dl, "deadline_at")?;
-            let source_document_id =
-                column::<Option<Uuid>>(dl, "source_document_id")?.map(DocumentId::from);
-            by_auto
+        let mut plugins_by_auto: HashMap<String, Vec<String>> = HashMap::new();
+        for row in &plugin_rows {
+            let auto_id: String = column(row, "automation_id")?;
+            let key: String = column(row, "key")?;
+            plugins_by_auto.entry(auto_id).or_default().push(key);
+        }
+        let trigger_rows = sqlx::query(
+            "SELECT s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
+                    t.fire_at, \
+                    COALESCE(ARRAY_AGG(DISTINCT d.source_document_id) \
+                             FILTER (WHERE d.source_document_id IS NOT NULL), '{}'::uuid[]) AS source_docs \
+             FROM automation_trigger_subscriptions s \
+             JOIN document_triggers t \
+               ON t.document_id = s.document_id \
+              AND t.trigger_kind = s.trigger_kind \
+              AND ( \
+                  (s.match_scope = 'exact' \
+                   AND s.target_owner_kind = t.owner_kind \
+                   AND s.target_owner_id = t.owner_id) \
+                  OR \
+                  (s.match_scope = 'children' \
+                   AND s.target_owner_kind = 'block' \
+                   AND t.parent_block_id IS NOT NULL \
+                   AND s.target_owner_id = t.parent_block_id) \
+              ) \
+             LEFT JOIN document_trigger_dependencies d \
+               ON d.document_id = t.document_id \
+              AND d.owner_kind = t.owner_kind \
+              AND d.owner_id = t.owner_id \
+              AND d.trigger_kind = t.trigger_kind \
+              AND d.slot_key = t.slot_key \
+             WHERE s.document_id = $1 \
+               AND t.fire_at IS NOT NULL \
+               AND (t.last_fired_occurrence_key IS NULL \
+                    OR t.last_fired_occurrence_key IS DISTINCT FROM t.occurrence_key) \
+             GROUP BY s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, t.fire_at",
+        )
+        .bind(id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list a document's scheduled trigger projections",
+        ))?;
+        let mut triggers_by_auto: HashMap<String, Vec<ScheduledTriggerCandidate>> = HashMap::new();
+        for row in &trigger_rows {
+            let auto_id: String = column(row, "automation_id")?;
+            let fire_at: DateTime<Utc> = column(row, "fire_at")?;
+            let source_docs: Vec<Uuid> = column(row, "source_docs")?;
+            triggers_by_auto
                 .entry(auto_id)
                 .or_default()
-                .push(PollDeadlineCandidate {
-                    deadline_at,
-                    source_document_id,
+                .push(ScheduledTriggerCandidate {
+                    fire_at,
+                    source_document_ids: source_docs.into_iter().map(DocumentId::from).collect(),
                 });
-        }
-        let rd_rows = sqlx::query(
-            "SELECT automation_id, due_at \
-             FROM document_automation_recurring_due \
-             WHERE document_id = $1 \
-               AND due_at IS NOT NULL \
-               AND (fired_due_at IS NULL OR fired_due_at IS DISTINCT FROM due_at)",
-        )
-        .bind(id.as_uuid())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to list a document's recurring task due projections",
-        ))?;
-        let mut recurring_by_auto: HashMap<String, Vec<DateTime<Utc>>> = HashMap::new();
-        for rd in &rd_rows {
-            let auto_id: String = column(rd, "automation_id")?;
-            let due_at: DateTime<Utc> = column(rd, "due_at")?;
-            recurring_by_auto.entry(auto_id).or_default().push(due_at);
         }
         rows.iter()
             .map(|row| {
                 let automation: String = column(row, "automation_id")?;
-                let poll_deadlines = by_auto.remove(&automation).unwrap_or_default();
-                let recurring_dues = recurring_by_auto.remove(&automation).unwrap_or_default();
+                let plugin_triggers = plugins_by_auto
+                    .remove(&automation)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let scheduled_triggers = triggers_by_auto.remove(&automation).unwrap_or_default();
                 Ok(AutomationSchedule {
                     automation,
                     every_minutes: every_minutes_from_row(row)?,
@@ -4007,9 +4445,8 @@ impl DocumentRepository for PostgresRepository {
                     last_run_at: column(row, "last_run_at")?,
                     last_result: column::<Option<Json<Value>>>(row, "last_result")?
                         .map(|Json(value)| value),
-                    plugin_triggers: column(row, "plugin_triggers")?,
-                    poll_deadlines,
-                    recurring_dues,
+                    plugin_triggers,
+                    scheduled_triggers,
                 })
             })
             .collect()

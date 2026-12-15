@@ -34,6 +34,7 @@ pub enum TraceTriggerKind {
     Formula,
     PollDeadline,
     RecurringDue,
+    BlockTrigger,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -791,8 +792,22 @@ pub fn trigger_kind_for(automation: &Automation, fired: &Fired) -> TraceTriggerK
     match fired {
         Fired::Schedule => TraceTriggerKind::Schedule,
         Fired::Plugin { .. } => TraceTriggerKind::Plugin,
-        Fired::PollDeadline { .. } => TraceTriggerKind::PollDeadline,
-        Fired::RecurringDue { .. } => TraceTriggerKind::RecurringDue,
+        Fired::BlockTrigger { fired, .. } => match fired.trigger_kind.as_str() {
+            crate::triggers::providers::poll::POLL_DEADLINE_KIND => TraceTriggerKind::PollDeadline,
+            crate::triggers::providers::recurring::RECURRING_TASK_DUE_KIND => {
+                TraceTriggerKind::RecurringDue
+            }
+            kind => {
+                if crate::triggers::TriggerRegistry::global()
+                    .find_by_trigger_kind(kind)
+                    .is_some_and(|(_, desc)| desc.mode == crate::triggers::TriggerMode::Scheduled)
+                {
+                    TraceTriggerKind::BlockTrigger
+                } else {
+                    TraceTriggerKind::Change
+                }
+            }
+        },
         Fired::Rules { .. }
             if !automation.rules.is_empty()
                 && automation.rules.iter().all(|rule| rule.on.is_none()) =>

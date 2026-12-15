@@ -26,6 +26,7 @@ import {
   slotShortSummary,
   targetDisplayName,
   transformDefaultLabel,
+  triggerKindByDslEvent,
   valueSourceDisplayLabel,
 } from './flowCatalog'
 
@@ -214,25 +215,8 @@ export function nodeSummary(
           }
           if (e.field) return `${base}.${e.field} ${e.event}`
           if (e.keys?.length) return `${base}.${e.keys.join('.')} ${e.event}`
-          const eventLabels: Readonly<Record<string, string>> = {
-            comment_added: 'comment added',
-            reply_added: 'reply added',
-            reaction_added: 'reaction added',
-            reaction_removed: 'reaction removed',
-            like_added: 'like added',
-            like_removed: 'like removed',
-            dislike_added: 'dislike added',
-            dislike_removed: 'dislike removed',
-            vote_added: 'vote added',
-            vote_removed: 'vote removed',
-            closed: 'closed',
-            deadline: 'deadline reached',
-            task_completed: 'task completed',
-            task_due: 'task due',
-          }
-          const evLabel = Object.hasOwn(eventLabels, e.event)
-            ? eventLabels[e.event]
-            : e.event
+          const evLabel =
+            triggerKindByDslEvent(e.event)?.summary_label ?? e.event
           return `${base} ${evLabel}`
         })
         .join(' or ')

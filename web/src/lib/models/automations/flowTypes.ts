@@ -7,6 +7,12 @@ import type {
   ValueType,
 } from './automations'
 import type { NodePosition, RuleTarget } from './rulesDraft'
+import {
+  type BlockEventPayloadSchema,
+  blockTriggerPayloadSchema,
+  isKnownBlockDslEvent,
+  isServerOnlyBlockDslEvent,
+} from './triggerCatalog'
 
 export type ChangeOf = 'old' | 'added' | 'removed' | 'edited'
 
@@ -130,21 +136,7 @@ export function recordShapeOf(
   return null
 }
 
-export type BlockTriggerEventName =
-  | 'comment_added'
-  | 'reply_added'
-  | 'reaction_added'
-  | 'reaction_removed'
-  | 'like_added'
-  | 'like_removed'
-  | 'dislike_added'
-  | 'dislike_removed'
-  | 'vote_added'
-  | 'vote_removed'
-  | 'closed'
-  | 'deadline'
-  | 'task_completed'
-  | 'task_due'
+export type BlockTriggerEventName = string
 
 export type ValueTriggerEventName =
   | 'changed'
@@ -152,39 +144,10 @@ export type ValueTriggerEventName =
   | 'removed'
   | BlockTriggerEventName
 
-export const COMMENTS_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
-  'comment_added',
-  'reply_added',
-  'reaction_added',
-  'reaction_removed',
-  'like_added',
-  'like_removed',
-  'dislike_added',
-  'dislike_removed',
-]
-
-export const POLL_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
-  'vote_added',
-  'vote_removed',
-  'closed',
-  'deadline',
-]
-
-export const RECURRING_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
-  'task_completed',
-  'task_due',
-]
-
-const BLOCK_TRIGGER_EVENT_SET = new Set<string>([
-  ...COMMENTS_TRIGGER_EVENTS,
-  ...POLL_TRIGGER_EVENTS,
-  ...RECURRING_TRIGGER_EVENTS,
-])
-
 export function isBlockTriggerEvent(
   event: string,
 ): event is BlockTriggerEventName {
-  return BLOCK_TRIGGER_EVENT_SET.has(event)
+  return isKnownBlockDslEvent(event)
 }
 
 export const COMMENT_ENTRY_TYPE: Extract<DslType, { type: 'record' }> = {
@@ -283,238 +246,19 @@ export const RECURRING_TASK_APPEND_RECORD_TYPE: Extract<
   },
 }
 
-export interface BlockEventPayloadSchema {
-  payload: Extract<DslType, { type: 'record' }>
-  fields: Readonly<Record<string, string>>
-  about: string
-}
-
-const COMMENT_EVENT_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about: 'Details of the comment or reply that was posted.',
-  payload: {
-    type: 'record',
-    fields: {
-      kind: { type: 'string' },
-      block_id: { type: 'string' },
-      comment_id: { type: 'string' },
-      thread_id: { type: 'string' },
-      reply_to: { type: 'string' },
-      author: { type: 'user' },
-      body: { type: 'string' },
-      created_at: { type: 'string' },
-      resolved: { type: 'boolean' },
-    },
-  },
-  fields: {
-    kind: '"comment_added" or "reply_added"',
-    block_id: 'Comments block ID',
-    comment_id: 'Posted comment ID',
-    thread_id: 'Root thread ID (for reply_to)',
-    reply_to: 'Parent ID (empty if top-level)',
-    author: 'Comment author',
-    body: 'Plain-text comment body',
-    created_at: 'ISO-8601 timestamp',
-    resolved: 'Resolved status',
-  },
-}
-
-const REACTION_EVENT_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about: 'Details of the like, dislike, or emoji reaction change on a comment.',
-  payload: {
-    type: 'record',
-    fields: {
-      kind: { type: 'string' },
-      action: { type: 'string' },
-      emoji: { type: 'string' },
-      user: { type: 'user' },
-      block_id: { type: 'string' },
-      comment_id: { type: 'string' },
-      thread_id: { type: 'string' },
-      reply_to: { type: 'string' },
-      comment_author: { type: 'user' },
-      comment_body: { type: 'string' },
-      like_count: { type: 'integer' },
-      dislike_count: { type: 'integer' },
-      reaction_count: { type: 'integer' },
-    },
-  },
-  fields: {
-    kind: '"like", "dislike", or "emoji"',
-    action: '"added" or "removed"',
-    emoji: 'Emoji (empty for like/dislike)',
-    user: 'Member who reacted',
-    block_id: 'Comments block ID',
-    comment_id: 'Target comment ID',
-    thread_id: 'Root thread ID',
-    reply_to: 'Parent ID if a reply',
-    comment_author: 'Comment author',
-    comment_body: 'Plain-text comment body',
-    like_count: 'Updated like count',
-    dislike_count: 'Updated dislike count',
-    reaction_count: 'Updated emoji reaction count',
-  },
-}
-
-const POLL_VOTE_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about: 'Details of the poll vote that was added or removed.',
-  payload: {
-    type: 'record',
-    fields: {
-      kind: { type: 'string' },
-      action: { type: 'string' },
-      block_id: { type: 'string' },
-      question: { type: 'string' },
-      option_id: { type: 'string' },
-      option_label: { type: 'string' },
-      voter: { type: 'user' },
-      option_votes: { type: 'integer' },
-      total_votes: { type: 'integer' },
-      voter_count: { type: 'integer' },
-    },
-  },
-  fields: {
-    kind: '"vote_added" or "vote_removed"',
-    action: '"added" or "removed"',
-    block_id: 'Poll block ID',
-    question: 'Poll question',
-    option_id: 'Voted option ID',
-    option_label: 'Voted option text',
-    voter: 'Member who voted',
-    option_votes: 'Votes for this option',
-    total_votes: 'Total votes across options',
-    voter_count: 'Distinct voter count',
-  },
-}
-
-const POLL_STATUS_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about:
-    'Final poll state and vote tallies when closed or when the deadline arrives.',
-  payload: {
-    type: 'record',
-    fields: {
-      kind: { type: 'string' },
-      block_id: { type: 'string' },
-      question: { type: 'string' },
-      closed: { type: 'boolean' },
-      deadline: { type: 'string' },
-      total_votes: { type: 'integer' },
-      voter_count: { type: 'integer' },
-      voters: { type: 'list', item: { type: 'user' } },
-      options: { type: 'list', item: { type: 'dict' } },
-    },
-  },
-  fields: {
-    kind: '"closed" or "deadline"',
-    block_id: 'Poll block ID',
-    question: 'Poll question',
-    closed: 'Whether poll is closed',
-    deadline: 'UTC deadline (if set)',
-    total_votes: 'Total votes cast',
-    voter_count: 'Distinct voter count',
-    voters: 'Distinct voters',
-    options: 'Options with vote counts',
-  },
-}
-
-const RECURRING_TASK_COMPLETED_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about:
-    'Details about a recurring task completion, including who completed it and who is assigned next.',
-  payload: {
-    type: 'record',
-    fields: {
-      kind: { type: 'string' },
-      block_id: { type: 'string' },
-      task_id: { type: 'string' },
-      task_title: { type: 'string' },
-      count: { type: 'integer' },
-      completed_by: { type: 'user' },
-      completed_at: { type: 'string' },
-      was_assigned_to: { type: 'user' },
-      assignee: { type: 'user' },
-      next_assignee: { type: 'user' },
-      due_at: { type: 'string' },
-      status: { type: 'string' },
-      history: { type: 'list', item: { type: 'dict' } },
-    },
-  },
-  fields: {
-    kind: '"task_completed"',
-    block_id: 'Recurring tasks block ID',
-    task_id: 'Completed task block ID',
-    task_title: 'Task title',
-    count: 'Completion number (1-based)',
-    completed_by: 'Member who completed the task',
-    completed_at: 'Completion timestamp (UTC ISO)',
-    was_assigned_to: 'Member assigned when completed',
-    assignee: 'Current assignee after completion',
-    next_assignee: 'Assignee after the next completion',
-    due_at: 'Next due timestamp (UTC ISO)',
-    status: 'Task status after completion',
-    history: 'Task completion history entries',
-  },
-}
-
-const RECURRING_TASK_DUE_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about:
-    'Runs on the server when a recurring task becomes due, including who it is assigned to.',
-  payload: {
-    type: 'record',
-    fields: {
-      kind: { type: 'string' },
-      block_id: { type: 'string' },
-      task_id: { type: 'string' },
-      task_title: { type: 'string' },
-      assignee: { type: 'user' },
-      next_assignee: { type: 'user' },
-      due_at: { type: 'string' },
-      status: { type: 'string' },
-      completed_count: { type: 'integer' },
-      last_completed_by: { type: 'user' },
-      last_completed_at: { type: 'string' },
-      history: { type: 'list', item: { type: 'dict' } },
-    },
-  },
-  fields: {
-    kind: '"task_due"',
-    block_id: 'Recurring tasks block ID',
-    task_id: 'Due task block ID',
-    task_title: 'Task title',
-    assignee: 'Member the task is due to',
-    next_assignee: 'Member assigned after completion',
-    due_at: 'Due timestamp (UTC ISO)',
-    status: 'Current task status',
-    completed_count: 'Total completions so far',
-    last_completed_by: 'Member who last completed it',
-    last_completed_at: 'Last completion timestamp (UTC ISO)',
-    history: 'Task completion history entries',
-  },
-}
+export type { BlockEventPayloadSchema }
 
 export function blockEventPayloadSchema(
   event: BlockTriggerEventName,
+  blockType?: string | null,
 ): BlockEventPayloadSchema {
-  switch (event) {
-    case 'comment_added':
-    case 'reply_added':
-      return COMMENT_EVENT_PAYLOAD_SCHEMA
-    case 'reaction_added':
-    case 'reaction_removed':
-    case 'like_added':
-    case 'like_removed':
-    case 'dislike_added':
-    case 'dislike_removed':
-      return REACTION_EVENT_PAYLOAD_SCHEMA
-    case 'vote_added':
-    case 'vote_removed':
-      return POLL_VOTE_PAYLOAD_SCHEMA
-    case 'closed':
-    case 'deadline':
-      return POLL_STATUS_PAYLOAD_SCHEMA
-    case 'task_completed':
-      return RECURRING_TASK_COMPLETED_PAYLOAD_SCHEMA
-    case 'task_due':
-      return RECURRING_TASK_DUE_PAYLOAD_SCHEMA
-  }
+  return (
+    blockTriggerPayloadSchema(event, blockType) ?? {
+      about: '',
+      payload: { type: 'record', fields: {} },
+      fields: {},
+    }
+  )
 }
 
 function isCommentEntryType(t: DslType | null | undefined): boolean {
@@ -686,16 +430,13 @@ export function isServerSideTriggerEvent(event: TriggerEvent): boolean {
   return (
     event.kind === 'schedule' ||
     event.kind === 'plugin_trigger' ||
-    (event.kind === 'value_change' &&
-      (event.event === 'deadline' || event.event === 'task_due'))
+    (event.kind === 'value_change' && isServerOnlyBlockDslEvent(event.event))
   )
 }
 
 export function isDeviceSideTriggerEvent(event: TriggerEvent): boolean {
   return (
-    event.kind === 'value_change' &&
-    event.event !== 'deadline' &&
-    event.event !== 'task_due'
+    event.kind === 'value_change' && !isServerOnlyBlockDslEvent(event.event)
   )
 }
 

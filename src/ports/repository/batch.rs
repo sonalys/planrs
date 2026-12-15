@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use planrs_automation::DocumentTriggerProjection;
 use serde_json::Value;
 
 use super::{
@@ -58,6 +59,7 @@ pub struct PlannedDocument {
     pub mentions: Vec<UserId>,
     pub commenters: Vec<UserId>,
     pub automations: Vec<ScheduledAutomation>,
+    pub triggers: DocumentTriggerProjection,
     pub search_chunks: BTreeMap<String, String>,
 }
 

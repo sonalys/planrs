@@ -14,18 +14,21 @@ use crate::dsl::scope::{Part as ScopePart, Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, Plugins, Type};
 use crate::engine::{self, Bindings, Item, change_name, dynamic_preview};
 use crate::model::{
-    Automation, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction,
-    RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger, poll_deadline_payload_type,
-    recurring_due_payload_type,
+    Automation, BlockEventKind, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part,
+    Rule, RuleAction, RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger,
 };
 use crate::plugins::{
     PluginCatalog, PluginTriggerSubscriptionKey, RecordedPluginCall, canonical_trigger_inputs,
 };
 use crate::run::{
     Combined, Failure, Fired, Outcome, PlannedTarget, RuleRun, Values, combine_write,
-    eval_block_event_payload, gained, items_of, poll_status_payload, trigger_matches_change,
+    eval_block_event_payload, gained, items_of, trigger_matches_change,
 };
 use crate::trace::{StepRecord, TraceBranch, TraceCollector, TraceStepKind, TraceStepStatus};
+use crate::triggers::{
+    AutomationTriggerSubscription, FiredTriggerPayload, TriggerMatchScope, TriggerOwnerKind,
+    TriggerRegistry,
+};
 
 use super::check::derive_function_scopes;
 use super::env_of;
@@ -2497,63 +2500,8 @@ fn record_rule_triggers(
             );
             Ok(env)
         }
-        Fired::PollDeadline { block_id, deadline } => {
-            let start = collector.begin_step();
-            let matching_meta = rule
-                .triggers
-                .iter()
-                .enumerate()
-                .find_map(|(pos, trig_idx)| {
-                    matches!(
-                        automation.when.get(*trig_idx),
-                        Some(Trigger::PollDeadline { block, .. }) if block == block_id
-                    )
-                    .then(|| rule.trigger_nodes.get(pos))
-                    .flatten()
-                })
-                .or_else(|| rule.trigger_nodes.first());
-            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
-                Ok(env) => env,
-                Err(failure) => {
-                    emit_err(
-                        collector,
-                        start,
-                        matching_meta,
-                        "Poll deadline".to_owned(),
-                        &failure,
-                    );
-                    return Err(failure);
-                }
-            };
-            let payload =
-                poll_status_payload("deadline", block_id, inputs.values.stored, Some(deadline));
-            let payload_ty = poll_deadline_payload_type();
-            if let Err(error) = bindings.bind_value(engine::TRIGGER, &payload, &payload_ty) {
-                let failure = Failure {
-                    problems: vec![Problem::in_rule(index, Part::Header, error)],
-                };
-                emit_err(
-                    collector,
-                    start,
-                    matching_meta,
-                    "Poll deadline".to_owned(),
-                    &failure,
-                );
-                return Err(failure);
-            }
-            emit(
-                collector,
-                start,
-                matching_meta,
-                "Poll deadline".to_owned(),
-                None,
-                Some(payload),
-            );
-            Ok(env)
-        }
-        Fired::RecurringDue {
-            trigger_block_id,
-            payload,
+        Fired::BlockTrigger {
+            fired: fired_trigger,
             ..
         } => {
             let start = collector.begin_step();
@@ -2562,48 +2510,41 @@ fn record_rule_triggers(
                 .iter()
                 .enumerate()
                 .find_map(|(pos, trig_idx)| {
-                    matches!(
-                        automation.when.get(*trig_idx),
-                        Some(Trigger::RecurringDue { block, .. }) if block == trigger_block_id
-                    )
-                    .then(|| rule.trigger_nodes.get(pos))
-                    .flatten()
+                    automation
+                        .when
+                        .get(*trig_idx)
+                        .is_some_and(|t| block_trigger_matches(t, fired_trigger))
+                        .then(|| rule.trigger_nodes.get(pos))
+                        .flatten()
                 })
                 .or_else(|| rule.trigger_nodes.first());
+            let step_label = scheduled_trigger_step_label(&fired_trigger.trigger_kind);
             let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
                 Ok(env) => env,
                 Err(failure) => {
-                    emit_err(
-                        collector,
-                        start,
-                        matching_meta,
-                        "Recurring task due".to_owned(),
-                        &failure,
-                    );
+                    emit_err(collector, start, matching_meta, step_label, &failure);
                     return Err(failure);
                 }
             };
-            let payload_ty = recurring_due_payload_type();
-            if let Err(error) = bindings.bind_value(engine::TRIGGER, payload, &payload_ty) {
+            let payload_ty = TriggerRegistry::global()
+                .find_by_trigger_kind(&fired_trigger.trigger_kind)
+                .map_or(Type::Dict, |(_, desc)| desc.payload.clone());
+            if let Err(error) =
+                bindings.bind_value(engine::TRIGGER, &fired_trigger.payload, &payload_ty)
+            {
                 let failure = Failure {
                     problems: vec![Problem::in_rule(index, Part::Header, error)],
                 };
-                emit_err(
-                    collector,
-                    start,
-                    matching_meta,
-                    "Recurring task due".to_owned(),
-                    &failure,
-                );
+                emit_err(collector, start, matching_meta, step_label, &failure);
                 return Err(failure);
             }
             emit(
                 collector,
                 start,
                 matching_meta,
-                "Recurring task due".to_owned(),
+                step_label,
                 None,
-                Some(payload.clone()),
+                Some(fired_trigger.payload.clone()),
             );
             Ok(env)
         }
@@ -2627,18 +2568,31 @@ fn record_rule_triggers(
             let mut first_block_payload: Option<(Value, Type)> = None;
             for (pos, trig_idx) in rule.triggers.iter().enumerate() {
                 if let Some(trig) = automation.when.get(*trig_idx) {
-                    if let Trigger::BlockEvent { handle, event } = trig {
-                        if let Some(payload) = eval_block_event_payload(
-                            automation,
-                            inputs.values.stored,
-                            inputs.values.previous,
-                            inputs.lists.0,
-                            inputs.lists.1,
-                            handle,
-                            *event,
-                        ) {
+                    if let Trigger::BlockTrigger {
+                        handle,
+                        trigger_kind,
+                        ..
+                    } = trig
+                    {
+                        if let Some(event) = BlockEventKind::from_trigger_kind(trigger_kind)
+                            && let Some(payload) = eval_block_event_payload(
+                                automation,
+                                inputs.values.stored,
+                                inputs.values.previous,
+                                inputs.lists.0,
+                                inputs.lists.1,
+                                handle,
+                                event,
+                            )
+                        {
                             if first_block_payload.is_none() {
-                                first_block_payload = Some((payload, event.payload_type()));
+                                let payload_ty = TriggerRegistry::global()
+                                    .find_by_trigger_kind(trigger_kind)
+                                    .map_or_else(
+                                        || event.payload_type(),
+                                        |(_, d)| d.payload.clone(),
+                                    );
+                                first_block_payload = Some((payload, payload_ty));
                             }
                             matched_positions.push((pos, trig));
                         }
@@ -2713,21 +2667,31 @@ fn record_rule_triggers(
                                 )
                             }
                         }
-                        Trigger::BlockEvent { handle, event } => {
+                        Trigger::BlockTrigger {
+                            handle,
+                            trigger_kind,
+                            ..
+                        } => {
                             let label = collector.label_for(handle).to_owned();
-                            let payload = eval_block_event_payload(
-                                automation,
-                                inputs.values.stored,
-                                inputs.values.previous,
-                                inputs.lists.0,
-                                inputs.lists.1,
-                                handle,
-                                *event,
-                            );
+                            let payload =
+                                BlockEventKind::from_trigger_kind(trigger_kind).and_then(|event| {
+                                    eval_block_event_payload(
+                                        automation,
+                                        inputs.values.stored,
+                                        inputs.values.previous,
+                                        inputs.lists.0,
+                                        inputs.lists.1,
+                                        handle,
+                                        event,
+                                    )
+                                });
+                            let suffix = TriggerRegistry::global()
+                                .find_by_trigger_kind(trigger_kind)
+                                .map_or(trigger_kind.as_str(), |(_, d)| d.summary_label.as_str());
                             (
                                 None,
                                 payload.or_else(|| default_out.clone()),
-                                format!("When {label} {}", event.display_label()),
+                                format!("When {label} {suffix}"),
                             )
                         }
                         _ => (
@@ -2876,13 +2840,48 @@ fn evaluate_plugin_trigger_inputs(
     }
     Some(canonical_trigger_inputs(&evaluated))
 }
+fn block_trigger_matches(trigger: &Trigger, fired: &FiredTriggerPayload) -> bool {
+    let Trigger::BlockTrigger {
+        block,
+        trigger_kind,
+        slot_key,
+        ..
+    } = trigger
+    else {
+        return false;
+    };
+    if trigger_kind != &fired.trigger_kind {
+        return false;
+    }
+    if !slot_key.is_empty() && slot_key != &fired.slot_key {
+        return false;
+    }
+    block == &fired.owner_id
+        || fired
+            .parent_block_id
+            .as_deref()
+            .is_some_and(|parent| parent == block)
+}
+
+fn scheduled_trigger_step_label(trigger_kind: &str) -> String {
+    match trigger_kind {
+        crate::triggers::providers::poll::POLL_DEADLINE_KIND => "Poll deadline".to_owned(),
+        crate::triggers::providers::recurring::RECURRING_TASK_DUE_KIND => {
+            "Recurring task due".to_owned()
+        }
+        kind => TriggerRegistry::global()
+            .find_by_trigger_kind(kind)
+            .map_or_else(|| kind.to_owned(), |(_, d)| d.label.clone()),
+    }
+}
+
 #[must_use]
-pub fn plugin_trigger_subscriptions(
+pub fn automation_trigger_subscriptions(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     members: &Members,
     catalog: &PluginCatalog,
-) -> Vec<PluginTriggerSubscriptionKey> {
+) -> Vec<AutomationTriggerSubscription> {
     let previous = BTreeMap::new();
     let values = Values {
         stored,
@@ -2901,26 +2900,79 @@ pub fn plugin_trigger_subscriptions(
             )
         })
         .collect();
+    let registry = TriggerRegistry::global();
     let mut out = BTreeSet::new();
     for trigger in &automation.when {
-        let Trigger::Plugin {
-            installation_id,
-            trigger: trigger_name,
-            ..
-        } = trigger
-        else {
-            continue;
-        };
-        if let Some(inputs_json) = evaluate_plugin_trigger_inputs(trigger, &env, &snapshot, catalog)
-        {
-            out.insert(PluginTriggerSubscriptionKey {
-                installation_id: installation_id.clone(),
-                trigger: trigger_name.clone(),
-                inputs_json,
-            });
+        match trigger {
+            Trigger::Plugin {
+                installation_id,
+                trigger: trigger_name,
+                ..
+            } => {
+                if let Some(inputs_json) =
+                    evaluate_plugin_trigger_inputs(trigger, &env, &snapshot, catalog)
+                {
+                    out.insert(AutomationTriggerSubscription {
+                        target_owner_kind: TriggerOwnerKind::Plugin,
+                        target_owner_id: installation_id.clone(),
+                        trigger_kind: trigger_name.clone(),
+                        match_scope: TriggerMatchScope::Exact,
+                        inputs_json,
+                    });
+                }
+            }
+            Trigger::BlockTrigger {
+                handle,
+                block,
+                trigger_kind,
+                ..
+            } => {
+                let Some((_, desc)) = registry.find_by_trigger_kind(trigger_kind) else {
+                    continue;
+                };
+                if desc.locality.runs_on_device() {
+                    continue;
+                }
+                let found_handle = automation.context.get(handle.trim());
+                let resolved_block = found_handle
+                    .and_then(Handle::trigger_block_id)
+                    .map(str::to_owned)
+                    .or_else(|| (!block.trim().is_empty()).then(|| block.trim().to_owned()));
+                let Some(block_id) = resolved_block else {
+                    continue;
+                };
+                let match_scope =
+                    found_handle.map_or(TriggerMatchScope::Exact, Handle::trigger_match_scope);
+                out.insert(AutomationTriggerSubscription {
+                    target_owner_kind: TriggerOwnerKind::Block,
+                    target_owner_id: block_id,
+                    trigger_kind: trigger_kind.clone(),
+                    match_scope,
+                    inputs_json: "{}".to_owned(),
+                });
+            }
+            _ => {}
         }
     }
     out.into_iter().collect()
+}
+
+#[must_use]
+pub fn plugin_trigger_subscriptions(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    members: &Members,
+    catalog: &PluginCatalog,
+) -> Vec<PluginTriggerSubscriptionKey> {
+    automation_trigger_subscriptions(automation, stored, members, catalog)
+        .into_iter()
+        .filter(|sub| sub.target_owner_kind == TriggerOwnerKind::Plugin)
+        .map(|sub| PluginTriggerSubscriptionKey {
+            installation_id: sub.target_owner_id,
+            trigger: sub.trigger_kind,
+            inputs_json: sub.inputs_json,
+        })
+        .collect()
 }
 pub(crate) fn run_rules(
     automation: &Automation,
@@ -2995,32 +3047,19 @@ pub(crate) fn run_rules(
             })
             .map(|(index, _)| index)
             .collect(),
-        Fired::PollDeadline { block_id, .. } => automation
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| {
-                rule.triggers.iter().any(|trigger| {
-                    matches!(
-                        automation.when.get(*trigger),
-                        Some(Trigger::PollDeadline { block, .. }) if block == block_id
-                    )
-                })
-            })
-            .map(|(index, _)| index)
-            .collect(),
-        Fired::RecurringDue {
-            trigger_block_id, ..
+        Fired::BlockTrigger {
+            fired: fired_trigger,
+            ..
         } => automation
             .rules
             .iter()
             .enumerate()
             .filter(|(_, rule)| {
                 rule.triggers.iter().any(|trigger| {
-                    matches!(
-                        automation.when.get(*trigger),
-                        Some(Trigger::RecurringDue { block, .. }) if block == trigger_block_id
-                    )
+                    automation
+                        .when
+                        .get(*trigger)
+                        .is_some_and(|t| block_trigger_matches(t, fired_trigger))
                 })
             })
             .map(|(index, _)| index)

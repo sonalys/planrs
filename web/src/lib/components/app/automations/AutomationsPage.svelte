@@ -27,6 +27,7 @@
     type TraceStatus,
   } from "@/lib/models/automations/automations";
   import type { RulesDraft } from "@/lib/models/automations/rulesDraft";
+  import { triggerSubscriptionSummary } from "@/lib/models/automations/triggerCatalog";
   import AutomationEditor from "./AutomationEditor.svelte";
   import AutomationFlowEditor from "@/lib/components/app/automations/flow/AutomationFlowEditor.svelte";
 
@@ -499,11 +500,8 @@
                   ).join(", ")}
                 {:else}
                   Needs the server · {schedulesOf(entry.automation) ||
-                    (analysis.poll_deadlines?.length
-                      ? "on poll deadline"
-                      : analysis.recurring_dues?.length
-                        ? "on recurring task due"
-                        : "on a schedule")}{analysis.watches.length > 0
+                    triggerSubscriptionSummary(analysis.trigger_subscriptions) ||
+                    "on a schedule"}{analysis.watches.length > 0
                     ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(", ")}`
                     : ""}
                 {/if}

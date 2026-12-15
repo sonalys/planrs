@@ -464,10 +464,7 @@ function decompileSingleEvent(
     return { kind: 'expr', xml: rawXml }
   }
 
-  const blockEvMatch =
-    /^([\s\S]+)\.(comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline|task_completed|task_due)$/.exec(
-      s,
-    )
+  const blockEvMatch = /^([\s\S]+)\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(s)
   if (blockEvMatch && isBlockTriggerEvent(blockEvMatch[2])) {
     const event: BlockTriggerEventName = blockEvMatch[2]
     const segments = splitTopLevel(blockEvMatch[1], '.')

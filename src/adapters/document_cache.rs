@@ -5,21 +5,25 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use planrs_automation::{Answers, AutomationTrace};
+use planrs_automation::{Answers, AutomationTrace, DocumentTriggerProjection};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
 use crate::{
     crdt::{
-        AutomationRun, ClientUpdate, CrdtDocument, SearchTextUpdate, crdt_properties, decode_update,
+        AutomationRun, ClientUpdate, CrdtDocument, SearchTextUpdate, TriggerInvocation,
+        crdt_properties, decode_update,
     },
     ports::repository::{
         ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
-        LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult,
-        ScheduledAutomation, UpdateOutcome, UserId,
+        LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepoTriggerInvocation, RepositoryError,
+        RepositoryResult, ScheduledAutomation, UpdateOutcome, UserId,
     },
     services::{
-        planning::{claim_clients, commented_members, scheduled_automations, tagged_members},
+        planning::{
+            claim_clients, commented_members, projected_triggers, scheduled_automations,
+            tagged_members,
+        },
         property_schemas::{MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot},
         validation::ValidationPool,
     },
@@ -48,6 +52,7 @@ pub(crate) struct Append<'a> {
     pub(crate) mentions: Option<&'a [UserId]>,
     pub(crate) commenters: Option<&'a [UserId]>,
     pub(crate) automations: Option<&'a [ScheduledAutomation]>,
+    pub(crate) triggers: Option<&'a DocumentTriggerProjection>,
     pub(crate) search_update: Option<&'a SearchTextUpdate>,
     pub(crate) claims: &'a [(u64, Option<UserId>)],
     pub(crate) moved_index_folders: &'a [MovedIndexFolder],
@@ -199,29 +204,14 @@ struct Applied {
     mentions: Option<Vec<UserId>>,
     commenters: Option<Vec<UserId>>,
     automations: Option<Vec<ScheduledAutomation>>,
+    triggers: Option<DocumentTriggerProjection>,
     search_update: Option<SearchTextUpdate>,
     moved_index_folders: Vec<MovedIndexFolder>,
 }
 #[derive(Clone, Copy)]
 enum AutomationTrigger<'a> {
     Schedule,
-    Plugin {
-        installation_id: &'a str,
-        trigger: &'a str,
-        inputs_json: &'a str,
-        payload: &'a Value,
-    },
-    PollDeadline {
-        block_id: &'a str,
-        deadline_iso: &'a str,
-        expected_source: Option<(DocumentId, &'a str)>,
-    },
-    RecurringDue {
-        trigger_block_id: &'a str,
-        task_id: &'a str,
-        expected_due_at_ms: i64,
-        writers: Option<&'a [String]>,
-    },
+    Trigger(RepoTriggerInvocation<'a>),
 }
 #[derive(Clone, Copy)]
 enum Change<'a> {
@@ -241,7 +231,7 @@ enum Change<'a> {
 type AppendOutcome = (UpdateOutcome, Option<AutomationRun>);
 type AppliedClientUpdate = (Applied, Vec<(u64, Option<UserId>)>);
 enum Made {
-    Changed(Applied),
+    Changed(Box<Applied>),
     Unchanged,
     Refused(RepositoryError),
 }
@@ -322,7 +312,7 @@ fn apply(document: &mut CrdtDocument, update: ClientUpdate) -> RepositoryResult<
 }
 fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryResult<Made> {
     match document.edit_and_encode_delta(|document| command.edit(document)) {
-        (Ok(()), Some(delta)) => applied(document, delta).map(Made::Changed),
+        (Ok(()), Some(delta)) => applied(document, delta).map(Box::new).map(Made::Changed),
         (Ok(()), None) => Ok(Made::Unchanged),
         (Err(error), None) => Ok(Made::Refused(RepositoryError::InvalidCommand(
             error.to_string(),
@@ -343,58 +333,45 @@ fn run_automation(
         AutomationTrigger::Schedule => {
             document.run_scheduled_automation_with_actor(id, Some(&actor), now, plugins)
         }
-        AutomationTrigger::Plugin {
-            installation_id,
-            trigger,
-            inputs_json,
-            payload,
-        } => document.run_plugin_triggered_automation_with_actor(
-            id,
-            installation_id,
-            trigger,
-            inputs_json,
-            payload,
-            Some(&actor),
-            now,
-            plugins,
-        ),
-        AutomationTrigger::PollDeadline {
-            block_id,
-            deadline_iso,
-            expected_source,
-        } => {
-            let expected_doc_str = expected_source.map(|(doc, _)| doc.to_string());
-            let expected = expected_doc_str
-                .as_deref()
-                .zip(expected_source.map(|(_, prop)| prop));
-            document.run_poll_deadline_automation_with(
-                id,
-                block_id,
-                deadline_iso,
-                expected,
-                Some(&actor),
-                now,
-                plugins,
-            )
+        AutomationTrigger::Trigger(invocation) => {
+            let crdt_invocation = match invocation {
+                RepoTriggerInvocation::BlockScheduled {
+                    owner_kind,
+                    owner_id,
+                    trigger_kind,
+                    slot_key,
+                    expected_occurrence_key,
+                    writers,
+                    external_properties,
+                } => TriggerInvocation::BlockScheduled {
+                    owner_kind,
+                    owner_id,
+                    trigger_kind,
+                    slot_key,
+                    expected_occurrence_key,
+                    writers,
+                    external_properties,
+                },
+                RepoTriggerInvocation::Plugin {
+                    installation_id,
+                    trigger,
+                    inputs_json,
+                    payload,
+                } => TriggerInvocation::Plugin {
+                    installation_id,
+                    trigger,
+                    inputs_json,
+                    payload,
+                },
+            };
+            document.run_trigger_automation_with(id, crdt_invocation, Some(&actor), now, plugins)
         }
-        AutomationTrigger::RecurringDue {
-            trigger_block_id,
-            task_id,
-            expected_due_at_ms,
-            writers,
-        } => document.run_recurring_due_automation_with(
-            id,
-            trigger_block_id,
-            task_id,
-            expected_due_at_ms,
-            writers,
-            Some(&actor),
-            now,
-            plugins,
-        ),
     });
     match outcome {
-        (Ok(run), Some(delta)) => Ok((applied(document, delta).map(Made::Changed)?, Some(run))),
+        (Ok(run), Some(delta)) => Ok((
+            applied(document, delta).map(Box::new).map(Made::Changed)?,
+            Some(run),
+        )),
         (Ok(run), None) => Ok((Made::Unchanged, Some(run))),
         (Err(error), None) => Ok((
             Made::Refused(RepositoryError::InvalidCommand(error.to_string())),
@@ -420,7 +397,7 @@ fn record_automation_trace(
             .record_automation_trace(automation_id, trace)
             .map(drop)
     }) {
-        (Ok(()), Some(delta)) => applied(document, delta).map(Made::Changed),
+        (Ok(()), Some(delta)) => applied(document, delta).map(Box::new).map(Made::Changed),
         (Ok(()), None) => Ok(Made::Unchanged),
         (Err(error), None) => Ok(Made::Refused(RepositoryError::InvalidCommand(
             error.to_string(),
@@ -452,14 +429,16 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let commenters = document
         .take_commenters_changed()
         .then(|| commented_members(document));
-    let page_blocks_changed = document.take_page_blocks_changed();
+    let _ = document.take_page_blocks_changed();
     let automations_changed = document.take_automations_changed();
     let should_project_automations = automations_changed
         || ((properties.is_some() || !section_changes.is_empty())
-            && document.has_parameterized_plugin_triggers())
-        || ((properties.is_some() || page_blocks_changed) && document.has_poll_deadline_triggers())
-        || (page_blocks_changed && document.has_recurring_due_triggers());
+            && document.has_parameterized_plugin_triggers());
     let automations = should_project_automations.then(|| scheduled_automations(document));
+    let triggers_dirty = document.take_triggers_dirty();
+    let triggers = (triggers_dirty
+        || (properties.is_some() && document.has_trigger_relevant_blocks()))
+    .then(|| projected_triggers(document, document.declared_page()));
     let search_update = document.take_search_text_update();
     Ok(Applied {
         delta,
@@ -468,6 +447,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         mentions,
         commenters,
         automations,
+        triggers,
         search_update,
         moved_index_folders: Vec::new(),
     })
@@ -673,12 +653,12 @@ impl<S: DocumentStore> DocumentCache<S> {
         .await
     }
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_plugin_triggered_automation(
+    pub(crate) async fn run_trigger_automation(
         &self,
         id: DocumentId,
         actor_id: UserId,
         automation_id: &str,
-        event: crate::ports::repository::PluginTriggerInvocation<'_>,
+        invocation: RepoTriggerInvocation<'_>,
         now: i64,
         plugins: Answers<'_>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
@@ -687,70 +667,7 @@ impl<S: DocumentStore> DocumentCache<S> {
             actor_id,
             Change::Automation {
                 id: automation_id,
-                trigger: AutomationTrigger::Plugin {
-                    installation_id: event.installation_id,
-                    trigger: event.trigger,
-                    inputs_json: event.inputs_json,
-                    payload: event.payload,
-                },
-                now,
-                plugins,
-            },
-        )
-        .await
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_poll_deadline_automation(
-        &self,
-        id: DocumentId,
-        actor_id: UserId,
-        automation_id: &str,
-        block_id: &str,
-        deadline_iso: &str,
-        expected_source: Option<(DocumentId, &str)>,
-        now: i64,
-        plugins: Answers<'_>,
-    ) -> RepositoryResult<Option<AppendOutcome>> {
-        self.append(
-            id,
-            actor_id,
-            Change::Automation {
-                id: automation_id,
-                trigger: AutomationTrigger::PollDeadline {
-                    block_id,
-                    deadline_iso,
-                    expected_source,
-                },
-                now,
-                plugins,
-            },
-        )
-        .await
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_recurring_due_automation(
-        &self,
-        id: DocumentId,
-        actor_id: UserId,
-        automation_id: &str,
-        trigger_block_id: &str,
-        task_id: &str,
-        expected_due_at_ms: i64,
-        writers: Option<&[String]>,
-        now: i64,
-        plugins: Answers<'_>,
-    ) -> RepositoryResult<Option<AppendOutcome>> {
-        self.append(
-            id,
-            actor_id,
-            Change::Automation {
-                id: automation_id,
-                trigger: AutomationTrigger::RecurringDue {
-                    trigger_block_id,
-                    task_id,
-                    expected_due_at_ms,
-                    writers,
-                },
+                trigger: AutomationTrigger::Trigger(invocation),
                 now,
                 plugins,
             },
@@ -918,7 +835,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                             diff_moved_index_folders(&before_folders, &after_folders);
                     }
                     finalize_entry_size(&mut entry, &applied, self.inner.max_state_bytes)?;
-                    (entry, applied)
+                    (entry, *applied)
                 }
                 Made::Unchanged => {
                     let last_event_id = entry.last_event_id;
@@ -944,6 +861,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 mentions: applied.mentions.as_deref(),
                 commenters: applied.commenters.as_deref(),
                 automations: applied.automations.as_deref(),
+                triggers: applied.triggers.as_ref(),
                 search_update: applied.search_update.as_ref(),
                 claims: &claims,
                 moved_index_folders: &applied.moved_index_folders,

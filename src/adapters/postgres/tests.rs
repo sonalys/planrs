@@ -64,6 +64,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             mentions: Vec::new(),
             commenters: Vec::new(),
             automations: Vec::new(),
+            triggers: planrs_automation::DocumentTriggerProjection::default(),
             search_chunks: std::collections::BTreeMap::new(),
         },
         PlannedDocument {
@@ -76,6 +77,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             mentions: vec![author, actor],
             commenters: vec![actor, author],
             automations: Vec::new(),
+            triggers: planrs_automation::DocumentTriggerProjection::default(),
             search_chunks: std::collections::BTreeMap::new(),
         },
         PlannedDocument {
@@ -88,6 +90,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             mentions: Vec::new(),
             commenters: Vec::new(),
             automations: Vec::new(),
+            triggers: planrs_automation::DocumentTriggerProjection::default(),
             search_chunks: std::collections::BTreeMap::new(),
         },
     ];
@@ -281,6 +284,7 @@ fn batch_rows_need_an_id_for_every_event() {
         mentions: Vec::new(),
         commenters: Vec::new(),
         automations: Vec::new(),
+        triggers: planrs_automation::DocumentTriggerProjection::default(),
         search_chunks: std::collections::BTreeMap::new(),
     }];
     let now = Utc::now();

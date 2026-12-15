@@ -205,6 +205,41 @@ impl BlockEventKind {
         }
     }
     #[must_use]
+    pub const fn trigger_kind(self) -> &'static str {
+        match self {
+            Self::CommentAdded => "comments.comment_added",
+            Self::ReplyAdded => "comments.reply_added",
+            Self::ReactionAdded => "comments.reaction_added",
+            Self::ReactionRemoved => "comments.reaction_removed",
+            Self::LikeAdded => "comments.like_added",
+            Self::LikeRemoved => "comments.like_removed",
+            Self::DislikeAdded => "comments.dislike_added",
+            Self::DislikeRemoved => "comments.dislike_removed",
+            Self::VoteAdded => "poll.vote_added",
+            Self::VoteRemoved => "poll.vote_removed",
+            Self::Closed => "poll.closed",
+            Self::TaskCompleted => "recurring.task_completed",
+        }
+    }
+    #[must_use]
+    pub fn from_trigger_kind(kind: &str) -> Option<Self> {
+        match kind {
+            "comments.comment_added" => Some(Self::CommentAdded),
+            "comments.reply_added" => Some(Self::ReplyAdded),
+            "comments.reaction_added" => Some(Self::ReactionAdded),
+            "comments.reaction_removed" => Some(Self::ReactionRemoved),
+            "comments.like_added" => Some(Self::LikeAdded),
+            "comments.like_removed" => Some(Self::LikeRemoved),
+            "comments.dislike_added" => Some(Self::DislikeAdded),
+            "comments.dislike_removed" => Some(Self::DislikeRemoved),
+            "poll.vote_added" => Some(Self::VoteAdded),
+            "poll.vote_removed" => Some(Self::VoteRemoved),
+            "poll.closed" => Some(Self::Closed),
+            "recurring.task_completed" => Some(Self::TaskCompleted),
+            _ => None,
+        }
+    }
+    #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "comment_added" => Some(Self::CommentAdded),
@@ -932,6 +967,60 @@ impl Handle {
         self.recurring_block()
             .or_else(|| self.recurring_task_block())
     }
+    #[must_use]
+    pub fn trigger_block_type(&self) -> Option<&str> {
+        let kind = self.source_kind()?;
+        crate::triggers::TriggerRegistry::global()
+            .provider(kind)
+            .map(crate::triggers::TriggerProvider::block_type)
+    }
+    #[must_use]
+    pub fn trigger_block_id(&self) -> Option<&str> {
+        match self {
+            Self::List {
+                block,
+                in_page: true,
+                ..
+            }
+            | Self::Property {
+                block: Some(block), ..
+            } => {
+                let id = block.trim();
+                (!id.is_empty()).then_some(id)
+            }
+            Self::Object { fields, source } => source
+                .as_ref()
+                .and_then(|s| s.get("block"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .or_else(|| {
+                    fields
+                        .values()
+                        .find_map(|slot| slot.block.as_deref().map(str::trim))
+                        .filter(|id| !id.is_empty())
+                }),
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub fn trigger_match_scope(&self) -> crate::triggers::TriggerMatchScope {
+        let Some(block_type) = self.trigger_block_type() else {
+            return crate::triggers::TriggerMatchScope::Exact;
+        };
+        let Some(desc) = crate::triggers::TriggerRegistry::global()
+            .catalog()
+            .block(block_type)
+        else {
+            return crate::triggers::TriggerMatchScope::Exact;
+        };
+        match desc.subscription_scope {
+            crate::triggers::SubscriptionScope::Exact => crate::triggers::TriggerMatchScope::Exact,
+            crate::triggers::SubscriptionScope::Children { .. } => {
+                crate::triggers::TriggerMatchScope::Children
+            }
+        }
+    }
 }
 #[must_use]
 pub fn split_path(path: &str) -> (&str, Option<&str>) {
@@ -999,8 +1088,8 @@ impl Automation {
             .map(|slots| slots.iter().map(Slot::location).collect())
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Trigger {
     Changed {
         handle: String,
@@ -1017,30 +1106,136 @@ pub enum Trigger {
         trigger: String,
         args: Vec<String>,
     },
-    BlockEvent {
+    BlockTrigger {
         handle: String,
-        event: BlockEventKind,
-    },
-    PollDeadline {
-        handle: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         block: String,
+        trigger_kind: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        slot_key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
     },
-    RecurringDue {
-        handle: String,
-        block: String,
-    },
+}
+
+impl<'de> Deserialize<'de> for Trigger {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum RawTrigger {
+            Changed {
+                handle: String,
+            },
+            Added {
+                handle: String,
+            },
+            Removed {
+                handle: String,
+            },
+            Schedule(crate::schedule::Schedule),
+            Plugin {
+                installation_id: String,
+                trigger: String,
+                args: Vec<String>,
+            },
+            BlockTrigger {
+                handle: String,
+                #[serde(default)]
+                block: String,
+                trigger_kind: String,
+                #[serde(default)]
+                slot_key: String,
+                #[serde(default)]
+                args: Vec<String>,
+            },
+            BlockEvent {
+                handle: String,
+                event: BlockEventKind,
+            },
+            PollDeadline {
+                handle: String,
+                block: String,
+            },
+            RecurringDue {
+                handle: String,
+                block: String,
+            },
+        }
+        match RawTrigger::deserialize(deserializer)? {
+            RawTrigger::Changed { handle } => Ok(Self::Changed { handle }),
+            RawTrigger::Added { handle } => Ok(Self::Added { handle }),
+            RawTrigger::Removed { handle } => Ok(Self::Removed { handle }),
+            RawTrigger::Schedule(schedule) => Ok(Self::Schedule(schedule)),
+            RawTrigger::Plugin {
+                installation_id,
+                trigger,
+                args,
+            } => Ok(Self::Plugin {
+                installation_id,
+                trigger,
+                args,
+            }),
+            RawTrigger::BlockTrigger {
+                handle,
+                block,
+                trigger_kind,
+                slot_key,
+                args,
+            } => Ok(Self::BlockTrigger {
+                handle,
+                block,
+                trigger_kind,
+                slot_key,
+                args,
+            }),
+            RawTrigger::BlockEvent { handle, event } => {
+                let block = match crate::dsl::value_chip(&handle) {
+                    Some(crate::dsl::Address {
+                        at: crate::dsl::At::Block { block },
+                        ..
+                    }) => block,
+                    _ => String::new(),
+                };
+                Ok(Self::BlockTrigger {
+                    handle,
+                    block,
+                    trigger_kind: event.trigger_kind().to_owned(),
+                    slot_key: String::new(),
+                    args: Vec::new(),
+                })
+            }
+            RawTrigger::PollDeadline { handle, block } => Ok(Self::BlockTrigger {
+                handle,
+                block,
+                trigger_kind: crate::triggers::providers::poll::POLL_DEADLINE_KIND.to_owned(),
+                slot_key: String::new(),
+                args: Vec::new(),
+            }),
+            RawTrigger::RecurringDue { handle, block } => Ok(Self::BlockTrigger {
+                handle,
+                block,
+                trigger_kind: crate::triggers::providers::recurring::RECURRING_TASK_DUE_KIND
+                    .to_owned(),
+                slot_key: String::new(),
+                args: Vec::new(),
+            }),
+        }
+    }
 }
 
 impl Trigger {
     #[must_use]
-    pub const fn runs_on_device(&self) -> bool {
-        !matches!(
-            self,
-            Self::Schedule(_)
-                | Self::Plugin { .. }
-                | Self::PollDeadline { .. }
-                | Self::RecurringDue { .. }
-        )
+    pub fn runs_on_device(&self) -> bool {
+        match self {
+            Self::Changed { .. } | Self::Added { .. } | Self::Removed { .. } => true,
+            Self::Schedule(_) | Self::Plugin { .. } => false,
+            Self::BlockTrigger { trigger_kind, .. } => crate::triggers::TriggerRegistry::global()
+                .find_by_trigger_kind(trigger_kind)
+                .is_some_and(|(_, desc)| desc.locality.runs_on_device()),
+        }
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

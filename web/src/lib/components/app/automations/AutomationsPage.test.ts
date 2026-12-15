@@ -1027,7 +1027,15 @@ describe('AutomationsPage', () => {
     ) as AutomationReport
     expect(report.problems).toEqual([])
     expect(report.analysis?.needs_server).toBe(true)
-    expect(report.analysis?.poll_deadlines).toEqual([pollId])
+    expect(report.analysis?.trigger_subscriptions).toEqual([
+      {
+        target_owner_kind: 'block',
+        target_owner_id: pollId,
+        trigger_kind: 'poll.deadline',
+        match_scope: 'exact',
+        inputs_json: '{}',
+      },
+    ])
 
     setup({
       automations: [{ id: 'dl1', automation: deadlineRule, report, values }],

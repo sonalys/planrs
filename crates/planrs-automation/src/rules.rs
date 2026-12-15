@@ -5,8 +5,8 @@ mod rewrite;
 
 pub use check::MAX_RULES;
 pub(crate) use check::{check_rules, trigger_problem};
-pub use exec::plugin_trigger_subscriptions;
 pub(crate) use exec::run_rules;
+pub use exec::{automation_trigger_subscriptions, plugin_trigger_subscriptions};
 pub use rewrite::{labels_of, rewrite_ids};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -691,11 +691,12 @@ pub(super) fn trigger(event: &Event) -> Trigger {
             trigger: trigger.clone(),
             args: args.clone(),
         },
-        Event::BlockEvent { value, event } => Trigger::BlockEvent {
-            handle: value.clone(),
-            event: *event,
-        },
-        Event::PollDeadline { value } => {
+        Event::BlockTrigger {
+            value,
+            trigger_kind,
+            args,
+            ..
+        } => {
             let block = match crate::dsl::value_chip(value) {
                 Some(crate::dsl::Address {
                     at: crate::dsl::At::Block { block },
@@ -703,22 +704,12 @@ pub(super) fn trigger(event: &Event) -> Trigger {
                 }) => block,
                 _ => String::new(),
             };
-            Trigger::PollDeadline {
+            Trigger::BlockTrigger {
                 handle: value.clone(),
                 block,
-            }
-        }
-        Event::RecurringDue { value } => {
-            let block = match crate::dsl::value_chip(value) {
-                Some(crate::dsl::Address {
-                    at: crate::dsl::At::Block { block },
-                    ..
-                }) => block,
-                _ => String::new(),
-            };
-            Trigger::RecurringDue {
-                handle: value.clone(),
-                block,
+                trigger_kind: trigger_kind.clone(),
+                slot_key: String::new(),
+                args: args.clone(),
             }
         }
     }

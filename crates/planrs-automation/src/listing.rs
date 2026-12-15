@@ -658,16 +658,29 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
                     )
                 }
             }
-            Trigger::BlockEvent { handle, event } => writeln!(
-                out,
-                "// WHEN {handle} {} (on the device that changes it, offline too)",
-                event.display_label()
-            ),
-            Trigger::PollDeadline { handle, .. } => {
-                writeln!(out, "// WHEN {handle} deadline is reached (on the server)")
-            }
-            Trigger::RecurringDue { handle, .. } => {
-                writeln!(out, "// WHEN {handle} task is due (on the server)")
+            Trigger::BlockTrigger {
+                handle,
+                trigger_kind,
+                ..
+            } => {
+                let registry = crate::triggers::TriggerRegistry::global();
+                if let Some((_, desc)) = registry.find_by_trigger_kind(trigger_kind) {
+                    if desc.locality.runs_on_device() {
+                        writeln!(
+                            out,
+                            "// WHEN {handle} {} (on the device that changes it, offline too)",
+                            desc.summary_label
+                        )
+                    } else {
+                        writeln!(
+                            out,
+                            "// WHEN {handle} {} (on the server)",
+                            desc.summary_label
+                        )
+                    }
+                } else {
+                    writeln!(out, "// WHEN {handle} {trigger_kind} (on the server)")
+                }
             }
         };
     }

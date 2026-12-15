@@ -11,9 +11,9 @@ use super::scope::{Parts, Rule};
 use super::times::parse_duration;
 use crate::analysis::is_identifier;
 use crate::dsl::{Diagnostic, Env, Severity, Type};
-use crate::model::{BlockEventKind, poll_deadline_payload_type, recurring_due_payload_type};
 use crate::plugins::PluginCatalog;
 use crate::schedule::{AT_FORMAT, MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
+use crate::triggers::{TriggerMode, TriggerRegistry};
 pub const MAX_EVENTS: usize = 8;
 const DAY_MINUTES: u32 = 1_440;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,15 +35,11 @@ pub enum Event {
         trigger: String,
         args: Vec<String>,
     },
-    BlockEvent {
+    BlockTrigger {
         value: String,
-        event: BlockEventKind,
-    },
-    PollDeadline {
-        value: String,
-    },
-    RecurringDue {
-        value: String,
+        trigger_kind: String,
+        dsl_event: String,
+        args: Vec<String>,
     },
 }
 
@@ -51,14 +47,18 @@ impl Event {
     #[must_use]
     pub fn value(&self) -> Option<&str> {
         match self {
-            Self::Changed { value, .. }
-            | Self::Added { value }
-            | Self::Removed { value }
-            | Self::BlockEvent { value, .. } => Some(value),
-            Self::Schedule(_)
-            | Self::Plugin { .. }
-            | Self::PollDeadline { .. }
-            | Self::RecurringDue { .. } => None,
+            Self::Changed { value, .. } | Self::Added { value } | Self::Removed { value } => {
+                Some(value)
+            }
+            Self::BlockTrigger {
+                value,
+                trigger_kind,
+                ..
+            } => TriggerRegistry::global()
+                .find_by_trigger_kind(trigger_kind)
+                .is_some_and(|(_, desc)| desc.mode == TriggerMode::Event)
+                .then_some(value.as_str()),
+            Self::Schedule(_) | Self::Plugin { .. } => None,
         }
     }
     fn payload_type(&self, plugins: Plugins<'_>) -> Option<Type> {
@@ -73,9 +73,9 @@ impl Event {
                     .trigger(installation_id, trigger)
                     .map_or(Type::Dict, |found| found.payload.clone()),
             ),
-            Self::BlockEvent { event, .. } => Some(event.payload_type()),
-            Self::PollDeadline { .. } => Some(poll_deadline_payload_type()),
-            Self::RecurringDue { .. } => Some(recurring_due_payload_type()),
+            Self::BlockTrigger { trigger_kind, .. } => TriggerRegistry::global()
+                .find_by_trigger_kind(trigger_kind)
+                .map(|(_, desc)| desc.payload.clone()),
             Self::Changed { .. }
             | Self::Added { .. }
             | Self::Removed { .. }
@@ -125,6 +125,21 @@ pub(crate) fn is_recurring_type(ty: &Type) -> bool {
         _ => false,
     }
 }
+fn infer_block_type_from_dsl_type(ty: &Type) -> Option<&'static str> {
+    if is_comments_type(ty) {
+        return Some("comments");
+    }
+    if is_poll_type(ty) {
+        return Some("poll");
+    }
+    match ty {
+        Type::Record { fields } if is_recurring_task_fields(fields) => Some("recurring_task"),
+        Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { fields } if is_recurring_task_fields(fields)) => {
+            Some("recurring")
+        }
+        _ => None,
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timing {
     pub when: When,
@@ -168,23 +183,20 @@ impl Header {
             .any(|event| matches!(event, Event::Plugin { .. }))
     }
     #[must_use]
-    pub fn has_poll_deadline(&self) -> bool {
-        self.events
-            .iter()
-            .any(|event| matches!(event, Event::PollDeadline { .. }))
-    }
-    #[must_use]
-    pub fn has_recurring_due(&self) -> bool {
-        self.events
-            .iter()
-            .any(|event| matches!(event, Event::RecurringDue { .. }))
+    pub fn has_scheduled_block_trigger(&self) -> bool {
+        self.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::BlockTrigger { trigger_kind, .. }
+                    if TriggerRegistry::global()
+                        .find_by_trigger_kind(trigger_kind)
+                        .is_some_and(|(_, desc)| !desc.locality.runs_on_device())
+            )
+        })
     }
     #[must_use]
     pub fn has_server_trigger(&self) -> bool {
-        self.has_schedule()
-            || self.has_plugin_trigger()
-            || self.has_poll_deadline()
-            || self.has_recurring_due()
+        self.has_schedule() || self.has_plugin_trigger() || self.has_scheduled_block_trigger()
     }
     fn common_payload(&self, plugins: Plugins<'_>) -> Option<Type> {
         if self.events.is_empty() {
@@ -703,25 +715,25 @@ fn event(
                 return resolved;
             }
             let kind = field.text.as_str();
+            let registry = TriggerRegistry::global();
+            let candidates = registry.find_by_dsl_event_any(kind);
             if let Kind::Name(chip) = &receiver.kind
-                && (kind == "deadline"
-                    || kind == "task_due"
-                    || BlockEventKind::parse(kind).is_some())
+                && !candidates.is_empty()
             {
                 let Some(address) = value_chip(&chip.text) else {
                     return Err(whole());
                 };
+                let allowed_names = || {
+                    candidates
+                        .iter()
+                        .map(|(block, _)| block.display_name.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                };
                 if !matches!(address.at, crate::dsl::At::Block { .. }) {
                     return Err((
                         Some(field.from..field.to),
-                        if kind == "deadline" {
-                            "Only a poll block has a .deadline event".to_owned()
-                        } else if kind == "task_due" {
-                            "Only a recurring tasks block or recurring task has a .task_due event"
-                                .to_owned()
-                        } else {
-                            format!("This value does not support the .{kind} event")
-                        },
+                        format!("Only a {} block has the .{kind} event", allowed_names()),
                     ));
                 }
                 let chip_at = Some(chip.from..chip.to);
@@ -740,84 +752,27 @@ fn event(
                             .to_owned(),
                     ));
                 };
-                if kind == "deadline" {
-                    if matches!(ty, Type::Any) || is_poll_type(ty) {
-                        return Ok((
-                            Event::PollDeadline {
-                                value: chip.text.clone(),
-                            },
-                            None,
-                        ));
-                    }
-                    return Err((
-                        Some(field.from..field.to),
-                        "Only a poll block has a .deadline event".to_owned(),
+                let matched_desc = if matches!(ty, Type::Any) {
+                    candidates.first().map(|(_, desc)| *desc)
+                } else {
+                    infer_block_type_from_dsl_type(ty)
+                        .and_then(|block_type| registry.find_by_dsl_event(block_type, kind))
+                };
+                if let Some(desc) = matched_desc {
+                    return Ok((
+                        Event::BlockTrigger {
+                            value: chip.text.clone(),
+                            trigger_kind: desc.id.clone(),
+                            dsl_event: desc.dsl_event.clone(),
+                            args: Vec::new(),
+                        },
+                        None,
                     ));
                 }
-                if kind == "task_due" {
-                    if matches!(ty, Type::Any) || is_recurring_type(ty) {
-                        return Ok((
-                            Event::RecurringDue {
-                                value: chip.text.clone(),
-                            },
-                            None,
-                        ));
-                    }
-                    return Err((
-                        Some(field.from..field.to),
-                        "Only a recurring tasks block or recurring task has a .task_due event"
-                            .to_owned(),
-                    ));
-                }
-                if let Some(block_event) = BlockEventKind::parse(kind) {
-                    if block_event.is_comments_event() {
-                        if matches!(ty, Type::Any) || is_comments_type(ty) {
-                            return Ok((
-                                Event::BlockEvent {
-                                    value: chip.text.clone(),
-                                    event: block_event,
-                                },
-                                None,
-                            ));
-                        }
-                        return Err((
-                            Some(field.from..field.to),
-                            format!("Only a comments block has the .{kind} event"),
-                        ));
-                    }
-                    if block_event.is_poll_event() {
-                        if matches!(ty, Type::Any) || is_poll_type(ty) {
-                            return Ok((
-                                Event::BlockEvent {
-                                    value: chip.text.clone(),
-                                    event: block_event,
-                                },
-                                None,
-                            ));
-                        }
-                        return Err((
-                            Some(field.from..field.to),
-                            format!("Only a poll block has the .{kind} event"),
-                        ));
-                    }
-                    if block_event.is_recurring_event() {
-                        if matches!(ty, Type::Any) || is_recurring_type(ty) {
-                            return Ok((
-                                Event::BlockEvent {
-                                    value: chip.text.clone(),
-                                    event: block_event,
-                                },
-                                None,
-                            ));
-                        }
-                        return Err((
-                            Some(field.from..field.to),
-                            format!(
-                                "Only a recurring tasks block or recurring task has the .{kind} event"
-                            ),
-                        ));
-                    }
-                }
+                return Err((
+                    Some(field.from..field.to),
+                    format!("Only a {} block has the .{kind} event", allowed_names()),
+                ));
             }
             if !matches!(kind, "changed" | "added" | "removed") {
                 return Err(whole());

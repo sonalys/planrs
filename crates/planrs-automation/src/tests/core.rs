@@ -2326,9 +2326,7 @@ fn a_list_above_the_cap_fails_without_comparing_members() {
                 Fired::Schedule
                 | Fired::Rules { .. }
                 | Fired::Plugin { .. }
-                | Fired::BlockEvent { .. }
-                | Fired::PollDeadline { .. }
-                | Fired::RecurringDue { .. } => false,
+                | Fired::BlockTrigger { .. } => false,
             },
             "{when}: {fired:?}"
         );

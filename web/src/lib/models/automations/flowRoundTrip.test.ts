@@ -8135,7 +8135,15 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const pollReport = analyzeOnPage(compiledPoll)
     expect(pollReport.problems).toEqual([])
     expect(pollReport.analysis?.needs_server).toBe(true)
-    expect(pollReport.analysis?.poll_deadlines).toEqual([POLL_ID])
+    expect(pollReport.analysis?.trigger_subscriptions).toEqual([
+      {
+        target_owner_kind: 'block',
+        target_owner_id: POLL_ID,
+        trigger_kind: 'poll.deadline',
+        match_scope: 'exact',
+        inputs_json: '{}',
+      },
+    ])
     expect(decompileHeader(compiledPoll.rules[0].on)).toEqual([
       {
         kind: 'value_change',

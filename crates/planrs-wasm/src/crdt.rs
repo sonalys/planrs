@@ -721,6 +721,80 @@ impl WasmCrdtDocument {
     pub fn extract_search_chunks_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.document.extract_search_chunks()).map_err(js_error)
     }
+
+    #[wasm_bindgen(js_name = deriveTriggersJson)]
+    pub fn derive_triggers_json(&self, ctx_json: &str) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize, Default)]
+        struct DeriveCtxInput {
+            #[serde(default)]
+            now_ms: i64,
+            #[serde(default)]
+            document_id: Option<String>,
+            #[serde(default)]
+            writers: Option<Vec<String>>,
+            #[serde(default)]
+            external_properties:
+                Option<BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
+        }
+        let parsed: DeriveCtxInput = if ctx_json.trim().is_empty() {
+            DeriveCtxInput::default()
+        } else {
+            serde_json::from_str(ctx_json).map_err(js_error)?
+        };
+        let ctx = planrs_automation::TriggerDerivationContext {
+            now_ms: parsed.now_ms,
+            document_id: parsed.document_id.as_deref(),
+            writers: parsed.writers.as_deref(),
+            external_properties: parsed.external_properties.as_ref(),
+        };
+        serde_json::to_string(&self.document.derive_triggers(&ctx)).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = triggerCapableBlocksJson)]
+    pub fn trigger_capable_blocks_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.document.trigger_capable_blocks()).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = evaluateDueTriggerJson)]
+    pub fn evaluate_due_trigger_json(
+        &self,
+        trigger_key_json: &str,
+        now_ms: f64,
+        ctx_json: &str,
+    ) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize, Default)]
+        struct FireCtxInput {
+            #[serde(default)]
+            document_id: Option<String>,
+            #[serde(default)]
+            writers: Option<Vec<String>>,
+            #[serde(default)]
+            external_properties:
+                Option<BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
+            #[serde(default)]
+            expected_occurrence_key: Option<String>,
+        }
+        let key: planrs_automation::TriggerKey =
+            serde_json::from_str(trigger_key_json).map_err(js_error)?;
+        let parsed: FireCtxInput = if ctx_json.trim().is_empty() {
+            FireCtxInput::default()
+        } else {
+            serde_json::from_str(ctx_json).map_err(js_error)?
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "JS timestamps fit i64 milliseconds"
+        )]
+        let now = now_ms as i64;
+        let ctx = planrs_automation::TriggerFireContext {
+            now_ms: now,
+            document_id: parsed.document_id.as_deref(),
+            writers: parsed.writers.as_deref(),
+            external_properties: parsed.external_properties.as_ref(),
+            expected_occurrence_key: parsed.expected_occurrence_key.as_deref(),
+        };
+        serde_json::to_string(&self.document.evaluate_due_trigger(&key, &ctx)).map_err(js_error)
+    }
 }
 #[wasm_bindgen]
 pub struct CreatedProperty {

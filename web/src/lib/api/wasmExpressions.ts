@@ -14,11 +14,14 @@ import {
   expressionRhai,
   expressionToPm,
   importExpression,
+  reconcileTriggersJson,
   resolveAutomation,
+  resolvePollDeadlineJson,
   runAutomation,
   scheduleNextOccurrence,
   scheduleNextRuns,
-  setPluginCatalog,
+  setPluginCatalog as setPluginCatalogWasm,
+  triggerCatalog as triggerCatalogWasm,
 } from '@/wasm/planrs.js'
 import type {
   AutomationTrace,
@@ -27,6 +30,10 @@ import type {
   DslType,
   RuleRun,
 } from '@/lib/models/automations/automations'
+import {
+  type TriggerCatalog,
+  setTriggerCatalog,
+} from '@/lib/models/automations/triggerCatalog'
 
 export interface AutomationWrite {
   document?: string
@@ -64,6 +71,21 @@ export type RunAutomationReport =
       trace?: AutomationTrace
     }
 
+export function refreshTriggerCatalog(): TriggerCatalog {
+  const parsed = JSON.parse(triggerCatalogWasm()) as TriggerCatalog
+  setTriggerCatalog(parsed)
+  return parsed
+}
+
+export function setPluginCatalog(catalogJson: string): void {
+  setPluginCatalogWasm(catalogJson)
+  refreshTriggerCatalog()
+}
+
+export function triggerCatalog(): TriggerCatalog {
+  return refreshTriggerCatalog()
+}
+
 export {
   analyzeAutomation,
   automationFunctions,
@@ -73,10 +95,11 @@ export {
   resolveAutomation,
   automationColumnName,
   automationOtherPages,
-  setPluginCatalog,
   scheduleNextOccurrence,
   scheduleNextRuns,
   automationNextRun,
+  reconcileTriggersJson,
+  resolvePollDeadlineJson,
 }
 
 export interface ExpressionPmNode {

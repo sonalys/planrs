@@ -1036,14 +1036,14 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .await
             .unwrap();
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].poll_deadlines.len(), 1);
+        assert_eq!(list[0].scheduled_triggers.len(), 1);
         assert_eq!(
-            list[0].poll_deadlines[0].deadline_at.to_rfc3339(),
+            list[0].scheduled_triggers[0].fire_at.to_rfc3339(),
             "2030-07-11T00:00:00+00:00"
         );
         assert_eq!(
-            list[0].poll_deadlines[0].source_document_id,
-            Some(source_id)
+            list[0].scheduled_triggers[0].source_document_ids,
+            vec![source_id]
         );
         database
             .repository
@@ -1059,7 +1059,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .await
             .unwrap();
         assert_eq!(
-            list2[0].poll_deadlines[0].deadline_at.to_rfc3339(),
+            list2[0].scheduled_triggers[0].fire_at.to_rfc3339(),
             "2030-07-16T00:00:00+00:00"
         );
         database
@@ -1073,7 +1073,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .list_document_automations(poll_doc_id)
                 .await
                 .unwrap()[0]
-                .poll_deadlines
+                .scheduled_triggers
                 .is_empty()
         );
         database
@@ -1087,7 +1087,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .list_document_automations(poll_doc_id)
                 .await
                 .unwrap()[0]
-                .poll_deadlines
+                .scheduled_triggers
                 .len(),
             1
         );
@@ -1104,7 +1104,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .list_document_automations(clone_id)
                 .await
                 .unwrap()[0]
-                .poll_deadlines
+                .scheduled_triggers
                 .len(),
             1
         );
@@ -1113,13 +1113,13 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .with_timezone(&Utc);
         let claimed = database
             .repository
-            .claim_due_poll_deadlines(due_at, 10)
+            .claim_due_triggers(due_at, 10)
             .await
             .unwrap();
         assert_eq!(claimed.len(), 2);
         let second = database
             .repository
-            .claim_due_poll_deadlines(due_at, 10)
+            .claim_due_triggers(due_at, 10)
             .await
             .unwrap();
         assert!(
@@ -1137,7 +1137,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
         assert!(
             database
                 .repository
-                .claim_due_poll_deadlines(Utc::now(), 10)
+                .claim_due_triggers(Utc::now(), 10)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -1161,7 +1161,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .unwrap();
         let shortened = database
             .repository
-            .claim_due_poll_deadlines(Utc::now(), 10)
+            .claim_due_triggers(Utc::now(), 10)
             .await
             .unwrap();
         assert_eq!(
@@ -1222,7 +1222,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .list_document_automations(poll_doc_2)
                 .await
                 .unwrap()[0]
-                .poll_deadlines
+                .scheduled_triggers
                 .is_empty()
         );
         database
@@ -1248,9 +1248,9 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .list_document_automations(poll_doc_2)
             .await
             .unwrap();
-        assert_eq!(after_batch[0].poll_deadlines.len(), 1);
+        assert_eq!(after_batch[0].scheduled_triggers.len(), 1);
         assert_eq!(
-            after_batch[0].poll_deadlines[0].deadline_at.to_rfc3339(),
+            after_batch[0].scheduled_triggers[0].fire_at.to_rfc3339(),
             "2033-04-11T00:00:00+00:00"
         );
         let mut src_doc_2 = CrdtDocument::restore(&database.state(source_id).await, &[]).unwrap();
@@ -1273,8 +1273,8 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .await
             .unwrap();
         assert_eq!(
-            after_crdt_edit[0].poll_deadlines[0]
-                .deadline_at
+            after_crdt_edit[0].scheduled_triggers[0]
+                .fire_at
                 .to_rfc3339(),
             "2034-01-11T00:00:00+00:00"
         );
@@ -1292,7 +1292,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .list_document_automations(poll_doc_id)
                 .await
                 .unwrap()[0]
-                .poll_deadlines
+                .scheduled_triggers
                 .is_empty()
         );
         let static_doc_id = database.seed(ann, json!({ "content_type": "page" })).await;
@@ -1367,14 +1367,32 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .unwrap();
         let claimed_after_restore = database
             .repository
-            .claim_due_poll_deadlines(Utc::now(), 10)
+            .claim_due_triggers(Utc::now(), 10)
             .await
             .unwrap();
         assert!(
             claimed_after_restore
                 .iter()
-                .all(|c| c.due.document_id != static_doc_id),
+                .all(|c| c.document_id != static_doc_id),
             "restored document's past deadline must not fire retroactively"
+        );
+        let s_sv3 = sdoc.state_vector();
+        sdoc.remove_block(static_poll).unwrap();
+        database
+            .repository
+            .append_update(static_doc_id, ann, &sdoc.encode_state_since(&s_sv3))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            database
+                .repository
+                .list_document_automations(static_doc_id)
+                .await
+                .unwrap()[0]
+                .scheduled_triggers
+                .is_empty(),
+            "deleting a trigger-owning block must cascade-delete its triggers"
         );
     })
     .await;
