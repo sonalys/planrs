@@ -838,22 +838,6 @@
   const sectionIndex = (id: string): number =>
     pageSections.findIndex((section) => section.id === id);
 
-  function setFlowDraft(section: SerializedFlowSection): void {
-    if (section.type === "heading") {
-      if (headingDrafts.value[section.id] === section.value) return;
-      headingDrafts.value = {
-        ...headingDrafts.value,
-        [section.id]: section.value,
-      };
-      return;
-    }
-    if (sectionDrafts.value[section.id] === section.value) return;
-    sectionDrafts.value = {
-      ...sectionDrafts.value,
-      [section.id]: section.value,
-    };
-  }
-
   function handleFlowChange(sections: SerializedFlowSection[]): void {
     for (const section of sections) {
       if (section.type === "widget") continue;
@@ -871,13 +855,13 @@
           };
           void setHeadingLevel(source, level as 1 | 2 | 3);
         }
+        if (collabDoc) continue;
         if (headingDrafts.value[section.id] === section.value) continue;
-        if (collabDoc) setFlowDraft(section);
         scheduleHeadingSave(section.id, section.value);
         continue;
       }
+      if (collabDoc) continue;
       if (sectionDrafts.value[section.id] === section.value) continue;
-      if (collabDoc) setFlowDraft(section);
       scheduleSectionSave(section.id, section.value);
     }
   }

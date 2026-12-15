@@ -1,10 +1,12 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
   import type * as Y from 'yjs'
+  import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import type ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
+  import { sectionContent } from '@/lib/editor/sectionContent'
   import type { PageReference } from '@/lib/models/page/references'
   import type {
     SectionCommand,
@@ -135,8 +137,18 @@
 {/snippet}
 
 {#if section.type === 'heading'}
+  {@const collabSection = collabDoc
+    ? sectionContent(
+        collabDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
+        section.id,
+      )
+    : null}
   {@const headingLevel = section.level ?? 2}
-  {@const headingValue = headingDrafts.value[section.id] ?? section.value ?? ''}
+  {@const headingValue =
+    headingDrafts.value[section.id] ??
+    (collabSection?.kind === 'heading' ? collabSection.text : undefined) ??
+    section.value ??
+    ''}
   {@const headingSelections = remoteSelections[section.id] ?? []}
   <section
     class="block heading-block page-block"
@@ -296,8 +308,25 @@
         {#await import('@/lib/components/editor/RichTextEditor.svelte')}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {:then { default: RichTextEditor }}
+          {@const collabSection =
+            collabDoc && !sectionDrafts.value[section.id]
+              ? sectionContent(
+                  collabDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
+                  section.id,
+                )
+              : null}
           <RichTextEditor
-            value={sectionDrafts.value[section.id] ?? section.value ?? ''}
+            value={sectionDrafts.value[section.id] ??
+              (collabSection?.kind === 'text' &&
+              typeof collabSection.doc === 'string'
+                ? collabSection.doc
+                : undefined) ??
+              section.value ??
+              ''}
+            doc={collabSection?.kind === 'text' &&
+            typeof collabSection.doc !== 'string'
+              ? collabSection.doc
+              : null}
             collaboration={null}
             readOnly={!pageCanWrite}
             placeholder="Type / for commands, or start writing…"

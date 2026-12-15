@@ -134,44 +134,9 @@ export function createFlowSectionNode<Context>(
           String(node.attrs.id ?? ''),
           'caret',
         )
-        const menu = document.createElement('div')
-        menu.className = 'heading-level-menu'
-        menu.contentEditable = 'false'
-        menu.style.userSelect = 'none'
-        const trigger = document.createElement('button')
-        trigger.type = 'button'
-        trigger.className = 'heading-level-trigger'
-        trigger.setAttribute('aria-haspopup', 'menu')
-        const options = document.createElement('div')
-        options.className = 'heading-level-options'
-        options.setAttribute('role', 'menu')
-        options.setAttribute('aria-label', 'Heading level')
-        const levelButtons = OFFERED_HEADING_LEVELS.map((level) => {
-          const button = document.createElement('button')
-          button.type = 'button'
-          button.dataset.level = String(level)
-          button.setAttribute('role', 'menuitemradio')
-          button.textContent = `H${level}`
-          button.title = `Heading ${level}`
-          button.setAttribute('aria-label', `Heading ${level}`)
-          button.addEventListener('mousedown', (event) =>
-            event.preventDefault(),
-          )
-          button.addEventListener('click', (event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            setLevel(level)
-          })
-          return button
-        })
-        options.append(...levelButtons)
-        menu.append(trigger, options)
-        editorWrapper.append(contentDOM, menu)
-        contentWrapper.append(editorWrapper)
-        if (dropzoneHost) dom.append(dropzoneHost.dom)
-        dom.append(contentWrapper)
-        if (draftHost) dom.append(draftHost.dom)
-        if (caretHost) dom.append(caretHost.dom)
+        let menu: HTMLDivElement | null = null
+        let trigger: HTMLButtonElement | null = null
+        let levelButtons: HTMLButtonElement[] = []
 
         const setLevel = (level: number): void => {
           const position = getPos?.()
@@ -184,6 +149,51 @@ export function createFlowSectionNode<Context>(
           })
           editor.view.dispatch(transaction)
         }
+
+        const ensureHeadingMenu = (): HTMLDivElement => {
+          if (menu) return menu
+          menu = document.createElement('div')
+          menu.className = 'heading-level-menu'
+          menu.contentEditable = 'false'
+          menu.style.userSelect = 'none'
+          trigger = document.createElement('button')
+          trigger.type = 'button'
+          trigger.className = 'heading-level-trigger'
+          trigger.setAttribute('aria-haspopup', 'menu')
+          const options = document.createElement('div')
+          options.className = 'heading-level-options'
+          options.setAttribute('role', 'menu')
+          options.setAttribute('aria-label', 'Heading level')
+          levelButtons = OFFERED_HEADING_LEVELS.map((level) => {
+            const button = document.createElement('button')
+            button.type = 'button'
+            button.dataset.level = String(level)
+            button.setAttribute('role', 'menuitemradio')
+            button.textContent = `H${level}`
+            button.title = `Heading ${level}`
+            button.setAttribute('aria-label', `Heading ${level}`)
+            button.addEventListener('mousedown', (event) =>
+              event.preventDefault(),
+            )
+            button.addEventListener('click', (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              setLevel(level)
+            })
+            return button
+          })
+          options.append(...levelButtons)
+          menu.append(trigger, options)
+          editorWrapper.append(menu)
+          return menu
+        }
+
+        editorWrapper.append(contentDOM)
+        contentWrapper.append(editorWrapper)
+        if (dropzoneHost) dom.append(dropzoneHost.dom)
+        dom.append(contentWrapper)
+        if (draftHost) dom.append(draftHost.dom)
+        if (caretHost) dom.append(caretHost.dom)
 
         const render = (next: typeof node): void => {
           current = next
@@ -208,11 +218,14 @@ export function createFlowSectionNode<Context>(
           contentDOM.className =
             kind === 'heading' ? 'heading-input' : 'rich-text-section'
           if (kind === 'heading') {
+            const headingMenu = ensureHeadingMenu()
             dom.dataset.headingLevel = String(level)
             contentDOM.dataset.headingLevel = String(level)
-            trigger.textContent = `H${level}`
-            trigger.title = 'Heading level'
-            trigger.setAttribute('aria-label', `Heading level: H${level}`)
+            if (trigger) {
+              trigger.textContent = `H${level}`
+              trigger.title = 'Heading level'
+              trigger.setAttribute('aria-label', `Heading level: H${level}`)
+            }
             for (const button of levelButtons) {
               const buttonLevel = Number(button.dataset.level)
               button.classList.toggle('active', buttonLevel === level)
@@ -221,11 +234,12 @@ export function createFlowSectionNode<Context>(
                 buttonLevel === level ? 'true' : 'false',
               )
             }
+            headingMenu.hidden = !editor.isEditable
           } else {
             delete dom.dataset.headingLevel
             delete contentDOM.dataset.headingLevel
+            if (menu) menu.hidden = true
           }
-          menu.hidden = kind !== 'heading' || !editor.isEditable
         }
 
         render(node)
@@ -234,7 +248,7 @@ export function createFlowSectionNode<Context>(
           contentDOM,
           stopEvent: (event) =>
             event.target instanceof globalThis.Node &&
-            (menu.contains(event.target) ||
+            (menu?.contains(event.target) === true ||
               dropzoneHost?.dom.contains(event.target) === true ||
               draftHost?.dom.contains(event.target) === true ||
               caretHost?.dom.contains(event.target) === true),

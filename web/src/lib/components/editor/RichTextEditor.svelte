@@ -118,7 +118,6 @@
     SectionWidgetNode,
     type SerializedFlowSection,
     sectionIdAt,
-    serializeFlowSections,
   } from "@/lib/editor/virtualSections";
   import { revealRectInView } from "@/lib/navigation/caretScroll";
   import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
@@ -493,6 +492,11 @@
     historyRedoDepth = redoNow;
   }
 
+  const sectionReferencesCache = new WeakMap<
+    object,
+    { references: PageReference[]; key: string }
+  >();
+
   function reportReferences(): void {
     if (!editor || !onreferenceschange) return;
     if (flowMode) {
@@ -506,14 +510,21 @@
         }
         const id = String(section.attrs.id ?? "");
         if (id === "") return;
-        const references =
-          section.type.name === SECTION_NODE && section.attrs.kind !== "heading"
-            ? extractReferencesFromNode(section)
-            : [];
-        const key = references.length === 0 ? "[]" : JSON.stringify(references);
-        next.set(id, key);
-        if (lastSectionReferenceKeys.get(id) !== key) {
-          onreferenceschange(references, id);
+        let cached = sectionReferencesCache.get(section);
+        if (!cached) {
+          const references =
+            section.type.name === SECTION_NODE &&
+            section.attrs.kind !== "heading"
+              ? extractReferencesFromNode(section)
+              : [];
+          const key =
+            references.length === 0 ? "[]" : JSON.stringify(references);
+          cached = { references, key };
+          sectionReferencesCache.set(section, cached);
+        }
+        next.set(id, cached.key);
+        if (lastSectionReferenceKeys.get(id) !== cached.key) {
+          onreferenceschange(cached.references, id);
         }
       });
       for (const id of lastSectionReferenceKeys.keys()) {
@@ -1497,7 +1508,7 @@
         pendingExternalValue = null;
         if (!schemaBlocked) {
           if (flowMode) {
-            const sections = flowSync.emitFlowSections();
+            const sections = flowSync.blurFlowSections();
             onFlowBlur?.(sections);
           }
           onblur?.(current.getHTML());
@@ -1764,6 +1775,7 @@
     });
     host.addEventListener("planrs-focus-section", focusSectionListener);
     ready = true;
+    if (flowMode) flowSync.syncHeadingLevelsSignature();
     if (editor) onselectionhandle?.(clipboard.selectionHandle(editor.view));
     reportReferences();
     const collabMeta =
@@ -1836,7 +1848,7 @@
         collaboration?.doc.off("beforeObserverCalls", watchBoundUnit);
       }
       if (writable && flowMode && editor && !schemaBlocked) {
-        onFlowBlur?.(serializeFlowSections(editor.state.doc));
+        onFlowBlur?.(flowSync.blurFlowSections());
       }
       onselectionhandle?.(null);
       pageUndoTimeline.forget(historyOwner);

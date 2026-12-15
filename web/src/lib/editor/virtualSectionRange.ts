@@ -8,6 +8,7 @@ import {
 import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { headingLevel as storedHeadingLevel } from './formatConstraints'
 import {
+  BREAK_NODE,
   HEADING_LEVEL_ATTR,
   HEADING_NODE,
   PARAGRAPH_NODE,
@@ -73,6 +74,72 @@ export interface SerializedFlowSection {
   value: string
   level?: number
   widget?: WidgetSectionKind
+}
+
+export interface FlowSectionStructure {
+  id: string
+  type: FlowSectionKind
+  level?: number
+  widget?: WidgetSectionKind
+  node: ProseMirrorNode
+}
+
+export function flowSectionStructure(
+  doc: ProseMirrorNode,
+): FlowSectionStructure[] {
+  const sections: FlowSectionStructure[] = []
+  doc.forEach((section) => {
+    if (section.type.name === WIDGET_NODE) {
+      const id = String(section.attrs.id ?? '')
+      if (id === '') return
+      sections.push({
+        id,
+        type: 'widget',
+        widget: widgetKind(section.attrs.kind),
+        node: section,
+      })
+      return
+    }
+    if (section.type.name !== SECTION_NODE) return
+    const id = String(section.attrs.id ?? '')
+    if (id === '') return
+    if (section.attrs.kind === 'heading') {
+      sections.push({
+        id,
+        type: 'heading',
+        level: sectionHeadingLevel(section),
+        node: section,
+      })
+      return
+    }
+    sections.push({
+      id,
+      type: 'text',
+      node: section,
+    })
+  })
+  return sections
+}
+
+export function isPmFlowSectionEmpty(section: ProseMirrorNode): boolean {
+  if (section.type.name === WIDGET_NODE) return false
+  if (section.attrs.kind === 'heading') {
+    return section.textBetween(0, section.content.size, ' ').trim() === ''
+  }
+  let empty = true
+  section.descendants((node) => {
+    if (!empty) return false
+    if (node.isText) {
+      if ((node.text ?? '').trim() !== '') empty = false
+      return false
+    }
+    if (node.isLeaf) {
+      if (node.type.name !== BREAK_NODE) empty = false
+      return false
+    }
+    return true
+  })
+  return empty
 }
 
 function textSectionContent(value: string, extensions: Extensions): unknown[] {
