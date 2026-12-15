@@ -243,19 +243,26 @@ fn finalize_entry_size(entry: &mut Entry, applied: &Applied, limit: usize) -> Re
     let known = entry
         .state_bytes
         .or_else(|| entry.encoded.as_ref().map(|encoded| encoded.len()));
-    let measure = |entry: &Entry| entry.document.encode_state().len();
-    let mut size = known.map_or_else(
-        || measure(entry),
-        |before| before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH)),
-    );
+    let mut encoded_now: Option<Vec<u8>> = None;
+    let mut size = match known {
+        Some(before) => before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH)),
+        None => {
+            let bytes = entry.document.encode_state();
+            let len = bytes.len();
+            encoded_now = Some(bytes);
+            len
+        }
+    };
     if known.is_some() && size > limit {
-        size = measure(entry);
+        let bytes = entry.document.encode_state();
+        size = bytes.len();
+        encoded_now = Some(bytes);
     }
     if size > limit {
         return Err(RepositoryError::DocumentTooLarge);
     }
     entry.state_bytes = Some(size);
-    entry.encoded = None;
+    entry.encoded = encoded_now.map(Into::into);
     Ok(())
 }
 fn apply_client_update_on_entry(
@@ -269,9 +276,10 @@ fn apply_client_update_on_entry(
         Ok(decoded) => decoded,
         Err(error) => return (Some(entry), Err(error)),
     };
+    let known = entry.document.state_vector();
     if let Err(error) = entry
         .document
-        .check_update(&decoded)
+        .check_update_with_state_vector(&decoded, &known)
         .map_err(RepositoryError::from_update_error)
     {
         return (Some(entry), Err(error));
@@ -280,7 +288,7 @@ fn apply_client_update_on_entry(
         &entry.clients,
         decoded.clients(),
         Some(actor_id),
-        entry.document.held_clocks(),
+        |client| known.get(&yrs::block::ClientID::new(client)),
     ) {
         Ok(clients) => clients
             .into_iter()
@@ -293,7 +301,7 @@ fn apply_client_update_on_entry(
         .then(|| index_folder_snapshot(&entry.document));
     let before_notifications =
         (!entry.is_workspace_index).then(|| entry.document.notification_snapshot());
-    let applied = match apply(&mut entry.document, decoded) {
+    let applied = match apply_checked(&mut entry.document, decoded) {
         Ok(Some(applied)) => applied,
         Ok(None) => return (Some(entry), Ok(None)),
         Err(error) => return (None, Err(error)),
@@ -319,9 +327,12 @@ fn apply_client_update_on_entry(
     }
     (Some(entry), Ok(Some((applied, claims))))
 }
-fn apply(document: &mut CrdtDocument, update: ClientUpdate) -> RepositoryResult<Option<Applied>> {
+fn apply_checked(
+    document: &mut CrdtDocument,
+    update: ClientUpdate,
+) -> RepositoryResult<Option<Applied>> {
     let Some(delta) = document
-        .apply_update_and_encode_delta(update)
+        .apply_checked_update_and_encode_delta(update)
         .map_err(RepositoryError::from_update_error)?
     else {
         return Ok(None);
@@ -484,6 +495,7 @@ fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
         .encoded
         .get_or_insert_with(|| entry.document.encode_state().into())
         .clone();
+    entry.state_bytes.get_or_insert(state.len());
     LoadedDocument::new(state, entry.last_event_id, entry.document.declared_page())
 }
 

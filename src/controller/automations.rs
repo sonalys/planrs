@@ -46,6 +46,8 @@ pub(super) const PLUGINS_OFF: &str = "plugins are turned off on this server";
 pub(super) const PAGE_CHANGED: &str = "the page changed while a command was being made";
 pub(super) const ABORTED_BY_NEWER_RUN: &str = "Aborted by a newer run";
 
+type LaneKey = (DocumentId, String);
+
 #[derive(Default)]
 struct AutomationLane {
     serial: AsyncMutex<()>,
@@ -54,7 +56,29 @@ struct AutomationLane {
 }
 #[derive(Default)]
 pub(super) struct AutomationRunCoordinator {
-    lanes: StdMutex<HashMap<(DocumentId, String), Arc<AutomationLane>>>,
+    lanes: Arc<StdMutex<HashMap<LaneKey, Arc<AutomationLane>>>>,
+}
+
+struct LaneLease {
+    lanes: Arc<StdMutex<HashMap<LaneKey, Arc<AutomationLane>>>>,
+    key: LaneKey,
+    lane: Arc<AutomationLane>,
+}
+
+impl Drop for LaneLease {
+    fn drop(&mut self) {
+        let mut lanes = self
+            .lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if lanes
+            .get(&self.key)
+            .is_some_and(|stored| Arc::ptr_eq(stored, &self.lane))
+            && Arc::strong_count(&self.lane) == 2
+        {
+            lanes.remove(&self.key);
+        }
+    }
 }
 
 struct AbortSlotGuard {
@@ -79,15 +103,31 @@ impl Drop for AbortSlotGuard {
 }
 
 impl AutomationRunCoordinator {
-    fn lane(&self, document_id: DocumentId, automation_id: &str) -> Arc<AutomationLane> {
-        let mut lanes = self
-            .lanes
+    fn acquire_lane(&self, document_id: DocumentId, automation_id: &str) -> LaneLease {
+        let key = (document_id, automation_id.to_owned());
+        let lane = {
+            let mut lanes = self
+                .lanes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            lanes
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(AutomationLane::default()))
+                .clone()
+        };
+        LaneLease {
+            lanes: Arc::clone(&self.lanes),
+            key,
+            lane,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn lane_count(&self) -> usize {
+        self.lanes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        lanes
-            .entry((document_id, automation_id.to_owned()))
-            .or_insert_with(|| Arc::new(AutomationLane::default()))
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     fn begin_abortable(lane: &Arc<AutomationLane>) -> (watch::Receiver<bool>, AbortSlotGuard) {
@@ -328,17 +368,60 @@ pub(super) async fn run_one(
         now,
         catalog,
         None,
+        None,
         &authorized,
     )
     .await
 }
 
+struct AutomationDirectory {
+    user_names: BTreeMap<String, String>,
+    group_members: BTreeMap<String, Vec<String>>,
+}
+
+async fn load_automation_directory(state: &AppState) -> Option<AutomationDirectory> {
+    state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await
+        .ok()
+        .map(|users| {
+            let mut user_names = BTreeMap::new();
+            let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for user in users {
+                let user_id = user.id.to_string();
+                user_names.insert(user_id.clone(), user.username);
+                group_members
+                    .entry(crate::auth::MEMBER_GROUP.to_string())
+                    .or_default()
+                    .push(user_id.clone());
+                for group in user.groups {
+                    group_members
+                        .entry(group)
+                        .or_default()
+                        .push(user_id.clone());
+                }
+            }
+            for members in group_members.values_mut() {
+                members.sort();
+                members.dedup();
+            }
+            AutomationDirectory {
+                user_names,
+                group_members,
+            }
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_one_cancellable(
     state: &AppState,
     due: &DueAutomation,
     trigger: RunTrigger<'_>,
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
+    directory: Option<&AutomationDirectory>,
     mut cancel: Option<watch::Receiver<bool>>,
     authorized: &AtomicBool,
 ) -> Option<(AutomationRun, bool)> {
@@ -430,29 +513,12 @@ async fn run_one_cancellable(
     }
     let ext_props_ref = (!external_properties.is_empty()).then_some(&external_properties);
     let mut answers = PluginAnswers::new();
-    if let Ok(users) = state.dependencies.user_repository.list_users().await {
-        let mut user_names = BTreeMap::new();
-        let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for user in users {
-            let user_id = user.id.to_string();
-            user_names.insert(user_id.clone(), user.username);
-            group_members
-                .entry(crate::auth::MEMBER_GROUP.to_string())
-                .or_default()
-                .push(user_id.clone());
-            for group in user.groups {
-                group_members
-                    .entry(group)
-                    .or_default()
-                    .push(user_id.clone());
-            }
-        }
-        for members in group_members.values_mut() {
-            members.sort();
-            members.dedup();
-        }
-        answers.set_user_names(user_names);
-        answers.set_group_members(group_members);
+    if let Some(directory) = directory {
+        answers.set_user_names(directory.user_names.clone());
+        answers.set_group_members(directory.group_members.clone());
+    } else if let Some(directory) = load_automation_directory(state).await {
+        answers.set_user_names(directory.user_names);
+        answers.set_group_members(directory.group_members);
     }
     let mut commands: Vec<(Part, PluginCall)> = Vec::new();
     for _ in 0..=MAX_PLUGIN_CALLS {
@@ -676,17 +742,18 @@ async fn run_and_record(
     trigger: RunTrigger<'_>,
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
+    directory: Option<&AutomationDirectory>,
 ) -> Option<(bool, bool)> {
-    let lane = state
+    let lane_lease = state
         .automation_runs
-        .lane(due.document_id, &due.automation_id);
+        .acquire_lane(due.document_id, &due.automation_id);
     let _serial_guard = match due.concurrency {
-        ConcurrencyPolicy::Single => Some(lane.serial.lock().await),
+        ConcurrencyPolicy::Single => Some(lane_lease.lane.serial.lock().await),
         ConcurrencyPolicy::Parallel | ConcurrencyPolicy::AbortPrevious => None,
     };
     let (cancel, _abort_guard) = match due.concurrency {
         ConcurrencyPolicy::AbortPrevious => {
-            let (rx, guard) = AutomationRunCoordinator::begin_abortable(&lane);
+            let (rx, guard) = AutomationRunCoordinator::begin_abortable(&lane_lease.lane);
             (Some(rx), Some(guard))
         }
         ConcurrencyPolicy::Single | ConcurrencyPolicy::Parallel => (None, None),
@@ -700,6 +767,7 @@ async fn run_and_record(
         trigger,
         now,
         catalog,
+        directory,
         cancel,
         &authorized,
     ))
@@ -812,9 +880,24 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
         claimed: due.len() + trigger_work.len(),
         ..Ticked::default()
     };
+    let directory = if due.is_empty() && trigger_work.is_empty() {
+        None
+    } else {
+        load_automation_directory(state).await
+    };
     let catalog = catalog.as_ref();
+    let directory_ref = directory.as_ref();
     let mut runs = stream::iter(due)
-        .map(|due| run_and_record(state, due, RunTrigger::Schedule, now, catalog))
+        .map(|due| {
+            run_and_record(
+                state,
+                due,
+                RunTrigger::Schedule,
+                now,
+                catalog,
+                directory_ref,
+            )
+        })
         .buffer_unordered(CONCURRENT_RUNS);
     while let Some(ran) = runs.next().await {
         if let Some((stored, failed)) = ran {
@@ -837,6 +920,7 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
                 },
                 now,
                 catalog,
+                directory_ref,
             )
             .await
         })
@@ -888,7 +972,9 @@ pub(super) async fn dispatch_plugin_trigger_now(
         return ticked;
     }
     let catalog = tick_catalog(state).await;
+    let directory = load_automation_directory(state).await;
     let catalog = catalog.as_ref();
+    let directory_ref = directory.as_ref();
     let mut runs = stream::iter(subscribed)
         .map(|item| {
             run_and_record(
@@ -902,6 +988,7 @@ pub(super) async fn dispatch_plugin_trigger_now(
                 },
                 now,
                 catalog,
+                directory_ref,
             )
         })
         .buffer_unordered(CONCURRENT_RUNS);
@@ -948,6 +1035,7 @@ async fn dispatch_plugin_trigger(
     }
     let now = Utc::now();
     let catalog = tick_catalog(&state).await;
+    let directory = load_automation_directory(&state).await.map(Arc::new);
     let payload = Arc::new(event.payload);
     let inputs_json = Arc::new(event.inputs_json);
     let trigger_name = Arc::new(event.trigger);
@@ -956,6 +1044,7 @@ async fn dispatch_plugin_trigger(
         .for_each_concurrent(CONCURRENT_RUNS, |item| {
             let state = Arc::clone(&state);
             let catalog = Arc::clone(&catalog);
+            let directory = directory.clone();
             let semaphore = Arc::clone(&semaphore);
             let installation_id_arc = Arc::clone(&installation_id_arc);
             let trigger_name = Arc::clone(&trigger_name);
@@ -983,6 +1072,7 @@ async fn dispatch_plugin_trigger(
                     },
                     now,
                     catalog.as_ref(),
+                    directory.as_deref(),
                 )
                 .await
                 {
@@ -1110,9 +1200,30 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                             Vec::new()
                         }
                     };
+                    let due_triggers = match state
+                        .dependencies
+                        .document_repository
+                        .claim_due_triggers(now, MAX_RUNS_PER_TICK)
+                        .await
+                    {
+                        Ok(due) => due,
+                        Err(error) => {
+                            tracing::error!(
+                                error = &error as &dyn std::error::Error,
+                                "Failed to claim due triggers"
+                            );
+                            Vec::new()
+                        }
+                    };
+                    let directory = if due.is_empty() && due_triggers.is_empty() {
+                        None
+                    } else {
+                        load_automation_directory(&state).await.map(Arc::new)
+                    };
                     for item in due {
                         let state = Arc::clone(&state);
                         let catalog = Arc::clone(&catalog);
+                        let directory = directory.clone();
                         let semaphore = Arc::clone(&semaphore);
                         let span = tracing::debug_span!(
                             "automations.run",
@@ -1130,6 +1241,7 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                                     RunTrigger::Schedule,
                                     now,
                                     catalog.as_ref(),
+                                    directory.as_deref(),
                                 )
                                 .await
                                 {
@@ -1139,21 +1251,6 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                             .instrument(span),
                         );
                     }
-                    let due_triggers = match state
-                        .dependencies
-                        .document_repository
-                        .claim_due_triggers(now, MAX_RUNS_PER_TICK)
-                        .await
-                    {
-                        Ok(due) => due,
-                        Err(error) => {
-                            tracing::error!(
-                                error = &error as &dyn std::error::Error,
-                                "Failed to claim due triggers"
-                            );
-                            Vec::new()
-                        }
-                    };
                     for item in due_triggers {
                         if item.notification.is_some() {
                             let state = Arc::clone(&state);
@@ -1177,6 +1274,7 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                         for due_auto in item.automations {
                             let state = Arc::clone(&state);
                             let catalog = Arc::clone(&catalog);
+                            let directory = directory.clone();
                             let semaphore = Arc::clone(&semaphore);
                             let meta = Arc::clone(&shared);
                             let span = tracing::debug_span!(
@@ -1204,6 +1302,7 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                                         },
                                         now,
                                         catalog.as_ref(),
+                                        directory.as_deref(),
                                     )
                                     .await
                                     {
@@ -1302,4 +1401,24 @@ pub(super) async fn document_automations_for_principal(
         }
     }
     Ok(automations)
+}
+
+#[cfg(test)]
+mod coordinator_tests {
+    use super::*;
+
+    #[test]
+    fn idle_lanes_are_evicted_when_all_leases_drop() {
+        let coordinator = AutomationRunCoordinator::default();
+        let doc = DocumentId::new();
+        assert_eq!(coordinator.lane_count(), 0);
+        let first = coordinator.acquire_lane(doc, "a1");
+        let second = coordinator.acquire_lane(doc, "a1");
+        assert!(Arc::ptr_eq(&first.lane, &second.lane));
+        assert_eq!(coordinator.lane_count(), 1);
+        drop(first);
+        assert_eq!(coordinator.lane_count(), 1);
+        drop(second);
+        assert_eq!(coordinator.lane_count(), 0);
+    }
 }

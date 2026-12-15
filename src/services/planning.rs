@@ -343,15 +343,19 @@ pub fn plan_batch_document_with_schemas(
     if let Some(update) = &entry.update {
         let decoded =
             crate::crdt::decode_update(update).map_err(|error| invalid(error.to_string()))?;
+        let known = document.state_vector();
+        document
+            .check_update_with_state_vector(&decoded, &known)
+            .map_err(|error| invalid(error.to_string()))?;
         let claims = claim_clients(
             &planned.clients,
             decoded.clients(),
             Some(actor_id),
-            document.held_clocks(),
+            |client| known.get(&yrs::block::ClientID::new(client)),
         )
         .map_err(|error| invalid(error.to_string()))?;
         if let Some(delta) = document
-            .apply_update_and_encode_delta(decoded)
+            .apply_checked_update_and_encode_delta(decoded)
             .map_err(|error| invalid(error.to_string()))?
         {
             planned.events.push((actor_id, delta));

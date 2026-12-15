@@ -224,28 +224,50 @@ impl CrdtDocument {
     }
     #[cfg(feature = "server")]
     pub fn check_update(&self, update: &ClientUpdate) -> Result<(), CrdtError> {
-        self.check_type_places(&update.type_anchors)?;
         let known = self.state_vector();
+        self.check_update_with_state_vector(update, &known)
+    }
+    #[cfg(feature = "server")]
+    pub fn check_update_with_state_vector(
+        &self,
+        update: &ClientUpdate,
+        known: &StateVector,
+    ) -> Result<(), CrdtError> {
+        self.check_type_places(&update.type_anchors)?;
+        let need_reached = !update.delete_set().is_empty();
         let mut reached: BTreeMap<u64, u32> = BTreeMap::new();
         for (client, ranges) in update.insertions(true).iter() {
-            let mut ranges = ranges.iter().cloned().collect::<Vec<_>>();
-            ranges.sort_unstable_by_key(|range| range.start);
             let mut clock = known.get(client);
-            for range in ranges {
-                if range.start > clock {
+            if ranges.len() <= 1 {
+                for range in ranges.iter() {
+                    if range.start > clock {
+                        return Err(CrdtError::MissingPredecessors);
+                    }
+                    clock = clock.max(range.end);
+                }
+            } else {
+                let mut sorted = ranges.iter().cloned().collect::<Vec<_>>();
+                sorted.sort_unstable_by_key(|range| range.start);
+                for range in sorted {
+                    if range.start > clock {
+                        return Err(CrdtError::MissingPredecessors);
+                    }
+                    clock = clock.max(range.end);
+                }
+            }
+            if need_reached {
+                reached.insert(client.get(), clock);
+            }
+        }
+        if need_reached {
+            for (client, ranges) in update.delete_set().iter() {
+                let clock = reached
+                    .get(&client.get())
+                    .copied()
+                    .unwrap_or_else(|| known.get(client));
+                if ranges.iter().any(|range| range.end > clock) {
                     return Err(CrdtError::MissingPredecessors);
                 }
-                clock = clock.max(range.end);
-            }
-            reached.insert(client.get(), clock);
-        }
-        for (client, ranges) in update.delete_set().iter() {
-            let clock = reached
-                .get(&client.get())
-                .copied()
-                .unwrap_or_else(|| known.get(client));
-            if ranges.iter().any(|range| range.end > clock) {
-                return Err(CrdtError::MissingPredecessors);
             }
         }
         Ok(())
@@ -282,6 +304,15 @@ impl CrdtDocument {
         &mut self,
         update: ClientUpdate,
     ) -> Result<Option<Vec<u8>>, CrdtError> {
+        self.check_update(&update)?;
+        self.apply_checked_update_and_encode_delta(update)
+    }
+    #[cfg(feature = "server")]
+    #[tracing::instrument(name = "crdt.apply_checked_update_delta", skip_all)]
+    pub fn apply_checked_update_and_encode_delta(
+        &mut self,
+        update: ClientUpdate,
+    ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
         self.properties_changed.store(false, Ordering::Relaxed);
         self.references_changed.store(false, Ordering::Relaxed);
@@ -290,7 +321,6 @@ impl CrdtDocument {
         self.automations_changed.store(false, Ordering::Relaxed);
         self.page_blocks_changed.store(false, Ordering::Relaxed);
         self.traces_changed.store(false, Ordering::Relaxed);
-        self.check_update(&update)?;
         let before_shape = self.shape_snapshot_arc()?;
         self.structure_changed.store(false, Ordering::Relaxed);
         lock(&self.structure_dirty).clear();
