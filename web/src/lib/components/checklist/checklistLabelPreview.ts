@@ -56,7 +56,11 @@ import {
   REDACTED_REASON,
   REDACTED_REFERENCE,
 } from '@/lib/models/page/references'
-import type { MentionUser } from '@/lib/models/workspace/users'
+import {
+  groupNameFromMentionId,
+  isSelfOrMemberGroupMention,
+  type MentionUser,
+} from '@/lib/models/workspace/users'
 
 const HASHED_MARK = /(.*)(--[a-zA-Z0-9+/=]{8})$/
 const SAFE_COLOR = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24}|(rgb|hsl)a?\([0-9.,%\s/]+\))$/
@@ -141,6 +145,7 @@ function renderDeltaText(
 
 interface PassiveLabelRenderOptions {
   users: readonly MentionUser[]
+  currentUser?: MentionUser | null
   referenceValues: Record<string, string>
   placeholder: string
   editable: boolean
@@ -159,10 +164,23 @@ function renderInlineChild(
     const userId = typeof rawUser === 'string' ? rawUser : ''
     const rawLabel = node.getAttribute('label')
     const storedLabel = typeof rawLabel === 'string' ? rawLabel : ''
-    const live = options.users.find((user) => user.id === userId)?.username
+    const groupName = groupNameFromMentionId(userId)
+    const isSelf = isSelfOrMemberGroupMention(
+      userId,
+      options.currentUser ?? null,
+      options.users,
+    )
+    const live = groupName
+      ? groupName
+      : options.users.find((user) => user.id === userId)?.username
     const display = live || storedLabel || 'user'
+    const classes = [
+      'user-mention',
+      ...(groupName ? ['group-mention'] : []),
+      ...(isSelf ? ['user-mention-self'] : []),
+    ].join(' ')
     const idAttr = userId ? ` data-user-id="${escapeHtml(userId)}"` : ''
-    return `<span${idAttr} class="user-mention">@${escapeHtml(display)}</span>`
+    return `<span${idAttr} class="${classes}">@${escapeHtml(display)}</span>`
   }
   if (name === REF_NODE) {
     const rawDoc = node.getAttribute(REF_DOC_ATTR)

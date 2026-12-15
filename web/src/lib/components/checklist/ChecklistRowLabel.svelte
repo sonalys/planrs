@@ -13,6 +13,11 @@
   import type { RichTextSelectionHandle } from "@/lib/editor/richTextSelection";
   import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
   import type RichTextEditorComponent from "@/lib/components/editor/RichTextEditor.svelte";
+  import GroupMentionPopover from "@/lib/components/editor/GroupMentionPopover.svelte";
+  import {
+    groupMentionMembers,
+    groupNameFromMentionId,
+  } from "@/lib/models/workspace/users";
   import {
     captureContainerSelection,
     createPassiveSelectionHandle,
@@ -128,10 +133,27 @@
     void labelContentVersion;
     return renderPassiveLabelHtml(labelDoc, item.label, {
       users: row.config.users ?? [],
+      currentUser: row.config.currentUser ?? null,
       referenceValues: row.referenceValues ?? {},
       placeholder: row.config.labelName,
       editable: canEdit,
     });
+  });
+
+  let activeGroupMention = $state<{
+    name: string;
+    anchor: HTMLElement;
+  } | null>(null);
+  const activeGroupMembers = $derived(
+    activeGroupMention
+      ? groupMentionMembers(activeGroupMention.name, row.config.users ?? [])
+      : [],
+  );
+
+  $effect(() => {
+    if (shouldMountEditor && activeGroupMention) {
+      activeGroupMention = null;
+    }
   });
 
   $effect.pre(() => {
@@ -191,7 +213,10 @@
       el,
       activateAndGetHandle,
       (userId, label) =>
-        users.find((user) => user.id === userId)?.username || label || "user",
+        groupNameFromMentionId(userId) ||
+        users.find((user) => user.id === userId)?.username ||
+        label ||
+        "user",
     );
     untrack(() => onRegisterSelectionHandle(key, handle));
     return () => {
@@ -262,11 +287,29 @@
     }
     const mention = target.closest("[data-user-id]");
     if (mention && !event.metaKey && !event.ctrlKey) {
-      const userId = mention.getAttribute("data-user-id") ?? "";
-      if (isUserId(userId)) {
+      const rawMentionId = mention.getAttribute("data-user-id") ?? "";
+      const groupName = groupNameFromMentionId(rawMentionId);
+      if (groupName) {
         event.preventDefault();
         event.stopPropagation();
-        row.config.openUser(userId);
+        if (
+          activeGroupMention &&
+          activeGroupMention.anchor === mention &&
+          activeGroupMention.name === groupName
+        ) {
+          activeGroupMention = null;
+        } else {
+          activeGroupMention = {
+            name: groupName,
+            anchor: mention as HTMLElement,
+          };
+        }
+        return;
+      }
+      if (isUserId(rawMentionId)) {
+        event.preventDefault();
+        event.stopPropagation();
+        row.config.openUser(rawMentionId);
         return;
       }
     }
@@ -346,6 +389,7 @@
             ariaLabel={row.config.labelName}
             referenceOptions={row.config.linkOptions}
             users={row.config.users}
+            groups={row.config.groups}
             currentUser={row.config.currentUser}
             referenceValueResolver={row.config.resolveReferenceValue}
             referencePropertyValueResolver={row.config
@@ -379,5 +423,17 @@
     {/key}
   {:else}
     <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+  {/if}
+  {#if activeGroupMention}
+    <GroupMentionPopover
+      groupName={activeGroupMention.name}
+      members={activeGroupMembers}
+      currentUserId={row.config.currentUser?.id ?? null}
+      anchor={activeGroupMention.anchor}
+      onOpenUser={row.config.openUser}
+      onClose={() => {
+        activeGroupMention = null;
+      }}
+    />
   {/if}
 </div>

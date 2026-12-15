@@ -177,7 +177,7 @@ export function createChecklistDomPool(
   let draftKey: string | null = null
   const warmRowKeys: string[] = []
   let pointerDownKey: string | null = null
-  let pointerDownInteractive = false
+  let pointerDownInteractive: 'link' | 'pill' | null = null
   let remoteActiveSections: ReadonlySet<string> = new Set()
 
   function evictWarmRows(): void {
@@ -256,7 +256,7 @@ export function createChecklistDomPool(
     const found = eventRowContent(event)
     if (!found) {
       pointerDownKey = null
-      pointerDownInteractive = false
+      pointerDownInteractive = null
       return
     }
     const state = rowStates.get(found.key)
@@ -269,12 +269,14 @@ export function createChecklistDomPool(
           : target instanceof Node
             ? target.parentElement
             : null
-      pointerDownInteractive = Boolean(
-        element?.closest('a[href], [data-doc-ref], [data-user-id]'),
-      )
+      pointerDownInteractive = element?.closest('[data-doc-ref], [data-user-id]')
+        ? 'pill'
+        : element?.closest('a[href]')
+          ? 'link'
+          : null
     } else {
       pointerDownKey = null
-      pointerDownInteractive = false
+      pointerDownInteractive = null
     }
   }
 
@@ -282,7 +284,7 @@ export function createChecklistDomPool(
     const key = pointerDownKey
     const interactive = pointerDownInteractive
     pointerDownKey = null
-    pointerDownInteractive = false
+    pointerDownInteractive = null
     if (!key) return
     const state = rowStates.get(key)
     if (!state || state.active || state.remoteActive || !itemEditable(state.item)) {
@@ -322,7 +324,8 @@ export function createChecklistDomPool(
       selection?.anchorNode && contentEl.contains(selection.anchorNode),
     )
     if (activeInside || selectionInside) {
-      if (interactive) {
+      if (interactive === 'pill') return
+      if (interactive === 'link') {
         setTimeout(() => {
           if (!contentEl.isConnected) return
           const latest = rowStates.get(key)
