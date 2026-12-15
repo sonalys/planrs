@@ -269,6 +269,12 @@ async function seededIndexState(): Promise<Uint8Array> {
   }
 }
 
+function disposeIndexDocument(): void {
+  const previous = indexDocument
+  indexDocument = null
+  if (previous && typeof previous.free === 'function') previous.free()
+}
+
 export async function connectIndex(id: DocumentId): Promise<void> {
   if (workspaceIndexState.indexResolveTimer) {
     clearTimeout(workspaceIndexState.indexResolveTimer)
@@ -276,7 +282,7 @@ export async function connectIndex(id: DocumentId): Promise<void> {
   }
   workspaceIndexState.indexSocket?.close()
   workspaceIndexState.indexSocket = null
-  indexDocument = null
+  disposeIndexDocument()
   workspaceIndexState.indexSnapshot = null
   workspaceIndexState.indexReady = false
   workspaceIndexState.indexError = ''
@@ -323,14 +329,17 @@ export async function connectIndex(id: DocumentId): Promise<void> {
           !indexDocument
         )
           return
+        const document = new WasmCrdtDocument()
         try {
-          const document = new WasmCrdtDocument()
           document.loadSnapshot(state)
-          indexDocument = document
-          if (refreshIndexSnapshot()) scheduleResolveTree()
         } catch (error) {
+          if (typeof document.free === 'function') document.free()
           workspaceIndexState.indexError = errorText(error)
+          return
         }
+        disposeIndexDocument()
+        indexDocument = document
+        if (refreshIndexSnapshot()) scheduleResolveTree()
       },
     },
   )
@@ -341,7 +350,13 @@ export async function connectIndex(id: DocumentId): Promise<void> {
     const initial = await metadataSocket.waitForInitial(30_000)
     if (workspaceIndexState.indexSocket !== metadataSocket) return
     const document = new WasmCrdtDocument()
-    document.loadSnapshot(initial)
+    try {
+      document.loadSnapshot(initial)
+    } catch (error) {
+      if (typeof document.free === 'function') document.free()
+      throw error
+    }
+    disposeIndexDocument()
     indexDocument = document
     refreshIndexSnapshot()
     await resolvePageTree(true)

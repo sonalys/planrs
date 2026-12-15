@@ -153,23 +153,70 @@ export function installDevTelemetry(): void {
   let pendingLogs: unknown[] = []
   let spanCtrl: AbortController | null = null
   let logCtrl: AbortController | null = null
+  let spanResult: FetchLaterResult | null = null
+  let logResult: FetchLaterResult | null = null
+  let spanSentCount = 0
+  let logSentCount = 0
+  let spanCleanupTimer: ReturnType<typeof setTimeout> | null = null
+  let logCleanupTimer: ReturnType<typeof setTimeout> | null = null
 
-  const queueSpans = (): void => {
-    if (pendingSpans.length === 0) return
-    if (spanCtrl) spanCtrl.abort()
-    spanCtrl = new AbortController()
-    const payload = JSON.stringify({
+  const dropActivatedSpans = (): void => {
+    if (!spanResult?.activated) return
+    pendingSpans = pendingSpans.slice(spanSentCount)
+    spanSentCount = 0
+    spanResult = null
+    spanCtrl = null
+  }
+
+  const dropActivatedLogs = (): void => {
+    if (!logResult?.activated) return
+    pendingLogs = pendingLogs.slice(logSentCount)
+    logSentCount = 0
+    logResult = null
+    logCtrl = null
+  }
+
+  const serializeSpans = (spans: unknown[]): string =>
+    JSON.stringify({
       resourceSpans: [
         {
           resource: { attributes: otlpAttrs({ 'service.name': 'planrs-web' }) },
-          scopeSpans: [{ scope: { name: 'planrs-web' }, spans: pendingSpans }],
+          scopeSpans: [{ scope: { name: 'planrs-web' }, spans }],
         },
       ],
     })
+
+  const serializeLogs = (logRecords: unknown[]): string =>
+    JSON.stringify({
+      resourceLogs: [
+        {
+          resource: { attributes: otlpAttrs({ 'service.name': 'planrs-web' }) },
+          scopeLogs: [{ scope: { name: 'planrs-web' }, logRecords }],
+        },
+      ],
+    })
+
+  const queueSpans = (): void => {
+    if (spanCleanupTimer !== null) {
+      clearTimeout(spanCleanupTimer)
+      spanCleanupTimer = null
+    }
+    dropActivatedSpans()
+    if (pendingSpans.length === 0) return
+    if (spanCtrl) {
+      spanCtrl.abort()
+      spanCtrl = null
+      spanResult = null
+      spanSentCount = 0
+    }
+    spanCtrl = new AbortController()
+    let payload = serializeSpans(pendingSpans)
     if (payload.length > MAX_PAYLOAD_BYTES) {
       pendingSpans = pendingSpans.slice(-20)
+      payload = serializeSpans(pendingSpans)
     }
     try {
+      const count = pendingSpans.length
       const result = scheduleLater(`${OTEL_BASE}/v1/traces`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -177,35 +224,47 @@ export function installDevTelemetry(): void {
         signal: spanCtrl.signal,
         activateAfter: FLUSH_AFTER_MS,
       })
-      if (result.activated) pendingSpans = []
-      else {
-        setTimeout(() => {
-          if (result.activated) pendingSpans = []
+      spanResult = result
+      spanSentCount = count
+      if (result.activated) {
+        dropActivatedSpans()
+      } else {
+        spanCleanupTimer = setTimeout(() => {
+          spanCleanupTimer = null
+          if (spanResult === result && result.activated) {
+            dropActivatedSpans()
+          }
         }, FLUSH_AFTER_MS + 50)
       }
     } catch {
       pendingSpans = []
+      spanSentCount = 0
+      spanResult = null
+      spanCtrl = null
     }
   }
 
   const queueLogs = (): void => {
+    if (logCleanupTimer !== null) {
+      clearTimeout(logCleanupTimer)
+      logCleanupTimer = null
+    }
+    dropActivatedLogs()
     if (pendingLogs.length === 0) return
-    if (logCtrl) logCtrl.abort()
+    if (logCtrl) {
+      logCtrl.abort()
+      logCtrl = null
+      logResult = null
+      logSentCount = 0
+    }
     logCtrl = new AbortController()
-    const payload = JSON.stringify({
-      resourceLogs: [
-        {
-          resource: { attributes: otlpAttrs({ 'service.name': 'planrs-web' }) },
-          scopeLogs: [
-            { scope: { name: 'planrs-web' }, logRecords: pendingLogs },
-          ],
-        },
-      ],
-    })
+    let payload = serializeLogs(pendingLogs)
     if (payload.length > MAX_PAYLOAD_BYTES) {
       pendingLogs = pendingLogs.slice(-20)
+      payload = serializeLogs(pendingLogs)
     }
     try {
+      const count = pendingLogs.length
       const result = scheduleLater(`${OTEL_BASE}/v1/logs`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -213,20 +272,34 @@ export function installDevTelemetry(): void {
         signal: logCtrl.signal,
         activateAfter: FLUSH_AFTER_MS,
       })
-      if (result.activated) pendingLogs = []
-      else {
-        setTimeout(() => {
-          if (result.activated) pendingLogs = []
+      logResult = result
+      logSentCount = count
+      if (result.activated) {
+        dropActivatedLogs()
+      } else {
+        logCleanupTimer = setTimeout(() => {
+          logCleanupTimer = null
+          if (logResult === result && result.activated) {
+            dropActivatedLogs()
+          }
         }, FLUSH_AFTER_MS + 50)
       }
     } catch {
       pendingLogs = []
+      logSentCount = 0
+      logResult = null
+      logCtrl = null
     }
   }
 
   const pushSpan = (span: unknown): void => {
+    dropActivatedSpans()
     pendingSpans.push(span)
-    if (pendingSpans.length > 64) pendingSpans = pendingSpans.slice(-64)
+    if (pendingSpans.length > 64) {
+      const dropped = pendingSpans.length - 64
+      pendingSpans = pendingSpans.slice(-64)
+      spanSentCount = Math.max(0, spanSentCount - dropped)
+    }
     queueSpans()
   }
 
@@ -237,6 +310,7 @@ export function installDevTelemetry(): void {
     body: string,
     traceId = '',
   ): void => {
+    dropActivatedLogs()
     pendingLogs.push({
       timeUnixNano: nowUnixNano(),
       severityNumber,
@@ -248,7 +322,11 @@ export function installDevTelemetry(): void {
         'planrs.source': 'browser',
       }),
     })
-    if (pendingLogs.length > 64) pendingLogs = pendingLogs.slice(-64)
+    if (pendingLogs.length > 64) {
+      const dropped = pendingLogs.length - 64
+      pendingLogs = pendingLogs.slice(-64)
+      logSentCount = Math.max(0, logSentCount - dropped)
+    }
     queueLogs()
   }
   window.fetch = async (

@@ -358,8 +358,9 @@ function resetPage(
   pageSectionsState.sectionDrafts.value = {}
   pageSectionsState.headingDrafts.value = {}
   const focus = focusedBlock()
+  let nextDocument: WasmCrdtDocument | null = null
   try {
-    const nextDocument = loadedCopy(state, routingState.selectedId ?? '')
+    nextDocument = loadedCopy(state, routingState.selectedId ?? '')
     nextDocument.setActorId?.(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
@@ -370,10 +371,16 @@ function resetPage(
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    pageDocumentState.crdt = nextDocument
+    const previousCrdt = pageDocumentState.crdt
+    const installedDocument = nextDocument
+    pageDocumentState.crdt = installedDocument
+    nextDocument = null
+    if (previousCrdt && previousCrdt !== installedDocument) {
+      if (typeof previousCrdt.free === 'function') previousCrdt.free()
+    }
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
-      Object.entries(propertySchemaVersions(nextDocument)),
+      Object.entries(propertySchemaVersions(installedDocument)),
     )
     if (stale.length > 0) {
       void ensureParentSchemasForPairs(stale).then(() => {
@@ -382,9 +389,12 @@ function resetPage(
     }
     createCollaboration(state, token, pageSocket)
     refreshSnapshot()
-    takeAutomationTracesChanged(nextDocument)
+    takeAutomationTracesChanged(installedDocument)
     pageDocumentState.tracesVersion += 1
   } catch (error) {
+    if (nextDocument && typeof nextDocument.free === 'function') {
+      nextDocument.free()
+    }
     noticesState.editorError = errorText(error)
   }
   pageTitleState.titleEditing =
@@ -579,7 +589,11 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   ) {
     void forgetSyncedDocument(previousId)
   }
+  const previousCrdt = pageDocumentState.crdt
   pageDocumentState.crdt = null
+  if (previousCrdt && typeof previousCrdt.free === 'function') {
+    previousCrdt.free()
+  }
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   pageDocumentState.snapshot = {
@@ -614,13 +628,14 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   pageDocumentState.socket = nextSocket
   nextSocket.connect()
 
+  let nextDocument: WasmCrdtDocument | null = null
   try {
     const loaded = await nextSocket.waitForInitial(30_000)
     if (token !== connectToken) return
     const reset = pendingReset?.token === token ? pendingReset : null
     pendingReset = null
     const initial = reset ? reset.state : loaded
-    const nextDocument = loadedCopy(initial, id)
+    nextDocument = loadedCopy(initial, id)
     const summary = documentSummary(id)
     const deletedAt =
       summary?.deleted_at ?? documentsState.documentDeletedAt[id] ?? null
@@ -637,7 +652,11 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       [id]: { read: readAccess, write: writeAccess },
     }
     cacheJson('pageAccess', accessState.pageAccessCache)
-    if (token !== connectToken) return
+    if (token !== connectToken) {
+      if (typeof nextDocument.free === 'function') nextDocument.free()
+      nextDocument = null
+      return
+    }
     nextDocument.setActorId?.(
       authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
     )
@@ -648,10 +667,16 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    pageDocumentState.crdt = nextDocument
+    const previous = pageDocumentState.crdt
+    const installedDocument = nextDocument
+    pageDocumentState.crdt = installedDocument
+    nextDocument = null
+    if (previous && previous !== installedDocument) {
+      if (typeof previous.free === 'function') previous.free()
+    }
     syncOpenPagePropertySchemaContext()
     const stale = staleSchemaPairs(
-      Object.entries(propertySchemaVersions(nextDocument)),
+      Object.entries(propertySchemaVersions(installedDocument)),
     )
     if (stale.length > 0) {
       await ensureParentSchemasForPairs(stale)
@@ -666,10 +691,13 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       if (early.token === token) handlers.onUpdate(early.update, null)
     }
     refreshSnapshot()
-    takeAutomationTracesChanged(nextDocument)
+    takeAutomationTracesChanged(installedDocument)
     pageDocumentState.tracesVersion += 1
     recordOfflineAccess(id)
   } catch (error) {
+    if (nextDocument && typeof nextDocument.free === 'function') {
+      nextDocument.free()
+    }
     if (token !== connectToken) return
     noticesState.editorError = errorText(error)
   }
@@ -903,7 +931,11 @@ export function closeSelectedPage(): void {
   arrangeState.pageReorderMode = false
   arrangeState.arrangeActiveSection = null
   endChecklistDrag()
+  const closedCrdt = pageDocumentState.crdt
   pageDocumentState.crdt = null
+  if (closedCrdt && typeof closedCrdt.free === 'function') {
+    closedCrdt.free()
+  }
   pageDocumentState.initialLoaded = false
   pageDocumentState.tracesVersion += 1
   documentsState.pageActivity = null

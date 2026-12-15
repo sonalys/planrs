@@ -952,10 +952,22 @@ export function trackPagePropertyReferences() {
   refreshReferenceGraph()
 }
 
+const resolverDisposers = new Map<string, () => void>()
+
+function disposeResolver(key: string): void {
+  const dispose = resolverDisposers.get(key)
+  if (dispose) {
+    resolverDisposers.delete(key)
+    dispose()
+  }
+}
+
 export function stopReferenceResolvers(bumpEpoch = false): void {
   if (bumpEpoch) referenceEpoch += 1
   for (const resolver of referencesState.resolvers.values()) resolver.close()
   referencesState.resolvers.clear()
+  for (const dispose of resolverDisposers.values()) dispose()
+  resolverDisposers.clear()
   referencesState.references = []
 }
 
@@ -1008,6 +1020,7 @@ export function syncReferences(): void {
     if (!found.has(key)) {
       resolver.close()
       referencesState.resolvers.delete(key)
+      disposeResolver(key)
     }
   }
   const moved = movedReferences(referencesState.references, found)
@@ -1021,6 +1034,7 @@ export function syncReferences(): void {
       if (existing) {
         existing.close()
         referencesState.resolvers.delete(key)
+        disposeResolver(key)
       }
       const targetId = tryDocumentId(info.targetId)
       if (!targetId) continue
@@ -1085,12 +1099,18 @@ function startReferenceResolver(state: ReferenceState): void {
   const subscription: SubscriptionMode =
     sections.length > 0 ? { kind: 'sections', sections } : { kind: 'document' }
   let targetDocument: WasmCrdtDocument | null = null
+  const disposeTarget = () => {
+    const previous = targetDocument
+    targetDocument = null
+    if (previous && typeof previous.free === 'function') previous.free()
+  }
   const refuse = () => {
     const current = referencesState.resolvers.get(key)
     if (current) {
       current.close()
       referencesState.resolvers.delete(key)
     }
+    disposeResolver(key)
     patchReference(key, {
       status: 'error',
       error: REDACTED_REASON,
@@ -1116,7 +1136,9 @@ function startReferenceResolver(state: ReferenceState): void {
         return
       }
       try {
-        targetDocument = loadedCopy(bytes, targetId)
+        const nextDoc = loadedCopy(bytes, targetId)
+        disposeTarget()
+        targetDocument = nextDoc
         patchReference(key, {
           value: parseSnapshot(targetDocument),
           present: true,
@@ -1154,7 +1176,9 @@ function startReferenceResolver(state: ReferenceState): void {
         return
       }
       try {
-        targetDocument = loadedCopy(bytes, targetId)
+        const nextDoc = loadedCopy(bytes, targetId)
+        disposeTarget()
+        targetDocument = nextDoc
         patchReference(key, { value: parseSnapshot(targetDocument) })
       } catch (error) {
         patchReference(key, { status: 'error', error: errorText(error) })
@@ -1220,5 +1244,6 @@ function startReferenceResolver(state: ReferenceState): void {
     },
   })
   referencesState.resolvers.set(key, resolver)
+  resolverDisposers.set(key, disposeTarget)
   resolver.connect()
 }

@@ -79,7 +79,12 @@ async function duplicatePage(
   }
   const state = await readPageState(id)
   const sourceDocument = loadedCopy(state, id)
-  const sourceSnapshot = parseSnapshot(sourceDocument)
+  let sourceSnapshot: ReturnType<typeof parseSnapshot>
+  try {
+    sourceSnapshot = parseSnapshot(sourceDocument)
+  } finally {
+    if (typeof sourceDocument.free === 'function') sourceDocument.free()
+  }
   const sourceTitle =
     typeof sourceSnapshot.properties.title === 'string'
       ? sourceSnapshot.properties.title

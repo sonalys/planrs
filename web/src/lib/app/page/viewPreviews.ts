@@ -78,8 +78,12 @@ async function readDocumentValues(
 ): Promise<DocumentValues | null> {
   const state = await readPageState(id)
   const document = loadedCopy(state, id)
-  const snapshot = parseSnapshot(document)
-  return { sections: snapshot.sections, properties: snapshot.properties }
+  try {
+    const snapshot = parseSnapshot(document)
+    return { sections: snapshot.sections, properties: snapshot.properties }
+  } finally {
+    if (typeof document.free === 'function') document.free()
+  }
 }
 
 function previewAccess(id: DocumentId): 'readable' | 'offline' | 'hidden' {

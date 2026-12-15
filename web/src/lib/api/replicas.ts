@@ -99,7 +99,10 @@ function install(entry: ReplicaEntry, state: Uint8Array, reset: boolean): void {
   apply(entry, () => {
     try {
       if (reset || !entry.doc) {
-        entry.doc = loadedCopy(state, entry.id)
+        const nextDoc = loadedCopy(state, entry.id)
+        const previous = entry.doc
+        entry.doc = nextDoc
+        if (previous && typeof previous.free === 'function') previous.free()
       } else {
         entry.doc.mergeTrustedUpdate(state)
       }
@@ -242,6 +245,9 @@ function releaseEntry(entry: ReplicaEntry): void {
   entry.closed = true
   entry.socket?.close()
   entry.socket = null
+  const previous = entry.doc
+  entry.doc = null
+  if (previous && typeof previous.free === 'function') previous.free()
   const released = new Error('This document is no longer held')
   for (const waiting of entry.waiting.splice(0)) waiting.fail(released)
   entry.listeners.clear()
@@ -294,20 +300,24 @@ function buildContent(
   state: Uint8Array
 } {
   const doc = new WasmCrdtDocument()
-  declareFromRow(doc, id, contentType)
-  const updates = [
-    ...content(doc),
-    doc.reconcileMentions(),
-    doc.reconcileCommenters(),
-  ].filter((update) => !addsNothing(update))
-  const [first] = updates
-  const update =
-    updates.length === 0
-      ? null
-      : updates.length === 1 && first
-        ? first
-        : Y.mergeUpdates(updates)
-  return { update, state: doc.encodeState() }
+  try {
+    declareFromRow(doc, id, contentType)
+    const updates = [
+      ...content(doc),
+      doc.reconcileMentions(),
+      doc.reconcileCommenters(),
+    ].filter((update) => !addsNothing(update))
+    const [first] = updates
+    const update =
+      updates.length === 0
+        ? null
+        : updates.length === 1 && first
+          ? first
+          : Y.mergeUpdates(updates)
+    return { update, state: doc.encodeState() }
+  } finally {
+    if (typeof doc.free === 'function') doc.free()
+  }
 }
 
 async function storeLocalCopy(
