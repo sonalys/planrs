@@ -1,16 +1,17 @@
 mod host;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::sync::{Semaphore, watch};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use wasmtime::component::{
     Component, ComponentExportIndex, HasSelf, InstancePre, Linker, ResourceTable, Val,
 };
@@ -23,7 +24,7 @@ use self::host::{
     add_triggers_to_linker,
 };
 use crate::egress::Grant;
-use crate::inspect::{Inspected, inspect_steps, sha256_hex};
+use crate::inspect::{Inspected, inspect_steps};
 use crate::manifest::{
     Manifest, SandboxRequest, SettingKind, SettingProblem, check_settings, settings_with_defaults,
 };
@@ -31,6 +32,7 @@ use crate::shape::Signature;
 use crate::transport::{NoNetwork, Transport};
 use crate::value;
 const EPOCH_TICK: Duration = Duration::from_millis(10);
+const COMPONENT_CACHE_CAPACITY: usize = 64;
 pub const MAX_CONCURRENT_CALLS: usize = 8;
 pub const VALIDATION_TIMEOUT: Duration = Duration::from_secs(5);
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -277,8 +279,132 @@ pub enum BackgroundExit {
     Completed,
     Failed(String),
 }
+struct ComponentCacheEntry {
+    component: Component,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ComponentCache {
+    entries: HashMap<[u8; 32], ComponentCacheEntry>,
+    in_flight: HashMap<[u8; 32], Arc<AsyncMutex<()>>>,
+    clock: u64,
+}
+
+impl ComponentCache {
+    fn get(&mut self, key: &[u8; 32]) -> Option<Component> {
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        self.entries.get_mut(key).map(|entry| {
+            entry.last_used = tick;
+            entry.component.clone()
+        })
+    }
+
+    fn insert(&mut self, key: [u8; 32], component: Component, capacity: usize) {
+        if capacity == 0 {
+            return;
+        }
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.component = component;
+            entry.last_used = tick;
+            return;
+        }
+        while self.entries.len() >= capacity {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(&key, _)| key)
+            else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+        }
+        self.entries.insert(
+            key,
+            ComponentCacheEntry {
+                component,
+                last_used: tick,
+            },
+        );
+    }
+}
+
+struct InFlightGuard {
+    cache: Arc<Mutex<ComponentCache>>,
+    key: [u8; 32],
+    lock: Arc<AsyncMutex<()>>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache
+            .in_flight
+            .get(&self.key)
+            .is_some_and(|stored| Arc::ptr_eq(stored, &self.lock))
+            && Arc::strong_count(&self.lock) == 2
+        {
+            cache.in_flight.remove(&self.key);
+        }
+    }
+}
+
+struct SharedEngine {
+    engine: Engine,
+    components: Arc<Mutex<ComponentCache>>,
+}
+
+static SHARED_ENGINE: OnceLock<Arc<SharedEngine>> = OnceLock::new();
+static SHARED_ENGINE_INIT: Mutex<()> = Mutex::new(());
+
+fn shared_engine() -> Result<Arc<SharedEngine>, RuntimeError> {
+    if let Some(shared) = SHARED_ENGINE.get() {
+        return Ok(Arc::clone(shared));
+    }
+    let _init_guard = SHARED_ENGINE_INIT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(shared) = SHARED_ENGINE.get() {
+        return Ok(Arc::clone(shared));
+    }
+    let mut config = Config::new();
+    config.epoch_interruption(true);
+    config.wasm_component_model(true);
+    let engine = Engine::new(&config).map_err(|error| RuntimeError::Engine(error.to_string()))?;
+    let weak = engine.weak();
+    std::thread::Builder::new()
+        .name("planrs-plugin-epoch".to_owned())
+        .spawn(move || {
+            while let Some(engine) = weak.upgrade() {
+                engine.increment_epoch();
+                drop(engine);
+                std::thread::sleep(EPOCH_TICK);
+            }
+        })?;
+    let shared = Arc::new(SharedEngine {
+        engine,
+        components: Arc::new(Mutex::new(ComponentCache::default())),
+    });
+    let _ = SHARED_ENGINE.set(Arc::clone(&shared));
+    Ok(shared)
+}
+
+fn sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+enum CompileFailure {
+    Join,
+    Compile(wasmtime::Error),
+}
+
 pub struct Runtime {
     engine: Engine,
+    components: Arc<Mutex<ComponentCache>>,
     permits: Arc<Semaphore>,
 }
 
@@ -290,26 +416,70 @@ impl fmt::Debug for Runtime {
 
 impl Runtime {
     pub fn new() -> Result<Self, RuntimeError> {
-        let mut config = Config::new();
-        config.epoch_interruption(true);
-        config.wasm_component_model(true);
-        let engine =
-            Engine::new(&config).map_err(|error| RuntimeError::Engine(error.to_string()))?;
-        let weak = engine.weak();
-        std::thread::Builder::new()
-            .name("planrs-plugin-epoch".to_owned())
-            .spawn(move || {
-                while let Some(engine) = weak.upgrade() {
-                    engine.increment_epoch();
-                    drop(engine);
-                    std::thread::sleep(EPOCH_TICK);
-                }
-            })?;
-
+        let shared = shared_engine()?;
         Ok(Self {
-            engine,
+            engine: shared.engine.clone(),
+            components: Arc::clone(&shared.components),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
         })
+    }
+
+    async fn compile_component(
+        &self,
+        bytes: Arc<[u8]>,
+        digest: Option<[u8; 32]>,
+    ) -> Result<Component, CompileFailure> {
+        let key = match digest {
+            Some(digest) => digest,
+            None => {
+                let bytes_for_hash = Arc::clone(&bytes);
+                tokio::task::spawn_blocking(move || sha256_digest(&bytes_for_hash))
+                    .await
+                    .map_err(|_| CompileFailure::Join)?
+            }
+        };
+        let flight = {
+            let mut cache = self
+                .components
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(component) = cache.get(&key) {
+                return Ok(component);
+            }
+            let lock = cache
+                .in_flight
+                .entry(key)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone();
+            InFlightGuard {
+                cache: Arc::clone(&self.components),
+                key,
+                lock,
+            }
+        };
+        let _flight_guard = flight.lock.lock().await;
+        {
+            let mut cache = self
+                .components
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(component) = cache.get(&key) {
+                return Ok(component);
+            }
+        }
+        let engine = self.engine.clone();
+        let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
+            .await
+            .map_err(|_| CompileFailure::Join)?
+            .map_err(CompileFailure::Compile)?;
+        {
+            let mut cache = self
+                .components
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            cache.insert(key, component.clone(), COMPONENT_CACHE_CAPACITY);
+        }
+        Ok(component)
     }
 
     fn build_linker(&self, inspected: &Inspected) -> Result<Linker<CallState>, LoadError> {
@@ -349,18 +519,25 @@ impl Runtime {
 
     async fn load_steps(&self, spec: LoadSpec) -> Result<Loaded, LoadError> {
         let fail = |step, message: String| LoadError { step, message };
-        if let Some(expected) = &spec.sha256 {
+        let digest = if let Some(expected) = &spec.sha256 {
             let bytes = spec.bytes.clone();
-            let actual = tokio::task::spawn_blocking(move || sha256_hex(&bytes))
-                .await
-                .map_err(|_| stopped(LoadStep::File))?;
+            let (digest, actual) = tokio::task::spawn_blocking(move || {
+                let digest = sha256_digest(&bytes);
+                let hex = sha256_hex_from_digest(&digest);
+                (digest, hex)
+            })
+            .await
+            .map_err(|_| stopped(LoadStep::File))?;
             if !actual.eq_ignore_ascii_case(expected) {
                 return Err(fail(
                     LoadStep::File,
                     format!("The file's SHA-256 is {actual}, not the installation's {expected}."),
                 ));
             }
-        }
+            Some(digest)
+        } else {
+            None
+        };
         let bytes = spec.bytes.clone();
         let inspected = tokio::task::spawn_blocking(move || inspect_steps(&bytes))
             .await
@@ -397,12 +574,13 @@ impl Runtime {
         }
         let config = Arc::new(config_values(manifest, &spec.settings, &spec.secrets));
 
-        let engine = self.engine.clone();
-        let bytes = spec.bytes.clone();
-        let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
+        let component = self
+            .compile_component(spec.bytes.clone(), digest)
             .await
-            .map_err(|_| stopped(LoadStep::Compile))?
-            .map_err(|error| fail(LoadStep::Compile, format!("{error:#}")))?;
+            .map_err(|error| match error {
+                CompileFailure::Join => stopped(LoadStep::Compile),
+                CompileFailure::Compile(error) => fail(LoadStep::Compile, format!("{error:#}")),
+            })?;
         let linker = self.build_linker(&inspected)?;
         let pre = std::panic::catch_unwind(AssertUnwindSafe(|| linker.instantiate_pre(&component)))
             .map_err(|_| stopped(LoadStep::Link))?
@@ -502,13 +680,15 @@ impl Runtime {
         limits: Limits,
     ) -> Result<Vec<SettingProblem>, String> {
         let secret_list = secret_values(&secrets);
-        let inspected = tokio::task::spawn_blocking(move || {
-            let inspected = inspect_steps(&bytes);
-            (inspected, bytes)
+        let bytes: Arc<[u8]> = bytes.into();
+        let bytes_for_inspect = Arc::clone(&bytes);
+        let (inspected, digest) = tokio::task::spawn_blocking(move || {
+            let digest = sha256_digest(&bytes_for_inspect);
+            let inspected = inspect_steps(&bytes_for_inspect);
+            (inspected, digest)
         })
         .await
         .map_err(|_| STOPPED_WHILE_LOADING.to_owned())?;
-        let (inspected, bytes) = inspected;
         let inspected = inspected.map_err(|problems| {
             problems
                 .into_iter()
@@ -519,12 +699,14 @@ impl Runtime {
         let Some(interface_name) = inspected.validation_interface.clone() else {
             return Ok(Vec::new());
         };
-        let engine = self.engine.clone();
-        let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
+        let component = self
+            .compile_component(bytes, Some(digest))
             .await
-            .map_err(|_| STOPPED_WHILE_LOADING.to_owned())?
-            .map_err(|error| {
-                format!("The plugin could not be compiled for validation: {error:#}")
+            .map_err(|error| match error {
+                CompileFailure::Join => STOPPED_WHILE_LOADING.to_owned(),
+                CompileFailure::Compile(error) => {
+                    format!("The plugin could not be compiled for validation: {error:#}")
+                }
             })?;
         let linker = self
             .build_linker(&inspected)
@@ -552,6 +734,15 @@ impl Runtime {
         .await
     }
 }
+fn sha256_hex_from_digest(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 fn stopped(step: LoadStep) -> LoadError {
     LoadError {
         step,
@@ -1226,4 +1417,28 @@ fn locked_wasi(stdout: &Captured, stderr: &Captured) -> WasiCtx {
         .allow_ip_name_lookup(false)
         .socket_addr_check(|_, _| Box::pin(async { false }))
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_cache_bounds_entries_by_lru() {
+        let shared = shared_engine().unwrap();
+        let dummy_wasm = wat::parse_str("(component)").unwrap();
+        let component = Component::new(&shared.engine, &dummy_wasm).unwrap();
+        let mut cache = ComponentCache::default();
+        let k1 = [1u8; 32];
+        let k2 = [2u8; 32];
+        let k3 = [3u8; 32];
+        cache.insert(k1, component.clone(), 2);
+        cache.insert(k2, component.clone(), 2);
+        assert!(cache.get(&k1).is_some());
+        cache.insert(k3, component, 2);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.get(&k1).is_some());
+        assert!(cache.get(&k3).is_some());
+        assert!(cache.get(&k2).is_none());
+    }
 }
