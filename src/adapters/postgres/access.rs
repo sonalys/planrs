@@ -1,8 +1,426 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Mutex, PoisonError},
+};
+
+use sqlx::postgres::PgRow;
+
 use super::{PostgresRepository, column, rows::access_relation_from_row};
 use crate::ports::repository::{
     AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryError,
     RepositoryResult, SubjectId, UserId,
 };
+
+const MAX_CACHE_ENTRIES: usize = 256;
+
+type ObjectKey = (String, String);
+type GetRelationKey = (String, String, String);
+type HasRelationKey = (Vec<String>, String, String, String);
+
+struct AllInheritanceBreaks {
+    folder_breaks: Vec<AccessRelation>,
+    folder_break_map: HashMap<String, AccessRelation>,
+    doc_breaks: HashMap<DocumentId, AccessRelation>,
+}
+
+impl AllInheritanceBreaks {
+    fn from_relations(relations: Vec<AccessRelation>) -> Self {
+        let mut folder_breaks = Vec::new();
+        let mut folder_break_map = HashMap::new();
+        let mut doc_breaks = HashMap::new();
+        for relation in relations {
+            if relation.object_type == crate::auth::object::FOLDER {
+                folder_break_map.insert(relation.object_id.as_str().to_string(), relation.clone());
+                folder_breaks.push(relation);
+            } else if relation.object_type == crate::auth::object::DOCUMENT
+                && let Ok(doc_id) = DocumentId::parse(relation.object_id.as_str())
+            {
+                doc_breaks.insert(doc_id, relation);
+            }
+        }
+        Self {
+            folder_breaks,
+            folder_break_map,
+            doc_breaks,
+        }
+    }
+
+    fn matching(
+        &self,
+        document_ids: &[DocumentId],
+        folder_keys: &[String],
+    ) -> Vec<AccessRelation> {
+        let mut matched = Vec::new();
+        if !self.doc_breaks.is_empty() && !document_ids.is_empty() {
+            let mut seen_docs = HashSet::new();
+            for &id in document_ids {
+                if let Some(relation) = self.doc_breaks.get(&id)
+                    && seen_docs.insert(id)
+                {
+                    matched.push(relation.clone());
+                }
+            }
+        }
+        if !self.folder_break_map.is_empty() && !folder_keys.is_empty() {
+            let mut seen_folders = HashSet::new();
+            for folder in folder_keys {
+                if let Some(relation) = self.folder_break_map.get(folder)
+                    && seen_folders.insert(folder.as_str())
+                {
+                    matched.push(relation.clone());
+                }
+            }
+        }
+        matched.sort_by(|left, right| {
+            left.object_type
+                .cmp(&right.object_type)
+                .then_with(|| left.object_id.as_str().cmp(right.object_id.as_str()))
+        });
+        matched
+    }
+}
+
+#[derive(Default)]
+struct AccessCacheInner {
+    generation: i64,
+    subjects_relations: HashMap<Vec<String>, Vec<AccessRelation>>,
+    all_inherit_breaks: Option<AllInheritanceBreaks>,
+    object_relations: HashMap<ObjectKey, Vec<AccessRelation>>,
+    has_relation: HashMap<HasRelationKey, bool>,
+    get_relation: HashMap<GetRelationKey, Option<String>>,
+}
+
+impl AccessCacheInner {
+    fn advance_generation(&mut self, generation: i64) {
+        if generation > self.generation {
+            self.generation = generation;
+            self.subjects_relations.clear();
+            self.all_inherit_breaks = None;
+            self.object_relations.clear();
+            self.has_relation.clear();
+            self.get_relation.clear();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AccessCache {
+    inner: Mutex<AccessCacheInner>,
+}
+
+impl AccessCache {
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, AccessCacheInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get_subjects_relations(
+        &self,
+        generation: i64,
+        subjects: &[String],
+    ) -> Option<Vec<AccessRelation>> {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return None;
+        }
+        inner.subjects_relations.get(subjects).cloned()
+    }
+
+    fn insert_subjects_relations(
+        &self,
+        generation: i64,
+        subjects: Vec<String>,
+        relations: Vec<AccessRelation>,
+    ) {
+        let mut inner = self.lock_inner();
+        if generation < inner.generation {
+            return;
+        }
+        inner.advance_generation(generation);
+        if inner.subjects_relations.len() < MAX_CACHE_ENTRIES
+            || inner.subjects_relations.contains_key(&subjects)
+        {
+            inner.subjects_relations.insert(subjects, relations);
+        }
+    }
+
+    fn get_folder_inheritance_breaks(&self, generation: i64) -> Option<Vec<AccessRelation>> {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return None;
+        }
+        inner
+            .all_inherit_breaks
+            .as_ref()
+            .map(|breaks| breaks.folder_breaks.clone())
+    }
+
+    fn get_matching_inheritance_breaks(
+        &self,
+        generation: i64,
+        document_ids: &[DocumentId],
+        folder_keys: &[String],
+    ) -> Option<Vec<AccessRelation>> {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return None;
+        }
+        inner
+            .all_inherit_breaks
+            .as_ref()
+            .map(|breaks| breaks.matching(document_ids, folder_keys))
+    }
+
+    fn insert_all_inheritance_breaks(&self, generation: i64, breaks: AllInheritanceBreaks) {
+        let mut inner = self.lock_inner();
+        if generation < inner.generation {
+            return;
+        }
+        inner.advance_generation(generation);
+        inner.all_inherit_breaks = Some(breaks);
+    }
+
+    fn get_object_relations(
+        &self,
+        generation: i64,
+        object_type: &str,
+        object_id: &str,
+    ) -> Option<Vec<AccessRelation>> {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return None;
+        }
+        inner
+            .object_relations
+            .get(&(object_type.to_string(), object_id.to_string()))
+            .cloned()
+    }
+
+    fn get_object_relations_batch(
+        &self,
+        generation: i64,
+        object_type: &str,
+        unique_ids: &[String],
+    ) -> (Vec<AccessRelation>, Vec<String>) {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return (Vec::new(), unique_ids.to_vec());
+        }
+        let mut hits = Vec::new();
+        let mut missing = Vec::new();
+        for id in unique_ids {
+            if let Some(relations) = inner
+                .object_relations
+                .get(&(object_type.to_string(), id.clone()))
+            {
+                hits.extend(relations.iter().cloned());
+            } else {
+                missing.push(id.clone());
+            }
+        }
+        (hits, missing)
+    }
+
+    fn insert_object_relations_batch(
+        &self,
+        generation: i64,
+        object_type: &str,
+        queried_ids: &[String],
+        relations: &[AccessRelation],
+    ) {
+        let mut inner = self.lock_inner();
+        if generation < inner.generation {
+            return;
+        }
+        inner.advance_generation(generation);
+        let mut grouped: HashMap<&str, Vec<AccessRelation>> =
+            HashMap::with_capacity(queried_ids.len());
+        for relation in relations {
+            grouped
+                .entry(relation.object_id.as_str())
+                .or_default()
+                .push(relation.clone());
+        }
+        for id in queried_ids {
+            let key = (object_type.to_string(), id.clone());
+            if inner.object_relations.len() < MAX_CACHE_ENTRIES
+                || inner.object_relations.contains_key(&key)
+            {
+                let entries = grouped.remove(id.as_str()).unwrap_or_default();
+                inner.object_relations.insert(key, entries);
+            }
+        }
+    }
+
+    fn get_relation(
+        &self,
+        generation: i64,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+    ) -> Option<Option<String>> {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return None;
+        }
+        inner
+            .get_relation
+            .get(&(
+                subject_id.to_string(),
+                object_type.to_string(),
+                object_id.to_string(),
+            ))
+            .cloned()
+    }
+
+    fn insert_relation(
+        &self,
+        generation: i64,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+        relation: Option<String>,
+    ) {
+        let mut inner = self.lock_inner();
+        if generation < inner.generation {
+            return;
+        }
+        inner.advance_generation(generation);
+        let key = (
+            subject_id.to_string(),
+            object_type.to_string(),
+            object_id.to_string(),
+        );
+        if inner.get_relation.len() < MAX_CACHE_ENTRIES || inner.get_relation.contains_key(&key) {
+            inner.get_relation.insert(key, relation);
+        }
+    }
+
+    fn get_has_relation(
+        &self,
+        generation: i64,
+        subjects: &[String],
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Option<bool> {
+        let mut inner = self.lock_inner();
+        inner.advance_generation(generation);
+        if inner.generation != generation {
+            return None;
+        }
+        inner
+            .has_relation
+            .get(&(
+                subjects.to_vec(),
+                object_type.to_string(),
+                object_id.to_string(),
+                relation.to_string(),
+            ))
+            .copied()
+    }
+
+    fn insert_has_relation(
+        &self,
+        generation: i64,
+        subjects: Vec<String>,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+        matched: bool,
+    ) {
+        let mut inner = self.lock_inner();
+        if generation < inner.generation {
+            return;
+        }
+        inner.advance_generation(generation);
+        let key = (
+            subjects,
+            object_type.to_string(),
+            object_id.to_string(),
+            relation.to_string(),
+        );
+        if inner.has_relation.len() < MAX_CACHE_ENTRIES || inner.has_relation.contains_key(&key) {
+            inner.has_relation.insert(key, matched);
+        }
+    }
+}
+
+fn canonical_subjects(subject_ids: &[SubjectId]) -> Vec<String> {
+    let mut subjects: Vec<String> = subject_ids
+        .iter()
+        .map(|subject| subject.as_str().to_string())
+        .collect();
+    subjects.sort_unstable();
+    subjects.dedup();
+    subjects
+}
+
+fn decode_snapshot_relations(rows: &[PgRow]) -> RepositoryResult<(i64, Vec<AccessRelation>)> {
+    let Some(first) = rows.first() else {
+        return Ok((0, Vec::new()));
+    };
+    let generation: i64 = column(first, "generation")?;
+    let mut relations = Vec::with_capacity(rows.len());
+    for row in rows {
+        if column::<Option<String>>(row, "subject_id")?.is_some() {
+            relations.push(access_relation_from_row(row)?);
+        }
+    }
+    Ok((generation, relations))
+}
+
+impl PostgresRepository {
+    async fn load_all_inheritance_breaks_snapshot(&self) -> RepositoryResult<AllInheritanceBreaks> {
+        let rows = sqlx::query(
+            "WITH g AS (SELECT generation FROM access_generation WHERE id = TRUE) \
+             SELECT g.generation, r.subject_id, r.object_type, r.object_id, r.relation \
+             FROM g \
+             LEFT JOIN access_relations r \
+               ON r.subject_id = $1 AND r.relation = 'none' \
+             ORDER BY r.object_type, r.object_id",
+        )
+        .bind(SubjectId::INHERIT)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list inheritance breaks",
+        ))?;
+        let (generation, relations) = decode_snapshot_relations(&rows)?;
+        Ok(AllInheritanceBreaks::from_relations({
+            let breaks = AllInheritanceBreaks::from_relations(relations.clone());
+            self.access_cache
+                .insert_all_inheritance_breaks(generation, breaks);
+            relations
+        }))
+    }
+
+    async fn fetch_object_relations_for_snapshot(
+        &self,
+        object_type: &str,
+        object_ids: &[String],
+    ) -> RepositoryResult<(i64, Vec<AccessRelation>)> {
+        let rows = sqlx::query(
+            "WITH g AS (SELECT generation FROM access_generation WHERE id = TRUE) \
+             SELECT g.generation, r.subject_id, r.object_type, r.object_id, r.relation \
+             FROM g \
+             LEFT JOIN access_relations r \
+               ON r.object_type = $1 AND r.object_id = ANY($2) \
+             ORDER BY r.object_id ASC, r.subject_id ASC",
+        )
+        .bind(object_type)
+        .bind(object_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to list access relations"))?;
+        decode_snapshot_relations(&rows)
+    }
+}
 
 #[async_trait::async_trait]
 impl AccessRepository for PostgresRepository {
@@ -22,19 +440,34 @@ impl AccessRepository for PostgresRepository {
         object_type: &str,
         object_id: &str,
     ) -> RepositoryResult<Vec<AccessRelation>> {
-        let relations = sqlx::query(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations WHERE object_type = $1 AND object_id = $2 \
-             ORDER BY subject_id ASC",
+        let generation = self.permission_generation().await?;
+        if let Some(cached) =
+            self.access_cache
+                .get_object_relations(generation, object_type, object_id)
+        {
+            return Ok(cached);
+        }
+        let rows = sqlx::query(
+            "WITH g AS (SELECT generation FROM access_generation WHERE id = TRUE) \
+             SELECT g.generation, r.subject_id, r.object_type, r.object_id, r.relation \
+             FROM g \
+             LEFT JOIN access_relations r \
+               ON r.object_type = $1 AND r.object_id = $2 \
+             ORDER BY r.subject_id ASC",
         )
         .bind(object_type)
         .bind(object_id)
         .fetch_all(&self.pool)
         .await
-        .map_err(RepositoryError::storage("Failed to list access relations"))?
-        .into_iter()
-        .map(|row| access_relation_from_row(&row))
-        .collect::<RepositoryResult<Vec<_>>>()?;
+        .map_err(RepositoryError::storage("Failed to list access relations"))?;
+        let (snapshot_gen, relations) = decode_snapshot_relations(&rows)?;
+        let queried = [object_id.to_string()];
+        self.access_cache.insert_object_relations_batch(
+            snapshot_gen,
+            object_type,
+            &queried,
+            &relations,
+        );
         Ok(relations)
     }
 
@@ -47,20 +480,59 @@ impl AccessRepository for PostgresRepository {
         if object_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let relations = sqlx::query(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations WHERE object_type = $1 AND object_id = ANY($2) \
-             ORDER BY object_id ASC, subject_id ASC",
-        )
-        .bind(object_type)
-        .bind(object_ids.to_vec())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to list access relations"))?
-        .into_iter()
-        .map(|row| access_relation_from_row(&row))
-        .collect::<RepositoryResult<Vec<_>>>()?;
-        Ok(relations)
+        let mut unique_ids = Vec::with_capacity(object_ids.len());
+        let mut seen = HashSet::with_capacity(object_ids.len());
+        for id in object_ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.clone());
+            }
+        }
+        let generation = self.permission_generation().await?;
+        let (mut hits, missing) =
+            self.access_cache
+                .get_object_relations_batch(generation, object_type, &unique_ids);
+        if missing.is_empty() {
+            hits.sort_by(|left, right| {
+                left.object_id
+                    .as_str()
+                    .cmp(right.object_id.as_str())
+                    .then_with(|| left.subject_id.as_str().cmp(right.subject_id.as_str()))
+            });
+            return Ok(hits);
+        }
+        let had_hits = missing.len() < unique_ids.len();
+        let (snapshot_gen, fetched) = self
+            .fetch_object_relations_for_snapshot(object_type, &missing)
+            .await?;
+        self.access_cache.insert_object_relations_batch(
+            snapshot_gen,
+            object_type,
+            &missing,
+            &fetched,
+        );
+        if had_hits && snapshot_gen != generation {
+            let (fresh_gen, all_relations) = self
+                .fetch_object_relations_for_snapshot(object_type, &unique_ids)
+                .await?;
+            self.access_cache.insert_object_relations_batch(
+                fresh_gen,
+                object_type,
+                &unique_ids,
+                &all_relations,
+            );
+            return Ok(all_relations);
+        }
+        if !had_hits {
+            return Ok(fetched);
+        }
+        hits.extend(fetched);
+        hits.sort_by(|left, right| {
+            left.object_id
+                .as_str()
+                .cmp(right.object_id.as_str())
+                .then_with(|| left.subject_id.as_str().cmp(right.subject_id.as_str()))
+        });
+        Ok(hits)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -68,19 +540,8 @@ impl AccessRepository for PostgresRepository {
         &self,
         subject_id: &SubjectId,
     ) -> RepositoryResult<Vec<AccessRelation>> {
-        let relations = sqlx::query(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations WHERE subject_id = $1 \
-             ORDER BY object_type, object_id",
-        )
-        .bind(subject_id.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to list access relations"))?
-        .into_iter()
-        .map(|row| access_relation_from_row(&row))
-        .collect::<RepositoryResult<Vec<_>>>()?;
-        Ok(relations)
+        self.list_subjects_relations(std::slice::from_ref(subject_id))
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -91,22 +552,28 @@ impl AccessRepository for PostgresRepository {
         if subject_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let subjects: Vec<String> = subject_ids
-            .iter()
-            .map(|subject| subject.as_str().to_string())
-            .collect();
-        let relations = sqlx::query(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations WHERE subject_id = ANY($1) \
-             ORDER BY subject_id, object_type, object_id",
+        let subjects = canonical_subjects(subject_ids);
+        let generation = self.permission_generation().await?;
+        if let Some(cached) = self
+            .access_cache
+            .get_subjects_relations(generation, &subjects)
+        {
+            return Ok(cached);
+        }
+        let rows = sqlx::query(
+            "WITH g AS (SELECT generation FROM access_generation WHERE id = TRUE) \
+             SELECT g.generation, r.subject_id, r.object_type, r.object_id, r.relation \
+             FROM g \
+             LEFT JOIN access_relations r ON r.subject_id = ANY($1) \
+             ORDER BY r.subject_id, r.object_type, r.object_id",
         )
         .bind(&subjects)
         .fetch_all(&self.pool)
         .await
-        .map_err(RepositoryError::storage("Failed to list access relations"))?
-        .into_iter()
-        .map(|row| access_relation_from_row(&row))
-        .collect::<RepositoryResult<Vec<_>>>()?;
+        .map_err(RepositoryError::storage("Failed to list access relations"))?;
+        let (snapshot_gen, relations) = decode_snapshot_relations(&rows)?;
+        self.access_cache
+            .insert_subjects_relations(snapshot_gen, subjects, relations.clone());
         Ok(relations)
     }
 
@@ -119,52 +586,26 @@ impl AccessRepository for PostgresRepository {
         if document_ids.is_empty() && folder_keys.is_empty() {
             return Ok(Vec::new());
         }
-        let doc_strings: Vec<String> = document_ids.iter().map(ToString::to_string).collect();
-        let relations = sqlx::query(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations \
-             WHERE subject_id = $1 \
-               AND relation = 'none' \
-               AND ( \
-                   (object_type = 'document' AND object_id = ANY($2)) \
-                   OR (object_type = 'folder' AND object_id = ANY($3)) \
-               ) \
-             ORDER BY object_type, object_id",
-        )
-        .bind(SubjectId::INHERIT)
-        .bind(&doc_strings)
-        .bind(folder_keys)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to list inheritance breaks",
-        ))?
-        .into_iter()
-        .map(|row| access_relation_from_row(&row))
-        .collect::<RepositoryResult<Vec<_>>>()?;
-        Ok(relations)
+        let generation = self.permission_generation().await?;
+        if let Some(cached) = self.access_cache.get_matching_inheritance_breaks(
+            generation,
+            document_ids,
+            folder_keys,
+        ) {
+            return Ok(cached);
+        }
+        let breaks = self.load_all_inheritance_breaks_snapshot().await?;
+        Ok(breaks.matching(document_ids, folder_keys))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_folder_inheritance_breaks(&self) -> RepositoryResult<Vec<AccessRelation>> {
-        let relations = sqlx::query(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations \
-             WHERE subject_id = $1 \
-               AND object_type = 'folder' \
-               AND relation = 'none' \
-             ORDER BY object_id",
-        )
-        .bind(SubjectId::INHERIT)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to list folder inheritance breaks",
-        ))?
-        .into_iter()
-        .map(|row| access_relation_from_row(&row))
-        .collect::<RepositoryResult<Vec<_>>>()?;
-        Ok(relations)
+        let generation = self.permission_generation().await?;
+        if let Some(cached) = self.access_cache.get_folder_inheritance_breaks(generation) {
+            return Ok(cached);
+        }
+        let breaks = self.load_all_inheritance_breaks_snapshot().await?;
+        Ok(breaks.folder_breaks)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -174,16 +615,38 @@ impl AccessRepository for PostgresRepository {
         object_type: &str,
         object_id: &str,
     ) -> RepositoryResult<Option<String>> {
-        sqlx::query_scalar::<_, String>(
-            "SELECT relation FROM access_relations \
-             WHERE subject_id = $1 AND object_type = $2 AND object_id = $3",
+        let generation = self.permission_generation().await?;
+        if let Some(cached) = self.access_cache.get_relation(
+            generation,
+            subject_id.as_str(),
+            object_type,
+            object_id,
+        ) {
+            return Ok(cached);
+        }
+        let row = sqlx::query(
+            "WITH g AS (SELECT generation FROM access_generation WHERE id = TRUE) \
+             SELECT g.generation, r.relation \
+             FROM g \
+             LEFT JOIN access_relations r \
+               ON r.subject_id = $1 AND r.object_type = $2 AND r.object_id = $3",
         )
         .bind(subject_id.as_str())
         .bind(object_type)
         .bind(object_id)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await
-        .map_err(RepositoryError::storage("Failed to load access relation"))
+        .map_err(RepositoryError::storage("Failed to load access relation"))?;
+        let snapshot_gen: i64 = column(&row, "generation")?;
+        let relation: Option<String> = column(&row, "relation")?;
+        self.access_cache.insert_relation(
+            snapshot_gen,
+            subject_id.as_str(),
+            object_type,
+            object_id,
+            relation.clone(),
+        );
+        Ok(relation)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -197,18 +660,27 @@ impl AccessRepository for PostgresRepository {
         if subject_ids.is_empty() {
             return Ok(false);
         }
-        let subjects: Vec<String> = subject_ids
-            .iter()
-            .map(|subject| subject.as_str().to_string())
-            .collect();
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS ( \
+        let subjects = canonical_subjects(subject_ids);
+        let generation = self.permission_generation().await?;
+        if let Some(cached) = self.access_cache.get_has_relation(
+            generation,
+            &subjects,
+            object_type,
+            object_id,
+            relation,
+        ) {
+            return Ok(cached);
+        }
+        let row = sqlx::query(
+            "WITH g AS (SELECT generation FROM access_generation WHERE id = TRUE) \
+             SELECT g.generation, EXISTS ( \
                  SELECT 1 FROM access_relations \
                  WHERE subject_id = ANY($1) \
                    AND object_type = $2 \
                    AND object_id = $3 \
                    AND relation = $4 \
-             )",
+             ) AS matched \
+             FROM g",
         )
         .bind(&subjects)
         .bind(object_type)
@@ -216,7 +688,18 @@ impl AccessRepository for PostgresRepository {
         .bind(relation)
         .fetch_one(&self.pool)
         .await
-        .map_err(RepositoryError::storage("Failed to check access relation"))
+        .map_err(RepositoryError::storage("Failed to check access relation"))?;
+        let snapshot_gen: i64 = column(&row, "generation")?;
+        let matched: bool = column(&row, "matched")?;
+        self.access_cache.insert_has_relation(
+            snapshot_gen,
+            subjects,
+            object_type,
+            object_id,
+            relation,
+            matched,
+        );
+        Ok(matched)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -409,5 +892,76 @@ impl AccessRepository for PostgresRepository {
                 "Failed to commit access relation deletion",
             ))?;
         Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AccessCache, AllInheritanceBreaks};
+    use crate::ports::repository::{AccessRelation, DocumentId, ObjectId, SubjectId};
+
+    fn relation(subject: SubjectId, object_type: &str, object_id: ObjectId, rel: &str) -> AccessRelation {
+        AccessRelation {
+            subject_id: subject,
+            object_type: object_type.to_string(),
+            object_id,
+            relation: rel.to_string(),
+        }
+    }
+
+    #[test]
+    fn access_cache_invalidates_monotonically_and_ignores_stale_inserts() {
+        let cache = AccessCache::default();
+        let subjects = vec!["group:admin".to_string()];
+        let rel = vec![relation(
+            SubjectId::group("admin"),
+            "system",
+            ObjectId::parse("workspace"),
+            "admin",
+        )];
+
+        cache.insert_subjects_relations(5, subjects.clone(), rel.clone());
+        assert_eq!(cache.get_subjects_relations(5, &subjects), Some(rel.clone()));
+
+        cache.insert_subjects_relations(4, subjects.clone(), Vec::new());
+        assert_eq!(cache.get_subjects_relations(5, &subjects), Some(rel));
+
+        assert_eq!(cache.get_subjects_relations(6, &subjects), None);
+        assert_eq!(cache.get_subjects_relations(5, &subjects), None);
+
+        cache.insert_subjects_relations(6, subjects.clone(), Vec::new());
+        assert_eq!(cache.get_subjects_relations(6, &subjects), Some(Vec::new()));
+    }
+
+    #[test]
+    fn inheritance_breaks_matching_deduplicates_and_preserves_order() {
+        let doc_a = DocumentId::new();
+        let doc_b = DocumentId::new();
+        let folder_a = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000010";
+        let breaks = AllInheritanceBreaks::from_relations(vec![
+            relation(
+                SubjectId::inherit(),
+                "document",
+                ObjectId::document(doc_a),
+                "none",
+            ),
+            relation(
+                SubjectId::inherit(),
+                "folder",
+                ObjectId::folder(folder_a),
+                "none",
+            ),
+        ]);
+
+        let matched = breaks.matching(
+            &[doc_a, doc_b, doc_a],
+            &[folder_a.to_string(), folder_a.to_string()],
+        );
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0].object_type, "document");
+        assert_eq!(matched[0].object_id, ObjectId::document(doc_a));
+        assert_eq!(matched[1].object_type, "folder");
+        assert_eq!(matched[1].object_id, ObjectId::folder(folder_a));
+        assert_eq!(breaks.folder_breaks.len(), 1);
     }
 }
