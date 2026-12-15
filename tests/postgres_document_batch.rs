@@ -152,6 +152,7 @@ async fn reset_schema(pool: &PgPool, truncate_sql: &str) {
 }
 
 fn test_database_url() -> Option<String> {
+    static NOTICED: AtomicBool = AtomicBool::new(false);
     if let Ok(url) = std::env::var(DATABASE_URL_VARIABLE)
         && !url.is_empty()
     {
@@ -162,7 +163,6 @@ fn test_database_url() -> Option<String> {
     {
         panic!("{DATABASE_URL_VARIABLE} must be set when CI is enabled");
     }
-    static NOTICED: AtomicBool = AtomicBool::new(false);
     if !NOTICED.swap(true, Ordering::Relaxed) {
         eprintln!(
             "SKIPPED: PostgreSQL document batch tests require {DATABASE_URL_VARIABLE} (set it to run them)"

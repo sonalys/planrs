@@ -172,41 +172,41 @@ fn everything() -> Value {
 #[tokio::test]
 async fn every_type_round_trips_through_a_call() {
     let loaded = default_fixture().await;
-    let outcome = call(&loaded, "echo", vec![everything()]).await;
+    let outcome = call(loaded, "echo", vec![everything()]).await;
     assert_eq!(outcome.answer.unwrap(), everything());
 
     let mut with_maybe = everything();
     with_maybe["maybe"] = json!("now there");
     assert_eq!(
-        call(&loaded, "echo", vec![with_maybe.clone()])
+        call(loaded, "echo", vec![with_maybe.clone()])
             .await
             .answer
             .unwrap(),
         with_maybe
     );
     assert_eq!(
-        call(&loaded, "parse", vec![json!([1, { "two": 2 }])])
+        call(loaded, "parse", vec![json!([1, { "two": 2 }])])
             .await
             .answer
             .unwrap(),
         json!([1, { "two": 2 }])
     );
     assert_eq!(
-        call(&loaded, "maybe", vec![json!(true)])
+        call(loaded, "maybe", vec![json!(true)])
             .await
             .answer
             .unwrap(),
         json!(42)
     );
     assert_eq!(
-        call(&loaded, "maybe", vec![json!(false)])
+        call(loaded, "maybe", vec![json!(false)])
             .await
             .answer
             .unwrap(),
         Value::Null
     );
     assert_eq!(
-        call(&loaded, "shout", vec![json!("hi")])
+        call(loaded, "shout", vec![json!("hi")])
             .await
             .answer
             .unwrap(),
@@ -219,7 +219,6 @@ async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
     let failure = |change: fn(&mut Value)| {
         let mut value = everything();
         change(&mut value);
-        let loaded = &loaded;
         async move { call(loaded, "echo", vec![value]).await.answer.unwrap_err() }
     };
     assert_eq!(
@@ -254,11 +253,11 @@ async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
         "`value.spot.lng` is missing."
     );
     assert_eq!(
-        call(&loaded, "echo", vec![]).await.answer.unwrap_err(),
+        call(loaded, "echo", vec![]).await.answer.unwrap_err(),
         "The function takes 1 arguments, not 0."
     );
     assert_eq!(
-        call(&loaded, "nothing_here", vec![])
+        call(loaded, "nothing_here", vec![])
             .await
             .answer
             .unwrap_err(),
@@ -341,7 +340,7 @@ async fn each_call_runs_in_a_new_instance() {
     let loaded = default_fixture().await;
     for _ in 0..3 {
         assert_eq!(
-            call(&loaded, "calls", vec![]).await.answer.unwrap(),
+            call(loaded, "calls", vec![]).await.answer.unwrap(),
             json!(1)
         );
     }
@@ -613,7 +612,7 @@ async fn at_most_eight_calls_run_at_once() {
 #[tokio::test]
 async fn standard_output_and_error_are_log_lines() {
     let loaded = default_fixture().await;
-    let outcome = call(&loaded, "shout", vec![json!("hello")]).await;
+    let outcome = call(loaded, "shout", vec![json!("hello")]).await;
     let plugin_lines = outcome
         .logs
         .iter()
@@ -628,7 +627,7 @@ async fn standard_output_and_error_are_log_lines() {
 #[tokio::test]
 async fn a_call_keeps_200_lines_of_2_kib_at_most() {
     let loaded = default_fixture().await;
-    let outcome = call(&loaded, "chatter", vec![json!(250), json!(10)]).await;
+    let outcome = call(loaded, "chatter", vec![json!(250), json!(10)]).await;
     assert_eq!(outcome.answer.unwrap(), json!(250));
     assert_eq!(outcome.logs.len(), 201);
     let last = outcome.logs.last().unwrap();
@@ -639,7 +638,7 @@ async fn a_call_keeps_200_lines_of_2_kib_at_most() {
         last.message
     );
 
-    let outcome = call(&loaded, "chatter", vec![json!(1), json!(5000)]).await;
+    let outcome = call(loaded, "chatter", vec![json!(1), json!(5000)]).await;
     let line = &outcome.logs[0].message;
     assert!(line.len() <= 2048, "{}", line.len());
     assert!(line.ends_with('…'));
@@ -685,12 +684,12 @@ async fn a_malformed_answer_fails_the_call_only() {
 #[tokio::test]
 async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
     let loaded = default_fixture().await;
-    let outcome = call(&loaded, "parse", vec![json!("x".repeat(5 * 1024 * 1024))]).await;
+    let outcome = call(loaded, "parse", vec![json!("x".repeat(5 * 1024 * 1024))]).await;
     assert_eq!(
         outcome.answer.unwrap_err(),
         "The plugin handed the server more than 4 MiB at once."
     );
-    let answer = call(&loaded, "parse", vec![json!("x".repeat(2 * 1024 * 1024))])
+    let answer = call(loaded, "parse", vec![json!("x".repeat(2 * 1024 * 1024))])
         .await
         .answer;
     assert_eq!(
@@ -698,7 +697,7 @@ async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
         "The plugin's answer cannot be read: it holds `json` longer than 1048576 bytes"
     );
     assert_eq!(
-        call(&loaded, "maybe", vec![json!(true)])
+        call(loaded, "maybe", vec![json!(true)])
             .await
             .answer
             .unwrap(),
