@@ -13,6 +13,13 @@ use std::{
 };
 use tokio::sync::OnceCell;
 type DocumentAccessCell = Arc<OnceCell<Option<(DocumentSummary, AccessLevel)>>>;
+type ManageRelationsCell = Arc<OnceCell<bool>>;
+type ManageRelationsMap = HashMap<(String, String), ManageRelationsCell>;
+
+enum MemoLookup<T> {
+    Miss,
+    Hit(T),
+}
 
 #[derive(Default)]
 struct MemoSnapshot {
@@ -21,7 +28,7 @@ struct MemoSnapshot {
     checked_doc_breaks: Mutex<HashMap<DocumentId, Option<crate::auth::AccessRelation>>>,
     document_with_access: Mutex<HashMap<DocumentId, DocumentAccessCell>>,
     can_manage_workspace: Arc<OnceCell<bool>>,
-    can_manage_relations: Mutex<HashMap<(String, String), Arc<OnceCell<bool>>>>,
+    can_manage_relations: Mutex<ManageRelationsMap>,
 }
 
 impl MemoSnapshot {
@@ -61,13 +68,12 @@ impl RelationsMemo {
         let relations = snapshot
             .relations
             .get_or_try_init(|| async {
-                let (relations, folder_breaks, checked_docs) =
-                    effective_relations_for_with_breaks(
-                        state,
-                        &principal.subject_id,
-                        &principal.principal,
-                    )
-                    .await?;
+                let (relations, folder_breaks, checked_docs) = effective_relations_for_with_breaks(
+                    state,
+                    &principal.subject_id,
+                    &principal.principal,
+                )
+                .await?;
                 let _ = snapshot.all_folder_breaks.set(folder_breaks);
                 if !checked_docs.is_empty() {
                     let mut checked = snapshot
@@ -100,7 +106,7 @@ impl RelationsMemo {
     fn loaded_document_with_access(
         &self,
         document_id: DocumentId,
-    ) -> Option<Option<(DocumentSummary, AccessLevel)>> {
+    ) -> MemoLookup<Option<(DocumentSummary, AccessLevel)>> {
         let snapshot = self.current();
         let cell = {
             let guard = snapshot
@@ -108,8 +114,14 @@ impl RelationsMemo {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             guard.get(&document_id).cloned()
-        }?;
-        cell.get().cloned()
+        };
+        let Some(cell) = cell else {
+            return MemoLookup::Miss;
+        };
+        match cell.get() {
+            Some(loaded) => MemoLookup::Hit(loaded.clone()),
+            None => MemoLookup::Miss,
+        }
     }
 
     fn can_manage_relations_cell(&self, object_type: &str, object_id: &str) -> Arc<OnceCell<bool>> {
@@ -360,16 +372,14 @@ async fn compute_can_manage_document_relations(
     });
     let (is_admin, direct) = match direct_from_memo {
         Some(direct) => (can_manage_workspace(state, principal).await?, direct),
-        None => {
-            tokio::try_join!(
-                can_manage_workspace(state, principal),
-                state.dependencies.access_repository.get_relation(
-                    &principal.subject_id,
-                    crate::auth::object::DOCUMENT,
-                    object_id,
-                ),
-            )?
-        }
+        None => tokio::try_join!(
+            can_manage_workspace(state, principal),
+            state.dependencies.access_repository.get_relation(
+                &principal.subject_id,
+                crate::auth::object::DOCUMENT,
+                object_id,
+            ),
+        )?,
     };
     if direct.as_deref() == Some("owner") {
         return Ok(true);
@@ -381,7 +391,7 @@ async fn compute_can_manage_document_relations(
         return Ok(true);
     };
     if let Some(memo) = &principal.relations_memo
-        && let Some(loaded) = memo.loaded_document_with_access(document_id)
+        && let MemoLookup::Hit(loaded) = memo.loaded_document_with_access(document_id)
     {
         return match loaded {
             None => Ok(true),
@@ -708,8 +718,13 @@ async fn build_access_contexts(
         chains.push(chain);
     }
     let held_metas: Vec<DocumentMeta> = held.into_values().collect();
-    append_inheritance_breaks_for_metas_for_principal(state, principal, &held_metas, &mut relations)
-        .await?;
+    append_inheritance_breaks_for_metas_for_principal(
+        state,
+        principal,
+        &held_metas,
+        &mut relations,
+    )
+    .await?;
     let control = AccessControl::for_principal(principal.auth_principal(), relations, held_metas);
     Ok((control, chains))
 }

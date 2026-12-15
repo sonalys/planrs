@@ -44,7 +44,7 @@ impl Drop for LeaseRemovalGuard {
 }
 
 fn touch_http_pool_demand_with_hold(demand: &Arc<dyn PoolDemand>, hold: Duration) {
-    let key = Arc::as_ptr(demand) as *const () as usize;
+    let key = Arc::as_ptr(demand).cast::<()>() as usize;
     let deadline = tokio::time::Instant::now() + hold;
     let spawn_reaper = {
         let mut leases = http_pool_warm_leases()

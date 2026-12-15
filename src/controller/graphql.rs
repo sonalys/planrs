@@ -1268,7 +1268,11 @@ impl GraphqlQuery {
         };
         let [author, last_editor, deleted_by] = resolve_activity_people(
             context,
-            [activity.author_id, activity.last_editor_id, summary.deleted_by],
+            [
+                activity.author_id,
+                activity.last_editor_id,
+                summary.deleted_by,
+            ],
         )
         .await;
         Ok(GraphqlDocumentActivity {

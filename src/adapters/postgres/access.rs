@@ -13,6 +13,11 @@ use crate::ports::repository::{
 
 const MAX_CACHE_ENTRIES: usize = 256;
 
+enum CacheLookup<T> {
+    Miss,
+    Hit(T),
+}
+
 type ObjectKey = (String, String);
 type GetRelationKey = (String, String, String);
 type HasRelationKey = (Vec<String>, String, String, String);
@@ -45,11 +50,7 @@ impl AllInheritanceBreaks {
         }
     }
 
-    fn matching(
-        &self,
-        document_ids: &[DocumentId],
-        folder_keys: &[String],
-    ) -> Vec<AccessRelation> {
+    fn matching(&self, document_ids: &[DocumentId], folder_keys: &[String]) -> Vec<AccessRelation> {
         let mut matched = Vec::new();
         if !self.doc_breaks.is_empty() && !document_ids.is_empty() {
             let mut seen_docs = HashSet::new();
@@ -262,20 +263,20 @@ impl AccessCache {
         subject_id: &str,
         object_type: &str,
         object_id: &str,
-    ) -> Option<Option<String>> {
+    ) -> CacheLookup<Option<String>> {
         let mut inner = self.lock_inner();
         inner.advance_generation(generation);
         if inner.generation != generation {
-            return None;
+            return CacheLookup::Miss;
         }
-        inner
-            .get_relation
-            .get(&(
-                subject_id.to_string(),
-                object_type.to_string(),
-                object_id.to_string(),
-            ))
-            .cloned()
+        match inner.get_relation.get(&(
+            subject_id.to_string(),
+            object_type.to_string(),
+            object_id.to_string(),
+        )) {
+            Some(value) => CacheLookup::Hit(value.clone()),
+            None => CacheLookup::Miss,
+        }
     }
 
     fn insert_relation(
@@ -587,11 +588,10 @@ impl AccessRepository for PostgresRepository {
             return Ok(Vec::new());
         }
         let generation = self.permission_generation().await?;
-        if let Some(cached) = self.access_cache.get_matching_inheritance_breaks(
-            generation,
-            document_ids,
-            folder_keys,
-        ) {
+        if let Some(cached) =
+            self.access_cache
+                .get_matching_inheritance_breaks(generation, document_ids, folder_keys)
+        {
             return Ok(cached);
         }
         let breaks = self.load_all_inheritance_breaks_snapshot().await?;
@@ -616,12 +616,10 @@ impl AccessRepository for PostgresRepository {
         object_id: &str,
     ) -> RepositoryResult<Option<String>> {
         let generation = self.permission_generation().await?;
-        if let Some(cached) = self.access_cache.get_relation(
-            generation,
-            subject_id.as_str(),
-            object_type,
-            object_id,
-        ) {
+        if let CacheLookup::Hit(cached) =
+            self.access_cache
+                .get_relation(generation, subject_id.as_str(), object_type, object_id)
+        {
             return Ok(cached);
         }
         let row = sqlx::query(
@@ -900,7 +898,12 @@ mod tests {
     use super::{AccessCache, AllInheritanceBreaks};
     use crate::ports::repository::{AccessRelation, DocumentId, ObjectId, SubjectId};
 
-    fn relation(subject: SubjectId, object_type: &str, object_id: ObjectId, rel: &str) -> AccessRelation {
+    fn relation(
+        subject: SubjectId,
+        object_type: &str,
+        object_id: ObjectId,
+        rel: &str,
+    ) -> AccessRelation {
         AccessRelation {
             subject_id: subject,
             object_type: object_type.to_string(),
@@ -921,7 +924,10 @@ mod tests {
         )];
 
         cache.insert_subjects_relations(5, subjects.clone(), rel.clone());
-        assert_eq!(cache.get_subjects_relations(5, &subjects), Some(rel.clone()));
+        assert_eq!(
+            cache.get_subjects_relations(5, &subjects),
+            Some(rel.clone())
+        );
 
         cache.insert_subjects_relations(4, subjects.clone(), Vec::new());
         assert_eq!(cache.get_subjects_relations(5, &subjects), Some(rel));
