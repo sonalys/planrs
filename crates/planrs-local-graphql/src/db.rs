@@ -130,6 +130,179 @@ fn str_ref(value: &Value) -> Option<&str> {
     }
 }
 
+fn skip_json_value(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let len = bytes.len();
+    if i >= len {
+        return None;
+    }
+    match bytes[i] {
+        b'"' => {
+            i += 1;
+            while i < len {
+                match bytes[i] {
+                    b'\\' => i += 2,
+                    b'"' => return Some(i + 1),
+                    b if b < 0x20 => return None,
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            while i < len {
+                match bytes[i] {
+                    b'"' => {
+                        i += 1;
+                        while i < len {
+                            match bytes[i] {
+                                b'\\' => i += 2,
+                                b'"' => {
+                                    i += 1;
+                                    break;
+                                }
+                                b if b < 0x20 => return None,
+                                _ => i += 1,
+                            }
+                        }
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let start = i;
+            while i < len
+                && !matches!(bytes[i], b',' | b'}' | b']')
+                && !bytes[i].is_ascii_whitespace()
+            {
+                i += 1;
+            }
+            (i > start).then_some(i)
+        }
+    }
+}
+
+enum FastJsonStr<'a> {
+    Found(&'a str),
+    Missing,
+    Fallback,
+}
+
+fn fast_json_top_level_str<'a>(json: &'a str, target_key: &str) -> FastJsonStr<'a> {
+    let bytes = json.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < len && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    skip_ws(&mut i);
+    if i >= len || bytes[i] != b'{' {
+        return FastJsonStr::Fallback;
+    }
+    i += 1;
+    let mut found: Option<&'a str> = None;
+    loop {
+        skip_ws(&mut i);
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        if bytes[i] == b'}' {
+            i += 1;
+            skip_ws(&mut i);
+            return if i == len {
+                found.map_or(FastJsonStr::Missing, FastJsonStr::Found)
+            } else {
+                FastJsonStr::Fallback
+            };
+        }
+        if bytes[i] != b'"' {
+            return FastJsonStr::Fallback;
+        }
+        i += 1;
+        let key_start = i;
+        while i < len && bytes[i] != b'"' {
+            if bytes[i] == b'\\' || bytes[i] < 0x20 {
+                return FastJsonStr::Fallback;
+            }
+            i += 1;
+        }
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        let key = &json[key_start..i];
+        i += 1;
+        skip_ws(&mut i);
+        if i >= len || bytes[i] != b':' {
+            return FastJsonStr::Fallback;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        if key == target_key {
+            if bytes[i] == b'"' {
+                i += 1;
+                let val_start = i;
+                while i < len && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' || bytes[i] < 0x20 {
+                        return FastJsonStr::Fallback;
+                    }
+                    i += 1;
+                }
+                if i >= len {
+                    return FastJsonStr::Fallback;
+                }
+                found = Some(&json[val_start..i]);
+                i += 1;
+            } else {
+                found = None;
+                let Some(next) = skip_json_value(bytes, i) else {
+                    return FastJsonStr::Fallback;
+                };
+                i = next;
+            }
+        } else {
+            let Some(next) = skip_json_value(bytes, i) else {
+                return FastJsonStr::Fallback;
+            };
+            i = next;
+        }
+        skip_ws(&mut i);
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        match bytes[i] {
+            b',' => i += 1,
+            b'}' => {
+                i += 1;
+                skip_ws(&mut i);
+                return if i == len {
+                    found.map_or(FastJsonStr::Missing, FastJsonStr::Found)
+                } else {
+                    FastJsonStr::Fallback
+                };
+            }
+            _ => return FastJsonStr::Fallback,
+        }
+    }
+}
+
 fn document_to_storage_row(document: DocumentInput) -> (Key, Vec<Value>) {
     let key = Key::Str(document.id.clone());
     let row = vec![
@@ -701,9 +874,31 @@ impl LocalDatabase {
                 let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
                 if let Some(expected_folder) = folder.as_deref()
                     && !props_str.contains(expected_folder)
+                    && !props_str.contains('\\')
                 {
                     continue;
                 }
+                let pre_matched_search = if candidate_kind == Some(CandidateKind::TitleOnly)
+                    && let Some(parsed) = &parsed_search
+                {
+                    match fast_json_top_level_str(props_str, "title") {
+                        FastJsonStr::Found(doc_title) => {
+                            if scorer.score(parsed, doc_title, "").is_none() {
+                                continue;
+                            }
+                            true
+                        }
+                        FastJsonStr::Missing => {
+                            if scorer.score(parsed, "", "").is_none() {
+                                continue;
+                            }
+                            true
+                        }
+                        FastJsonStr::Fallback => false,
+                    }
+                } else {
+                    false
+                };
                 let props: JsonValue =
                     serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
                 if !is_standalone_workspace_page(&props) {
@@ -718,7 +913,7 @@ impl LocalDatabase {
                     .get("title")
                     .and_then(JsonValue::as_str)
                     .map(str::to_string);
-                if let Some(parsed) = &parsed_search {
+                if !pre_matched_search && let Some(parsed) = &parsed_search {
                     let use_body = candidate_kind == Some(CandidateKind::Full);
                     let body: &str = if use_body {
                         if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
@@ -870,16 +1065,26 @@ impl LocalDatabase {
                 let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
                 if let Some(expected_folder) = folder.as_deref()
                     && !props_str.contains(expected_folder)
+                    && !props_str.contains('\\')
                 {
                     continue;
                 }
-                let pre_scored = if kind == CandidateKind::TitleOnly
-                    && let Some(entry) = indexed_entry
-                {
-                    let Some(rank) = scorer.score(&parsed, &entry.title_text, "") else {
-                        continue;
-                    };
-                    Some((entry.title_text.as_str(), rank))
+                let pre_scored = if kind == CandidateKind::TitleOnly {
+                    match fast_json_top_level_str(props_str, "title") {
+                        FastJsonStr::Found(doc_title) => {
+                            let Some(rank) = scorer.score(&parsed, doc_title, "") else {
+                                continue;
+                            };
+                            Some(rank)
+                        }
+                        FastJsonStr::Missing => {
+                            let Some(rank) = scorer.score(&parsed, "", "") else {
+                                continue;
+                            };
+                            Some(rank)
+                        }
+                        FastJsonStr::Fallback => None,
+                    }
                 } else {
                     None
                 };
@@ -911,9 +1116,7 @@ impl LocalDatabase {
                     .get("title")
                     .and_then(JsonValue::as_str)
                     .unwrap_or_default();
-                let (rank, snippet) = if let Some((indexed_title, rank)) = pre_scored
-                    && indexed_title == title
-                {
+                let (rank, snippet) = if let Some(rank) = pre_scored {
                     (rank, None)
                 } else {
                     let body: &str = if kind == CandidateKind::Full

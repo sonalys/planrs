@@ -284,10 +284,15 @@ struct ComponentCacheEntry {
     last_used: u64,
 }
 
+struct InFlightEntry {
+    lock: Arc<AsyncMutex<()>>,
+    waiters: usize,
+}
+
 #[derive(Default)]
 struct ComponentCache {
     entries: HashMap<[u8; 32], ComponentCacheEntry>,
-    in_flight: HashMap<[u8; 32], Arc<AsyncMutex<()>>>,
+    in_flight: HashMap<[u8; 32], InFlightEntry>,
     clock: u64,
 }
 
@@ -342,12 +347,15 @@ struct InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache
-            .in_flight
-            .get(&self.key)
-            .is_some_and(|stored| Arc::ptr_eq(stored, &self.lock))
-            && Arc::strong_count(&self.lock) == 2
+        let remove = if let Some(entry) = cache.in_flight.get_mut(&self.key)
+            && Arc::ptr_eq(&entry.lock, &self.lock)
         {
+            entry.waiters = entry.waiters.saturating_sub(1);
+            entry.waiters == 0
+        } else {
+            false
+        };
+        if remove {
             cache.in_flight.remove(&self.key);
         }
     }
@@ -445,15 +453,15 @@ impl Runtime {
             if let Some(component) = cache.get(&key) {
                 return Ok(component);
             }
-            let lock = cache
-                .in_flight
-                .entry(key)
-                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-                .clone();
+            let entry = cache.in_flight.entry(key).or_insert_with(|| InFlightEntry {
+                lock: Arc::new(AsyncMutex::new(())),
+                waiters: 0,
+            });
+            entry.waiters += 1;
             InFlightGuard {
                 cache: Arc::clone(&self.components),
                 key,
-                lock,
+                lock: Arc::clone(&entry.lock),
             }
         };
         let _flight_guard = flight.lock.lock().await;
@@ -1439,5 +1447,34 @@ mod tests {
         assert!(cache.get(&k1).is_some());
         assert!(cache.get(&k3).is_some());
         assert!(cache.get(&k2).is_none());
+    }
+
+    #[test]
+    fn in_flight_guard_evicts_by_waiter_count_not_arc_strong_count() {
+        let cache = Arc::new(Mutex::new(ComponentCache::default()));
+        let key = [7u8; 32];
+        let acquire = || {
+            let mut guard = cache.lock().unwrap();
+            let entry = guard.in_flight.entry(key).or_insert_with(|| InFlightEntry {
+                lock: Arc::new(AsyncMutex::new(())),
+                waiters: 0,
+            });
+            entry.waiters += 1;
+            InFlightGuard {
+                cache: Arc::clone(&cache),
+                key,
+                lock: Arc::clone(&entry.lock),
+            }
+        };
+        let first = acquire();
+        let second = acquire();
+        let external_arc_ref = Arc::clone(&first.lock);
+        assert!(Arc::ptr_eq(&first.lock, &second.lock));
+        assert_eq!(cache.lock().unwrap().in_flight.len(), 1);
+        drop(first);
+        assert_eq!(cache.lock().unwrap().in_flight.len(), 1);
+        drop(second);
+        assert_eq!(cache.lock().unwrap().in_flight.len(), 0);
+        drop(external_arc_ref);
     }
 }

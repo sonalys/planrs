@@ -723,8 +723,11 @@ pub(crate) fn can_apply_without_backup(
     update: &[u8],
     decoded: &yrs::Update,
 ) -> bool {
-    use yrs::{Map as _, Transact as _};
+    use yrs::{Map as _, ReadTxn as _, Transact as _};
     let txn = doc.transact();
+    if txn.has_missing_updates() {
+        return false;
+    }
     let mut reader = Reader::new(update);
     let Ok(clients) = reader.var_u32() else {
         return false;

@@ -54,13 +54,18 @@ struct AutomationLane {
     abortable: StdMutex<Option<(u64, watch::Sender<bool>)>>,
     next_generation: AtomicU64,
 }
+struct LaneEntry {
+    lane: Arc<AutomationLane>,
+    active: usize,
+}
+
 #[derive(Default)]
 pub(super) struct AutomationRunCoordinator {
-    lanes: Arc<StdMutex<HashMap<LaneKey, Arc<AutomationLane>>>>,
+    lanes: Arc<StdMutex<HashMap<LaneKey, LaneEntry>>>,
 }
 
 struct LaneLease {
-    lanes: Arc<StdMutex<HashMap<LaneKey, Arc<AutomationLane>>>>,
+    lanes: Arc<StdMutex<HashMap<LaneKey, LaneEntry>>>,
     key: LaneKey,
     lane: Arc<AutomationLane>,
 }
@@ -71,11 +76,15 @@ impl Drop for LaneLease {
             .lanes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if lanes
-            .get(&self.key)
-            .is_some_and(|stored| Arc::ptr_eq(stored, &self.lane))
-            && Arc::strong_count(&self.lane) == 2
+        let remove = if let Some(entry) = lanes.get_mut(&self.key)
+            && Arc::ptr_eq(&entry.lane, &self.lane)
         {
+            entry.active = entry.active.saturating_sub(1);
+            entry.active == 0
+        } else {
+            false
+        };
+        if remove {
             lanes.remove(&self.key);
         }
     }
@@ -110,10 +119,12 @@ impl AutomationRunCoordinator {
                 .lanes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lanes
-                .entry(key.clone())
-                .or_insert_with(|| Arc::new(AutomationLane::default()))
-                .clone()
+            let entry = lanes.entry(key.clone()).or_insert_with(|| LaneEntry {
+                lane: Arc::new(AutomationLane::default()),
+                active: 0,
+            });
+            entry.active += 1;
+            Arc::clone(&entry.lane)
         };
         LaneLease {
             lanes: Arc::clone(&self.lanes),
@@ -1414,11 +1425,13 @@ mod coordinator_tests {
         assert_eq!(coordinator.lane_count(), 0);
         let first = coordinator.acquire_lane(doc, "a1");
         let second = coordinator.acquire_lane(doc, "a1");
+        let external_arc_ref = Arc::clone(&first.lane);
         assert!(Arc::ptr_eq(&first.lane, &second.lane));
         assert_eq!(coordinator.lane_count(), 1);
         drop(first);
         assert_eq!(coordinator.lane_count(), 1);
         drop(second);
         assert_eq!(coordinator.lane_count(), 0);
+        drop(external_arc_ref);
     }
 }

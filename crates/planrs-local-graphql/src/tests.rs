@@ -2224,3 +2224,149 @@ fn search_index_bulk_writes_fuzzy_title_and_snapshot_round_trip() {
     );
     assert_eq!(restored.all_documents().unwrap().len(), 2);
 }
+
+#[test]
+fn search_preserves_four_char_transpositions_stale_index_title_and_escaped_json() {
+    let gql = LocalGraphql::new();
+    let folder = "0194b1a0-0000-7000-8000-000000000900/0194b1a0-0000-7000-8000-000000000999";
+    let d1 = "0194b1a0-0000-7000-8000-000000000201";
+    let d2 = "0194b1a0-0000-7000-8000-000000000202";
+    let d3 = "0194b1a0-0000-7000-8000-000000000203";
+    let d4 = "0194b1a0-0000-7000-8000-000000000204";
+    gql.replace_documents(vec![
+        DocumentInput {
+            id: d1.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "Sync Engine Design",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: d2.to_string(),
+            created_at: "2026-01-02T00:00:00Z".to_string(),
+            updated_at: "2026-01-02T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "Project Plan",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: d3.to_string(),
+            created_at: "2026-01-03T00:00:00Z".to_string(),
+            updated_at: "2026-01-03T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": "Q4 Roadmap",
+                "content_type": "page",
+                "folder": folder
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: d4.to_string(),
+            created_at: "2026-01-04T00:00:00Z".to_string(),
+            updated_at: "2026-01-04T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties:
+                r#"{"title":"Q4 \"Escaped\" Spec","content_type":"page","folder":"0194b1a0-0000-7000-8000-000000000900\/0194b1a0-0000-7000-8000-000000000999"}"#
+                    .to_string(),
+        },
+    ])
+    .unwrap();
+    gql.replace_document_search_chunks(
+        d1,
+        "Sync Engine Design",
+        &BTreeMap::from([("body".to_string(), "Architecture overview".to_string())]),
+        true,
+    )
+    .unwrap();
+    gql.replace_document_search_chunks(
+        d2,
+        "Project Plan",
+        &BTreeMap::from([(
+            "body".to_string(),
+            "Detailed plan for Q4 rollout".to_string(),
+        )]),
+        true,
+    )
+    .unwrap();
+    gql.replace_document_search_chunks(
+        d3,
+        "",
+        &BTreeMap::from([("body".to_string(), "Unrelated notes".to_string())]),
+        true,
+    )
+    .unwrap();
+    gql.replace_document_search_chunks(
+        d4,
+        "Q4 \"Escaped\" Spec",
+        &BTreeMap::from([("body".to_string(), "Detailed plan notes".to_string())]),
+        true,
+    )
+    .unwrap();
+
+    let search_q = "query($q: String!, $folder: String) { searchDocuments(query: $q, folder: $folder, limit: 10) { document { id } matchedInTitle matchedInContent score snippet } }";
+
+    let multi: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"snyc engine"}"#, None)).unwrap();
+    assert_eq!(
+        multi["data"]["searchDocuments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(multi["data"]["searchDocuments"][0]["document"]["id"], d1);
+
+    let transposed: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"paln"}"#, None)).unwrap();
+    let hits = transposed["data"]["searchDocuments"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let d2_hit = hits
+        .iter()
+        .find(|hit| hit["document"]["id"] == d2)
+        .expect("d2 hit");
+    assert_eq!(d2_hit["matchedInTitle"], json!(true));
+    assert_eq!(d2_hit["matchedInContent"], json!(true));
+    assert!(d2_hit["snippet"].as_str().is_some());
+    let d4_hit = hits
+        .iter()
+        .find(|hit| hit["document"]["id"] == d4)
+        .expect("d4 body-only hit");
+    assert_eq!(d4_hit["matchedInContent"], json!(true));
+
+    let stale_title: serde_json::Value =
+        serde_json::from_str(&gql.execute(search_q, r#"{"q":"roadmap"}"#, None)).unwrap();
+    assert_eq!(
+        stale_title["data"]["searchDocuments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        stale_title["data"]["searchDocuments"][0]["document"]["id"],
+        d3
+    );
+
+    let escaped: serde_json::Value = serde_json::from_str(&gql.execute(
+        search_q,
+        &json!({"q": "escaped", "folder": folder}).to_string(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        escaped["data"]["searchDocuments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(escaped["data"]["searchDocuments"][0]["document"]["id"], d4);
+}
