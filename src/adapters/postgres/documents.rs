@@ -263,7 +263,9 @@ pub(super) async fn mark_search_indexed_in_tx(
          ON CONFLICT (document_id) DO UPDATE SET \
              title_text = EXCLUDED.title_text, \
              content_indexed = true, \
-             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at)",
+             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+         WHERE NOT document_search_index.content_indexed \
+            OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text",
     )
     .bind(document_id.as_uuid())
     .bind(updated_at)
@@ -335,6 +337,40 @@ pub(super) async fn apply_search_update_in_tx(
             replace_search_chunks_in_tx(transaction, document_id, chunks, updated_at).await
         }
         SearchTextUpdate::Patch(delta) => {
+            if delta.deletes.is_empty() && !delta.upserts.is_empty() {
+                let keys: Vec<String> = delta.upserts.iter().map(|(k, _)| k.clone()).collect();
+                let texts: Vec<String> = delta.upserts.iter().map(|(_, v)| v.clone()).collect();
+                sqlx::query(
+                    "WITH idx AS ( \
+                         INSERT INTO document_search_index \
+                             (document_id, title_text, content_indexed, updated_at) \
+                         SELECT id, COALESCE(properties->>'title', ''), true, $2 \
+                         FROM documents WHERE id = $1 \
+                         ON CONFLICT (document_id) DO UPDATE SET \
+                             title_text = EXCLUDED.title_text, \
+                             content_indexed = true, \
+                             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+                         WHERE NOT document_search_index.content_indexed \
+                            OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text \
+                     ) \
+                     INSERT INTO document_search_chunks (document_id, chunk_key, chunk_text) \
+                     SELECT $1, entry.chunk_key, entry.chunk_text \
+                     FROM unnest($3::text[], $4::text[]) AS entry(chunk_key, chunk_text) \
+                     ON CONFLICT (document_id, chunk_key) DO UPDATE SET \
+                         chunk_text = EXCLUDED.chunk_text \
+                     WHERE document_search_chunks.chunk_text IS DISTINCT FROM EXCLUDED.chunk_text",
+                )
+                .bind(document_id.as_uuid())
+                .bind(updated_at)
+                .bind(&keys)
+                .bind(&texts)
+                .execute(&mut **transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to patch document search chunks",
+                ))?;
+                return Ok(());
+            }
             mark_search_indexed_in_tx(transaction, document_id, updated_at).await?;
             if !delta.deletes.is_empty() {
                 sqlx::query(
@@ -891,9 +927,15 @@ macro_rules! projected_properties {
     };
 }
 const APPEND_UPDATE: &str = concat!(
-    "WITH live AS ( \
+    "WITH perm_ok AS MATERIALIZED ( \
+         SELECT 1 FROM access_generation \
+         WHERE $11::bigint IS NOT NULL AND id = TRUE AND generation = $11 \
+         FOR SHARE \
+     ), \
+     live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
          WHERE id = $1 AND created_at = $6 AND deleted_at IS NULL \
+           AND ($11::bigint IS NULL OR EXISTS (SELECT 1 FROM perm_ok)) \
            AND NOT EXISTS ( \
                SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $4 \
            ) \
@@ -1844,25 +1886,11 @@ impl DocumentStore for PgDocumentStore {
             || append.triggers.is_some()
             || append.properties.is_some()
             || append.search_update.is_some()
-            || !append.moved_index_folders.is_empty()
-            || append.expected_permission_generation.is_some();
+            || !append.moved_index_folders.is_empty();
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document update transaction",
             ))?;
-            if let Some(expected_generation) = append.expected_permission_generation {
-                let current_generation: i64 = sqlx::query_scalar(
-                    "SELECT generation FROM access_generation WHERE id = TRUE FOR SHARE",
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to verify permission generation",
-                ))?;
-                if current_generation != expected_generation {
-                    return Ok(Appended::PermissionChanged);
-                }
-            }
             if !append.moved_index_folders.is_empty() {
                 let records = load_all_folder_property_schemas_in_tx(&mut transaction).await?;
                 for moved in append.moved_index_folders {
@@ -1924,6 +1952,7 @@ impl DocumentStore for PgDocumentStore {
                 .bind(append.mentions.map(member_uuids))
                 .bind(&automations_json)
                 .bind(append.commenters.map(member_uuids))
+                .bind(append.expected_permission_generation)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage(
@@ -1977,6 +2006,7 @@ impl DocumentStore for PgDocumentStore {
                 .bind(append.mentions.map(member_uuids))
                 .bind(&automations_json)
                 .bind(append.commenters.map(member_uuids))
+                .bind(append.expected_permission_generation)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(RepositoryError::storage(
@@ -1989,14 +2019,23 @@ impl DocumentStore for PgDocumentStore {
                 created_at: column(&row, "created_at")?,
             });
         }
-        let trashed: Option<bool> = sqlx::query_scalar(
-            "SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2",
+        let inspect = sqlx::query(
+            "SELECT \
+                 (SELECT generation FROM access_generation WHERE id = TRUE) AS generation, \
+                 (SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2) AS trashed",
         )
         .bind(append.id.as_uuid())
         .bind(append.created_at)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to inspect document"))?;
+        if let Some(expected_generation) = append.expected_permission_generation {
+            let current_generation: i64 = column(&inspect, "generation")?;
+            if current_generation != expected_generation {
+                return Ok(Appended::PermissionChanged);
+            }
+        }
+        let trashed: Option<bool> = column(&inspect, "trashed")?;
         Ok(match trashed {
             None => Appended::Missing,
             Some(true) => Appended::Trashed,
