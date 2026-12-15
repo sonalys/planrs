@@ -1,6 +1,9 @@
 #[cfg(feature = "server")]
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use yrs::{Doc, ReadTxn, StateVector, Transact, Update, updates::decoder::Decode};
 
@@ -54,6 +57,21 @@ impl UpdateRecorder {
             return Ok(EMPTY_UPDATE.to_vec());
         }
         yrs::merge_updates_v1(&updates).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+    }
+}
+
+struct TrackDirtyGuard(Arc<AtomicBool>);
+
+impl TrackDirtyGuard {
+    fn begin(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(Arc::clone(flag))
+    }
+}
+
+impl Drop for TrackDirtyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
@@ -206,28 +224,50 @@ impl CrdtDocument {
     }
     #[cfg(feature = "server")]
     pub fn check_update(&self, update: &ClientUpdate) -> Result<(), CrdtError> {
-        self.check_type_places(&update.type_anchors)?;
         let known = self.state_vector();
+        self.check_update_with_state_vector(update, &known)
+    }
+    #[cfg(feature = "server")]
+    pub fn check_update_with_state_vector(
+        &self,
+        update: &ClientUpdate,
+        known: &StateVector,
+    ) -> Result<(), CrdtError> {
+        self.check_type_places(&update.type_anchors)?;
+        let need_reached = !update.delete_set().is_empty();
         let mut reached: BTreeMap<u64, u32> = BTreeMap::new();
         for (client, ranges) in update.insertions(true).iter() {
-            let mut ranges = ranges.iter().cloned().collect::<Vec<_>>();
-            ranges.sort_unstable_by_key(|range| range.start);
             let mut clock = known.get(client);
-            for range in ranges {
-                if range.start > clock {
+            if ranges.len() <= 1 {
+                for range in ranges.iter() {
+                    if range.start > clock {
+                        return Err(CrdtError::MissingPredecessors);
+                    }
+                    clock = clock.max(range.end);
+                }
+            } else {
+                let mut sorted = ranges.iter().cloned().collect::<Vec<_>>();
+                sorted.sort_unstable_by_key(|range| range.start);
+                for range in sorted {
+                    if range.start > clock {
+                        return Err(CrdtError::MissingPredecessors);
+                    }
+                    clock = clock.max(range.end);
+                }
+            }
+            if need_reached {
+                reached.insert(client.get(), clock);
+            }
+        }
+        if need_reached {
+            for (client, ranges) in update.delete_set().iter() {
+                let clock = reached
+                    .get(&client.get())
+                    .copied()
+                    .unwrap_or_else(|| known.get(client));
+                if ranges.iter().any(|range| range.end > clock) {
                     return Err(CrdtError::MissingPredecessors);
                 }
-                clock = clock.max(range.end);
-            }
-            reached.insert(client.get(), clock);
-        }
-        for (client, ranges) in update.delete_set().iter() {
-            let clock = reached
-                .get(&client.get())
-                .copied()
-                .unwrap_or_else(|| known.get(client));
-            if ranges.iter().any(|range| range.end > clock) {
-                return Err(CrdtError::MissingPredecessors);
             }
         }
         Ok(())
@@ -264,6 +304,15 @@ impl CrdtDocument {
         &mut self,
         update: ClientUpdate,
     ) -> Result<Option<Vec<u8>>, CrdtError> {
+        self.check_update(&update)?;
+        self.apply_checked_update_and_encode_delta(update)
+    }
+    #[cfg(feature = "server")]
+    #[tracing::instrument(name = "crdt.apply_checked_update_delta", skip_all)]
+    pub fn apply_checked_update_and_encode_delta(
+        &mut self,
+        update: ClientUpdate,
+    ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
         self.properties_changed.store(false, Ordering::Relaxed);
         self.references_changed.store(false, Ordering::Relaxed);
@@ -272,9 +321,10 @@ impl CrdtDocument {
         self.automations_changed.store(false, Ordering::Relaxed);
         self.page_blocks_changed.store(false, Ordering::Relaxed);
         self.traces_changed.store(false, Ordering::Relaxed);
-        self.check_update(&update)?;
-        let before_shape = self.shape_snapshot()?;
+        let before_shape = self.shape_snapshot_arc()?;
         self.structure_changed.store(false, Ordering::Relaxed);
+        lock(&self.structure_dirty).clear();
+        let track_dirty = TrackDirtyGuard::begin(&self.track_structure_dirty);
         let roots_before = update.names_root.then(|| self.root_count());
         let ClientUpdate {
             update,
@@ -303,6 +353,7 @@ impl CrdtDocument {
             Ok(added.then(|| txn.encode_update_v1()))
         }));
         let Ok(applied) = applied else {
+            drop(track_dirty);
             tracing::error!("Yrs panicked applying an update; the update is refused");
             let page = self.page.take();
             std::mem::forget(std::mem::take(self));
@@ -312,6 +363,7 @@ impl CrdtDocument {
             ));
         };
         drop(std::mem::ManuallyDrop::into_inner(txn));
+        drop(track_dirty);
         self.forget_tracked();
         let delta = applied?;
         if self.doc.transact().has_missing_updates() {
@@ -326,13 +378,8 @@ impl CrdtDocument {
             }
         }
         if self.structure_changed.swap(false, Ordering::Relaxed) {
-            let after_snapshot = self.checked_snapshot()?;
-            after_snapshot.validate()?;
-            if let Some(shape) = &before_shape
-                && after_snapshot.shape.as_ref() != Some(shape)
-            {
-                return Err(CrdtError::ShapeConflict(shape.name.clone()));
-            }
+            let dirty = std::mem::take(&mut *lock(&self.structure_dirty));
+            self.validate_after_update(&dirty, before_shape.as_deref())?;
         }
         Ok(delta)
     }
@@ -343,31 +390,37 @@ impl CrdtDocument {
     )]
     pub fn apply_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
         self.absorb_local_changes();
-        let backup = self.encode_state();
-        let before_shape = self.shape_snapshot()?;
+        let decoded = decode_stored(update_bytes)?;
+        let before_shape = self.shape_snapshot_arc()?;
+        let needs_backup =
+            !update_skim::can_apply_without_backup(&self.doc, &self.fields, update_bytes, &decoded);
+        let backup = needs_backup.then(|| self.encode_state());
         let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
         #[cfg(feature = "server")]
         let edit_recorded_count = self.edit_recorder.as_ref().map(UpdateRecorder::len);
         #[cfg(not(feature = "server"))]
         let edit_recorded_count: Option<usize> = None;
         self.structure_changed.store(false, Ordering::Relaxed);
+        lock(&self.structure_dirty).clear();
+        let track_dirty = TrackDirtyGuard::begin(&self.track_structure_dirty);
         let result = (|| {
-            self.apply_update_unchecked(update_bytes)?;
+            self.doc
+                .transact_mut()
+                .apply_update(decoded)
+                .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+            drop(track_dirty);
             if self.structure_changed.swap(false, Ordering::Relaxed) {
-                let after = self.checked_snapshot()?;
-                after.validate()?;
-                if let Some(shape) = &before_shape
-                    && after.shape.as_ref() != Some(shape)
-                {
-                    return Err(CrdtError::ShapeConflict(shape.name.clone()));
-                }
+                let dirty = std::mem::take(&mut *lock(&self.structure_dirty));
+                self.validate_after_update(&dirty, before_shape.as_deref())?;
             }
             Ok(())
         })();
         #[cfg(feature = "server")]
         self.take_section_changes();
         if let Err(error) = result {
-            self.rebuild_keeping(&backup, recorded_count, edit_recorded_count, false);
+            if let Some(backup) = backup {
+                self.rebuild_keeping(&backup, recorded_count, edit_recorded_count, false);
+            }
             return Err(error);
         }
         self.forget_tracked();

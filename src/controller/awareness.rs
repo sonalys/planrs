@@ -1,6 +1,6 @@
 use crate::ports::repository::DocumentId;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 use yrs::encoding::{
@@ -23,15 +23,33 @@ struct Entry {
 }
 
 #[derive(Default)]
+struct AwarenessState {
+    documents: HashMap<DocumentId, Clients>,
+    sessions: HashMap<String, HashSet<DocumentId>>,
+}
+
+impl AwarenessState {
+    fn detach_session_document(&mut self, session_id: &str, document_id: DocumentId) {
+        let remove_session = if let Some(docs) = self.sessions.get_mut(session_id) {
+            docs.remove(&document_id);
+            docs.is_empty()
+        } else {
+            false
+        };
+        if remove_session {
+            self.sessions.remove(session_id);
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct AwarenessOwners {
-    documents: Mutex<HashMap<DocumentId, Clients>>,
+    state: Mutex<AwarenessState>,
 }
 
 impl AwarenessOwners {
-    fn lock(&self) -> MutexGuard<'_, HashMap<DocumentId, Clients>> {
-        self.documents
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, AwarenessState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub(super) fn publish(
         &self,
@@ -41,12 +59,34 @@ impl AwarenessOwners {
         relay: impl FnOnce(&[u8]),
     ) {
         let entries = decode(update);
-        let mut documents = self.lock();
         if let Some(entries) = entries {
-            let clients = documents.entry(document_id).or_default();
-            record(clients, session_id, &entries);
-            if clients.is_empty() {
-                documents.remove(&document_id);
+            let mut state = self.lock();
+            let (owns_any, displaced, doc_empty) = {
+                let clients = state.documents.entry(document_id).or_default();
+                let displaced = record(clients, session_id, &entries);
+                let owns_any = clients.values().any(|owner| owner.session_id == session_id);
+                let mut detached_prev = Vec::new();
+                for prev in displaced {
+                    if !clients.values().any(|owner| owner.session_id == prev) {
+                        detached_prev.push(prev);
+                    }
+                }
+                (owns_any, detached_prev, clients.is_empty())
+            };
+            if doc_empty {
+                state.documents.remove(&document_id);
+            }
+            if owns_any {
+                state
+                    .sessions
+                    .entry(session_id.to_owned())
+                    .or_default()
+                    .insert(document_id);
+            } else {
+                state.detach_session_document(session_id, document_id);
+            }
+            for prev in displaced {
+                state.detach_session_document(&prev, document_id);
             }
         }
         relay(update);
@@ -57,43 +97,72 @@ impl AwarenessOwners {
         session_id: &str,
         relay: impl FnOnce(&[u8]),
     ) {
-        let mut documents = self.lock();
-        let Some(clients) = documents.get_mut(&document_id) else {
-            return;
+        let removed = {
+            let mut state = self.lock();
+            state.detach_session_document(session_id, document_id);
+            let Some(clients) = state.documents.get_mut(&document_id) else {
+                return;
+            };
+            let removed = take_owned(clients, session_id);
+            if clients.is_empty() {
+                state.documents.remove(&document_id);
+            }
+            removed
         };
-        let removed = take_owned(clients, session_id);
-        if clients.is_empty() {
-            documents.remove(&document_id);
-        }
         if !removed.is_empty() {
             relay(&encode_removal(&removed));
         }
     }
     pub(super) fn release_all(&self, session_id: &str, mut relay: impl FnMut(DocumentId, &[u8])) {
-        self.lock().retain(|document_id, clients| {
-            let removed = take_owned(clients, session_id);
-            if !removed.is_empty() {
-                relay(*document_id, &encode_removal(&removed));
+        let removals: Vec<(DocumentId, Vec<(u64, u64)>)> = {
+            let mut state = self.lock();
+            let Some(doc_ids) = state.sessions.remove(session_id) else {
+                return;
+            };
+            let mut removals = Vec::with_capacity(doc_ids.len());
+            for document_id in doc_ids {
+                if let Some(clients) = state.documents.get_mut(&document_id) {
+                    let removed = take_owned(clients, session_id);
+                    if clients.is_empty() {
+                        state.documents.remove(&document_id);
+                    }
+                    if !removed.is_empty() {
+                        removals.push((document_id, removed));
+                    }
+                }
             }
-            !clients.is_empty()
-        });
+            removals
+        };
+        for (document_id, removed) in removals {
+            relay(document_id, &encode_removal(&removed));
+        }
     }
 
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().documents.len()
+    }
+
+    #[cfg(test)]
+    fn session_count(&self) -> usize {
+        self.lock().sessions.len()
     }
 }
-fn record(clients: &mut Clients, session_id: &str, entries: &[Entry]) {
+fn record(clients: &mut Clients, session_id: &str, entries: &[Entry]) -> Vec<String> {
+    let mut displaced = Vec::new();
     for entry in entries {
         if !entry.removed {
-            clients.insert(
+            if let Some(prev) = clients.insert(
                 entry.client_id,
                 Owner {
                     session_id: session_id.to_owned(),
                     clock: entry.clock,
                 },
-            );
+            ) && prev.session_id != session_id
+                && !displaced.contains(&prev.session_id)
+            {
+                displaced.push(prev.session_id);
+            }
         } else if clients
             .get(&entry.client_id)
             .is_some_and(|owner| owner.session_id == session_id)
@@ -101,6 +170,7 @@ fn record(clients: &mut Clients, session_id: &str, entries: &[Entry]) {
             clients.remove(&entry.client_id);
         }
     }
+    displaced
 }
 
 fn take_owned(clients: &mut Clients, session_id: &str) -> Vec<(u64, u64)> {
@@ -168,6 +238,7 @@ mod tests {
             assert_eq!(relayed.as_deref(), Some(malformed));
         }
         assert_eq!(owners.len(), 0);
+        assert_eq!(owners.session_count(), 0);
     }
     #[test]
     fn only_the_owning_connection_forgets_or_releases_a_client() {
@@ -181,10 +252,12 @@ mod tests {
             [update(&[(42, 3, "null")])]
         );
         assert_eq!(owners.len(), 0);
+        assert_eq!(owners.session_count(), 0);
         owners.publish(document_id, "a", &update(&[(42, 4, "{}")]), |_| {});
         owners.publish(document_id, "a", &update(&[(42, 5, "null")]), |_| {});
         assert!(released(&owners, document_id, "a").is_empty());
         assert_eq!(owners.len(), 0);
+        assert_eq!(owners.session_count(), 0);
     }
     #[test]
     fn releasing_a_connection_covers_every_document_it_published_to() {
@@ -208,5 +281,36 @@ mod tests {
             ]
         );
         assert_eq!(owners.len(), 1);
+        assert_eq!(owners.session_count(), 1);
+    }
+    #[test]
+    fn relay_runs_without_holding_the_owners_mutex_and_cleans_displaced_sessions() {
+        let owners = AwarenessOwners::default();
+        let doc = DocumentId::new();
+        let mut publish_unlocked = false;
+        owners.publish(doc, "a", &update(&[(7, 1, "{}")]), |_| {
+            publish_unlocked = owners.state.try_lock().is_ok();
+        });
+        assert!(publish_unlocked);
+
+        owners.publish(doc, "b", &update(&[(7, 2, "{}")]), |_| {});
+        assert_eq!(owners.session_count(), 1);
+
+        let mut release_unlocked = false;
+        owners.release(doc, "b", |_| {
+            release_unlocked = owners.state.try_lock().is_ok();
+        });
+        assert!(release_unlocked);
+        assert_eq!(owners.len(), 0);
+        assert_eq!(owners.session_count(), 0);
+
+        owners.publish(doc, "c", &update(&[(9, 1, "{}")]), |_| {});
+        let mut release_all_unlocked = false;
+        owners.release_all("c", |_, _| {
+            release_all_unlocked = owners.state.try_lock().is_ok();
+        });
+        assert!(release_all_unlocked);
+        assert_eq!(owners.len(), 0);
+        assert_eq!(owners.session_count(), 0);
     }
 }

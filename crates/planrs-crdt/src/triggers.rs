@@ -25,11 +25,6 @@ impl TriggerDirty {
     pub(crate) fn mark_properties(&mut self) {
         self.properties = true;
     }
-
-    pub(crate) fn clear(&mut self) {
-        self.blocks = false;
-        self.properties = false;
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

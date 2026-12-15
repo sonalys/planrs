@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
 use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use yrs::{Map, Transact, types::ToJson};
+use yrs::{Map, ReadTxn, Transact, types::ToJson};
 
 use crate::blocks::{ShownBlocks, page_block_id, validate_page_blocks, whole_block};
 use crate::labels::root_labels;
 use crate::{
-    CrdtDocument, CrdtError, PropertyById, any_to_json, check_js_integers, json_to_any, lock,
+    CrdtDocument, CrdtError, PropertyById, StructureDirty, any_to_json, check_js_integers,
+    json_to_any, lock,
 };
 
 pub(crate) const SHAPE_DEFINITION: &str = "definition";
@@ -421,11 +422,11 @@ impl CrdtDocument {
         let value = any_to_json(self.properties.to_json(&txn))?;
         Ok(value.as_object().cloned().unwrap_or_default())
     }
-    pub(crate) fn shape_snapshot(&self) -> Result<Option<ObjectShape>, CrdtError> {
+    pub(crate) fn shape_snapshot_arc(&self) -> Result<Option<Arc<ObjectShape>>, CrdtError> {
         let mut cached = lock(&self.shape_cache);
         if self.shape_stale.swap(false, Ordering::Relaxed) {
             match self.read_shape() {
-                Ok(shape) => *cached = shape,
+                Ok(shape) => *cached = shape.map(Arc::new),
                 Err(error) => {
                     self.shape_stale.store(true, Ordering::Relaxed);
                     return Err(error);
@@ -433,6 +434,10 @@ impl CrdtDocument {
             }
         }
         Ok(cached.clone())
+    }
+
+    pub(crate) fn shape_snapshot(&self) -> Result<Option<ObjectShape>, CrdtError> {
+        Ok(self.shape_snapshot_arc()?.map(|shape| (*shape).clone()))
     }
 
     fn read_shape(&self) -> Result<Option<ObjectShape>, CrdtError> {
@@ -466,9 +471,6 @@ impl CrdtDocument {
     )]
     pub fn snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
         self.read_snapshot(false)
-    }
-    pub(crate) fn checked_snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
-        self.read_snapshot(true)
     }
 
     fn read_snapshot(&self, check_integers: bool) -> Result<CrdtSnapshot, CrdtError> {
@@ -541,12 +543,165 @@ impl CrdtDocument {
         })
     }
 
+    fn check_plain_map<T: ReadTxn>(
+        map: &yrs::MapRef,
+        txn: &T,
+        what: &str,
+        check_integers: bool,
+    ) -> Result<(), CrdtError> {
+        for (_, value) in map.iter(txn) {
+            let yrs::Out::Any(any) = value else {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "{what} must be a plain value, not a shared type"
+                )));
+            };
+            if check_integers {
+                check_js_integers(&any, what)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_sections_against_shape<T: ReadTxn>(
+        &self,
+        txn: &T,
+        shape: Option<&ObjectShape>,
+    ) -> Result<(), CrdtError> {
+        let Some(shape) = shape else {
+            if self.sections.len(txn) == 0 {
+                return Ok(());
+            }
+            return Err(CrdtError::InvalidSnapshot(
+                "document sections exist without a shape".to_string(),
+            ));
+        };
+        if shape.name.trim().is_empty()
+            || shape
+                .sections
+                .keys()
+                .any(|section| section.trim().is_empty())
+        {
+            return Err(CrdtError::InvalidSnapshot(
+                "invalid document shape".to_string(),
+            ));
+        }
+        for (section, value) in self.sections.iter(txn) {
+            let expected =
+                shape
+                    .sections
+                    .get(section)
+                    .ok_or_else(|| CrdtError::UnknownSection {
+                        shape: shape.name.clone(),
+                        section: section.to_owned(),
+                    })?;
+            let json = any_to_json(value.to_json(txn))?;
+            if !expected.accepts(&json) {
+                return Err(CrdtError::InvalidValue {
+                    section: section.to_owned(),
+                    expected: expected.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_structural_properties<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
+        for key in STRUCTURAL_PROPERTY_KEYS {
+            if self.properties.contains_key(txn, key) {
+                return Err(CrdtError::StructuralProperty(key.to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_direct(&self, check_integers: bool) -> Result<(), CrdtError> {
+        let shape = self.shape_snapshot_arc()?;
+        let txn = self.doc.transact();
+        Self::check_plain_map(&self.shape, &txn, "the shape", check_integers)?;
+        Self::check_plain_map(&self.sections, &txn, "a section", check_integers)?;
+        Self::check_plain_map(&self.properties, &txn, "a property", check_integers)?;
+        Self::check_plain_map(
+            &self.property_schema,
+            &txn,
+            "a property schema version",
+            false,
+        )?;
+        Self::check_plain_map(&self.page_blocks, &txn, "a page block", false)?;
+        Self::check_plain_map(&self.block_parents, &txn, "a block's parent", false)?;
+        Self::check_plain_map(&self.fields, &txn, "a block's field", false)?;
+        if check_integers {
+            self.check_blocks_and_fields(&txn)?;
+        }
+        self.validate_structural_properties(&txn)?;
+        self.validate_sections_against_shape(&txn, shape.as_deref())
+    }
+
+    pub(crate) fn validate_after_update(
+        &self,
+        dirty: &StructureDirty,
+        before_shape: Option<&ObjectShape>,
+    ) -> Result<(), CrdtError> {
+        let after_shape = if dirty.has(StructureDirty::SHAPE) {
+            {
+                let txn = self.doc.transact();
+                Self::check_plain_map(&self.shape, &txn, "the shape", true)?;
+            }
+            Some(self.shape_snapshot_arc()?)
+        } else {
+            None
+        };
+        let txn = self.doc.transact();
+        if dirty.has(StructureDirty::SECTIONS) {
+            Self::check_plain_map(&self.sections, &txn, "a section", true)?;
+        }
+        if dirty.has(StructureDirty::PROPERTIES) {
+            Self::check_plain_map(&self.properties, &txn, "a property", true)?;
+        }
+        if dirty.has(StructureDirty::PROPERTY_SCHEMA) {
+            Self::check_plain_map(
+                &self.property_schema,
+                &txn,
+                "a property schema version",
+                false,
+            )?;
+        }
+        if dirty.has(StructureDirty::PAGE_BLOCKS) {
+            Self::check_plain_map(&self.page_blocks, &txn, "a page block", false)?;
+        }
+        if dirty.has(StructureDirty::BLOCK_PARENTS) {
+            Self::check_plain_map(&self.block_parents, &txn, "a block's parent", false)?;
+        }
+        if dirty.has(StructureDirty::PAGE_BLOCKS | StructureDirty::PAGE_BLOCK_ORDER) {
+            self.check_blocks(&txn)?;
+        }
+        if dirty.has(StructureDirty::FIELDS_FULL) {
+            Self::check_plain_map(&self.fields, &txn, "a block's field", false)?;
+            self.check_fields(&txn)?;
+        } else if !dirty.fields_updated.is_empty() || !dirty.fields_inserted.is_empty() {
+            self.check_dirty_fields(&txn, &dirty.fields_updated, &dirty.fields_inserted)?;
+        }
+        if dirty.has(StructureDirty::PROPERTIES) {
+            self.validate_structural_properties(&txn)?;
+        }
+        if let Some(after) = &after_shape {
+            self.validate_sections_against_shape(&txn, after.as_deref())?;
+            if let Some(before) = before_shape
+                && after.as_deref() != Some(before)
+            {
+                return Err(CrdtError::ShapeConflict(before.name.clone()));
+            }
+        } else if dirty.has(StructureDirty::SECTIONS) {
+            self.validate_sections_against_shape(&txn, before_shape)?;
+        }
+        Ok(())
+    }
+
     #[cfg_attr(
         feature = "server",
         tracing::instrument(name = "crdt.validate", skip_all)
     )]
     pub fn validate(&self) -> Result<(), CrdtError> {
-        self.snapshot()?.validate()
+        self.validate_direct(false)
     }
 }
 

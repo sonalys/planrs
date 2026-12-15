@@ -123,6 +123,38 @@ pub enum CrdtError {
     SchemaViolation(String),
 }
 
+#[derive(Default)]
+pub(crate) struct StructureDirty {
+    roots: u8,
+    pub(crate) fields_updated: Vec<String>,
+    pub(crate) fields_inserted: Vec<String>,
+}
+
+impl StructureDirty {
+    pub(crate) const SHAPE: u8 = 1 << 0;
+    pub(crate) const SECTIONS: u8 = 1 << 1;
+    pub(crate) const PROPERTIES: u8 = 1 << 2;
+    pub(crate) const PROPERTY_SCHEMA: u8 = 1 << 3;
+    pub(crate) const PAGE_BLOCKS: u8 = 1 << 4;
+    pub(crate) const PAGE_BLOCK_ORDER: u8 = 1 << 5;
+    pub(crate) const BLOCK_PARENTS: u8 = 1 << 6;
+    pub(crate) const FIELDS_FULL: u8 = 1 << 7;
+
+    pub(crate) fn mark(&mut self, bit: u8) {
+        self.roots |= bit;
+    }
+
+    pub(crate) fn has(&self, bit: u8) -> bool {
+        self.roots & bit != 0
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.roots = 0;
+        self.fields_updated.clear();
+        self.fields_inserted.clear();
+    }
+}
+
 pub struct CrdtDocument {
     doc: Doc,
     shape: MapRef,
@@ -161,7 +193,9 @@ pub struct CrdtDocument {
     document_writers: Option<Vec<String>>,
     entries_view: Option<EntriesView>,
     structure_changed: Arc<AtomicBool>,
-    shape_cache: Mutex<Option<ObjectShape>>,
+    track_structure_dirty: Arc<AtomicBool>,
+    structure_dirty: Arc<Mutex<StructureDirty>>,
+    shape_cache: Mutex<Option<Arc<ObjectShape>>>,
     shape_stale: Arc<AtomicBool>,
     properties_changed: Arc<AtomicBool>,
     search_dirty: Arc<Mutex<search_text::SearchTextDirty>>,
@@ -272,28 +306,127 @@ impl CrdtDocument {
             });
         }
         let structure_changed = Arc::new(AtomicBool::new(false));
-        for (root, key) in [
-            (&shape, "shape_changes"),
-            (&sections, "section_structure"),
-            (&properties, "property_structure"),
-            (&property_names, "property_names_structure"),
-            (&property_schema, "property_schema_structure"),
-            (&block_parents, "block_parents_structure"),
-            (&fields, "fields_structure"),
-        ] {
+        let track_structure_dirty = Arc::new(AtomicBool::new(false));
+        let structure_dirty = Arc::new(Mutex::new(StructureDirty::default()));
+        {
             let observed_structure = structure_changed.clone();
-            root.observe_deep(key, move |_txn, _events| {
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            shape.observe_deep("shape_changes", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::SHAPE);
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            sections.observe_deep("section_structure", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::SECTIONS);
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            properties.observe_deep("property_structure", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::PROPERTIES);
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            property_names.observe_deep("property_names_structure", move |_txn, _events| {
                 observed_structure.store(true, Ordering::Relaxed);
             });
         }
-        let observed_structure = structure_changed.clone();
-        page_blocks.observe_deep("page_blocks_structure", move |_txn, _events| {
-            observed_structure.store(true, Ordering::Relaxed);
-        });
-        let observed_structure = structure_changed.clone();
-        page_block_order.observe_deep("page_block_order_structure", move |_txn, _events| {
-            observed_structure.store(true, Ordering::Relaxed);
-        });
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            property_schema.observe_deep("property_schema_structure", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::PROPERTY_SCHEMA);
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            block_parents.observe_deep("block_parents_structure", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::BLOCK_PARENTS);
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            fields.observe_deep("fields_structure", move |txn, events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if !tracking.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut dirty = lock(&dirty);
+                if dirty.has(StructureDirty::FIELDS_FULL) {
+                    return;
+                }
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        dirty.mark(StructureDirty::FIELDS_FULL);
+                        return;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark(StructureDirty::FIELDS_FULL);
+                        return;
+                    }
+                    for (key, change) in ev.keys(txn) {
+                        match change {
+                            yrs::types::EntryChange::Inserted(_) => {
+                                dirty.fields_inserted.push(key.to_string());
+                            }
+                            yrs::types::EntryChange::Updated(_, _) => {
+                                dirty.fields_updated.push(key.to_string());
+                            }
+                            yrs::types::EntryChange::Removed(_) => {}
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            page_blocks.observe_deep("page_blocks_structure", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::PAGE_BLOCKS);
+                }
+            });
+        }
+        {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            page_block_order.observe_deep("page_block_order_structure", move |_txn, _events| {
+                observed_structure.store(true, Ordering::Relaxed);
+                if tracking.load(Ordering::Relaxed) {
+                    lock(&dirty).mark(StructureDirty::PAGE_BLOCK_ORDER);
+                }
+            });
+        }
         let shape_stale = Arc::new(AtomicBool::new(true));
         let observed_shape = shape_stale.clone();
         shape.observe_deep("shape_cache", move |_txn, _events| {
@@ -664,6 +797,8 @@ impl CrdtDocument {
             local_changes: LocalChanges::default(),
             entries_view: None,
             structure_changed,
+            track_structure_dirty,
+            structure_dirty,
             shape_cache: Mutex::new(None),
             shape_stale,
             properties_changed,
@@ -681,30 +816,25 @@ impl CrdtDocument {
         }
     }
     pub fn rebuild(state: &[u8]) -> Self {
-        Self::rebuild_with_doc(Self::new(), state)
+        Self::rebuild_with_doc(Doc::new(), state)
     }
     pub(crate) fn rebuild_with_client_id(state: &[u8], client_id: u64) -> Self {
-        Self::rebuild_with_doc(Self::with_doc(Doc::with_client_id(client_id)), state)
+        Self::rebuild_with_doc(Doc::with_client_id(client_id), state)
     }
 
-    fn rebuild_with_doc(mut document: Self, state: &[u8]) -> Self {
-        let applied = document.apply_update_unchecked(state);
+    fn rebuild_with_doc(doc: Doc, state: &[u8]) -> Self {
+        let applied = decode_stored(state).and_then(|update| {
+            doc.transact_mut()
+                .apply_update(update)
+                .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+        });
         #[cfg(feature = "server")]
         if let Err(error) = applied {
             tracing::error!(%error, "could not rebuild a document from its own state");
         }
         #[cfg(not(feature = "server"))]
         let _ = applied;
-        document.structure_changed.store(false, Ordering::Relaxed);
-        document.traces_changed.store(false, Ordering::Relaxed);
-        lock(&document.search_dirty).clear();
-        lock(&document.triggers_dirty).clear();
-        #[cfg(feature = "server")]
-        document.page_blocks_changed.store(false, Ordering::Relaxed);
-        #[cfg(feature = "server")]
-        document.take_section_changes();
-        document.forget_tracked();
-        document
+        Self::with_doc(doc)
     }
 
     #[cfg_attr(
@@ -716,9 +846,9 @@ impl CrdtDocument {
         )
     )]
     pub fn restore(snapshot: &[u8], updates: &[Vec<u8>]) -> Result<Self, CrdtError> {
-        let document = Self::new();
+        let doc = Doc::new();
         {
-            let mut txn = document.doc.transact_mut();
+            let mut txn = doc.transact_mut();
             for bytes in std::iter::once(snapshot).chain(updates.iter().map(Vec::as_slice)) {
                 if bytes.is_empty() {
                     continue;
@@ -727,8 +857,8 @@ impl CrdtDocument {
                     .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
             }
         }
-        if document.doc.transact().has_missing_updates() {
-            let pruned = document.doc.transact_mut().prune_pending();
+        if doc.transact().has_missing_updates() {
+            let pruned = doc.transact_mut().prune_pending();
             #[cfg(feature = "server")]
             tracing::warn!(
                 parked_from = ?pruned.map(|update| update.state_vector_lower()),
@@ -737,10 +867,7 @@ impl CrdtDocument {
             #[cfg(not(feature = "server"))]
             let _ = pruned;
         }
-        let mut document = document;
-        lock(&document.search_dirty).clear();
-        lock(&document.triggers_dirty).clear();
-        document.forget_tracked();
+        let document = Self::with_doc(doc);
         document.validate()?;
         Ok(document)
     }

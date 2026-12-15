@@ -2468,3 +2468,136 @@ fn server_apply_delta_accepts_map_objects_and_rejects_oversized_fields() {
     let oversized = peer_writes(&server, FIELDS_ROOT, &[("p1|name", any(&json!(huge_name)))]);
     assert!(apply_delta(&mut server, &oversized).is_err());
 }
+
+#[test]
+fn folder_blocks_matches_snapshot_folder_nodes_and_parents() {
+    let mut doc = CrdtDocument::new();
+    doc.add_blocks(&[
+        NewBlock {
+            block: json!({
+                "id": "f-root",
+                "type": "folder",
+                "filter": { "folder": "workspace/a" }
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({
+                "id": "f-child",
+                "type": "folder",
+                "filter": { "folder": "workspace/a/b" }
+            }),
+            parent: Some("f-root".into()),
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({
+                "id": "txt-1",
+                "type": "text",
+                "value": "ignored"
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    let folders = doc.folder_blocks();
+    assert_eq!(
+        folders,
+        vec![
+            ("f-root".to_owned(), "workspace/a".to_owned(), None),
+            (
+                "f-child".to_owned(),
+                "workspace/a/b".to_owned(),
+                Some("f-root".to_owned()),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn single_block_lookup_breaks_parent_cycles_identically_to_snapshot() {
+    let mut doc = CrdtDocument::new();
+    doc.add_blocks(&[
+        NewBlock {
+            block: json!({ "id": "b", "type": "checklist", "checklist": {} }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": "a", "type": "checklist", "checklist": {} }),
+            parent: Some("b".into()),
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": "c", "type": "entry", "checked": false, "label": "hi" }),
+            parent: Some("a".into()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    doc.set_block_parent("b", Some("a")).unwrap();
+    let snap = doc.snapshot().unwrap();
+    for id in ["a", "b", "c"] {
+        let block = doc.block(id).unwrap().unwrap();
+        let expected_parent = snap.parents.get(id).map(|p| json!(p));
+        assert_eq!(block.get("parent").cloned(), expected_parent, "{id}");
+    }
+}
+
+#[test]
+fn apply_update_fast_path_accepts_valid_field_toggles_and_rolls_back_invalid_updates() {
+    let mut base = CrdtDocument::new();
+    base.add_blocks(&[
+        NewBlock {
+            block: json!({ "id": "list", "type": "checklist", "checklist": {} }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": "e1", "type": "entry", "checked": false, "label": "Task" }),
+            parent: Some("list".into()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    let state = base.encode_state();
+    let mut client = CrdtDocument::restore(&state, &[]).unwrap();
+    let mut mirror = CrdtDocument::restore(&state, &[]).unwrap();
+    client.enable_update_recording();
+    client
+        .set_block_fields("e1", &json!({ "checked": true }))
+        .unwrap();
+    let toggle = client.take_recorded_update().unwrap();
+    mirror.apply_update(&toggle).unwrap();
+    assert_eq!(mirror.block("e1").unwrap().unwrap()["checked"], json!(true));
+
+    let before_invalid = mirror.snapshot().unwrap();
+    let bad_field_key = peer_writes(&mirror, FIELDS_ROOT, &[("badkey", any(&json!(true)))]);
+    assert!(mirror.apply_update(&bad_field_key).is_err());
+    assert_eq!(mirror.snapshot().unwrap(), before_invalid);
+
+    let structural_prop = peer_writes(&mirror, PROPERTIES_ROOT, &[("folder", any(&json!("x")))]);
+    assert!(matches!(
+        mirror.apply_update(&structural_prop),
+        Err(CrdtError::StructuralProperty(_))
+    ));
+    assert_eq!(mirror.snapshot().unwrap(), before_invalid);
+
+    let oversized = peer_writes(
+        &mirror,
+        FIELDS_ROOT,
+        &[("e1|checked", any(&json!("x".repeat(MAX_FIELD_BYTES + 1))))],
+    );
+    assert!(mirror.apply_update(&oversized).is_err());
+    assert_eq!(mirror.snapshot().unwrap(), before_invalid);
+}

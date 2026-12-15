@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use gluesql::core::data::Key;
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
+use planrs_api::search::{DocumentSearchScorer, SEARCH_DOC_MARKER_PREFIX, SearchTagKind};
 use planrs_api::{
     BlobKindFilter, CollectionFilterGroup, DEFAULT_SNIPPET_MAX_CHARS, DocumentGroupBy, DocumentId,
     DocumentQueryCursor, DocumentSortBy, FolderPropertySchemaRecord, MAX_USER_VIEW_PREFERENCES,
@@ -11,7 +13,7 @@ use planrs_api::{
     expand_search_query_tags, extract_search_snippet_resolved, format_blob_cursor, is_after_cursor,
     is_standalone_workspace_page, matches_blob_search, matches_collection_filter,
     parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens, parse_document_search_query,
-    resolve_folder_property_schema, score_document_search, validate_favorites,
+    resolve_folder_property_schema, validate_favorites,
 };
 use planrs_auth::{
     AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS,
@@ -19,7 +21,7 @@ use planrs_auth::{
 };
 use serde_json::{Value as JsonValue, json};
 
-use crate::search_index::{IndexedSearchEntry, LocalSearchIndex};
+use crate::search_index::{CandidateKind, LocalSearchIndex};
 use crate::{
     AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
     DocumentAutomationStatus, DocumentInput, DocumentPage, DocumentSearchHit, FolderPropertySchema,
@@ -115,6 +117,203 @@ fn normalize_owner(owner: Option<&str>) -> Option<&str> {
 
 fn is_image_media_type(media_type: &str) -> bool {
     media_type.to_ascii_lowercase().starts_with("image/")
+}
+
+fn opt_str_value(value: Option<String>) -> Value {
+    value.map_or(Value::Null, Value::Str)
+}
+
+fn str_ref(value: &Value) -> Option<&str> {
+    match value {
+        Value::Str(text) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn skip_json_value(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let len = bytes.len();
+    if i >= len {
+        return None;
+    }
+    match bytes[i] {
+        b'"' => {
+            i += 1;
+            while i < len {
+                match bytes[i] {
+                    b'\\' => i += 2,
+                    b'"' => return Some(i + 1),
+                    b if b < 0x20 => return None,
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            while i < len {
+                match bytes[i] {
+                    b'"' => {
+                        i += 1;
+                        while i < len {
+                            match bytes[i] {
+                                b'\\' => i += 2,
+                                b'"' => {
+                                    i += 1;
+                                    break;
+                                }
+                                b if b < 0x20 => return None,
+                                _ => i += 1,
+                            }
+                        }
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let start = i;
+            while i < len
+                && !matches!(bytes[i], b',' | b'}' | b']')
+                && !bytes[i].is_ascii_whitespace()
+            {
+                i += 1;
+            }
+            (i > start).then_some(i)
+        }
+    }
+}
+
+enum FastJsonStr<'a> {
+    Found(&'a str),
+    Missing,
+    Fallback,
+}
+
+fn fast_json_top_level_str<'a>(json: &'a str, target_key: &str) -> FastJsonStr<'a> {
+    let bytes = json.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < len && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    skip_ws(&mut i);
+    if i >= len || bytes[i] != b'{' {
+        return FastJsonStr::Fallback;
+    }
+    i += 1;
+    let mut found: Option<&'a str> = None;
+    loop {
+        skip_ws(&mut i);
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        if bytes[i] == b'}' {
+            i += 1;
+            skip_ws(&mut i);
+            return if i == len {
+                found.map_or(FastJsonStr::Missing, FastJsonStr::Found)
+            } else {
+                FastJsonStr::Fallback
+            };
+        }
+        if bytes[i] != b'"' {
+            return FastJsonStr::Fallback;
+        }
+        i += 1;
+        let key_start = i;
+        while i < len && bytes[i] != b'"' {
+            if bytes[i] == b'\\' || bytes[i] < 0x20 {
+                return FastJsonStr::Fallback;
+            }
+            i += 1;
+        }
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        let key = &json[key_start..i];
+        i += 1;
+        skip_ws(&mut i);
+        if i >= len || bytes[i] != b':' {
+            return FastJsonStr::Fallback;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        if key == target_key {
+            if bytes[i] == b'"' {
+                i += 1;
+                let val_start = i;
+                while i < len && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' || bytes[i] < 0x20 {
+                        return FastJsonStr::Fallback;
+                    }
+                    i += 1;
+                }
+                if i >= len {
+                    return FastJsonStr::Fallback;
+                }
+                found = Some(&json[val_start..i]);
+                i += 1;
+            } else {
+                found = None;
+                let Some(next) = skip_json_value(bytes, i) else {
+                    return FastJsonStr::Fallback;
+                };
+                i = next;
+            }
+        } else {
+            let Some(next) = skip_json_value(bytes, i) else {
+                return FastJsonStr::Fallback;
+            };
+            i = next;
+        }
+        skip_ws(&mut i);
+        if i >= len {
+            return FastJsonStr::Fallback;
+        }
+        match bytes[i] {
+            b',' => i += 1,
+            b'}' => {
+                i += 1;
+                skip_ws(&mut i);
+                return if i == len {
+                    found.map_or(FastJsonStr::Missing, FastJsonStr::Found)
+                } else {
+                    FastJsonStr::Fallback
+                };
+            }
+            _ => return FastJsonStr::Fallback,
+        }
+    }
+}
+
+fn document_to_storage_row(document: DocumentInput) -> (Key, Vec<Value>) {
+    let key = Key::Str(document.id.clone());
+    let row = vec![
+        Value::Str(document.id),
+        Value::Str(document.created_at),
+        Value::Str(document.updated_at),
+        opt_str_value(document.deleted_at),
+        opt_str_value(document.deleted_by),
+        Value::Str(document.properties),
+    ];
+    (key, row)
 }
 
 fn document_from_row(row: &[Value]) -> Option<Document> {
@@ -236,44 +435,41 @@ impl LocalDatabase {
         self.ensure_search_index_loaded()?;
         let canonical = canonical_document_id(document_id);
         let offline_flag = i64::from(offline_available);
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_search_index WHERE document_id = $1",
-                gluesql::params![canonical.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO document_search_index \
-                    (document_id, title_text, offline_available) \
-                 VALUES ($1, $2, $3)",
-                gluesql::params![canonical.as_str(), title_text, offline_flag],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_search_chunks WHERE document_id = $1",
-                gluesql::params![canonical.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
-        for (chunk_key, chunk_text) in chunks {
-            if chunk_text.is_empty() {
-                continue;
+        let old_chunk_keys: Vec<String> = self
+            .search_index
+            .get(&canonical)
+            .map_or_default(|entry| entry.chunk_keys().map(str::to_owned).collect());
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
+            table.rows.insert(
+                Key::Str(canonical.clone()),
+                vec![
+                    Value::Str(canonical.clone()),
+                    Value::Str(title_text.to_owned()),
+                    Value::I64(offline_flag),
+                ],
+            );
+        }
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_chunks") {
+            for old_key in old_chunk_keys {
+                table
+                    .rows
+                    .remove(&Key::Str(format!("{canonical}|{old_key}")));
             }
-            let key = format!("{canonical}|{chunk_key}");
-            self.glue
-                .execute_with_params(
-                    "INSERT INTO document_search_chunks \
-                        (key, document_id, chunk_key, chunk_text) \
-                     VALUES ($1, $2, $3, $4)",
-                    gluesql::params![
-                        key.as_str(),
-                        canonical.as_str(),
-                        chunk_key.as_str(),
-                        chunk_text.as_str()
+            for (chunk_key, chunk_text) in chunks {
+                if chunk_text.is_empty() {
+                    continue;
+                }
+                let key = format!("{canonical}|{chunk_key}");
+                table.rows.insert(
+                    Key::Str(key.clone()),
+                    vec![
+                        Value::Str(key),
+                        Value::Str(canonical.clone()),
+                        Value::Str(chunk_key.clone()),
+                        Value::Str(chunk_text.clone()),
                     ],
-                )
-                .map_err(|error| error.to_string())?;
+                );
+            }
         }
         self.search_index
             .replace_doc(canonical, title_text.to_owned(), chunks, offline_available);
@@ -291,51 +487,37 @@ impl LocalDatabase {
         self.ensure_search_index_loaded()?;
         let canonical = canonical_document_id(document_id);
         let offline_flag = i64::from(offline_available);
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_search_index WHERE document_id = $1",
-                gluesql::params![canonical.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO document_search_index \
-                    (document_id, title_text, offline_available) \
-                 VALUES ($1, $2, $3)",
-                gluesql::params![canonical.as_str(), title_text, offline_flag],
-            )
-            .map_err(|error| error.to_string())?;
-        for chunk_key in deletes {
-            let key = format!("{canonical}|{chunk_key}");
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM document_search_chunks WHERE key = $1",
-                    gluesql::params![key.as_str()],
-                )
-                .map_err(|error| error.to_string())?;
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
+            table.rows.insert(
+                Key::Str(canonical.clone()),
+                vec![
+                    Value::Str(canonical.clone()),
+                    Value::Str(title_text.to_owned()),
+                    Value::I64(offline_flag),
+                ],
+            );
         }
-        for (chunk_key, chunk_text) in upserts {
-            let key = format!("{canonical}|{chunk_key}");
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM document_search_chunks WHERE key = $1",
-                    gluesql::params![key.as_str()],
-                )
-                .map_err(|error| error.to_string())?;
-            if !chunk_text.is_empty() {
-                self.glue
-                    .execute_with_params(
-                        "INSERT INTO document_search_chunks \
-                            (key, document_id, chunk_key, chunk_text) \
-                         VALUES ($1, $2, $3, $4)",
-                        gluesql::params![
-                            key.as_str(),
-                            canonical.as_str(),
-                            chunk_key.as_str(),
-                            chunk_text.as_str()
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_chunks") {
+            for chunk_key in deletes {
+                table
+                    .rows
+                    .remove(&Key::Str(format!("{canonical}|{chunk_key}")));
+            }
+            for (chunk_key, chunk_text) in upserts {
+                let key = format!("{canonical}|{chunk_key}");
+                if chunk_text.is_empty() {
+                    table.rows.remove(&Key::Str(key));
+                } else {
+                    table.rows.insert(
+                        Key::Str(key.clone()),
+                        vec![
+                            Value::Str(key),
+                            Value::Str(canonical.clone()),
+                            Value::Str(chunk_key.clone()),
+                            Value::Str(chunk_text.clone()),
                         ],
-                    )
-                    .map_err(|error| error.to_string())?;
+                    );
+                }
             }
         }
         self.search_index
@@ -383,18 +565,20 @@ impl LocalDatabase {
     pub(crate) fn delete_document_search_index(&mut self, document_id: &str) -> Result<(), String> {
         self.ensure_search_index_loaded()?;
         let canonical = canonical_document_id(document_id);
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_search_index WHERE document_id = $1",
-                gluesql::params![canonical.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_search_chunks WHERE document_id = $1",
-                gluesql::params![canonical.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
+        let old_chunk_keys: Vec<String> = self
+            .search_index
+            .get(&canonical)
+            .map_or_default(|entry| entry.chunk_keys().map(str::to_owned).collect());
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
+            table.rows.remove(&Key::Str(canonical.clone()));
+        }
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_chunks") {
+            for old_key in old_chunk_keys {
+                table
+                    .rows
+                    .remove(&Key::Str(format!("{canonical}|{old_key}")));
+            }
+        }
         self.search_index.remove(&canonical);
         Ok(())
     }
@@ -482,13 +666,72 @@ impl LocalDatabase {
         })
     }
 
+    fn collect_doc_titles(&self) -> HashMap<DocumentId, String> {
+        let mut doc_titles = HashMap::new();
+        if let Some(table) = self.glue.storage.items.get("documents") {
+            for row in table.rows.values() {
+                if row
+                    .get(3)
+                    .is_some_and(|value| !matches!(value, Value::Null))
+                {
+                    continue;
+                }
+                let Some(id_str) = row.first().and_then(str_ref) else {
+                    continue;
+                };
+                let Ok(id) = DocumentId::parse(id_str) else {
+                    continue;
+                };
+                let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
+                match fast_json_top_level_str(props_str, "title") {
+                    FastJsonStr::Found(title) => {
+                        let trimmed = title.trim();
+                        if !trimmed.is_empty() {
+                            doc_titles.insert(id, trimmed.to_owned());
+                        }
+                    }
+                    FastJsonStr::Missing => {}
+                    FastJsonStr::Fallback => {
+                        let props: JsonValue =
+                            serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
+                        if let Some(title) = props
+                            .get("title")
+                            .and_then(JsonValue::as_str)
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                        {
+                            doc_titles.insert(id, title.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        doc_titles
+    }
+
     fn expand_local_search(
         &mut self,
         parsed: &mut ParsedSearchQuery,
         doc_titles: &HashMap<DocumentId, String>,
     ) -> Result<HashMap<UserId, String>, String> {
-        let users = self.users()?;
-        let groups = self.groups()?;
+        let has_users = self
+            .glue
+            .storage
+            .items
+            .get("users")
+            .is_some_and(|table| !table.rows.is_empty());
+        let has_groups = self
+            .glue
+            .storage
+            .items
+            .get("groups")
+            .is_some_and(|table| !table.rows.is_empty());
+        let users = if has_users { self.users()? } else { Vec::new() };
+        let groups = if has_groups {
+            self.groups()?
+        } else {
+            Vec::new()
+        };
         let parsed_users: Vec<(UserId, DirectoryUser)> = users
             .into_iter()
             .filter_map(|user| UserId::parse(&user.id).ok().map(|id| (id, user)))
@@ -579,31 +822,16 @@ impl LocalDatabase {
         if offline_only || parsed_search.is_some() {
             self.ensure_search_index_loaded()?;
         }
-
-        let rows = self.select_rows(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents",
-        )?;
-
         if let Some(parsed) = parsed_search.as_mut() {
-            let mut doc_titles = HashMap::new();
-            for row in &rows {
-                if let Some(doc) = document_from_row(row)
-                    && doc.deleted_at.is_none()
-                    && let Ok(id) = DocumentId::parse(&doc.id)
-                {
-                    let props: JsonValue =
-                        serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
-                    if let Some(title) = props
-                        .get("title")
-                        .and_then(JsonValue::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    {
-                        doc_titles.insert(id, title.to_owned());
-                    }
-                }
-            }
+            let doc_titles = if parsed
+                .tags
+                .iter()
+                .any(|tag| tag.kind == SearchTagKind::Reference)
+            {
+                self.collect_doc_titles()
+            } else {
+                HashMap::new()
+            };
             let _ = self.expand_local_search(parsed, &doc_titles)?;
             if parsed.has_unresolvable_tag() {
                 return Ok(DocumentPage {
@@ -614,70 +842,132 @@ impl LocalDatabase {
         }
         let indexed_candidates = parsed_search
             .as_ref()
-            .map(|query| self.search_index.candidate_ids(query, offline_only));
+            .map(|query| self.search_index.candidates(query, offline_only));
 
         let mut candidates: Vec<Candidate> = Vec::new();
-        for row in &rows {
-            let Some(doc) = document_from_row(row) else {
-                continue;
-            };
-            if doc.deleted_at.is_some() {
-                continue;
-            }
-            let Ok(id) = DocumentId::parse(&doc.id) else {
-                continue;
-            };
-            let canonical = id.to_string();
-            if offline_only && !self.search_index.is_offline_available(&canonical) {
-                continue;
-            }
-            let props: JsonValue =
-                serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
-            if !is_standalone_workspace_page(&props) {
-                continue;
-            }
-            if let Some(expected_folder) = folder.as_deref()
-                && props.get("folder").and_then(JsonValue::as_str) != Some(expected_folder)
-            {
-                continue;
-            }
-            let created_at = parse_timestamp(&doc.created_at);
-            let updated_at = parse_timestamp(&doc.updated_at);
-            if let Some(group) = &filter
-                && !matches_collection_filter(&props, created_at, updated_at, group)
-            {
-                continue;
-            }
-            let title = props
-                .get("title")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string);
-            if let Some(parsed) = &parsed_search {
-                let indexed_entry = self.search_index.get(&canonical);
-                if indexed_entry.is_some()
-                    && indexed_candidates
-                        .as_ref()
-                        .is_some_and(|set| !set.contains(&canonical))
+        let mut scorer = DocumentSearchScorer::default();
+        let mut body_buf = String::new();
+        if let Some(table) = self.glue.storage.items.get("documents") {
+            for row in table.rows.values() {
+                if row
+                    .get(3)
+                    .is_some_and(|value| !matches!(value, Value::Null))
                 {
                     continue;
                 }
-                let body = indexed_entry.map_or_default(IndexedSearchEntry::joined_body_text);
-                if score_document_search(parsed, title.as_deref().unwrap_or(""), &body).is_none() {
+                let Some(id_str) = row.first().and_then(str_ref) else {
+                    continue;
+                };
+                let Ok(id) = DocumentId::parse(id_str) else {
+                    continue;
+                };
+                let canonical = id.to_string();
+                let slot = self.search_index.slot_of(&canonical);
+                if offline_only
+                    && !slot
+                        .and_then(|s| self.search_index.entry(s))
+                        .is_some_and(|entry| entry.offline_available)
+                {
                     continue;
                 }
+                let candidate_kind = if let Some(cand) = &indexed_candidates {
+                    if let Some(slot) = slot {
+                        let Some(kind) = cand.classify(slot) else {
+                            continue;
+                        };
+                        Some(kind)
+                    } else {
+                        Some(CandidateKind::TitleOnly)
+                    }
+                } else {
+                    None
+                };
+                let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
+                if let Some(expected_folder) = folder.as_deref()
+                    && !props_str.contains(expected_folder)
+                    && !props_str.contains('\\')
+                {
+                    continue;
+                }
+                let pre_matched_search = if candidate_kind == Some(CandidateKind::TitleOnly)
+                    && let Some(parsed) = &parsed_search
+                {
+                    match fast_json_top_level_str(props_str, "title") {
+                        FastJsonStr::Found(doc_title) => {
+                            if scorer.score(parsed, doc_title, "").is_none() {
+                                continue;
+                            }
+                            true
+                        }
+                        FastJsonStr::Missing => {
+                            if scorer.score(parsed, "", "").is_none() {
+                                continue;
+                            }
+                            true
+                        }
+                        FastJsonStr::Fallback => false,
+                    }
+                } else {
+                    false
+                };
+                let props: JsonValue =
+                    serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
+                if !is_standalone_workspace_page(&props) {
+                    continue;
+                }
+                if let Some(expected_folder) = folder.as_deref()
+                    && props.get("folder").and_then(JsonValue::as_str) != Some(expected_folder)
+                {
+                    continue;
+                }
+                let title = props
+                    .get("title")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                if !pre_matched_search && let Some(parsed) = &parsed_search {
+                    let use_body = candidate_kind == Some(CandidateKind::Full);
+                    let body: &str = if use_body {
+                        if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
+                            entry.join_body_into(&mut body_buf);
+                            body_buf.as_str()
+                        } else {
+                            ""
+                        }
+                    } else {
+                        ""
+                    };
+                    if scorer
+                        .score(parsed, title.as_deref().unwrap_or(""), body)
+                        .is_none()
+                    {
+                        continue;
+                    }
+                }
+                let created_at_str = row.get(1).and_then(str_ref).unwrap_or_default();
+                let updated_at_str = row.get(2).and_then(str_ref).unwrap_or_default();
+                let created_at = parse_timestamp(created_at_str);
+                let updated_at = parse_timestamp(updated_at_str);
+                if let Some(group) = &filter
+                    && !matches_collection_filter(&props, created_at, updated_at, group)
+                {
+                    continue;
+                }
+                if let Some(cur) = &parsed_cursor
+                    && !is_after_cursor(ordering, cur, id, created_at, updated_at, title.as_deref())
+                {
+                    continue;
+                }
+                let Some(doc) = document_from_row(row) else {
+                    continue;
+                };
+                candidates.push(Candidate {
+                    doc,
+                    id,
+                    created_at,
+                    updated_at,
+                    title,
+                });
             }
-            if let Some(cur) = &parsed_cursor
-                && !is_after_cursor(ordering, cur, id, created_at, updated_at, title.as_deref())
-            {
-                continue;
-            }
-            candidates.push(Candidate {
-                doc,
-                id,
-                created_at,
-                updated_at,
-                title,
-            });
         }
 
         candidates.sort_by(|left, right| {
@@ -739,110 +1029,151 @@ impl LocalDatabase {
         let limit = usize::try_from(clamp_document_search_limit(limit)).unwrap_or(20);
 
         self.ensure_search_index_loaded()?;
-
-        let rows = self.select_rows(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents",
-        )?;
-
-        let mut doc_titles: HashMap<DocumentId, String> = HashMap::new();
-        for row in &rows {
-            if let Some(doc) = document_from_row(row)
-                && doc.deleted_at.is_none()
-                && let Ok(id) = DocumentId::parse(&doc.id)
-            {
-                let props: JsonValue =
-                    serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
-                if let Some(title) = props
-                    .get("title")
-                    .and_then(JsonValue::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    doc_titles.insert(id, title.to_owned());
-                }
-            }
-        }
-        let user_names = self.expand_local_search(&mut parsed, &doc_titles)?;
+        let mut doc_titles: Option<HashMap<DocumentId, String>> = parsed
+            .tags
+            .iter()
+            .any(|tag| tag.kind == SearchTagKind::Reference)
+            .then(|| self.collect_doc_titles());
+        let empty_titles = HashMap::new();
+        let user_names =
+            self.expand_local_search(&mut parsed, doc_titles.as_ref().unwrap_or(&empty_titles))?;
         if parsed.has_unresolvable_tag() {
             return Ok(Vec::new());
         }
-        let indexed_candidates = self.search_index.candidate_ids(&parsed, offline_only);
+        let indexed_candidates = self.search_index.candidates(&parsed, offline_only);
 
         let mut hits: Vec<(DateTime<Utc>, DocumentSearchHit)> = Vec::new();
-        for row in &rows {
-            let Some(doc) = document_from_row(row) else {
-                continue;
-            };
-            if doc.deleted_at.is_some() {
-                continue;
-            }
-            let Ok(id) = DocumentId::parse(&doc.id) else {
-                continue;
-            };
-            let canonical = id.to_string();
-            if offline_only && !self.search_index.is_offline_available(&canonical) {
-                continue;
-            }
-            let indexed_entry = self.search_index.get(&canonical);
-            if indexed_entry.is_some() && !indexed_candidates.contains(&canonical) {
-                continue;
-            }
-            let props: JsonValue =
-                serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
-            if !is_standalone_workspace_page(&props) {
-                continue;
-            }
-            let doc_folder = props
-                .get("folder")
-                .and_then(JsonValue::as_str)
-                .unwrap_or_default();
-            if let Some(expected_folder) = folder.as_deref() {
-                let in_scope = if include_subfolders {
-                    doc_folder == expected_folder
-                        || doc_folder
-                            .strip_prefix(expected_folder)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                } else {
-                    doc_folder == expected_folder
-                };
-                if !in_scope {
+        let mut scorer = DocumentSearchScorer::default();
+        let mut body_buf = String::new();
+        if let Some(table) = self.glue.storage.items.get("documents") {
+            for row in table.rows.values() {
+                if row
+                    .get(3)
+                    .is_some_and(|value| !matches!(value, Value::Null))
+                {
                     continue;
                 }
-            } else if doc_folder.is_empty() {
-                continue;
+                let Some(id_str) = row.first().and_then(str_ref) else {
+                    continue;
+                };
+                let Ok(id) = DocumentId::parse(id_str) else {
+                    continue;
+                };
+                let canonical = id.to_string();
+                let slot = self.search_index.slot_of(&canonical);
+                let indexed_entry = slot.and_then(|s| self.search_index.entry(s));
+                if offline_only && !indexed_entry.is_some_and(|entry| entry.offline_available) {
+                    continue;
+                }
+                let kind = if let Some(slot) = slot {
+                    let Some(kind) = indexed_candidates.classify(slot) else {
+                        continue;
+                    };
+                    kind
+                } else {
+                    CandidateKind::TitleOnly
+                };
+                let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
+                if let Some(expected_folder) = folder.as_deref()
+                    && !props_str.contains(expected_folder)
+                    && !props_str.contains('\\')
+                {
+                    continue;
+                }
+                let pre_scored = if kind == CandidateKind::TitleOnly {
+                    match fast_json_top_level_str(props_str, "title") {
+                        FastJsonStr::Found(doc_title) => {
+                            let Some(rank) = scorer.score(&parsed, doc_title, "") else {
+                                continue;
+                            };
+                            Some(rank)
+                        }
+                        FastJsonStr::Missing => {
+                            let Some(rank) = scorer.score(&parsed, "", "") else {
+                                continue;
+                            };
+                            Some(rank)
+                        }
+                        FastJsonStr::Fallback => None,
+                    }
+                } else {
+                    None
+                };
+                let props: JsonValue =
+                    serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
+                if !is_standalone_workspace_page(&props) {
+                    continue;
+                }
+                let doc_folder = props
+                    .get("folder")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default();
+                if let Some(expected_folder) = folder.as_deref() {
+                    let in_scope = if include_subfolders {
+                        doc_folder == expected_folder
+                            || doc_folder
+                                .strip_prefix(expected_folder)
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    } else {
+                        doc_folder == expected_folder
+                    };
+                    if !in_scope {
+                        continue;
+                    }
+                } else if doc_folder.is_empty() {
+                    continue;
+                }
+                let title = props
+                    .get("title")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default();
+                let (rank, snippet) = if let Some(rank) = pre_scored {
+                    (rank, None)
+                } else {
+                    let body: &str = if kind == CandidateKind::Full
+                        && let Some(entry) = indexed_entry
+                    {
+                        entry.join_body_into(&mut body_buf);
+                        body_buf.as_str()
+                    } else {
+                        ""
+                    };
+                    let Some(rank) = scorer.score(&parsed, title, body) else {
+                        continue;
+                    };
+                    let snippet = rank
+                        .matched_in_content
+                        .then(|| {
+                            if body.contains(SEARCH_DOC_MARKER_PREFIX) && doc_titles.is_none() {
+                                doc_titles = Some(self.collect_doc_titles());
+                            }
+                            let titles_ref = doc_titles.as_ref().unwrap_or(&empty_titles);
+                            extract_search_snippet_resolved(
+                                body,
+                                &parsed,
+                                DEFAULT_SNIPPET_MAX_CHARS,
+                                |uid| user_names.get(&uid).cloned(),
+                                |did| titles_ref.get(&did).cloned(),
+                            )
+                        })
+                        .flatten();
+                    (rank, snippet)
+                };
+                let Some(doc) = document_from_row(row) else {
+                    continue;
+                };
+                let updated_at = parse_timestamp(&doc.updated_at);
+                hits.push((
+                    updated_at,
+                    DocumentSearchHit {
+                        document: doc,
+                        snippet,
+                        matched_in_title: rank.matched_in_title,
+                        matched_in_content: rank.matched_in_content,
+                        score: rank.score,
+                    },
+                ));
             }
-            let title = props
-                .get("title")
-                .and_then(JsonValue::as_str)
-                .unwrap_or_default();
-            let body = indexed_entry.map_or_default(IndexedSearchEntry::joined_body_text);
-            let Some(scored) = score_document_search(&parsed, title, &body) else {
-                continue;
-            };
-            let snippet = scored
-                .matched_in_content
-                .then(|| {
-                    extract_search_snippet_resolved(
-                        &body,
-                        &parsed,
-                        DEFAULT_SNIPPET_MAX_CHARS,
-                        |uid| user_names.get(&uid).cloned(),
-                        |did| doc_titles.get(&did).cloned(),
-                    )
-                })
-                .flatten();
-            let updated_at = parse_timestamp(&doc.updated_at);
-            hits.push((
-                updated_at,
-                DocumentSearchHit {
-                    document: doc,
-                    snippet,
-                    matched_in_title: scored.matched_in_title,
-                    matched_in_content: scored.matched_in_content,
-                    score: scored.score,
-                },
-            ));
         }
 
         hits.sort_by(|left, right| {
@@ -1132,9 +1463,11 @@ impl LocalDatabase {
         )
     }
 
-    pub(crate) fn upsert_document(&mut self, document: DocumentInput) -> Result<(), String> {
-        let canonical = canonical_document_id(&document.id);
-        let title_text = serde_json::from_str::<JsonValue>(&document.properties)
+    fn sync_indexed_title(&mut self, canonical: &str, properties: &str) {
+        if !self.search_index.contains(canonical) {
+            return;
+        }
+        let title_text = serde_json::from_str::<JsonValue>(properties)
             .ok()
             .and_then(|value| {
                 value
@@ -1142,40 +1475,40 @@ impl LocalDatabase {
                     .and_then(JsonValue::as_str)
                     .map(str::to_owned)
             });
-        self.glue
-            .execute_with_params(
-                "DELETE FROM documents WHERE id = $1",
-                gluesql::params![document.id.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO documents \
-                    (id, created_at, updated_at, deleted_at, deleted_by, properties) \
-                 VALUES ($1, $2, $3, $4, $5, $6)",
-                gluesql::params![
-                    document.id,
-                    document.created_at,
-                    document.updated_at,
-                    document.deleted_at,
-                    document.deleted_by,
-                    document.properties
-                ],
-            )
-            .map_err(|error| error.to_string())?;
-        if let Some(title) = title_text {
-            self.ensure_search_index_loaded()?;
-            if self.search_index.contains(&canonical) {
-                self.glue
-                    .execute_with_params(
-                        "UPDATE document_search_index SET title_text = $1 \
-                         WHERE document_id = $2",
-                        gluesql::params![title.as_str(), canonical.as_str()],
-                    )
-                    .map_err(|error| error.to_string())?;
-                self.search_index
-                    .update_title_if_present(&canonical, &title);
+        let Some(title) = title_text else {
+            return;
+        };
+        if let Some(table) = self.glue.storage.items.get_mut("document_search_index")
+            && let Some(values) = table.rows.get_mut(&Key::Str(canonical.to_owned()))
+            && let Some(slot) = values.get_mut(1)
+        {
+            *slot = Value::Str(title.clone());
+        }
+        self.search_index.update_title_if_present(canonical, &title);
+    }
+
+    pub(crate) fn upsert_document(&mut self, document: DocumentInput) -> Result<(), String> {
+        let canonical = canonical_document_id(&document.id);
+        let properties_copy = document.properties.clone();
+        let (key, row) = document_to_storage_row(document);
+        if let Some(table) = self.glue.storage.items.get_mut("documents") {
+            table.rows.insert(key, row);
+        }
+        if !self.search_index.is_loaded() {
+            let has_indexed = self
+                .glue
+                .storage
+                .items
+                .get("document_search_index")
+                .is_some_and(|table| !table.rows.is_empty());
+            if has_indexed {
+                self.ensure_search_index_loaded()?;
+            } else {
+                self.search_index.mark_loaded();
             }
+        }
+        if !self.search_index.is_empty() {
+            self.sync_indexed_title(&canonical, &properties_copy);
         }
         self.access_dirty = true;
         Ok(())
@@ -1192,17 +1525,45 @@ impl LocalDatabase {
         &mut self,
         documents: Vec<DocumentInput>,
     ) -> Result<(), String> {
-        self.glue
-            .execute("DELETE FROM documents")
-            .map_err(|error| error.to_string())?;
+        if !self.search_index.is_loaded() {
+            let has_indexed = self
+                .glue
+                .storage
+                .items
+                .get("document_search_index")
+                .is_some_and(|table| !table.rows.is_empty());
+            if has_indexed {
+                self.ensure_search_index_loaded()?;
+            } else {
+                self.search_index.mark_loaded();
+            }
+        }
+        let sync_titles = !self.search_index.is_empty();
+        let mut title_updates: Vec<(String, String)> = Vec::new();
+        if let Some(table) = self.glue.storage.items.get_mut("documents") {
+            table.rows.clear();
+            for document in documents {
+                if sync_titles {
+                    let canonical = canonical_document_id(&document.id);
+                    if self.search_index.contains(&canonical) {
+                        title_updates.push((canonical, document.properties.clone()));
+                    }
+                }
+                let (key, row) = document_to_storage_row(document);
+                table.rows.insert(key, row);
+            }
+        }
+        for (canonical, properties) in title_updates {
+            self.sync_indexed_title(&canonical, &properties);
+        }
         self.access_dirty = true;
-        self.upsert_documents(documents)
+        Ok(())
     }
 
     pub(crate) fn delete_document(&mut self, id: &str) -> Result<(), String> {
-        self.glue
-            .execute_with_params("DELETE FROM documents WHERE id = $1", gluesql::params![id])
-            .map_err(|error| error.to_string())?;
+        if let Some(table) = self.glue.storage.items.get_mut("documents") {
+            table.rows.remove(&Key::Str(id.to_owned()));
+        }
         self.delete_document_search_index(id)?;
         self.access_dirty = true;
         Ok(())

@@ -40,38 +40,16 @@ pub(crate) struct MovedIndexFolder {
 }
 
 pub(crate) fn index_folder_snapshot(document: &CrdtDocument) -> HashMap<String, IndexFolderNode> {
-    let Ok(snapshot) = document.snapshot() else {
-        return HashMap::new();
-    };
     let mut nodes = HashMap::new();
-    for block in snapshot
-        .blocks
-        .iter()
-        .chain(snapshot.inside.values().flatten())
-    {
-        if block.get("type").and_then(Value::as_str) != Some("folder") {
-            continue;
-        }
-        let Some(id) = block
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        else {
-            continue;
-        };
-        let Some(folder_key) = block
-            .get("filter")
-            .and_then(|filter| filter.get("folder"))
-            .and_then(Value::as_str)
-            .and_then(normalize_folder_key)
-        else {
+    for (id, raw_folder, parent_block_id) in document.folder_blocks() {
+        let Some(folder_key) = normalize_folder_key(&raw_folder) else {
             continue;
         };
         nodes.insert(
-            id.to_string(),
+            id,
             IndexFolderNode {
                 folder_key,
-                parent_block_id: snapshot.parents.get(id).cloned(),
+                parent_block_id,
             },
         );
     }

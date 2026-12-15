@@ -91,9 +91,18 @@ struct Item {
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    open: Vec<(u64, bool)>,
 }
 
 impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            open: Vec::new(),
+        }
+    }
+
     fn u8(&mut self) -> Result<u8, SkimError> {
         let byte = *self.bytes.get(self.at).ok_or(SkimError::Malformed)?;
         self.at += 1;
@@ -156,6 +165,91 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn short_var_i64_ok(&mut self) -> Result<bool, SkimError> {
+        let first = self.u8()?;
+        if first & 0b1000_0000 == 0 {
+            return Ok(true);
+        }
+        let mut bytes = 1u32;
+        let mut len: u32 = 6;
+        loop {
+            if len >= 64 {
+                return Err(SkimError::Malformed);
+            }
+            let byte = self.u8()?;
+            bytes += 1;
+            len += 7;
+            if byte < 0b1000_0000 {
+                return Ok(bytes <= 4);
+            }
+            if len > 70 {
+                return Err(SkimError::Malformed);
+            }
+        }
+    }
+
+    fn plain_any_value_ok(&mut self, max_bytes: Option<usize>) -> Result<bool, SkimError> {
+        self.open.clear();
+        let mut size = 0usize;
+        let mut ok = true;
+        loop {
+            let own = match self.u8()? {
+                127 | 126 | 121 | 120 => 8,
+                125 => {
+                    if !self.short_var_i64_ok()? {
+                        ok = false;
+                    }
+                    8
+                }
+                124 => {
+                    self.take(4)?;
+                    8
+                }
+                123 => {
+                    self.take(8)?;
+                    8
+                }
+                122 => {
+                    self.take(8)?;
+                    ok = false;
+                    8
+                }
+                119 => self.string()?.len(),
+                116 => self.buf()?.len(),
+                tag @ (118 | 117) => {
+                    let len = self.var_u64()?;
+                    if self.open.len() == MAX_VALUE_DEPTH {
+                        return Err(SkimError::ValueTooDeep);
+                    }
+                    self.open.push((len, tag == 118));
+                    8
+                }
+                _ => return Err(SkimError::Malformed),
+            };
+            size = size.saturating_add(own);
+            if max_bytes.is_some_and(|limit| size > limit) {
+                ok = false;
+            }
+            loop {
+                let Some((remaining, keyed)) = self.open.last_mut() else {
+                    return Ok(ok);
+                };
+                if *remaining == 0 {
+                    self.open.pop();
+                    continue;
+                }
+                *remaining -= 1;
+                if *keyed {
+                    size = size.saturating_add(self.string()?.len());
+                    if max_bytes.is_some_and(|limit| size > limit) {
+                        ok = false;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     fn buf(&mut self) -> Result<&'a [u8], SkimError> {
         let len = self.var_u32()?;
         self.take(len as usize)
@@ -169,7 +263,7 @@ impl<'a> Reader<'a> {
         Ok((self.var_u64()?, self.var_u32()?))
     }
     fn value(&mut self) -> Result<(), SkimError> {
-        let mut open: Vec<(u64, bool)> = Vec::new();
+        self.open.clear();
         loop {
             match self.u8()? {
                 127 | 126 | 121 | 120 => {}
@@ -188,19 +282,19 @@ impl<'a> Reader<'a> {
                 }
                 tag @ (118 | 117) => {
                     let len = self.var_u64()?;
-                    if open.len() == MAX_VALUE_DEPTH {
+                    if self.open.len() == MAX_VALUE_DEPTH {
                         return Err(SkimError::ValueTooDeep);
                     }
-                    open.push((len, tag == 118));
+                    self.open.push((len, tag == 118));
                 }
                 _ => return Err(SkimError::Malformed),
             }
             loop {
-                let Some((remaining, keyed)) = open.last_mut() else {
+                let Some((remaining, keyed)) = self.open.last_mut() else {
                     return Ok(());
                 };
                 if *remaining == 0 {
-                    open.pop();
+                    self.open.pop();
                     continue;
                 }
                 *remaining -= 1;
@@ -221,11 +315,13 @@ pub fn ranges(update: &[u8]) -> Result<Ranges, SkimError> {
     Ok(read(update, None)?.ranges)
 }
 pub fn skim(update: &[u8]) -> Result<Skim, SkimError> {
+    let mut items = Vec::new();
+    let mut created = Vec::new();
     let Read {
         ranges,
         types,
         names_root,
-    } = read(update, None)?;
+    } = read(update, Some((&mut items, &mut created)))?;
     if types == 0 {
         return Ok(Skim {
             ranges,
@@ -234,14 +330,12 @@ pub fn skim(update: &[u8]) -> Result<Skim, SkimError> {
             type_anchors: Vec::new(),
         });
     }
-    let mut items = Vec::new();
-    let mut created = Vec::new();
-    read(update, Some((&mut items, &mut created)))?;
+    let index = ItemIndex::new(&items);
     Ok(Skim {
         ranges,
-        new_type_depth: new_type_depth(&items, &created)?,
+        new_type_depth: new_type_depth(&index, &created)?,
         names_root,
-        type_anchors: type_anchors(&items, &created)?,
+        type_anchors: type_anchors(&index, &created)?,
     })
 }
 struct Read {
@@ -259,20 +353,30 @@ fn read_with_schema_versions(
     mut listing: Option<Listing<'_>>,
     mut schema_versions: Option<&mut BTreeMap<String, u64>>,
 ) -> Result<Read, SkimError> {
-    let mut reader = Reader {
-        bytes: update,
-        at: 0,
-    };
+    let mut reader = Reader::new(update);
     let mut ranges = Ranges::new();
     let mut types = 0usize;
     let mut names_root = false;
+    let mut first_section: Option<u64> = None;
     let mut sections = std::collections::BTreeSet::new();
     let clients = reader.var_u32()?;
     for _ in 0..clients {
         let blocks = reader.var_u32()?;
         let client = reader.var_u64()?;
-        if !sections.insert(client) {
-            return Err(SkimError::Malformed);
+        match first_section {
+            None => first_section = Some(client),
+            Some(first) if sections.is_empty() => {
+                if first == client {
+                    return Err(SkimError::Malformed);
+                }
+                sections.insert(first);
+                sections.insert(client);
+            }
+            Some(_) => {
+                if !sections.insert(client) {
+                    return Err(SkimError::Malformed);
+                }
+            }
         }
         let mut clock = reader.var_u32()?;
         for _ in 0..blocks {
@@ -449,21 +553,52 @@ fn content(reader: &mut Reader<'_>, info: u8) -> Result<(u32, bool), SkimError> 
         _ => return Err(SkimError::Malformed),
     })
 }
-fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_unstable_by_key(|&index| (items[index].client, items[index].clock));
-    let find = |(client, clock): Id| -> Option<usize> {
-        let after = order.partition_point(|&index| {
-            let item = &items[index];
-            (item.client, item.clock) <= (client, clock)
-        });
-        let index = *order.get(after.checked_sub(1)?)?;
-        let item = &items[index];
+struct ItemIndex<'a> {
+    items: &'a [Item],
+    order: Option<Vec<usize>>,
+}
+
+impl<'a> ItemIndex<'a> {
+    fn new(items: &'a [Item]) -> Self {
+        let already_sorted = items
+            .windows(2)
+            .all(|pair| (pair[0].client, pair[0].clock) <= (pair[1].client, pair[1].clock));
+        let order = if already_sorted {
+            None
+        } else {
+            let mut order: Vec<usize> = (0..items.len()).collect();
+            order.sort_unstable_by_key(|&index| (items[index].client, items[index].clock));
+            Some(order)
+        };
+        Self { items, order }
+    }
+
+    fn find(&self, (client, clock): Id) -> Option<usize> {
+        let index = match &self.order {
+            None => {
+                let after = self
+                    .items
+                    .partition_point(|item| (item.client, item.clock) <= (client, clock));
+                after.checked_sub(1)?
+            }
+            Some(order) => {
+                let after = order.partition_point(|&index| {
+                    let item = &self.items[index];
+                    (item.client, item.clock) <= (client, clock)
+                });
+                *order.get(after.checked_sub(1)?)?
+            }
+        };
+        let item = &self.items[index];
         (item.client == client && clock - item.clock < item.len).then_some(index)
-    };
+    }
+}
+
+fn new_type_depth(index: &ItemIndex<'_>, created: &[usize]) -> Result<u32, SkimError> {
+    let items = index.items;
     let mut makes_type = vec![false; items.len()];
-    for &index in created {
-        makes_type[index] = true;
+    for &idx in created {
+        makes_type[idx] = true;
     }
     let mut inside = vec![UNKNOWN; items.len()];
     let mut deepest = 0u32;
@@ -473,20 +608,22 @@ fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
             continue;
         }
         stack.push(start);
-        while let Some(&index) = stack.last() {
-            let (first, second, below) = match items[index].placement {
+        while let Some(&pos) = stack.last() {
+            let (first, second, below) = match items[pos].placement {
                 Placement::Root(_) => (None, None, false),
-                Placement::Parent(id) => (find(id), None, true),
-                Placement::Beside(left, right) => {
-                    (left.and_then(find), right.and_then(find), false)
-                }
+                Placement::Parent(id) => (index.find(id), None, true),
+                Placement::Beside(left, right) => (
+                    left.and_then(|id| index.find(id)),
+                    right.and_then(|id| index.find(id)),
+                    false,
+                ),
             };
             let mut waiting = false;
             let mut depth = 0u32;
             for dependency in [first, second].into_iter().flatten() {
                 match inside[dependency] {
-                    UNKNOWN if dependency != index => {
-                        inside[index] = OPEN;
+                    UNKNOWN if dependency != pos => {
+                        inside[pos] = OPEN;
                         stack.push(dependency);
                         waiting = true;
                     }
@@ -499,8 +636,8 @@ fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
             if waiting {
                 continue;
             }
-            inside[index] = depth;
-            if makes_type[index] {
+            inside[pos] = depth;
+            if makes_type[pos] {
                 deepest = deepest.max(depth + 1);
                 if deepest > MAX_TYPE_DEPTH {
                     return Err(SkimError::TypesTooDeep);
@@ -511,21 +648,11 @@ fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
     }
     Ok(deepest)
 }
-fn type_anchors(items: &[Item], created: &[usize]) -> Result<Vec<Id>, SkimError> {
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_unstable_by_key(|&index| (items[index].client, items[index].clock));
-    let find = |(client, clock): Id| -> Option<usize> {
-        let after = order.partition_point(|&index| {
-            let item = &items[index];
-            (item.client, item.clock) <= (client, clock)
-        });
-        let index = *order.get(after.checked_sub(1)?)?;
-        let item = &items[index];
-        (item.client == client && clock - item.clock < item.len).then_some(index)
-    };
+fn type_anchors(index: &ItemIndex<'_>, created: &[usize]) -> Result<Vec<Id>, SkimError> {
+    let items = index.items;
     let mut anchors = Vec::new();
-    for &index in created {
-        let mut at = index;
+    for &idx in created {
+        let mut at = idx;
         for _ in 0..=items.len() {
             match items[at].placement {
                 Placement::Root(RootKind::Text) | Placement::Parent(_) => break,
@@ -536,7 +663,7 @@ fn type_anchors(items: &[Item], created: &[usize]) -> Result<Vec<Id>, SkimError>
                     let Some(beside) = left.or(right) else {
                         return Err(SkimError::Malformed);
                     };
-                    let Some(next) = find(beside) else {
+                    let Some(next) = index.find(beside) else {
                         anchors.push(beside);
                         break;
                     };
@@ -549,6 +676,275 @@ fn type_anchors(items: &[Item], created: &[usize]) -> Result<Vec<Id>, SkimError>
     anchors.dedup();
     Ok(anchors)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SafeRoot {
+    Fields,
+    Properties,
+    OtherPlainMap,
+    Text,
+}
+
+fn classify_safe_root(name: &str) -> Option<SafeRoot> {
+    if name == crate::FIELDS_ROOT {
+        Some(SafeRoot::Fields)
+    } else if name == crate::PROPERTIES_ROOT {
+        Some(SafeRoot::Properties)
+    } else if matches!(
+        name,
+        crate::BLOCK_PARENTS_ROOT
+            | crate::PROPERTY_SCHEMA_ROOT
+            | crate::PROPERTY_NAMES_ROOT
+            | crate::REFERENCES_ROOT
+            | crate::MENTIONS_ROOT
+            | crate::COMMENTERS_ROOT
+            | crate::AUTOMATIONS_ROOT
+            | crate::AUTOMATION_TRACES_ROOT
+    ) {
+        Some(SafeRoot::OtherPlainMap)
+    } else if is_text_root(name) {
+        Some(SafeRoot::Text)
+    } else {
+        None
+    }
+}
+
+fn root_of_id<T: yrs::ReadTxn>(txn: &T, id: Id) -> Option<SafeRoot> {
+    let yrs_id = yrs::ID::new(yrs::block::ClientID::new(id.0), id.1);
+    let place = yrs::StickyIndex::from_id(yrs_id, yrs::Assoc::After).get_offset(txn)?;
+    let yrs::branch::BranchID::Root(name) = place.branch.id() else {
+        return None;
+    };
+    classify_safe_root(&name)
+}
+
+pub(crate) fn can_apply_without_backup(
+    doc: &yrs::Doc,
+    fields: &yrs::MapRef,
+    update: &[u8],
+    decoded: &yrs::Update,
+) -> bool {
+    use yrs::{Map as _, ReadTxn as _, Transact as _};
+    let txn = doc.transact();
+    if txn.has_missing_updates() {
+        return false;
+    }
+    let mut reader = Reader::new(update);
+    let Ok(clients) = reader.var_u32() else {
+        return false;
+    };
+    let mut new_fields = 0usize;
+    let mut inserted_ranges: Vec<(u64, u32, u32)> = Vec::new();
+    for _ in 0..clients {
+        let (Ok(blocks), Ok(client), Ok(mut clock)) =
+            (reader.var_u32(), reader.var_u64(), reader.var_u32())
+        else {
+            return false;
+        };
+        for _ in 0..blocks {
+            let Ok(info) = reader.u8() else {
+                return false;
+            };
+            let len = match info {
+                BLOCK_SKIP | BLOCK_GC => {
+                    let Ok(len) = reader.var_u32() else {
+                        return false;
+                    };
+                    if len == 0 {
+                        return false;
+                    }
+                    len
+                }
+                info => {
+                    let Ok(origin) = (info & HAS_ORIGIN != 0).then(|| reader.id()).transpose()
+                    else {
+                        return false;
+                    };
+                    let Ok(right_origin) = (info & HAS_RIGHT_ORIGIN != 0)
+                        .then(|| reader.id())
+                        .transpose()
+                    else {
+                        return false;
+                    };
+                    let (safe_root, is_new_root_key, sub_key) =
+                        if origin.is_none() && right_origin.is_none() {
+                            let keyed = info & HAS_PARENT_SUB != 0;
+                            let Ok(parent_kind) = reader.var_u32() else {
+                                return false;
+                            };
+                            if parent_kind != 1 {
+                                return false;
+                            }
+                            let Ok(name) = reader.string() else {
+                                return false;
+                            };
+                            let Some(kind) = root_kind(name) else {
+                                return false;
+                            };
+                            if keyed != (kind == RootKind::Map) {
+                                return false;
+                            }
+                            let sub_key = if keyed {
+                                let Ok(key) = reader.string() else {
+                                    return false;
+                                };
+                                Some(key)
+                            } else {
+                                None
+                            };
+                            let Some(safe) = classify_safe_root(name) else {
+                                return false;
+                            };
+                            (safe, true, sub_key)
+                        } else {
+                            if info & HAS_PARENT_SUB != 0 {
+                                return false;
+                            }
+                            let origin_root = origin.map(|id| root_of_id(&txn, id));
+                            let right_root = right_origin.map(|id| root_of_id(&txn, id));
+                            let safe = match (origin_root, right_root) {
+                                (Some(Some(a)), None) => a,
+                                (None, Some(Some(b))) => b,
+                                (Some(Some(a)), Some(Some(b))) if a == b => a,
+                                _ => return false,
+                            };
+                            (safe, false, None)
+                        };
+                    let content_kind = info & 0b1111;
+                    let len = match safe_root {
+                        SafeRoot::Fields => {
+                            if is_new_root_key {
+                                let Some(key) = sub_key else {
+                                    return false;
+                                };
+                                if crate::blocks::split_field_key(key).is_none() {
+                                    return false;
+                                }
+                                new_fields += 1;
+                            }
+                            match content_kind {
+                                CONTENT_DELETED => {
+                                    let Ok(len) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    len
+                                }
+                                CONTENT_ANY => {
+                                    let Ok(count) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    if count != 1 {
+                                        return false;
+                                    }
+                                    match reader.plain_any_value_ok(Some(crate::MAX_FIELD_BYTES)) {
+                                        Ok(true) => count,
+                                        _ => return false,
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                        SafeRoot::Properties => {
+                            if is_new_root_key {
+                                let Some(key) = sub_key else {
+                                    return false;
+                                };
+                                if crate::STRUCTURAL_PROPERTY_KEYS.contains(&key) {
+                                    return false;
+                                }
+                            }
+                            match content_kind {
+                                CONTENT_DELETED => {
+                                    let Ok(len) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    len
+                                }
+                                CONTENT_ANY => {
+                                    let Ok(count) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    if count != 1 {
+                                        return false;
+                                    }
+                                    match reader.plain_any_value_ok(None) {
+                                        Ok(true) => count,
+                                        _ => return false,
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                        SafeRoot::OtherPlainMap => match content_kind {
+                            CONTENT_DELETED => {
+                                let Ok(len) = reader.var_u32() else {
+                                    return false;
+                                };
+                                len
+                            }
+                            CONTENT_ANY => {
+                                let Ok(count) = reader.var_u32() else {
+                                    return false;
+                                };
+                                if count != 1 {
+                                    return false;
+                                }
+                                if reader.value().is_err() {
+                                    return false;
+                                }
+                                count
+                            }
+                            _ => return false,
+                        },
+                        SafeRoot::Text => match content(&mut reader, info) {
+                            Ok((len, is_type)) => {
+                                if is_new_root_key && !is_type && content_kind != CONTENT_DELETED {
+                                    return false;
+                                }
+                                len
+                            }
+                            Err(_) => return false,
+                        },
+                    };
+                    if let Some(end) = clock.checked_add(len) {
+                        if len > 0 {
+                            inserted_ranges.push((client, clock, end));
+                        }
+                    } else {
+                        return false;
+                    }
+                    len
+                }
+            };
+            let Some(end) = clock.checked_add(len) else {
+                return false;
+            };
+            clock = end;
+        }
+    }
+    if new_fields > 0
+        && (fields.len(&txn) as usize).saturating_add(new_fields) > crate::MAX_BLOCK_FIELDS
+    {
+        return false;
+    }
+    for (client, ranges) in decoded.delete_set().iter() {
+        let client_id = client.get();
+        for range in ranges.iter() {
+            if range.end.saturating_sub(range.start) > 16 {
+                return false;
+            }
+            for clock in range.start..range.end {
+                let in_update = inserted_ranges
+                    .iter()
+                    .any(|&(c, start, end)| c == client_id && clock >= start && clock < end);
+                if !in_update && root_of_id(&txn, (client_id, clock)).is_none() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 #[must_use]
 pub fn id_of(ranges: &Ranges) -> Option<String> {
     if ranges.is_empty() {

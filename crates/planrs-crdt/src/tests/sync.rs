@@ -862,3 +862,40 @@ fn restore_content_from_preserves_flow_sections_refs_widgets_and_labels() {
     };
     assert_eq!(restored_labels, expected_labels);
 }
+
+#[test]
+fn apply_update_rolls_back_when_benign_update_unblocks_invalid_pending_update() {
+    let base = CrdtDocument::with_client_id(1);
+    base.fields
+        .insert(&mut base.doc.transact_mut(), "e1|checked", Any::Bool(false));
+    let initial = base.encode_state();
+
+    let mut peer = CrdtDocument::with_client_id(2);
+    peer.apply_update(&initial).unwrap();
+    let sv0 = peer.doc.transact().state_vector();
+    peer.fields
+        .insert(&mut peer.doc.transact_mut(), "e1|checked", Any::Bool(true));
+    let u1 = peer.doc.transact().encode_state_as_update_v1(&sv0);
+    let sv1 = peer.doc.transact().state_vector();
+    {
+        let mut txn = peer.doc.transact_mut();
+        peer.fields.insert(&mut txn, "e1|checked", Any::Bool(false));
+        peer.properties
+            .insert(&mut txn, "folder", Any::String("evil".into()));
+    }
+    let u2 = peer.doc.transact().encode_state_as_update_v1(&sv1);
+
+    let mut victim = CrdtDocument::with_client_id(3);
+    victim.apply_update(&initial).unwrap();
+    victim.apply_update(&u2).unwrap();
+    assert!(victim.doc.transact().has_missing_updates());
+    assert!(victim.validate().is_ok());
+    let state_before_u1 = victim.encode_state();
+
+    let err = victim.apply_update(&u1).unwrap_err();
+    assert!(matches!(err, CrdtError::StructuralProperty(ref k) if k == "folder"));
+    assert!(victim.validate().is_ok());
+    let snap = victim.snapshot().unwrap();
+    assert!(!snap.properties.contains_key("folder"));
+    assert_eq!(victim.encode_state(), state_before_u1);
+}
