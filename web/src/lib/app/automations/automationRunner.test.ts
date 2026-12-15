@@ -11,6 +11,7 @@ import {
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import type {
   Automation,
   AutomationHandle,
@@ -1918,5 +1919,136 @@ describe('table block automations in-write and on the device (FR-AUTO-223–227)
       type: 'string',
       value: '2030-09-02T00:00:00.000Z',
     })
+  })
+
+  it('resolves template users to rich mentions in comments and usernames in plain properties', async () => {
+    const pageId = newDocumentId()
+    const remoteId = newDocumentId()
+    const commentsId = newSectionId()
+    const checklistId = newSectionId()
+    const actorId = '99999999-9999-4999-8999-999999999999'
+    const bobId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+    const remote = new WasmCrdtDocument()
+    declarePage(remote, remoteId)
+    writePageProperty(remote, remoteId, 'Owner', {
+      type: 'user',
+      value: { $user: bobId },
+    })
+    remote.takeLocalChanges()
+    elsewhere.documents.set(remoteId, remote)
+    const remoteOwnerId = propertyId(remote, 'Owner')
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, pageId)
+    page.setPageId(pageId)
+    page.setActorId(actorId)
+    writePageProperty(page, pageId, 'Trigger', { type: 'string', value: 'off' })
+    writePageProperty(page, pageId, 'Summary', { type: 'string', value: '' })
+    const triggerId = propertyId(page, 'Trigger')
+    const summaryId = propertyId(page, 'Summary')
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: commentsId, type: 'comments', comments: { title: 'Notes' } },
+        { id: checklistId, type: 'checklist' },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const prevSession = authState.session
+    const prevDir = coreLifecycle.getUserDirectory
+    authState.session = {
+      user_id: actorId as import('@/lib/models/ids').UserId,
+      username: 'alice',
+      groups: [],
+    }
+    coreLifecycle.getUserDirectory = () => [
+      {
+        id: actorId as import('@/lib/models/ids').UserId,
+        username: 'alice',
+        first_name: null,
+        last_name: null,
+      },
+      {
+        id: bobId as import('@/lib/models/ids').UserId,
+        username: 'bob',
+        first_name: null,
+        last_name: null,
+      },
+    ]
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    pageDocumentState.socket = {
+      sendUpdate: vi.fn(),
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+    pageSectionsState.pageSections = [
+      { id: commentsId, type: 'comments', comments: { title: 'Notes' } },
+      { id: checklistId, type: 'checklist' },
+    ] as PageSectionEntry[]
+
+    try {
+      const rule = {
+        name: 'Mention owner everywhere',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${pageId}" property="${triggerId}"/>.changed</expression>`,
+            if: [],
+            then: [
+              {
+                kind: 'let',
+                as: '_msg',
+                value: `<expression v="1"><template>Assigned to <value doc="${remoteId}" property="${remoteOwnerId}"/></template></expression>`,
+              },
+              {
+                kind: 'set',
+                target: { value: { doc: pageId, property: summaryId } },
+                value: '<expression v="1">_msg</expression>',
+              },
+              {
+                kind: 'append',
+                target: { value: { doc: pageId, block: commentsId } },
+                value: '<expression v="1">_msg</expression>',
+              },
+              {
+                kind: 'append',
+                target: { value: { doc: pageId, block: checklistId } },
+                value:
+                  '<expression v="1">#{ label: _msg, checked: false }</expression>',
+              },
+            ],
+          },
+        ],
+      }
+      page.setAutomation('a_tpl_user', JSON.stringify(rule))
+      page.takeAutomationRuns()
+      page.takeLocalChanges()
+
+      writePageProperty(page, pageId, 'Trigger', { type: 'string', value: 'go' })
+      await reportPage(page)
+
+      expect(property(page, 'Summary')).toEqual({
+        type: 'string',
+        value: 'Assigned to bob',
+      })
+      const posted = readBlocksInside(page, commentsId).filter(
+        (b) => b.type === 'comment',
+      )
+      expect(posted).toHaveLength(1)
+      expect(posted[0]?.body).toBe(
+        `<p>Assigned to <span class="user-mention" data-user-id="${bobId}">@bob</span></p>`,
+      )
+      const entries = readBlocksInside(page, checklistId).filter(
+        (b) => b.type === 'entry',
+      )
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.label).toBe('Assigned to @bob')
+      expect(told.errors).toEqual([])
+    } finally {
+      authState.session = prevSession
+      coreLifecycle.getUserDirectory = prevDir
+    }
   })
 })

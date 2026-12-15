@@ -39,6 +39,9 @@ import {
   type MapInputNode,
   pluginDisplayName,
   POLL_RECORD_TYPE,
+  RECURRING_TASK_APPEND_RECORD_TYPE,
+  RECURRING_TASK_RECORD_TYPE,
+  RECURRING_TASK_SCHEDULE_RECORD_TYPE,
   recordShapeOf,
   type SetNode,
   type SlotValue,
@@ -96,6 +99,36 @@ function isCommentAppendRecordType(t: DslType | null | undefined): boolean {
   )
 }
 
+function isRecurringTaskScheduleRecordType(
+  t: DslType | null | undefined,
+): boolean {
+  if (t?.type !== 'record') return false
+  const keys = Object.keys(t.fields)
+  return (
+    keys.length === 3 &&
+    t.fields.every_minutes?.type === 'integer' &&
+    t.fields.cron?.type === 'string' &&
+    t.fields.time_zone?.type === 'string'
+  )
+}
+
+function isRecurringTaskAppendRecordType(
+  t: DslType | null | undefined,
+): boolean {
+  if (t?.type !== 'record') return false
+  const keys = Object.keys(t.fields)
+  return (
+    keys.length === 7 &&
+    t.fields.title?.type === 'string' &&
+    t.fields.schedule?.type === 'dict' &&
+    t.fields.schedule_mode?.type === 'string' &&
+    t.fields.rotation_mode?.type === 'string' &&
+    t.fields.pool_mode?.type === 'string' &&
+    t.fields.assignees?.type === 'list' &&
+    t.fields.rotate_after?.type === 'integer'
+  )
+}
+
 export function isTypeCompatible(
   source: DslType,
   expected: DslType | null,
@@ -114,6 +147,45 @@ export function isTypeCompatible(
           k in expected.fields &&
           isTypeCompatible(source.fields[k], expected.fields[k]),
       )
+    }
+    return false
+  }
+  if (
+    expected.type === 'record' &&
+    isRecurringTaskScheduleRecordType(expected)
+  ) {
+    if (source.type === 'string' || source.type === 'dict') {
+      return true
+    }
+    if (source.type === 'record') {
+      const srcKeys = Object.keys(source.fields)
+      if (srcKeys.length === 0) return true
+      return srcKeys.every(
+        (k) =>
+          k in expected.fields &&
+          isTypeCompatible(source.fields[k], expected.fields[k]),
+      )
+    }
+    return false
+  }
+  if (expected.type === 'record' && isRecurringTaskAppendRecordType(expected)) {
+    if (source.type === 'string' || source.type === 'dict') {
+      return true
+    }
+    if (source.type === 'record') {
+      const srcKeys = Object.keys(source.fields)
+      if (srcKeys.length === 0) return true
+      if (!('title' in source.fields)) return false
+      return srcKeys.every((k) => {
+        if (!(k in expected.fields)) return false
+        if (k === 'schedule') {
+          return isTypeCompatible(
+            source.fields[k],
+            RECURRING_TASK_SCHEDULE_RECORD_TYPE,
+          )
+        }
+        return isTypeCompatible(source.fields[k], expected.fields[k])
+      })
     }
     return false
   }
@@ -222,6 +294,10 @@ export function dslTypeOfExpressionValue(
       return { type: 'list', item: COMMENT_ENTRY_TYPE }
     case 'poll':
       return POLL_RECORD_TYPE
+    case 'recurring':
+      return { type: 'list', item: RECURRING_TASK_RECORD_TYPE }
+    case 'recurring_task':
+      return RECURRING_TASK_RECORD_TYPE
     case 'row':
       return { type: 'record', fields: {} }
     case 'entry':
@@ -292,6 +368,57 @@ export function isPollHandle(handle: AutomationHandle | undefined): boolean {
   return handle?.kind === 'object' && handle.source?.kind === 'poll'
 }
 
+function isRecurringListHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
+  return (
+    handle?.kind === 'list' &&
+    Boolean(handle.in_page) &&
+    handle.source?.kind === 'recurring'
+  )
+}
+
+function isRecurringTaskHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
+  return handle?.kind === 'object' && handle.source?.kind === 'recurring_task'
+}
+
+function isRecurringTaskFieldHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
+  return (
+    handle?.kind === 'property' &&
+    handle.source?.kind === 'recurring_task_field'
+  )
+}
+
+export function isRecurringTargetHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
+  return isRecurringListHandle(handle) || isRecurringTaskHandle(handle)
+}
+
+const WRITABLE_RECURRING_TASK_FIELDS = new Set([
+  'title',
+  'schedule',
+  'schedule_mode',
+  'rotation_mode',
+  'pool_mode',
+  'assignees',
+  'rotate_after',
+])
+
+function isWritableRecurringTaskFieldHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
+  return (
+    handle?.kind === 'property' &&
+    handle.source?.kind === 'recurring_task_field' &&
+    WRITABLE_RECURRING_TASK_FIELDS.has(handle.name)
+  )
+}
+
 function isPollFieldHandle(handle: AutomationHandle | undefined): boolean {
   return handle?.kind === 'property' && handle.source?.kind === 'poll_field'
 }
@@ -306,9 +433,12 @@ function isPollClosedFieldHandle(
   )
 }
 
-const READ_ONLY_COMMENT_ITEM_FIELDS = new Set([
+const READ_ONLY_ITEM_FIELDS = new Set([
   'id',
   '_comment_id',
+  '_task_id',
+  '_recurring_block_id',
+  'block_id',
   'author',
   'body',
   'created_at',
@@ -320,6 +450,14 @@ const READ_ONLY_COMMENT_ITEM_FIELDS = new Set([
   'dislike_count',
   'reactions',
   'reaction_count',
+  'status',
+  'assignee',
+  'next_assignee',
+  'due_at',
+  'completed_count',
+  'last_completed_by',
+  'last_completed_at',
+  'history',
 ])
 
 export function defaultTriggerEventForAttrs(
@@ -334,13 +472,24 @@ export function defaultTriggerEventForAttrs(
   if (isPollHandle(handle) || hit?.exprValue.type === 'poll') {
     return 'vote_added'
   }
+  if (
+    isRecurringTargetHandle(handle) ||
+    hit?.exprValue.type === 'recurring' ||
+    hit?.exprValue.type === 'recurring_task'
+  ) {
+    return 'task_completed'
+  }
   return 'changed'
 }
 
 function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
   if (handle.source?.kind === 'checklist') return true
-  if (handle.source?.kind === 'table' || handle.source?.kind === 'comments') {
+  if (
+    handle.source?.kind === 'table' ||
+    handle.source?.kind === 'comments' ||
+    handle.source?.kind === 'recurring'
+  ) {
     return false
   }
   const keys = Object.keys(handle.fields)
@@ -349,7 +498,13 @@ function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
 
 function isTableHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
-  if (isChecklistHandle(handle) || isCommentsHandle(handle)) return false
+  if (
+    isChecklistHandle(handle) ||
+    isCommentsHandle(handle) ||
+    isRecurringListHandle(handle)
+  ) {
+    return false
+  }
   return (
     handle.source?.kind === 'table' ||
     Object.values(handle.fields).some((slot) => slot.typed)
@@ -374,8 +529,10 @@ export function valueRefToRuleTarget(
       return { item: { column: ref.column } }
     }
     if (ref.field) {
-      if (kind === 'append') return null
-      if (READ_ONLY_COMMENT_ITEM_FIELDS.has(ref.field)) return null
+      if (kind === 'append') {
+        return ref.field === 'assignees' ? { item: { field: ref.field } } : null
+      }
+      if (READ_ONLY_ITEM_FIELDS.has(ref.field)) return null
       return { item: { field: ref.field } }
     }
     return null
@@ -403,7 +560,17 @@ export function valueRefToRuleTarget(
         if (isPollFieldHandle(handle)) {
           return isPollClosedFieldHandle(handle) ? { ...ref.attrs } : null
         }
-        if (isPollHandle(handle) || isCommentsHandle(handle)) {
+        if (isRecurringTaskFieldHandle(handle)) {
+          return isWritableRecurringTaskFieldHandle(handle)
+            ? { ...ref.attrs }
+            : null
+        }
+        if (
+          isPollHandle(handle) ||
+          isCommentsHandle(handle) ||
+          isRecurringListHandle(handle) ||
+          isRecurringTaskHandle(handle)
+        ) {
           return null
         }
         if (
@@ -419,17 +586,28 @@ export function valueRefToRuleTarget(
         hit.exprValue.type === 'row' ||
         hit.exprValue.type === 'entry' ||
         hit.exprValue.type === 'comments' ||
-        hit.exprValue.type === 'poll'
+        hit.exprValue.type === 'poll' ||
+        hit.exprValue.type === 'recurring' ||
+        hit.exprValue.type === 'recurring_task'
       ) {
         return null
       }
       return { ...ref.attrs }
     }
     if (handle) {
+      if (isRecurringTaskFieldHandle(handle)) {
+        return handle.kind === 'property' && handle.name === 'assignees'
+          ? { ...ref.attrs }
+          : null
+      }
       if (handle.kind === 'property' && handle.type === 'list') {
         return { ...ref.attrs }
       }
-      if (isChecklistHandle(handle) || isCommentsHandle(handle)) {
+      if (
+        isChecklistHandle(handle) ||
+        isCommentsHandle(handle) ||
+        isRecurringListHandle(handle)
+      ) {
         return { ...ref.attrs }
       }
       return null
@@ -437,7 +615,8 @@ export function valueRefToRuleTarget(
     if (
       hit.exprValue.type === 'list' ||
       hit.exprValue.type === 'checklist' ||
-      hit.exprValue.type === 'comments'
+      hit.exprValue.type === 'comments' ||
+      hit.exprValue.type === 'recurring'
     ) {
       return { ...ref.attrs }
     }
@@ -641,8 +820,20 @@ export function targetExpectedType(
       itemTarget.field === 'resolved'
     ) {
       base = { type: 'boolean' }
-    } else if (itemTarget.field === 'label') {
+    } else if (
+      itemTarget.field === 'label' ||
+      itemTarget.field === 'title' ||
+      itemTarget.field === 'schedule_mode' ||
+      itemTarget.field === 'rotation_mode' ||
+      itemTarget.field === 'pool_mode'
+    ) {
       base = { type: 'string' }
+    } else if (itemTarget.field === 'rotate_after') {
+      base = { type: 'integer' }
+    } else if (itemTarget.field === 'assignees') {
+      base = { type: 'list', item: { type: 'user' } }
+    } else if (itemTarget.field === 'schedule') {
+      return RECURRING_TASK_SCHEDULE_RECORD_TYPE
     }
   } else {
     const hit = findVariableByAttrs(target, values)
@@ -652,6 +843,21 @@ export function targetExpectedType(
         hit?.exprValue.type === 'comments')
     ) {
       return COMMENT_APPEND_RECORD_TYPE
+    }
+    if (
+      kind === 'append' &&
+      (isRecurringListHandle(hit?.variable?.handle) ||
+        hit?.exprValue.type === 'recurring')
+    ) {
+      return RECURRING_TASK_APPEND_RECORD_TYPE
+    }
+    if (
+      kind === 'set' &&
+      hit?.variable?.handle.kind === 'property' &&
+      hit.variable.handle.source?.kind === 'recurring_task_field' &&
+      hit.variable.handle.name === 'schedule'
+    ) {
+      return RECURRING_TASK_SCHEDULE_RECORD_TYPE
     }
     if (hit?.variable) base = handleType(hit.variable.handle)
     else if (hit) base = dslTypeOfExpressionValue(hit.exprValue, values)
@@ -2676,7 +2882,12 @@ export function singleTriggerScope(
   if (node?.kind !== 'trigger') return null
   if (node.events.length === 0) return null
   if (
-    node.events.some((e) => e.kind !== 'value_change' || e.event === 'deadline')
+    node.events.some(
+      (e) =>
+        e.kind !== 'value_change' ||
+        e.event === 'deadline' ||
+        e.event === 'task_due',
+    )
   ) {
     return null
   }

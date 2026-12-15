@@ -99,6 +99,7 @@ export {
   runAutomation,
   type AutomationWrite,
   type RunAutomationReport,
+  scheduleNextOccurrence,
   scheduleNextRuns,
   setPluginCatalog,
   type ExpressionCaretPlace,

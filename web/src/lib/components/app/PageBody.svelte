@@ -29,6 +29,7 @@
   import { accessState, checklistItemCanWrite } from '@/lib/app/core/access.svelte'
   import { arrangeState, togglePageReorderMode } from '@/lib/app/page/arrange.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
+  import { documentsState } from '@/lib/app/core/documents.svelte'
   import { blockChecklistItems } from '@/lib/app/page/blockChecklists.svelte'
   import {
     addComment,
@@ -49,6 +50,16 @@
     togglePollVote,
     updatePollConfig,
   } from '@/lib/app/page/blockPolls.svelte'
+  import {
+    addRecurringTask,
+    blockRecurringTasks,
+    completeRecurringTask,
+    nextRecurringOccurrence,
+    previewRecurringSchedule,
+    removeRecurringTask,
+    undoRecurringCompletion,
+    updateRecurringTask,
+  } from '@/lib/app/page/blockRecurring.svelte'
   import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
   import { canvasClipboardConfig } from '@/lib/app/canvas/canvas.svelte'
   import { mapClipboardConfig } from '@/lib/app/map/map.svelte'
@@ -297,6 +308,15 @@
   onToggleCommentReaction={toggleCommentReaction}
   onDeleteComment={deleteComment}
   onUpdateCommentsConfig={updateCommentsConfig}
+  recurringTasksFor={blockRecurringTasks}
+  recurringWritableUserIds={documentsState.pageWriters}
+  {nextRecurringOccurrence}
+  {previewRecurringSchedule}
+  onAddRecurringTask={addRecurringTask}
+  onUpdateRecurringTask={updateRecurringTask}
+  onRemoveRecurringTask={removeRecurringTask}
+  onCompleteRecurringTask={completeRecurringTask}
+  onUndoRecurringCompletion={undoRecurringCompletion}
   {linkPreviewPending}
   networkOnline={connectionState.networkOnline}
   {blobUrl}

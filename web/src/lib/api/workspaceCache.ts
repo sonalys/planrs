@@ -1,6 +1,7 @@
 import {
   isDocumentId,
   newDocumentId,
+  tryUserId,
   type DocumentId,
   type FolderKey,
   type SubjectId,
@@ -169,6 +170,7 @@ export interface WorkspaceSocket {
   deleteDocument(id: DocumentId): Promise<void>
   restoreDocument(id: DocumentId): Promise<DocumentSummary>
   documentActivity(id: DocumentId): Promise<DocumentActivity>
+  documentWriters(id: DocumentId): Promise<UserId[]>
   documentEvents(
     id: DocumentId,
     before: string | null,
@@ -768,6 +770,18 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     } catch {}
     throw new OfflineUnavailableError(
       'Document activity is not cached offline.',
+    )
+  }
+
+  async documentWriters(id: DocumentId): Promise<UserId[]> {
+    const cached = readJson<unknown[] | null>(`documentWriters:${id}`, null)
+    if (Array.isArray(cached)) {
+      return cached
+        .map((entry) => tryUserId(entry))
+        .filter((entry): entry is UserId => entry !== null)
+    }
+    throw new OfflineUnavailableError(
+      'Document editors are not cached offline.',
     )
   }
 

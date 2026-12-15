@@ -53,6 +53,9 @@ pub(super) struct Checker<'a> {
     pub(super) items: BTreeMap<String, Option<Origin>>,
     pub(super) item_olds: Vec<(usize, usize, usize)>,
     pub(super) projections: Vec<Projection>,
+    pub(super) user_interpolations: Vec<(usize, usize)>,
+    pub(super) rich_templates: Vec<(usize, usize)>,
+    template_depth: usize,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Projection {
@@ -84,6 +87,9 @@ impl<'a> Checker<'a> {
             items: BTreeMap::new(),
             item_olds: Vec::new(),
             projections: Vec::new(),
+            user_interpolations: Vec::new(),
+            rich_templates: Vec::new(),
+            template_depth: 0,
         }
     }
     fn inner<'b>(&self, env: &'b Env, ask_engine: bool) -> Checker<'b>
@@ -342,8 +348,14 @@ impl<'a> Checker<'a> {
             }
             Kind::Name(name) => return self.name(name),
             Kind::Template { items, .. } => {
+                let before = self.user_interpolations.len();
+                self.template_depth += 1;
                 for item in items {
                     self.interpolation(item);
+                }
+                self.template_depth -= 1;
+                if self.template_depth == 0 && self.user_interpolations.len() > before {
+                    self.rich_templates.push((expr.from, expr.to));
                 }
                 Type::String
             }
@@ -618,10 +630,10 @@ impl<'a> Checker<'a> {
     fn interpolation(&mut self, item: &Expr) {
         let typed = self.expr(item);
         let (severity, message) = match &typed.ty {
-            Type::User => (
-                Severity::Warning,
-                "This writes the user's id, not their name".to_owned(),
-            ),
+            Type::User => {
+                self.user_interpolations.push((item.from, item.to));
+                return;
+            }
             Type::Reference => (
                 Severity::Warning,
                 "This writes the page's id, not its title".to_owned(),
@@ -1135,6 +1147,9 @@ impl<'a> Checker<'a> {
         self.calls.append(&mut inner.calls);
         self.item_olds.append(&mut inner.item_olds);
         self.projections.append(&mut inner.projections);
+        self.user_interpolations
+            .append(&mut inner.user_interpolations);
+        self.rich_templates.append(&mut inner.rich_templates);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
         {

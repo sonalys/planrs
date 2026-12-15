@@ -110,7 +110,8 @@ function builtInBlock(
     | 'map'
     | 'math'
     | 'embed'
-    | 'comments',
+    | 'comments'
+    | 'recurring',
 ): {
   block: PageSectionEntry
   inside?: readonly NewPageBlock[]
@@ -230,6 +231,37 @@ function builtInBlock(
           if (!input) return false
           input.focus({ preventScroll: true })
           return true
+        })
+      },
+    }
+  }
+  if (type === 'recurring') {
+    return {
+      block: { id: sectionId, type: 'recurring', recurring: {} },
+      settle: async () => {
+        let opened = false
+        await pollUntilFocused(() => {
+          const host = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"]`,
+          )
+          if (!host) return false
+          const input = host.querySelector<HTMLInputElement>(
+            '.recurring-form input[name="taskTitle"]',
+          )
+          if (input) {
+            input.focus({ preventScroll: true })
+            return true
+          }
+          if (!opened) {
+            const addBtn = host.querySelector<HTMLButtonElement>(
+              '.recurring-add-btn, .recurring-empty-add',
+            )
+            if (addBtn) {
+              opened = true
+              addBtn.click()
+            }
+          }
+          return false
         })
       },
     }

@@ -116,7 +116,7 @@ pub fn parse_cron(pattern: &str) -> Result<croner::Cron, String> {
         .map_err(|error| format!("'{pattern}' is not a cron pattern: {error}"))
 }
 
-pub use times::{next_run, next_runs};
+pub use times::{next_occurrence, next_run, next_runs};
 mod times {
     use super::{Rule, Schedule};
     use crate::model::{Automation, Trigger};
@@ -193,6 +193,13 @@ mod times {
             }
         }
         Ok(earliest)
+    }
+    pub fn next_occurrence(
+        schedule: &Schedule,
+        anchor: i64,
+        after: i64,
+    ) -> Result<Option<i64>, String> {
+        next(schedule, anchor, after)
     }
     pub fn next_runs(schedule: &Schedule, now: i64, count: usize) -> Result<Vec<i64>, String> {
         let mut runs = Vec::with_capacity(count);
@@ -454,6 +461,37 @@ mod tests {
                 "{error}"
             );
             assert!(cron("0 9 * * *", "Mars/Olympus").rule().is_err());
+        }
+        #[test]
+        fn next_occurrence_preserves_anchor_phase_and_handles_cron() {
+            let weekly = Schedule::every(7 * 24 * 60);
+            let anchor = ms("2026-12-14T09:00:00Z");
+            assert_eq!(
+                next_occurrence(&weekly, anchor, anchor),
+                Ok(Some(ms("2026-12-21T09:00:00Z")))
+            );
+            assert_eq!(
+                next_occurrence(&weekly, anchor, ms("2026-12-16T14:00:00Z")),
+                Ok(Some(ms("2026-12-21T09:00:00Z")))
+            );
+            assert_eq!(
+                next_occurrence(&weekly, anchor, ms("2026-12-22T12:00:00Z")),
+                Ok(Some(ms("2026-12-28T09:00:00Z")))
+            );
+            let completed = ms("2026-12-16T14:00:00Z");
+            assert_eq!(
+                next_occurrence(&Schedule::every(3 * 24 * 60), completed, completed),
+                Ok(Some(ms("2026-12-19T14:00:00Z")))
+            );
+            let mon_thu = cron("0 9 * * 1,4", "UTC");
+            assert_eq!(
+                next_occurrence(&mon_thu, anchor, ms("2026-12-15T10:00:00Z")),
+                Ok(Some(ms("2026-12-17T09:00:00Z")))
+            );
+            assert_eq!(
+                next_occurrence(&mon_thu, anchor, ms("2026-12-17T09:00:00Z")),
+                Ok(Some(ms("2026-12-21T09:00:00Z")))
+            );
         }
     }
 }

@@ -1367,6 +1367,7 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     }
 }
 #[test]

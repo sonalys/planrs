@@ -13,17 +13,28 @@ use crate::{
     BlockEventKind, Fired, Location, Lookup, Members, Outcome, PollDeadlineSource,
     TraceTriggerKind, Trigger, analyze, analyze_with, comment_body_plain_text, comments_handle,
     conflicts, fired_in, format_poll_deadline_utc, parse_poll_deadline_ms,
-    parse_poll_deadline_source, parse_with, poll_field_handle, poll_handle,
-    resolve_poll_deadline_from_properties, run_in_traced, trigger_kind_for,
+    parse_poll_deadline_source, parse_with, poll_field_handle, poll_handle, recurring_handle,
+    recurring_task_field_handle, recurring_task_handle, resolve_poll_deadline_from_properties,
+    run_in_traced, trigger_kind_for,
 };
 
 const PAGE_ID: &str = "11111111-1111-4111-8111-111111111111";
 const COMMENTS_ID: &str = "22222222-2222-4222-8222-222222222222";
 const POLL_ID: &str = "33333333-3333-4333-8333-333333333333";
+const CHECKLIST_ID: &str = "88888888-8888-4888-8888-888888888888";
+const ENTRY_ID: &str = "99999999-9999-4999-8999-999999999999";
+const RECURRING_ID: &str = "66666666-6666-4666-8666-666666666666";
+const RECURRING_TASK_ID: &str = "77777777-7777-4777-8777-777777777777";
 const PROP_STATUS_ID: &str = "55555555-5555-4555-8555-555555555555";
+const PROP_TRIGGER_ID: &str = "56565656-5656-4565-8565-565656565656";
 const OTHER_PAGE_ID: &str = "44444444-4444-4444-8444-444444444444";
 const USER_ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const USER_BOB: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const USER_CAROL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+fn prop_xml(prop_id: &str) -> String {
+    format!(r#"<value doc="{PAGE_ID}" property="{prop_id}"/>"#)
+}
 
 fn block_xml(block_id: &str) -> String {
     format!(r#"<value doc="{PAGE_ID}" block="{block_id}"/>"#)
@@ -41,17 +52,40 @@ fn lookup_page(node: &ValueNode) -> Lookup {
         ValueAt::Block { block } if block == COMMENTS_ID => {
             Lookup::Found(comments_handle(COMMENTS_ID, Some("Discussion")))
         }
+        ValueAt::Block { block } if block == CHECKLIST_ID => {
+            Lookup::Found(crate::checklist_handle(CHECKLIST_ID))
+        }
+        ValueAt::Field { block, field } if block == ENTRY_ID => {
+            crate::entry_field_handle(ENTRY_ID, field).map_or(Lookup::Gone, Lookup::Found)
+        }
         ValueAt::Block { block } if block == POLL_ID => {
             Lookup::Found(poll_handle(POLL_ID, Some("Lunch?")))
         }
         ValueAt::Field { block, field } if block == POLL_ID => {
             poll_field_handle(POLL_ID, field, Some("Lunch?")).map_or(Lookup::Gone, Lookup::Found)
         }
+        ValueAt::Block { block } if block == RECURRING_ID => {
+            Lookup::Found(recurring_handle(RECURRING_ID, Some("Cat Care")))
+        }
+        ValueAt::Block { block } if block == RECURRING_TASK_ID => Lookup::Found(
+            recurring_task_handle(RECURRING_TASK_ID, Some("Clean cat bowl")),
+        ),
+        ValueAt::Field { block, field } if block == RECURRING_TASK_ID => {
+            recurring_task_field_handle(RECURRING_TASK_ID, field, Some("Clean cat bowl"))
+                .map_or(Lookup::Gone, Lookup::Found)
+        }
         ValueAt::Property { property } if property == PROP_STATUS_ID => {
             Lookup::Found(crate::property_handle(
                 "status",
                 None,
                 &json!({ "type": "string", "value": "open" }),
+            ))
+        }
+        ValueAt::Property { property } if property == PROP_TRIGGER_ID => {
+            Lookup::Found(crate::property_handle(
+                "trigger_flag",
+                None,
+                &json!({ "type": "string", "value": "idle" }),
             ))
         }
         _ => Lookup::Gone,
@@ -927,4 +961,699 @@ fn comments_reaction_events_do_not_conflict_with_append_and_property_path_guards
         },
     );
     assert!(checked.header.is_none());
+}
+fn recurring_task_member(task_id: &str) -> BTreeMap<String, crate::Slot> {
+    let crate::Handle::List { fields, .. } = recurring_handle(RECURRING_ID, Some("Cat Care"))
+    else {
+        unreachable!()
+    };
+    fields
+        .into_iter()
+        .map(|(k, mut slot)| {
+            slot.block = Some(task_id.to_owned());
+            (k, slot)
+        })
+        .collect()
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "concise test fixture helper for recurring task fields"
+)]
+fn insert_recurring_task_stored(
+    stored: &mut BTreeMap<Location, Value>,
+    task_id: &str,
+    title: &str,
+    completed_count: i64,
+    assignee: &str,
+    next_assignee: &str,
+    last_completed_by: &str,
+    last_completed_at: &str,
+    due_at: &str,
+    status: &str,
+) {
+    let mut put = |field: &str, val: Value| {
+        stored.insert(Location::field(task_id.to_owned(), field.to_owned()), val);
+    };
+    put("_task_id", json!(task_id));
+    put("_recurring_block_id", json!(RECURRING_ID));
+    put("title", json!(title));
+    put("status", json!(status));
+    put("assignee", json!(assignee));
+    put("next_assignee", json!(next_assignee));
+    put("due_at", json!(due_at));
+    put("completed_count", json!(completed_count));
+    put("last_completed_by", json!(last_completed_by));
+    put("last_completed_at", json!(last_completed_at));
+    put("schedule", json!({ "every_minutes": 60 }));
+    put("schedule_mode", json!("fixed"));
+    put("rotation_mode", json!("rotate"));
+    put("pool_mode", json!("include"));
+    put("assignees", json!([USER_ALICE, USER_BOB]));
+    put("rotate_after", json!(1));
+    put(
+        "history",
+        if completed_count > 0 {
+            json!([{
+                "id": "comp-1",
+                "count": completed_count,
+                "completed_by": last_completed_by,
+                "completed_at": last_completed_at,
+                "scheduled_for": "",
+                "conflict_count": 0,
+            }])
+        } else {
+            json!([])
+        },
+    );
+}
+#[test]
+fn recurring_task_completed_fires_on_list_and_individual_task_with_typed_payload() {
+    let recurring_node = block_xml(RECURRING_ID);
+    let task_node = block_xml(RECURRING_TASK_ID);
+    let list_auto_json = json!({
+        "name": "Log recurring completion",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{recurring_node}.task_completed</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "property": PROP_STATUS_ID } },
+                "value": r#"<expression v="1">trigger.task_title + ":" + trigger.completed_by + ":" + trigger.was_assigned_to + ":" + trigger.assignee + ":" + to_string(trigger.count)</expression>"#
+            }]
+        }]
+    });
+    let list_auto = parse_with(&list_auto_json, PAGE_ID, &lookup_page).unwrap();
+    let list_analysis = analyze(&list_auto).unwrap();
+    assert!(list_analysis.runs_offline);
+    assert!(!list_analysis.needs_server);
+
+    let list_var = value_name(&ValueNode {
+        doc: PAGE_ID.to_owned(),
+        at: ValueAt::Block {
+            block: RECURRING_ID.to_owned(),
+        },
+        of: None,
+    });
+    let mut members = Members::new();
+    members.insert(list_var, vec![recurring_task_member(RECURRING_TASK_ID)]);
+    let before = members.clone();
+
+    let mut stored = BTreeMap::new();
+    insert_recurring_task_stored(
+        &mut stored,
+        RECURRING_TASK_ID,
+        "Clean cat bowl",
+        1,
+        USER_BOB,
+        USER_ALICE,
+        USER_ALICE,
+        "2026-12-15T09:05:00.000Z",
+        "2026-12-17T09:00:00.000Z",
+        "done",
+    );
+    let mut previous = BTreeMap::new();
+    previous.insert(
+        Location::field(RECURRING_TASK_ID.to_owned(), "completed_count".to_owned()),
+        Some(json!(0)),
+    );
+    previous.insert(
+        Location::field(RECURRING_TASK_ID.to_owned(), "assignee".to_owned()),
+        Some(json!(USER_ALICE)),
+    );
+
+    let fired = fired_in(&list_auto, &stored, &previous, &members, &before).unwrap();
+    let traced = run_in_traced(
+        &list_auto,
+        &stored,
+        &previous,
+        &members,
+        &before,
+        &fired,
+        1_797_325_500_000,
+        None,
+        None,
+    )
+    .unwrap();
+    let Outcome::Rules { writes, .. } = traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        writes[0].value,
+        Some(json!({
+            "type": "string",
+            "value": format!("Clean cat bowl:{USER_ALICE}:{USER_ALICE}:{USER_BOB}:1")
+        }))
+    );
+
+    let mut undo_prev = BTreeMap::new();
+    undo_prev.insert(
+        Location::field(RECURRING_TASK_ID.to_owned(), "completed_count".to_owned()),
+        Some(json!(2)),
+    );
+    assert!(fired_in(&list_auto, &stored, &undo_prev, &members, &before).is_none());
+
+    let single_auto_json = json!({
+        "name": "Watch single recurring task",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{task_node}.task_completed</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "property": PROP_STATUS_ID } },
+                "value": r#"<expression v="1">trigger.completed_by + "->" + trigger.assignee</expression>"#
+            }]
+        }]
+    });
+    let single_auto = parse_with(&single_auto_json, PAGE_ID, &lookup_page).unwrap();
+    let single_fired = fired_in(
+        &single_auto,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+    )
+    .unwrap();
+    let single_traced = run_in_traced(
+        &single_auto,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+        &single_fired,
+        1_797_325_500_000,
+        None,
+        None,
+    )
+    .unwrap();
+    let Outcome::Rules { writes, .. } = single_traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(
+        writes[0].value,
+        Some(json!({
+            "type": "string",
+            "value": format!("{USER_ALICE}->{USER_BOB}")
+        }))
+    );
+}
+#[test]
+fn recurring_task_due_runs_on_server_and_rejects_writes_to_recurring_fields() {
+    let task_node = block_xml(RECURRING_TASK_ID);
+    let due_auto_json = json!({
+        "name": "Remind assignee",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{task_node}.task_due</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "property": PROP_STATUS_ID } },
+                "value": r#"<expression v="1">trigger.task_title + ":" + trigger.assignee + ":" + trigger.due_at</expression>"#
+            }]
+        }]
+    });
+    let auto = parse_with(&due_auto_json, PAGE_ID, &lookup_page).unwrap();
+    let analysis = analyze(&auto).unwrap();
+    assert!(analysis.needs_server);
+    assert!(!analysis.runs_offline);
+    assert!(analysis.recurring_dues.contains(RECURRING_TASK_ID));
+
+    let fired = Fired::RecurringDue {
+        trigger_block_id: RECURRING_TASK_ID.to_owned(),
+        task_id: RECURRING_TASK_ID.to_owned(),
+        payload: json!({
+            "kind": "task_due",
+            "block_id": RECURRING_ID,
+            "task_id": RECURRING_TASK_ID,
+            "task_title": "Clean cat bowl",
+            "assignee": USER_ALICE,
+            "next_assignee": USER_BOB,
+            "due_at": "2026-12-17T09:00:00.000Z",
+            "status": "due",
+            "completed_count": 0,
+            "last_completed_by": "",
+            "last_completed_at": "",
+        }),
+    };
+    assert_eq!(
+        trigger_kind_for(&auto, &fired),
+        TraceTriggerKind::RecurringDue
+    );
+    let traced = run_in_traced(
+        &auto,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        1_797_498_000_000,
+        None,
+        None,
+    )
+    .unwrap();
+    let Outcome::Rules { writes, .. } = traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(
+        writes[0].value,
+        Some(json!({
+            "type": "string",
+            "value": format!("Clean cat bowl:{USER_ALICE}:2026-12-17T09:00:00.000Z")
+        }))
+    );
+
+    let read_only_field = json!({
+        "name": "Try write recurring assignee",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{}.changed</expression>"#, field_xml(RECURRING_TASK_ID, "assignee")),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "block": RECURRING_TASK_ID, "field": "assignee" } },
+                "value": format!(r#"<expression v="1"><user id="{USER_BOB}"/></expression>"#)
+            }]
+        }]
+    });
+    let ro_auto = parse_with(&read_only_field, PAGE_ID, &lookup_page).unwrap();
+    let problems = analyze(&ro_auto).unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.message.contains("read-only")),
+        "{problems:?}"
+    );
+}
+#[test]
+fn recurring_task_history_append_and_edit_actions_check_and_run() {
+    let recurring_node = block_xml(RECURRING_ID);
+    let history_field = field_xml(RECURRING_TASK_ID, "history");
+    let status_prop = prop_xml(PROP_STATUS_ID);
+
+    let history_auto_json = json!({
+        "name": "Read task history",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{recurring_node}.task_completed</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "property": PROP_STATUS_ID } },
+                "value": format!(r#"<expression v="1">to_string(len(trigger.history)) + ":" + to_string(len({history_field})) + ":" + trigger.history[0]["completed_by"]</expression>"#)
+            }]
+        }]
+    });
+    let history_auto = parse_with(&history_auto_json, PAGE_ID, &lookup_page).unwrap();
+    analyze(&history_auto).unwrap();
+
+    let list_var = value_name(&ValueNode {
+        doc: PAGE_ID.to_owned(),
+        at: ValueAt::Block {
+            block: RECURRING_ID.to_owned(),
+        },
+        of: None,
+    });
+    let mut members = Members::new();
+    members.insert(list_var, vec![recurring_task_member(RECURRING_TASK_ID)]);
+    let before = members.clone();
+    let mut stored = BTreeMap::new();
+    insert_recurring_task_stored(
+        &mut stored,
+        RECURRING_TASK_ID,
+        "Clean cat bowl",
+        1,
+        USER_ALICE,
+        USER_BOB,
+        USER_ALICE,
+        "2026-12-15T09:05:00.000Z",
+        "2026-12-17T09:00:00.000Z",
+        "done",
+    );
+    let mut previous = BTreeMap::new();
+    previous.insert(
+        Location::field(RECURRING_TASK_ID.to_owned(), "completed_count".to_owned()),
+        Some(json!(0)),
+    );
+    let fired = fired_in(&history_auto, &stored, &previous, &members, &before).unwrap();
+    let traced = run_in_traced(
+        &history_auto,
+        &stored,
+        &previous,
+        &members,
+        &before,
+        &fired,
+        1_797_325_500_000,
+        None,
+        None,
+    )
+    .unwrap();
+    let Outcome::Rules { writes, .. } = traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(
+        writes[0].value,
+        Some(json!({ "type": "string", "value": format!("1:1:{USER_ALICE}") }))
+    );
+
+    let trigger_prop = prop_xml(PROP_TRIGGER_ID);
+    let append_and_edit_json = json!({
+        "name": "Add and edit recurring tasks",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{trigger_prop}.changed</expression>"#),
+            "then": [
+                {
+                    "kind": "append",
+                    "target": { "value": { "doc": PAGE_ID, "block": RECURRING_ID } },
+                    "value": format!(r#"<expression v="1">#{{ title: "Refill treats", schedule: "0 10 * * 1", schedule_mode: "after_completion", assignees: [<user id="{USER_ALICE}"/>, <user id="{USER_BOB}"/>], rotate_after: 2 }}</expression>"#)
+                },
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE_ID, "block": RECURRING_TASK_ID, "field": "title" } },
+                    "value": r#"<expression v="1">"Clean cat bowls"</expression>"#
+                },
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE_ID, "block": RECURRING_TASK_ID, "field": "schedule" } },
+                    "value": r#"<expression v="1">"0 8 * * 1,4"</expression>"#
+                },
+                {
+                    "kind": "append",
+                    "target": { "value": { "doc": PAGE_ID, "block": RECURRING_TASK_ID, "field": "assignees" } },
+                    "value": format!(r#"<expression v="1"><user id="{USER_CAROL}"/></expression>"#)
+                },
+                {
+                    "kind": "for_each",
+                    "list": format!(r#"<expression v="1">{recurring_node}</expression>"#),
+                    "item": "task",
+                    "then": [{
+                        "kind": "set",
+                        "target": { "item": { "field": "rotate_after" } },
+                        "value": r#"<expression v="1">3</expression>"#
+                    }]
+                }
+            ]
+        }]
+    });
+    let write_auto = parse_with(&append_and_edit_json, PAGE_ID, &lookup_page).unwrap();
+    analyze(&write_auto).unwrap();
+    let cascade = conflicts(
+        "write_tasks",
+        &write_auto,
+        &[("history_reader".to_owned(), history_auto.clone())],
+    );
+    assert!(
+        cascade.is_empty(),
+        "adding/editing recurring tasks must not conflict with task_completed watcher: {cascade:?}"
+    );
+    let reverse_cascade = conflicts(
+        "history_reader",
+        &history_auto,
+        &[("write_tasks".to_owned(), write_auto.clone())],
+    );
+    assert!(
+        reverse_cascade.is_empty(),
+        "task_completed watcher must not conflict with recurring task writer: {reverse_cascade:?}"
+    );
+    stored.insert(
+        Location::property(None, "trigger_flag".to_owned()),
+        json!({ "type": "string", "value": "go" }),
+    );
+    let mut status_prev = BTreeMap::new();
+    status_prev.insert(
+        Location::property(None, "trigger_flag".to_owned()),
+        Some(json!({ "type": "string", "value": "idle" })),
+    );
+    let write_fired = fired_in(&write_auto, &stored, &status_prev, &members, &before).unwrap();
+    let write_traced = run_in_traced(
+        &write_auto,
+        &stored,
+        &status_prev,
+        &members,
+        &before,
+        &write_fired,
+        1_797_325_500_000,
+        None,
+        None,
+    )
+    .unwrap();
+    let Outcome::Rules { writes, .. } = write_traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    assert_eq!(writes.len(), 5);
+    assert!(writes.iter().any(|w| w.append_recurring_task
+        && w.block.as_deref() == Some(RECURRING_ID)
+        && w.value.as_ref().and_then(|v| v.get("title")) == Some(&json!("Refill treats"))
+        && w.value.as_ref().and_then(|v| v.get("rotationMode")) == Some(&json!("rotate"))
+        && w.value.as_ref().and_then(|v| v.get("rotateAfter")) == Some(&json!(2))));
+    assert!(
+        writes
+            .iter()
+            .any(|w| w.block.as_deref() == Some(RECURRING_TASK_ID)
+                && w.property == "title"
+                && w.value == Some(json!("Clean cat bowls")))
+    );
+    assert!(
+        writes
+            .iter()
+            .any(|w| w.block.as_deref() == Some(RECURRING_TASK_ID)
+                && w.property == "schedule"
+                && w.value == Some(json!({ "cron": "0 8 * * 1,4", "time_zone": "UTC" })))
+    );
+    assert!(
+        writes
+            .iter()
+            .any(|w| w.block.as_deref() == Some(RECURRING_TASK_ID)
+                && w.property == "assignees"
+                && w.value == Some(json!([USER_ALICE, USER_BOB, USER_CAROL])))
+    );
+    assert!(
+        writes
+            .iter()
+            .any(|w| w.block.as_deref() == Some(RECURRING_TASK_ID)
+                && w.property == "rotate_after"
+                && w.value == Some(json!(3)))
+    );
+
+    let bad_replace = json!({
+        "name": "Reject wholesale recurring replace",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{status_prop}.changed</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "block": RECURRING_ID } },
+                "value": r#"<expression v="1">[]</expression>"#
+            }]
+        }]
+    });
+    let bad_auto = parse_with(&bad_replace, PAGE_ID, &lookup_page).unwrap();
+    let problems = analyze(&bad_auto).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message.contains("Add item (append)")),
+        "{problems:?}"
+    );
+
+    let bad_history_write = json!({
+        "name": "Reject history write",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{status_prop}.changed</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE_ID, "block": RECURRING_TASK_ID, "field": "history" } },
+                "value": r#"<expression v="1">[]</expression>"#
+            }]
+        }]
+    });
+    let bad_hist_auto = parse_with(&bad_history_write, PAGE_ID, &lookup_page).unwrap();
+    let hist_problems = analyze(&bad_hist_auto).unwrap_err();
+    assert!(
+        hist_problems
+            .iter()
+            .any(|p| p.message.contains("read-only")),
+        "{hist_problems:?}"
+    );
+}
+
+#[test]
+fn string_templates_resolve_users_to_references_or_usernames() {
+    let recurring_node = block_xml(RECURRING_ID);
+    let comments_node = block_xml(COMMENTS_ID);
+    let checklist_node = block_xml(CHECKLIST_ID);
+    let entry_label_node = field_xml(ENTRY_ID, "label");
+    let def = json!({
+        "name": "Log completion everywhere",
+        "rules": [{
+            "on": format!(r#"<expression v="1">{recurring_node}.task_completed</expression>"#),
+            "then": [
+                {
+                    "kind": "let",
+                    "as": "_msg",
+                    "value": r#"<expression v="1"><template>Done &lt;ok&gt; by <code>trigger.completed_by</code> -&gt; <code>trigger.next_assignee</code></template></expression>"#
+                },
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE_ID, "property": PROP_STATUS_ID } },
+                    "value": r#"<expression v="1">_msg + " (" + to_string(length(_msg)) + ":" + to_string(contains(_msg, "alice")) + ")"</expression>"#
+                },
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE_ID, "property": PROP_TRIGGER_ID } },
+                    "value": r#"<expression v="1">_msg</expression>"#
+                },
+                {
+                    "kind": "append",
+                    "target": { "value": { "doc": PAGE_ID, "block": COMMENTS_ID } },
+                    "value": r#"<expression v="1">_msg</expression>"#
+                },
+                {
+                    "kind": "append",
+                    "target": { "value": { "doc": PAGE_ID, "block": CHECKLIST_ID } },
+                    "value": r#"<expression v="1">#{ label: _msg, checked: false }</expression>"#
+                },
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE_ID, "block": ENTRY_ID, "field": "label" } },
+                    "value": r#"<expression v="1">_msg</expression>"#
+                }
+            ]
+        }]
+    });
+    let _ = (comments_node, checklist_node, entry_label_node);
+    let automation = parse_with(&def, PAGE_ID, &lookup_page).unwrap();
+    analyze(&automation).unwrap();
+
+    let list_var = value_name(&ValueNode {
+        doc: PAGE_ID.to_owned(),
+        at: ValueAt::Block {
+            block: RECURRING_ID.to_owned(),
+        },
+        of: None,
+    });
+    let mut members = Members::new();
+    members.insert(list_var, vec![recurring_task_member(RECURRING_TASK_ID)]);
+    let before = members.clone();
+    let mut stored = BTreeMap::new();
+    insert_recurring_task_stored(
+        &mut stored,
+        RECURRING_TASK_ID,
+        "Clean cat bowl",
+        1,
+        USER_ALICE,
+        USER_BOB,
+        USER_ALICE,
+        "2026-12-15T09:05:00.000Z",
+        "2026-12-17T09:00:00.000Z",
+        "done",
+    );
+    let mut previous = BTreeMap::new();
+    previous.insert(
+        Location::field(RECURRING_TASK_ID.to_owned(), "completed_count".to_owned()),
+        Some(json!(0)),
+    );
+    let fired = fired_in(&automation, &stored, &previous, &members, &before).unwrap();
+    let users = BTreeMap::from([
+        (USER_ALICE.to_owned(), "alice".to_owned()),
+        (USER_BOB.to_owned(), "bob".to_owned()),
+    ]);
+    let traced = crate::with_user_names(&users, || {
+        run_in_traced(
+            &automation,
+            &stored,
+            &previous,
+            &members,
+            &before,
+            &fired,
+            1_797_325_500_000,
+            None,
+            None,
+        )
+    })
+    .unwrap();
+    let Outcome::Rules { writes, .. } = traced.outcome else {
+        panic!("expected rules outcome");
+    };
+    let expected_plain = "Done <ok> by alice -> bob";
+    let status_write = writes
+        .iter()
+        .find(|w| w.block.is_none() && w.property == "status")
+        .unwrap();
+    assert_eq!(
+        status_write.value,
+        Some(json!({
+            "type": "string",
+            "value": format!("{expected_plain} ({}:true)", expected_plain.chars().count())
+        }))
+    );
+    let plain_write = writes
+        .iter()
+        .find(|w| w.block.is_none() && w.property == "trigger_flag")
+        .unwrap();
+    assert_eq!(
+        plain_write.value,
+        Some(json!({ "type": "string", "value": expected_plain }))
+    );
+    let comment_write = writes.iter().find(|w| w.append_comment).unwrap();
+    assert_eq!(
+        comment_write.value,
+        Some(json!({
+            "body": format!(
+                r#"<p>Done &lt;ok&gt; by <span class="user-mention" data-user-id="{USER_ALICE}">@alice</span> -&gt; <span class="user-mention" data-user-id="{USER_BOB}">@bob</span></p>"#
+            )
+        }))
+    );
+    let checklist_write = writes.iter().find(|w| w.append_entry).unwrap();
+    let entry_label = checklist_write.value.as_ref().unwrap()["label"]
+        .as_str()
+        .unwrap();
+    assert!(entry_label.starts_with("<rich-text "), "{entry_label}");
+    assert!(
+        entry_label.contains(&format!(r#"user="{USER_ALICE}""#)),
+        "{entry_label}"
+    );
+    assert!(
+        entry_label.contains(&format!(r#"user="{USER_BOB}""#)),
+        "{entry_label}"
+    );
+    assert!(entry_label.contains(r#"label="alice""#), "{entry_label}");
+    assert!(entry_label.contains(r#"label="bob""#), "{entry_label}");
+    let entry_slot_write = writes
+        .iter()
+        .find(|w| w.block.as_deref() == Some(ENTRY_ID) && w.property == "label")
+        .unwrap();
+    assert_eq!(entry_slot_write.value, Some(json!(entry_label)));
+
+    stored.insert(
+        Location::field(RECURRING_TASK_ID.to_owned(), "next_assignee".to_owned()),
+        Value::Null,
+    );
+    let fallback_traced = crate::with_user_names(&BTreeMap::new(), || {
+        run_in_traced(
+            &automation,
+            &stored,
+            &previous,
+            &members,
+            &before,
+            &fired,
+            1_797_325_500_000,
+            None,
+            None,
+        )
+    })
+    .unwrap();
+    let Outcome::Rules {
+        writes: fallback_writes,
+        ..
+    } = fallback_traced.outcome
+    else {
+        panic!("expected rules outcome");
+    };
+    let fallback_plain = fallback_writes
+        .iter()
+        .find(|w| w.block.is_none() && w.property == "trigger_flag")
+        .unwrap();
+    assert_eq!(
+        fallback_plain.value,
+        Some(json!({ "type": "string", "value": format!("Done <ok> by {USER_ALICE} -> ") }))
+    );
+    let fallback_comment = fallback_writes.iter().find(|w| w.append_comment).unwrap();
+    assert_eq!(
+        fallback_comment.value,
+        Some(json!({
+            "body": format!(
+                r#"<p>Done &lt;ok&gt; by <span class="user-mention" data-user-id="{USER_ALICE}">@{USER_ALICE}</span> -&gt;</p>"#
+            )
+        }))
+    );
 }

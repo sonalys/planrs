@@ -32,7 +32,9 @@ function allFieldsInMap(type: string): boolean {
     type === 'canvas_object' ||
     type === 'map_object' ||
     type === 'poll_option' ||
-    type === 'comment'
+    type === 'comment' ||
+    type === 'recurring_task' ||
+    type === 'recurring_completion'
   )
 }
 

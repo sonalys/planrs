@@ -9,7 +9,9 @@ use crate::blocks::{
     BlockWrite, ShownBlocks, automation_field_value, field_key, field_kind, field_write,
     keep_changed_labels, page_block_id, split_field_key,
 };
-use crate::labels::{LABEL_FIELD, label_doc, label_element, root_labels, write_label_plain};
+use crate::labels::{
+    LABEL_FIELD, label_doc, label_element, label_xml, parsed_label, root_labels, write_label,
+};
 use crate::shape::{PAGE_KEYS_BY_NAME, STRUCTURAL_PROPERTY_KEYS};
 use crate::{
     CrdtDocument, CrdtError, any_to_json, check_js_integers, json_to_any, lock, property_ids,
@@ -185,6 +187,7 @@ pub(crate) fn page_list_members(
         let (expected_parent, expected_member) = match handle.source_kind() {
             Some("table") => ("table", "row"),
             Some("comments") => ("comments", "comment"),
+            Some("recurring") => ("recurring", "recurring_task"),
             _ => ("checklist", "entry"),
         };
         let held = view
@@ -263,7 +266,36 @@ fn touched_by(
             let (name, field) = planrs_automation::split_path(handle);
             match automation.context.get(name) {
                 Some(Handle::List { in_page: true, .. }) => {
+                    let recurring_task_touched = |task_id: &str| {
+                        changes.fields.contains_key(task_id)
+                            || changes.inside.contains_key(task_id)
+                            || view.get(task_id).is_some_and(|children| {
+                                children.iter().any(|c| {
+                                    c.block_type == "recurring_completion"
+                                        && changes.fields.contains_key(&c.id)
+                                })
+                            })
+                            || changes.inside.get(task_id).is_some_and(|children| {
+                                children.iter().any(|c| {
+                                    c.block_type == "recurring_completion"
+                                        && changes.fields.contains_key(&c.id)
+                                })
+                            })
+                    };
+                    let is_recurring = automation
+                        .context
+                        .get(name)
+                        .is_some_and(Handle::is_recurring_in_page);
                     members.get(name) != before.get(name)
+                        || (is_recurring
+                            && [members, before]
+                                .iter()
+                                .filter_map(|lists| lists.get(name))
+                                .flatten()
+                                .filter_map(|member| {
+                                    member.values().find_map(|slot| slot.block.as_deref())
+                                })
+                                .any(recurring_task_touched))
                         || [members, before]
                             .iter()
                             .filter_map(|lists| lists.get(name))
@@ -276,6 +308,25 @@ fn touched_by(
                             .any(|(_, slot)| changes.touch(slot))
                 }
                 Some(Handle::List { .. }) | None => false,
+                Some(h) if h.is_recurring_task_in_page() || h.is_recurring_task_field_in_page() => {
+                    let Some(task_id) = h.recurring_task_block() else {
+                        return false;
+                    };
+                    changes.fields.contains_key(task_id)
+                        || changes.inside.contains_key(task_id)
+                        || view.get(task_id).is_some_and(|children| {
+                            children.iter().any(|c| {
+                                c.block_type == "recurring_completion"
+                                    && changes.fields.contains_key(&c.id)
+                            })
+                        })
+                        || changes.inside.get(task_id).is_some_and(|children| {
+                            children.iter().any(|c| {
+                                c.block_type == "recurring_completion"
+                                    && changes.fields.contains_key(&c.id)
+                            })
+                        })
+                }
                 Some(h) if h.is_poll_in_page() || h.is_poll_field_in_page() => {
                     let Some(poll_block) = h.poll_block() else {
                         return false;
@@ -340,11 +391,46 @@ fn touched_by(
                                 .any(|c| changes.fields.contains_key(&c.id))
                         })
                 }
+            } else if event.is_recurring_event() {
+                let task_touched = |task_id: &str| {
+                    changes.fields.contains_key(task_id)
+                        || changes.inside.contains_key(task_id)
+                        || view.get(task_id).is_some_and(|children| {
+                            children.iter().any(|c| {
+                                c.block_type == "recurring_completion"
+                                    && changes.fields.contains_key(&c.id)
+                            })
+                        })
+                        || changes.inside.get(task_id).is_some_and(|children| {
+                            children.iter().any(|c| {
+                                c.block_type == "recurring_completion"
+                                    && changes.fields.contains_key(&c.id)
+                            })
+                        })
+                };
+                if found.is_recurring_in_page() {
+                    members.get(handle.trim()) != before.get(handle.trim())
+                        || [members, before]
+                            .iter()
+                            .filter_map(|lists| lists.get(handle.trim()))
+                            .flatten()
+                            .filter_map(|member| {
+                                member.values().find_map(|slot| slot.block.as_deref())
+                            })
+                            .any(task_touched)
+                } else if let Some(task_id) = found.recurring_task_block() {
+                    task_touched(task_id)
+                } else {
+                    false
+                }
             } else {
                 false
             }
         }
-        Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => false,
+        Trigger::Schedule(_)
+        | Trigger::Plugin { .. }
+        | Trigger::PollDeadline { .. }
+        | Trigger::RecurringDue { .. } => false,
     })
 }
 pub(crate) fn written_label(
@@ -391,6 +477,18 @@ pub(crate) fn written_label(
             }
         }
         return "Comments".to_owned();
+    }
+    if write.append_recurring_task {
+        for (name, handle) in &automation.context {
+            if handle.recurring_block() == Some(block) {
+                return handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(name)
+                    .to_owned();
+            }
+        }
+        return "Recurring tasks".to_owned();
     }
     if write.set_poll_closed {
         for (name, handle) in &automation.context {
@@ -802,7 +900,7 @@ impl CrdtDocument {
                 continue;
             }
             let Ok((stored, previous)) =
-                self.automation_inputs(&automation, changes, [&members, &before], None)
+                self.automation_inputs(&automation, changes, [&members, &before], None, now)
             else {
                 continue;
             };
@@ -896,6 +994,7 @@ impl CrdtDocument {
             &LocalChanges::default(),
             [&members, &members],
             None,
+            now,
         )?;
         let inputs = RunInputs {
             stored,
@@ -938,6 +1037,7 @@ impl CrdtDocument {
             &LocalChanges::default(),
             [&members, &members],
             None,
+            0,
         ) else {
             return Vec::new();
         };
@@ -975,6 +1075,260 @@ impl CrdtDocument {
                             .any(|t| matches!(t, planrs_automation::Trigger::PollDeadline { .. }))
                 })
             })
+    }
+    #[must_use]
+    pub fn has_recurring_due_triggers(&self) -> bool {
+        self.automations()
+            .into_iter()
+            .take(MAX_AUTOMATIONS)
+            .any(|(_, def)| {
+                self.parse_automation(&def).is_ok_and(|auto| {
+                    auto.enabled
+                        && auto
+                            .when
+                            .iter()
+                            .any(|t| matches!(t, planrs_automation::Trigger::RecurringDue { .. }))
+                })
+            })
+    }
+    fn evaluate_recurring_task_live(
+        &self,
+        task_id: &str,
+        now_ms: i64,
+        writers: Option<&[String]>,
+    ) -> Option<(
+        String,
+        planrs_automation::RecurringTaskRecord,
+        planrs_automation::RecurringTaskEvaluation,
+    )> {
+        let txn = self.doc.transact();
+        if self.shown_block_type(&txn, task_id).as_deref() != Some("recurring_task") {
+            return None;
+        }
+        let parent_id = match self.block_parents.get(&txn, task_id) {
+            Some(yrs::Out::Any(Any::String(parent))) => parent.to_string(),
+            _ => return None,
+        };
+        if self.shown_block_type(&txn, &parent_id).as_deref() != Some("recurring") {
+            return None;
+        }
+        let entries_view = self.read_entries_view();
+        let comp_ids: BTreeSet<String> = entries_view
+            .get(task_id)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.block_type == "recurring_completion")
+            .map(|c| c.id.clone())
+            .collect();
+        let mut task_fields: BTreeMap<String, Value> = BTreeMap::new();
+        let mut comp_fields: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+        for (key, value) in self.fields.iter(&txn) {
+            let (Some((block, field)), yrs::Out::Any(val)) = (split_field_key(key), value) else {
+                continue;
+            };
+            if block == task_id {
+                if let Ok(json_val) = any_to_json(val) {
+                    task_fields.insert(field.to_owned(), json_val);
+                }
+            } else if comp_ids.contains(block)
+                && let Ok(json_val) = any_to_json(val)
+            {
+                comp_fields
+                    .entry(block.to_owned())
+                    .or_default()
+                    .insert(field.to_owned(), json_val);
+            }
+        }
+        let completions: Vec<Value> = comp_ids
+            .iter()
+            .map(|comp_id| {
+                let mut map = serde_json::Map::new();
+                map.insert("id".to_owned(), Value::String(comp_id.clone()));
+                map.insert(
+                    "type".to_owned(),
+                    Value::String("recurring_completion".to_owned()),
+                );
+                if let Some(fields) = comp_fields.get(comp_id) {
+                    for (k, v) in fields {
+                        map.insert(k.clone(), v.clone());
+                    }
+                }
+                Value::Object(map)
+            })
+            .collect();
+        let mut task_map = serde_json::Map::new();
+        task_map.insert("id".to_owned(), Value::String(task_id.to_owned()));
+        task_map.insert(
+            "type".to_owned(),
+            Value::String("recurring_task".to_owned()),
+        );
+        for (k, v) in task_fields {
+            task_map.insert(k, v);
+        }
+        let task = planrs_automation::parse_recurring_task_block(
+            &Value::Object(task_map),
+            &parent_id,
+            &completions,
+        )?;
+        let eval = planrs_automation::evaluate_recurring_task(&task, now_ms, writers);
+        Some((parent_id, task, eval))
+    }
+    #[must_use]
+    pub fn recurring_due_targets(
+        &self,
+        trigger_block_id: &str,
+        now_ms: i64,
+        writers: Option<&[String]>,
+    ) -> Vec<(String, Option<i64>)> {
+        let block_type = self.shown_block_type(&self.doc.transact(), trigger_block_id);
+        match block_type.as_deref() {
+            Some("recurring") => {
+                let entries_view = self.read_entries_view();
+                entries_view
+                    .get(trigger_block_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c.block_type == "recurring_task")
+                    .filter_map(|child| {
+                        let (_, _, eval) =
+                            self.evaluate_recurring_task_live(&child.id, now_ms, writers)?;
+                        Some((child.id.clone(), eval.trigger_due_at_ms))
+                    })
+                    .collect()
+            }
+            Some("recurring_task") => {
+                match self.evaluate_recurring_task_live(trigger_block_id, now_ms, writers) {
+                    Some((_, _, eval)) => {
+                        vec![(trigger_block_id.to_owned(), eval.trigger_due_at_ms)]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_recurring_due_automation_with(
+        &mut self,
+        id: &str,
+        trigger_block_id: &str,
+        task_id: &str,
+        expected_due_at_ms: i64,
+        writers: Option<&[String]>,
+        actor_id: Option<&str>,
+        now: i64,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> Result<AutomationRun, CrdtError> {
+        let value = self
+            .automations()
+            .into_iter()
+            .find_map(|(key, value)| (key == id).then_some(value))
+            .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
+        let automation = self
+            .parse_automation(&value)
+            .map_err(CrdtError::InvalidAutomation)?;
+        if !automation.enabled {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "automation '{id}' is disabled"
+            )));
+        }
+        let listens = automation.when.iter().any(|t| {
+            matches!(
+                t,
+                planrs_automation::Trigger::RecurringDue { block, .. } if block == trigger_block_id
+            )
+        });
+        if !listens {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "automation '{id}' does not listen to recurring task due for '{trigger_block_id}'"
+            )));
+        }
+        let Some((parent_id, task, eval)) =
+            self.evaluate_recurring_task_live(task_id, now, writers)
+        else {
+            return Ok(AutomationRun {
+                automation: id.to_owned(),
+                name: automation.name,
+                result: AutomationResult::Skipped {
+                    condition: 0,
+                    made: Vec::new(),
+                },
+            });
+        };
+        let target_matches = trigger_block_id == task_id || trigger_block_id == parent_id;
+        let still_due = target_matches
+            && eval
+                .trigger_due_at_ms
+                .is_some_and(|due_ms| due_ms <= now && due_ms == expected_due_at_ms);
+        if !still_due {
+            return Ok(AutomationRun {
+                automation: id.to_owned(),
+                name: automation.name,
+                result: AutomationResult::Skipped {
+                    condition: 0,
+                    made: Vec::new(),
+                },
+            });
+        }
+        let payload = serde_json::json!({
+            "kind": "task_due",
+            "block_id": parent_id,
+            "task_id": task.id,
+            "task_title": task.title,
+            "assignee": eval.assignee.unwrap_or_default(),
+            "next_assignee": eval.next_assignee.unwrap_or_default(),
+            "due_at": eval.due_at,
+            "status": eval.status,
+            "completed_count": eval.completed_count,
+            "last_completed_by": eval.last_completed_by.unwrap_or_default(),
+            "last_completed_at": eval.last_completed_at,
+            "history": planrs_automation::format_recurring_history(&task.completions),
+        });
+        self.absorb_local_changes();
+        let prev_writers = self.document_writers.take();
+        self.document_writers = writers.map(<[String]>::to_vec);
+        let shown_types = self.shown_block_types(&self.doc.transact());
+        let (members, _) = page_list_members(
+            &automation,
+            &self.read_entries_view(),
+            &BTreeMap::new(),
+            &shown_types,
+        );
+        let inputs_res = self.automation_inputs(
+            &automation,
+            &LocalChanges::default(),
+            [&members, &members],
+            None,
+            now,
+        );
+        self.document_writers = prev_writers;
+        let (stored, previous) = inputs_res?;
+        let inputs = RunInputs {
+            stored,
+            previous,
+            before: members.clone(),
+            members,
+        };
+        let prev_actor = self.automation_actor.take();
+        self.automation_actor = actor_id.map(str::to_owned);
+        let run = with_native_clock(|clock| {
+            self.run_automation(
+                id.to_owned(),
+                &automation,
+                &planrs_automation::Fired::RecurringDue {
+                    trigger_block_id: trigger_block_id.to_owned(),
+                    task_id: task_id.to_owned(),
+                    payload,
+                },
+                &inputs,
+                now,
+                Some(plugins),
+                planrs_automation::TraceOrigin::Server,
+                clock,
+            )
+        });
+        self.automation_actor = prev_actor;
+        Ok(run)
     }
     #[must_use]
     pub fn poll_deadline_info(
@@ -1092,6 +1446,7 @@ impl CrdtDocument {
             &LocalChanges::default(),
             [&members, &members],
             Some(&overrides),
+            now,
         )?;
         let inputs = RunInputs {
             stored,
@@ -1198,6 +1553,7 @@ impl CrdtDocument {
             &LocalChanges::default(),
             [&members, &members],
             None,
+            now,
         )?;
         let inputs = RunInputs {
             stored,
@@ -1238,6 +1594,7 @@ impl CrdtDocument {
         changes: &LocalChanges,
         lists: [&planrs_automation::Members; 2],
         poll_deadline_overrides: Option<&BTreeMap<String, String>>,
+        now: i64,
     ) -> Result<
         (
             BTreeMap<planrs_automation::Location, Value>,
@@ -1252,6 +1609,7 @@ impl CrdtDocument {
             .map(|(property, value)| (Location::property(None, property.clone()), value.clone()))
             .collect();
         let mut comment_blocks: BTreeSet<String> = BTreeSet::new();
+        let mut recurring_task_blocks: BTreeSet<String> = BTreeSet::new();
         for (name, handle) in &automation.context {
             if handle.is_comments_in_page() {
                 for list in lists {
@@ -1265,6 +1623,20 @@ impl CrdtDocument {
                         }
                     }
                 }
+            } else if handle.is_recurring_in_page() {
+                for list in lists {
+                    if let Some(members) = list.get(name) {
+                        for member in members {
+                            if let Some(block_id) =
+                                member.values().find_map(|slot| slot.block.as_ref())
+                            {
+                                recurring_task_blocks.insert(block_id.clone());
+                            }
+                        }
+                    }
+                }
+            } else if let Some(task_id) = handle.recurring_task_block() {
+                recurring_task_blocks.insert(task_id.to_owned());
             }
         }
         let mut poll_blocks: BTreeSet<String> = automation
@@ -1291,11 +1663,16 @@ impl CrdtDocument {
                     .flat_map(|member| member.values().cloned()),
             )
             .filter_map(|slot| slot.location().block)
-            .filter(|id| !comment_blocks.contains(id) && !poll_blocks.contains(id))
+            .filter(|id| {
+                !comment_blocks.contains(id)
+                    && !poll_blocks.contains(id)
+                    && !recurring_task_blocks.contains(id)
+            })
             .collect();
         let shown_types = if blocks.is_empty()
             && comment_blocks.is_empty()
             && poll_blocks.is_empty()
+            && recurring_task_blocks.is_empty()
             && changes.fields.is_empty()
         {
             std::collections::HashMap::new()
@@ -1350,11 +1727,17 @@ impl CrdtDocument {
             );
         }
         for (block, fields) in &changes.fields {
-            if comment_blocks.contains(block) || poll_blocks.contains(block) {
+            if comment_blocks.contains(block)
+                || poll_blocks.contains(block)
+                || recurring_task_blocks.contains(block)
+            {
                 continue;
             }
             let block_type = block_types.get(block).map(String::as_str);
-            if matches!(block_type, Some("comment" | "poll_option")) {
+            if matches!(
+                block_type,
+                Some("comment" | "poll_option" | "recurring_task" | "recurring_completion")
+            ) {
                 continue;
             }
             for (field, before) in fields {
@@ -1920,6 +2303,257 @@ impl CrdtDocument {
                 }
             }
         }
+        if !recurring_task_blocks.is_empty() {
+            let txn = self.doc.transact();
+            let entries_view = self.read_entries_view();
+            let mut completion_ids: BTreeSet<String> = BTreeSet::new();
+            for task_id in &recurring_task_blocks {
+                if let Some(children) = entries_view.get(task_id) {
+                    for child in children {
+                        if child.block_type == "recurring_completion" {
+                            completion_ids.insert(child.id.clone());
+                        }
+                    }
+                }
+                if let Some(was_children) = changes.inside.get(task_id) {
+                    for child in was_children {
+                        if child.block_type == "recurring_completion" {
+                            completion_ids.insert(child.id.clone());
+                        }
+                    }
+                }
+            }
+            let mut raw_by_task: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+            let mut raw_by_completion: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+            for (key, value) in self.fields.iter(&txn) {
+                let (Some((block, field)), yrs::Out::Any(val)) = (split_field_key(key), value)
+                else {
+                    continue;
+                };
+                if recurring_task_blocks.contains(block) {
+                    if let Ok(json_val) = any_to_json(val) {
+                        raw_by_task
+                            .entry(block.to_owned())
+                            .or_default()
+                            .insert(field.to_owned(), json_val);
+                    }
+                } else if completion_ids.contains(block)
+                    && let Ok(json_val) = any_to_json(val)
+                {
+                    raw_by_completion
+                        .entry(block.to_owned())
+                        .or_default()
+                        .insert(field.to_owned(), json_val);
+                }
+            }
+            let build_block_json = |id: &str,
+                                    block_type: &str,
+                                    raw: Option<&BTreeMap<String, Value>>,
+                                    reverse: Option<&BTreeMap<String, Option<Value>>>|
+             -> Value {
+                let mut map = serde_json::Map::new();
+                map.insert("id".to_owned(), Value::String(id.to_owned()));
+                map.insert("type".to_owned(), Value::String(block_type.to_owned()));
+                if let Some(fields) = raw {
+                    for (k, v) in fields {
+                        map.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(changed) = reverse {
+                    for (k, before_val) in changed {
+                        match before_val {
+                            Some(val) => {
+                                map.insert(k.clone(), val.clone());
+                            }
+                            None => {
+                                map.remove(k);
+                            }
+                        }
+                    }
+                }
+                Value::Object(map)
+            };
+            let snapshot_fields = |task_id: &str,
+                                   parent_id: &str,
+                                   task: &planrs_automation::RecurringTaskRecord,
+                                   eval: &planrs_automation::RecurringTaskEvaluation|
+             -> [(&'static str, Value); 17] {
+                [
+                    ("_task_id", Value::String(task_id.to_owned())),
+                    ("_recurring_block_id", Value::String(parent_id.to_owned())),
+                    ("title", Value::String(task.title.clone())),
+                    ("status", Value::String(eval.status.to_owned())),
+                    (
+                        "assignee",
+                        Value::String(eval.assignee.clone().unwrap_or_default()),
+                    ),
+                    (
+                        "next_assignee",
+                        Value::String(eval.next_assignee.clone().unwrap_or_default()),
+                    ),
+                    ("due_at", Value::String(eval.due_at.clone())),
+                    ("completed_count", Value::from(eval.completed_count)),
+                    (
+                        "last_completed_by",
+                        Value::String(eval.last_completed_by.clone().unwrap_or_default()),
+                    ),
+                    (
+                        "last_completed_at",
+                        Value::String(eval.last_completed_at.clone()),
+                    ),
+                    (
+                        "schedule",
+                        planrs_automation::serialize_recurring_schedule(&task.schedule),
+                    ),
+                    ("schedule_mode", Value::String(task.schedule_mode.clone())),
+                    ("rotation_mode", Value::String(task.rotation_mode.clone())),
+                    ("pool_mode", Value::String(task.pool_mode.clone())),
+                    (
+                        "assignees",
+                        Value::Array(task.assignees.iter().cloned().map(Value::String).collect()),
+                    ),
+                    ("rotate_after", Value::from(task.rotate_after)),
+                    (
+                        "history",
+                        planrs_automation::format_recurring_history(&task.completions),
+                    ),
+                ]
+            };
+            let writers = self.document_writers.as_deref();
+            for task_id in &recurring_task_blocks {
+                let parent_id = match self.block_parents.get(&txn, task_id) {
+                    Some(yrs::Out::Any(Any::String(parent))) => parent.to_string(),
+                    _ => changes
+                        .inside
+                        .iter()
+                        .find_map(|(parent, children)| {
+                            children
+                                .iter()
+                                .any(|c| c.id == *task_id)
+                                .then(|| parent.clone())
+                        })
+                        .unwrap_or_default(),
+                };
+                let now_comp_ids: Vec<&str> =
+                    entries_view.get(task_id).map_or_default(|children| {
+                        children
+                            .iter()
+                            .filter(|c| c.block_type == "recurring_completion")
+                            .map(|c| c.id.as_str())
+                            .collect()
+                    });
+                let now_completions: Vec<Value> = now_comp_ids
+                    .iter()
+                    .map(|comp_id| {
+                        build_block_json(
+                            comp_id,
+                            "recurring_completion",
+                            raw_by_completion.get(*comp_id),
+                            None,
+                        )
+                    })
+                    .collect();
+                let now_task_json =
+                    build_block_json(task_id, "recurring_task", raw_by_task.get(task_id), None);
+                let now_fields: Option<[(&'static str, Value); 17]> =
+                    planrs_automation::parse_recurring_task_block(
+                        &now_task_json,
+                        &parent_id,
+                        &now_completions,
+                    )
+                    .map(|task| {
+                        let eval = planrs_automation::evaluate_recurring_task(&task, now, writers);
+                        snapshot_fields(task_id, &parent_id, &task, &eval)
+                    });
+                if let Some(ref fields) = now_fields {
+                    for (name, val) in fields {
+                        stored.insert(
+                            Location::field(task_id.clone(), (*name).to_owned()),
+                            val.clone(),
+                        );
+                    }
+                }
+                let was_comp_ids: Vec<&str> = changes.inside.get(task_id).map_or_else(
+                    || now_comp_ids.clone(),
+                    |children| {
+                        children
+                            .iter()
+                            .filter(|c| c.block_type == "recurring_completion")
+                            .map(|c| c.id.as_str())
+                            .collect()
+                    },
+                );
+                let task_touched = changes.fields.contains_key(task_id)
+                    || changes.inside.contains_key(task_id)
+                    || now_comp_ids
+                        .iter()
+                        .any(|comp_id| changes.fields.contains_key(*comp_id))
+                    || was_comp_ids
+                        .iter()
+                        .any(|comp_id| changes.fields.contains_key(*comp_id));
+                if task_touched {
+                    let was_completions: Vec<Value> = was_comp_ids
+                        .iter()
+                        .map(|comp_id| {
+                            build_block_json(
+                                comp_id,
+                                "recurring_completion",
+                                raw_by_completion.get(*comp_id),
+                                changes.fields.get(*comp_id),
+                            )
+                        })
+                        .collect();
+                    let was_task_json = build_block_json(
+                        task_id,
+                        "recurring_task",
+                        raw_by_task.get(task_id),
+                        changes.fields.get(task_id),
+                    );
+                    let was_fields: Option<[(&'static str, Value); 17]> =
+                        planrs_automation::parse_recurring_task_block(
+                            &was_task_json,
+                            &parent_id,
+                            &was_completions,
+                        )
+                        .map(|task| {
+                            let eval =
+                                planrs_automation::evaluate_recurring_task(&task, now, writers);
+                            snapshot_fields(task_id, &parent_id, &task, &eval)
+                        });
+                    match (&now_fields, &was_fields) {
+                        (Some(now_arr), Some(was_arr)) => {
+                            for ((name, now_val), (_, was_val)) in
+                                now_arr.iter().zip(was_arr.iter())
+                            {
+                                if now_val != was_val {
+                                    previous.insert(
+                                        Location::field(task_id.clone(), (*name).to_owned()),
+                                        Some(was_val.clone()),
+                                    );
+                                }
+                            }
+                        }
+                        (Some(now_arr), None) => {
+                            for (name, _) in now_arr {
+                                previous.insert(
+                                    Location::field(task_id.clone(), (*name).to_owned()),
+                                    None,
+                                );
+                            }
+                        }
+                        (None, Some(was_arr)) => {
+                            for (name, was_val) in was_arr {
+                                previous.insert(
+                                    Location::field(task_id.clone(), (*name).to_owned()),
+                                    Some(was_val.clone()),
+                                );
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+        }
         Ok((stored, previous))
     }
     pub fn rewrite_automation_ids(
@@ -1945,8 +2579,14 @@ impl CrdtDocument {
     pub fn set_actor_id(&mut self, actor: Option<&str>) {
         self.automation_actor = actor.and_then(planrs_automation::normalize_uuid);
     }
+    pub fn set_document_writers(&mut self, writers: Option<Vec<String>>) {
+        self.document_writers = writers;
+    }
     pub fn set_automation_labels(&mut self, labels: BTreeMap<String, String>) {
         self.automation_labels = labels;
+    }
+    pub fn set_automation_users(&mut self, users: BTreeMap<String, String>) {
+        self.automation_users = users;
     }
     fn labels_for(&self, automation: &planrs_automation::Automation) -> BTreeMap<String, String> {
         let mut labels = planrs_automation::labels_of(automation);
@@ -2116,6 +2756,35 @@ impl CrdtDocument {
                             });
                         Lookup::Found(planrs_automation::poll_handle(block, question.as_deref()))
                     }
+                    Some("recurring") => {
+                        let title = self
+                            .page_blocks
+                            .get(&txn, block)
+                            .and_then(|out| match out {
+                                yrs::Out::Any(val) => any_to_json(val).ok(),
+                                _ => None,
+                            })
+                            .and_then(|val| {
+                                val.get("recurring")?
+                                    .get("title")?
+                                    .as_str()
+                                    .map(str::to_owned)
+                            });
+                        Lookup::Found(planrs_automation::recurring_handle(block, title.as_deref()))
+                    }
+                    Some("recurring_task") => {
+                        let title =
+                            self.fields
+                                .get(&txn, &field_key(block, "title"))
+                                .and_then(|out| match out {
+                                    yrs::Out::Any(Any::String(text)) => Some(text.to_string()),
+                                    _ => None,
+                                });
+                        Lookup::Found(planrs_automation::recurring_task_handle(
+                            block,
+                            title.as_deref(),
+                        ))
+                    }
                     _ => Lookup::Gone,
                 }
             }
@@ -2140,6 +2809,21 @@ impl CrdtDocument {
                             });
                         planrs_automation::poll_field_handle(block, field, question.as_deref())
                             .map_or(Lookup::Gone, Lookup::Found)
+                    }
+                    Some("recurring_task") => {
+                        let title =
+                            self.fields
+                                .get(&txn, &field_key(block, "title"))
+                                .and_then(|out| match out {
+                                    yrs::Out::Any(Any::String(text)) => Some(text.to_string()),
+                                    _ => None,
+                                });
+                        planrs_automation::recurring_task_field_handle(
+                            block,
+                            field,
+                            title.as_deref(),
+                        )
+                        .map_or(Lookup::Gone, Lookup::Found)
                     }
                     _ => Lookup::Gone,
                 }
@@ -2225,6 +2909,26 @@ impl CrdtDocument {
                 }
                 continue;
             }
+            if handle.is_recurring_task_in_page() || handle.is_recurring_task_field_in_page() {
+                if let Some(block) = handle.recurring_task_block() {
+                    match shown_types.get(block).map(String::as_str) {
+                        Some("recurring_task") => {}
+                        None => {
+                            let task = label(variable, handle);
+                            return Some(format!(
+                                "its recurring task ‘{task}’ is no longer on this page"
+                            ));
+                        }
+                        Some(_) => {
+                            let task = label(variable, handle);
+                            return Some(format!(
+                                "its recurring task ‘{task}’ names no recurring task of this page"
+                            ));
+                        }
+                    }
+                }
+                continue;
+            }
             let Handle::List {
                 block,
                 in_page: true,
@@ -2236,6 +2940,7 @@ impl CrdtDocument {
             let expected = match handle.source_kind() {
                 Some("table") => "table",
                 Some("comments") => "comments",
+                Some("recurring") => "recurring",
                 _ => "checklist",
             };
             match shown_types.get(block.trim()).map(String::as_str) {
@@ -2255,7 +2960,12 @@ impl CrdtDocument {
         let entries: Vec<(&str, &Handle, bool, String)> = automation
             .context
             .iter()
-            .filter(|(_, handle)| !handle.is_poll_in_page() && !handle.is_poll_field_in_page())
+            .filter(|(_, handle)| {
+                !handle.is_poll_in_page()
+                    && !handle.is_poll_field_in_page()
+                    && !handle.is_recurring_task_in_page()
+                    && !handle.is_recurring_task_field_in_page()
+            })
             .flat_map(|(variable, handle)| {
                 let row_handle = matches!(handle.source_kind(), Some("row" | "cell"));
                 handle.slots().into_iter().filter_map(move |(_, slot)| {
@@ -2395,42 +3105,44 @@ impl CrdtDocument {
         }
         let scheduled = plugins.is_some();
         let labels = self.labels_for(automation);
-        let contained_outcome = planrs_automation::contained(|| {
-            if let Some(plugins) = plugins {
-                planrs_automation::run_answered_traced(
-                    automation,
-                    &inputs.stored,
-                    &inputs.previous,
-                    &inputs.members,
-                    &inputs.before,
-                    fired,
-                    now,
-                    plugins,
-                    clock,
-                    Some(&labels),
-                )
-            } else {
-                planrs_automation::run_in_traced(
-                    automation,
-                    &inputs.stored,
-                    &inputs.previous,
-                    &inputs.members,
-                    &inputs.before,
-                    fired,
-                    now,
-                    clock,
-                    Some(&labels),
-                )
-                .map(|traced| planrs_automation::TracedRound {
-                    round: planrs_automation::Round::Done {
-                        outcome: traced.outcome,
-                        made: Vec::new(),
-                    },
-                    steps: traced.steps,
-                    duration_us: traced.duration_us,
-                    truncated: traced.truncated,
-                })
-            }
+        let contained_outcome = planrs_automation::with_user_names(&self.automation_users, || {
+            planrs_automation::contained(|| {
+                if let Some(plugins) = plugins {
+                    planrs_automation::run_answered_traced(
+                        automation,
+                        &inputs.stored,
+                        &inputs.previous,
+                        &inputs.members,
+                        &inputs.before,
+                        fired,
+                        now,
+                        plugins,
+                        clock,
+                        Some(&labels),
+                    )
+                } else {
+                    planrs_automation::run_in_traced(
+                        automation,
+                        &inputs.stored,
+                        &inputs.previous,
+                        &inputs.members,
+                        &inputs.before,
+                        fired,
+                        now,
+                        clock,
+                        Some(&labels),
+                    )
+                    .map(|traced| planrs_automation::TracedRound {
+                        round: planrs_automation::Round::Done {
+                            outcome: traced.outcome,
+                            made: Vec::new(),
+                        },
+                        steps: traced.steps,
+                        duration_us: traced.duration_us,
+                        truncated: traced.truncated,
+                    })
+                }
+            })
         });
         let result = match contained_outcome {
             Err(panic_message) => {
@@ -2676,7 +3388,7 @@ impl CrdtDocument {
         struct EntryUpdate {
             id: String,
             checked: bool,
-            label: Option<String>,
+            label: Option<planrs_richtext::Parsed>,
         }
         type ParsedTableRow = BTreeMap<String, (Option<Value>, Option<Any>)>;
         struct TableRowUpdate {
@@ -2688,7 +3400,7 @@ impl CrdtDocument {
             ById(property_ids::WriteById, Option<Any>),
             Field(String, Any),
             RemoveField(String),
-            Label(String, String),
+            Label(String, planrs_richtext::Parsed),
             AppendEntry {
                 parent: String,
                 block: BlockWrite,
@@ -2709,6 +3421,11 @@ impl CrdtDocument {
                 parent: String,
                 block: BlockWrite,
                 author: String,
+                mentions: Vec<String>,
+            },
+            AppendRecurringTask {
+                parent: String,
+                block: BlockWrite,
             },
             PollClosed {
                 block: String,
@@ -2757,10 +3474,13 @@ impl CrdtDocument {
                 }
             };
             let body = raw_body.trim();
-            if body.is_empty() {
+            let plain = planrs_automation::comment_body_plain_text(body);
+            if body.is_empty() || plain.is_empty() {
                 return Err(refused("a comment body cannot be blank".into()));
             }
-            if body.chars().count() > planrs_automation::MAX_COMMENT_BODY_CHARS {
+            if plain.chars().count() > planrs_automation::MAX_COMMENT_BODY_CHARS
+                || body.chars().count() > planrs_automation::MAX_COMMENT_HTML_CHARS
+            {
                 return Err(refused(format!(
                     "a comment body cannot exceed {} characters",
                     planrs_automation::MAX_COMMENT_BODY_CHARS
@@ -2855,11 +3575,50 @@ impl CrdtDocument {
                             + u8::from(write.replace_checklist)
                             + u8::from(write.replace_table)
                             + u8::from(write.append_comment)
-                            + u8::from(write.set_poll_closed);
+                            + u8::from(write.set_poll_closed)
+                            + u8::from(write.append_recurring_task);
                         if special_flags > 1 {
                             return Err(refused(
                                 "a block write can use at most one special mode".into(),
                             ));
+                        }
+                        if write.append_recurring_task {
+                            if block_type != "recurring" {
+                                return Err(refused(format!(
+                                    "'{block}' is not a recurring tasks block of this page"
+                                )));
+                            }
+                            let Some(val) = &write.value else {
+                                return Err(refused(
+                                    "adding a recurring task needs a title or task object".into(),
+                                ));
+                            };
+                            let normalized = planrs_automation::validate_recurring_task_append(val)
+                                .map_err(refused)?;
+                            let Value::Object(mut task_obj) = normalized else {
+                                return Err(refused("invalid recurring task payload".into()));
+                            };
+                            let task_id = self.next_entry_id(&txn, now, &mut allocated_entries)?;
+                            let mut seed: u32 = 0x811c_9dc5;
+                            for byte in task_id.as_bytes() {
+                                seed ^= u32::from(*byte);
+                                seed = seed.wrapping_mul(0x0100_0193);
+                            }
+                            let rotation_seed = if seed == 0 { 1 } else { seed };
+                            let created_at = planrs_automation::format_utc_millis(now);
+                            task_obj.insert("id".to_owned(), Value::String(task_id));
+                            task_obj.insert(
+                                "type".to_owned(),
+                                Value::String("recurring_task".to_owned()),
+                            );
+                            task_obj.insert("rotationSeed".to_owned(), Value::from(rotation_seed));
+                            task_obj.insert("createdAt".to_owned(), Value::String(created_at));
+                            let block_write = Self::stored_page_block(&Value::Object(task_obj))?;
+                            planned.push(Planned::AppendRecurringTask {
+                                parent: block.clone(),
+                                block: block_write,
+                            });
+                            continue;
                         }
                         if write.append_comment {
                             if block_type != "comments" {
@@ -2942,6 +3701,7 @@ impl CrdtDocument {
                                 .ok_or_else(|| {
                                     refused("could not format comment timestamp".into())
                                 })?;
+                            let mentions = planrs_automation::extract_comment_mention_ids(&body);
                             let mut comment_obj = serde_json::Map::new();
                             comment_obj.insert("id".to_owned(), Value::String(comment_id.clone()));
                             comment_obj
@@ -2959,6 +3719,7 @@ impl CrdtDocument {
                                 parent: block.clone(),
                                 block: block_write,
                                 author,
+                                mentions,
                             });
                             continue;
                         }
@@ -3043,15 +3804,19 @@ impl CrdtDocument {
                                 ));
                             };
                             let (label, checked) = parse_entry(val)?;
+                            let rich_label = automation_rich_label(&label)?;
                             let entry_id = self.next_entry_id(&txn, now, &mut allocated_entries)?;
                             let entry_json = serde_json::json!({
                                 "id": entry_id,
                                 "type": "entry",
                                 "checked": checked,
-                                "label": label,
+                                "label": if rich_label.is_some() { "" } else { label.as_str() },
                                 "indent": 0,
                             });
-                            let block_write = Self::stored_page_block(&entry_json)?;
+                            let mut block_write = Self::stored_page_block(&entry_json)?;
+                            if let Some(parsed) = rich_label {
+                                block_write.label = Some(parsed);
+                            }
                             if let Some(entries) = checklist_entries.get_mut(block.as_str()) {
                                 entries.push(entry_id.clone());
                             }
@@ -3114,7 +3879,7 @@ impl CrdtDocument {
                                 let label_write = if mutated_entry_labels.contains(existing_id)
                                     || !Self::planned_label_unchanged(&txn, existing_id, label)?
                                 {
-                                    Some(label.clone())
+                                    Some(automation_parsed_label(label)?)
                                 } else {
                                     None
                                 };
@@ -3130,16 +3895,20 @@ impl CrdtDocument {
                             }
                             let mut appends = Vec::with_capacity(parsed.len().saturating_sub(keep));
                             for (label, checked) in parsed.iter().skip(keep) {
+                                let rich_label = automation_rich_label(label)?;
                                 let entry_id =
                                     self.next_entry_id(&txn, now, &mut allocated_entries)?;
                                 let entry_json = serde_json::json!({
                                     "id": entry_id,
                                     "type": "entry",
                                     "checked": checked,
-                                    "label": label,
+                                    "label": if rich_label.is_some() { "" } else { label.as_str() },
                                     "indent": 0,
                                 });
-                                let block_write = Self::stored_page_block(&entry_json)?;
+                                let mut block_write = Self::stored_page_block(&entry_json)?;
+                                if let Some(parsed_rich) = rich_label {
+                                    block_write.label = Some(parsed_rich);
+                                }
                                 mutated_entry_labels.insert(entry_id.clone());
                                 next_ids.push(entry_id);
                                 appends.push(block_write);
@@ -3363,6 +4132,22 @@ impl CrdtDocument {
                                 "'{name}' is not a writable field of a poll"
                             )));
                         }
+                        if block_type == "recurring_task" {
+                            let Some(value) = &write.value else {
+                                return Err(refused(format!(
+                                    "'{name}' is a field of a recurring task, which is set, never removed"
+                                )));
+                            };
+                            let (crdt_key, normalized) =
+                                planrs_automation::validate_recurring_task_field_write(
+                                    name, value, None, false,
+                                )
+                                .map_err(refused)?;
+                            let any_val = json_to_any(&normalized)?;
+                            check_js_integers(&any_val, &format!("field '{crdt_key}'"))?;
+                            planned.push(Planned::Field(field_key(block, crdt_key), any_val));
+                            continue;
+                        }
                         let Some(value) = &write.value else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block, which is set, never removed"
@@ -3375,7 +4160,10 @@ impl CrdtDocument {
                             if Self::planned_label_unchanged(&txn, block, text)? {
                                 planned.push(Planned::Unchanged);
                             } else {
-                                planned.push(Planned::Label(block.clone(), text.clone()));
+                                planned.push(Planned::Label(
+                                    block.clone(),
+                                    automation_parsed_label(text)?,
+                                ));
                             }
                             continue;
                         }
@@ -3403,6 +4191,7 @@ impl CrdtDocument {
                             || write.replace_table
                             || write.append_comment
                             || write.set_poll_closed
+                            || write.append_recurring_task
                         {
                             return Err(refused("a block write needs a target block".into()));
                         }
@@ -3439,6 +4228,7 @@ impl CrdtDocument {
                 Planned::Label(..)
                     | Planned::AppendEntry { .. }
                     | Planned::AppendComment { .. }
+                    | Planned::AppendRecurringTask { .. }
                     | Planned::ReplaceChecklist { .. }
                     | Planned::ReplaceTable { .. }
             )
@@ -3457,11 +4247,12 @@ impl CrdtDocument {
                     Planned::ById(write, value) => self.write_by_id(txn, write, value),
                     Planned::Field(key, value) => self.fields.try_update(txn, key, value),
                     Planned::RemoveField(key) => self.fields.remove(txn, &key).is_some(),
-                    Planned::Label(block, text) => {
-                        write_label_plain(txn, &block, &text)?;
+                    Planned::Label(block, label) => {
+                        write_label(txn, &block, &label)?;
                         true
                     }
-                    Planned::AppendEntry { parent, block } => {
+                    Planned::AppendEntry { parent, block }
+                    | Planned::AppendRecurringTask { parent, block } => {
                         let id = block.id.clone();
                         self.write_parent(txn, &id, Some(&parent));
                         self.write_block(txn, block, None)?;
@@ -3482,8 +4273,8 @@ impl CrdtDocument {
                             ) {
                                 any = true;
                             }
-                            if let Some(text) = update.label {
-                                write_label_plain(txn, &update.id, &text)?;
+                            if let Some(label) = update.label {
+                                write_label(txn, &update.id, &label)?;
                                 self.fields.remove(txn, &field_key(&update.id, LABEL_FIELD));
                                 any = true;
                             }
@@ -3533,6 +4324,7 @@ impl CrdtDocument {
                         parent,
                         block,
                         author,
+                        mentions,
                     } => {
                         let id = block.id.clone();
                         self.write_parent(txn, &id, Some(&parent));
@@ -3546,6 +4338,16 @@ impl CrdtDocument {
                         {
                             self.commenters
                                 .insert(txn, author.as_str(), Any::Bool(true));
+                        }
+                        for mention_id in mentions {
+                            let seen = matches!(
+                                self.mentions.get(txn, &mention_id),
+                                Some(yrs::Out::Any(Any::Bool(true)))
+                            );
+                            if !seen && (self.mentions.len(txn) as usize) < crate::MAX_REFERENCES {
+                                self.mentions
+                                    .insert(txn, mention_id.as_str(), Any::Bool(true));
+                            }
                         }
                         true
                     }
@@ -3591,6 +4393,10 @@ impl CrdtDocument {
         block: &str,
         text: &str,
     ) -> Result<bool, CrdtError> {
+        if let Some(planrs_richtext::Parsed::RichText(tree)) = automation_rich_label(text)? {
+            let expected = planrs_richtext::serialize(&tree);
+            return Ok(label_xml(txn, block).as_deref() == Some(expected.as_str()));
+        }
         let shown = match label_element(txn, block) {
             Some(label) => match label_doc(txn, &label) {
                 Some(doc) => rich_text_bridge::read(
@@ -3610,6 +4416,70 @@ impl CrdtDocument {
         };
         Ok(shown == text)
     }
+}
+fn is_mention_only_nodes(nodes: &[planrs_richtext::Node], saw_mention: &mut bool) -> bool {
+    for node in nodes {
+        match node {
+            planrs_richtext::Node::Text(text) => {
+                if text.runs.iter().any(|run| !run.marks.is_empty()) {
+                    return false;
+                }
+            }
+            planrs_richtext::Node::Element(element) => match element.name.as_str() {
+                "p" => {
+                    if !element.attrs.is_empty()
+                        || !is_mention_only_nodes(&element.children, saw_mention)
+                    {
+                        return false;
+                    }
+                }
+                "br" => {
+                    if !element.attrs.is_empty() || !element.children.is_empty() {
+                        return false;
+                    }
+                }
+                "mention" => {
+                    let Some(user) = element.attrs.get("user").and_then(Value::as_str) else {
+                        return false;
+                    };
+                    if !element.children.is_empty()
+                        || planrs_automation::normalize_uuid(user).as_deref() != Some(user)
+                    {
+                        return false;
+                    }
+                    if element
+                        .attrs
+                        .keys()
+                        .any(|key| key != "user" && key != "label")
+                    {
+                        return false;
+                    }
+                    *saw_mention = true;
+                }
+                _ => return false,
+            },
+        }
+    }
+    true
+}
+fn automation_rich_label(text: &str) -> Result<Option<planrs_richtext::Parsed>, CrdtError> {
+    if !text.starts_with("<rich-text ") {
+        return Ok(None);
+    }
+    let parsed = parsed_label(text)?;
+    let planrs_richtext::Parsed::RichText(tree) = parsed else {
+        return Ok(None);
+    };
+    let mut saw_mention = false;
+    if is_mention_only_nodes(&tree, &mut saw_mention) && saw_mention {
+        Ok(Some(planrs_richtext::Parsed::RichText(tree)))
+    } else {
+        Ok(None)
+    }
+}
+fn automation_parsed_label(text: &str) -> Result<planrs_richtext::Parsed, CrdtError> {
+    Ok(automation_rich_label(text)?
+        .unwrap_or_else(|| planrs_richtext::Parsed::Literal(text.to_owned())))
 }
 fn attribute_crdt_write_timing(
     steps: &mut Vec<planrs_automation::TraceStep>,

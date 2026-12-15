@@ -11,7 +11,7 @@ use super::scope::{Parts, Rule};
 use super::times::parse_duration;
 use crate::analysis::is_identifier;
 use crate::dsl::{Diagnostic, Env, Severity, Type};
-use crate::model::{BlockEventKind, poll_deadline_payload_type};
+use crate::model::{BlockEventKind, poll_deadline_payload_type, recurring_due_payload_type};
 use crate::plugins::PluginCatalog;
 use crate::schedule::{AT_FORMAT, MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 pub const MAX_EVENTS: usize = 8;
@@ -42,6 +42,9 @@ pub enum Event {
     PollDeadline {
         value: String,
     },
+    RecurringDue {
+        value: String,
+    },
 }
 
 impl Event {
@@ -52,7 +55,10 @@ impl Event {
             | Self::Added { value }
             | Self::Removed { value }
             | Self::BlockEvent { value, .. } => Some(value),
-            Self::Schedule(_) | Self::Plugin { .. } | Self::PollDeadline { .. } => None,
+            Self::Schedule(_)
+            | Self::Plugin { .. }
+            | Self::PollDeadline { .. }
+            | Self::RecurringDue { .. } => None,
         }
     }
     fn payload_type(&self, plugins: Plugins<'_>) -> Option<Type> {
@@ -69,6 +75,7 @@ impl Event {
             ),
             Self::BlockEvent { event, .. } => Some(event.payload_type()),
             Self::PollDeadline { .. } => Some(poll_deadline_payload_type()),
+            Self::RecurringDue { .. } => Some(recurring_due_payload_type()),
             Self::Changed { .. }
             | Self::Added { .. }
             | Self::Removed { .. }
@@ -101,6 +108,22 @@ pub(crate) fn is_poll_type(ty: &Type) -> bool {
                 && fields.contains_key("options")
                 && fields.contains_key("total_votes")
     )
+}
+fn is_recurring_task_fields(fields: &BTreeMap<String, Type>) -> bool {
+    fields.contains_key("due_at")
+        && fields.contains_key("completed_count")
+        && fields.contains_key("last_completed_by")
+        && fields.contains_key("rotation_mode")
+}
+#[must_use]
+pub(crate) fn is_recurring_type(ty: &Type) -> bool {
+    match ty {
+        Type::Record { fields } => is_recurring_task_fields(fields),
+        Type::List { item: Some(item) } => {
+            matches!(item.as_ref(), Type::Record { fields } if is_recurring_task_fields(fields))
+        }
+        _ => false,
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timing {
@@ -151,8 +174,17 @@ impl Header {
             .any(|event| matches!(event, Event::PollDeadline { .. }))
     }
     #[must_use]
+    pub fn has_recurring_due(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, Event::RecurringDue { .. }))
+    }
+    #[must_use]
     pub fn has_server_trigger(&self) -> bool {
-        self.has_schedule() || self.has_plugin_trigger() || self.has_poll_deadline()
+        self.has_schedule()
+            || self.has_plugin_trigger()
+            || self.has_poll_deadline()
+            || self.has_recurring_due()
     }
     fn common_payload(&self, plugins: Plugins<'_>) -> Option<Type> {
         if self.events.is_empty() {
@@ -672,7 +704,9 @@ fn event(
             }
             let kind = field.text.as_str();
             if let Kind::Name(chip) = &receiver.kind
-                && (kind == "deadline" || BlockEventKind::parse(kind).is_some())
+                && (kind == "deadline"
+                    || kind == "task_due"
+                    || BlockEventKind::parse(kind).is_some())
             {
                 let Some(address) = value_chip(&chip.text) else {
                     return Err(whole());
@@ -682,6 +716,9 @@ fn event(
                         Some(field.from..field.to),
                         if kind == "deadline" {
                             "Only a poll block has a .deadline event".to_owned()
+                        } else if kind == "task_due" {
+                            "Only a recurring tasks block or recurring task has a .task_due event"
+                                .to_owned()
                         } else {
                             format!("This value does not support the .{kind} event")
                         },
@@ -717,6 +754,21 @@ fn event(
                         "Only a poll block has a .deadline event".to_owned(),
                     ));
                 }
+                if kind == "task_due" {
+                    if matches!(ty, Type::Any) || is_recurring_type(ty) {
+                        return Ok((
+                            Event::RecurringDue {
+                                value: chip.text.clone(),
+                            },
+                            None,
+                        ));
+                    }
+                    return Err((
+                        Some(field.from..field.to),
+                        "Only a recurring tasks block or recurring task has a .task_due event"
+                            .to_owned(),
+                    ));
+                }
                 if let Some(block_event) = BlockEventKind::parse(kind) {
                     if block_event.is_comments_event() {
                         if matches!(ty, Type::Any) || is_comments_type(ty) {
@@ -746,6 +798,23 @@ fn event(
                         return Err((
                             Some(field.from..field.to),
                             format!("Only a poll block has the .{kind} event"),
+                        ));
+                    }
+                    if block_event.is_recurring_event() {
+                        if matches!(ty, Type::Any) || is_recurring_type(ty) {
+                            return Ok((
+                                Event::BlockEvent {
+                                    value: chip.text.clone(),
+                                    event: block_event,
+                                },
+                                None,
+                            ));
+                        }
+                        return Err((
+                            Some(field.from..field.to),
+                            format!(
+                                "Only a recurring tasks block or recurring task has the .{kind} event"
+                            ),
                         ));
                     }
                 }

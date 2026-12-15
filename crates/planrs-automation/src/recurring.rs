@@ -1,0 +1,937 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::SecondsFormat;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::model::{MAX_MEMBERS, RECURRING_TASK_WRITABLE_FIELDS};
+use crate::normalize_uuid;
+use crate::schedule::{Schedule, next_occurrence};
+
+const MAX_ROTATE_AFTER: u64 = 1_000;
+const MAX_SCHEDULE_MINUTES: u32 = 525_600;
+pub const MAX_RECURRING_TITLE_CHARS: usize = 200;
+pub const MAX_RECURRING_ASSIGNEES: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecurringCompletionRecord {
+    pub id: String,
+    pub count: u64,
+    pub completed_by: String,
+    pub completed_at: String,
+    pub completed_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for_ms: Option<i64>,
+    pub conflict_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecurringTaskRecord {
+    pub id: String,
+    pub block_id: String,
+    pub title: String,
+    pub schedule: Schedule,
+    pub schedule_mode: String,
+    pub rotation_mode: String,
+    pub pool_mode: String,
+    pub assignees: Vec<String>,
+    pub rotate_after: u64,
+    pub rotation_seed: u32,
+    pub created_at: String,
+    pub created_at_ms: i64,
+    pub completions: Vec<RecurringCompletionRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecurringTaskEvaluation {
+    pub task_id: String,
+    pub block_id: String,
+    pub title: String,
+    pub status: &'static str,
+    pub assignee: Option<String>,
+    pub next_assignee: Option<String>,
+    pub due_at_ms: Option<i64>,
+    pub due_at: String,
+    pub trigger_due_at_ms: Option<i64>,
+    pub completed_count: u64,
+    pub next_count: u64,
+    pub last_completed_by: Option<String>,
+    pub last_completed_at: String,
+    pub schedule_mode: String,
+    pub rotation_mode: String,
+    pub rotate_after: u64,
+}
+
+#[must_use]
+pub fn format_utc_millis(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map_or_default(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+fn parse_rfc3339_ms(raw: &str) -> Option<(String, i64)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let ms = chrono::DateTime::parse_from_rfc3339(trimmed)
+        .ok()?
+        .timestamp_millis();
+    Some((trimmed.to_owned(), ms))
+}
+
+fn deterministic_hash(input: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for unit in input.encode_utf16() {
+        hash ^= u32::from(unit);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+fn parse_schedule(raw: &Value) -> Option<Schedule> {
+    let object = raw.as_object()?;
+    if let Some(minutes) = object.get("every_minutes").and_then(Value::as_u64) {
+        let minutes = u32::try_from(minutes).ok()?;
+        if (1..=MAX_SCHEDULE_MINUTES).contains(&minutes) {
+            return Some(Schedule::every(minutes));
+        }
+        return None;
+    }
+    let cron = object.get("cron").and_then(Value::as_str)?.trim();
+    if cron.is_empty() {
+        return None;
+    }
+    let zone = object
+        .get("time_zone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("UTC");
+    Some(Schedule {
+        cron: Some(cron.to_owned()),
+        time_zone: Some(zone.to_owned()),
+        ..Schedule::default()
+    })
+}
+
+#[must_use]
+pub fn parse_completion_block(block: &Value) -> Option<RecurringCompletionRecord> {
+    let object = block.as_object()?;
+    if object.get("type").and_then(Value::as_str) != Some("recurring_completion") {
+        return None;
+    }
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let count = object
+        .get("count")
+        .and_then(Value::as_u64)
+        .filter(|count| *count >= 1)?;
+    let completed_by = object
+        .get("completedBy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let (completed_at, completed_at_ms) = object
+        .get("completedAt")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339_ms)?;
+    let scheduled = object
+        .get("scheduledFor")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339_ms);
+    Some(RecurringCompletionRecord {
+        id,
+        count,
+        completed_by,
+        completed_at,
+        completed_at_ms,
+        scheduled_for: scheduled.as_ref().map(|(iso, _)| iso.clone()),
+        scheduled_for_ms: scheduled.map(|(_, ms)| ms),
+        conflict_count: 0,
+    })
+}
+
+fn fww_earlier(
+    candidate: &RecurringCompletionRecord,
+    incumbent: &RecurringCompletionRecord,
+) -> bool {
+    (candidate.completed_at_ms, candidate.id.as_str())
+        < (incumbent.completed_at_ms, incumbent.id.as_str())
+}
+
+#[must_use]
+pub fn resolve_completions(blocks: &[Value]) -> Vec<RecurringCompletionRecord> {
+    let mut winners: BTreeMap<u64, RecurringCompletionRecord> = BTreeMap::new();
+    for block in blocks {
+        let Some(candidate) = parse_completion_block(block) else {
+            continue;
+        };
+        match winners.get_mut(&candidate.count) {
+            Some(incumbent) => {
+                if fww_earlier(&candidate, incumbent) {
+                    let conflict_count = incumbent.conflict_count + 1;
+                    *incumbent = RecurringCompletionRecord {
+                        conflict_count,
+                        ..candidate
+                    };
+                } else {
+                    incumbent.conflict_count += 1;
+                }
+            }
+            None => {
+                winners.insert(candidate.count, candidate);
+            }
+        }
+    }
+    winners.into_values().collect()
+}
+
+#[must_use]
+pub fn parse_recurring_task_block(
+    block: &Value,
+    block_id: &str,
+    completion_blocks: &[Value],
+) -> Option<RecurringTaskRecord> {
+    let object = block.as_object()?;
+    if object.get("type").and_then(Value::as_str) != Some("recurring_task") {
+        return None;
+    }
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let title = object
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let schedule = object
+        .get("schedule")
+        .and_then(parse_schedule)
+        .unwrap_or_else(|| Schedule {
+            cron: Some("0 9 * * 1,4".to_owned()),
+            time_zone: Some("UTC".to_owned()),
+            ..Schedule::default()
+        });
+    let schedule_mode = match object.get("scheduleMode").and_then(Value::as_str) {
+        Some("after_completion") => "after_completion".to_owned(),
+        _ => "fixed".to_owned(),
+    };
+    let rotation_mode = match object.get("rotationMode").and_then(Value::as_str) {
+        Some("rotate") => "rotate".to_owned(),
+        Some("random") => "random".to_owned(),
+        _ => "unassigned".to_owned(),
+    };
+    let pool_mode = match object.get("poolMode").and_then(Value::as_str) {
+        Some("exclude") => "exclude".to_owned(),
+        _ => "include".to_owned(),
+    };
+    let mut seen_assignees = BTreeSet::new();
+    let mut assignees = Vec::new();
+    if let Some(items) = object.get("assignees").and_then(Value::as_array) {
+        for item in items {
+            if let Some(user_id) = item
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                && seen_assignees.insert(user_id.to_owned())
+            {
+                assignees.push(user_id.to_owned());
+            }
+        }
+    }
+    let rotate_after = object
+        .get("rotateAfter")
+        .and_then(Value::as_u64)
+        .map_or(1, |value| value.clamp(1, MAX_ROTATE_AFTER));
+    let rotation_seed = object
+        .get("rotationSeed")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or_else(|| deterministic_hash(&id));
+    let (created_at, created_at_ms) = object
+        .get("createdAt")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339_ms)
+        .unwrap_or_else(|| ("1970-01-01T00:00:00.000Z".to_owned(), 0));
+    let completions = resolve_completions(completion_blocks);
+    Some(RecurringTaskRecord {
+        id,
+        block_id: block_id.to_owned(),
+        title,
+        schedule,
+        schedule_mode,
+        rotation_mode,
+        pool_mode,
+        assignees,
+        rotate_after,
+        rotation_seed,
+        created_at,
+        created_at_ms,
+        completions,
+    })
+}
+
+fn resolve_eligible_assignees(
+    task: &RecurringTaskRecord,
+    writable_user_ids: Option<&[String]>,
+) -> Vec<String> {
+    if task.rotation_mode == "unassigned" {
+        return Vec::new();
+    }
+    let Some(writers) = writable_user_ids else {
+        if task.pool_mode == "exclude" {
+            return Vec::new();
+        }
+        return task.assignees.clone();
+    };
+    let writable_set: BTreeSet<&str> = writers.iter().map(String::as_str).collect();
+    if task.pool_mode == "exclude" {
+        let excluded: BTreeSet<&str> = task.assignees.iter().map(String::as_str).collect();
+        return writable_set
+            .into_iter()
+            .filter(|id| !excluded.contains(*id))
+            .map(str::to_owned)
+            .collect();
+    }
+    if task.assignees.is_empty() {
+        return writable_set.into_iter().map(str::to_owned).collect();
+    }
+    task.assignees
+        .iter()
+        .filter(|id| writable_set.contains(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn resolve_assignees(
+    task: &RecurringTaskRecord,
+    completed_count: u64,
+    writable_user_ids: Option<&[String]>,
+) -> (Option<String>, Option<String>) {
+    let pool = resolve_eligible_assignees(task, writable_user_ids);
+    if task.rotation_mode == "unassigned" || pool.is_empty() {
+        return (None, None);
+    }
+    let rotate_after = task.rotate_after.max(1);
+    if task.rotation_mode == "rotate" {
+        if !task.completions.is_empty() {
+            let mut queue = pool;
+            let mut streak: u64 = 0;
+            for completion in &task.completions {
+                if let Some(pos) = queue.iter().position(|id| id == &completion.completed_by)
+                    && pos > 0
+                {
+                    let actor = queue.remove(pos);
+                    queue.push(actor);
+                } else {
+                    streak += 1;
+                    if streak >= rotate_after {
+                        let head = queue.remove(0);
+                        queue.push(head);
+                        streak = 0;
+                    }
+                }
+            }
+            let current = queue.first().cloned();
+            let next = if streak + 1 < rotate_after {
+                current.clone()
+            } else {
+                queue.get(1).or_else(|| queue.first()).cloned()
+            };
+            return (current, next);
+        }
+        let len = pool.len() as u64;
+        let slot = completed_count / rotate_after;
+        let next_slot = (completed_count + 1) / rotate_after;
+        let current = usize::try_from(slot % len)
+            .ok()
+            .and_then(|i| pool.get(i))
+            .cloned();
+        let next = usize::try_from(next_slot % len)
+            .ok()
+            .and_then(|i| pool.get(i))
+            .cloned();
+        return (current, next);
+    }
+    let len = pool.len() as u64;
+    let slot = completed_count / rotate_after;
+    let next_slot = (completed_count + 1) / rotate_after;
+    let pick = |target_slot: u64| -> Option<String> {
+        let key = format!("{}:{}:{target_slot}", task.id, task.rotation_seed);
+        let hash = u64::from(deterministic_hash(&key));
+        usize::try_from(hash % len)
+            .ok()
+            .and_then(|i| pool.get(i))
+            .cloned()
+    };
+    (pick(slot), pick(next_slot))
+}
+
+fn next_due_ms(schedule: &Schedule, anchor_ms: i64, after_ms: i64) -> Option<i64> {
+    next_occurrence(schedule, anchor_ms, after_ms).ok()?
+}
+
+#[must_use]
+pub fn evaluate_recurring_task(
+    task: &RecurringTaskRecord,
+    now_ms: i64,
+    writable_user_ids: Option<&[String]>,
+) -> RecurringTaskEvaluation {
+    const MINUTE_MS: i64 = 60_000;
+    let last_completion = task.completions.last();
+    let completed_count = last_completion.map_or(0, |entry| entry.count);
+    let next_count = completed_count + 1;
+    let (assignee, next_assignee) = resolve_assignees(task, completed_count, writable_user_ids);
+    let last_completed_by = last_completion.map(|entry| entry.completed_by.clone());
+    let last_completed_at = last_completion.map_or_default(|entry| entry.completed_at.clone());
+
+    let (status, due_at_ms, trigger_due_at_ms) = if task.schedule_mode == "after_completion" {
+        match last_completion {
+            None => ("due", None, Some(task.created_at_ms)),
+            Some(last) => {
+                let due = next_due_ms(&task.schedule, last.completed_at_ms, last.completed_at_ms);
+                match due {
+                    None => ("done", None, None),
+                    Some(ms) if now_ms < ms => ("done", Some(ms), Some(ms)),
+                    Some(ms) => {
+                        let status = if now_ms - ms >= MINUTE_MS {
+                            "overdue"
+                        } else {
+                            "due"
+                        };
+                        (status, Some(ms), Some(ms))
+                    }
+                }
+            }
+        }
+    } else {
+        let anchor_ms = task.created_at_ms;
+        match last_completion {
+            None => {
+                let due = next_due_ms(&task.schedule, anchor_ms, anchor_ms);
+                match due {
+                    None => ("due", None, None),
+                    Some(ms) if now_ms < ms => ("upcoming", Some(ms), Some(ms)),
+                    Some(ms) => {
+                        let status = if now_ms - ms >= MINUTE_MS {
+                            "overdue"
+                        } else {
+                            "due"
+                        };
+                        (status, Some(ms), Some(ms))
+                    }
+                }
+            }
+            Some(last) => {
+                let baseline_ms = last
+                    .completed_at_ms
+                    .max(last.scheduled_for_ms.unwrap_or(last.completed_at_ms));
+                let due = next_due_ms(&task.schedule, anchor_ms, baseline_ms);
+                match due {
+                    None => ("done", None, None),
+                    Some(ms) if now_ms < ms => ("done", Some(ms), Some(ms)),
+                    Some(ms) => {
+                        let status = if now_ms - ms >= MINUTE_MS {
+                            "overdue"
+                        } else {
+                            "due"
+                        };
+                        (status, Some(ms), Some(ms))
+                    }
+                }
+            }
+        }
+    };
+
+    let due_at = due_at_ms.map_or_default(format_utc_millis);
+
+    RecurringTaskEvaluation {
+        task_id: task.id.clone(),
+        block_id: task.block_id.clone(),
+        title: task.title.clone(),
+        status,
+        assignee,
+        next_assignee,
+        due_at_ms,
+        due_at,
+        trigger_due_at_ms,
+        completed_count,
+        next_count,
+        last_completed_by,
+        last_completed_at,
+        schedule_mode: task.schedule_mode.clone(),
+        rotation_mode: task.rotation_mode.clone(),
+        rotate_after: task.rotate_after,
+    }
+}
+
+#[must_use]
+pub fn serialize_recurring_schedule(schedule: &Schedule) -> Value {
+    if let Some(minutes) = schedule.every_minutes {
+        return serde_json::json!({ "every_minutes": minutes });
+    }
+    let cron = schedule
+        .cron
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("0 9 * * 1,4");
+    let zone = schedule
+        .time_zone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UTC");
+    serde_json::json!({
+        "cron": cron,
+        "time_zone": zone,
+    })
+}
+
+#[must_use]
+pub fn format_recurring_history(completions: &[RecurringCompletionRecord]) -> Value {
+    let start = completions.len().saturating_sub(MAX_MEMBERS);
+    Value::Array(
+        completions[start..]
+            .iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "id": entry.id,
+                    "count": entry.count,
+                    "completed_by": entry.completed_by,
+                    "completed_at": entry.completed_at,
+                    "scheduled_for": entry.scheduled_for.clone().unwrap_or_default(),
+                    "conflict_count": entry.conflict_count,
+                })
+            })
+            .collect(),
+    )
+}
+
+#[must_use]
+pub fn recurring_task_crdt_field(field: &str) -> Option<&'static str> {
+    match field {
+        "title" => Some("title"),
+        "schedule" => Some("schedule"),
+        "schedule_mode" => Some("scheduleMode"),
+        "rotation_mode" => Some("rotationMode"),
+        "pool_mode" => Some("poolMode"),
+        "assignees" => Some("assignees"),
+        "rotate_after" => Some("rotateAfter"),
+        _ => None,
+    }
+}
+
+fn validate_recurring_title(value: &Value) -> Result<String, String> {
+    let Some(raw) = value.as_str() else {
+        return Err("task 'title' must be text".to_owned());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("task 'title' cannot be blank".to_owned());
+    }
+    if trimmed.chars().count() > MAX_RECURRING_TITLE_CHARS {
+        return Err(format!(
+            "task 'title' cannot exceed {MAX_RECURRING_TITLE_CHARS} characters"
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_recurring_schedule_value(value: &Value) -> Result<Value, String> {
+    let schedule = match value {
+        Value::String(raw) => {
+            let cron = raw.trim();
+            if cron.is_empty() {
+                return Err("task 'schedule' cron cannot be blank".to_owned());
+            }
+            Schedule {
+                cron: Some(cron.to_owned()),
+                time_zone: Some("UTC".to_owned()),
+                ..Schedule::default()
+            }
+        }
+        Value::Object(map) => {
+            for key in map.keys() {
+                if !matches!(key.as_str(), "every_minutes" | "cron" | "time_zone") {
+                    return Err(format!(
+                        "task 'schedule' has no field '{key}' (use every_minutes or cron + time_zone)"
+                    ));
+                }
+            }
+            if let Some(raw_minutes) = map.get("every_minutes") {
+                if map.contains_key("cron") || map.contains_key("time_zone") {
+                    return Err(
+                        "task 'schedule' cannot combine every_minutes with cron or time_zone"
+                            .to_owned(),
+                    );
+                }
+                let minutes = raw_minutes
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| (1..=MAX_SCHEDULE_MINUTES).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "task 'schedule.every_minutes' must be a whole number from 1 to {MAX_SCHEDULE_MINUTES}"
+                        )
+                    })?;
+                Schedule::every(minutes)
+            } else if let Some(raw_cron) = map.get("cron") {
+                let cron = raw_cron
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "task 'schedule.cron' must be non-empty text".to_owned())?;
+                let zone = match map.get("time_zone") {
+                    None | Some(Value::Null) => "UTC",
+                    Some(Value::String(z)) => {
+                        let trimmed = z.trim();
+                        if trimmed.is_empty() { "UTC" } else { trimmed }
+                    }
+                    Some(_) => {
+                        return Err("task 'schedule.time_zone' must be text".to_owned());
+                    }
+                };
+                Schedule {
+                    cron: Some(cron.to_owned()),
+                    time_zone: Some(zone.to_owned()),
+                    ..Schedule::default()
+                }
+            } else {
+                return Err("task 'schedule' needs either 'every_minutes' or 'cron'".to_owned());
+            }
+        }
+        _ => {
+            return Err(
+                "task 'schedule' must be a cron string or object ({ every_minutes } or { cron, time_zone? })"
+                    .to_owned(),
+            );
+        }
+    };
+    schedule
+        .rule()
+        .map_err(|err| format!("invalid task schedule: {err}"))?;
+    Ok(serialize_recurring_schedule(&schedule))
+}
+
+fn validate_recurring_schedule_mode(value: &Value) -> Result<String, String> {
+    match value.as_str().map(str::trim) {
+        Some("fixed") => Ok("fixed".to_owned()),
+        Some("after_completion") => Ok("after_completion".to_owned()),
+        _ => Err("task 'schedule_mode' must be 'fixed' or 'after_completion'".to_owned()),
+    }
+}
+
+fn validate_recurring_rotation_mode(value: &Value) -> Result<String, String> {
+    match value.as_str().map(str::trim) {
+        Some("unassigned") => Ok("unassigned".to_owned()),
+        Some("rotate") => Ok("rotate".to_owned()),
+        Some("random") => Ok("random".to_owned()),
+        _ => Err("task 'rotation_mode' must be 'unassigned', 'rotate', or 'random'".to_owned()),
+    }
+}
+
+fn validate_recurring_pool_mode(value: &Value) -> Result<String, String> {
+    match value.as_str().map(str::trim) {
+        Some("include") => Ok("include".to_owned()),
+        Some("exclude") => Ok("exclude".to_owned()),
+        _ => Err("task 'pool_mode' must be 'include' or 'exclude'".to_owned()),
+    }
+}
+
+fn validate_recurring_rotate_after(value: &Value) -> Result<u64, String> {
+    let raw = value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|n| u64::try_from(n).ok()))
+        .ok_or_else(|| {
+            format!("task 'rotate_after' must be a whole number from 1 to {MAX_ROTATE_AFTER}")
+        })?;
+    if !(1..=MAX_ROTATE_AFTER).contains(&raw) {
+        return Err(format!(
+            "task 'rotate_after' must be between 1 and {MAX_ROTATE_AFTER}"
+        ));
+    }
+    Ok(raw)
+}
+
+fn validate_recurring_user_id(value: &Value) -> Result<String, String> {
+    let Some(raw) = value.as_str() else {
+        return Err("task assignee must be a user id".to_owned());
+    };
+    normalize_uuid(raw).ok_or_else(|| format!("'{raw}' is not a valid user id"))
+}
+
+fn validate_recurring_assignees(value: &Value) -> Result<Vec<String>, String> {
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Null => &[],
+        _ => return Err("task 'assignees' must be a list of user ids".to_owned()),
+    };
+    if items.len() > MAX_RECURRING_ASSIGNEES {
+        return Err(format!(
+            "task 'assignees' cannot hold more than {MAX_RECURRING_ASSIGNEES} users"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let uid = validate_recurring_user_id(item)?;
+        if seen.insert(uid.clone()) {
+            out.push(uid);
+        }
+    }
+    Ok(out)
+}
+
+pub fn validate_recurring_task_field_write(
+    field: &str,
+    value: &Value,
+    current: Option<&Value>,
+    append: bool,
+) -> Result<(&'static str, Value), String> {
+    if !RECURRING_TASK_WRITABLE_FIELDS.contains(&field) {
+        return Err(format!("'{field}' is read-only and cannot be written"));
+    }
+    if append && field != "assignees" {
+        return Err(format!("'{field}' is set, not added to"));
+    }
+    match field {
+        "title" => Ok(("title", Value::String(validate_recurring_title(value)?))),
+        "schedule" => Ok(("schedule", validate_recurring_schedule_value(value)?)),
+        "schedule_mode" => Ok((
+            "scheduleMode",
+            Value::String(validate_recurring_schedule_mode(value)?),
+        )),
+        "rotation_mode" => Ok((
+            "rotationMode",
+            Value::String(validate_recurring_rotation_mode(value)?),
+        )),
+        "pool_mode" => Ok((
+            "poolMode",
+            Value::String(validate_recurring_pool_mode(value)?),
+        )),
+        "rotate_after" => Ok((
+            "rotateAfter",
+            Value::from(validate_recurring_rotate_after(value)?),
+        )),
+        "assignees" => {
+            if append {
+                let mut list = match current {
+                    Some(Value::Array(existing)) => existing
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(normalize_uuid)
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                let uid = validate_recurring_user_id(value)?;
+                if !list.contains(&uid) {
+                    if list.len() >= MAX_RECURRING_ASSIGNEES {
+                        return Err(format!(
+                            "task 'assignees' cannot hold more than {MAX_RECURRING_ASSIGNEES} users"
+                        ));
+                    }
+                    list.push(uid);
+                }
+                Ok((
+                    "assignees",
+                    Value::Array(list.into_iter().map(Value::String).collect()),
+                ))
+            } else {
+                let list = validate_recurring_assignees(value)?;
+                Ok((
+                    "assignees",
+                    Value::Array(list.into_iter().map(Value::String).collect()),
+                ))
+            }
+        }
+        _ => Err(format!("'{field}' is read-only and cannot be written")),
+    }
+}
+
+pub fn validate_recurring_task_append(value: &Value) -> Result<Value, String> {
+    let default_schedule = serde_json::json!({ "every_minutes": 1_440 });
+    match value {
+        Value::String(_) => {
+            let title = validate_recurring_title(value)?;
+            Ok(serde_json::json!({
+                "title": title,
+                "schedule": default_schedule,
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "poolMode": "include",
+                "assignees": [],
+                "rotateAfter": 1,
+            }))
+        }
+        Value::Object(map) => {
+            let mut title: Option<String> = None;
+            let mut schedule: Option<Value> = None;
+            let mut schedule_mode: Option<String> = None;
+            let mut rotation_mode: Option<String> = None;
+            let mut pool_mode: Option<String> = None;
+            let mut assignees: Option<Vec<String>> = None;
+            let mut rotate_after: Option<u64> = None;
+            for (key, field_val) in map {
+                match key.as_str() {
+                    "title" => title = Some(validate_recurring_title(field_val)?),
+                    "schedule" => {
+                        if !field_val.is_null() {
+                            schedule = Some(validate_recurring_schedule_value(field_val)?);
+                        }
+                    }
+                    "schedule_mode" | "scheduleMode" => {
+                        if !field_val.is_null() {
+                            schedule_mode = Some(validate_recurring_schedule_mode(field_val)?);
+                        }
+                    }
+                    "rotation_mode" | "rotationMode" => {
+                        if !field_val.is_null() {
+                            rotation_mode = Some(validate_recurring_rotation_mode(field_val)?);
+                        }
+                    }
+                    "pool_mode" | "poolMode" => {
+                        if !field_val.is_null() {
+                            pool_mode = Some(validate_recurring_pool_mode(field_val)?);
+                        }
+                    }
+                    "assignees" => {
+                        if !field_val.is_null() {
+                            assignees = Some(validate_recurring_assignees(field_val)?);
+                        }
+                    }
+                    "rotate_after" | "rotateAfter" => {
+                        if !field_val.is_null() {
+                            rotate_after = Some(validate_recurring_rotate_after(field_val)?);
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "a recurring task write has no field '{other}' (expected title and optional schedule, schedule_mode, rotation_mode, pool_mode, assignees, rotate_after)"
+                        ));
+                    }
+                }
+            }
+            let Some(title) = title else {
+                return Err("a recurring task write requires a 'title' text field".to_owned());
+            };
+            let assignees = assignees.unwrap_or_default();
+            let rotation_mode = rotation_mode.unwrap_or_else(|| {
+                if assignees.is_empty() {
+                    "unassigned".to_owned()
+                } else {
+                    "rotate".to_owned()
+                }
+            });
+            Ok(serde_json::json!({
+                "title": title,
+                "schedule": schedule.unwrap_or(default_schedule),
+                "scheduleMode": schedule_mode.unwrap_or_else(|| "fixed".to_owned()),
+                "rotationMode": rotation_mode,
+                "poolMode": pool_mode.unwrap_or_else(|| "include".to_owned()),
+                "assignees": assignees,
+                "rotateAfter": rotate_after.unwrap_or(1),
+            }))
+        }
+        _ => Err(
+            "adding a recurring task needs a title text or object ({ title, schedule?, schedule_mode?, rotation_mode?, pool_mode?, assignees?, rotate_after? })"
+                .to_owned(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn resolves_fww_earliest_timestamp_and_moves_non_scheduled_pool_completer_to_back() {
+        let task_block = json!({
+            "id": "t-1",
+            "type": "recurring_task",
+            "title": "Clean cat bowl",
+            "schedule": { "every_minutes": 4320 },
+            "scheduleMode": "after_completion",
+            "rotationMode": "rotate",
+            "poolMode": "include",
+            "assignees": ["alice", "bob", "carol"],
+            "rotateAfter": 1,
+            "rotationSeed": 7,
+            "createdAt": "2026-12-01T09:00:00.000Z"
+        });
+        let completions = vec![
+            json!({
+                "id": "c-late",
+                "type": "recurring_completion",
+                "count": 1,
+                "completedBy": "alice",
+                "completedAt": "2026-12-02T09:05:00.000Z"
+            }),
+            json!({
+                "id": "c-early",
+                "type": "recurring_completion",
+                "count": 1,
+                "completedBy": "bob",
+                "completedAt": "2026-12-02T09:01:00.000Z"
+            }),
+        ];
+        let task = parse_recurring_task_block(&task_block, "r-1", &completions).unwrap();
+        assert_eq!(task.completions.len(), 1);
+        assert_eq!(task.completions[0].completed_by, "bob");
+        assert_eq!(task.completions[0].conflict_count, 1);
+
+        let writers = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+        let early_ms = chrono::DateTime::parse_from_rfc3339("2026-12-02T09:01:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+        let eval = evaluate_recurring_task(&task, early_ms + 60_000, Some(&writers));
+        assert_eq!(eval.status, "done");
+        assert_eq!(eval.completed_count, 1);
+        assert_eq!(eval.last_completed_by.as_deref(), Some("bob"));
+        assert_eq!(eval.assignee.as_deref(), Some("alice"));
+        assert_eq!(eval.next_assignee.as_deref(), Some("carol"));
+        assert_eq!(eval.due_at_ms, Some(early_ms + 3 * 86_400_000));
+    }
+
+    #[test]
+    fn empty_pool_and_exclude_pool_respect_document_writers() {
+        let writers = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+        let exclude_task = json!({
+            "id": "t-2",
+            "type": "recurring_task",
+            "title": "Clean water fountain",
+            "schedule": { "every_minutes": 10080 },
+            "scheduleMode": "fixed",
+            "rotationMode": "rotate",
+            "poolMode": "exclude",
+            "assignees": ["bob"],
+            "rotateAfter": 2,
+            "rotationSeed": 11,
+            "createdAt": "2026-12-01T09:00:00.000Z"
+        });
+        let task = parse_recurring_task_block(&exclude_task, "r-1", &[]).unwrap();
+        let eval = evaluate_recurring_task(
+            &task,
+            chrono::DateTime::parse_from_rfc3339("2026-12-02T09:00:00.000Z")
+                .unwrap()
+                .timestamp_millis(),
+            Some(&writers),
+        );
+        assert_eq!(eval.status, "upcoming");
+        assert_eq!(eval.assignee.as_deref(), Some("alice"));
+        assert_eq!(eval.next_assignee.as_deref(), Some("alice"));
+    }
+}

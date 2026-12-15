@@ -95,6 +95,17 @@ interface WritablePageRefEntry {
   canAppend: boolean
 }
 
+const WIRE_DROP_WRITABLE_FIELDS = new Set([
+  'closed',
+  'title',
+  'schedule',
+  'schedule_mode',
+  'rotation_mode',
+  'pool_mode',
+  'assignees',
+  'rotate_after',
+])
+
 function writablePageRefEntries(
   values: ExpressionValues | undefined,
   mode: FlowGraph['mode'],
@@ -107,7 +118,7 @@ function writablePageRefEntries(
     if (
       ev.attrs.row ||
       ev.attrs.column ||
-      (ev.attrs.field && ev.attrs.field !== 'closed')
+      (ev.attrs.field && !WIRE_DROP_WRITABLE_FIELDS.has(ev.attrs.field))
     ) {
       continue
     }

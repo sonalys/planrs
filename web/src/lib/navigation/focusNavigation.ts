@@ -23,7 +23,7 @@ import { isReadOnlyField } from './readOnlyCaret'
 export { stopScrollTracking }
 
 export const BLOCK_FIELD_SELECTOR =
-  ':is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .map-surface, .image-block-focus)'
+  ':is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .map-surface, .image-block-focus, .recurring-nav-stop:not(:disabled))'
 
 export function blockFields(sectionId: string): HTMLElement[] {
   const wrapper = document.querySelector<HTMLElement>(
@@ -172,6 +172,10 @@ export function routeFocusKeyFromTarget(
   const colEl = target.closest<HTMLElement>('[data-table-column]')
   if (colEl?.dataset.tableColumn) {
     return tryUuid(colEl.dataset.tableColumn) ?? colEl.dataset.tableColumn
+  }
+  const taskEl = target.closest<HTMLElement>('[data-task-id]')
+  if (taskEl?.dataset.taskId) {
+    return tryUuid(taskEl.dataset.taskId) ?? taskEl.dataset.taskId
   }
   const checklistRowTarget = target.closest<HTMLElement>(
     '[data-checklist-target]',

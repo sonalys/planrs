@@ -2,6 +2,7 @@ import type { DocumentId } from '@/lib/models/ids'
 import { readMapDisplayFields } from '@/lib/models/map/mapDisplay'
 import type { CommentEntryState } from '@/lib/models/page/comments'
 import type { PollOptionState } from '@/lib/models/page/poll'
+import type { RecurringTaskState } from '@/lib/models/page/recurring'
 import type {
   PageSectionEntry,
   TableSectionConfig,
@@ -60,6 +61,7 @@ interface PageBlockClipboardDeps {
   mapConfigFor?: (sectionId: string) => MapClipboardConfig
   pollOptionsFor: (sectionId: string) => readonly PollOptionState[]
   commentsFor: (sectionId: string) => readonly CommentEntryState[]
+  recurringTasksFor?: (sectionId: string) => readonly RecurringTaskState[]
   resolveView: (view: ViewBlockConfig) => ViewTarget
   blobUrl: (id: DocumentId) => string
   getReadQueuedImage: () =>
@@ -323,6 +325,36 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
                     })),
                   }
                 : {}),
+            })),
+          },
+        })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'recurring') {
+        if (!part.whole) continue
+        blocks.push({
+          type: 'recurring',
+          recurring: {
+            config: section.recurring ?? {},
+            tasks: (deps.recurringTasksFor?.(section.id) ?? []).map((task) => ({
+              title: task.title,
+              schedule: { ...task.schedule },
+              scheduleMode: task.scheduleMode,
+              rotationMode: task.rotationMode,
+              ...(task.poolMode === 'exclude' ? { poolMode: task.poolMode } : {}),
+              assignees: [...task.assignees],
+              rotateAfter: task.rotateAfter,
+              rotationSeed: task.rotationSeed,
+              createdAt: task.createdAt,
+              completions: task.completions.map((completion) => ({
+                count: completion.count,
+                completedBy: completion.completedBy,
+                completedAt: completion.completedAt,
+                ...(completion.scheduledFor
+                  ? { scheduledFor: completion.scheduledFor }
+                  : {}),
+              })),
             })),
           },
         })

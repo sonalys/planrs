@@ -46,6 +46,21 @@ import {
   type PollClipboardConfig,
   parsePollConfig,
 } from '@/lib/models/page/poll'
+import {
+  parseAssignees,
+  parsePoolMode,
+  parseRecurringConfig,
+  parseRecurringSchedule,
+  parseRotateAfter,
+  parseRotationMode,
+  parseScheduleMode,
+  RECURRING_COMPLETION_BLOCK_TYPE,
+  RECURRING_TASK_BLOCK_TYPE,
+  type RecurringClipboardCompletion,
+  type RecurringClipboardConfig,
+  type RecurringClipboardTask,
+  recurringScheduleSummary,
+} from '@/lib/models/page/recurring'
 import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
 import {
   type CanvasObjectId,
@@ -146,6 +161,7 @@ export type PageClipboardBlock =
   | { type: 'math'; math: MathBlockConfig }
   | { type: 'embed'; embed: EmbedBlockConfig }
   | { type: 'comments'; comments: CommentsClipboardConfig }
+  | { type: 'recurring'; recurring: RecurringClipboardConfig }
 
 interface PageClipboardPayload {
   version: typeof PAGE_CLIPBOARD_VERSION
@@ -437,6 +453,81 @@ function parseCommentsClipboard(
   return { config, entries }
 }
 
+function parseRecurringClipboard(
+  value: unknown,
+): RecurringClipboardConfig | null {
+  if (!isRecord(value) || !Array.isArray(value.tasks)) return null
+  const config =
+    value.config === undefined ? {} : parseRecurringConfig(value.config)
+  if (!config) return null
+  const tasks: RecurringClipboardTask[] = []
+  for (const raw of value.tasks) {
+    if (!isRecord(raw) || typeof raw.title !== 'string') return null
+    const title = raw.title.trim()
+    if (title === '') return null
+    const schedule = parseRecurringSchedule(raw.schedule)
+    if (!schedule) return null
+    const createdAt =
+      typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt))
+        ? raw.createdAt.trim()
+        : new Date().toISOString()
+    const completions: RecurringClipboardCompletion[] = []
+    if (Array.isArray(raw.completions)) {
+      for (const item of raw.completions) {
+        if (!isRecord(item)) continue
+        const count = item.count
+        const completedBy = tryUserId(item.completedBy)
+        const completedAt =
+          typeof item.completedAt === 'string' &&
+          !Number.isNaN(Date.parse(item.completedAt))
+            ? item.completedAt.trim()
+            : null
+        if (
+          typeof count !== 'number' ||
+          !Number.isInteger(count) ||
+          count < 1 ||
+          !completedBy ||
+          !completedAt
+        ) {
+          continue
+        }
+        const scheduledFor =
+          typeof item.scheduledFor === 'string' &&
+          !Number.isNaN(Date.parse(item.scheduledFor))
+            ? item.scheduledFor.trim()
+            : undefined
+        completions.push({
+          count,
+          completedBy,
+          completedAt,
+          ...(scheduledFor ? { scheduledFor } : {}),
+        })
+      }
+    }
+    const rotationSeed =
+      typeof raw.rotationSeed === 'number' &&
+      Number.isInteger(raw.rotationSeed) &&
+      raw.rotationSeed >= 0
+        ? raw.rotationSeed
+        : 0
+    tasks.push({
+      title,
+      schedule,
+      scheduleMode: parseScheduleMode(raw.scheduleMode),
+      rotationMode: parseRotationMode(raw.rotationMode),
+      ...(raw.poolMode === 'exclude'
+        ? { poolMode: parsePoolMode(raw.poolMode) }
+        : {}),
+      assignees: parseAssignees(raw.assignees),
+      rotateAfter: parseRotateAfter(raw.rotateAfter),
+      rotationSeed,
+      createdAt,
+      completions,
+    })
+  }
+  return { config, tasks }
+}
+
 const DROPPED = Symbol('dropped')
 
 function parseBlock(
@@ -501,6 +592,10 @@ function parseBlock(
   if (value.type === 'comments') {
     const comments = parseCommentsClipboard(value.comments)
     return comments ? { type: 'comments', comments } : DROPPED
+  }
+  if (value.type === 'recurring') {
+    const recurring = parseRecurringClipboard(value.recurring)
+    return recurring ? { type: 'recurring', recurring } : DROPPED
   }
   return null
 }
@@ -603,6 +698,16 @@ export function pageClipboardText(
           block.comments.config.title?.trim() ?? '',
           ...block.comments.entries.map((entry) =>
             commentBodyPlainText(entry.body),
+          ),
+        ]
+          .filter((line) => line !== '')
+          .join('\n')
+      }
+      if (block.type === 'recurring') {
+        return [
+          block.recurring.config.title?.trim() ?? '',
+          ...block.recurring.tasks.map(
+            (task) => `${task.title} (${recurringScheduleSummary(task.schedule)})`,
           ),
         ]
           .filter((line) => line !== '')
@@ -831,6 +936,49 @@ export async function pageSectionsFromClipboard(
           parent: id,
         })
       })
+      continue
+    }
+    if (block.type === 'recurring') {
+      const id = tools.newSectionId()
+      sections.push({
+        id,
+        type: 'recurring',
+        recurring: { ...block.recurring.config },
+      })
+      for (const task of block.recurring.tasks) {
+        const taskId = tools.newSectionId()
+        inside.push({
+          block: {
+            id: taskId,
+            type: RECURRING_TASK_BLOCK_TYPE,
+            title: task.title,
+            schedule: { ...task.schedule },
+            scheduleMode: task.scheduleMode,
+            rotationMode: task.rotationMode,
+            ...(task.poolMode === 'exclude' ? { poolMode: task.poolMode } : {}),
+            assignees: [...task.assignees],
+            rotateAfter: task.rotateAfter,
+            rotationSeed: task.rotationSeed,
+            createdAt: task.createdAt,
+          },
+          parent: id,
+        })
+        for (const completion of task.completions) {
+          inside.push({
+            block: {
+              id: tools.newSectionId(),
+              type: RECURRING_COMPLETION_BLOCK_TYPE,
+              count: completion.count,
+              completedBy: completion.completedBy,
+              completedAt: completion.completedAt,
+              ...(completion.scheduledFor
+                ? { scheduledFor: completion.scheduledFor }
+                : {}),
+            },
+            parent: taskId,
+          })
+        }
+      }
       continue
     }
     if (block.type === 'canvas') {

@@ -15,8 +15,8 @@ use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
 use crate::engine;
 use crate::model::{
     Automation, COMMENT_WRITABLE_FIELDS, ConditionExpr, ENTRY_FIELDS, Handle, Location,
-    MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, Part, Rule, RuleAction, RuleFunction,
-    Slot, Target, Trigger,
+    MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, Part, RECURRING_TASK_WRITABLE_FIELDS,
+    Rule, RuleAction, RuleFunction, Slot, Target, Trigger,
 };
 
 use super::{action_documents, documents, env_of, targets, trigger};
@@ -517,6 +517,239 @@ impl Checking<'_> {
                                     continue;
                                 };
                                 (target_name, vec![slot.location()], slot.ty(), true, true)
+                            } else if let Some(list) = self.automation.context.get(&target_name)
+                                && list.is_recurring_in_page()
+                                && let Some(members_loc) = list.members_location()
+                            {
+                                if !append {
+                                    self.problems.push(owner.problem(
+                                        part,
+                                        format!(
+                                            "cannot replace {target_name} wholesale: use Add item (append) to add a recurring task"
+                                        ),
+                                    ));
+                                    self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    continue;
+                                }
+                                let value_ty = self.document(
+                                    (owner, part),
+                                    value,
+                                    (scope, item, &env),
+                                    None,
+                                    false,
+                                );
+                                match &value_ty {
+                                    Type::String | Type::Any | Type::Dict => {}
+                                    Type::Record { fields } => {
+                                        if let Some(title_ty) = fields.get("title") {
+                                            if !matches!(title_ty, Type::String | Type::Any) {
+                                                self.problems.push(owner.problem(
+                                                    part,
+                                                    format!(
+                                                        "recurring task 'title' must be text, not {}",
+                                                        title_ty.name()
+                                                    ),
+                                                ));
+                                            }
+                                        } else {
+                                            self.problems.push(owner.problem(
+                                                part,
+                                                "a recurring task object needs a 'title' text field",
+                                            ));
+                                        }
+                                        if let Some(sched_ty) = fields.get("schedule")
+                                            && !matches!(
+                                                sched_ty,
+                                                Type::Dict
+                                                    | Type::Record { .. }
+                                                    | Type::String
+                                                    | Type::Nothing
+                                                    | Type::Any
+                                            )
+                                        {
+                                            self.problems.push(owner.problem(
+                                                part,
+                                                format!(
+                                                    "recurring task 'schedule' must be a cron string or schedule object, not {}",
+                                                    sched_ty.name()
+                                                ),
+                                            ));
+                                        }
+                                        for str_key in
+                                            ["schedule_mode", "rotation_mode", "pool_mode"]
+                                        {
+                                            if let Some(ft) = fields.get(str_key)
+                                                && !matches!(
+                                                    ft,
+                                                    Type::String | Type::Nothing | Type::Any
+                                                )
+                                            {
+                                                self.problems.push(owner.problem(
+                                                    part,
+                                                    format!(
+                                                        "recurring task '{str_key}' must be text, not {}",
+                                                        ft.name()
+                                                    ),
+                                                ));
+                                            }
+                                        }
+                                        if let Some(assignees_ty) = fields.get("assignees") {
+                                            let valid = match assignees_ty {
+                                                Type::Nothing | Type::Any => true,
+                                                Type::List { item } => {
+                                                    item.as_ref().is_none_or(|inner| {
+                                                        matches!(
+                                                            inner.as_ref(),
+                                                            Type::User | Type::String | Type::Any
+                                                        )
+                                                    })
+                                                }
+                                                _ => false,
+                                            };
+                                            if !valid {
+                                                self.problems.push(owner.problem(
+                                                    part,
+                                                    format!(
+                                                        "recurring task 'assignees' must be a list of users, not {}",
+                                                        assignees_ty.name()
+                                                    ),
+                                                ));
+                                            }
+                                        }
+                                        if let Some(rot_ty) = fields.get("rotate_after")
+                                            && !matches!(
+                                                rot_ty,
+                                                Type::Integer
+                                                    | Type::Float
+                                                    | Type::Nothing
+                                                    | Type::Any
+                                            )
+                                        {
+                                            self.problems.push(owner.problem(
+                                                part,
+                                                format!(
+                                                    "recurring task 'rotate_after' must be a whole number, not {}",
+                                                    rot_ty.name()
+                                                ),
+                                            ));
+                                        }
+                                        for key in fields.keys() {
+                                            if !RECURRING_TASK_WRITABLE_FIELDS
+                                                .contains(&key.as_str())
+                                            {
+                                                self.problems.push(owner.problem(
+                                                    part,
+                                                    format!(
+                                                        "a recurring task write has no field '{key}' (expected title and optional schedule, schedule_mode, rotation_mode, pool_mode, assignees, rotate_after)"
+                                                    ),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    other => {
+                                        self.problems.push(owner.problem(
+                                            part,
+                                            format!(
+                                                "adding a task to {target_name} needs text or {{ title, schedule?, schedule_mode?, rotation_mode?, pool_mode?, assignees?, rotate_after? }}, not {}",
+                                                other.name()
+                                            ),
+                                        ));
+                                    }
+                                }
+                                written.push(Written {
+                                    action: at,
+                                    location: members_loc,
+                                    sets: false,
+                                    resolved: true,
+                                    name: target_name,
+                                    origin_fn: owner.origin_fn(),
+                                });
+                                continue;
+                            } else if let Some(handle) = self.automation.context.get(&target_name)
+                                && handle.is_recurring_task_in_page()
+                            {
+                                self.problems.push(owner.problem(
+                                    part,
+                                    format!(
+                                        "writes {target_name}, which holds several values: write one of its writable fields"
+                                    ),
+                                ));
+                                self.document(
+                                    (owner, part),
+                                    value,
+                                    (scope, item, &env),
+                                    None,
+                                    false,
+                                );
+                                continue;
+                            } else if let Some(handle) = self.automation.context.get(&target_name)
+                                && handle.is_recurring_task_field_in_page()
+                            {
+                                if !handle.is_writable_recurring_task_field() {
+                                    self.problems.push(owner.problem(
+                                        part,
+                                        format!("{target_name} is read-only and cannot be written"),
+                                    ));
+                                    self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    continue;
+                                }
+                                let Some(slot) = self.automation.slot_at(&target_name) else {
+                                    continue;
+                                };
+                                if slot.name.trim() == "schedule" {
+                                    if append {
+                                        self.problems
+                                            .push(owner.problem(part, block_append(&target_name)));
+                                    }
+                                    let value_ty = self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    if !matches!(
+                                        value_ty,
+                                        Type::Dict | Type::Record { .. } | Type::String | Type::Any
+                                    ) {
+                                        self.problems.push(owner.problem(
+                                            part,
+                                            format!(
+                                                "{target_name} needs a cron string or schedule object, not {}",
+                                                value_ty.name()
+                                            ),
+                                        ));
+                                    }
+                                    written.push(Written {
+                                        action: at,
+                                        location: slot.location(),
+                                        sets: !append,
+                                        resolved: true,
+                                        name: target_name,
+                                        origin_fn: owner.origin_fn(),
+                                    });
+                                    continue;
+                                }
+                                let is_scalar = slot.name.trim() != "assignees";
+                                (
+                                    target_name,
+                                    vec![slot.location()],
+                                    slot.ty(),
+                                    is_scalar,
+                                    true,
+                                )
                             } else {
                                 match self.target(target) {
                                     Ok((name, slot, resolved)) => {
@@ -588,6 +821,62 @@ impl Checking<'_> {
                                 );
                                 continue;
                             }
+                            if list.is_recurring_in_page() {
+                                if !RECURRING_TASK_WRITABLE_FIELDS.contains(&key.as_str()) {
+                                    self.problems.push(owner.problem(
+                                        part,
+                                        format!(
+                                            "{item_name}.{key} is read-only (only title, schedule, schedule_mode, rotation_mode, pool_mode, assignees, rotate_after can be set)"
+                                        ),
+                                    ));
+                                    self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    continue;
+                                }
+                                if key == "schedule" {
+                                    let target_label = format!("{item_name}.{key}");
+                                    if append {
+                                        self.problems
+                                            .push(owner.problem(part, block_append(&target_label)));
+                                    }
+                                    let value_ty = self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    if !matches!(
+                                        value_ty,
+                                        Type::Dict | Type::Record { .. } | Type::String | Type::Any
+                                    ) {
+                                        self.problems.push(owner.problem(
+                                            part,
+                                            format!(
+                                                "{target_label} needs a cron string or schedule object, not {}",
+                                                value_ty.name()
+                                            ),
+                                        ));
+                                    }
+                                    let origin_fn = owner.origin_fn();
+                                    for loc in locations {
+                                        written.push(Written {
+                                            action: at,
+                                            location: loc,
+                                            sets: !append,
+                                            resolved: true,
+                                            name: target_label.clone(),
+                                            origin_fn: origin_fn.clone(),
+                                        });
+                                    }
+                                    continue;
+                                }
+                            }
                             let ty = match list.ty() {
                                 Type::List { item: Some(record) } => match *record {
                                     Type::Record { fields } => {
@@ -609,7 +898,10 @@ impl Checking<'_> {
                                         !slot.typed
                                             && (ENTRY_FIELDS.contains(&slot.name.trim())
                                                 || COMMENT_WRITABLE_FIELDS
-                                                    .contains(&slot.name.trim()))
+                                                    .contains(&slot.name.trim())
+                                                || (RECURRING_TASK_WRITABLE_FIELDS
+                                                    .contains(&slot.name.trim())
+                                                    && slot.name.trim() != "assignees"))
                                     })
                             );
                             (format!("{item_name}.{key}"), locations, ty, is_entry, true)
@@ -1253,7 +1545,7 @@ pub(crate) fn check_rules(
             } else if !scope.plugin_triggers.is_empty() {
                 "a plugin trigger"
             } else {
-                "a poll deadline"
+                "a scheduled block trigger"
             };
             checking.problems.push(Problem::in_rule(
                 index,

@@ -1,0 +1,820 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import type {
+    SchedulePreview,
+    ScheduleTrigger,
+  } from "@/lib/models/automations/automations";
+  import type { SectionId, UserId } from "@/lib/models/ids";
+  import {
+    evaluateRecurringTask,
+    fallbackNextOccurrence,
+    formatCompletionFull,
+    formatCompletionRelative,
+    formatDueDateTime,
+    formatRelativeDue,
+    type RecurringTaskEvaluation,
+    type RecurringTaskInput,
+    type RecurringTaskState,
+    recurringScheduleSummary,
+    type ScheduleNextOccurrenceFn,
+    sortEvaluatedRecurringTasks,
+  } from "@/lib/models/page/recurring";
+  import type { UserDirectoryEntry } from "@/lib/models/types";
+  import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
+  import { memberDisplayName } from "@/lib/models/workspace/users";
+  import { avatarColor } from "@/lib/utils/avatar";
+  import RecurringTaskForm from "./RecurringTaskForm.svelte";
+
+  interface Props {
+    tasks: readonly RecurringTaskState[];
+    canWrite?: boolean;
+    currentUserId?: UserId | null;
+    users?: readonly UserDirectoryEntry[];
+    writableUserIds?: readonly UserId[] | null;
+    nextOccurrence?: ScheduleNextOccurrenceFn;
+    previewSchedule?: (trigger: ScheduleTrigger) => SchedulePreview;
+    onAddTask?: (input: RecurringTaskInput) => unknown;
+    onUpdateTask?: (taskId: SectionId, input: RecurringTaskInput) => unknown;
+    onRemoveTask?: (taskId: SectionId) => unknown;
+    onCompleteTask?: (taskId: SectionId) => unknown;
+    onUndoCompletion?: (
+      taskId: SectionId,
+      completionId: SectionId,
+    ) => unknown;
+    onOpenUser?: (userId: UserId) => void;
+    onNavigate?: (direction: -1 | 1, axis: ArrowAxis) => void;
+  }
+
+  let {
+    tasks,
+    canWrite = false,
+    currentUserId = null,
+    users = [],
+    writableUserIds = null,
+    nextOccurrence = fallbackNextOccurrence,
+    previewSchedule,
+    onAddTask,
+    onUpdateTask,
+    onRemoveTask,
+    onCompleteTask,
+    onUndoCompletion,
+    onOpenUser,
+    onNavigate,
+  }: Props = $props();
+
+  const uid = $props.id();
+
+  let now = $state(Date.now());
+  let rootEl = $state<HTMLElement | null>(null);
+  let addBtnEl = $state<HTMLButtonElement | null>(null);
+
+  let addingTask = $state(false);
+  let editingTaskId = $state<SectionId | null>(null);
+  let expandedTaskId = $state<SectionId | null>(null);
+  let announcement = $state("");
+
+  const userById = $derived(new Map(users.map((entry) => [entry.id, entry])));
+
+  interface EvaluatedTaskRow {
+    task: RecurringTaskState;
+    evaluation: RecurringTaskEvaluation;
+  }
+
+  const evaluatedRows = $derived.by<EvaluatedTaskRow[]>(() =>
+    tasks.map((task) => ({
+      task,
+      evaluation: evaluateRecurringTask(
+        task,
+        now,
+        nextOccurrence,
+        writableUserIds,
+      ),
+    })),
+  );
+
+  const visibleRows = $derived.by<EvaluatedTaskRow[]>(() =>
+    editingTaskId !== null
+      ? evaluatedRows
+      : sortEvaluatedRecurringTasks(evaluatedRows, currentUserId, now),
+  );
+
+  const editingTask = $derived(
+    editingTaskId
+      ? (tasks.find((task) => task.id === editingTaskId) ?? null)
+      : null,
+  );
+
+  const columnCount = $derived(canWrite ? 5 : 4);
+
+  $effect(() => {
+    if (!canWrite) {
+      addingTask = false;
+      editingTaskId = null;
+    }
+  });
+
+  $effect(() => {
+    void now;
+    let soonestDelay = 60_000;
+    const currentNow = Date.now();
+    for (const row of evaluatedRows) {
+      const due = row.evaluation.dueAtMs;
+      if (due !== null && due > currentNow) {
+        const remaining = due - currentNow;
+        if (remaining < soonestDelay) {
+          soonestDelay = Math.max(1_000, remaining);
+        }
+      }
+    }
+    const timer = setTimeout(() => {
+      now = Date.now();
+    }, soonestDelay);
+    return () => clearTimeout(timer);
+  });
+
+  function resolveMember(userId: UserId): {
+    id: UserId;
+    name: string;
+    avatarUrl: string | null;
+  } {
+    const user = userById.get(userId);
+    return {
+      id: userId,
+      name:
+        (user ? memberDisplayName(user) || user.username : "") ||
+        `Member ${userId.slice(0, 6)}`,
+      avatarUrl: user?.avatar_url ?? null,
+    };
+  }
+
+  function visibleNavRows(): HTMLElement[][] {
+    if (!rootEl) return [];
+    const rows: HTMLElement[][] = [];
+    const collect = (container: Element) => {
+      const stops = [
+        ...container.querySelectorAll<HTMLElement>(
+          ".recurring-nav-stop:not(:disabled)",
+        ),
+      ].filter((el) => el.getClientRects().length > 0);
+      if (stops.length > 0) rows.push(stops);
+    };
+    for (const tr of rootEl.querySelectorAll(
+      ".recurring-table > tbody > tr.recurring-row, .recurring-table > tbody > tr.recurring-empty-add-row, .recurring-ledger > tbody > tr",
+    )) {
+      collect(tr);
+    }
+    const addBtn = rootEl.querySelector<HTMLElement>(
+      ".recurring-ghost-add.recurring-nav-stop:not(:disabled)",
+    );
+    if (addBtn && addBtn.getClientRects().length > 0) {
+      rows.push([addBtn]);
+    }
+    return rows;
+  }
+
+  function focusTaskRow(taskId: SectionId): void {
+    const row = rootEl?.querySelector<HTMLElement>(
+      `tr[data-task-id="${CSS.escape(taskId)}"]`,
+    );
+    const target = row?.querySelector<HTMLElement>(
+      ".recurring-nav-stop:not(:disabled)",
+    );
+    target?.focus();
+  }
+
+  function handleStopKeydown(event: KeyboardEvent): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    const current = event.currentTarget as HTMLElement | null;
+    if (!current) return;
+    const key = event.key;
+
+    if ((key === "F2" || key === "e" || key === "E") && canWrite) {
+      const taskId = current
+        .closest<HTMLElement>("tr[data-task-id]")
+        ?.dataset.taskId as SectionId | undefined;
+      if (taskId) {
+        event.preventDefault();
+        event.stopPropagation();
+        openEditForm(taskId);
+        return;
+      }
+    }
+
+    if (
+      key !== "ArrowUp" &&
+      key !== "ArrowDown" &&
+      key !== "ArrowLeft" &&
+      key !== "ArrowRight" &&
+      key !== "Home" &&
+      key !== "End"
+    ) {
+      return;
+    }
+    const rows = visibleNavRows();
+    if (rows.length === 0) return;
+
+    let rowIndex = -1;
+    let colIndex = -1;
+    for (let r = 0; r < rows.length; r += 1) {
+      const c = rows[r]?.indexOf(current) ?? -1;
+      if (c >= 0) {
+        rowIndex = r;
+        colIndex = c;
+        break;
+      }
+    }
+    if (rowIndex < 0) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (key === "ArrowDown") {
+      const nextRow = rows[rowIndex + 1];
+      if (nextRow) {
+        nextRow[Math.min(colIndex, nextRow.length - 1)]?.focus();
+      } else {
+        onNavigate?.(1, "line");
+      }
+      return;
+    }
+    if (key === "ArrowUp") {
+      const prevRow = rows[rowIndex - 1];
+      if (prevRow) {
+        prevRow[Math.min(colIndex, prevRow.length - 1)]?.focus();
+      } else {
+        onNavigate?.(-1, "line");
+      }
+      return;
+    }
+    if (key === "ArrowRight") {
+      const flat = rows.flat();
+      const next = flat[flat.indexOf(current) + 1];
+      if (next) {
+        next.focus();
+      } else {
+        onNavigate?.(1, "character");
+      }
+      return;
+    }
+    if (key === "ArrowLeft") {
+      const flat = rows.flat();
+      const prev = flat[flat.indexOf(current) - 1];
+      if (prev) {
+        prev.focus();
+      } else {
+        onNavigate?.(-1, "character");
+      }
+      return;
+    }
+    if (key === "Home") {
+      if (colIndex > 0) {
+        rows[rowIndex]?.[0]?.focus();
+      } else {
+        rows[0]?.[0]?.focus();
+      }
+      return;
+    }
+    if (key === "End") {
+      const row = rows[rowIndex];
+      if (row && colIndex < row.length - 1) {
+        row.at(-1)?.focus();
+      } else {
+        rows.at(-1)?.at(-1)?.focus();
+      }
+    }
+  }
+
+  function openAddForm(): void {
+    if (!canWrite) return;
+    editingTaskId = null;
+    addingTask = true;
+  }
+
+  function openEditForm(taskId: SectionId): void {
+    if (!canWrite) return;
+    addingTask = false;
+    editingTaskId = editingTaskId === taskId ? null : taskId;
+  }
+
+  async function closeForm(): Promise<void> {
+    const wasAdding = addingTask;
+    const editedId = editingTaskId;
+    addingTask = false;
+    editingTaskId = null;
+    await tick();
+    if (editedId) {
+      focusTaskRow(editedId);
+    } else if (wasAdding) {
+      addBtnEl?.focus();
+    }
+  }
+
+  async function handleAddSubmit(input: RecurringTaskInput): Promise<void> {
+    await onAddTask?.(input);
+    addingTask = false;
+    announcement = `Added recurring task ${input.title}.`;
+    await tick();
+    addBtnEl?.focus();
+  }
+
+  async function handleEditSubmit(
+    taskId: SectionId,
+    input: RecurringTaskInput,
+  ): Promise<void> {
+    await onUpdateTask?.(taskId, input);
+    editingTaskId = null;
+    announcement = `Updated recurring task ${input.title}.`;
+    await tick();
+    focusTaskRow(taskId);
+  }
+
+  async function handleComplete(row: EvaluatedTaskRow): Promise<void> {
+    if (!canWrite || !onCompleteTask) return;
+    await onCompleteTask(row.task.id);
+    now = Date.now();
+    const nextAssigneeName = row.evaluation.nextAssignee
+      ? resolveMember(row.evaluation.nextAssignee).name
+      : null;
+    announcement = nextAssigneeName
+      ? `Completed ${row.task.title} (#${row.evaluation.nextCount}). Next assigned to ${nextAssigneeName}.`
+      : `Completed ${row.task.title} (#${row.evaluation.nextCount}).`;
+  }
+
+  async function handleUndo(
+    task: RecurringTaskState,
+    completionId: SectionId,
+    count: number,
+  ): Promise<void> {
+    if (!canWrite || !onUndoCompletion) return;
+    await onUndoCompletion(task.id, completionId);
+    now = Date.now();
+    announcement = `Undid completion #${count} of ${task.title}.`;
+  }
+
+  async function handleDelete(task: RecurringTaskState): Promise<void> {
+    if (!canWrite || !onRemoveTask) return;
+    if (editingTaskId === task.id) editingTaskId = null;
+    if (expandedTaskId === task.id) expandedTaskId = null;
+    await onRemoveTask(task.id);
+    announcement = `Removed recurring task ${task.title}.`;
+  }
+
+  function toggleExpanded(taskId: SectionId): void {
+    expandedTaskId = expandedTaskId === taskId ? null : taskId;
+  }
+</script>
+
+<div
+  bind:this={rootEl}
+  class="recurring-card"
+  data-readonly={!canWrite ? "true" : undefined}
+  data-editing={canWrite && (addingTask || editingTaskId !== null)
+    ? "true"
+    : undefined}
+>
+  <div
+    class="recurring-table-wrap"
+    role="region"
+    aria-label="Recurring tasks"
+  >
+    <table class="recurring-table">
+      <caption class="visually-hidden">Recurring tasks</caption>
+      <thead>
+        <tr>
+          <th scope="col" class="recurring-col-task">Task</th>
+          <th scope="col" class="recurring-col-schedule">Schedule</th>
+          <th scope="col" class="recurring-col-assignee">Assignee</th>
+          <th scope="col" class="recurring-col-status">Next due</th>
+          {#if canWrite}
+            <th scope="col" class="recurring-col-tools">
+              <span class="visually-hidden">Actions</span>
+            </th>
+          {/if}
+        </tr>
+      </thead>
+      <tbody>
+        {#if visibleRows.length === 0}
+          {#if canWrite && onAddTask && !addingTask}
+            <tr class="recurring-empty-add-row">
+              <td colspan={columnCount} class="recurring-empty-add-cell">
+                <button
+                  bind:this={addBtnEl}
+                  type="button"
+                  class="recurring-empty-add-btn recurring-nav-stop"
+                  aria-expanded={addingTask}
+                  onclick={openAddForm}
+                  onkeydown={handleStopKeydown}
+                >
+                  <Icon name="plus" size={13} />
+                  <span>Add task</span>
+                </button>
+              </td>
+            </tr>
+          {:else if !addingTask}
+            <tr class="recurring-empty-row">
+              <td colspan={columnCount} class="recurring-empty-cell">
+                No recurring tasks yet
+              </td>
+            </tr>
+          {/if}
+        {/if}
+        {#each visibleRows as row (row.task.id)}
+            {@const { task, evaluation: ev } = row}
+            {@const assignee = ev.currentAssignee
+              ? resolveMember(ev.currentAssignee)
+              : null}
+            {@const nextAssignee = ev.nextAssignee
+              ? resolveMember(ev.nextAssignee)
+              : null}
+            {@const isDoneCycle = ev.status === "done"}
+            {@const isExpanded = expandedTaskId === task.id}
+            {@const isEditingRow = editingTaskId === task.id}
+            {@const orderedHistory = isExpanded
+              ? [...task.completions].reverse()
+              : []}
+            {@const expandId = `${uid}-details-${task.id}`}
+            <tr
+              class="recurring-row"
+              class:is-expanded={isExpanded}
+              class:is-editing-task={isEditingRow}
+              data-status={ev.status}
+              data-task-id={task.id}
+            >
+              <th scope="row" class="recurring-task-cell">
+                <div class="recurring-task-main">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isDoneCycle}
+                    class="recurring-check-btn recurring-nav-stop"
+                    class:is-done={isDoneCycle}
+                    data-status={ev.status}
+                    disabled={!canWrite ||
+                      (isDoneCycle ? !ev.lastCompletion : !currentUserId)}
+                    aria-label={isDoneCycle && ev.lastCompletion
+                      ? `Uncheck ${task.title} (undo #${ev.lastCompletion.count})`
+                      : `Complete ${task.title} (#${ev.nextCount})`}
+                    title={!canWrite
+                      ? "Read-only"
+                      : isDoneCycle && ev.lastCompletion
+                        ? `Uncheck to undo #${ev.lastCompletion.count}`
+                        : `Complete #${ev.nextCount}`}
+                    onclick={() => {
+                      if (isDoneCycle && ev.lastCompletion) {
+                        void handleUndo(
+                          task,
+                          ev.lastCompletion.id,
+                          ev.lastCompletion.count,
+                        );
+                      } else {
+                        void handleComplete(row);
+                      }
+                    }}
+                    onkeydown={handleStopKeydown}
+                  >
+                    <Icon name="check" size={13} />
+                  </button>
+
+                  <button
+                    type="button"
+                    class="recurring-expand-trigger recurring-nav-stop"
+                    aria-expanded={isExpanded}
+                    aria-controls={expandId}
+                    onclick={() => toggleExpanded(task.id)}
+                    onkeydown={handleStopKeydown}
+                  >
+                    <span class="recurring-task-name">{task.title}</span>
+                    <span
+                      class="recurring-expand-chevron"
+                      class:is-open={isExpanded}
+                      aria-hidden="true"
+                    >
+                      <Icon name="chevron-right" size={12} />
+                    </span>
+                  </button>
+                </div>
+              </th>
+
+              <td class="recurring-schedule-cell">
+                <div class="recurring-cell-stack">
+                  <span class="recurring-schedule-text">
+                    {recurringScheduleSummary(task.schedule)}
+                  </span>
+                  <span class="recurring-mode-tag">
+                    {task.scheduleMode === "after_completion"
+                      ? "After completion"
+                      : "On schedule"}
+                  </span>
+                </div>
+              </td>
+
+              <td class="recurring-assignee-cell">
+                <div class="recurring-cell-stack">
+                  {#if assignee}
+                    <div class="recurring-assignee-row">
+                      <span
+                        class="recurring-avatar"
+                        aria-hidden="true"
+                        style:background={avatarColor(assignee.id)}
+                        style:color="#fff"
+                      >
+                        <MemberAvatar
+                          name={assignee.name}
+                          avatarUrl={assignee.avatarUrl}
+                        />
+                      </span>
+                      {#if onOpenUser}
+                        <button
+                          type="button"
+                          class="recurring-member-link recurring-nav-stop"
+                          onclick={() => onOpenUser(assignee.id)}
+                          onkeydown={handleStopKeydown}
+                        >
+                          {assignee.name}
+                        </button>
+                      {:else}
+                        <span class="recurring-assignee-name">
+                          {assignee.name}
+                        </span>
+                      {/if}
+                    </div>
+                    <span class="recurring-rotation-meta">
+                      {#if task.rotationMode === "random"}
+                        Random{ev.turnTotal > 1
+                          ? ` · ${ev.turnIndex}/${ev.turnTotal}`
+                          : ""}{ev.eligibleAssignees.length > 1
+                          ? ` · ${ev.eligibleAssignees.length} editors`
+                          : ""}
+                      {:else if ev.eligibleAssignees.length > 1}
+                        {#if ev.turnTotal > 1}
+                          {ev.turnIndex}/{ev.turnTotal}
+                          {#if nextAssignee && nextAssignee.id !== assignee.id}
+                            · Next: {nextAssignee.name}
+                          {/if}
+                        {:else if nextAssignee}
+                          Next: {nextAssignee.name}
+                        {/if}
+                      {:else if task.assignees.length === 0 || task.poolMode === "exclude"}
+                        All editors (1)
+                      {:else}
+                        Fixed
+                      {/if}
+                    </span>
+                    {#if isEditingRow && ev.ineligibleAssignees.length > 0}
+                      <span
+                        class="recurring-ineligible-note"
+                        title={`Skipped (no write access): ${ev.ineligibleAssignees.map((id) => resolveMember(id).name).join(", ")}`}
+                      >
+                        {ev.ineligibleAssignees.length} without write access
+                      </span>
+                    {/if}
+                  {:else if isEditingRow && task.rotationMode !== "unassigned" && ev.ineligibleAssignees.length > 0}
+                    <span
+                      class="recurring-ineligible-note"
+                      title={`Selected members lack write access: ${ev.ineligibleAssignees.map((id) => resolveMember(id).name).join(", ")}`}
+                    >
+                      No eligible editor
+                    </span>
+                  {:else if isEditingRow && task.rotationMode !== "unassigned" && task.poolMode === "exclude" && writableUserIds !== null && writableUserIds.length > 0}
+                    <span class="recurring-unassigned">
+                      All editors excluded
+                    </span>
+                  {:else if isEditingRow && task.rotationMode !== "unassigned" && writableUserIds !== null && writableUserIds.length === 0}
+                    <span class="recurring-unassigned">No page editors</span>
+                  {:else}
+                    <span class="recurring-unassigned">Unassigned</span>
+                  {/if}
+                </div>
+              </td>
+
+              <td class="recurring-status-cell">
+                <div class="recurring-cell-stack">
+                  {#if ev.status === "overdue" || ev.status === "due"}
+                    <div class="recurring-status-row">
+                      <span
+                        class="recurring-status-badge"
+                        data-status={ev.status}
+                      >
+                        {ev.status === "overdue" ? "Overdue" : "Due now"}
+                      </span>
+                      {#if ev.dueAtMs !== null}
+                        <span class="recurring-due-relative">
+                          {formatRelativeDue(ev.dueAtMs, now)}
+                        </span>
+                      {/if}
+                    </div>
+                  {:else if ev.dueAtMs !== null}
+                    <span class="recurring-due-primary">
+                      {formatRelativeDue(ev.dueAtMs, now)}
+                    </span>
+                  {/if}
+
+                  {#if ev.dueAtMs !== null}
+                    <time
+                      class="recurring-due-date"
+                      datetime={new Date(ev.dueAtMs).toISOString()}
+                    >
+                      {formatDueDateTime(
+                        ev.dueAtMs,
+                        task.schedule.time_zone,
+                        now,
+                      )}
+                    </time>
+                  {:else if task.scheduleMode === "after_completion"}
+                    <span class="recurring-due-date">
+                      Scheduled after completion
+                    </span>
+                  {/if}
+                </div>
+              </td>
+
+              {#if canWrite}
+                <td class="recurring-tools-cell">
+                  <div class="recurring-row-actions">
+                    <button
+                      type="button"
+                      class="icon-button borderless recurring-icon-btn recurring-row-action recurring-nav-stop"
+                      class:is-active={isEditingRow}
+                      aria-label={`Edit ${task.title}`}
+                      title="Edit task (F2)"
+                      onclick={() => openEditForm(task.id)}
+                      onkeydown={handleStopKeydown}
+                    >
+                      <Icon name="pencil" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-button borderless recurring-icon-btn recurring-row-action recurring-delete-btn recurring-nav-stop"
+                      aria-label={`Delete ${task.title}`}
+                      title="Delete task"
+                      onclick={() => void handleDelete(task)}
+                      onkeydown={handleStopKeydown}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </div>
+                </td>
+              {/if}
+            </tr>
+
+            {#if isExpanded}
+              <tr class="recurring-expand-row">
+                <td colspan={columnCount} class="recurring-expand-cell">
+                  <div
+                    id={expandId}
+                    class="recurring-expand-panel"
+                    role="region"
+                    aria-label={`Completion history for ${task.title}`}
+                  >
+                    {#if orderedHistory.length === 0}
+                      <p class="recurring-expand-empty">
+                        No completions recorded yet
+                      </p>
+                    {:else}
+                      <div class="recurring-ledger-wrap">
+                        <table class="recurring-ledger">
+                          <thead>
+                            <tr>
+                              <th scope="col" class="recurring-ledger-num-col">#</th>
+                              <th scope="col" class="recurring-ledger-by-col">By</th>
+                              <th scope="col" class="recurring-ledger-when-col">Completed</th>
+                              {#if canWrite && onUndoCompletion}
+                                <th scope="col" class="recurring-ledger-action-col">
+                                  <span class="visually-hidden">Action</span>
+                                </th>
+                              {/if}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {#each orderedHistory as entry (entry.id)}
+                              {@const member = resolveMember(entry.completedBy)}
+                              <tr class="recurring-ledger-row">
+                                <td class="recurring-ledger-num">#{entry.count}</td>
+                                <td class="recurring-ledger-by">
+                                  <span class="recurring-ledger-member">
+                                    <span
+                                      class="recurring-ledger-avatar"
+                                      aria-hidden="true"
+                                      style:background={avatarColor(entry.completedBy)}
+                                      style:color="#fff"
+                                    >
+                                      <MemberAvatar
+                                        name={member.name}
+                                        avatarUrl={member.avatarUrl}
+                                      />
+                                    </span>
+                                    {#if onOpenUser}
+                                      <button
+                                        type="button"
+                                        class="recurring-member-link recurring-ledger-link recurring-nav-stop"
+                                        onclick={() => onOpenUser(entry.completedBy)}
+                                        onkeydown={handleStopKeydown}
+                                      >
+                                        {member.name}
+                                      </button>
+                                    {:else}
+                                      <span class="recurring-ledger-name">
+                                        {member.name}
+                                      </span>
+                                    {/if}
+                                  </span>
+                                </td>
+                                <td class="recurring-ledger-when">
+                                  <time
+                                    class="recurring-ledger-time"
+                                    datetime={entry.completedAt}
+                                    title={formatCompletionFull(entry.completedAtMs)}
+                                  >
+                                    {formatCompletionRelative(
+                                      entry.completedAtMs,
+                                      now,
+                                    )} · {formatCompletionFull(entry.completedAtMs)}
+                                  </time>
+                                  {#if entry.conflictCount > 0}
+                                    <span
+                                      class="recurring-fww-badge"
+                                      title={`${entry.conflictCount + 1} concurrent completions recorded for #${entry.count}; earliest timestamp kept (FWW)`}
+                                    >
+                                      First recorded
+                                    </span>
+                                  {/if}
+                                </td>
+                                {#if canWrite && onUndoCompletion}
+                                  <td class="recurring-ledger-action">
+                                    {#if entry.id === ev.lastCompletion?.id}
+                                      <button
+                                        type="button"
+                                        class="recurring-undo-btn recurring-nav-stop"
+                                        aria-label={`Undo completion #${entry.count} of ${task.title}`}
+                                        onclick={() =>
+                                          void handleUndo(
+                                            task,
+                                            entry.id,
+                                            entry.count,
+                                          )}
+                                        onkeydown={handleStopKeydown}
+                                      >
+                                        <Icon name="undo" size={11} />
+                                        <span>Undo</span>
+                                      </button>
+                                    {/if}
+                                  </td>
+                                {/if}
+                              </tr>
+                            {/each}
+                          </tbody>
+                        </table>
+                      </div>
+                    {/if}
+                  </div>
+                </td>
+              </tr>
+            {/if}
+          {/each}
+      </tbody>
+    </table>
+  </div>
+
+  {#if canWrite && onAddTask && !addingTask && visibleRows.length > 0}
+    <button
+      bind:this={addBtnEl}
+      type="button"
+      class="recurring-ghost-add recurring-nav-stop"
+      aria-expanded={addingTask}
+      onclick={openAddForm}
+      onkeydown={handleStopKeydown}
+    >
+      <Icon name="plus" size={13} />
+      <span>Add task</span>
+    </button>
+  {/if}
+
+  {#if canWrite && addingTask}
+    <RecurringTaskForm
+      {users}
+      {writableUserIds}
+      {previewSchedule}
+      onsubmit={(input) => void handleAddSubmit(input)}
+      oncancel={() => void closeForm()}
+    />
+  {/if}
+
+  {#if canWrite && editingTask}
+    {#key editingTask.id}
+      <RecurringTaskForm
+        initial={editingTask}
+        {users}
+        {writableUserIds}
+        {previewSchedule}
+        onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
+        oncancel={() => void closeForm()}
+      />
+    {/key}
+  {/if}
+
+  <p class="visually-hidden" aria-live="polite">{announcement}</p>
+</div>

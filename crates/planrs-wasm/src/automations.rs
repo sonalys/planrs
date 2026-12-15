@@ -25,6 +25,21 @@ pub fn schedule_next_runs(trigger_json: &str, now: f64, count: u32) -> String {
     }
     .to_string()
 }
+#[wasm_bindgen(js_name = scheduleNextOccurrence)]
+pub fn schedule_next_occurrence(schedule_json: &str, anchor: f64, after: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, reason = "times are whole ms")]
+    let ms = |value: f64| value as i64;
+    let result = serde_json::from_str::<planrs_automation::schedule::Schedule>(schedule_json)
+        .map_err(|error| error.to_string())
+        .and_then(|schedule| {
+            planrs_automation::schedule::next_occurrence(&schedule, ms(anchor), ms(after))
+        });
+    match result {
+        Ok(next) => serde_json::json!({ "next": next }),
+        Err(error) => serde_json::json!({ "error": error }),
+    }
+    .to_string()
+}
 #[wasm_bindgen(js_name = automationNextRun)]
 pub fn automation_next_run(
     automation_json: &str,
@@ -107,6 +122,7 @@ pub fn analyze_automation(
 #[wasm_bindgen(js_name = runAutomation)]
 #[expect(
     clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
     reason = "a WASM export takes each input as its own JSON string or number"
 )]
 pub fn run_automation(
@@ -119,6 +135,7 @@ pub fn run_automation(
     page: &str,
     handles_json: &str,
     labels_json: &str,
+    users_json: Option<String>,
 ) -> Result<String, JsValue> {
     #[derive(serde::Deserialize)]
     struct Stored {
@@ -137,6 +154,10 @@ pub fn run_automation(
     let automation = handed_automation(&definition, page, handles_json, None)
         .map_err(|error| JsValue::from_str(&error))?;
     let labels: BTreeMap<String, String> = serde_json::from_str(labels_json).map_err(js_error)?;
+    let users: BTreeMap<String, String> = match users_json.as_deref() {
+        Some(raw) if !raw.is_empty() => serde_json::from_str(raw).map_err(js_error)?,
+        _ => BTreeMap::new(),
+    };
     let members: planrs_automation::Members =
         serde_json::from_str(members_json).map_err(js_error)?;
     let before: planrs_automation::Members =
@@ -186,9 +207,25 @@ pub fn run_automation(
                     }
                 }
             }
+            planrs_automation::Handle::List { .. } if handle.is_recurring_in_page() => {
+                for list in [members.get(handle_name), before.get(handle_name)]
+                    .into_iter()
+                    .flatten()
+                {
+                    for task in list {
+                        for slot in task.values() {
+                            if let Some(id) = &slot.block {
+                                block_types.insert(id.clone(), "recurring_task".to_owned());
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 if let Some(poll_id) = handle.poll_block() {
                     block_types.insert(poll_id.to_owned(), "poll".to_owned());
+                } else if let Some(task_id) = handle.recurring_task_block() {
+                    block_types.insert(task_id.to_owned(), "recurring_task".to_owned());
                 }
             }
         }
@@ -241,17 +278,19 @@ pub fn run_automation(
     let clock = crate::monotonic_now_us;
     let trigger_kind = planrs_automation::trigger_kind_for(&automation, &fired);
     let run_id = planrs_crdt::generate_trace_run_id(now).unwrap_or_default();
-    let report = match planrs_automation::run_in_traced(
-        &automation,
-        &values,
-        &previous,
-        &members,
-        &before,
-        &fired,
-        now,
-        Some(&clock),
-        Some(&names),
-    ) {
+    let report = match planrs_automation::with_user_names(&users, || {
+        planrs_automation::run_in_traced(
+            &automation,
+            &values,
+            &previous,
+            &members,
+            &before,
+            &fired,
+            now,
+            Some(&clock),
+            Some(&names),
+        )
+    }) {
         Ok(traced) => {
             let status = planrs_automation::status_for_outcome(&traced.outcome);
             let mut trace = planrs_automation::AutomationTrace {

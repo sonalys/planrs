@@ -155,6 +155,11 @@ const BLOCKS = {
     type: 'comments',
     comments: { title: 'Notes' },
   }),
+  [BlockType.Recurring]: () => ({
+    id: nextBlockId(),
+    type: 'recurring',
+    recurring: { title: 'Chores' },
+  }),
 } satisfies Record<BlockType, () => PageSectionEntry>
 
 function viewOf(kind: BlockType): Fixture {
@@ -188,6 +193,9 @@ const FIXTURES = {
   [BlockType.Embed]: [{ name: 'embed', create: BLOCKS[BlockType.Embed] }],
   [BlockType.Comments]: [
     { name: 'comments', create: BLOCKS[BlockType.Comments] },
+  ],
+  [BlockType.Recurring]: [
+    { name: 'recurring', create: BLOCKS[BlockType.Recurring] },
   ],
 } satisfies Record<BlockType, readonly Fixture[]>
 

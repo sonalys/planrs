@@ -755,6 +755,106 @@ pub(crate) async fn document_access_by_id(
         .await?
         .map(|(_, access)| access))
 }
+
+#[tracing::instrument(
+    name = "access.document_writers",
+    skip_all,
+    fields(document_id = %document_id)
+)]
+pub(crate) async fn document_writers(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+) -> RepositoryResult<Option<Vec<crate::ports::repository::UserId>>> {
+    let Some((summary, access)) = document_with_access(state, principal, document_id).await? else {
+        return Ok(None);
+    };
+    if !access.can_read() {
+        return Ok(None);
+    }
+    if summary.deleted_at.is_some() {
+        return Ok(Some(Vec::new()));
+    }
+    let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
+    let known = KnownDocuments::prefetch(
+        state,
+        principal,
+        std::slice::from_ref(&summary),
+        std::slice::from_ref(&meta),
+    )
+    .await?;
+    let chain = known.chain(meta.clone());
+    let doc_ids: Vec<String> = chain.iter().map(|doc| doc.id.to_string()).collect();
+    let mut folder_keys = Vec::new();
+    let mut seen_folders = HashSet::new();
+    for doc in &chain {
+        if let Some(folder) = doc
+            .folder
+            .as_deref()
+            .and_then(crate::auth::valid_folder_key)
+        {
+            for segment in AccessControl::folder_chain(&folder) {
+                if seen_folders.insert(segment.clone()) {
+                    folder_keys.push(segment);
+                }
+            }
+        }
+    }
+    let (users, doc_relations, folder_relations, system_relations) = tokio::try_join!(
+        state.dependencies.user_repository.list_users(),
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("document", &doc_ids),
+        async {
+            if folder_keys.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .dependencies
+                    .access_repository
+                    .list_object_relations_for("folder", &folder_keys)
+                    .await
+            }
+        },
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations("system", crate::auth::WORKSPACE_SYSTEM),
+    )?;
+    let all_relations: Vec<crate::auth::AccessRelation> = doc_relations
+        .into_iter()
+        .chain(folder_relations)
+        .chain(system_relations)
+        .collect();
+    let mut writers = Vec::new();
+    for user in users {
+        let user_principal = if user.groups.is_empty() {
+            Principal::authenticated([crate::auth::MEMBER_GROUP])
+        } else {
+            Principal::authenticated(user.groups)
+        };
+        let user_subject = SubjectId::user(user.id);
+        let user_relations: Vec<crate::auth::AccessRelation> = all_relations
+            .iter()
+            .filter(|relation| {
+                relation.subject_id.is_inherit()
+                    || relation.subject_id == user_subject
+                    || relation
+                        .subject_id
+                        .group_name()
+                        .is_some_and(|group| user_principal.has_group(group))
+            })
+            .cloned()
+            .collect();
+        let control = AccessControl::for_principal(user_principal, user_relations, chain.clone());
+        if control.can_write_document(&meta) {
+            writers.push(user.id);
+        }
+    }
+    writers.sort();
+    Ok(Some(writers))
+}
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
 pub(crate) async fn filter_readable_documents_with_relations(
     state: &AppState,
@@ -1062,5 +1162,152 @@ mod tests {
         expected.extend((11..30).rev().map(|index| deep[index]));
         assert_eq!(chains[&meeting], expected);
         assert_eq!(chains[&placed], [placed, p2, p1, root, entries[0], x]);
+    }
+
+    #[tokio::test]
+    async fn document_writers_accounts_for_roles_groups_overrides_and_inheritance() {
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let state = super::super::tests::test_state_with(documents);
+        let state = state.as_ref();
+
+        let mk_user = |name: &str, groups: &[&str]| {
+            crate::ports::repository::User::new(name.to_string(), "hash".to_string())
+                .with_groups(groups)
+        };
+        let admin = mk_user("admin", &[ADMIN_GROUP]);
+        let owner = mk_user("owner", &[crate::auth::MEMBER_GROUP]);
+        let direct_editor = mk_user("editor", &[crate::auth::MEMBER_GROUP]);
+        let group_editor = mk_user("group_editor", &[crate::auth::MEMBER_GROUP, "chores"]);
+        let blocked_group_member =
+            mk_user("blocked_member", &[crate::auth::MEMBER_GROUP, "chores"]);
+        let viewer = mk_user("viewer", &[crate::auth::MEMBER_GROUP]);
+        let outsider = mk_user("outsider", &[crate::auth::MEMBER_GROUP]);
+
+        for user in [
+            &admin,
+            &owner,
+            &direct_editor,
+            &group_editor,
+            &blocked_group_member,
+            &viewer,
+            &outsider,
+        ] {
+            state
+                .dependencies
+                .user_repository
+                .create_user(user)
+                .await
+                .unwrap();
+        }
+
+        let subfolder = format!("{WORKSPACE_FOLDER}/{}", DocumentId::new());
+        let page = create(
+            state,
+            DocumentId::new(),
+            json!({ "content_type": "page", "folder": subfolder }),
+        )
+        .await;
+
+        let access = &state.dependencies.access_repository;
+        access
+            .set_relation(
+                &SubjectId::group(ADMIN_GROUP),
+                "system",
+                crate::auth::WORKSPACE_SYSTEM,
+                "admin",
+            )
+            .await
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(owner.id),
+                "document",
+                &page.id.to_string(),
+                "owner",
+            )
+            .await
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(direct_editor.id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+        access
+            .set_relation(&SubjectId::group("chores"), "folder", &subfolder, "editor")
+            .await
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(blocked_group_member.id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(viewer.id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+
+        let viewer_principal =
+            AccessPrincipal::authenticated(SubjectId::user(viewer.id), viewer.groups.clone());
+        let writers = document_writers(state, &viewer_principal, page.id)
+            .await
+            .unwrap()
+            .expect("viewer can read page and inspect writers");
+        let mut expected = vec![admin.id, owner.id, direct_editor.id, group_editor.id];
+        expected.sort();
+        assert_eq!(writers, expected);
+
+        let outsider_principal =
+            AccessPrincipal::authenticated(SubjectId::user(outsider.id), outsider.groups.clone());
+        assert_eq!(
+            document_writers(state, &outsider_principal, page.id)
+                .await
+                .unwrap(),
+            None
+        );
+
+        access
+            .set_relation(
+                &SubjectId::inherit(),
+                "document",
+                &page.id.to_string(),
+                "none",
+            )
+            .await
+            .unwrap();
+        let owner_principal =
+            AccessPrincipal::authenticated(SubjectId::user(owner.id), owner.groups.clone());
+        let isolated_writers = document_writers(state, &owner_principal, page.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut expected_isolated = vec![owner.id, direct_editor.id];
+        expected_isolated.sort();
+        assert_eq!(isolated_writers, expected_isolated);
+
+        state
+            .dependencies
+            .document_repository
+            .delete_document(page.id, owner.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            document_writers(state, &owner_principal, page.id)
+                .await
+                .unwrap(),
+            Some(Vec::new())
+        );
     }
 }

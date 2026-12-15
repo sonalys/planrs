@@ -1,0 +1,594 @@
+import {
+  isWasmLoaded,
+  readBlock,
+  readBlocksInside,
+  scheduleNextOccurrence,
+  scheduleNextRuns,
+  setBlockFields,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import { requirePageWrite } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
+import { documentsState } from '@/lib/app/core/documents.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
+import type {
+  SchedulePreview,
+  ScheduleTrigger,
+} from '@/lib/models/automations/automations'
+import {
+  type DocumentId,
+  newSectionId,
+  type SectionId,
+  type UserId,
+} from '@/lib/models/ids'
+import {
+  evaluateRecurringTask,
+  fallbackNextOccurrence,
+  isRecurringCompletionBlock,
+  isRecurringTaskBlock,
+  newRecurringTaskBlock,
+  normalizeRecurringTask,
+  normalizeRecurringTaskInput,
+  RECURRING_COMPLETION_BLOCK_TYPE,
+  RECURRING_TASK_BLOCK_TYPE,
+  type RecurringSchedule,
+  type RecurringTaskInput,
+  type RecurringTaskState,
+  recurringTasksFromBlocks,
+} from '@/lib/models/page/recurring'
+import type { CoreBlock } from '@/lib/models/types'
+import { sameValue } from '@/lib/utils/equality'
+import {
+  pageDocumentState,
+  writePageBlocksOutcome,
+} from './pageDocument.svelte'
+import { pushPageHistory } from './pageHistory'
+
+export function blockRecurringTasks(sectionId: string): RecurringTaskState[] {
+  const inside = pageDocumentState.snapshot.inside
+  return recurringTasksFromBlocks(inside?.[sectionId] ?? [], inside)
+}
+
+export function nextRecurringOccurrence(
+  schedule: RecurringSchedule,
+  anchorMs: number,
+  afterMs: number,
+): number | null {
+  if (isWasmLoaded()) {
+    try {
+      const parsed = JSON.parse(
+        scheduleNextOccurrence(JSON.stringify(schedule), anchorMs, afterMs),
+      ) as { next?: number | null; error?: string }
+      if ('error' in parsed && parsed.error) return null
+      return typeof parsed.next === 'number' && Number.isFinite(parsed.next)
+        ? parsed.next
+        : null
+    } catch {
+      return fallbackNextOccurrence(schedule, anchorMs, afterMs)
+    }
+  }
+  return fallbackNextOccurrence(schedule, anchorMs, afterMs)
+}
+
+export function previewRecurringSchedule(
+  trigger: ScheduleTrigger,
+): SchedulePreview {
+  if (!isWasmLoaded()) {
+    const fallback = fallbackNextOccurrence(
+      trigger,
+      Date.now(),
+      Date.now(),
+    )
+    return fallback !== null
+      ? { next: [new Date(fallback).toISOString()] }
+      : { next: [] }
+  }
+  try {
+    const answer = JSON.parse(
+      scheduleNextRuns(JSON.stringify(trigger), Date.now(), 3),
+    ) as { next: number[] } | { error: string }
+    return 'error' in answer
+      ? answer
+      : { next: answer.next.map((ms) => new Date(ms).toISOString()) }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+function currentActorId(): UserId | null {
+  return authState.currentUserSummary?.id ?? authState.session?.user_id ?? null
+}
+
+function sameOpenPage(pageId: DocumentId | null): boolean {
+  return pageId !== null && routingState.selectedId === pageId
+}
+
+function extractFields(block: CoreBlock): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(block)) {
+    if (key === 'id' || key === 'type' || key === 'parent') continue
+    if (value !== undefined) fields[key] = structuredClone(value)
+  }
+  return fields
+}
+
+function beforeIfShown(
+  document: WasmCrdtDocument,
+  parentId: string,
+  beforeId: string | null,
+): string | null {
+  if (!beforeId) return null
+  const block = readBlock(document, beforeId)
+  return block && block.parent === parentId ? beforeId : null
+}
+
+function nextTaskSibling(
+  blocks: readonly CoreBlock[],
+  taskId: string,
+): string | null {
+  const tasks = blocks.filter(isRecurringTaskBlock)
+  const index = tasks.findIndex((task) => task.id === taskId)
+  return index >= 0 ? (tasks[index + 1]?.id ?? null) : null
+}
+
+interface CapturedTaskTree {
+  taskFields: Record<string, unknown>
+  completions: Array<{ id: SectionId; fields: Record<string, unknown> }>
+}
+
+function captureTaskTree(
+  document: WasmCrdtDocument,
+  taskBlock: CoreBlock,
+): CapturedTaskTree {
+  const completions = readBlocksInside(document, taskBlock.id)
+    .filter(isRecurringCompletionBlock)
+    .map((block) => ({
+      id: block.id as SectionId,
+      fields: extractFields(block),
+    }))
+  return {
+    taskFields: extractFields(taskBlock),
+    completions,
+  }
+}
+
+function restoreTaskTree(
+  document: WasmCrdtDocument,
+  sectionId: SectionId,
+  taskId: SectionId,
+  captured: CapturedTaskTree,
+  beforeId: string | null,
+  made: (update: Uint8Array) => void,
+): void {
+  const host = readBlock(document, sectionId)
+  if (host?.type !== 'recurring') return
+  const before = beforeIfShown(document, sectionId, beforeId)
+  const additions = [
+    {
+      block: {
+        ...captured.taskFields,
+        id: taskId,
+        type: RECURRING_TASK_BLOCK_TYPE,
+      },
+      parent: sectionId,
+      before,
+    },
+    ...captured.completions.map((completion) => ({
+      block: {
+        ...completion.fields,
+        id: completion.id,
+        type: RECURRING_COMPLETION_BLOCK_TYPE,
+      },
+      parent: taskId,
+    })),
+  ]
+  made(document.addBlocks(JSON.stringify(additions)))
+}
+
+export async function addRecurringTask(
+  sectionId: SectionId,
+  input: RecurringTaskInput,
+): Promise<SectionId | null> {
+  if (!requirePageWrite()) return null
+  const normalized = normalizeRecurringTaskInput(input)
+  if (!normalized) return null
+
+  const pageId = routingState.selectedId
+  const { id: taskId, block } = newRecurringTaskBlock(normalized)
+  let captured: CapturedTaskTree = {
+    taskFields: extractFields(block),
+    completions: [],
+  }
+  let undoBeforeId: string | null = null
+
+  const write = writePageBlocksOutcome((document, made) => {
+    document.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    const host = readBlock(document, sectionId)
+    if (host?.type !== 'recurring') return
+    made(
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block,
+            parent: sectionId,
+          },
+        ]),
+      ),
+    )
+  })
+
+  if (!write.sent) return null
+  if (pageId) {
+    pushPageHistory({
+      undo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          const siblings = readBlocksInside(document, sectionId)
+          const current = siblings.find(
+            (item) => item.id === taskId && isRecurringTaskBlock(item),
+          )
+          if (!current) return
+          captured = captureTaskTree(document, current)
+          undoBeforeId = nextTaskSibling(siblings, taskId)
+          made(document.removeBlockTrees(JSON.stringify([taskId])))
+        })
+      },
+      redo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          restoreTaskTree(
+            document,
+            sectionId,
+            taskId,
+            captured,
+            undoBeforeId,
+            made,
+          )
+        })
+      },
+    })
+  }
+  return taskId
+}
+
+export async function updateRecurringTask(
+  sectionId: SectionId,
+  taskId: SectionId,
+  input: RecurringTaskInput,
+): Promise<boolean> {
+  if (!requirePageWrite()) return false
+  const normalized = normalizeRecurringTaskInput(input)
+  if (!normalized) return false
+
+  const pageId = routingState.selectedId
+  let previousFields: Record<string, unknown> | null = null
+  let nextFields: Record<string, unknown> | null = null
+  let unchanged = false
+
+  const write = writePageBlocksOutcome((document, made) => {
+    document.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    const host = readBlock(document, sectionId)
+    if (host?.type !== 'recurring') return
+    const existing = readBlock(document, taskId)
+    if (
+      !existing ||
+      !isRecurringTaskBlock(existing) ||
+      existing.parent !== sectionId
+    ) {
+      return
+    }
+    const prevSeed =
+      typeof existing.rotationSeed === 'number'
+        ? existing.rotationSeed
+        : undefined
+    const fields: Record<string, unknown> = {
+      title: normalized.title,
+      schedule: normalized.schedule,
+      scheduleMode: normalized.scheduleMode,
+      rotationMode: normalized.rotationMode,
+      poolMode: normalized.poolMode ?? 'include',
+      assignees: normalized.assignees,
+      rotateAfter: normalized.rotateAfter,
+      ...(normalized.rotationSeed !== undefined
+        ? { rotationSeed: normalized.rotationSeed }
+        : prevSeed !== undefined
+          ? { rotationSeed: prevSeed }
+          : {}),
+    }
+    previousFields = {
+      title: existing.title ?? '',
+      schedule: existing.schedule ?? null,
+      scheduleMode: existing.scheduleMode ?? 'fixed',
+      rotationMode: existing.rotationMode ?? 'unassigned',
+      poolMode: existing.poolMode === 'exclude' ? 'exclude' : 'include',
+      assignees: Array.isArray(existing.assignees)
+        ? [...existing.assignees]
+        : [],
+      rotateAfter: existing.rotateAfter ?? 1,
+      ...(prevSeed !== undefined ? { rotationSeed: prevSeed } : {}),
+    }
+    if (sameValue(previousFields, fields)) {
+      unchanged = true
+      return
+    }
+    nextFields = fields
+    made(setBlockFields(document, taskId, fields))
+  })
+
+  if (unchanged) return true
+  if (write.sent && pageId && previousFields && nextFields) {
+    const before = structuredClone(previousFields)
+    const after = structuredClone(nextFields)
+    const applyFields = (fields: Record<string, unknown>) => {
+      if (!sameOpenPage(pageId)) return
+      writePageBlocksOutcome((document, made) => {
+        const existing = readBlock(document, taskId)
+        if (
+          !existing ||
+          !isRecurringTaskBlock(existing) ||
+          existing.parent !== sectionId
+        ) {
+          return
+        }
+        made(setBlockFields(document, taskId, fields))
+      })
+    }
+    pushPageHistory({
+      undo: () => applyFields(before),
+      redo: () => applyFields(after),
+    })
+  }
+  return write.sent
+}
+
+export async function removeRecurringTask(
+  sectionId: SectionId,
+  taskId: SectionId,
+): Promise<boolean> {
+  if (!requirePageWrite()) return false
+
+  const pageId = routingState.selectedId
+  let captured: CapturedTaskTree | null = null
+  let beforeId: string | null = null
+
+  const write = writePageBlocksOutcome((document, made) => {
+    document.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    const host = readBlock(document, sectionId)
+    if (host?.type !== 'recurring') return
+    const siblings = readBlocksInside(document, sectionId)
+    const existing = siblings.find(
+      (item) => item.id === taskId && isRecurringTaskBlock(item),
+    )
+    if (!existing) return
+    captured = captureTaskTree(document, existing)
+    beforeId = nextTaskSibling(siblings, taskId)
+    made(document.removeBlockTrees(JSON.stringify([taskId])))
+  })
+
+  if (write.sent && pageId && captured) {
+    pushPageHistory({
+      undo: () => {
+        if (!sameOpenPage(pageId) || !captured) return
+        writePageBlocksOutcome((document, made) => {
+          if (!captured) return
+          restoreTaskTree(
+            document,
+            sectionId,
+            taskId,
+            captured,
+            beforeId,
+            made,
+          )
+        })
+      },
+      redo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          const siblings = readBlocksInside(document, sectionId)
+          const existing = siblings.find(
+            (item) => item.id === taskId && isRecurringTaskBlock(item),
+          )
+          if (!existing) return
+          captured = captureTaskTree(document, existing)
+          beforeId = nextTaskSibling(siblings, taskId)
+          made(document.removeBlockTrees(JSON.stringify([taskId])))
+        })
+      },
+    })
+  }
+  return write.sent
+}
+
+export async function completeRecurringTask(
+  sectionId: SectionId,
+  taskId: SectionId,
+  options?: { nowMs?: number },
+): Promise<SectionId | null> {
+  if (!requirePageWrite()) return null
+  const actorId = currentActorId()
+  if (!actorId) return null
+
+  const pageId = routingState.selectedId
+  const nowMs = options?.nowMs ?? Date.now()
+  const completionId = newSectionId()
+  let completionBlock: CoreBlock | null = null
+
+  const write = writePageBlocksOutcome((document, made) => {
+    document.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    const host = readBlock(document, sectionId)
+    if (host?.type !== 'recurring') return
+    const taskBlock = readBlock(document, taskId)
+    if (
+      !taskBlock ||
+      !isRecurringTaskBlock(taskBlock) ||
+      taskBlock.parent !== sectionId
+    ) {
+      return
+    }
+    const existingCompletions = readBlocksInside(document, taskId)
+    const task = normalizeRecurringTask(taskBlock, existingCompletions)
+    if (!task) return
+    const evaluation = evaluateRecurringTask(
+      task,
+      nowMs,
+      nextRecurringOccurrence,
+      documentsState.pageWriters,
+    )
+    const scheduledFor =
+      task.scheduleMode === 'fixed' && evaluation.dueAtMs !== null
+        ? new Date(evaluation.dueAtMs).toISOString()
+        : undefined
+    completionBlock = {
+      id: completionId,
+      type: RECURRING_COMPLETION_BLOCK_TYPE,
+      count: evaluation.nextCount,
+      completedBy: actorId,
+      completedAt: new Date(nowMs).toISOString(),
+      ...(scheduledFor ? { scheduledFor } : {}),
+    }
+    made(
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: completionBlock,
+            parent: taskId,
+          },
+        ]),
+      ),
+    )
+  })
+
+  if (!write.sent || !completionBlock) return null
+  const savedBlock = structuredClone(completionBlock)
+  if (pageId) {
+    pushPageHistory({
+      undo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          const existing = readBlock(document, completionId)
+          if (!existing || existing.parent !== taskId) return
+          made(document.removeBlockTrees(JSON.stringify([completionId])))
+        })
+      },
+      redo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          const taskBlock = readBlock(document, taskId)
+          if (!taskBlock || taskBlock.parent !== sectionId) return
+          made(
+            document.addBlocks(
+              JSON.stringify([{ block: savedBlock, parent: taskId }]),
+            ),
+          )
+        })
+      },
+    })
+  }
+  return completionId
+}
+
+export async function undoRecurringCompletion(
+  sectionId: SectionId,
+  taskId: SectionId,
+  completionId: SectionId,
+): Promise<boolean> {
+  if (!requirePageWrite()) return false
+
+  const pageId = routingState.selectedId
+  const removedEntries: Array<{
+    id: SectionId
+    fields: Record<string, unknown>
+  }> = []
+
+  const write = writePageBlocksOutcome((document, made) => {
+    document.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    const host = readBlock(document, sectionId)
+    if (host?.type !== 'recurring') return
+    const taskBlock = readBlock(document, taskId)
+    if (!taskBlock || taskBlock.parent !== sectionId) return
+    const existing = readBlock(document, completionId)
+    if (
+      !existing ||
+      !isRecurringCompletionBlock(existing) ||
+      existing.parent !== taskId
+    ) {
+      return
+    }
+    const targetCount = existing.count
+    const siblings = readBlocksInside(document, taskId)
+    const toRemove = siblings.filter(
+      (block) =>
+        isRecurringCompletionBlock(block) &&
+        (block.id === completionId ||
+          (typeof targetCount === 'number' && block.count === targetCount)),
+    )
+    const ids: string[] = []
+    for (const block of toRemove) {
+      const id = block.id as SectionId
+      removedEntries.push({ id, fields: extractFields(block) })
+      ids.push(id)
+    }
+    if (ids.length === 0) return
+    made(document.removeBlockTrees(JSON.stringify(ids)))
+  })
+
+  if (write.sent && pageId && removedEntries.length > 0) {
+    const saved = structuredClone(removedEntries)
+    const savedIds = saved.map((entry) => entry.id)
+    pushPageHistory({
+      undo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          const taskBlock = readBlock(document, taskId)
+          if (!taskBlock || taskBlock.parent !== sectionId) return
+          made(
+            document.addBlocks(
+              JSON.stringify(
+                saved.map((entry) => ({
+                  block: {
+                    ...entry.fields,
+                    id: entry.id,
+                    type: RECURRING_COMPLETION_BLOCK_TYPE,
+                  },
+                  parent: taskId,
+                })),
+              ),
+            ),
+          )
+        })
+      },
+      redo: () => {
+        if (!sameOpenPage(pageId)) return
+        writePageBlocksOutcome((document, made) => {
+          const existingIds = savedIds.filter((id) => {
+            const block = readBlock(document, id)
+            return block && block.parent === taskId
+          })
+          if (existingIds.length === 0) return
+          made(document.removeBlockTrees(JSON.stringify(existingIds)))
+        })
+      },
+    })
+  }
+  return write.sent
+}

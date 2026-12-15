@@ -15,6 +15,8 @@ import {
 import type { DocumentId } from '@/lib/models/ids'
 import { canReadReference } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { automationUserNames } from '@/lib/app/core/automationUsers'
+import { documentsState } from '@/lib/app/core/documents.svelte'
 import { pageExpressionValues } from './automationValues'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 
@@ -78,6 +80,27 @@ function named(
         }
         continue
       }
+      const isRecurring =
+        handle.source?.kind === 'recurring' ||
+        found?.type === 'recurring' ||
+        (handle.source?.kind !== 'checklist' &&
+          found?.type !== 'checklist' &&
+          crdt !== null &&
+          readBlock(crdt, block)?.type === 'recurring')
+      if (isRecurring) {
+        const label =
+          found?.name ?? (handle.source?.label?.trim() || 'Recurring tasks')
+        result[name] = {
+          ...handle,
+          source: {
+            kind: 'recurring',
+            label,
+            block,
+            ...(handle.source?.fields ? { fields: handle.source.fields } : {}),
+          },
+        }
+        continue
+      }
       const label = found?.name ?? handle.source?.label
       result[name] = label
         ? {
@@ -131,6 +154,50 @@ function named(
           kind: 'poll_field',
           label:
             pollFieldVar?.label || handle.source.label?.trim() || handle.name,
+          block: handle.block,
+        },
+      }
+      continue
+    }
+    if (handle.kind === 'object' && handle.source?.kind === 'recurring_task') {
+      const taskBlock =
+        handle.source.block ?? Object.values(handle.fields)[0]?.block
+      const taskVar = taskBlock
+        ? variables.find(
+            (entry) => entry.place?.entry === taskBlock && !entry.place?.field,
+          )
+        : undefined
+      result[name] = {
+        ...handle,
+        source: {
+          ...handle.source,
+          label: taskVar?.label || handle.source.label || 'Recurring task',
+        },
+      }
+      continue
+    }
+    if (
+      handle.kind === 'property' &&
+      handle.block &&
+      handle.source?.kind === 'recurring_task_field'
+    ) {
+      const fieldKey =
+        handle.name === '_task_id'
+          ? 'id'
+          : handle.name === '_recurring_block_id'
+            ? 'block_id'
+            : handle.name
+      const taskFieldVar = variables.find(
+        (entry) =>
+          entry.place?.entry === handle.block &&
+          entry.place?.field === fieldKey,
+      )
+      result[name] = {
+        ...handle,
+        source: {
+          kind: 'recurring_task_field',
+          label:
+            taskFieldVar?.label || handle.source.label?.trim() || fieldKey,
           block: handle.block,
         },
       }
@@ -542,5 +609,11 @@ export function tellAutomationValues(
   crdt.setActorId?.(
     authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
   )
+  crdt.setDocumentWriters?.(
+    documentsState.pageWriters
+      ? JSON.stringify(documentsState.pageWriters)
+      : null,
+  )
+  crdt.setAutomationUsers?.(JSON.stringify(automationUserNames()))
   crdt.setAutomationLabels(JSON.stringify(labels))
 }

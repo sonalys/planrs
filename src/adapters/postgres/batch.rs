@@ -278,10 +278,9 @@ pub(super) fn batch_rows(
                 .uuid(member.as_uuid())?
                 .timestamptz(updated_at)?;
         }
-        let has_poll_deadlines = plan
-            .automations
-            .iter()
-            .any(|automation| !automation.poll_deadlines.is_empty());
+        let has_projected_triggers = plan.automations.iter().any(|automation| {
+            !automation.poll_deadlines.is_empty() || !automation.recurring_dues.is_empty()
+        });
         for automation in &plan.automations {
             let next = learnt_schedule(&automation.definition, updated_at);
             rows.automations.push(serde_json::json!({
@@ -296,7 +295,7 @@ pub(super) fn batch_rows(
                 "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
             }));
         }
-        if has_poll_deadlines {
+        if has_projected_triggers {
             rows.poll_deadline_docs
                 .push((entry.id, plan.automations, updated_at));
         }
@@ -611,6 +610,13 @@ impl DocumentBatchWriter for PostgresRepository {
         }
         for (doc_id, doc_automations, doc_updated_at) in &rows.poll_deadline_docs {
             super::documents::sync_poll_deadlines(
+                &mut transaction,
+                *doc_id,
+                doc_automations,
+                *doc_updated_at,
+            )
+            .await?;
+            super::documents::sync_recurring_dues(
                 &mut transaction,
                 *doc_id,
                 doc_automations,

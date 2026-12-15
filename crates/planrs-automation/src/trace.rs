@@ -33,6 +33,7 @@ pub enum TraceTriggerKind {
     Plugin,
     Formula,
     PollDeadline,
+    RecurringDue,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -791,6 +792,7 @@ pub fn trigger_kind_for(automation: &Automation, fired: &Fired) -> TraceTriggerK
         Fired::Schedule => TraceTriggerKind::Schedule,
         Fired::Plugin { .. } => TraceTriggerKind::Plugin,
         Fired::PollDeadline { .. } => TraceTriggerKind::PollDeadline,
+        Fired::RecurringDue { .. } => TraceTriggerKind::RecurringDue,
         Fired::Rules { .. }
             if !automation.rules.is_empty()
                 && automation.rules.iter().all(|rule| rule.on.is_none()) =>

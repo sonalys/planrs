@@ -30,6 +30,7 @@ type WidgetSectionKind =
   | 'math'
   | 'embed'
   | 'comments'
+  | 'recurring'
   | (string & {})
 
 export function widgetKind(kind: unknown): WidgetSectionKind {

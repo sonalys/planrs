@@ -62,6 +62,11 @@ describe('section commands', () => {
         (command) => command.command,
       ),
     ).toEqual(['comments'])
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'chores').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['recurring'])
   })
 
   it('prefers the exact command over an alias that mentions it', () => {

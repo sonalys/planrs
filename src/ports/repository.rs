@@ -17,10 +17,11 @@ pub use self::documents::{
     AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentCommand,
     DocumentComment, DocumentMention, DocumentRepository, DocumentSectionChange,
     DocumentSnapshotHistory, DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate,
-    DueAutomation, DuePollDeadline, LoadedDocument, MAX_DOCUMENT_STATE_BYTES, NextRun,
-    PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline, RepoDocumentQuery,
-    RepoDocumentSearchCandidate, RepoDocumentSearchQuery, ScheduledAutomation, ScheduledRun,
-    UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity,
+    DueAutomation, DuePollDeadline, DueRecurringTask, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
+    NextRun, PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline,
+    ProjectedRecurringDue, RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+    ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
+    UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

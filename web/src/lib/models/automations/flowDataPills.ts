@@ -28,6 +28,8 @@ import {
   mapListDefaultLabel,
   pluginDisplayName,
   precedingCallNodes,
+  RECURRING_TASK_APPEND_RECORD_TYPE,
+  RECURRING_TASK_SCHEDULE_RECORD_TYPE,
   recordShapeOf,
   resolveBranchTriggerPayload,
   resolveLoopItemType,
@@ -921,6 +923,57 @@ export function valueCreateOptionsForPort(
           keywords: 'create new comment string text template interpolate reply',
         },
       )
+    } else if (expected === RECURRING_TASK_APPEND_RECORD_TYPE) {
+      options.push(
+        {
+          id: 'create:literal:recurring_task',
+          title: 'New task title',
+          detail: 'Add a daily recurring task from a plain title',
+          typeLabel: 'string',
+          fullTypeLabel: 'string',
+          valueTypeName: 'string',
+          action: {
+            kind: 'value',
+            slotValue: { kind: 'literal', valueType: 'string', value: '' },
+          },
+          keywords: 'create new recurring task title string literal add',
+        },
+        {
+          id: 'create:template:recurring_task',
+          title: 'New task title template',
+          detail: 'Format a new recurring task title using #values',
+          typeLabel: 'string',
+          fullTypeLabel: 'string',
+          valueTypeName: 'string',
+          action: {
+            kind: 'value',
+            slotValue: {
+              kind: 'template',
+              segments: [{ kind: 'text', text: '' }],
+              inputs: [],
+            },
+          },
+          keywords: 'create new recurring task title string template interpolate',
+        },
+      )
+    } else if (expected === RECURRING_TASK_SCHEDULE_RECORD_TYPE) {
+      options.push({
+        id: 'create:literal:recurring_schedule',
+        title: 'New cron expression',
+        detail: 'Schedule using a 5-field cron expression (UTC)',
+        typeLabel: 'string',
+        fullTypeLabel: 'string',
+        valueTypeName: 'string',
+        action: {
+          kind: 'value',
+          slotValue: {
+            kind: 'literal',
+            valueType: 'string',
+            value: '0 9 * * 1,4',
+          },
+        },
+        keywords: 'create new recurring task schedule cron string',
+      })
     }
     const keys = Object.keys(expectedShape.fields)
     const shapeLabel = compactTypeLabel(expected)

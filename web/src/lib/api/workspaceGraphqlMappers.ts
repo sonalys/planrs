@@ -2,6 +2,7 @@ import {
   accessObjectId,
   documentId,
   subjectId,
+  tryUserId,
   userId,
   type DocumentId,
   type FolderKey,
@@ -528,6 +529,22 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     }
     await workspaceCoreSetDocumentActivity(id, activity).catch(() => undefined)
     return activity
+  }
+
+  async documentWriters(id: DocumentId): Promise<UserId[]> {
+    const data = await graphqlRequest<{
+      documentWriters: string[]
+    }>(
+      `query DocumentWriters($id: String!) {
+        documentWriters(id: $id)
+      }`,
+      { id },
+    )
+    const writers = data.documentWriters
+      .map((entry) => tryUserId(entry))
+      .filter((entry): entry is UserId => entry !== null)
+    cacheJson(`documentWriters:${id}`, writers)
+    return writers
   }
 
   async documentEvents(

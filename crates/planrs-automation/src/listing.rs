@@ -666,6 +666,9 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
             Trigger::PollDeadline { handle, .. } => {
                 writeln!(out, "// WHEN {handle} deadline is reached (on the server)")
             }
+            Trigger::RecurringDue { handle, .. } => {
+                writeln!(out, "// WHEN {handle} task is due (on the server)")
+            }
         };
     }
     for (name, handle) in &automation.context {

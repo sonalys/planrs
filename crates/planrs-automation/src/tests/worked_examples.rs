@@ -1780,6 +1780,7 @@ fn whole_table_set_checks_and_emits_replace_table_writes() {
             replace_table: true,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }]
     );
     let mut bad_set = model::read_rules(&json!({
@@ -2413,6 +2414,7 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             replace_table: false,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }]
     );
     let partial = make("<expression v=\"1\">#{ label: &quot;Only label&quot; }</expression>");
@@ -2553,6 +2555,7 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             replace_table: false,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }]
     );
     let mut bad_set = model::read_rules(&json!({

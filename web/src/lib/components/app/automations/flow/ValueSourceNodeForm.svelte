@@ -16,6 +16,7 @@
     isSettableReferenceNode,
     isTypeCompatible,
     type LiteralValueType,
+    RECURRING_TASK_APPEND_RECORD_TYPE,
     recordShapeOf,
     referenceWriteActionKind,
     resolvePortExpectedType,
@@ -267,13 +268,17 @@
         </div>
         <p class="muted small" style="margin: 0;">
           {#if activeWriteOp === 'append'}
-            {#if !settableRef}
+            {#if !settableRef && appendExpectedType === RECURRING_TASK_APPEND_RECORD_TYPE}
+              Adds the incoming task title or <code>{'{ title, schedule, ... }'}</code> when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+            {:else if !settableRef}
               Posts the incoming comment text or <code>{'{ body, reply_to }'}</code> when <strong>When</strong> holds, then continues via <strong>Then</strong>.
             {:else}
               Appends the incoming item to this list when <strong>When</strong> holds, then continues via <strong>Then</strong>.
             {/if}
           {:else if activeWriteOp === 'set'}
             Writes the incoming value when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+          {:else if !settableRef && appendExpectedType === RECURRING_TASK_APPEND_RECORD_TYPE}
+            Pure read (no <strong>When</strong> required). Connect <strong>Add item</strong> to add a recurring task when <strong>When</strong> holds.
           {:else if !settableRef}
             Pure read (no <strong>When</strong> required). Connect <strong>Add item</strong> to post a comment or reply when <strong>When</strong> holds.
           {:else}

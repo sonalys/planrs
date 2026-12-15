@@ -16,6 +16,7 @@ import {
   importExpression,
   resolveAutomation,
   runAutomation,
+  scheduleNextOccurrence,
   scheduleNextRuns,
   setPluginCatalog,
 } from '@/wasm/planrs.js'
@@ -43,6 +44,8 @@ export interface AutomationWrite {
   append_comment?: boolean
 
   set_poll_closed?: boolean
+
+  append_recurring_task?: boolean
 }
 
 export type RunAutomationReport =
@@ -71,6 +74,7 @@ export {
   automationColumnName,
   automationOtherPages,
   setPluginCatalog,
+  scheduleNextOccurrence,
   scheduleNextRuns,
   automationNextRun,
 }

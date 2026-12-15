@@ -42,7 +42,7 @@ export function referencePickerRows(
   const properties = details?.properties ?? doc?.properties ?? []
   const sections = details?.sections ?? []
   const rows: ReferencePickerRow[] = sections.map((section) => ({
-    type: 'text',
+    type: section.label === 'Recurring task' ? 'task' : 'text',
     name: '',
     value: section.value ?? '',
     section: section.key,

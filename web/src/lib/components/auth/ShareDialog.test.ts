@@ -215,6 +215,67 @@ describe('ShareDialog', () => {
     await fireEvent.change(memberSelect, { target: { value: 'none' } })
     expect(onGroupChange).toHaveBeenCalledWith('member', 'none')
   })
+  it('hides default workspace-membership inherited viewer rows unless granularly selected', async () => {
+    setup({
+      relations: {},
+      inherited: [
+        {
+          subject_id: bob,
+          relation: 'viewer',
+          folder: WORKSPACE,
+          folderLabel: 'Workspace',
+        },
+        {
+          subject_id: 'group:admin',
+          relation: 'editor',
+          folder: WORKSPACE,
+          folderLabel: 'Workspace',
+        },
+      ],
+    })
+
+    expect(
+      screen.queryByRole('combobox', { name: 'Access for bob' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Access for admin' }),
+    ).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Search people' }),
+      'bob',
+    )
+    expect(
+      await screen.findByRole('option', { name: /bob/ }),
+    ).toBeInTheDocument()
+
+    setup({
+      relations: { [bob]: 'editor' },
+      inherited: [
+        {
+          subject_id: bob,
+          relation: 'viewer',
+          folder: WORKSPACE,
+          folderLabel: 'Workspace',
+        },
+        {
+          subject_id: 'group:admin',
+          relation: 'editor',
+          folder: WORKSPACE,
+          folderLabel: 'Workspace',
+        },
+      ],
+    })
+    const dialogs = screen.getAllByRole('dialog')
+    const directDialog = dialogs.at(-1) as HTMLElement
+    expect(
+      within(directDialog).getByText('From Workspace · Overridden'),
+    ).toBeInTheDocument()
+    expect(
+      within(directDialog).getByRole('combobox', { name: 'Access for bob' }),
+    ).toHaveValue('editor')
+  })
   it('controls inherited public link access inside General access', async () => {
     const { onPublicChange } = setup({
       inherited: [

@@ -249,10 +249,16 @@ impl CrdtDocument {
                     let yrs::Out::Any(value) = value else {
                         continue;
                     };
-                    if split_field_key(key)
-                        .is_some_and(|(id, _)| self.page_blocks.get(&txn, id).is_some())
+                    if let Some((id, field_name)) = split_field_key(key)
+                        && let Some(block) = self.page_blocks.get(&txn, id)
                     {
                         mentioned_in_value(&value, &mut members);
+                        if field_name == "body"
+                            && Self::stored_block_type(&block) == "comment"
+                            && let Any::String(html) = &value
+                        {
+                            members.extend(planrs_automation::extract_comment_mention_ids(html));
+                        }
                     }
                 }
             } else if name.starts_with(update_skim::MAP_ROOT_PREFIX)

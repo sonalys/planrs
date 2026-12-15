@@ -1225,4 +1225,81 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       { type: 'math', math: { latex: 'a^2 + b^2 = c^2' } },
     ])
   })
+
+  it('round-trips recurring task blocks with schedule, rotation, and completions', async () => {
+    const alice = userId('0190a000-0000-7000-8000-00000000a001')
+    const bob = userId('0190a000-0000-7000-8000-00000000a002')
+    const recurringBlock: PageClipboardBlock = {
+      type: 'recurring',
+      recurring: {
+        config: { title: 'Cat care' },
+        tasks: [
+          {
+            title: 'Clean cat bowl',
+            schedule: { cron: '0 9 * * 1,4', time_zone: 'UTC' },
+            scheduleMode: 'fixed',
+            rotationMode: 'rotate',
+            assignees: [alice, bob],
+            rotateAfter: 1,
+            rotationSeed: 42,
+            createdAt: '2026-12-01T08:00:00.000Z',
+            completions: [
+              {
+                count: 1,
+                completedBy: alice,
+                completedAt: '2026-12-03T09:10:00.000Z',
+                scheduledFor: '2026-12-03T09:00:00.000Z',
+              },
+            ],
+          },
+          {
+            title: 'Clean litterbox',
+            schedule: { cron: '0 9 1 * *', time_zone: 'UTC' },
+            scheduleMode: 'after_completion',
+            rotationMode: 'unassigned',
+            assignees: [],
+            rotateAfter: 1,
+            rotationSeed: 7,
+            createdAt: '2026-12-01T08:00:00.000Z',
+            completions: [],
+          },
+        ],
+      },
+    }
+    const parsed = parsePageClipboard(serializePageClipboard([recurringBlock]))
+    expect(parsed).toEqual([recurringBlock])
+    expect(pageClipboardHasStructure([recurringBlock])).toBe(true)
+    expect(pageClipboardText([recurringBlock])).toContain('Cat care')
+    expect(pageClipboardText([recurringBlock])).toContain('Clean cat bowl')
+    expect(pageClipboardText([recurringBlock])).toContain('Clean litterbox')
+
+    const { sections, inside } = await pageSectionsFromClipboard(
+      [recurringBlock],
+      {
+        newSectionId,
+        checklists: true,
+      },
+    )
+    expect(sections).toHaveLength(1)
+    expect(sections[0]?.type).toBe('recurring')
+    expect(sections[0]?.recurring).toEqual({ title: 'Cat care' })
+    const sectionId = sections[0]?.id as SectionId
+    const taskBlocks = inside.filter(
+      (item) =>
+        item.parent === sectionId &&
+        (item.block as CoreBlock).type === 'recurring_task',
+    )
+    expect(taskBlocks).toHaveLength(2)
+    const firstTaskId =
+      (taskBlocks[0]?.block as CoreBlock | undefined)?.id ?? ''
+    const completionBlocks = inside.filter(
+      (item) =>
+        item.parent === firstTaskId &&
+        (item.block as CoreBlock).type === 'recurring_completion',
+    )
+    expect(completionBlocks).toHaveLength(1)
+    const firstCompletion = completionBlocks[0]?.block as CoreBlock
+    expect(firstCompletion.count).toBe(1)
+    expect(firstCompletion.completedBy).toBe(alice)
+  })
 })

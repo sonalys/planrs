@@ -34,6 +34,8 @@ pub struct Analysis {
     pub plugin_triggers: BTreeSet<(String, String)>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub poll_deadlines: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub recurring_dues: BTreeSet<String>,
     #[serde(skip)]
     pub(crate) rule_writes: Vec<BTreeSet<Location>>,
 }
@@ -152,7 +154,9 @@ fn holds_nul(automation: &Automation) -> bool {
             | Trigger::Added { handle }
             | Trigger::Removed { handle }
             | Trigger::BlockEvent { handle, .. } => nul(handle),
-            Trigger::PollDeadline { handle, block } => nul(handle) || nul(block),
+            Trigger::PollDeadline { handle, block } | Trigger::RecurringDue { handle, block } => {
+                nul(handle) || nul(block)
+            }
             Trigger::Schedule(_) => false,
             Trigger::Plugin {
                 installation_id,
@@ -371,11 +375,27 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
                     _ => "options",
                 };
                 vec![Location::field(block.to_owned(), field.to_owned())]
+            } else if event.is_recurring_event() {
+                if found.is_recurring_in_page() {
+                    found
+                        .list_locations(Some("completed_count"))
+                        .unwrap_or_default()
+                } else if let Some(task_id) = found.recurring_task_block() {
+                    vec![Location::field(
+                        task_id.to_owned(),
+                        "completed_count".to_owned(),
+                    )]
+                } else {
+                    Vec::new()
+                }
             } else {
                 Vec::new()
             }
         }
-        Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => Vec::new(),
+        Trigger::Schedule(_)
+        | Trigger::Plugin { .. }
+        | Trigger::PollDeadline { .. }
+        | Trigger::RecurringDue { .. } => Vec::new(),
     }
 }
 fn block_field_problems(part: Part, called: &str, slot: &crate::model::Slot) -> Vec<Problem> {
@@ -429,7 +449,8 @@ fn trigger_handle(trigger: &Trigger) -> &str {
         | Trigger::Added { handle }
         | Trigger::Removed { handle }
         | Trigger::BlockEvent { handle, .. }
-        | Trigger::PollDeadline { handle, .. } => handle,
+        | Trigger::PollDeadline { handle, .. }
+        | Trigger::RecurringDue { handle, .. } => handle,
         Trigger::Schedule(_) | Trigger::Plugin { .. } => "",
     }
 }
@@ -898,6 +919,13 @@ pub(crate) fn analyze_in(
                     Some(found) if event.is_poll_event() && found.is_poll_in_page() => {
                         analysis.watches.extend(watched(automation, trigger));
                     }
+                    Some(found)
+                        if event.is_recurring_event()
+                            && (found.is_recurring_in_page()
+                                || found.is_recurring_task_in_page()) =>
+                    {
+                        analysis.watches.extend(watched(automation, trigger));
+                    }
                     Some(_) => problems.push(Problem::new(
                         part,
                         format!("'{handle}' does not support the .{} event", event.as_str()),
@@ -939,6 +967,40 @@ pub(crate) fn analyze_in(
                     ));
                 }
             }
+            Trigger::RecurringDue { handle, block } => {
+                analysis.needs_server = true;
+                let resolved_block = automation
+                    .context
+                    .get(handle.trim())
+                    .and_then(crate::Handle::recurring_target_block)
+                    .map(str::to_owned)
+                    .or_else(|| (!block.trim().is_empty()).then(|| block.trim().to_owned()));
+                if let Some(block_id) = resolved_block {
+                    analysis.recurring_dues.insert(block_id.clone());
+                    analysis.blocks.insert(block_id);
+                } else {
+                    problems.push(Problem::new(
+                        part,
+                        format!(
+                            "watches due schedule of '{handle}', which names no recurring task block"
+                        ),
+                    ));
+                }
+                if let Some(found) = automation.context.get(handle.trim())
+                    && !found.is_recurring_in_page()
+                    && !found.is_recurring_task_in_page()
+                {
+                    problems.push(Problem::new(
+                        part,
+                        format!("'{handle}' is not a recurring tasks block or recurring task"),
+                    ));
+                } else if !rules && !automation.context.contains_key(handle.trim()) {
+                    problems.push(Problem::new(
+                        part,
+                        format!("watches '{handle}', which the context does not name"),
+                    ));
+                }
+            }
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
@@ -958,6 +1020,11 @@ pub(crate) fn analyze_in(
                 problems.push(Problem::new(
                     Part::Trigger(index),
                     "a poll deadline can use only this page's own values, not another page's",
+                ));
+            } else if matches!(trigger, Trigger::RecurringDue { .. }) {
+                problems.push(Problem::new(
+                    Part::Trigger(index),
+                    "a recurring task due trigger can use only this page's own values, not another page's",
                 ));
             }
         }

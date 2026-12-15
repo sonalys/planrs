@@ -34,10 +34,15 @@
     SerializedFlowSection,
   } from "@/lib/editor/virtualSections";
   import type {
+    SchedulePreview,
+    ScheduleTrigger,
+  } from "@/lib/models/automations/automations";
+  import type {
     ColumnId,
     DocumentId,
     SectionId,
     TableRowKey,
+    UserId,
   } from "@/lib/models/ids";
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import type {
@@ -63,6 +68,11 @@
     PollBlockConfig,
     PollOptionState,
   } from "@/lib/models/page/poll";
+  import type {
+    RecurringTaskInput,
+    RecurringTaskState,
+    ScheduleNextOccurrenceFn,
+  } from "@/lib/models/page/recurring";
   import type { PageReference } from "@/lib/models/page/references";
   import type {
     SectionCommand,
@@ -221,6 +231,32 @@
     onUpdateCommentsConfig?: (
       sectionId: SectionId,
       next: CommentsBlockConfig,
+    ) => unknown;
+    recurringTasksFor?: (sectionId: string) => readonly RecurringTaskState[];
+    recurringWritableUserIds?: readonly UserId[] | null;
+    nextRecurringOccurrence?: ScheduleNextOccurrenceFn;
+    previewRecurringSchedule?: (trigger: ScheduleTrigger) => SchedulePreview;
+    onAddRecurringTask?: (
+      sectionId: SectionId,
+      input: RecurringTaskInput,
+    ) => unknown;
+    onUpdateRecurringTask?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+      input: RecurringTaskInput,
+    ) => unknown;
+    onRemoveRecurringTask?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+    ) => unknown;
+    onCompleteRecurringTask?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+    ) => unknown;
+    onUndoRecurringCompletion?: (
+      sectionId: SectionId,
+      taskId: SectionId,
+      completionId: SectionId,
     ) => unknown;
 
     linkPreviewPending?: (id: string) => boolean;
@@ -501,6 +537,15 @@
     onToggleCommentReaction,
     onDeleteComment,
     onUpdateCommentsConfig,
+    recurringTasksFor,
+    recurringWritableUserIds,
+    nextRecurringOccurrence,
+    previewRecurringSchedule,
+    onAddRecurringTask,
+    onUpdateRecurringTask,
+    onRemoveRecurringTask,
+    onCompleteRecurringTask,
+    onUndoRecurringCompletion,
     linkPreviewPending,
     networkOnline = true,
     blobUrl = defaultBlobUrl,
@@ -676,6 +721,7 @@
     mapConfigFor: (sectionId) => mapConfigFor(sectionId),
     pollOptionsFor: (sectionId) => pollOptionsFor?.(sectionId) ?? [],
     commentsFor: (sectionId) => commentsFor?.(sectionId) ?? [],
+    recurringTasksFor: (sectionId) => recurringTasksFor?.(sectionId) ?? [],
     resolveView: (view) => resolveView(view),
     blobUrl: (id) => blobUrl(id),
     getReadQueuedImage: () => readQueuedImage,
@@ -923,6 +969,29 @@
     }
     focusAdjacentPageSection(sectionId, direction);
   }
+
+  function leaveRecurringSection(
+    sectionId: string,
+    direction: -1 | 1,
+    axis: ArrowAxis,
+  ): void {
+    if (axis === "character") {
+      if (
+        direction < 0
+          ? focusBlockStart(sectionId, -1)
+          : focusBlockEnd(sectionId, 1)
+      ) {
+        return;
+      }
+      focusAdjacentPageSection(sectionId, direction, {
+        blocksOnly: direction < 0,
+        columnX: null,
+      });
+      return;
+    }
+    if (focusAdjacentPageSection(sectionId, direction)) return;
+    if (direction > 0) focusBlockEnd(sectionId, 1);
+  }
 </script>
 
 {#snippet sectionDraft(sectionId: string)}
@@ -1036,6 +1105,7 @@
     {endChecklistDrag}
     {focusAdjacentChecklistEntry}
     {leaveViewedText}
+    {leaveRecurringSection}
     {handleChecklistDraftEnter}
     {navigateChecklistDraft}
     {backspaceEmptyChecklistEntry}
@@ -1100,6 +1170,15 @@
     {onToggleCommentReaction}
     {onDeleteComment}
     {onUpdateCommentsConfig}
+    {recurringTasksFor}
+    {recurringWritableUserIds}
+    {nextRecurringOccurrence}
+    {previewRecurringSchedule}
+    {onAddRecurringTask}
+    {onUpdateRecurringTask}
+    {onRemoveRecurringTask}
+    {onCompleteRecurringTask}
+    {onUndoRecurringCompletion}
     pressImageBlock={bridge.pressImageBlock}
     clickImageBlock={bridge.clickImageBlock}
     selectWholeBlock={caretNav.selectWholeBlock}

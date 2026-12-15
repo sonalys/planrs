@@ -28,10 +28,10 @@ use crate::{
         AutomationSchedule, BlobKindFilter, DocumentActivity, DocumentCommand, DocumentComment,
         DocumentId, DocumentMention, DocumentRepository, DocumentSnapshotHistory,
         DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate, DueAutomation,
-        DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate, RepoDocumentQuery,
-        RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError, RepositoryResult,
-        ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
-        UserDocumentActivity, UserId,
+        DuePollDeadline, DueRecurringTask, LoadedDocument, NextRun, PollDeadlineCandidate,
+        RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepositoryError,
+        RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary,
+        UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -965,6 +965,81 @@ pub(super) async fn sync_poll_deadlines(
     ))?;
     Ok(())
 }
+pub(super) async fn sync_recurring_dues(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: DocumentId,
+    automations: &[ScheduledAutomation],
+    now: DateTime<Utc>,
+) -> RepositoryResult<()> {
+    let mut auto_ids: Vec<String> = Vec::new();
+    let mut trigger_block_ids: Vec<String> = Vec::new();
+    let mut task_ids: Vec<String> = Vec::new();
+    let mut due_ats: Vec<Option<DateTime<Utc>>> = Vec::new();
+    for auto in automations {
+        for item in &auto.recurring_dues {
+            auto_ids.push(auto.id.clone());
+            trigger_block_ids.push(item.trigger_block_id.clone());
+            task_ids.push(item.task_id.clone());
+            due_ats.push(item.due_at);
+        }
+    }
+    sqlx::query(
+        "DELETE FROM document_automation_recurring_due target \
+         WHERE target.document_id = $1 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) \
+                   AS keep(automation_id, trigger_block_id, task_id) \
+               WHERE keep.automation_id = target.automation_id \
+                 AND keep.trigger_block_id = target.trigger_block_id \
+                 AND keep.task_id = target.task_id \
+           )",
+    )
+    .bind(document_id.as_uuid())
+    .bind(&auto_ids)
+    .bind(&trigger_block_ids)
+    .bind(&task_ids)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to remove stale recurring task due projections",
+    ))?;
+    if auto_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO document_automation_recurring_due \
+             (document_id, automation_id, trigger_block_id, task_id, due_at, fired_due_at) \
+         SELECT $1, entry.automation_id, entry.trigger_block_id, entry.task_id, entry.due_at, \
+                CASE WHEN entry.due_at IS NOT NULL AND entry.due_at <= $6 \
+                     THEN entry.due_at ELSE NULL END \
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[]) \
+              AS entry(automation_id, trigger_block_id, task_id, due_at) \
+         ON CONFLICT (document_id, automation_id, trigger_block_id, task_id) DO UPDATE SET \
+             due_at = EXCLUDED.due_at, \
+             fired_due_at = CASE \
+                 WHEN document_automation_recurring_due.due_at IS NOT DISTINCT FROM EXCLUDED.due_at \
+                     THEN document_automation_recurring_due.fired_due_at \
+                 WHEN EXCLUDED.due_at IS NOT NULL \
+                      AND EXCLUDED.due_at <= $6 \
+                      AND NOT (document_automation_recurring_due.due_at IS NOT NULL \
+                               AND document_automation_recurring_due.fired_due_at IS NULL) \
+                     THEN EXCLUDED.due_at \
+                 ELSE NULL \
+             END",
+    )
+    .bind(document_id.as_uuid())
+    .bind(&auto_ids)
+    .bind(&trigger_block_ids)
+    .bind(&task_ids)
+    .bind(&due_ats)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to upsert recurring task due projections",
+    ))?;
+    Ok(())
+}
 pub(super) async fn refresh_poll_deadlines_for_source(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     source_document_id: DocumentId,
@@ -1381,6 +1456,8 @@ impl DocumentStore for PgDocumentStore {
                 let stored_at: DateTime<Utc> = column(row, "created_at")?;
                 if let Some(automations) = append.automations {
                     sync_poll_deadlines(&mut transaction, append.id, automations, stored_at)
+                        .await?;
+                    sync_recurring_dues(&mut transaction, append.id, automations, stored_at)
                         .await?;
                 }
                 if let Some(props) = append.properties {
@@ -1805,6 +1882,23 @@ impl DocumentRepository for PostgresRepository {
         .await
         .map_err(RepositoryError::storage(
             "Failed to record cloned poll deadline projections",
+        ))?;
+        sqlx::query(
+            "INSERT INTO document_automation_recurring_due \
+                 (document_id, automation_id, trigger_block_id, task_id, due_at, fired_due_at) \
+             SELECT $1, automation_id, trigger_block_id, task_id, due_at, \
+                    CASE WHEN due_at IS NOT NULL AND due_at <= $3 \
+                         THEN due_at ELSE NULL END \
+             FROM document_automation_recurring_due \
+             WHERE document_id = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(source.as_uuid())
+        .bind(now)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to record cloned recurring task due projections",
         ))?;
 
         let summary = document_summary_from_row(&row)?;
@@ -3482,6 +3576,79 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn claim_due_recurring_tasks(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueRecurringTask>> {
+        let rows = sqlx::query(
+            "WITH due AS ( \
+                 SELECT rd.document_id, rd.automation_id, rd.trigger_block_id, rd.task_id, \
+                        rd.due_at, automation.author_id, automation.definition, \
+                        COALESCE(btrim(automation.definition->>'name'), '') AS name \
+                 FROM document_automation_recurring_due rd \
+                 JOIN document_automations automation \
+                   ON automation.document_id = rd.document_id \
+                  AND automation.automation_id = rd.automation_id \
+                 JOIN documents document \
+                   ON document.id = rd.document_id \
+                 WHERE rd.due_at IS NOT NULL \
+                   AND rd.due_at <= $1 \
+                   AND (rd.fired_due_at IS NULL \
+                        OR rd.fired_due_at IS DISTINCT FROM rd.due_at) \
+                   AND document.deleted_at IS NULL \
+                 ORDER BY rd.due_at, rd.document_id, rd.automation_id, rd.trigger_block_id, rd.task_id \
+                 LIMIT $2 \
+                 FOR UPDATE OF rd SKIP LOCKED \
+             ), \
+             marked AS ( \
+                 UPDATE document_automation_recurring_due target \
+                 SET fired_due_at = due.due_at \
+                 FROM due \
+                 WHERE target.document_id = due.document_id \
+                   AND target.automation_id = due.automation_id \
+                   AND target.trigger_block_id = due.trigger_block_id \
+                   AND target.task_id = due.task_id \
+                 RETURNING target.document_id, target.automation_id, \
+                           target.trigger_block_id, target.task_id \
+             ) \
+             SELECT due.document_id, due.automation_id, due.trigger_block_id, due.task_id, \
+                    due.due_at, due.author_id, due.definition, due.name \
+             FROM due \
+             JOIN marked \
+               ON marked.document_id = due.document_id \
+              AND marked.automation_id = due.automation_id \
+              AND marked.trigger_block_id = due.trigger_block_id \
+              AND marked.task_id = due.task_id \
+             ORDER BY due.due_at, due.document_id, due.automation_id, due.trigger_block_id, due.task_id",
+        )
+        .bind(now)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to claim due recurring tasks",
+        ))?;
+        let mut claimed = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let definition = column::<Json<Value>>(row, "definition")?.0;
+            claimed.push(DueRecurringTask {
+                due: DueAutomation {
+                    document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
+                    automation_id: column(row, "automation_id")?,
+                    author_id: user_id_from_row(row, "author_id")?,
+                    name: column(row, "name")?,
+                    concurrency: planrs_automation::read_concurrency(&definition),
+                },
+                trigger_block_id: column(row, "trigger_block_id")?,
+                task_id: column(row, "task_id")?,
+                due_at: column(row, "due_at")?,
+            });
+        }
+        Ok(claimed)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64> {
         let rows = sqlx::query(
             "SELECT document_id, automation_id, definition, anchor_at \
@@ -3593,6 +3760,42 @@ impl DocumentRepository for PostgresRepository {
                 block_id,
                 deadline_iso,
                 expected_source,
+                now.timestamp_millis(),
+                plugins,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let run = run.ok_or_else(|| {
+            RepositoryError::InvalidCommand(format!("automation '{automation_id}' did not run"))
+        })?;
+        Ok(Some(ScheduledRun { outcome, run }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn run_recurring_due_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        trigger_block_id: &str,
+        task_id: &str,
+        expected_due_at: DateTime<Utc>,
+        writers: Option<&[String]>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let Some((outcome, run)) = self
+            .documents
+            .run_recurring_due_automation(
+                id,
+                actor_id,
+                automation_id,
+                trigger_block_id,
+                task_id,
+                expected_due_at.timestamp_millis(),
+                writers,
                 now.timestamp_millis(),
                 plugins,
             )
@@ -3771,10 +3974,30 @@ impl DocumentRepository for PostgresRepository {
                     source_document_id,
                 });
         }
+        let rd_rows = sqlx::query(
+            "SELECT automation_id, due_at \
+             FROM document_automation_recurring_due \
+             WHERE document_id = $1 \
+               AND due_at IS NOT NULL \
+               AND (fired_due_at IS NULL OR fired_due_at IS DISTINCT FROM due_at)",
+        )
+        .bind(id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list a document's recurring task due projections",
+        ))?;
+        let mut recurring_by_auto: HashMap<String, Vec<DateTime<Utc>>> = HashMap::new();
+        for rd in &rd_rows {
+            let auto_id: String = column(rd, "automation_id")?;
+            let due_at: DateTime<Utc> = column(rd, "due_at")?;
+            recurring_by_auto.entry(auto_id).or_default().push(due_at);
+        }
         rows.iter()
             .map(|row| {
                 let automation: String = column(row, "automation_id")?;
                 let poll_deadlines = by_auto.remove(&automation).unwrap_or_default();
+                let recurring_dues = recurring_by_auto.remove(&automation).unwrap_or_default();
                 Ok(AutomationSchedule {
                     automation,
                     every_minutes: every_minutes_from_row(row)?,
@@ -3786,6 +4009,7 @@ impl DocumentRepository for PostgresRepository {
                         .map(|Json(value)| value),
                     plugin_triggers: column(row, "plugin_triggers")?,
                     poll_deadlines,
+                    recurring_dues,
                 })
             })
             .collect()

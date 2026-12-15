@@ -707,3 +707,85 @@ describe('sidebar favorite row context menu anchoring', () => {
     }
   })
 })
+
+describe('sidebar highlight width under horizontal scroll', () => {
+  it('stretches all row highlights and backdrops across the full horizontal scroll width without breaking ellipsis or collapsed folders', async () => {
+    const parentFolder = folder({
+      id: 'parent',
+      blockId: 'parent',
+      name: 'Projects',
+      depth: 0,
+    })
+    const deepLongFolder = folder({
+      id: 'deep-long',
+      blockId: 'deep-long',
+      name: 'very-long-nested-folder-name-that-forces-horizontal-scrolling',
+      depth: 2,
+    })
+    const { container, rerender } = show({
+      selectedId: PAGE,
+      selectedFolderId: 'parent',
+      pageTitle: () => 'Cat Care Chores',
+      sidebarRows: [
+        pageRow(PAGE, 0),
+        { kind: 'folder', id: 'parent', depth: 0, folder: parentFolder },
+        {
+          kind: 'folder',
+          id: 'deep-long',
+          depth: 2,
+          folder: deepLongFolder,
+          ancestors: ['folder', 'folder'],
+        },
+      ],
+    })
+
+    const list = pageList()
+    expect(list.scrollWidth).toBeGreaterThan(list.clientWidth)
+    list.scrollLeft = list.scrollWidth
+
+    const expectedWidth = list.scrollWidth
+    const selectedPageRow = container.querySelector<HTMLElement>(
+      '.page-row.selected',
+    )
+    expect(selectedPageRow).not.toBeNull()
+    expect(
+      Math.abs((selectedPageRow as HTMLElement).getBoundingClientRect().width - expectedWidth),
+    ).toBeLessThanOrEqual(1)
+
+    for (const collapse of container.querySelectorAll<HTMLElement>(
+      '.sidebar-row-collapse:not(.hidden)',
+    )) {
+      expect(
+        Math.abs(collapse.getBoundingClientRect().width - expectedWidth),
+      ).toBeLessThanOrEqual(1)
+    }
+    for (const row of container.querySelectorAll<HTMLElement>('.folder-row')) {
+      expect(
+        Math.abs(row.getBoundingClientRect().width - expectedWidth),
+      ).toBeLessThanOrEqual(1)
+    }
+
+    await rerender(
+      props({
+        selectedId: PAGE,
+        selectedFolderId: 'parent',
+        pageTitle: () =>
+          'A very long top-level page title that should truncate cleanly without causing horizontal scrolling',
+        sidebarRows: [
+          pageRow(PAGE, 0),
+          { kind: 'folder', id: 'parent', depth: 0, folder: parentFolder },
+          {
+            kind: 'folder',
+            id: 'deep-long',
+            depth: 2,
+            folder: deepLongFolder,
+            ancestors: ['folder', 'folder'],
+            hidden: true,
+          },
+        ],
+      }),
+    )
+
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1)
+  })
+})

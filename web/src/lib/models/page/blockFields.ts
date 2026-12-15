@@ -15,6 +15,7 @@ import {
 import { parseLinkValue } from './link'
 import { parseMathConfig } from './math'
 import { parsePollConfig } from './poll'
+import { parseRecurringConfig } from './recurring'
 import { tableColumnType } from './properties'
 import type {
   CoreBlock,
@@ -41,6 +42,7 @@ const PAGE_BLOCK_TYPES = [
   'math',
   'embed',
   'comments',
+  'recurring',
 ] as const satisfies ReadonlyArray<PageSectionEntry['type']>
 
 const KNOWN_PAGE_BLOCK_TYPES: ReadonlySet<string> = new Set(PAGE_BLOCK_TYPES)
@@ -68,6 +70,7 @@ export const APP_BLOCK_KEYS = [
   'math',
   'embed',
   'comments',
+  'recurring',
 ] as const
 
 export const CANVAS_HEIGHT_FIELD = 'height'
@@ -182,6 +185,7 @@ const APP_BLOCK_READERS: Record<
   math: parseMathConfig,
   embed: parseEmbedConfig,
   comments: parseCommentsConfig,
+  recurring: parseRecurringConfig,
 }
 
 export function normalizePageBlock(raw: unknown): PageSectionEntry | null {

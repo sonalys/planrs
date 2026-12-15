@@ -867,6 +867,7 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert!(
         doc.write_automation_properties(&[bad_col], NOW).is_err(),
@@ -897,6 +898,7 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     assert!(
         doc.write_automation_properties(&[clear_entry], NOW)
@@ -997,6 +999,7 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     };
     let label = written_label(&parsed, &members, &unnamed_write);
     assert_eq!(label, "Table › Row 1 › Column");
@@ -1431,6 +1434,7 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
                 replace_table: true,
                 append_comment: false,
                 set_poll_closed: false,
+                append_recurring_task: false,
             }],
             NOW,
         )
@@ -1480,6 +1484,7 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
             replace_table: true,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }],
         NOW + 1,
     )
@@ -1502,6 +1507,7 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
             replace_table: true,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }],
         NOW + 2,
     );
@@ -1518,6 +1524,7 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
             replace_table: true,
             append_comment: false,
             set_poll_closed: false,
+            append_recurring_task: false,
         }],
         NOW + 3,
     )

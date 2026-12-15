@@ -391,6 +391,19 @@ pub fn complete_header_document(
                 ] {
                     offers.push(event(name, info));
                 }
+            } else if super::super::header::is_recurring_type(ty) {
+                for (name, info) in [
+                    (
+                        "task_completed",
+                        "Runs when a recurring task completion is recorded.",
+                    ),
+                    (
+                        "task_due",
+                        "Runs on the server when a recurring task becomes due.",
+                    ),
+                ] {
+                    offers.push(event(name, info));
+                }
             }
             offers.push(event("changed", "Runs when it changes."));
             if parts != Parts::Single {

@@ -78,6 +78,9 @@ interface ValueSource {
     | 'comments'
     | 'poll'
     | 'poll_field'
+    | 'recurring'
+    | 'recurring_task'
+    | 'recurring_task_field'
 
   label: string
 
@@ -229,6 +232,8 @@ interface AutomationAnalysis {
   lists?: string[]
 
   poll_deadlines?: string[]
+
+  recurring_dues?: string[]
 }
 
 type AutomationPart =
@@ -450,6 +455,23 @@ export interface ValuePlace {
     | 'voter_count'
     | 'voters'
     | 'options'
+    | 'id'
+    | 'block_id'
+    | 'title'
+    | 'status'
+    | 'assignee'
+    | 'next_assignee'
+    | 'due_at'
+    | 'completed_count'
+    | 'last_completed_by'
+    | 'last_completed_at'
+    | 'schedule'
+    | 'schedule_mode'
+    | 'rotation_mode'
+    | 'pool_mode'
+    | 'assignees'
+    | 'rotate_after'
+    | 'history'
 
   row?: string
 
@@ -466,6 +488,9 @@ const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
   comments: 'Comments',
   poll: 'Poll',
   poll_field: 'Poll field',
+  recurring: 'Recurring tasks',
+  recurring_task: 'Recurring task',
+  recurring_task_field: 'Recurring task field',
 }
 
 export function variableDescription(handle: AutomationHandle): string {

@@ -1151,6 +1151,7 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         replace_table: false,
         append_comment: false,
         set_poll_closed: false,
+        append_recurring_task: false,
     }
 }
 #[test]
@@ -1237,4 +1238,155 @@ fn a_declared_table_row_stays_by_name_across_devices() {
         ])
     );
     assert!(left.snapshot().unwrap().properties_by_id.is_empty());
+}
+#[test]
+fn concurrent_recurring_task_completions_on_same_count_resolve_fww_not_lww() {
+    let recurring_id = "0190d000-0000-7000-8000-000000000001";
+    let task_id = "0190d000-0000-7000-8000-000000000002";
+    let alice_completion = "0190d000-0000-7000-8000-000000000010";
+    let bob_completion = "0190d000-0000-7000-8000-000000000011";
+    let alice_user = "0190e000-0000-7000-8000-000000000001";
+    let bob_user = "0190e000-0000-7000-8000-000000000002";
+
+    let mut base = CrdtDocument::new();
+    base.add_block(
+        &json!({ "id": recurring_id, "type": "recurring", "recurring": { "title": "Cat Care" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    base.add_block(
+        &json!({
+            "id": task_id,
+            "type": "recurring_task",
+            "title": "Clean cat bowl",
+            "schedule": { "cron": "0 9 * * 1,4", "time_zone": "UTC" },
+            "scheduleMode": "fixed",
+            "rotationMode": "rotate",
+            "assignees": [alice_user, bob_user],
+            "rotateAfter": 1,
+            "createdAt": "2026-12-13T08:00:00.000Z"
+        }),
+        None,
+        Some(recurring_id),
+    )
+    .unwrap();
+
+    let mut alice_replica = clone_document(&base);
+    let mut bob_replica = clone_document(&base);
+
+    alice_replica
+        .add_block(
+            &json!({
+                "id": alice_completion,
+                "type": "recurring_completion",
+                "count": 1,
+                "completedBy": alice_user,
+                "completedAt": "2026-12-14T09:05:00.000Z",
+                "scheduledFor": "2026-12-14T09:00:00.000Z"
+            }),
+            None,
+            Some(task_id),
+        )
+        .unwrap();
+
+    bob_replica
+        .add_block(
+            &json!({
+                "id": bob_completion,
+                "type": "recurring_completion",
+                "count": 1,
+                "completedBy": bob_user,
+                "completedAt": "2026-12-14T09:07:30.000Z",
+                "scheduledFor": "2026-12-14T09:00:00.000Z"
+            }),
+            None,
+            Some(task_id),
+        )
+        .unwrap();
+
+    let alice_update = alice_replica.encode_state();
+    let bob_update = bob_replica.encode_state();
+
+    let mut alice_then_bob = clone_document(&base);
+    alice_then_bob.apply_update(&alice_update).unwrap();
+    alice_then_bob.apply_update(&bob_update).unwrap();
+
+    let mut bob_then_alice = clone_document(&base);
+    bob_then_alice.apply_update(&bob_update).unwrap();
+    bob_then_alice.apply_update(&alice_update).unwrap();
+
+    assert_converged(&alice_then_bob, &bob_then_alice);
+
+    for replica in [&alice_then_bob, &bob_then_alice] {
+        let resolved = replica.recurring_completions(task_id).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].count, 1);
+        assert_eq!(resolved[0].id, alice_completion);
+        assert_eq!(resolved[0].completed_by, alice_user);
+        assert_eq!(resolved[0].completed_at, "2026-12-14T09:05:00.000Z");
+        assert_eq!(resolved[0].conflict_count, 1);
+    }
+}
+#[test]
+fn recurring_task_field_edits_merge_and_tree_removal_clears_completions() {
+    let recurring_id = "0190d000-0000-7000-8000-000000000101";
+    let task_id = "0190d000-0000-7000-8000-000000000102";
+    let completion_id = "0190d000-0000-7000-8000-000000000103";
+
+    let mut base = CrdtDocument::new();
+    base.add_block(
+        &json!({ "id": recurring_id, "type": "recurring", "recurring": { "title": "Chores" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    base.add_block(
+        &json!({
+            "id": task_id,
+            "type": "recurring_task",
+            "title": "Clean fountain",
+            "rotateAfter": 1
+        }),
+        None,
+        Some(recurring_id),
+    )
+    .unwrap();
+    base.add_block(
+        &json!({
+            "id": completion_id,
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": "0190e000-0000-7000-8000-000000000001",
+            "completedAt": "2026-12-14T10:00:00.000Z"
+        }),
+        None,
+        Some(task_id),
+    )
+    .unwrap();
+
+    let mut left = clone_document(&base);
+    let mut right = clone_document(&base);
+
+    left.set_block_fields(task_id, &json!({ "title": "Clean cat water fountain" }))
+        .unwrap();
+    right
+        .set_block_fields(task_id, &json!({ "rotateAfter": 2 }))
+        .unwrap();
+
+    sync(&mut left, &mut right);
+    assert_converged(&left, &right);
+
+    let merged = left.block(task_id).unwrap().unwrap();
+    assert_eq!(merged["title"], json!("Clean cat water fountain"));
+    assert_eq!(merged["rotateAfter"], json!(2));
+    assert!(
+        left.extract_search_text()
+            .contains("Clean cat water fountain")
+    );
+
+    left.remove_block_trees(&[recurring_id.to_owned()]).unwrap();
+    assert!(left.block(recurring_id).unwrap().is_none());
+    assert!(left.block(task_id).unwrap().is_none());
+    assert!(left.block(completion_id).unwrap().is_none());
 }

@@ -17,7 +17,7 @@ import type {
 import { memberDisplayName } from '@/lib/models/workspace/users'
 import { formatTime } from '@/lib/utils/format'
 import { accessState, rebuildAccessControl } from './access.svelte'
-import { handleUnauthorized } from './auth.svelte'
+import { authState, handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { coreLifecycle } from './lifecycle'
 import { noticesState } from './notices.svelte'
@@ -28,6 +28,7 @@ export { PAGE_CONTENT_TYPE }
 
 class DocumentsState {
   pageActivity = $state<DocumentActivity | null>(null)
+  pageWriters = $state<UserId[] | null>(null)
   documents = $state<DocumentSummary[]>(
     readJsonArray<DocumentSummary>('documents'),
   )
@@ -315,7 +316,21 @@ export function schedulePageMetaRefresh(): void {
     const id = routingState.selectedId
     if (!id) return
     void loadPageActivity(id)
+    void loadPageWriters(id)
   }, 150)
+}
+
+export async function loadPageWriters(id: DocumentId): Promise<void> {
+  if (!authState.session) {
+    if (routingState.selectedId === id) documentsState.pageWriters = null
+    return
+  }
+  try {
+    const writers = await workspace.documentWriters(id)
+    if (routingState.selectedId === id) documentsState.pageWriters = writers
+  } catch (error) {
+    handleUnauthorized(error)
+  }
 }
 
 export async function loadPageActivity(id: DocumentId): Promise<void> {

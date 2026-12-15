@@ -3010,3 +3010,156 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         json!("")
     );
 }
+#[tokio::test]
+async fn recurring_task_due_fires_with_document_writers_and_reschedules_after_completion() {
+    use planrs_automation::{TraceOrigin, TraceStatus, TraceTriggerKind};
+    const RECURRING: &str = "22222222-2222-4222-8222-222222222295";
+    const TASK: &str = "33333333-3333-4333-8333-333333333395";
+    const COMP_1: &str = "44444444-4444-4444-8444-444444444495";
+
+    let workspace = Workspace::new().await;
+    let alice = workspace.member("alice", Some("editor")).await;
+    let bob = workspace.member("bob", Some("editor")).await;
+    let _viewer = workspace.member("carol", Some("viewer")).await;
+    let page = workspace.document.to_string();
+
+    let created = Utc::now() + Duration::minutes(1);
+    let created_ms = created.timestamp_millis();
+    let created_iso = planrs_automation::format_poll_deadline_utc(created_ms).unwrap();
+    let due_1 = DateTime::from_timestamp_millis(created_ms + 10 * 60 * 1000).unwrap();
+    let due_1_iso = planrs_automation::format_poll_deadline_utc(due_1.timestamp_millis()).unwrap();
+
+    workspace
+        .save(alice, |doc| {
+            let log_id = doc
+                .create_property(
+                    &page,
+                    "DueNotice",
+                    &json!({ "type": "string", "value": "" }),
+                    1,
+                )
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": RECURRING,
+                    "type": "recurring",
+                    "recurring": { "title": "Chores" }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": TASK,
+                    "type": "recurring_task",
+                    "title": "Clean cat bowl",
+                    "schedule": { "every_minutes": 10 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "rotate",
+                    "poolMode": "include",
+                    "assignees": [],
+                    "rotateAfter": 1,
+                    "rotationSeed": 1,
+                    "createdAt": created_iso
+                }),
+                None,
+                Some(RECURRING),
+            )
+            .unwrap();
+            let recurring_chip = format!(r#"<value block="{RECURRING}" doc="{page}"/>"#);
+            doc.set_automation(
+                "chore_due",
+                &json!({
+                    "name": "Notify when chore is due",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{recurring_chip}.task_due</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": log_id } },
+                            "value": r#"<expression v="1">trigger.task_title + "|" + trigger.assignee + "|" + trigger.status</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let (code, body) = workspace.status(Some(alice)).await;
+    assert_eq!(code, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["automation"], "chore_due");
+    assert_eq!(arr[0]["next_run_at"], json!(due_1_iso));
+
+    let early = workspace.tick(due_1 - Duration::seconds(5)).await;
+    assert_eq!(early.claimed, 0);
+
+    let fired = workspace.tick(due_1).await;
+    assert_eq!(fired.claimed, 1);
+    assert_eq!(fired.stored, 1);
+    assert_eq!(fired.failed, 0);
+
+    let notice = workspace.property("DueNotice").await.unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let alice_s = alice.to_string();
+    let bob_s = bob.to_string();
+    assert!(
+        notice == format!("Clean cat bowl|{alice_s}|due")
+            || notice == format!("Clean cat bowl|{bob_s}|due"),
+        "expected an editor assignee from document_writers, got: {notice}"
+    );
+    let first_assignee = notice.split('|').nth(1).unwrap().to_owned();
+    let second_assignee = if first_assignee == alice_s {
+        bob_s.clone()
+    } else {
+        alice_s.clone()
+    };
+
+    let stored = workspace.stored().await;
+    let summary = stored.automation_trace_summary("chore_due");
+    assert_eq!(summary.traces.len(), 1);
+    assert_eq!(
+        summary.traces[0].trigger_kind,
+        TraceTriggerKind::RecurringDue
+    );
+    assert_eq!(summary.traces[0].origin, TraceOrigin::Server);
+    assert_eq!(summary.traces[0].status, TraceStatus::Ran);
+
+    let again = workspace.tick(due_1 + Duration::minutes(1)).await;
+    assert_eq!(again.claimed, 0);
+
+    let comp_at = due_1 + Duration::minutes(1);
+    let comp_iso = planrs_automation::format_poll_deadline_utc(comp_at.timestamp_millis()).unwrap();
+    workspace
+        .save(alice, |doc| {
+            doc.add_block(
+                &json!({
+                    "id": COMP_1,
+                    "type": "recurring_completion",
+                    "count": 1,
+                    "completedBy": first_assignee,
+                    "completedAt": comp_iso,
+                    "scheduledFor": due_1_iso
+                }),
+                None,
+                Some(TASK),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let due_2 = DateTime::from_timestamp_millis(due_1.timestamp_millis() + 10 * 60 * 1000).unwrap();
+    let fired_2 = workspace.tick(due_2).await;
+    assert_eq!(fired_2.claimed, 1);
+    assert_eq!(fired_2.stored, 1);
+    assert_eq!(fired_2.failed, 0);
+    assert_eq!(
+        workspace.property("DueNotice").await.unwrap()["value"],
+        json!(format!("Clean cat bowl|{second_assignee}|due"))
+    );
+}
