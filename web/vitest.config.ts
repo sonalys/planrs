@@ -9,7 +9,7 @@ const WEB_ROOT = fileURLToPath(new URL('.', import.meta.url))
 const SRC_ROOT = fileURLToPath(new URL('./src', import.meta.url))
 
 const ISOLATION_PATTERN =
-  /\b(?:vi\.(?:mock|doMock|resetModules)|stopDeviceWrites|clearDeviceData)\(|Object\.defineProperty\((?:globalThis|window|document|navigator|location|history|[A-Z][A-Za-z]*\.prototype)\b/
+  /\b(?:vi\.(?:mock|doMock|resetModules)|stopDeviceWrites|clearDeviceData)\(|Object\.defineProperty\((?:globalThis|window|document|navigator|location|history|[A-Z][A-Za-z]*\.prototype)\b|\bpageDocumentState\.(?:socket|crdt)\s*=/
 const WASM_FALLBACK_PATTERN =
   /\b(?:isWasmLoaded|entryLabelPayload|entryLabelHtml|clipboardEntryNewBlocks|pageSectionsFromClipboard)\b/
 const WASM_INIT_PATTERN = /\binitWasm\(/
