@@ -7,9 +7,10 @@
     renderSnippet,
     tableFeatures,
   } from "@tanstack/svelte-table";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import type { ColumnId, TableRowKey } from "@/lib/models/ids";
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
   import TableBlock from "./TableBlock.svelte";
 
   const features = tableFeatures({});
@@ -85,12 +86,18 @@
     toolsHeaderSnippet,
   }: Props = $props();
 
+  const model = new ReactiveTableModel(untrack(() => config), true);
+
+  $effect.pre(() => {
+    model.sync(config);
+  });
+
   const columnKey = $derived(
-    config.columns.map((column) => column.id).join("\0"),
+    model.columns.map((column) => column.id).join("\0"),
   );
   let lastColumnNames: Record<string, string> = {};
   const columnNames = $derived.by(() => {
-    const cols = config.columns;
+    const cols = model.columns;
     const prevKeys = Object.keys(lastColumnNames);
     if (
       prevKeys.length === cols.length &&
@@ -110,6 +117,7 @@
     const cell = cellSnippet;
     const toolsHeader = toolsHeaderSnippet;
     const actions = actionsSnippet;
+    const stableConfig = model.config;
     const result: Array<ColumnDef<typeof features, TableRowConfig>> = ids.map(
       (id) => ({
         id,
@@ -118,9 +126,7 @@
             get sectionId() {
               return sectionId;
             },
-            get config() {
-              return config;
-            },
+            config: stableConfig,
             context,
           }),
         cell: (context) =>
@@ -128,9 +134,7 @@
             get sectionId() {
               return sectionId;
             },
-            get config() {
-              return config;
-            },
+            config: stableConfig,
             context,
           }),
       }),
@@ -155,13 +159,6 @@
     }
     return result;
   });
-  const firstRowIndex = $derived.by(() => {
-    const result = new Map<TableRowKey, number>();
-    config.rows.forEach((row, index) => {
-      if (!result.has(row.id)) result.set(row.id, index);
-    });
-    return result;
-  });
 
   const table = createTable({
     features,
@@ -169,10 +166,9 @@
       return columns;
     },
     get data() {
-      return config.rows;
+      return model.stableRows;
     },
-    getRowId: (row, index) =>
-      firstRowIndex.get(row.id) === index ? row.id : `${row.id}#${index}`,
+    getRowId: (row) => (row as { rowKey?: string }).rowKey ?? row.id,
   });
 </script>
 

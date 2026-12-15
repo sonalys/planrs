@@ -214,7 +214,7 @@ export interface PageAutomation {
 }
 
 export function pageAutomationTraces(): Record<string, AutomationTraceSummary> {
-  void pageDocumentState.snapshot
+  void pageDocumentState.snapshotVersion
   void pageDocumentState.tracesVersion
   const crdt = pageDocumentState.crdt
   if (!crdt) return {}
@@ -258,7 +258,7 @@ export function reportFor(automation: Automation): AutomationReport {
 }
 
 export function pageAutomations(): PageAutomation[] {
-  void pageDocumentState.snapshot
+  void pageDocumentState.snapshotVersion
   void pageDocumentState.tracesVersion
   void pluginCatalogState.catalog
   const crdt = pageDocumentState.crdt

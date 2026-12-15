@@ -34,7 +34,7 @@ import type {
 import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { BLOCK_CARET_SELECTOR } from '@/lib/editor/blockCaret'
 import type { DocumentId } from '@/lib/models/ids'
-import type { Snapshot } from '@/lib/models/types'
+import type { CoreBlock, Snapshot } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { announceAutomationRuns } from '@/lib/app/automations/automationRuns'
 import {
@@ -127,7 +127,34 @@ function disposeCrdt(doc: WasmCrdtDocument | null): void {
   if (doc && typeof doc.free === 'function') doc.free()
 }
 
-function createShallowSnapshot(initial: Snapshot): Snapshot {
+function mergeInside(
+  previous: Snapshot['inside'],
+  next: Snapshot['inside'],
+): Snapshot['inside'] {
+  if (previous === next) return previous
+  if (!previous || !next) return next
+  const nextKeys = Object.keys(next)
+  const prevKeys = Object.keys(previous)
+  let changed = nextKeys.length !== prevKeys.length
+  const merged: Record<string, CoreBlock[]> = {}
+  for (const key of nextKeys) {
+    const nextBlocks = next[key]
+    if (!nextBlocks) continue
+    const prevBlocks = previous[key]
+    if (prevBlocks && sameValue(prevBlocks, nextBlocks)) {
+      merged[key] = prevBlocks
+    } else {
+      merged[key] = nextBlocks
+      changed = true
+    }
+  }
+  return changed ? merged : previous
+}
+
+function createShallowSnapshot(initial: Snapshot): {
+  snapshot: Snapshot
+  update: (next: Snapshot) => void
+} {
   let shape = $state.raw(initial.shape)
   let sections = $state.raw(initial.sections)
   let properties = $state.raw(initial.properties)
@@ -187,7 +214,25 @@ function createShallowSnapshot(initial: Snapshot): Snapshot {
       },
     },
   })
-  return snapshot
+  return {
+    snapshot,
+    update(next: Snapshot) {
+      untrack(() => {
+        if (!sameValue(shape, next.shape)) shape = next.shape
+        if (!sameValue(sections, next.sections)) sections = next.sections
+        if (!sameValue(properties, next.properties)) {
+          properties = next.properties
+        }
+        if (!sameValue(propertiesById, next.propertiesById)) {
+          propertiesById = next.propertiesById
+        }
+        if (!sameValue(blocks, next.blocks)) blocks = next.blocks
+        if (!sameValue(parents, next.parents)) parents = next.parents
+        const nextInside = mergeInside(inside, next.inside)
+        if (nextInside !== inside) inside = nextInside
+      })
+    },
+  }
 }
 
 class PageDocumentState {
@@ -217,19 +262,19 @@ class PageDocumentState {
 
   readsById = $state(false)
   initialLoaded = $state(false)
-  #snapshot = $state.raw<Snapshot>(
-    createShallowSnapshot({
-      shape: null,
-      sections: {},
-      properties: {},
-      blocks: null,
-    }),
-  )
+  readonly #snapshotStore = createShallowSnapshot({
+    shape: null,
+    sections: {},
+    properties: {},
+    blocks: null,
+  })
+  snapshotVersion = $state(0)
   get snapshot(): Snapshot {
-    return this.#snapshot
+    return this.#snapshotStore.snapshot
   }
   set snapshot(next: Snapshot) {
-    this.#snapshot = createShallowSnapshot(next)
+    this.#snapshotStore.update(next)
+    this.snapshotVersion += 1
   }
   newPropertyName = $state('')
 
@@ -393,7 +438,9 @@ function resetPage(
     }
     createCollaboration(state, token, pageSocket)
     refreshSnapshot()
-    takeAutomationTracesChanged(installedDocument)
+    if (pageDocumentState.crdt) {
+      takeAutomationTracesChanged(pageDocumentState.crdt)
+    }
     pageDocumentState.tracesVersion += 1
   } catch (error) {
     disposeCrdt(nextDocument)
@@ -691,7 +738,9 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       if (early.token === token) handlers.onUpdate(early.update, null)
     }
     refreshSnapshot()
-    takeAutomationTracesChanged(installedDocument)
+    if (pageDocumentState.crdt) {
+      takeAutomationTracesChanged(pageDocumentState.crdt)
+    }
     pageDocumentState.tracesVersion += 1
     recordOfflineAccess(id)
   } catch (error) {

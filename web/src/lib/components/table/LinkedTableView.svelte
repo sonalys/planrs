@@ -7,8 +7,9 @@
     renderSnippet,
     tableFeatures,
   } from "@tanstack/svelte-table";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
   import ViewTableBlock from "./ViewTableBlock.svelte";
 
   const features = tableFeatures({});
@@ -40,8 +41,16 @@
   let { config, status, error, tableId, headerSnippet, cellSnippet }: Props =
     $props();
 
+  const model = new ReactiveTableModel(untrack(() => config), false);
+  let hasConfig = $state(untrack(() => config !== null));
+
+  $effect.pre(() => {
+    hasConfig = config !== null;
+    model.sync(config);
+  });
+
   const columnKey = $derived(
-    config ? config.columns.map((column) => column.id).join("\0") : null,
+    hasConfig ? model.columns.map((column) => column.id).join("\0") : null,
   );
   const columns = $derived.by(() => {
     if (columnKey === null) {
@@ -50,22 +59,19 @@
     const ids = columnKey === "" ? [] : columnKey.split("\0");
     const header = headerSnippet;
     const cell = cellSnippet;
+    const stableConfig = model.config;
     return ids.map((id) => ({
       id,
       header: (
         context: HeaderContext<typeof features, TableRowConfig, unknown>,
       ) =>
         renderSnippet(header, {
-          get config() {
-            return config as TableSectionConfig;
-          },
+          config: stableConfig,
           context,
         }),
       cell: (context: CellContext<typeof features, TableRowConfig, unknown>) =>
         renderSnippet(cell, {
-          get config() {
-            return config as TableSectionConfig;
-          },
+          config: stableConfig,
           context,
         }),
     }));
@@ -76,9 +82,10 @@
       return columns;
     },
     get data() {
-      return config?.rows ?? [];
+      return model.stableRows;
     },
-    getRowId: (row, index) => row.id || String(index),
+    getRowId: (row, index) =>
+      (row as { rowKey?: string }).rowKey ?? (row.id || String(index)),
   });
 </script>
 

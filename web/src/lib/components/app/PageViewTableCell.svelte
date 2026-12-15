@@ -35,10 +35,10 @@
   const column = $derived(
     config.columns.find((entry) => entry.id === context.column.id),
   )
+  const cellValue = $derived(column ? row.cells[column.id] : undefined)
 </script>
 
 {#if column}
-  {@const cellValue = row.cells[column.id]}
   {@const cellRedacted = tableCellRedactedValue(cellValue)}
   {@const cellSelectionKey = tableCellKey(row.id, column.id)}
   {@const cellSelections = cellRedacted
