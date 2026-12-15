@@ -22,8 +22,9 @@ export function inertHtml(value: string): HTMLElement {
 
 const WHITESPACE_HTML_ENTITIES = new Set([
   'nbsp',
-  'tab',
-  'newline',
+  'NonBreakingSpace',
+  'Tab',
+  'NewLine',
   'ensp',
   'emsp',
   'thinsp',
@@ -32,10 +33,10 @@ const WHITESPACE_HTML_ENTITIES = new Set([
   'numsp',
   'puncsp',
   'hairsp',
-  'thickspace',
-  'thinspace',
-  'verythinspace',
-  'nonbreakingspace',
+  'ThickSpace',
+  'ThinSpace',
+  'VeryThinSpace',
+  'MediumSpace',
 ])
 
 function isWhitespaceCodePoint(code: number): boolean {
@@ -79,6 +80,17 @@ export function isRichTextEmpty(value: string): boolean {
     const code = value.charCodeAt(i)
     if (code === 60) {
       if (value.startsWith('<!--', i)) {
+        if (value.charCodeAt(i + 4) === 62) {
+          i += 5
+          continue
+        }
+        if (
+          value.charCodeAt(i + 4) === 45 &&
+          value.charCodeAt(i + 5) === 62
+        ) {
+          i += 6
+          continue
+        }
         const end = value.indexOf('-->', i + 4)
         if (end < 0) return true
         i = end + 3
@@ -91,6 +103,7 @@ export function isRichTextEmpty(value: string): boolean {
         next === 33 ||
         next === 63
       ) {
+        let isMediaTag = false
         if (isAsciiLetter(next)) {
           let nameEnd = i + 2
           while (nameEnd < length && isTagNameChar(value.charCodeAt(nameEnd))) {
@@ -101,13 +114,13 @@ export function isRichTextEmpty(value: string): boolean {
             const tag = value.slice(i + 1, nameEnd).toLowerCase()
             if (tag === 'hr' || tag === 'img') {
               const boundary =
-                nameEnd < length ? value.charCodeAt(nameEnd) : 62
+                nameEnd < length ? value.charCodeAt(nameEnd) : 0
               if (
                 boundary === 62 ||
                 boundary === 47 ||
-                boundary <= 32
+                (boundary > 0 && boundary <= 32)
               ) {
-                return false
+                isMediaTag = true
               }
             }
           }
@@ -126,6 +139,7 @@ export function isRichTextEmpty(value: string): boolean {
           cursor += 1
         }
         if (cursor >= length) return true
+        if (isMediaTag) return false
         i = cursor + 1
         continue
       }
@@ -155,7 +169,7 @@ export function isRichTextEmpty(value: string): boolean {
             }
             return false
           }
-        } else if (WHITESPACE_HTML_ENTITIES.has(entity.toLowerCase())) {
+        } else if (WHITESPACE_HTML_ENTITIES.has(entity)) {
           i = semi + 1
           continue
         }

@@ -929,11 +929,7 @@ export function createFlowSyncController(
       return {
         id: entry.id,
         type: 'text',
-        value: isPmFlowSectionEmpty(entry.node)
-          ? ''
-          : entry.node
-              .textBetween(0, Math.min(entry.node.content.size, 64), ' ')
-              .trim() || '<hr>',
+        value: isPmFlowSectionEmpty(entry.node) ? '' : '<hr>',
       }
     })
   }

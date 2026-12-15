@@ -9,6 +9,7 @@
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import { isDocumentId, isUserId } from "@/lib/models/ids";
   import type { ChecklistClipboardEntry } from "@/lib/editor/checklistClipboard";
+  import { safeLinkHref } from "@/lib/editor/editorClipboard";
   import type { RichTextSelectionHandle } from "@/lib/editor/richTextSelection";
   import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
   import type RichTextEditorComponent from "@/lib/components/editor/RichTextEditor.svelte";
@@ -219,7 +220,7 @@
     if (wrapperEl?.contains(target)) return true;
     return Boolean(
       target.closest(
-        ".rich-text-toolbar, .rich-text-link-panel, .rich-text-colors, .mention-picker, .reference-picker, .link-hover-popup",
+        ".rich-text-toolbar, .rich-text-link-panel, .rich-text-link-popup, .rich-text-colors, .mention-picker, .reference-picker, .link-hover-popup",
       ),
     );
   }
@@ -251,6 +252,14 @@
   function handlePassiveClick(event: MouseEvent): void {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const currentSelection = window.getSelection();
+    if (
+      currentSelection &&
+      currentSelection.rangeCount > 0 &&
+      !currentSelection.isCollapsed
+    ) {
+      return;
+    }
     const mention = target.closest("[data-user-id]");
     if (mention && !event.metaKey && !event.ctrlKey) {
       const userId = mention.getAttribute("data-user-id") ?? "";
@@ -272,8 +281,20 @@
           reference.getAttribute("data-doc-section") || null,
           reference.getAttribute("data-doc-property") || null,
         );
+        return;
       }
     }
+    const anchor = target.closest("a");
+    if (!anchor || !contentEl?.contains(anchor)) return;
+    const href = anchor.getAttribute("href");
+    if (!href) return;
+    event.preventDefault();
+    if (!safeLinkHref(href)) return;
+    window.open(
+      href,
+      anchor.getAttribute("target") || "_blank",
+      "noopener,noreferrer",
+    );
   }
 </script>
 

@@ -856,12 +856,12 @@
           };
           void setHeadingLevel(source, level as 1 | 2 | 3);
         }
-        if (collabDoc) continue;
+        if (pageBodyCollaboration) continue;
         if (headingDrafts.value[section.id] === section.value) continue;
         scheduleHeadingSave(section.id, section.value);
         continue;
       }
-      if (collabDoc) continue;
+      if (pageBodyCollaboration) continue;
       if (sectionDrafts.value[section.id] === section.value) continue;
       scheduleSectionSave(section.id, section.value);
     }

@@ -177,6 +177,7 @@ export function createChecklistDomPool(
   let draftKey: string | null = null
   const warmRowKeys: string[] = []
   let pointerDownKey: string | null = null
+  let pointerDownInteractive = false
   let remoteActiveSections: ReadonlySet<string> = new Set()
 
   function evictWarmRows(): void {
@@ -255,19 +256,33 @@ export function createChecklistDomPool(
     const found = eventRowContent(event)
     if (!found) {
       pointerDownKey = null
+      pointerDownInteractive = false
       return
     }
     const state = rowStates.get(found.key)
     if (state && !state.active && !state.remoteActive && itemEditable(state.item)) {
       pointerDownKey = found.key
+      const target = event.target
+      const element =
+        target instanceof Element
+          ? target
+          : target instanceof Node
+            ? target.parentElement
+            : null
+      pointerDownInteractive = Boolean(
+        element?.closest('a[href], [data-doc-ref], [data-user-id]'),
+      )
     } else {
       pointerDownKey = null
+      pointerDownInteractive = false
     }
   }
 
   function commitPointerUp(): void {
     const key = pointerDownKey
+    const interactive = pointerDownInteractive
     pointerDownKey = null
+    pointerDownInteractive = false
     if (!key) return
     const state = rowStates.get(key)
     if (!state || state.active || state.remoteActive || !itemEditable(state.item)) {
@@ -300,10 +315,34 @@ export function createChecklistDomPool(
       activateRowSync(key)
       return
     }
-    if (
-      document.activeElement === contentEl ||
-      (selection?.anchorNode && contentEl.contains(selection.anchorNode))
-    ) {
+    const activeInside = Boolean(
+      document.activeElement && contentEl.contains(document.activeElement),
+    )
+    const selectionInside = Boolean(
+      selection?.anchorNode && contentEl.contains(selection.anchorNode),
+    )
+    if (activeInside || selectionInside) {
+      if (interactive) {
+        setTimeout(() => {
+          if (!contentEl.isConnected) return
+          const latest = rowStates.get(key)
+          if (
+            !latest ||
+            latest.active ||
+            latest.remoteActive ||
+            !itemEditable(latest.item)
+          ) {
+            return
+          }
+          if (
+            document.activeElement &&
+            contentEl.contains(document.activeElement)
+          ) {
+            activateRowSync(key)
+          }
+        }, 0)
+        return
+      }
       activateRowSync(key)
     }
   }

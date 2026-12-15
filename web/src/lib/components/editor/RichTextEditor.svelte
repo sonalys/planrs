@@ -38,12 +38,15 @@
     safeLinkHref,
   } from "@/lib/editor/editorClipboard";
   import {
+    acquireFragmentUndo,
     type CollaborationConfig,
     collaborationCaret,
     flowContentExtensions,
     HardBreakFill,
     OpaqueInlineMarks,
+    prepareFragmentUndoForMount,
     seedCollaborationFragment,
+    suspendFragmentUndoAfterDestroy,
     unitRemoved,
   } from "@/lib/editor/editorCollaboration";
   import {
@@ -458,7 +461,9 @@
   const activeGroupMembers = $derived(
     activeGroupMention ? groupMentionMembers(activeGroupMention.name, users) : [],
   );
-  const historyOwner = {};
+  const defaultHistoryOwner = {};
+  let activeHistoryOwner: object = defaultHistoryOwner;
+  let activeHistoryStep: (direction: "undo" | "redo") => void = stepOwnHistory;
   let historyUndoDepth = 0;
   let historyRedoDepth = 0;
 
@@ -482,14 +487,14 @@
         undoNow === historyUndoDepth + 1 &&
         redoNow === historyRedoDepth - 1
       ) {
-        pageUndoTimeline.moved(historyOwner, "redo");
+        pageUndoTimeline.moved(activeHistoryOwner, "redo");
       } else if (undoNow > historyUndoDepth) {
         for (let step = historyUndoDepth; step < undoNow; step += 1) {
-          pageUndoTimeline.record(historyOwner, stepOwnHistory);
+          pageUndoTimeline.record(activeHistoryOwner, activeHistoryStep);
         }
       } else {
         for (let step = undoNow; step < historyUndoDepth; step += 1) {
-          pageUndoTimeline.moved(historyOwner, "undo");
+          pageUndoTimeline.moved(activeHistoryOwner, "undo");
         }
       }
     }
@@ -1054,6 +1059,15 @@
     }
     sharedText?.observeDeep(checkSharedText);
     const boundUnit = collaboration?.fragment ?? null;
+    const preservedUndo =
+      boundUnit && writable ? acquireFragmentUndo(boundUnit) : null;
+    const reusedUndoManager = preservedUndo
+      ? prepareFragmentUndoForMount(preservedUndo)
+      : null;
+    activeHistoryOwner = preservedUndo
+      ? preservedUndo.owner
+      : defaultHistoryOwner;
+    activeHistoryStep = preservedUndo ? preservedUndo.step : stepOwnHistory;
     const watchBoundUnit = () => {
       if (boundUnit && !boundUnitRemoved && unitRemoved(boundUnit)) {
         boundUnitRemoved = true;
@@ -1143,7 +1157,12 @@
                     );
                   },
                 },
-                yUndoOptions: { protectedNodes: new Set([PARAGRAPH_NODE]) },
+                yUndoOptions: {
+                  protectedNodes: new Set([PARAGRAPH_NODE]),
+                  ...(reusedUndoManager
+                    ? { undoManager: reusedUndoManager }
+                    : {}),
+                },
               }),
               collaborationCaret(collaboration, flowMode),
             ]
@@ -1788,6 +1807,13 @@
       paste: (request) => clipboard.pasteFromClipboard(clipboardView, request),
     });
     host.addEventListener("planrs-focus-section", focusSectionListener);
+    if (preservedUndo && editor) {
+      preservedUndo.stepMounted = stepOwnHistory;
+      [historyUndoDepth, historyRedoDepth] = historyDepths(editor);
+    } else {
+      historyUndoDepth = 0;
+      historyRedoDepth = 0;
+    }
     ready = true;
     if (useMount && document.activeElement === host && !isLocked()) {
       toolbarRequested = true;
@@ -1868,10 +1894,25 @@
       if (writable && flowMode && editor && !schemaBlocked) {
         onFlowBlur?.(flowSync.blurFlowSections());
       }
+      const currentManager = editor
+        ? (yUndoPluginKey.getState(editor.state)?.undoManager ?? null)
+        : null;
+      if (preservedUndo && currentManager && !boundUnitRemoved) {
+        currentManager.stopCapturing();
+      }
       onselectionhandle?.(null);
-      pageUndoTimeline.forget(historyOwner);
       editor?.destroy();
       editor = null;
+      const keptUndo =
+        preservedUndo !== null &&
+        suspendFragmentUndoAfterDestroy(
+          preservedUndo,
+          currentManager,
+          !boundUnitRemoved && writable,
+        );
+      if (!keptUndo) {
+        pageUndoTimeline.forget(activeHistoryOwner);
+      }
       if (useMount) {
         host.className = "rich-text-content";
         host.removeAttribute("translate");
