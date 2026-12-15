@@ -195,7 +195,7 @@ fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &Searc
             qb.push(index);
             qb.push(" AS (");
         }
-        qb.push("SELECT document_id FROM document_search_chunks WHERE ");
+        qb.push("SELECT DISTINCT document_id FROM document_search_chunks WHERE ");
         for (idx, marker) in group.iter().enumerate() {
             if idx > 0 {
                 qb.push(" OR ");
@@ -2701,7 +2701,11 @@ impl DocumentRepository for PostgresRepository {
         &self,
         query: &RepoDocumentSearchQuery,
     ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
-        if query.query.is_empty_search() || query.query.has_unresolvable_tag() || query.limit <= 0 {
+        if query.query.is_empty_search() || query.limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let search_plan = SearchPlan::from_query(&query.query);
+        if search_plan.unresolvable {
             return Ok(Vec::new());
         }
         let mut transaction = self
@@ -2727,10 +2731,6 @@ impl DocumentRepository for PostgresRepository {
             .flat_map(|alts| alts.iter().map(String::as_str))
             .collect();
 
-        let search_plan = SearchPlan::from_query(&query.query);
-        if search_plan.unresolvable {
-            return Ok(Vec::new());
-        }
         let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
         if search_plan.has_cte() {
             push_search_candidate_cte(&mut qb, &search_plan);
