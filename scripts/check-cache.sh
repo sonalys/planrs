@@ -52,17 +52,43 @@ cache_dir() {
   fi
   bash "$root/scripts/worktree-target.sh" --check-cache-dir 2>/dev/null || true
 }
+PREHASH_FILE=''
+
+filter_regular_files() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys; sys.stdout.writelines(p + "\n" for p in sys.stdin.read().splitlines() if p and os.path.isfile(p))'
+  else
+    local f
+    while IFS= read -r f; do
+      [[ -n $f && -f $f ]] && printf '%s\n' "$f"
+    done
+  fi
+}
+
 list_files() {
-  local f
-  while IFS= read -r f; do
-    [[ -n $f && -f $f ]] && printf '%s\n' "$f"
-  done < <(git ls-files --cached --others --exclude-standard -- "$@" 2>/dev/null | LC_ALL=C sort -u)
+  if [[ -n $PREHASH_FILE && -f $PREHASH_FILE ]]; then
+    git ls-files --cached --others --exclude-standard -- "$@" 2>/dev/null | LC_ALL=C sort -u
+  else
+    git ls-files --cached --others --exclude-standard -- "$@" 2>/dev/null | LC_ALL=C sort -u | filter_regular_files
+  fi
+}
+prehash_repo_files() {
+  local out=$1
+  git ls-files --cached --others --exclude-standard 2>/dev/null | LC_ALL=C sort -u | filter_regular_files |
+    xargs -d '\n' -r -P 8 -n 128 sha256sum >"$out"
+}
+hash_file_list() {
+  if [[ -n $PREHASH_FILE && -f $PREHASH_FILE ]]; then
+    awk 'NR==FNR { h[substr($0, 67)] = $0; next } ($0 in h) { print h[$0] }' "$PREHASH_FILE" -
+  else
+    xargs -d '\n' -r sha256sum
+  fi
 }
 hash_pathspecs() {
   local files
   files=$(list_files "$@")
   if [[ -n $files ]]; then
-    printf '%s\n' "$files" | xargs -d '\n' -r sha256sum
+    printf '%s\n' "$files" | hash_file_list
   fi
 }
 WASM_CRATES=(
@@ -104,14 +130,13 @@ check_key() {
         printf -- '---files---\n'
         hash_pathspecs \
           fixtures \
-          scripts/check-fixtures.sh \
-          scripts/check-fixtures.test.sh
+          scripts/check-fixtures.sh
         ;;
       no-comments)
         printf 'python3=%s\n' "$(python3 --version 2>/dev/null || echo none)"
         if [[ -f $root/scripts/check-no-comments.py ]]; then
           python3 "$root/scripts/check-no-comments.py" --root "$root" --list-files |
-            xargs -d '\n' -r sha256sum
+            hash_file_list
         fi
         ;;
       wire-check)
@@ -186,6 +211,8 @@ check_key() {
           scripts/session-build.sh \
           scripts/web-install.sh \
           scripts/check-cache.sh \
+          scripts/check-fixtures.sh \
+          scripts/check-fixtures.test.sh \
           scripts/check-no-comments.py \
           scripts/merge-queue.sh \
           scripts/agent-guard-main.sh \
@@ -342,8 +369,11 @@ affected_checks() {
       scripts/check-no-comments.py | scripts/check-no-comments.test.sh)
         add_checks no-comments script-test
         ;;
-      scripts/check-fixtures.sh | scripts/check-fixtures.test.sh)
+      scripts/check-fixtures.sh)
         add_checks fixtures-check
+        ;;
+      scripts/check-fixtures.test.sh)
+        add_checks script-test
         ;;
       fixtures/*)
         add_checks fixtures-check clippy test web-test
@@ -450,10 +480,9 @@ cleanup_lane_tmp() {
 
 check_lane() {
   case "$1" in
-    fmt-check | machete | clippy | test) printf 'rust\n' ;;
+    clippy | test) printf 'rust\n' ;;
     clippy-wasm) printf 'wasm\n' ;;
-    web-check | web-lint | web-cache | web-deadcode | web-test | web-build) printf 'web\n' ;;
-    *) printf 'misc\n' ;;
+    *) printf '%s\n' "$1" ;;
   esac
 }
 
@@ -600,12 +629,43 @@ cmd_run() {
   local hits=0 ran=0 key entry
   local -A key_of=()
   local -a misses=()
-  local -a rust_lane=() wasm_lane=() web_lane=() misc_lane=()
-  local needs_web_deps=0
+  local -A lane_items=()
+  local -a lane_order=()
+  local needs_web_deps=0 needs_wasm=0
 
+  if ((${#checks[@]} > 1)); then
+    local key_tmp
+    key_tmp=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-keys.XXXXXX")
+    PREHASH_FILE="$key_tmp/hashes"
+    prehash_repo_files "$PREHASH_FILE"
+    local -a key_pids=()
+    local ki
+    for ki in "${!checks[@]}"; do
+      (check_key "${checks[$ki]}" >"$key_tmp/$ki") &
+      key_pids+=("$!")
+    done
+    local key_rc=0 pid
+    for pid in "${key_pids[@]}"; do
+      wait "$pid" || key_rc=$?
+    done
+    PREHASH_FILE=''
+    if ((key_rc != 0)); then
+      rm -rf -- "$key_tmp"
+      return "$key_rc"
+    fi
+    for ki in "${!checks[@]}"; do
+      key_of[${checks[$ki]}]=$(<"$key_tmp/$ki")
+    done
+    rm -rf -- "$key_tmp"
+  else
+    for c in "${checks[@]}"; do
+      key_of[$c]=$(check_key "$c")
+    done
+  fi
+
+  local lane
   for c in "${checks[@]}"; do
-    key=$(check_key "$c")
-    key_of[$c]=$key
+    key=${key_of[$c]}
     entry=""
     [[ -n $cdir ]] && entry="$cdir/$c/$key.ok"
 
@@ -623,15 +683,21 @@ cmd_run() {
     fi
 
     misses+=("$c")
-    case "$(check_lane "$c")" in
-      rust) rust_lane+=("$c") ;;
-      wasm) wasm_lane+=("$c") ;;
-      web) web_lane+=("$c") ;;
-      misc) misc_lane+=("$c") ;;
-    esac
+    lane=$(check_lane "$c")
+    if [[ -z ${lane_items[$lane]:-} ]]; then
+      lane_order+=("$lane")
+      lane_items[$lane]=$c
+    else
+      lane_items[$lane]+=$'\n'"$c"
+    fi
     case "$c" in
       wire-check | script-test | web-lint | web-cache | web-deadcode | web-check | web-test | web-build)
         needs_web_deps=1
+        ;;
+    esac
+    case "$c" in
+      web-check | web-test | web-build)
+        needs_wasm=1
         ;;
     esac
   done
@@ -646,11 +712,7 @@ cmd_run() {
     return 0
   fi
 
-  local active_lanes=0
-  ((${#rust_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
-  ((${#wasm_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
-  ((${#web_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
-  ((${#misc_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
+  local active_lanes=${#lane_order[@]}
 
   if [[ $parallel == 0 || $active_lanes -le 1 ]]; then
     for c in "${misses[@]}"; do
@@ -660,9 +722,15 @@ cmd_run() {
     printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
     return 0
   fi
-  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]] && ((needs_web_deps)); then
-    bash "$root/scripts/web-install.sh"
-    web_deps_ready=1
+  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]]; then
+    if ((needs_web_deps)); then
+      bash "$root/scripts/web-install.sh"
+      web_deps_ready=1
+    fi
+    if ((needs_wasm)); then
+      bash "$root/scripts/session-build.sh" wasm --if-stale
+      wasm_ready=1
+    fi
   fi
 
   lane_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-lanes.XXXXXX")
@@ -688,10 +756,11 @@ cmd_run() {
   }
 
   printf 'check-cache: running %d lane(s) in parallel (%d check(s) to run)\n' "$active_lanes" "${#misses[@]}"
-  ((${#misc_lane[@]} > 0)) && spawn_lane misc "${misc_lane[@]}"
-  ((${#web_lane[@]} > 0)) && spawn_lane web "${web_lane[@]}"
-  ((${#wasm_lane[@]} > 0)) && spawn_lane wasm "${wasm_lane[@]}"
-  ((${#rust_lane[@]} > 0)) && spawn_lane rust "${rust_lane[@]}"
+  local -a items=()
+  for lane in "${lane_order[@]}"; do
+    mapfile -t items <<<"${lane_items[$lane]}"
+    spawn_lane "$lane" "${items[@]}"
+  done
 
   local failed=0 i rc
   for ((i = 0; i < ${#lane_pids[@]}; i++)); do
@@ -755,8 +824,39 @@ cmd_status() {
     fi
   fi
 
+  local -A status_keys=()
+  if ((${#checks[@]} > 1)); then
+    local key_tmp
+    key_tmp=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-status.XXXXXX")
+    PREHASH_FILE="$key_tmp/hashes"
+    prehash_repo_files "$PREHASH_FILE"
+    local -a key_pids=()
+    local ki
+    for ki in "${!checks[@]}"; do
+      (check_key "${checks[$ki]}" >"$key_tmp/$ki") &
+      key_pids+=("$!")
+    done
+    local key_rc=0 pid
+    for pid in "${key_pids[@]}"; do
+      wait "$pid" || key_rc=$?
+    done
+    PREHASH_FILE=''
+    if ((key_rc != 0)); then
+      rm -rf -- "$key_tmp"
+      return "$key_rc"
+    fi
+    for ki in "${!checks[@]}"; do
+      status_keys[${checks[$ki]}]=$(<"$key_tmp/$ki")
+    done
+    rm -rf -- "$key_tmp"
+  else
+    for c in "${checks[@]}"; do
+      status_keys[$c]=$(check_key "$c")
+    done
+  fi
+
   for c in "${checks[@]}"; do
-    key=$(check_key "$c")
+    key=${status_keys[$c]}
     state="MISS"
     if [[ -n $cdir && -f "$cdir/$c/$key.ok" ]]; then
       state="HIT"

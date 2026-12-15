@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from concurrent.futures import ProcessPoolExecutor
 import io
 import os
 import re
@@ -1084,6 +1085,11 @@ def collect_repo_files(root):
     return files
 
 
+def _scan_target(target):
+    rel, full = target
+    return rel, scan_file(rel, full)
+
+
 def main(argv):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     args = []
@@ -1119,10 +1125,21 @@ def main(argv):
                 print(rel)
         return 0
 
+    workers = min(os.cpu_count() or 1, len(targets), 16)
+    scanned = None
+    if workers > 1 and len(targets) >= 32:
+        chunksize = max(1, len(targets) // (workers * 4))
+        try:
+            with ProcessPoolExecutor(max_workers=workers) as executor:
+                scanned = list(executor.map(_scan_target, targets, chunksize=chunksize))
+        except (OSError, PermissionError):
+            scanned = None
+    if scanned is None:
+        scanned = [_scan_target(target) for target in targets]
+
     checked = 0
     violations = 0
-    for rel, full in targets:
-        res = scan_file(rel, full)
+    for rel, res in scanned:
         if res is None:
             continue
         checked += 1
