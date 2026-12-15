@@ -39,14 +39,39 @@ struct SchemaSlot {
     schema: String,
     scoped_url: String,
     truncate_sql: String,
+    sequence_resets: Vec<String>,
 }
 
 struct SchemaPool {
     url: String,
     prefix: String,
     next_id: AtomicU32,
+    pruned: AtomicBool,
     semaphore: Semaphore,
     available: Mutex<Vec<SchemaSlot>>,
+}
+
+const SCHEMA_FAMILY: &str = "planrs_batch_";
+const STALE_SCHEMA_AGE_NANOS: u128 = 600_000_000_000;
+
+fn schema_owner_stale(name: &str, current_pid: u32, now_nanos: u128) -> bool {
+    let Some(rest) = name.strip_prefix(SCHEMA_FAMILY) else {
+        return false;
+    };
+    let mut parts = rest.split('_');
+    let Ok(pid) = parts.next().unwrap_or_default().parse::<u32>() else {
+        return false;
+    };
+    if pid == current_pid {
+        return false;
+    }
+    if std::path::Path::new("/proc").is_dir() {
+        return !std::path::Path::new(&format!("/proc/{pid}")).exists();
+    }
+    parts
+        .next()
+        .and_then(|value| value.parse::<u128>().ok())
+        .is_some_and(|created| now_nanos.saturating_sub(created) > STALE_SCHEMA_AGE_NANOS)
 }
 
 impl SchemaPool {
@@ -57,10 +82,39 @@ impl SchemaPool {
             .as_nanos();
         Self {
             url,
-            prefix: format!("planrs_batch_{}_{}", std::process::id(), now),
+            prefix: format!("{SCHEMA_FAMILY}{}_{}", std::process::id(), now),
             next_id: AtomicU32::new(0),
+            pruned: AtomicBool::new(false),
             semaphore: Semaphore::new(MAX_SCHEMA_SLOTS),
             available: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn prune_stale_schemas(&self, admin: &mut PgConnection) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let current_pid = std::process::id();
+        let Ok(schemas) = sqlx::query_scalar::<_, String>(
+            "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE $1",
+        )
+        .bind(format!("{SCHEMA_FAMILY}%"))
+        .fetch_all(&mut *admin)
+        .await
+        else {
+            return;
+        };
+        for stale in schemas
+            .into_iter()
+            .filter(|name| schema_owner_stale(name, current_pid, now))
+        {
+            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS \"{}\" CASCADE",
+                stale.replace('"', "\"\"")
+            )))
+            .execute(&mut *admin)
+            .await;
         }
     }
 
@@ -70,6 +124,9 @@ impl SchemaPool {
         let mut admin = PgConnection::connect(&self.url)
             .await
             .expect("connect to PostgreSQL");
+        if !self.pruned.swap(true, Ordering::Relaxed) {
+            self.prune_stale_schemas(&mut admin).await;
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&mut admin)
             .await
@@ -116,11 +173,22 @@ impl SchemaPool {
                 tables.join(", ")
             )
         };
+        let sequence_resets: Vec<String> = sqlx::query_scalar(
+            "SELECT format('ALTER SEQUENCE %I.%I RESTART', schemaname, sequencename) \
+             FROM pg_sequences \
+             WHERE schemaname = $1 \
+             ORDER BY sequencename",
+        )
+        .bind(&schema)
+        .fetch_all(&pool)
+        .await
+        .expect("list schema sequences");
         (
             SchemaSlot {
                 schema,
                 scoped_url,
                 truncate_sql,
+                sequence_resets,
             },
             pool,
         )
@@ -138,17 +206,26 @@ impl SchemaPool {
     }
 }
 
-async fn reset_schema(pool: &PgPool, truncate_sql: &str) {
-    if !truncate_sql.is_empty() {
-        sqlx::query(sqlx::AssertSqlSafe(truncate_sql))
+async fn reset_schema(pool: &PgPool, slot: &SchemaSlot) {
+    if !slot.truncate_sql.is_empty() {
+        sqlx::query(sqlx::AssertSqlSafe(slot.truncate_sql.as_str()))
             .execute(pool)
             .await
             .expect("truncate test schema");
     }
-    sqlx::query("UPDATE access_generation SET generation = 1 WHERE id = TRUE")
-        .execute(pool)
-        .await
-        .expect("reset access generation");
+    for reset_seq in &slot.sequence_resets {
+        sqlx::query(sqlx::AssertSqlSafe(reset_seq.as_str()))
+            .execute(pool)
+            .await
+            .expect("reset schema sequence");
+    }
+    sqlx::query(
+        "INSERT INTO access_generation (id, generation) VALUES (TRUE, 1) \
+         ON CONFLICT (id) DO UPDATE SET generation = 1",
+    )
+    .execute(pool)
+    .await
+    .expect("reset access generation");
 }
 
 fn test_database_url() -> Option<String> {
@@ -202,7 +279,7 @@ where
                 .connect(&slot.scoped_url)
                 .await
                 .expect("connect to the test schema");
-            reset_schema(&pool, &slot.truncate_sql).await;
+            reset_schema(&pool, &slot).await;
             (slot, pool)
         }
         None => manager.create_slot().await,

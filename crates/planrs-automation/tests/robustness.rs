@@ -915,7 +915,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
             .collect();
         let mut all = Vec::new();
         for handle in handles {
-            all.extend(handle.join().unwrap_or_default());
+            all.extend(handle.join().expect("robustness worker panicked"));
         }
         all
     });
@@ -1034,7 +1034,7 @@ fn no_definition_stops_what_reads_it() {
         }
         let mut all = Vec::new();
         for handle in handles {
-            all.extend(handle.join().unwrap_or_default());
+            all.extend(handle.join().expect("robustness worker panicked"));
         }
         all
     });
@@ -1734,7 +1734,7 @@ fn headers_and_rules_never_stop_the_checker() {
             .collect();
         let mut all = Vec::new();
         for handle in handles {
-            all.extend(handle.join().unwrap_or_default());
+            all.extend(handle.join().expect("robustness worker panicked"));
         }
         all
     });

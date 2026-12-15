@@ -1882,16 +1882,33 @@ describe('update answers', () => {
       { kind: 'stream' },
       later.handlers,
     )
+    const beforeCount = FakeWebSocket.instances.length
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     reopened.connect()
     try {
-      let nextTransport: FakeWebSocket
+      let nextTransport: FakeWebSocket | undefined
       try {
-        vi.useRealTimers()
-        nextTransport = await openedSocket()
-        await waitFor(() => expect(subscribeCount(nextTransport, id)).toBe(1))
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          const candidate =
+            FakeWebSocket.instances.length > beforeCount
+              ? FakeWebSocket.instances.at(-1)
+              : undefined
+          if (
+            candidate &&
+            candidate.readyState === FakeWebSocket.OPEN &&
+            subscribeCount(candidate, id) === 1
+          ) {
+            nextTransport = candidate
+            break
+          }
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        if (!nextTransport) throw new Error('reopened socket did not subscribe')
+        expect(vi.getTimerCount()).toBeGreaterThan(0)
         await vi.advanceTimersByTimeAsync(1_300)
+        for (let tick = 0; tick < 20; tick += 1) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
       } finally {
         vi.useRealTimers()
       }

@@ -74,8 +74,27 @@ list_files() {
 }
 prehash_repo_files() {
   local out=$1
-  git ls-files --cached --others --exclude-standard 2>/dev/null | LC_ALL=C sort -u | filter_regular_files |
-    xargs -d '\n' -r -P 8 -n 128 sha256sum >"$out"
+  if command -v python3 >/dev/null 2>&1; then
+    git ls-files --cached --others --exclude-standard 2>/dev/null | LC_ALL=C sort -u |
+      python3 -c '
+import concurrent.futures, hashlib, os, sys
+
+paths = [p for p in sys.stdin.read().splitlines() if p and os.path.isfile(p)]
+
+def hash_one(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return f"{h.hexdigest()}  {path}\n"
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    sys.stdout.writelines(pool.map(hash_one, paths))
+' >"$out"
+  else
+    git ls-files --cached --others --exclude-standard 2>/dev/null | LC_ALL=C sort -u | filter_regular_files |
+      xargs -d '\n' -r sha256sum >"$out"
+  fi
 }
 hash_file_list() {
   if [[ -n $PREHASH_FILE && -f $PREHASH_FILE ]]; then

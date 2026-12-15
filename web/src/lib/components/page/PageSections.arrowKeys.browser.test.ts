@@ -215,6 +215,7 @@ const CLASS_FIXTURES: readonly Fixture[] = [
   primaryFixture(BlockType.Checklist),
   primaryFixture(BlockType.Table),
   primaryFixture(BlockType.Canvas),
+  primaryFixture(BlockType.Map),
   primaryFixture(BlockType.Image),
   primaryFixture(BlockType.Link),
 ]
