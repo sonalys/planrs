@@ -76,55 +76,165 @@ fn escape_like_prefix_folder(prefix: &str) -> String {
     pattern
 }
 
-fn push_search_predicates(
-    qb: &mut QueryBuilder<sqlx::Postgres>,
-    search: &planrs_api::ParsedSearchQuery,
-) {
-    if search.has_unresolvable_tag() {
-        qb.push(" AND false");
-        return;
-    }
-    for (idx, token) in search.tokens.iter().enumerate() {
-        let like_pattern = escape_like_pattern(token);
-        let alts = search
-            .token_marker_alts
-            .get(idx)
-            .map_or(&[][..], Vec::as_slice);
-        if token.chars().count() >= 3 {
-            qb.push(" AND (s.title_lower LIKE ")
-                .push_bind(like_pattern.clone())
-                .push(" ESCAPE '\\' OR ")
-                .push_bind(token.clone())
-                .push(" OPERATOR(public.<%) s.title_lower OR EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND (c.chunk_text_lower LIKE ")
-                .push_bind(like_pattern)
-                .push(" ESCAPE '\\' OR ")
-                .push_bind(token.clone())
-                .push(" OPERATOR(public.<%) c.chunk_text_lower");
-            for marker in alts {
-                qb.push(" OR c.chunk_text_lower LIKE ")
-                    .push_bind(escape_like_pattern(marker))
-                    .push(" ESCAPE '\\'");
+struct TrgmToken<'a> {
+    token: &'a str,
+    marker_alts: &'a [String],
+}
+
+struct ShortToken<'a> {
+    token: &'a str,
+    marker_alts: &'a [String],
+}
+
+struct SearchPlan<'a> {
+    unresolvable: bool,
+    trgm_tokens: Vec<TrgmToken<'a>>,
+    short_tokens: Vec<ShortToken<'a>>,
+    trgm_marker_groups: Vec<&'a [String]>,
+    short_marker_groups: Vec<&'a [String]>,
+}
+
+impl<'a> SearchPlan<'a> {
+    fn from_query(search: &'a planrs_api::ParsedSearchQuery) -> Self {
+        let mut unresolvable = search.has_unresolvable_tag();
+        let mut trgm_tokens = Vec::new();
+        let mut short_tokens = Vec::new();
+        for (idx, token) in search.tokens.iter().enumerate() {
+            let marker_alts = search
+                .token_marker_alts
+                .get(idx)
+                .map_or(&[][..], Vec::as_slice);
+            if token.chars().count() >= 3 {
+                trgm_tokens.push(TrgmToken {
+                    token: token.as_str(),
+                    marker_alts,
+                });
+            } else {
+                short_tokens.push(ShortToken {
+                    token: token.as_str(),
+                    marker_alts,
+                });
             }
-            qb.push(")))");
+        }
+        let mut trgm_marker_groups = Vec::new();
+        let mut short_marker_groups = Vec::new();
+        for group in &search.marker_groups {
+            if group.is_empty() {
+                unresolvable = true;
+                break;
+            }
+            if group.iter().all(|marker| marker.chars().count() >= 3) {
+                trgm_marker_groups.push(group.as_slice());
+            } else {
+                short_marker_groups.push(group.as_slice());
+            }
+        }
+        Self {
+            unresolvable,
+            trgm_tokens,
+            short_tokens,
+            trgm_marker_groups,
+            short_marker_groups,
+        }
+    }
+
+    fn has_cte(&self) -> bool {
+        !self.trgm_tokens.is_empty() || !self.trgm_marker_groups.is_empty()
+    }
+
+    fn has_short_predicates(&self) -> bool {
+        !self.short_tokens.is_empty() || !self.short_marker_groups.is_empty()
+    }
+
+    fn needs_search_index_join(&self) -> bool {
+        !self.short_tokens.is_empty()
+    }
+}
+
+fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
+    let total = plan.trgm_tokens.len() + plan.trgm_marker_groups.len();
+    qb.push("WITH ");
+    let mut index = 0usize;
+    for entry in &plan.trgm_tokens {
+        if index > 0 {
+            qb.push(", ");
+        }
+        if total == 1 {
+            qb.push("matched_docs AS (");
         } else {
-            qb.push(" AND (s.title_lower LIKE ")
-                .push_bind(like_pattern.clone())
-                .push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND (c.chunk_text_lower LIKE ")
-                .push_bind(like_pattern)
+            qb.push("tok_");
+            qb.push(index);
+            qb.push(" AS (");
+        }
+        let like_pattern = escape_like_pattern(entry.token);
+        qb.push("SELECT document_id FROM document_search_index WHERE title_lower LIKE ")
+            .push_bind(like_pattern.clone())
+            .push(" ESCAPE '\\' UNION SELECT document_id FROM document_search_index WHERE ")
+            .push_bind(entry.token.to_string())
+            .push(" OPERATOR(public.<%) title_lower UNION SELECT document_id FROM document_search_chunks WHERE chunk_text_lower LIKE ")
+            .push_bind(like_pattern)
+            .push(" ESCAPE '\\' OR ")
+            .push_bind(entry.token.to_string())
+            .push(" OPERATOR(public.<%) chunk_text_lower");
+        for marker in entry.marker_alts {
+            qb.push(" OR chunk_text_lower LIKE ")
+                .push_bind(escape_like_pattern(marker))
                 .push(" ESCAPE '\\'");
-            for marker in alts {
-                qb.push(" OR c.chunk_text_lower LIKE ")
-                    .push_bind(escape_like_pattern(marker))
-                    .push(" ESCAPE '\\'");
-            }
-            qb.push(")))");
         }
+        qb.push(")");
+        index += 1;
     }
-    for group in &search.marker_groups {
-        if group.is_empty() {
-            qb.push(" AND false");
-            return;
+    for group in &plan.trgm_marker_groups {
+        if index > 0 {
+            qb.push(", ");
         }
+        if total == 1 {
+            qb.push("matched_docs AS (");
+        } else {
+            qb.push("tok_");
+            qb.push(index);
+            qb.push(" AS (");
+        }
+        qb.push("SELECT DISTINCT document_id FROM document_search_chunks WHERE ");
+        for (idx, marker) in group.iter().enumerate() {
+            if idx > 0 {
+                qb.push(" OR ");
+            }
+            qb.push("chunk_text_lower LIKE ")
+                .push_bind(escape_like_pattern(marker))
+                .push(" ESCAPE '\\'");
+        }
+        qb.push(")");
+        index += 1;
+    }
+    if total > 1 {
+        qb.push(", matched_docs AS (SELECT tok_0.document_id FROM tok_0");
+        for idx in 1..total {
+            qb.push(" INNER JOIN tok_");
+            qb.push(idx);
+            qb.push(" USING (document_id)");
+        }
+        qb.push(")");
+    }
+    qb.push(" ");
+}
+
+fn push_short_search_predicates(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
+    for entry in &plan.short_tokens {
+        let like_pattern = escape_like_pattern(entry.token);
+        qb.push(" AND (s.title_lower LIKE ")
+            .push_bind(like_pattern.clone())
+            .push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND (c.chunk_text_lower LIKE ")
+            .push_bind(like_pattern)
+            .push(" ESCAPE '\\'");
+        for marker in entry.marker_alts {
+            qb.push(" OR c.chunk_text_lower LIKE ")
+                .push_bind(escape_like_pattern(marker))
+                .push(" ESCAPE '\\'");
+        }
+        qb.push(")))");
+    }
+    for group in &plan.short_marker_groups {
         qb.push(
             " AND EXISTS (SELECT 1 FROM document_search_chunks c WHERE c.document_id = d.id AND (",
         );
@@ -153,7 +263,9 @@ pub(super) async fn mark_search_indexed_in_tx(
          ON CONFLICT (document_id) DO UPDATE SET \
              title_text = EXCLUDED.title_text, \
              content_indexed = true, \
-             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at)",
+             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+         WHERE NOT document_search_index.content_indexed \
+            OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text",
     )
     .bind(document_id.as_uuid())
     .bind(updated_at)
@@ -225,6 +337,40 @@ pub(super) async fn apply_search_update_in_tx(
             replace_search_chunks_in_tx(transaction, document_id, chunks, updated_at).await
         }
         SearchTextUpdate::Patch(delta) => {
+            if delta.deletes.is_empty() && !delta.upserts.is_empty() {
+                let keys: Vec<String> = delta.upserts.iter().map(|(k, _)| k.clone()).collect();
+                let texts: Vec<String> = delta.upserts.iter().map(|(_, v)| v.clone()).collect();
+                sqlx::query(
+                    "WITH idx AS ( \
+                         INSERT INTO document_search_index \
+                             (document_id, title_text, content_indexed, updated_at) \
+                         SELECT id, COALESCE(properties->>'title', ''), true, $2 \
+                         FROM documents WHERE id = $1 \
+                         ON CONFLICT (document_id) DO UPDATE SET \
+                             title_text = EXCLUDED.title_text, \
+                             content_indexed = true, \
+                             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+                         WHERE NOT document_search_index.content_indexed \
+                            OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text \
+                     ) \
+                     INSERT INTO document_search_chunks (document_id, chunk_key, chunk_text) \
+                     SELECT $1, entry.chunk_key, entry.chunk_text \
+                     FROM unnest($3::text[], $4::text[]) AS entry(chunk_key, chunk_text) \
+                     ON CONFLICT (document_id, chunk_key) DO UPDATE SET \
+                         chunk_text = EXCLUDED.chunk_text \
+                     WHERE document_search_chunks.chunk_text IS DISTINCT FROM EXCLUDED.chunk_text",
+                )
+                .bind(document_id.as_uuid())
+                .bind(updated_at)
+                .bind(&keys)
+                .bind(&texts)
+                .execute(&mut **transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to patch document search chunks",
+                ))?;
+                return Ok(());
+            }
             mark_search_indexed_in_tx(transaction, document_id, updated_at).await?;
             if !delta.deletes.is_empty() {
                 sqlx::query(
@@ -781,9 +927,15 @@ macro_rules! projected_properties {
     };
 }
 const APPEND_UPDATE: &str = concat!(
-    "WITH live AS ( \
+    "WITH perm_ok AS MATERIALIZED ( \
+         SELECT 1 FROM access_generation \
+         WHERE $11::bigint IS NOT NULL AND id = TRUE AND generation = $11 \
+         FOR SHARE \
+     ), \
+     live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
          WHERE id = $1 AND created_at = $6 AND deleted_at IS NULL \
+           AND ($11::bigint IS NULL OR EXISTS (SELECT 1 FROM perm_ok)) \
            AND NOT EXISTS ( \
                SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $4 \
            ) \
@@ -1734,25 +1886,11 @@ impl DocumentStore for PgDocumentStore {
             || append.triggers.is_some()
             || append.properties.is_some()
             || append.search_update.is_some()
-            || !append.moved_index_folders.is_empty()
-            || append.expected_permission_generation.is_some();
+            || !append.moved_index_folders.is_empty();
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document update transaction",
             ))?;
-            if let Some(expected_generation) = append.expected_permission_generation {
-                let current_generation: i64 = sqlx::query_scalar(
-                    "SELECT generation FROM access_generation WHERE id = TRUE FOR SHARE",
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to verify permission generation",
-                ))?;
-                if current_generation != expected_generation {
-                    return Ok(Appended::PermissionChanged);
-                }
-            }
             if !append.moved_index_folders.is_empty() {
                 let records = load_all_folder_property_schemas_in_tx(&mut transaction).await?;
                 for moved in append.moved_index_folders {
@@ -1814,6 +1952,7 @@ impl DocumentStore for PgDocumentStore {
                 .bind(append.mentions.map(member_uuids))
                 .bind(&automations_json)
                 .bind(append.commenters.map(member_uuids))
+                .bind(append.expected_permission_generation)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage(
@@ -1867,6 +2006,7 @@ impl DocumentStore for PgDocumentStore {
                 .bind(append.mentions.map(member_uuids))
                 .bind(&automations_json)
                 .bind(append.commenters.map(member_uuids))
+                .bind(append.expected_permission_generation)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(RepositoryError::storage(
@@ -1879,14 +2019,23 @@ impl DocumentStore for PgDocumentStore {
                 created_at: column(&row, "created_at")?,
             });
         }
-        let trashed: Option<bool> = sqlx::query_scalar(
-            "SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2",
+        let inspect = sqlx::query(
+            "SELECT \
+                 (SELECT generation FROM access_generation WHERE id = TRUE) AS generation, \
+                 (SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2) AS trashed",
         )
         .bind(append.id.as_uuid())
         .bind(append.created_at)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to inspect document"))?;
+        if let Some(expected_generation) = append.expected_permission_generation {
+            let current_generation: i64 = column(&inspect, "generation")?;
+            if current_generation != expected_generation {
+                return Ok(Appended::PermissionChanged);
+            }
+        }
+        let trashed: Option<bool> = column(&inspect, "trashed")?;
         Ok(match trashed {
             None => Appended::Missing,
             Some(true) => Appended::Trashed,
@@ -1989,7 +2138,7 @@ impl DocumentStore for PgDocumentStore {
                 sqlx::query(
                     "INSERT INTO document_snapshot_histories \
                          (document_id, event_id, snapshot, actor_id, created_at) \
-                     VALUES ($1, $2, $3, $4, $5) \
+                     VALUES ($1, $2, $3, (SELECT id FROM users WHERE id = $4), $5) \
                      ON CONFLICT (document_id, event_id) DO NOTHING",
                 )
                 .bind(write.id.as_uuid())
@@ -2290,21 +2439,28 @@ impl DocumentRepository for PostgresRepository {
                     .collect(),
             )))
         };
-        let rows = sqlx::query(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties FROM documents \
-             WHERE ($1::uuid IS NULL OR id < $1) \
-               AND ($2::jsonb IS NULL OR properties @> $2::jsonb) \
-               AND (($4::boolean AND deleted_at IS NOT NULL) \
-                    OR (NOT $4::boolean AND deleted_at IS NULL)) \
-             ORDER BY id DESC LIMIT $3",
-        )
-        .bind(before.map(|id| id.as_uuid()))
-        .bind(filter)
-        .bind(limit)
-        .bind(trashed)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to list documents"))?;
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties FROM documents WHERE ",
+        );
+        if trashed {
+            qb.push("deleted_at IS NOT NULL");
+        } else {
+            qb.push("deleted_at IS NULL");
+        }
+        if let Some(before) = before {
+            qb.push(" AND id < ").push_bind(before.as_uuid());
+        }
+        if let Some(filter) = filter {
+            qb.push(" AND properties @> ")
+                .push_bind(filter)
+                .push("::jsonb");
+        }
+        qb.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to list documents"))?;
 
         Ok(rows
             .into_iter()
@@ -2328,11 +2484,30 @@ impl DocumentRepository for PostgresRepository {
             return Ok(Vec::new());
         }
 
-        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
-            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties \
-             FROM documents d ",
+        let search_plan = query.search.as_ref().map(SearchPlan::from_query);
+        if search_plan.as_ref().is_some_and(|plan| plan.unresolvable) {
+            return Ok(Vec::new());
+        }
+        let has_cte = search_plan.as_ref().is_some_and(SearchPlan::has_cte);
+        let needs_search_index = search_plan
+            .as_ref()
+            .is_some_and(SearchPlan::needs_search_index_join);
+
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
+        if let Some(plan) = &search_plan
+            && plan.has_cte()
+        {
+            push_search_candidate_cte(&mut qb, plan);
+        }
+        qb.push(
+            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties FROM ",
         );
-        if query.search.is_some() {
+        if has_cte {
+            qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
+        } else {
+            qb.push("documents d ");
+        }
+        if needs_search_index {
             qb.push("JOIN document_search_index s ON s.document_id = d.id ");
         }
         qb.push(
@@ -2347,8 +2522,10 @@ impl DocumentRepository for PostgresRepository {
             qb.push(" AND NULLIF(d.properties->>'folder', '') IS NOT NULL");
         }
 
-        if let Some(search) = &query.search {
-            push_search_predicates(&mut qb, search);
+        if let Some(plan) = &search_plan
+            && plan.has_short_predicates()
+        {
+            push_short_search_predicates(&mut qb, plan);
         }
 
         if let Some(filter) = &query.filter {
@@ -2524,7 +2701,11 @@ impl DocumentRepository for PostgresRepository {
         &self,
         query: &RepoDocumentSearchQuery,
     ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
-        if query.query.is_empty_search() || query.query.has_unresolvable_tag() || query.limit <= 0 {
+        if query.query.is_empty_search() || query.limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let search_plan = SearchPlan::from_query(&query.query);
+        if search_plan.unresolvable {
             return Ok(Vec::new());
         }
         let mut transaction = self
@@ -2550,11 +2731,21 @@ impl DocumentRepository for PostgresRepository {
             .flat_map(|alts| alts.iter().map(String::as_str))
             .collect();
 
-        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
+        if search_plan.has_cte() {
+            push_search_candidate_cte(&mut qb, &search_plan);
+        }
+        qb.push(
             "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
-                    s.title_text, COALESCE(mc.body_text, '') AS body_text \
-             FROM documents d \
-             JOIN document_search_index s ON s.document_id = d.id \
+                    s.title_text, COALESCE(mc.body_text, '') AS body_text FROM ",
+        );
+        if search_plan.has_cte() {
+            qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
+        } else {
+            qb.push("documents d ");
+        }
+        qb.push(
+            "JOIN document_search_index s ON s.document_id = d.id \
              LEFT JOIN LATERAL ( \
                  SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text, \
                         MAX(sub.chunk_rank) AS max_chunk_rank \
@@ -2641,7 +2832,9 @@ impl DocumentRepository for PostgresRepository {
                 .push("))");
         }
 
-        push_search_predicates(&mut qb, &query.query);
+        if search_plan.has_short_predicates() {
+            push_short_search_predicates(&mut qb, &search_plan);
+        }
 
         let full_like = escape_like_pattern(&query.query.normalized);
         qb.push(" ORDER BY (CASE WHEN s.title_lower LIKE ")
@@ -2824,41 +3017,45 @@ impl DocumentRepository for PostgresRepository {
         before: Option<i64>,
         limit: i64,
     ) -> RepositoryResult<Option<Vec<DocumentUpdate>>> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
-                .bind(id.as_uuid())
-                .fetch_one(&self.pool)
-                .await
-                .map_err(RepositoryError::storage("Failed to check document"))?;
-        if !exists {
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT u.id, u.actor_id, u.created_at, u.update_data \
+             FROM documents d \
+             LEFT JOIN LATERAL ( \
+                 SELECT id, actor_id, created_at, update_data \
+                 FROM document_updates \
+                 WHERE document_id = d.id",
+        );
+        if let Some(before) = before {
+            qb.push(" AND id < ").push_bind(before);
+        }
+        qb.push(" ORDER BY id DESC LIMIT ")
+            .push_bind(limit)
+            .push(") u ON true WHERE d.id = ")
+            .push_bind(id.as_uuid())
+            .push(" ORDER BY u.id DESC");
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to list document updates"))?;
+        if rows.is_empty() {
             return Ok(None);
         }
-        let rows = sqlx::query(
-            "SELECT id, actor_id, created_at, update_data FROM document_updates \
-             WHERE document_id = $1 AND ($2::bigint IS NULL OR id < $2) \
-             ORDER BY id DESC LIMIT $3",
-        )
-        .bind(id.as_uuid())
-        .bind(before)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to list document updates"))?;
-
-        Ok(Some(
-            rows.into_iter()
-                .map(|row| -> RepositoryResult<DocumentUpdate> {
-                    Ok(DocumentUpdate {
-                        id: column(&row, "id")?,
-                        actor_id: user_id_from_row(&row, "actor_id")?,
-                        created_at: column(&row, "created_at")?,
-                        update: column(&row, "update_data")?,
-                        section_changes: Vec::new(),
-                        detected_notifications: Vec::new(),
-                    })
-                })
-                .collect::<RepositoryResult<Vec<_>>>()?,
-        ))
+        let mut updates = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(event_id) = column::<Option<i64>>(&row, "id")? else {
+                continue;
+            };
+            updates.push(DocumentUpdate {
+                id: event_id,
+                actor_id: user_id_from_row(&row, "actor_id")?,
+                created_at: column(&row, "created_at")?,
+                update: column(&row, "update_data")?,
+                section_changes: Vec::new(),
+                detected_notifications: Vec::new(),
+            });
+        }
+        Ok(Some(updates))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2868,42 +3065,48 @@ impl DocumentRepository for PostgresRepository {
         before: Option<i64>,
         limit: i64,
     ) -> RepositoryResult<Option<Vec<DocumentSnapshotHistorySummary>>> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
-                .bind(id.as_uuid())
-                .fetch_one(&self.pool)
-                .await
-                .map_err(RepositoryError::storage("Failed to check document"))?;
-        if !exists {
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT h.id, h.event_id, h.actor_id, h.created_at, h.size_bytes \
+             FROM documents d \
+             LEFT JOIN LATERAL ( \
+                 SELECT id, event_id, actor_id, created_at, \
+                        octet_length(snapshot)::bigint AS size_bytes \
+                 FROM document_snapshot_histories \
+                 WHERE document_id = d.id",
+        );
+        if let Some(before) = before {
+            qb.push(" AND id < ").push_bind(before);
+        }
+        qb.push(" ORDER BY id DESC LIMIT ")
+            .push_bind(limit)
+            .push(") h ON true WHERE d.id = ")
+            .push_bind(id.as_uuid())
+            .push(" ORDER BY h.id DESC");
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to list document snapshot histories",
+            ))?;
+        if rows.is_empty() {
             return Ok(None);
         }
-        let rows = sqlx::query(
-            "SELECT id, event_id, actor_id, created_at, octet_length(snapshot)::bigint AS size_bytes \
-             FROM document_snapshot_histories \
-             WHERE document_id = $1 AND ($2::bigint IS NULL OR id < $2) \
-             ORDER BY id DESC LIMIT $3",
-        )
-        .bind(id.as_uuid())
-        .bind(before)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to list document snapshot histories",
-        ))?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(DocumentSnapshotHistorySummary {
-                    id: column(&row, "id")?,
-                    document_id: id,
-                    event_id: column(&row, "event_id")?,
-                    actor_id: optional_user_id_from_row(&row, "actor_id")?,
-                    created_at: column(&row, "created_at")?,
-                    size_bytes: column(&row, "size_bytes")?,
-                })
-            })
-            .collect::<RepositoryResult<Vec<_>>>()
-            .map(Some)
+        let mut histories = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(history_id) = column::<Option<i64>>(&row, "id")? else {
+                continue;
+            };
+            histories.push(DocumentSnapshotHistorySummary {
+                id: history_id,
+                document_id: id,
+                event_id: column(&row, "event_id")?,
+                actor_id: optional_user_id_from_row(&row, "actor_id")?,
+                created_at: column(&row, "created_at")?,
+                size_bytes: column(&row, "size_bytes")?,
+            });
+        }
+        Ok(Some(histories))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2951,7 +3154,7 @@ impl DocumentRepository for PostgresRepository {
         let size_bytes = i64::try_from(snapshot.len()).unwrap_or(i64::MAX);
         let row = sqlx::query(
             "INSERT INTO document_snapshot_histories (document_id, event_id, snapshot, actor_id) \
-             VALUES ($1, $2, $3, $4) \
+             VALUES ($1, $2, $3, (SELECT id FROM users WHERE id = $4)) \
              ON CONFLICT (document_id, event_id) DO UPDATE SET \
                  snapshot = EXCLUDED.snapshot \
              RETURNING id, event_id, actor_id, created_at",
@@ -4438,61 +4641,70 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to list a document's automations",
         ))?;
-        let plugin_rows = sqlx::query(
-            "SELECT DISTINCT automation_id, target_owner_id || '.' || trigger_kind AS key \
-             FROM automation_trigger_subscriptions \
-             WHERE document_id = $1 AND target_owner_kind = 'plugin' \
-             ORDER BY automation_id, key",
-        )
-        .bind(id.as_uuid())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to list a document's plugin trigger subscriptions",
-        ))?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (plugin_rows, trigger_rows) = tokio::try_join!(
+            async {
+                sqlx::query(
+                    "SELECT DISTINCT automation_id, target_owner_id || '.' || trigger_kind AS key \
+                     FROM automation_trigger_subscriptions \
+                     WHERE document_id = $1 AND target_owner_kind = 'plugin' \
+                     ORDER BY automation_id, key",
+                )
+                .bind(id.as_uuid())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to list a document's plugin trigger subscriptions",
+                ))
+            },
+            async {
+                sqlx::query(
+                    "SELECT s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
+                            t.fire_at, \
+                            COALESCE(ARRAY_AGG(DISTINCT d.source_document_id) \
+                                     FILTER (WHERE d.source_document_id IS NOT NULL), '{}'::uuid[]) AS source_docs \
+                     FROM automation_trigger_subscriptions s \
+                     JOIN document_triggers t \
+                       ON t.document_id = s.document_id \
+                      AND t.trigger_kind = s.trigger_kind \
+                      AND ( \
+                          (s.match_scope = 'exact' \
+                           AND s.target_owner_kind = t.owner_kind \
+                           AND s.target_owner_id = t.owner_id) \
+                          OR \
+                          (s.match_scope = 'children' \
+                           AND s.target_owner_kind = 'block' \
+                           AND t.parent_block_id IS NOT NULL \
+                           AND s.target_owner_id = t.parent_block_id) \
+                      ) \
+                     LEFT JOIN document_trigger_dependencies d \
+                       ON d.document_id = t.document_id \
+                      AND d.owner_kind = t.owner_kind \
+                      AND d.owner_id = t.owner_id \
+                      AND d.trigger_kind = t.trigger_kind \
+                      AND d.slot_key = t.slot_key \
+                     WHERE s.document_id = $1 \
+                       AND t.fire_at IS NOT NULL \
+                       AND (t.last_fired_occurrence_key IS NULL \
+                            OR t.last_fired_occurrence_key IS DISTINCT FROM t.occurrence_key) \
+                     GROUP BY s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, t.fire_at",
+                )
+                .bind(id.as_uuid())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to list a document's scheduled trigger projections",
+                ))
+            }
+        )?;
         let mut plugins_by_auto: HashMap<String, Vec<String>> = HashMap::new();
         for row in &plugin_rows {
             let auto_id: String = column(row, "automation_id")?;
             let key: String = column(row, "key")?;
             plugins_by_auto.entry(auto_id).or_default().push(key);
         }
-        let trigger_rows = sqlx::query(
-            "SELECT s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
-                    t.fire_at, \
-                    COALESCE(ARRAY_AGG(DISTINCT d.source_document_id) \
-                             FILTER (WHERE d.source_document_id IS NOT NULL), '{}'::uuid[]) AS source_docs \
-             FROM automation_trigger_subscriptions s \
-             JOIN document_triggers t \
-               ON t.document_id = s.document_id \
-              AND t.trigger_kind = s.trigger_kind \
-              AND ( \
-                  (s.match_scope = 'exact' \
-                   AND s.target_owner_kind = t.owner_kind \
-                   AND s.target_owner_id = t.owner_id) \
-                  OR \
-                  (s.match_scope = 'children' \
-                   AND s.target_owner_kind = 'block' \
-                   AND t.parent_block_id IS NOT NULL \
-                   AND s.target_owner_id = t.parent_block_id) \
-              ) \
-             LEFT JOIN document_trigger_dependencies d \
-               ON d.document_id = t.document_id \
-              AND d.owner_kind = t.owner_kind \
-              AND d.owner_id = t.owner_id \
-              AND d.trigger_kind = t.trigger_kind \
-              AND d.slot_key = t.slot_key \
-             WHERE s.document_id = $1 \
-               AND t.fire_at IS NOT NULL \
-               AND (t.last_fired_occurrence_key IS NULL \
-                    OR t.last_fired_occurrence_key IS DISTINCT FROM t.occurrence_key) \
-             GROUP BY s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, t.fire_at",
-        )
-        .bind(id.as_uuid())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to list a document's scheduled trigger projections",
-        ))?;
         let mut triggers_by_auto: HashMap<String, Vec<ScheduledTriggerCandidate>> = HashMap::new();
         for row in &trigger_rows {
             let auto_id: String = column(row, "automation_id")?;

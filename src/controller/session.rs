@@ -2,7 +2,10 @@ use super::error::{HandlerError, client_message};
 use super::events::end_session_connections;
 use super::router::AppState;
 use crate::{
-    ports::repository::{User, UserId},
+    ports::{
+        pool_demand::{PoolDemand, SessionDemandGuard},
+        repository::{User, UserId, UserProfile},
+    },
     services::password,
 };
 use axum::{
@@ -16,7 +19,90 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rand::distr::{Alphanumeric, SampleString};
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+const HTTP_POOL_WARM_HOLD: Duration = Duration::from_secs(2);
+static NEXT_LEASE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn http_pool_warm_leases() -> &'static Mutex<HashMap<usize, (u64, tokio::time::Instant)>> {
+    static LEASES: OnceLock<Mutex<HashMap<usize, (u64, tokio::time::Instant)>>> = OnceLock::new();
+    LEASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct LeaseRemovalGuard(usize, u64);
+
+impl Drop for LeaseRemovalGuard {
+    fn drop(&mut self) {
+        let mut leases = http_pool_warm_leases()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if leases
+            .get(&self.0)
+            .is_some_and(|(token, _)| *token == self.1)
+        {
+            leases.remove(&self.0);
+        }
+    }
+}
+
+fn touch_http_pool_demand_with_hold(demand: &Arc<dyn PoolDemand>, hold: Duration) {
+    let key = Arc::as_ptr(demand).cast::<()>() as usize;
+    let deadline = tokio::time::Instant::now() + hold;
+    let spawned_token = {
+        let mut leases = http_pool_warm_leases()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match leases.entry(key) {
+            Entry::Occupied(mut slot) => {
+                slot.get_mut().1 = deadline;
+                None
+            }
+            Entry::Vacant(slot) => {
+                let token = NEXT_LEASE_TOKEN.fetch_add(1, Ordering::Relaxed);
+                slot.insert((token, deadline));
+                Some(token)
+            }
+        }
+    };
+    if let Some(token) = spawned_token {
+        let guard = SessionDemandGuard::acquire(Some(demand));
+        tokio::spawn(async move {
+            let _demand_guard = guard;
+            let _remove_guard = LeaseRemovalGuard(key, token);
+            loop {
+                let next_deadline = {
+                    let mut leases = http_pool_warm_leases()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    match leases.get(&key).copied() {
+                        Some((entry_token, target))
+                            if entry_token == token && target > tokio::time::Instant::now() =>
+                        {
+                            target
+                        }
+                        Some((entry_token, _)) if entry_token == token => {
+                            leases.remove(&key);
+                            return;
+                        }
+                        _ => return,
+                    }
+                };
+                tokio::time::sleep_until(next_deadline).await;
+            }
+        });
+    }
+}
+
+fn touch_http_pool_demand(demand: &Arc<dyn PoolDemand>) {
+    touch_http_pool_demand_with_hold(demand, HTTP_POOL_WARM_HOLD);
+}
 
 #[derive(Clone, serde::Serialize)]
 pub(super) struct AuthenticatedUser {
@@ -24,6 +110,8 @@ pub(super) struct AuthenticatedUser {
     pub username: String,
     pub groups: Vec<String>,
 }
+#[derive(Clone)]
+pub(super) struct AuthenticatedUserProfile(pub UserProfile);
 pub(super) fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
         .get(COOKIE)
@@ -109,6 +197,13 @@ pub(super) async fn recover_session(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let path = request.uri().path();
+    let api_path = path.strip_prefix("/api").unwrap_or(path);
+    if api_path != "/ws"
+        && let Some(demand) = state.dependencies.pool_demand.as_ref()
+    {
+        touch_http_pool_demand(demand);
+    }
     let session_id = session_token(request.headers());
 
     if let Some(session_id) = session_id {
@@ -126,6 +221,7 @@ pub(super) async fn recover_session(
                     username: user.username,
                     groups: user.groups,
                 });
+                extensions.insert(AuthenticatedUserProfile(user.profile));
                 extensions.insert(SessionHash(token_hash));
             }
             Ok(None) => {
@@ -250,4 +346,117 @@ pub(super) async fn login(
     let mut response = "Login successful".into_response();
     response.headers_mut().insert(SET_COOKIE, cookie);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    use super::{LeaseRemovalGuard, http_pool_warm_leases, touch_http_pool_demand_with_hold};
+    use crate::ports::pool_demand::PoolDemand;
+
+    #[derive(Default)]
+    struct CountingDemand {
+        active: AtomicUsize,
+        opened: AtomicUsize,
+        closed: AtomicUsize,
+    }
+
+    impl PoolDemand for CountingDemand {
+        fn session_opened(&self) {
+            self.active.fetch_add(1, Ordering::AcqRel);
+            self.opened.fetch_add(1, Ordering::AcqRel);
+        }
+
+        fn session_closed(&self) {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+            self.closed.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_pool_demand_coalesces_bursts_and_releases_after_hold() {
+        let counter = Arc::new(CountingDemand::default());
+        let demand: Arc<dyn PoolDemand> = counter.clone();
+
+        touch_http_pool_demand_with_hold(&demand, Duration::from_secs(2));
+        assert_eq!(counter.opened.load(Ordering::Acquire), 1);
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        touch_http_pool_demand_with_hold(&demand, Duration::from_secs(2));
+        assert_eq!(counter.opened.load(Ordering::Acquire), 1);
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(counter.active.load(Ordering::Acquire), 0);
+        assert_eq!(counter.closed.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_pool_demand_guard_drop_preserves_newer_lease_token() {
+        let counter = Arc::new(CountingDemand::default());
+        let demand: Arc<dyn PoolDemand> = counter.clone();
+        let key = Arc::as_ptr(&demand).cast::<()>() as usize;
+
+        touch_http_pool_demand_with_hold(&demand, Duration::from_secs(2));
+        assert_eq!(counter.opened.load(Ordering::Acquire), 1);
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        let stale_token = {
+            let leases = http_pool_warm_leases()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            leases.get(&key).map(|(token, _)| *token).unwrap()
+        };
+        drop(LeaseRemovalGuard(key, stale_token.saturating_sub(1)));
+        assert!(
+            http_pool_warm_leases()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&key)
+        );
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(counter.active.load(Ordering::Acquire), 0);
+        assert_eq!(counter.closed.load(Ordering::Acquire), 1);
+
+        touch_http_pool_demand_with_hold(&demand, Duration::from_secs(2));
+        assert_eq!(counter.opened.load(Ordering::Acquire), 2);
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        drop(LeaseRemovalGuard(key, stale_token));
+        assert!(
+            http_pool_warm_leases()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&key)
+        );
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(counter.active.load(Ordering::Acquire), 1);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(counter.active.load(Ordering::Acquire), 0);
+        assert_eq!(counter.closed.load(Ordering::Acquire), 2);
+    }
 }

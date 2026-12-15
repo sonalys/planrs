@@ -2,11 +2,11 @@ mod credentials;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use authz::{
-    CompiledModel, Engine, MemoryStore, Object as AuthzObject, RelationshipTuple,
+    CheckMemo, CompiledModel, Engine, MemoryStore, Object as AuthzObject, RelationshipTuple,
     Subject as AuthzSubject, Tuple as AuthzTuple,
 };
 use serde::{Deserialize, Serialize};
@@ -157,6 +157,9 @@ pub fn valid_folder_key(key: &str) -> Option<String> {
     Some(canonical.join("/"))
 }
 fn folder_id(key: &str) -> String {
+    if !key.bytes().any(|byte| matches!(byte, b'%' | b'#' | b'*')) {
+        return key.to_string();
+    }
     let mut id = String::with_capacity(key.len());
     for character in key.chars() {
         match character {
@@ -292,6 +295,14 @@ pub fn blob_referrers(properties: &Value) -> Vec<DocumentId> {
         .filter_map(|id| DocumentId::parse(id).ok())
         .collect()
 }
+#[derive(Default)]
+struct AccessDecisionCache {
+    memo: CheckMemo,
+    folder_read: HashMap<String, bool>,
+    folder_write: HashMap<String, bool>,
+    folder_access: HashMap<String, AccessLevel>,
+}
+
 pub struct AccessControl {
     principal: Principal,
     subjects: Vec<AuthzSubject>,
@@ -299,7 +310,10 @@ pub struct AccessControl {
     stored_folders: HashSet<String>,
     isolated_folders: HashSet<String>,
     isolated_documents: HashSet<DocumentId>,
+    special_documents: HashSet<DocumentId>,
+    doc_folders: HashMap<DocumentId, String>,
     engine: Engine,
+    cache: Mutex<AccessDecisionCache>,
 }
 
 impl AccessControl {
@@ -339,7 +353,10 @@ impl AccessControl {
             stored_folders: built.stored_folders,
             isolated_folders: built.isolated_folders,
             isolated_documents: built.isolated_documents,
+            special_documents: built.special_documents,
+            doc_folders: built.doc_folders,
             engine: built.engine,
+            cache: Mutex::new(AccessDecisionCache::default()),
         }
     }
 
@@ -391,12 +408,20 @@ impl AccessControl {
 
     #[cfg_attr(
         not(target_arch = "wasm32"),
-        tracing::instrument(name = "rebac.folder_access", skip_all, fields(folder = %key))
+        tracing::instrument(
+            name = "rebac.folder_access",
+            level = "trace",
+            skip_all,
+            fields(folder = %key)
+        )
     )]
     pub fn folder_access(&self, key: &str) -> AccessLevel {
         let Some(key) = valid_folder_key(key) else {
             return AccessLevel::None;
         };
+        if self.stored_folders.contains(&key) || self.isolated_folders.contains(&key) {
+            return self.cached_folder_access(&key);
+        }
         let context = self.folder_context(&key);
         let object = AuthzObject::new(object::FOLDER, folder_id(&key));
         self.access(&object, &context)
@@ -466,6 +491,9 @@ impl AccessControl {
         let Some(key) = valid_folder_key(key) else {
             return false;
         };
+        if self.stored_folders.contains(&key) || self.isolated_folders.contains(&key) {
+            return self.cached_folder_can_read(&key);
+        }
         let context = self.folder_context(&key);
         self.check_any(
             relation::CAN_READ,
@@ -481,6 +509,9 @@ impl AccessControl {
         let Some(key) = valid_folder_key(key) else {
             return false;
         };
+        if self.stored_folders.contains(&key) || self.isolated_folders.contains(&key) {
+            return self.cached_folder_can_write(&key);
+        }
         let context = self.folder_context(&key);
         self.check_any(
             relation::CAN_WRITE,
@@ -490,7 +521,12 @@ impl AccessControl {
     }
     #[cfg_attr(
         not(target_arch = "wasm32"),
-        tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
+        tracing::instrument(
+            name = "rebac.folder_create",
+            level = "trace",
+            skip_all,
+            fields(folder = %key)
+        )
     )]
     pub fn can_create_folder(&self, key: &str) -> bool {
         if self.principal.is_public() {
@@ -507,15 +543,85 @@ impl AccessControl {
         )
     }
 
+    fn cached_folder_can_read(&self, key: &str) -> bool {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&allowed) = cache.folder_read.get(key) {
+            return allowed;
+        }
+        let object = AuthzObject::new(object::FOLDER, folder_id(key));
+        let allowed = self.check_any_with_memo(relation::CAN_READ, &object, &mut cache.memo);
+        cache.folder_read.insert(key.to_string(), allowed);
+        allowed
+    }
+
+    fn cached_folder_can_write(&self, key: &str) -> bool {
+        if self.principal.is_public() {
+            return false;
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&allowed) = cache.folder_write.get(key) {
+            return allowed;
+        }
+        let object = AuthzObject::new(object::FOLDER, folder_id(key));
+        let allowed = self.check_any_with_memo(relation::CAN_WRITE, &object, &mut cache.memo);
+        cache.folder_write.insert(key.to_string(), allowed);
+        allowed
+    }
+
+    fn cached_folder_access(&self, key: &str) -> AccessLevel {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&level) = cache.folder_access.get(key) {
+            return level;
+        }
+        let object = AuthzObject::new(object::FOLDER, folder_id(key));
+        let can_write = if self.principal.is_public() {
+            false
+        } else if let Some(&allowed) = cache.folder_write.get(key) {
+            allowed
+        } else {
+            let allowed = self.check_any_with_memo(relation::CAN_WRITE, &object, &mut cache.memo);
+            cache.folder_write.insert(key.to_string(), allowed);
+            allowed
+        };
+        let level = if can_write {
+            AccessLevel::Write
+        } else {
+            let can_read = if let Some(&allowed) = cache.folder_read.get(key) {
+                allowed
+            } else {
+                let allowed =
+                    self.check_any_with_memo(relation::CAN_READ, &object, &mut cache.memo);
+                cache.folder_read.insert(key.to_string(), allowed);
+                allowed
+            };
+            if can_read {
+                AccessLevel::Read
+            } else {
+                AccessLevel::None
+            }
+        };
+        cache.folder_access.insert(key.to_string(), level);
+        level
+    }
+
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(
             name = "rebac.document_access",
+            level = "trace",
             skip_all,
             fields(document_id = %document.id, content_type = %document.content_type)
         )
     )]
     fn document_access_with_engine(&self, document: &DocumentMeta) -> AccessLevel {
+        if self.documents.get(&document.id) == Some(document)
+            && !self.special_documents.contains(&document.id)
+        {
+            return match self.doc_folders.get(&document.id) {
+                Some(folder) => self.cached_folder_access(folder),
+                None => AccessLevel::None,
+            };
+        }
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
         self.access(&object, &context)
@@ -525,11 +631,20 @@ impl AccessControl {
         not(target_arch = "wasm32"),
         tracing::instrument(
             name = "rebac.document_read",
+            level = "trace",
             skip_all,
             fields(document_id = %document.id, content_type = %document.content_type)
         )
     )]
     fn document_can_read_with_engine(&self, document: &DocumentMeta) -> bool {
+        if self.documents.get(&document.id) == Some(document)
+            && !self.special_documents.contains(&document.id)
+        {
+            return match self.doc_folders.get(&document.id) {
+                Some(folder) => self.cached_folder_can_read(folder),
+                None => false,
+            };
+        }
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
         self.check_any(relation::CAN_READ, &object, &context)
@@ -539,11 +654,20 @@ impl AccessControl {
         not(target_arch = "wasm32"),
         tracing::instrument(
             name = "rebac.document_write",
+            level = "trace",
             skip_all,
             fields(document_id = %document.id, content_type = %document.content_type)
         )
     )]
     fn document_can_write_with_engine(&self, document: &DocumentMeta) -> bool {
+        if self.documents.get(&document.id) == Some(document)
+            && !self.special_documents.contains(&document.id)
+        {
+            return match self.doc_folders.get(&document.id) {
+                Some(folder) => self.cached_folder_can_write(folder),
+                None => false,
+            };
+        }
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
         self.check_any(relation::CAN_WRITE, &object, &context)
@@ -553,6 +677,7 @@ impl AccessControl {
         not(target_arch = "wasm32"),
         tracing::instrument(
             name = "rebac.access",
+            level = "trace",
             skip_all,
             fields(
                 object_type = %object.type_name,
@@ -571,10 +696,24 @@ impl AccessControl {
         }
     }
 
+    fn check_any_with_memo(
+        &self,
+        relation: &str,
+        object: &AuthzObject,
+        memo: &mut CheckMemo,
+    ) -> bool {
+        self.subjects.iter().any(|subject| {
+            self.engine
+                .check_with_memo(subject, relation, object, memo)
+                .unwrap_or(false)
+        })
+    }
+
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(
             name = "rebac.check",
+            level = "trace",
             skip_all,
             fields(
                 relation = %relation,
@@ -590,11 +729,16 @@ impl AccessControl {
         object: &AuthzObject,
         context: &[RelationshipTuple],
     ) -> bool {
-        let allowed = self.subjects.iter().any(|subject| {
-            self.engine
-                .check_with_tuples(subject, relation, object, context)
-                .unwrap_or(false)
-        });
+        let allowed = if context.is_empty() {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            self.check_any_with_memo(relation, object, &mut cache.memo)
+        } else {
+            self.subjects.iter().any(|subject| {
+                self.engine
+                    .check_with_tuples(subject, relation, object, context)
+                    .unwrap_or(false)
+            })
+        };
         #[cfg(not(target_arch = "wasm32"))]
         tracing::Span::current().record("allowed", allowed);
         allowed
@@ -747,11 +891,14 @@ struct BuiltEngine {
     stored_folders: HashSet<String>,
     isolated_folders: HashSet<String>,
     isolated_documents: HashSet<DocumentId>,
+    special_documents: HashSet<DocumentId>,
+    doc_folders: HashMap<DocumentId, String>,
 }
 #[cfg_attr(
     not(target_arch = "wasm32"),
     tracing::instrument(
         name = "rebac.build",
+        level = "trace",
         skip_all,
         fields(
             public = principal_info.is_public(),
@@ -768,10 +915,13 @@ fn build_engine(
 ) -> BuiltEngine {
     let self_actor = self_subject();
     let public_actor = public_subject();
-    let mut store = MemoryStore::new();
+    let mut store = MemoryStore::with_capacity(relations.len() + documents.len() + 16);
     let mut folders: HashSet<String> = HashSet::new();
     let mut isolated_folders: HashSet<String> = HashSet::new();
     let mut isolated_documents: HashSet<DocumentId> = HashSet::new();
+    let mut special_documents: HashSet<DocumentId> = HashSet::new();
+    let mut doc_folders: HashMap<DocumentId, String> = HashMap::with_capacity(documents.len());
+    let mut valid_folder_cache: HashMap<&str, Option<String>> = HashMap::new();
     let mut subjects: Vec<AuthzSubject> = if principal_info.is_public() {
         vec![public_actor.clone()]
     } else {
@@ -788,6 +938,7 @@ fn build_engine(
             if relation.object_type == object::DOCUMENT {
                 if let Ok(doc_id) = DocumentId::parse(relation.object_id.as_str()) {
                     isolated_documents.insert(doc_id);
+                    special_documents.insert(doc_id);
                 }
             } else if relation.object_type == object::FOLDER
                 && let Some(folder) = valid_folder_key(relation.object_id.as_str())
@@ -839,6 +990,11 @@ fn build_engine(
             folders.insert(folder);
             id
         } else {
+            if relation.object_type == object::DOCUMENT
+                && let Ok(doc_id) = DocumentId::parse(relation.object_id.as_str())
+            {
+                special_documents.insert(doc_id);
+            }
             relation.object_id.to_string()
         };
         if seen_subjects.insert(actor.clone()) {
@@ -871,7 +1027,11 @@ fn build_engine(
 
     for document in documents.values() {
         let id = document.id.to_string();
+        if document.content_type == BLOB_CONTENT_TYPE {
+            special_documents.insert(document.id);
+        }
         if !principal_info.is_public() && is_workspace_index(document) {
+            special_documents.insert(document.id);
             store.insert(AuthzTuple::new(
                 self_actor.clone(),
                 relation::VIEWER,
@@ -884,6 +1044,7 @@ fn build_engine(
             ));
         }
         if !principal_info.is_public() && is_legacy_checklist(document) {
+            special_documents.insert(document.id);
             store.insert(AuthzTuple::new(
                 self_actor.clone(),
                 LEGACY,
@@ -891,18 +1052,28 @@ fn build_engine(
             ));
         }
         if is_workspace_index(document) {
+            special_documents.insert(document.id);
             continue;
         }
 
         if !isolated_documents.contains(&document.id) {
-            if let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
-                let escaped = folder_id(&folder);
-                folders.insert(folder);
-                store.insert(AuthzTuple::new(
-                    AuthzSubject::new(object::FOLDER, escaped),
-                    relation::FOLDER,
-                    AuthzObject::new(object::DOCUMENT, id.clone()),
-                ));
+            if let Some(raw_folder) = document.folder.as_deref() {
+                let canonical = valid_folder_cache
+                    .entry(raw_folder)
+                    .or_insert_with(|| valid_folder_key(raw_folder))
+                    .clone();
+                if let Some(folder) = canonical {
+                    let escaped = folder_id(&folder);
+                    if !special_documents.contains(&document.id) {
+                        doc_folders.insert(document.id, folder.clone());
+                    }
+                    folders.insert(folder);
+                    store.insert(AuthzTuple::new(
+                        AuthzSubject::new(object::FOLDER, escaped),
+                        relation::FOLDER,
+                        AuthzObject::new(object::DOCUMENT, id.clone()),
+                    ));
+                }
             }
             if let Some(parent) = document.parent.as_deref()
                 && let Ok(parent_id) = DocumentId::parse(parent)
@@ -910,6 +1081,8 @@ fn build_engine(
                     .get(&parent_id)
                     .is_some_and(|parent| !is_workspace_index(parent))
             {
+                special_documents.insert(document.id);
+                doc_folders.remove(&document.id);
                 store.insert(AuthzTuple::new(
                     AuthzSubject::new(object::DOCUMENT, parent_id.to_string()),
                     relation::PARENT,
@@ -919,6 +1092,8 @@ fn build_engine(
         }
 
         for referrer in referrers_in(document, documents) {
+            special_documents.insert(document.id);
+            doc_folders.remove(&document.id);
             store.insert(AuthzTuple::new(
                 AuthzSubject::new(object::DOCUMENT, referrer.to_string()),
                 relation::REFERRER,
@@ -963,6 +1138,8 @@ fn build_engine(
         stored_folders,
         isolated_folders,
         isolated_documents,
+        special_documents,
+        doc_folders,
     }
 }
 pub fn resolve_inherited_relations(
@@ -1161,7 +1338,12 @@ pub fn principal_relevant_folder_breaks(
 mod tests {
     use std::sync::Arc;
 
-    use super::{ADMIN_GROUP, AccessControl, MEMBER_GROUP};
+    use planrs_api::{DocumentId, ObjectId, SubjectId};
+
+    use super::{
+        ADMIN_GROUP, AccessControl, AccessLevel, AccessRelation, DocumentMeta, MAX_ANCESTORS,
+        MEMBER_GROUP, WORKSPACE_FOLDER, WORKSPACE_SYSTEM, object, relation,
+    };
 
     #[test]
     fn access_control_instances_share_one_compiled_model() {
@@ -1171,5 +1353,46 @@ mod tests {
             first.engine.compiled(),
             second.engine.compiled()
         ));
+    }
+
+    #[test]
+    fn folder_fast_path_respects_depth_cap_and_matches_fresh_checks() {
+        let mut parts = vec![WORKSPACE_FOLDER.to_string()];
+        for _ in 1..MAX_ANCESTORS {
+            parts.push(DocumentId::new().to_string());
+        }
+        let deep_25 = parts.join("/");
+        let deep_24 = parts[..MAX_ANCESTORS - 1].join("/");
+        let doc_25 = DocumentMeta {
+            id: DocumentId::new(),
+            content_type: "page".to_string(),
+            folder: Some(deep_25.clone()),
+            parent: None,
+            referrers: Vec::new(),
+        };
+        let doc_24 = DocumentMeta {
+            id: DocumentId::new(),
+            content_type: "page".to_string(),
+            folder: Some(deep_24.clone()),
+            parent: None,
+            referrers: Vec::new(),
+        };
+        let admin_rel = vec![AccessRelation {
+            subject_id: SubjectId::group(ADMIN_GROUP),
+            object_type: object::SYSTEM.to_string(),
+            object_id: ObjectId::parse(WORKSPACE_SYSTEM),
+            relation: relation::ADMIN.to_string(),
+        }];
+        let control = AccessControl::new(
+            &[ADMIN_GROUP.to_string()],
+            admin_rel,
+            vec![doc_25.clone(), doc_24.clone()],
+        );
+        assert_eq!(control.folder_access(&deep_25), AccessLevel::Write);
+        assert_eq!(control.document_access(&doc_25), AccessLevel::Write);
+        assert_eq!(control.folder_access(&deep_24), AccessLevel::Write);
+        assert_eq!(control.document_access(&doc_24), AccessLevel::Write);
+        assert!(control.can_read_document_id(doc_24.id));
+        assert!(control.can_read_document_id(doc_25.id));
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    borrow::Borrow,
+    borrow::{Borrow, Cow},
     cell::{Cell, RefCell},
     cmp::Ordering,
     collections::{BTreeSet, HashMap, HashSet},
@@ -17,7 +17,7 @@ use crate::{
 
 use super::{Engine, Limits, SubjectFilter, TraceEvidence, TraceNode};
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct DepthMemoKey {
+pub(super) struct DepthMemoKey {
     object_type: String,
     object_id: String,
     relation: String,
@@ -297,6 +297,22 @@ impl<'a> Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    pub(super) fn check_with_external_memo(
+        &self,
+        subject: &Subject,
+        relation: &str,
+        object: &Object,
+        external_memo: &mut HashMap<DepthMemoKey, bool>,
+    ) -> Result<bool> {
+        std::mem::swap(&mut *self.check_memo.borrow_mut(), external_memo);
+        *self.check_memo_subject.borrow_mut() = Some(subject.clone());
+        let mut active = Vec::new();
+        let mut hit_cycle = false;
+        let result = self.check_at(subject, relation, object, 0, &mut active, &mut hit_cycle);
+        std::mem::swap(&mut *self.check_memo.borrow_mut(), external_memo);
+        result
+    }
+
     pub(super) fn check(&self, subject: &Subject, relation: &str, object: &Object) -> Result<bool> {
         self.reset_memo_for_subject(subject);
         let mut active = Vec::new();
@@ -430,7 +446,7 @@ impl Resolver<'_> {
                     ));
                 }
                 let mut outcome = Ok(false);
-                for tuple in tuples {
+                for tuple in tuples.iter() {
                     if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
                         continue;
                     }
@@ -526,7 +542,7 @@ impl Resolver<'_> {
         hit_cycle: &mut bool,
     ) -> Result<bool> {
         let tuples = self.tuples_for_object(object, relation);
-        for tuple in &tuples {
+        for tuple in tuples.iter() {
             if tuple.subject == *subject {
                 if self.count_terminal_userset
                     && tuple.subject.is_userset()
@@ -544,7 +560,7 @@ impl Resolver<'_> {
                 return Ok(true);
             }
         }
-        for tuple in &tuples {
+        for tuple in tuples.iter() {
             let Some(target_relation) = &tuple.subject.relation else {
                 continue;
             };
@@ -642,22 +658,23 @@ impl Resolver<'_> {
             })
     }
 
-    fn tuples_for_object(&self, object: &Object, relation: &str) -> Vec<Tuple> {
-        let mut tuples =
+    fn tuples_for_object(&self, object: &Object, relation: &str) -> Cow<'_, [Tuple]> {
+        let store_tuples =
             self.engine
                 .store
-                .tuples_for_object(&object.type_name, &object.id, relation);
+                .tuples_for_object_ref(&object.type_name, &object.id, relation);
         let Some(context_map) = &self.context_by_object else {
-            return tuples;
+            return store_tuples;
         };
         let lookup: &dyn ObjectRelationRef =
             &(object.type_name.as_str(), object.id.as_str(), relation);
         let Some(ctx_tuples) = context_map.get(lookup) else {
-            return tuples;
+            return store_tuples;
         };
-        if tuples.is_empty() {
-            return ctx_tuples.clone();
+        if store_tuples.is_empty() {
+            return Cow::Borrowed(ctx_tuples.as_slice());
         }
+        let mut tuples = store_tuples.into_owned();
         if tuples.len() <= 16 {
             for tuple in ctx_tuples {
                 if !tuples.contains(tuple) {
@@ -672,7 +689,7 @@ impl Resolver<'_> {
                 }
             }
         }
-        tuples
+        Cow::Owned(tuples)
     }
 
     pub(super) fn list_objects(
@@ -924,7 +941,8 @@ impl Resolver<'_> {
         match rewrite {
             Rewrite::This => {
                 let mut acc: Option<SubjectSet> = None;
-                for tuple in self.tuples_for_object(object, relation) {
+                let tuples = self.tuples_for_object(object, relation);
+                for tuple in tuples.iter() {
                     let piece = if tuple.subject.is_wildcard() {
                         if tuple.subject.type_name() == type_name {
                             Some(SubjectSet::wildcard())
@@ -951,7 +969,7 @@ impl Resolver<'_> {
                             None
                         }
                     } else if tuple.subject.type_name() == type_name {
-                        Some(SubjectSet::single(tuple.subject))
+                        Some(SubjectSet::single(tuple.subject.clone()))
                     } else {
                         None
                     };
@@ -970,7 +988,8 @@ impl Resolver<'_> {
             Rewrite::TupleToUserset { tupleset, computed } => {
                 let mut acc: Option<SubjectSet> = None;
                 let next_depth = if allow_extend { depth + 1 } else { depth };
-                for tuple in self.tuples_for_object(object, tupleset) {
+                let tuples = self.tuples_for_object(object, tupleset);
+                for tuple in tuples.iter() {
                     if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
                         continue;
                     }
@@ -1136,7 +1155,7 @@ impl Resolver<'_> {
             Rewrite::This => {
                 let mut users: Vec<String> = self
                     .tuples_for_object(object, relation)
-                    .into_iter()
+                    .iter()
                     .map(|tuple| tuple.subject.to_string_form())
                     .filter(|subject| {
                         subject_type.is_none_or(|expected| {
@@ -1170,7 +1189,7 @@ impl Resolver<'_> {
             Rewrite::TupleToUserset { tupleset, computed } => {
                 let parents: Vec<Value> = self
                     .tuples_for_object(object, tupleset)
-                    .into_iter()
+                    .iter()
                     .filter(|tuple| !tuple.subject.is_userset() && !tuple.subject.is_wildcard())
                     .map(|tuple| {
                         json!({ "userset": format!("{}#{computed}", tuple.subject.object) })
@@ -1423,7 +1442,8 @@ impl Resolver<'_> {
                 } else {
                     depth
                 };
-                for tuple in self.tuples_for_object(object, tupleset) {
+                let tuples = self.tuples_for_object(object, tupleset);
+                for tuple in tuples.iter() {
                     if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
                         continue;
                     }
@@ -1553,7 +1573,7 @@ impl Resolver<'_> {
         budget: &mut TraceBudget,
     ) {
         let tuples = self.tuples_for_object(object, relation);
-        for tuple in &tuples {
+        for tuple in tuples.iter() {
             let direct_match = tuple.subject == *subject;
             let wildcard_match = tuple.subject.is_wildcard()
                 && tuple.subject.type_name() == subject.type_name()
@@ -1565,7 +1585,7 @@ impl Resolver<'_> {
             }
         }
         let mut tracing_children = true;
-        for tuple in &tuples {
+        for tuple in tuples.iter() {
             if tuple.subject == *subject {
                 continue;
             }

@@ -573,7 +573,9 @@ impl DocumentBatchWriter for PostgresRepository {
                  ON CONFLICT (document_id) DO UPDATE SET \
                      title_text = EXCLUDED.title_text, \
                      content_indexed = true, \
-                     updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at)",
+                     updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+                 WHERE NOT document_search_index.content_indexed \
+                    OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text",
             )
             .bind(&rows.search_index_ids)
             .bind(&rows.search_index_updated_at)
@@ -610,7 +612,8 @@ impl DocumentBatchWriter for PostgresRepository {
                       AS entry(document_id, updated_at) \
                  ON CONFLICT (document_id) DO UPDATE SET \
                      indexed = true, \
-                     updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at)",
+                     updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at) \
+                 WHERE NOT document_trigger_index.indexed",
             )
             .bind(&rows.search_index_ids)
             .bind(&rows.search_index_updated_at)
@@ -648,8 +651,25 @@ impl DocumentBatchWriter for PostgresRepository {
             )
             .await?;
         }
-        super::documents::refresh_dependent_triggers_for_sources(&mut transaction, &rows.summaries)
+        let trigger_sources: Vec<DocumentSummary> = rows
+            .summaries
+            .iter()
+            .filter(|summary| {
+                summary
+                    .properties
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    != Some(crate::auth::BLOB_CONTENT_TYPE)
+            })
+            .cloned()
+            .collect();
+        if !trigger_sources.is_empty() {
+            super::documents::refresh_dependent_triggers_for_sources(
+                &mut transaction,
+                &trigger_sources,
+            )
             .await?;
+        }
 
         transaction
             .commit()

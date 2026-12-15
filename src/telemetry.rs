@@ -32,17 +32,19 @@ use opentelemetry_sdk::{
     trace::{SdkTracer, SdkTracerProvider},
 };
 use tracing::{
-    Dispatch, Instrument, Subscriber,
+    Dispatch, Instrument, Level, Metadata, Subscriber,
     dispatcher::WeakDispatch,
     field,
     field::{Field, Visit},
     info_span,
+    subscriber::Interest,
 };
 use tracing_opentelemetry::{OpenTelemetrySpanExt, get_otel_context};
 use tracing_subscriber::{
     EnvFilter,
+    filter::LevelFilter,
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
-    layer::{Context as LayerContext, Layer, SubscriberExt},
+    layer::{Context as LayerContext, Filter, Layer, SubscriberExt},
     registry::LookupSpan,
     util::SubscriberInitExt,
 };
@@ -205,14 +207,92 @@ fn without_link_hosts(filter: EnvFilter) -> EnvFilter {
         .fold(filter, EnvFilter::add_directive)
 }
 
+fn build_base_filter(spec: Option<&str>) -> EnvFilter {
+    let filter = spec
+        .and_then(|value| EnvFilter::try_new(value).ok())
+        .unwrap_or_else(|| EnvFilter::new(DEFAULT_FILTER));
+    without_link_hosts(filter)
+}
+
+fn build_sqlx_span_filter(spec: Option<&str>) -> SqlxQuerySpanFilter {
+    let mut filter = build_base_filter(spec);
+    if spec.is_some_and(|value| !value.contains("sqlx::query"))
+        && let Ok(directive) = "sqlx::query=debug".parse()
+    {
+        filter = filter.add_directive(directive);
+    }
+    SqlxQuerySpanFilter(filter)
+}
+
+fn build_app_filter(spec: Option<&str>) -> ExcludeSqlxQueryDebug {
+    ExcludeSqlxQueryDebug(build_base_filter(spec))
+}
+
+struct ExcludeSqlxQueryDebug(EnvFilter);
+
+impl ExcludeSqlxQueryDebug {
+    fn is_suppressed(meta: &Metadata<'_>) -> bool {
+        meta.is_event()
+            && meta.target() == "sqlx::query"
+            && matches!(*meta.level(), Level::DEBUG | Level::TRACE)
+    }
+}
+
+impl<S> Filter<S> for ExcludeSqlxQueryDebug {
+    fn enabled(&self, meta: &Metadata<'_>, cx: &LayerContext<'_, S>) -> bool {
+        !Self::is_suppressed(meta) && Filter::<S>::enabled(&self.0, meta, cx)
+    }
+
+    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
+        if Self::is_suppressed(meta) {
+            Interest::never()
+        } else {
+            Filter::<S>::callsite_enabled(&self.0, meta)
+        }
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Filter::<S>::max_level_hint(&self.0)
+    }
+}
+
+struct SqlxQuerySpanFilter(EnvFilter);
+
+impl<S> Filter<S> for SqlxQuerySpanFilter {
+    fn enabled(&self, meta: &Metadata<'_>, cx: &LayerContext<'_, S>) -> bool {
+        if meta.is_event() {
+            meta.target() == "sqlx::query" && Filter::<S>::enabled(&self.0, meta, cx)
+        } else {
+            Filter::<S>::enabled(&self.0, meta, cx)
+        }
+    }
+
+    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
+        if meta.is_event() {
+            if meta.target() == "sqlx::query" {
+                Filter::<S>::callsite_enabled(&self.0, meta)
+            } else {
+                Interest::never()
+            }
+        } else {
+            Filter::<S>::callsite_enabled(&self.0, meta)
+        }
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Filter::<S>::max_level_hint(&self.0)
+    }
+}
+
 pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
-    let filter = without_link_hosts(
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER)),
-    );
+    let rust_log = env::var(EnvFilter::DEFAULT_ENV).ok();
     if env::var("OTEL_SDK_DISABLED").is_ok_and(|value| value.eq_ignore_ascii_case("true")) {
         tracing_subscriber::registry()
-            .with(filter)
-            .with(tracing_subscriber::fmt::layer().event_format(TraceContextFormat::default()))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .event_format(TraceContextFormat::default())
+                    .with_filter(build_app_filter(rust_log.as_deref())),
+            )
             .try_init()?;
         return Ok(TelemetryGuard {
             tracer_provider: None,
@@ -259,15 +339,19 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
 
     let tracer = tracer_provider.tracer("planrs");
     let dispatch = Arc::new(OnceLock::new());
-    let query_spans = SqlxQuerySpans::with_dispatch(tracer.clone(), Arc::clone(&dispatch));
-    let telemetry = tracing_opentelemetry::layer().with_tracer(tracer);
-    let fmt_layer =
-        tracing_subscriber::fmt::layer().event_format(TraceContextFormat::with_dispatch(dispatch));
+    let query_spans = SqlxQuerySpans::with_dispatch(tracer.clone(), Arc::clone(&dispatch))
+        .with_filter(build_sqlx_span_filter(rust_log.as_deref()));
+    let telemetry = tracing_opentelemetry::layer()
+        .with_tracer(tracer)
+        .with_filter(build_app_filter(rust_log.as_deref()));
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .event_format(TraceContextFormat::with_dispatch(dispatch))
+        .with_filter(build_app_filter(rust_log.as_deref()));
 
     if export_logs {
-        let logs = OpenTelemetryTracingBridge::new(&logger_provider);
+        let logs = OpenTelemetryTracingBridge::new(&logger_provider)
+            .with_filter(build_app_filter(rust_log.as_deref()));
         tracing_subscriber::registry()
-            .with(filter)
             .with(telemetry)
             .with(query_spans)
             .with(fmt_layer)
@@ -275,7 +359,6 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
             .try_init()?;
     } else {
         tracing_subscriber::registry()
-            .with(filter)
             .with(telemetry)
             .with(query_spans)
             .with(fmt_layer)
@@ -796,7 +879,7 @@ mod tests {
             let _entered = parent.enter();
             tracing::event!(
                 target: "sqlx::query",
-                tracing::Level::DEBUG,
+                Level::DEBUG,
                 summary = "SELECT access_relations",
                 "db.statement" = "SELECT subject_id FROM access_relations",
                 elapsed_secs = 0.0015_f64,
@@ -837,6 +920,196 @@ mod tests {
         assert!(
             output.contains(&expected_prefix),
             "formatted logs should include active trace/span ids, got: {output:?}"
+        );
+    }
+
+    #[test]
+    fn per_layer_filters_scope_sqlx_debug_only_to_db_query_spans() {
+        use std::sync::{Arc, Mutex};
+
+        use opentelemetry::{Context, InstrumentationScope};
+        use opentelemetry_sdk::error::OTelSdkResult;
+        use opentelemetry_sdk::logs::{LogProcessor, SdkLogRecord};
+        use opentelemetry_sdk::trace::{Span as SdkSpan, SpanData, SpanProcessor};
+
+        #[derive(Clone, Debug, Default)]
+        struct CollectingSpanProcessor {
+            spans: Arc<Mutex<Vec<SpanData>>>,
+        }
+
+        impl SpanProcessor for CollectingSpanProcessor {
+            fn on_start(&self, _span: &mut SdkSpan, _cx: &Context) {}
+
+            fn on_end(&self, span: SpanData) {
+                self.spans.lock().unwrap().push(span);
+            }
+
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+
+            fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+                Ok(())
+            }
+        }
+
+        #[derive(Clone, Debug, Default)]
+        struct CollectingLogProcessor {
+            targets: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl LogProcessor for CollectingLogProcessor {
+            fn emit(&self, data: &mut SdkLogRecord, _instrumentation: &InstrumentationScope) {
+                self.targets
+                    .lock()
+                    .unwrap()
+                    .push(data.target().map_or("", std::ops::Deref::deref).to_string());
+            }
+
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+
+            fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+                Ok(())
+            }
+        }
+
+        struct VecWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for VecWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let span_collector = CollectingSpanProcessor::default();
+        let tracer_provider = SdkTracerProvider::builder()
+            .with_span_processor(span_collector.clone())
+            .build();
+        let tracer = tracer_provider.tracer("planrs-test");
+
+        let log_collector = CollectingLogProcessor::default();
+        let logger_provider = SdkLoggerProvider::builder()
+            .with_log_processor(log_collector.clone())
+            .build();
+
+        let dispatch = Arc::new(OnceLock::new());
+        let logged = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let make_writer = {
+            let logged = Arc::clone(&logged);
+            move || -> VecWriter { VecWriter(Arc::clone(&logged)) }
+        };
+
+        let spec = Some("info,sqlx::query=debug,planrs::adapters::document_cache=debug");
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_opentelemetry::layer()
+                    .with_tracer(tracer.clone())
+                    .with_filter(build_app_filter(spec)),
+            )
+            .with(
+                SqlxQuerySpans::with_dispatch(tracer, Arc::clone(&dispatch))
+                    .with_filter(build_sqlx_span_filter(spec)),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(make_writer)
+                    .event_format(TraceContextFormat::with_dispatch(dispatch))
+                    .with_filter(build_app_filter(spec)),
+            )
+            .with(
+                OpenTelemetryTracingBridge::new(&logger_provider)
+                    .with_filter(build_app_filter(spec)),
+            );
+
+        enable_scoped_subscribers();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        {
+            let root = info_span!("http.server.request");
+            let _root_entered = root.enter();
+            let parent = info_span!("list_subjects_relations");
+            let _entered = parent.enter();
+            tracing::event!(
+                target: "sqlx::query",
+                Level::DEBUG,
+                summary = "SELECT access_relations",
+                "db.statement" = "SELECT subject_id FROM access_relations",
+                elapsed_secs = 0.0015_f64,
+                rows_returned = 20_u64,
+            );
+            tracing::event!(
+                target: "sqlx::query",
+                Level::WARN,
+                summary = "SLOW QUERY",
+            );
+            tracing::info!(target: "audit", "regular info event");
+        }
+        let _ = tracer_provider.shutdown();
+        let _ = logger_provider.shutdown();
+
+        let spans = span_collector.spans.lock().unwrap();
+        let root = spans
+            .iter()
+            .find(|span| span.name == "http.server.request")
+            .expect("root span exported");
+        let parent = spans
+            .iter()
+            .find(|span| span.name == "list_subjects_relations")
+            .expect("parent span exported");
+        let query = spans
+            .iter()
+            .find(|span| span.name == "db.query")
+            .expect("db.query span exported");
+        assert_eq!(query.span_context.trace_id(), root.span_context.trace_id());
+        assert_eq!(query.parent_span_id, parent.span_context.span_id());
+        assert!(
+            parent
+                .events
+                .events
+                .iter()
+                .all(|event| !event.attributes.iter().any(|kv| {
+                    kv.key.as_str() == "db.statement"
+                        || kv.value.as_str().contains("SELECT access_relations")
+                })),
+            "parent span must not carry sqlx::query DEBUG events: {:?}",
+            parent.events
+        );
+
+        let output = String::from_utf8(logged.lock().unwrap().clone()).unwrap();
+        assert!(
+            !output.contains("SELECT access_relations"),
+            "stdout must exclude sqlx::query DEBUG: {output:?}"
+        );
+        assert!(
+            output.contains("SLOW QUERY"),
+            "stdout must retain sqlx::query WARN: {output:?}"
+        );
+        assert!(
+            output.contains("regular info event"),
+            "stdout must retain regular INFO logs: {output:?}"
+        );
+        assert!(
+            output.contains(&format!("trace_id={}", root.span_context.trace_id())),
+            "stdout INFO logs must retain trace_id: {output:?}"
+        );
+
+        let log_targets = log_collector.targets.lock().unwrap();
+        assert_eq!(
+            log_targets
+                .iter()
+                .filter(|target| target.as_str() == "sqlx::query")
+                .count(),
+            1,
+            "OTel logs should contain only the WARN sqlx::query event, not DEBUG: {log_targets:?}"
+        );
+        assert!(
+            log_targets.iter().any(|target| target == "audit"),
+            "OTel logs should retain regular INFO logs: {log_targets:?}"
         );
     }
 }

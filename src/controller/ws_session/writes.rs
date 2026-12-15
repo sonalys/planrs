@@ -207,11 +207,7 @@ async fn revalidate_write_access(
             ));
         }
     }
-    let generation = state
-        .dependencies
-        .access_repository
-        .permission_generation()
-        .await?;
+    let generation = current_generation;
     let due = write_check_batch(subscriptions, document_id, now);
     let due_set: HashSet<DocumentId> = due.iter().copied().collect();
     let (summaries, relations) = tokio::try_join!(

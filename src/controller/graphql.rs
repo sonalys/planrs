@@ -19,7 +19,7 @@ use super::plugins::{
     restart_plugin_background_op, update_plugin_op, upgrade_plugin_op,
 };
 use super::router::AppState;
-use super::session::{AuthenticatedUser, SessionHash};
+use super::session::{AuthenticatedUser, AuthenticatedUserProfile, SessionHash};
 use super::themes::{
     add_theme_index_op, admin_theme_indexes_op, admin_theme_store_op, admin_themes_op,
     inspect_theme_op, inspect_theme_update_op, install_theme_op, remove_theme_index_op,
@@ -30,7 +30,7 @@ use super::ws_session::publish_outcome;
 use crate::{
     ports::repository::{
         AutomationSchedule, DocumentCommand, DocumentId, DocumentSummary, Invitation,
-        RepositoryError, SubjectId, UserId, UserSummary,
+        RepositoryError, SubjectId, UserId, UserProfile, UserSummary,
     },
     services::{
         documents::{
@@ -424,6 +424,7 @@ pub(super) struct GraphqlContext {
     state: Arc<AppState>,
     principal: AccessPrincipal,
     user: Option<AuthenticatedUser>,
+    profile: Option<UserProfile>,
     session_hash: Option<SessionHash>,
 }
 
@@ -526,14 +527,17 @@ impl GraphqlQuery {
         let Some(user) = context.user.as_ref() else {
             return Ok(None);
         };
-        let profile = context
-            .state
-            .dependencies
-            .user_repository
-            .get_user_by_id(user.user_id)
-            .await
-            .map_err(graphql_repository_error)?
-            .map_or_default(|account| account.profile);
+        let profile = match context.profile.as_ref() {
+            Some(profile) => profile.clone(),
+            None => context
+                .state
+                .dependencies
+                .user_repository
+                .get_user_by_id(user.user_id)
+                .await
+                .map_err(graphql_repository_error)?
+                .map_or_default(|account| account.profile),
+        };
         Ok(Some(GraphqlUserInfo {
             id: user.user_id.to_string(),
             username: user.username.clone(),
@@ -1262,11 +1266,15 @@ impl GraphqlQuery {
                 username: person.username,
             })
         };
-        let (author, last_editor, deleted_by) = tokio::join!(
-            resolve_activity_person(&context.state, activity.author_id),
-            resolve_activity_person(&context.state, activity.last_editor_id),
-            resolve_activity_person(&context.state, summary.deleted_by),
-        );
+        let [author, last_editor, deleted_by] = resolve_activity_people(
+            context,
+            [
+                activity.author_id,
+                activity.last_editor_id,
+                summary.deleted_by,
+            ],
+        )
+        .await;
         Ok(GraphqlDocumentActivity {
             author: person(author),
             author_at: activity.author_at.map(|value| value.to_rfc3339()),
@@ -1577,7 +1585,7 @@ impl GraphqlMutation {
     ) -> FieldResult<GraphqlDocument> {
         let document_id = graphql_document_id(&id)?;
         let properties = graphql_json_object(&properties_json)?;
-        update_document_properties_service(
+        let updated = update_document_properties_service(
             &context.state,
             &context.principal,
             document_id,
@@ -1585,14 +1593,18 @@ impl GraphqlMutation {
         )
         .await
         .map(graphql_summary_document)
-        .map_err(graphql_service_error)
+        .map_err(graphql_service_error)?;
+        context.principal.invalidate_relations();
+        Ok(updated)
     }
 
     async fn delete_document(context: &GraphqlContext, id: String) -> FieldResult<bool> {
         let document_id = graphql_document_id(&id)?;
-        delete_document_service(&context.state, &context.principal, document_id)
+        let deleted = delete_document_service(&context.state, &context.principal, document_id)
             .await
-            .map_err(graphql_service_error)
+            .map_err(graphql_service_error)?;
+        context.principal.invalidate_relations();
+        Ok(deleted)
     }
 
     async fn restore_document(
@@ -1600,10 +1612,12 @@ impl GraphqlMutation {
         id: String,
     ) -> FieldResult<GraphqlDocument> {
         let document_id = graphql_document_id(&id)?;
-        restore_document_service(&context.state, &context.principal, document_id)
+        let restored = restore_document_service(&context.state, &context.principal, document_id)
             .await
             .map(graphql_summary_document)
-            .map_err(graphql_service_error)
+            .map_err(graphql_service_error)?;
+        context.principal.invalidate_relations();
+        Ok(restored)
     }
 
     async fn set_relation(
@@ -1768,7 +1782,10 @@ impl GraphqlMutation {
         )
         .await
         {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                context.principal.invalidate_relations();
+                Ok(true)
+            }
             Err(BlobReferenceError::Conflict(message)) => {
                 Err(graphql_field_error(message, GraphqlErrorCode::Conflict))
             }
@@ -2201,6 +2218,7 @@ impl GraphqlMutation {
             .map_err(graphql_repository_error)?
             .ok_or_else(graphql_not_found)?;
         let _ = publish_outcome(&context.state, document_id, outcome);
+        context.principal.invalidate_relations();
         Ok(GraphqlDocumentSnapshotHistorySummary {
             id: archived.id.to_string(),
             event_id: archived.event_id.to_string(),
@@ -2304,6 +2322,66 @@ fn first_selection_name(input: &str) -> Option<&str> {
     Some(first)
 }
 
+async fn resolve_activity_people(
+    context: &GraphqlContext,
+    ids: [Option<UserId>; 3],
+) -> [Option<ActivityPerson>; 3] {
+    let session_user = context.profile.as_ref().and(context.user.as_ref());
+    let mut unique: Vec<UserId> = Vec::with_capacity(3);
+    for id in ids.into_iter().flatten() {
+        if session_user.is_some_and(|user| user.user_id == id) {
+            continue;
+        }
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    let fetched = match unique.as_slice() {
+        [] => Vec::new(),
+        [first] => vec![(
+            *first,
+            resolve_activity_person(&context.state, Some(*first)).await,
+        )],
+        [first, second] => {
+            let (first_person, second_person) = tokio::join!(
+                resolve_activity_person(&context.state, Some(*first)),
+                resolve_activity_person(&context.state, Some(*second)),
+            );
+            vec![(*first, first_person), (*second, second_person)]
+        }
+        [first, second, third, ..] => {
+            let (first_person, second_person, third_person) = tokio::join!(
+                resolve_activity_person(&context.state, Some(*first)),
+                resolve_activity_person(&context.state, Some(*second)),
+                resolve_activity_person(&context.state, Some(*third)),
+            );
+            vec![
+                (*first, first_person),
+                (*second, second_person),
+                (*third, third_person),
+            ]
+        }
+    };
+    let lookup = |id: Option<UserId>| -> Option<ActivityPerson> {
+        let id = id?;
+        if let Some(user) = session_user.filter(|user| user.user_id == id) {
+            return Some(ActivityPerson {
+                id: id.to_string(),
+                username: Some(user.username.clone()),
+            });
+        }
+        fetched
+            .iter()
+            .find(|(uid, _)| *uid == id)
+            .and_then(|(_, person)| person.as_ref())
+            .map(|person| ActivityPerson {
+                id: person.id.clone(),
+                username: person.username.clone(),
+            })
+    };
+    [lookup(ids[0]), lookup(ids[1]), lookup(ids[2])]
+}
+
 #[tracing::instrument(
     name = "graphql.request",
     skip_all,
@@ -2315,6 +2393,7 @@ fn first_selection_name(input: &str) -> Option<&str> {
 pub(super) async fn execute_graphql_http(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
+    profile: Option<Extension<AuthenticatedUserProfile>>,
     session_hash: Option<Extension<SessionHash>>,
     headers: HeaderMap,
     payload: Result<Json<GraphqlRequest>, JsonRejection>,
@@ -2326,7 +2405,7 @@ pub(super) async fn execute_graphql_http(
         Ok(request) => request,
         Err(rejection) => return rejection.into_response(),
     };
-    execute_graphql_with_session(State(state), user, session_hash, request).await
+    execute_graphql_with_session(State(state), user, profile, session_hash, request).await
 }
 
 #[cfg(test)]
@@ -2335,12 +2414,13 @@ pub(super) async fn execute_graphql(
     user: Option<Extension<AuthenticatedUser>>,
     request: Json<GraphqlRequest>,
 ) -> Response {
-    execute_graphql_with_session(state, user, None, request).await
+    execute_graphql_with_session(state, user, None, None, request).await
 }
 
 pub(super) async fn execute_graphql_with_session(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
+    profile: Option<Extension<AuthenticatedUserProfile>>,
     session_hash: Option<Extension<SessionHash>>,
     Json(request): Json<GraphqlRequest>,
 ) -> Response {
@@ -2350,11 +2430,13 @@ pub(super) async fn execute_graphql_with_session(
 
     let principal = AccessPrincipal::from_extension(user.as_ref()).with_relations_memo();
     let user = user.map(|Extension(user)| user);
+    let profile = profile.map(|Extension(AuthenticatedUserProfile(profile))| profile);
     let session_hash = session_hash.map(|Extension(hash)| hash);
     let context = GraphqlContext {
         state,
         principal,
         user,
+        profile,
         session_hash,
     };
     let variables: Variables = match request.variables {

@@ -12,9 +12,41 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::OnceCell;
+type DocumentAccessCell = Arc<OnceCell<Option<(DocumentSummary, AccessLevel)>>>;
+type ManageRelationsCell = Arc<OnceCell<bool>>;
+type ManageRelationsMap = HashMap<(String, String), ManageRelationsCell>;
+
+enum MemoLookup<T> {
+    Miss,
+    Hit(T),
+}
+
 #[derive(Default)]
+struct MemoSnapshot {
+    relations: Arc<OnceCell<Vec<crate::auth::AccessRelation>>>,
+    all_folder_breaks: Arc<OnceCell<HashMap<String, crate::auth::AccessRelation>>>,
+    checked_doc_breaks: Mutex<HashMap<DocumentId, Option<crate::auth::AccessRelation>>>,
+    document_with_access: Mutex<HashMap<DocumentId, DocumentAccessCell>>,
+    can_manage_workspace: Arc<OnceCell<bool>>,
+    can_manage_relations: Mutex<ManageRelationsMap>,
+}
+
+impl MemoSnapshot {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
 pub(crate) struct RelationsMemo {
-    cell: Mutex<Arc<OnceCell<Vec<crate::auth::AccessRelation>>>>,
+    snapshot: Mutex<Arc<MemoSnapshot>>,
+}
+
+impl Default for RelationsMemo {
+    fn default() -> Self {
+        Self {
+            snapshot: Mutex::new(Arc::new(MemoSnapshot::new())),
+        }
+    }
 }
 
 impl RelationsMemo {
@@ -22,26 +54,92 @@ impl RelationsMemo {
         Self::default()
     }
 
+    fn current(&self) -> Arc<MemoSnapshot> {
+        let guard = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&guard)
+    }
+
     async fn get_or_load(
         &self,
         state: &AppState,
         principal: &AccessPrincipal,
     ) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
-        let cell = {
-            let guard = self.cell.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(&guard)
-        };
-        let relations = cell
-            .get_or_try_init(|| {
-                effective_relations_for(state, &principal.subject_id, &principal.principal)
+        let snapshot = self.current();
+        let relations = snapshot
+            .relations
+            .get_or_try_init(|| async {
+                let (relations, folder_breaks, checked_docs) = effective_relations_for_with_breaks(
+                    state,
+                    &principal.subject_id,
+                    &principal.principal,
+                )
+                .await?;
+                let _ = snapshot.all_folder_breaks.set(folder_breaks);
+                if !checked_docs.is_empty() {
+                    let mut checked = snapshot
+                        .checked_doc_breaks
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for (doc_id, rel) in checked_docs {
+                        checked.insert(doc_id, rel);
+                    }
+                }
+                Ok::<_, RepositoryError>(relations)
             })
             .await?;
         Ok(relations.clone())
     }
 
+    fn document_with_access_cell(&self, document_id: DocumentId) -> DocumentAccessCell {
+        let snapshot = self.current();
+        let mut guard = snapshot
+            .document_with_access
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            guard
+                .entry(document_id)
+                .or_insert_with(|| Arc::new(OnceCell::new())),
+        )
+    }
+
+    fn loaded_document_with_access(
+        &self,
+        document_id: DocumentId,
+    ) -> MemoLookup<Option<(DocumentSummary, AccessLevel)>> {
+        let snapshot = self.current();
+        let cell = {
+            let guard = snapshot
+                .document_with_access
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.get(&document_id).cloned()
+        };
+        let Some(cell) = cell else {
+            return MemoLookup::Miss;
+        };
+        match cell.get() {
+            Some(loaded) => MemoLookup::Hit(loaded.clone()),
+            None => MemoLookup::Miss,
+        }
+    }
+
+    fn can_manage_relations_cell(&self, object_type: &str, object_id: &str) -> Arc<OnceCell<bool>> {
+        let snapshot = self.current();
+        let mut guard = snapshot
+            .can_manage_relations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            guard
+                .entry((object_type.to_string(), object_id.to_string()))
+                .or_insert_with(|| Arc::new(OnceCell::new())),
+        )
+    }
+
     pub(crate) fn invalidate(&self) {
-        let mut guard = self.cell.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = Arc::new(OnceCell::new());
+        let mut guard = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Arc::new(MemoSnapshot::new());
     }
 }
 
@@ -131,12 +229,29 @@ fn principal_subjects(subject_id: &SubjectId, principal: &Principal) -> Vec<Subj
     }
     subjects
 }
-pub(crate) async fn can_manage_workspace(
+fn has_workspace_admin_in_relations(
+    principal: &AccessPrincipal,
+    relations: &[crate::auth::AccessRelation],
+) -> bool {
+    relations.iter().any(|relation| {
+        relation.object_type == crate::auth::object::SYSTEM
+            && relation.object_id.as_str() == crate::auth::WORKSPACE_SYSTEM
+            && relation.relation == crate::auth::relation::ADMIN
+            && (relation.subject_id == principal.subject_id
+                || (principal.principal.has_group(ADMIN_GROUP)
+                    && relation.subject_id.group_name() == Some(ADMIN_GROUP)))
+    })
+}
+
+async fn compute_can_manage_workspace(
     state: &AppState,
     principal: &AccessPrincipal,
 ) -> RepositoryResult<bool> {
-    if principal.is_public() {
-        return Ok(false);
+    if let Some(memo) = &principal.relations_memo {
+        let snapshot = memo.current();
+        if let Some(relations) = snapshot.relations.get() {
+            return Ok(has_workspace_admin_in_relations(principal, relations));
+        }
     }
     let mut subjects = vec![principal.subject_id.clone()];
     if principal.principal.has_group(ADMIN_GROUP) {
@@ -152,6 +267,24 @@ pub(crate) async fn can_manage_workspace(
             crate::auth::relation::ADMIN,
         )
         .await
+}
+
+pub(crate) async fn can_manage_workspace(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> RepositoryResult<bool> {
+    if principal.is_public() {
+        return Ok(false);
+    }
+    if let Some(memo) = &principal.relations_memo {
+        let snapshot = memo.current();
+        return snapshot
+            .can_manage_workspace
+            .get_or_try_init(|| compute_can_manage_workspace(state, principal))
+            .await
+            .copied();
+    }
+    compute_can_manage_workspace(state, principal).await
 }
 async fn targeted_document_access(
     state: &AppState,
@@ -219,6 +352,68 @@ async fn targeted_document_access(
     let control = AccessControl::for_principal(principal.auth_principal(), relations, chain);
     Ok(control.document_access(&meta))
 }
+async fn compute_can_manage_document_relations(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    object_id: &str,
+) -> RepositoryResult<bool> {
+    let direct_from_memo = principal.relations_memo.as_ref().and_then(|memo| {
+        let snapshot = memo.current();
+        snapshot.relations.get().map(|relations| {
+            relations
+                .iter()
+                .find(|relation| {
+                    relation.subject_id == principal.subject_id
+                        && relation.object_type == crate::auth::object::DOCUMENT
+                        && relation.object_id.as_str() == object_id
+                })
+                .map(|relation| relation.relation.clone())
+        })
+    });
+    let (is_admin, direct) = match direct_from_memo {
+        Some(direct) => (can_manage_workspace(state, principal).await?, direct),
+        None => tokio::try_join!(
+            can_manage_workspace(state, principal),
+            state.dependencies.access_repository.get_relation(
+                &principal.subject_id,
+                crate::auth::object::DOCUMENT,
+                object_id,
+            ),
+        )?,
+    };
+    if direct.as_deref() == Some("owner") {
+        return Ok(true);
+    }
+    if !is_admin {
+        return Ok(false);
+    }
+    let Ok(document_id) = DocumentId::parse(object_id) else {
+        return Ok(true);
+    };
+    if let Some(memo) = &principal.relations_memo
+        && let MemoLookup::Hit(loaded) = memo.loaded_document_with_access(document_id)
+    {
+        return match loaded {
+            None => Ok(true),
+            Some((summary, access)) if summary.deleted_at.is_none() => Ok(access.can_write()),
+            Some((summary, _)) => Ok(targeted_document_access(state, principal, &summary)
+                .await?
+                .can_write()),
+        };
+    }
+    let Some(summary) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await?
+    else {
+        return Ok(true);
+    };
+    Ok(targeted_document_access(state, principal, &summary)
+        .await?
+        .can_write())
+}
+
 pub(crate) async fn can_manage_relations(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -231,34 +426,14 @@ pub(crate) async fn can_manage_relations(
     if object_type != "document" {
         return can_manage_workspace(state, principal).await;
     }
-    let (is_admin, direct) = tokio::try_join!(
-        can_manage_workspace(state, principal),
-        state.dependencies.access_repository.get_relation(
-            &principal.subject_id,
-            object_type,
-            object_id,
-        ),
-    )?;
-    if direct.as_deref() == Some("owner") {
-        return Ok(true);
+    if let Some(memo) = &principal.relations_memo {
+        let cell = memo.can_manage_relations_cell(object_type, object_id);
+        return cell
+            .get_or_try_init(|| compute_can_manage_document_relations(state, principal, object_id))
+            .await
+            .copied();
     }
-    if !is_admin {
-        return Ok(false);
-    }
-    let Ok(document_id) = DocumentId::parse(object_id) else {
-        return Ok(true);
-    };
-    let Some(summary) = state
-        .dependencies
-        .document_repository
-        .get_document_summary(document_id)
-        .await?
-    else {
-        return Ok(true);
-    };
-    Ok(targeted_document_access(state, principal, &summary)
-        .await?
-        .can_write())
+    compute_can_manage_document_relations(state, principal, object_id).await
 }
 pub(crate) fn direct_readable_document_ids(
     relations: &[crate::auth::AccessRelation],
@@ -332,11 +507,107 @@ pub(crate) async fn append_inheritance_breaks_for_metas(
     relations.extend(breaks);
     Ok(())
 }
-pub(super) async fn effective_relations_for(
+async fn append_inheritance_breaks_for_metas_for_principal(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    metas: &[DocumentMeta],
+    relations: &mut Vec<crate::auth::AccessRelation>,
+) -> RepositoryResult<()> {
+    let Some(memo) = &principal.relations_memo else {
+        return append_inheritance_breaks_for_metas(state, metas, relations).await;
+    };
+    let snapshot = memo.current();
+    let mut known_docs: HashSet<DocumentId> = HashSet::new();
+    let mut known_folders: HashSet<String> = HashSet::new();
+    for relation in relations.iter() {
+        if !relation.subject_id.is_inherit() || relation.relation != crate::auth::relation::NONE {
+            continue;
+        }
+        if relation.object_type == crate::auth::object::DOCUMENT {
+            if let Ok(id) = DocumentId::parse(relation.object_id.as_str()) {
+                known_docs.insert(id);
+            }
+        } else if relation.object_type == crate::auth::object::FOLDER
+            && let Some(folder) = crate::auth::valid_folder_key(relation.object_id.as_str())
+        {
+            known_folders.insert(folder);
+        }
+    }
+    let all_folder_breaks = snapshot.all_folder_breaks.get();
+    let mut doc_ids = Vec::new();
+    let mut folder_keys = Vec::new();
+    {
+        let checked = snapshot
+            .checked_doc_breaks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for meta in metas {
+            if known_docs.insert(meta.id) {
+                match checked.get(&meta.id) {
+                    Some(Some(relation)) => relations.push(relation.clone()),
+                    Some(None) => {}
+                    None => doc_ids.push(meta.id),
+                }
+            }
+            if let Some(folder) = meta
+                .folder
+                .as_deref()
+                .and_then(crate::auth::valid_folder_key)
+            {
+                for segment in AccessControl::folder_chain(&folder) {
+                    if segment != crate::auth::WORKSPACE_FOLDER
+                        && known_folders.insert(segment.clone())
+                    {
+                        if let Some(folder_breaks) = all_folder_breaks {
+                            if let Some(relation) = folder_breaks.get(&segment) {
+                                relations.push(relation.clone());
+                            }
+                        } else {
+                            folder_keys.push(segment);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if doc_ids.is_empty() && folder_keys.is_empty() {
+        return Ok(());
+    }
+    let breaks = state
+        .dependencies
+        .access_repository
+        .list_inheritance_breaks(&doc_ids, &folder_keys)
+        .await?;
+    if !doc_ids.is_empty() {
+        let mut by_doc: HashMap<DocumentId, crate::auth::AccessRelation> = HashMap::new();
+        for relation in &breaks {
+            if relation.object_type == crate::auth::object::DOCUMENT
+                && let Ok(id) = DocumentId::parse(relation.object_id.as_str())
+            {
+                by_doc.insert(id, relation.clone());
+            }
+        }
+        let mut checked = snapshot
+            .checked_doc_breaks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for id in doc_ids {
+            checked.insert(id, by_doc.remove(&id));
+        }
+    }
+    relations.extend(breaks);
+    Ok(())
+}
+
+async fn effective_relations_for_with_breaks(
     state: &AppState,
     subject_id: &SubjectId,
     principal: &Principal,
-) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
+) -> RepositoryResult<(
+    Vec<crate::auth::AccessRelation>,
+    HashMap<String, crate::auth::AccessRelation>,
+    Vec<(DocumentId, Option<crate::auth::AccessRelation>)>,
+)> {
     let subjects = principal_subjects(subject_id, principal);
     let (mut relations, all_folder_breaks) = tokio::try_join!(
         state
@@ -348,13 +619,32 @@ pub(super) async fn effective_relations_for(
             .access_repository
             .list_folder_inheritance_breaks(),
     )?;
+    let mut folder_break_map = HashMap::with_capacity(all_folder_breaks.len());
+    for relation in &all_folder_breaks {
+        if let Some(folder) = crate::auth::valid_folder_key(relation.object_id.as_str()) {
+            folder_break_map.insert(folder, relation.clone());
+        }
+    }
     let direct_docs = direct_readable_document_ids(&relations);
+    let mut checked_docs = Vec::with_capacity(direct_docs.len());
     if !direct_docs.is_empty() {
         let doc_breaks = state
             .dependencies
             .access_repository
             .list_inheritance_breaks(&direct_docs, &[])
             .await?;
+        let mut by_doc: HashMap<DocumentId, crate::auth::AccessRelation> =
+            HashMap::with_capacity(doc_breaks.len());
+        for relation in &doc_breaks {
+            if relation.object_type == crate::auth::object::DOCUMENT
+                && let Ok(id) = DocumentId::parse(relation.object_id.as_str())
+            {
+                by_doc.insert(id, relation.clone());
+            }
+        }
+        for id in direct_docs {
+            checked_docs.push((id, by_doc.remove(&id)));
+        }
         relations.extend(doc_breaks);
     }
     relations.extend(crate::auth::principal_relevant_folder_breaks(
@@ -362,7 +652,19 @@ pub(super) async fn effective_relations_for(
         &relations,
         &all_folder_breaks,
     ));
-    Ok(relations)
+    Ok((relations, folder_break_map, checked_docs))
+}
+
+pub(super) async fn effective_relations_for(
+    state: &AppState,
+    subject_id: &SubjectId,
+    principal: &Principal,
+) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
+    Ok(
+        effective_relations_for_with_breaks(state, subject_id, principal)
+            .await?
+            .0,
+    )
 }
 
 pub(crate) async fn effective_relations(
@@ -416,7 +718,13 @@ async fn build_access_contexts(
         chains.push(chain);
     }
     let held_metas: Vec<DocumentMeta> = held.into_values().collect();
-    append_inheritance_breaks_for_metas(state, &held_metas, &mut relations).await?;
+    append_inheritance_breaks_for_metas_for_principal(
+        state,
+        principal,
+        &held_metas,
+        &mut relations,
+    )
+    .await?;
     let control = AccessControl::for_principal(principal.auth_principal(), relations, held_metas);
     Ok((control, chains))
 }
@@ -600,7 +908,13 @@ async fn blob_access_with_relations(
     blob: DocumentMeta,
     mut relations: Vec<crate::auth::AccessRelation>,
 ) -> RepositoryResult<AccessLevel> {
-    append_inheritance_breaks_for_metas(state, std::slice::from_ref(&blob), &mut relations).await?;
+    append_inheritance_breaks_for_metas_for_principal(
+        state,
+        principal,
+        std::slice::from_ref(&blob),
+        &mut relations,
+    )
+    .await?;
     let own = AccessControl::for_principal(
         principal.auth_principal(),
         relations.clone(),
@@ -636,7 +950,8 @@ async fn blob_access_with_relations(
             &summary.properties,
         ));
     }
-    append_inheritance_breaks_for_metas(state, &documents, &mut relations).await?;
+    append_inheritance_breaks_for_metas_for_principal(state, principal, &documents, &mut relations)
+        .await?;
     let control = AccessControl::for_principal(principal.auth_principal(), relations, documents);
     if control.can_read_document(&blob) {
         Ok(AccessLevel::Read)
@@ -717,12 +1032,7 @@ pub(crate) fn effective_access(
         access
     }
 }
-#[tracing::instrument(
-    name = "access.document_with_access",
-    skip_all,
-    fields(document_id = %document_id)
-)]
-pub(crate) async fn document_with_access(
+async fn load_document_with_access(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
@@ -739,6 +1049,26 @@ pub(crate) async fn document_with_access(
     };
     let access = document_access_with_relations(state, principal, &document, relations).await?;
     Ok(Some((document, access)))
+}
+
+#[tracing::instrument(
+    name = "access.document_with_access",
+    skip_all,
+    fields(document_id = %document_id)
+)]
+pub(crate) async fn document_with_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+) -> RepositoryResult<Option<(DocumentSummary, AccessLevel)>> {
+    if let Some(memo) = &principal.relations_memo {
+        let cell = memo.document_with_access_cell(document_id);
+        let result = cell
+            .get_or_try_init(|| load_document_with_access(state, principal, document_id))
+            .await?;
+        return Ok(result.clone());
+    }
+    load_document_with_access(state, principal, document_id).await
 }
 
 #[tracing::instrument(
@@ -827,6 +1157,17 @@ pub(crate) async fn document_writers(
         .chain(folder_relations)
         .chain(system_relations)
         .collect();
+    let mut shared_relations: Vec<&crate::auth::AccessRelation> = Vec::new();
+    let mut by_user: HashMap<crate::ports::repository::UserId, Vec<&crate::auth::AccessRelation>> =
+        HashMap::new();
+    for relation in &all_relations {
+        if relation.subject_id.is_inherit() || relation.subject_id.is_group() {
+            shared_relations.push(relation);
+        } else if let Some(uid) = relation.subject_id.user_id() {
+            by_user.entry(uid).or_default().push(relation);
+        }
+    }
+    let mut group_can_write: HashMap<Vec<String>, bool> = HashMap::new();
     let mut writers = Vec::new();
     for user in users {
         let user_principal = if user.groups.is_empty() {
@@ -834,21 +1175,46 @@ pub(crate) async fn document_writers(
         } else {
             Principal::authenticated(user.groups)
         };
-        let user_subject = SubjectId::user(user.id);
-        let user_relations: Vec<crate::auth::AccessRelation> = all_relations
-            .iter()
-            .filter(|relation| {
-                relation.subject_id.is_inherit()
-                    || relation.subject_id == user_subject
-                    || relation
-                        .subject_id
-                        .group_name()
-                        .is_some_and(|group| user_principal.has_group(group))
-            })
-            .cloned()
-            .collect();
-        let control = AccessControl::for_principal(user_principal, user_relations, chain.clone());
-        if control.can_write_document(&meta) {
+        let can_write = if let Some(direct_rels) = by_user.get(&user.id) {
+            let mut user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            user_relations.extend(direct_rels.iter().copied().cloned());
+            let control =
+                AccessControl::for_principal(user_principal, user_relations, chain.clone());
+            control.can_write_document(&meta)
+        } else if let Some(&cached) = group_can_write.get(user_principal.groups()) {
+            cached
+        } else {
+            let groups_key = user_principal.groups().to_vec();
+            let user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            let control =
+                AccessControl::for_principal(user_principal, user_relations, chain.clone());
+            let allowed = control.can_write_document(&meta);
+            group_can_write.insert(groups_key, allowed);
+            allowed
+        };
+        if can_write {
             writers.push(user.id);
         }
     }
@@ -911,7 +1277,8 @@ pub(crate) async fn filter_readable_documents_with_relations(
         }
     }
     let mut effective = relations.to_vec();
-    append_inheritance_breaks_for_metas(state, &metas, &mut effective).await?;
+    append_inheritance_breaks_for_metas_for_principal(state, principal, &metas, &mut effective)
+        .await?;
     let control = AccessControl::for_principal(principal.auth_principal(), effective, metas);
     documents.retain(|document| control.can_read_document_id(document.id));
     Ok(documents)
@@ -1309,5 +1676,69 @@ mod tests {
                 .unwrap(),
             Some(Vec::new())
         );
+    }
+
+    #[tokio::test]
+    async fn relations_memo_coalesces_document_access_and_clears_on_invalidate() {
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let state = super::super::tests::test_state_with(documents.clone());
+        let state = state.as_ref();
+
+        let page = create(
+            state,
+            DocumentId::new(),
+            json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }),
+        )
+        .await;
+        let user_id = UserId::new();
+        let principal = AccessPrincipal::authenticated(
+            SubjectId::user(user_id),
+            vec![crate::auth::MEMBER_GROUP.to_string()],
+        )
+        .with_relations_memo();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &principal.subject_id,
+                "document",
+                &page.id.to_string(),
+                "owner",
+            )
+            .await
+            .unwrap();
+
+        let before = documents.summary_reads();
+        let (first, second, third) = tokio::try_join!(
+            document_with_access(state, &principal, page.id),
+            document_with_access(state, &principal, page.id),
+            document_access_by_id(state, &principal, page.id),
+        )
+        .unwrap();
+        assert_eq!(documents.summary_reads() - before, 1);
+        assert_eq!(first.unwrap().1, AccessLevel::Write);
+        assert_eq!(second.unwrap().1, AccessLevel::Write);
+        assert_eq!(third, Some(AccessLevel::Write));
+
+        assert!(
+            can_manage_relations(state, &principal, "document", &page.id.to_string())
+                .await
+                .unwrap()
+        );
+
+        state
+            .dependencies
+            .document_repository
+            .delete_document(page.id, user_id)
+            .await
+            .unwrap();
+        principal.invalidate_relations();
+
+        let after_delete = document_with_access(state, &principal, page.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(after_delete.0.deleted_at.is_some());
+        assert_eq!(after_delete.1, AccessLevel::Read);
     }
 }

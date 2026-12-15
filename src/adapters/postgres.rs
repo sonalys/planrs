@@ -24,6 +24,7 @@ use sqlx::{
 use uuid::Uuid;
 
 use self::{
+    access::AccessCache,
     documents::{DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
 };
@@ -184,6 +185,7 @@ pub struct PostgresRepository {
     pool: PgPool,
     lifecycle: Arc<PoolLifecycle>,
     documents: DocumentCache<PgDocumentStore>,
+    access_cache: Arc<AccessCache>,
     pages_by_id: bool,
     history_archive_interval: Duration,
 }
@@ -244,6 +246,7 @@ impl PostgresRepository {
                         ),
                         pool,
                         lifecycle,
+                        access_cache: Arc::new(AccessCache::default()),
                         pages_by_id: PAGES_BY_ID,
                         history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                     });
@@ -457,6 +460,7 @@ impl PostgresRepository {
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            access_cache: self.access_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -474,6 +478,7 @@ impl PostgresRepository {
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            access_cache: self.access_cache,
             pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -491,6 +496,7 @@ impl PostgresRepository {
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            access_cache: self.access_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: interval,
         }
