@@ -136,10 +136,6 @@
     padding: 0;
   }
 
-  .folder-card-grid {
-    grid-template-columns: 1fr;
-  }
-
   .page {
     padding: 24px 16px 90px 16px;
   }

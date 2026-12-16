@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/blob-picker.css";
   import Icon from "@/lib/components/common/Icon.svelte";
   import { modalDialog } from "@/lib/components/common/modalDialog";
   import { type DocumentId } from "@/lib/models/ids";

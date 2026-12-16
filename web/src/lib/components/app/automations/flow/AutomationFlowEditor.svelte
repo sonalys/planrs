@@ -1,4 +1,6 @@
 <script lang="ts">
+  import "@/styles/automations.css";
+  import "@/styles/automation-flow.css";
   import { onMount, tick, untrack } from "svelte";
   import type { ExpressionLabels } from "@/lib/api/wasm";
   import { pageAutomationTraceSummary } from "@/lib/app/automations/automations.svelte";

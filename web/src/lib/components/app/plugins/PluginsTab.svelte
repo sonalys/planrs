@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/settings.css";
   import { onMount, tick } from "svelte";
   import Chip from "@/lib/components/common/Chip.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";

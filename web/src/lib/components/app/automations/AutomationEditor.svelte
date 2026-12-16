@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/automations.css";
   import { onMount, tick, untrack } from "svelte";
   import ExpressionField from "./ExpressionField.svelte";
   import ScheduleField from "./ScheduleField.svelte";

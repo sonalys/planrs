@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+  import "@/styles/comments-block.css";
   import { tick } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";

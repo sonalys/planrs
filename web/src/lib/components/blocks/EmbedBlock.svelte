@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/embed-block.css";
   import { tick } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import SegmentedControl, {

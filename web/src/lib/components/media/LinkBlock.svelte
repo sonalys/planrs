@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/link-block.css";
   import type { DocumentId } from "@/lib/models/ids";
   import {
     linkBlockAlign,

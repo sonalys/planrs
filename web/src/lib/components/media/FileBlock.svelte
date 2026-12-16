@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/file-block.css";
   import { untrack } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import { rememberShownImage } from "@/lib/editor/shownImages";

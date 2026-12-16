@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/map-block.css";
   import type {
     IControl,
     Map as MapLibreMap,

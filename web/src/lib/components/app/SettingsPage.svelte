@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/settings.css";
   import TabList, {
     type TabItem,
   } from "@/lib/components/common/TabList.svelte";

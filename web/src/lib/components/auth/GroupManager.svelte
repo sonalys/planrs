@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/settings.css";
   import Chip from "@/lib/components/common/Chip.svelte";
   import type { GroupSummary } from "@/lib/models/types";
   import type { GroupAction } from "@/lib/models/workspace/users";

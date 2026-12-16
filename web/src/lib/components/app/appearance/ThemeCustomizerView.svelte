@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/appearance.css";
   import { onDestroy } from "svelte";
   import Chip from "@/lib/components/common/Chip.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";

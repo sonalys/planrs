@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/map-block.css";
   import type { ComponentProps } from "svelte";
   import SearchPicker from "@/lib/components/common/SearchPicker.svelte";
   import FieldDropdown from "@/lib/components/forms/FieldDropdown.svelte";

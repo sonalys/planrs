@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/link-block.css";
   import type { Snippet } from "svelte";
   import type { DocumentId } from "@/lib/models/ids";
   import { defaultBlobUrl } from "@/lib/models/page/image";

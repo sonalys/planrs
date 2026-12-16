@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/automations.css";
   import { type ComponentProps, tick, type Snippet } from "svelte";
   import type { PageBlock } from "@/lib/app/automations/automationValues";
   import Icon from "@/lib/components/common/Icon.svelte";

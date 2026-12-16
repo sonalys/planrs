@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import "@/styles/canvas.css";
   import { onDestroy, type Snippet, tick, untrack } from "svelte";
   import type {
     AwarenessCanvasSelection,
