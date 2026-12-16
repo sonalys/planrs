@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from "svelte";
-  import { onMount, untrack } from "svelte";
+  import { mount, onMount, unmount, untrack } from "svelte";
   import type * as Y from "yjs";
   import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { PAGE_BODY_ROOT } from "@/lib/collab/pageBody";
@@ -100,6 +100,8 @@
   import type { Draft } from "@/lib/utils/draft.svelte";
   import PageArrangeTextBlock from "./PageArrangeTextBlock.svelte";
   import PageBlockRenderer from "./PageBlockRenderer.svelte";
+  import PageSectionHost from "./PageSectionHost.svelte";
+  import type { PageSectionHostContext } from "./pageSectionHostContext";
   import { preloadPageBlockTypes } from "./lazyBlocks";
 
   type PageSectionKey = string;
@@ -845,14 +847,70 @@
     void preloadPageBlockTypes(pageSections);
   });
 
+  const sectionEntryById = $derived.by(() => {
+    const entries = new Map<
+      string,
+      { section: PageSectionEntry; index: number }
+    >();
+    for (let index = 0; index < pageSections.length; index += 1) {
+      const entry = pageSections[index];
+      if (entry) entries.set(entry.id, { section: entry, index });
+    }
+    return entries;
+  });
+
   const sectionIndex = (id: string): number =>
-    pageSections.findIndex((section) => section.id === id);
+    sectionEntryById.get(id)?.index ?? -1;
+
+  const flowDraftTargets = new Map<string, HTMLElement>();
+  let flowDraftTargetRevision = $state(0);
+
+  function registerFlowDraftHost(
+    sectionId: string,
+    container: HTMLElement,
+  ): () => void {
+    flowDraftTargets.set(sectionId, container);
+    if (untrack(() => newSectionAfterKey) === sectionId) {
+      flowDraftTargetRevision += 1;
+    }
+    return () => {
+      if (flowDraftTargets.get(sectionId) === container) {
+        flowDraftTargets.delete(sectionId);
+      }
+    };
+  }
+
+  const flowSectionContext: PageSectionHostContext = {
+    widget: sectionWidget,
+    draft: sectionDraft,
+    registerDraftHost: registerFlowDraftHost,
+  };
+
+  $effect(() => {
+    void flowDraftTargetRevision;
+    if (!usePageRoot || !newSectionAfterKey) return;
+    const sectionId = newSectionAfterKey;
+    const container = flowDraftTargets.get(sectionId);
+    if (!container) return;
+    const host = document.createElement("div");
+    host.className = "page-section-draft-host";
+    host.dataset.sectionHost = "draft";
+    container.append(host);
+    const instance = mount(PageSectionHost, {
+      target: host,
+      props: { ctx: flowSectionContext, sectionId, role: "draft" },
+    });
+    return () => {
+      void unmount(instance);
+      host.remove();
+    };
+  });
 
   function handleFlowChange(sections: SerializedFlowSection[]): void {
     for (const section of sections) {
       if (section.type === "widget") continue;
       if (section.type === "heading") {
-        const source = pageSections.find((entry) => entry.id === section.id);
+        const source = sectionEntryById.get(section.id)?.section;
         const level = section.level ?? 2;
         if (
           pageCanWrite &&
@@ -948,7 +1006,7 @@
     axis: ArrowAxis,
   ): void {
     if (axis === "character") {
-      const index = pageSections.findIndex((entry) => entry.id === sectionId);
+      const index = sectionIndex(sectionId);
       const next = index >= 0 ? pageSections[index + direction] : undefined;
       if (
         hasBlockCarets(next) &&
@@ -1033,7 +1091,7 @@
 {/snippet}
 
 {#snippet blockEndCaret(sectionId: PageSectionKey)}
-  {#if pageCanWrite && hasBlockCarets(pageSections.find((entry) => entry.id === sectionId))}
+  {#if pageCanWrite && hasBlockCarets(sectionEntryById.get(sectionId)?.section)}
     <div
       class="block-end-caret"
       role="textbox"
@@ -1200,9 +1258,9 @@
 {/snippet}
 
 {#snippet sectionWidget(sectionId: string)}
-  {@const section = pageSections.find((entry) => entry.id === sectionId)}
-  {#if section}
-    {@render renderedSection(section, sectionIndex(sectionId))}
+  {@const entry = sectionEntryById.get(sectionId)}
+  {#if entry}
+    {@render renderedSection(entry.section, entry.index)}
   {/if}
 {/snippet}
 
@@ -1238,13 +1296,7 @@
             {loadReferenceTarget}
             {onError}
             {referenceValues}
-            sectionContext={{
-              widget: sectionWidget,
-              dropzone,
-              draft: sectionDraft,
-              caret: blockEndCaret,
-              indexOf: sectionIndex,
-            }}
+            sectionContext={flowSectionContext}
             onFlowSectionsChange={handleFlowChange}
             onFlowBlur={handleFlowBlur}
             onDiscardEmptySection={(id) => saveSection(id, "")}

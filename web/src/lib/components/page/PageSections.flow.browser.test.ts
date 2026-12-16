@@ -431,4 +431,43 @@ describe('PageSections flow run', () => {
     expect(document.querySelector('[data-flow-editor]')).toBeNull()
     expect(document.querySelector('.rich-text-loading')).not.toBeNull()
   })
+  it('avoids per-section chrome mounts and defers below-the-fold flow sections', async () => {
+    const sections: PageSectionEntry[] = Array.from({ length: 20 }, (_, i) => {
+      const hex = (0x900 + i).toString(16).padStart(12, '0')
+      const id = trySectionId(
+        `0190a000-0000-7000-8000-${hex}`,
+      ) as PageSectionEntry['id']
+      if (i % 5 === 0) {
+        return { id, type: 'heading', level: 2, value: `Heading ${i}` }
+      }
+      return { id, type: 'text', value: `<p>Section ${i}</p>` }
+    })
+    const { unmount } = render(PageSectionsHarness, {
+      sections,
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+    })
+    await waitFor(() => {
+      expect(document.querySelectorAll('.flow-section')).toHaveLength(20)
+    })
+    expect(document.querySelectorAll('[data-section-host]')).toHaveLength(0)
+    const flowSections = document.querySelectorAll<HTMLElement>('.flow-section')
+    expect(getComputedStyle(flowSections[0] as HTMLElement).contentVisibility).toBe(
+      'visible',
+    )
+    expect(getComputedStyle(flowSections[16] as HTMLElement).contentVisibility).toBe(
+      'auto',
+    )
+
+    unmount()
+    render(PageSectionsHarness, {
+      sections,
+      newSectionAfterKey: null,
+      pageCanWrite: false,
+    })
+    await waitFor(() => {
+      expect(document.querySelectorAll('.flow-section')).toHaveLength(20)
+    })
+    expect(document.querySelectorAll('.heading-level-menu')).toHaveLength(0)
+  })
 })

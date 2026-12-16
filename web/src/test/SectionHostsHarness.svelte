@@ -25,10 +25,7 @@
     untrack(() => {
       const context: PageSectionHostContext = {
         widget,
-        dropzone,
-        caret,
         draft,
-        indexOf: () => 0,
       };
       const extension = SectionWidgetNode.configure({ context });
       const factory = (
@@ -49,9 +46,5 @@
 {#snippet widget(id: string)}
   <span data-widget={id}>{id === "first" ? first : second}</span>
 {/snippet}
-
-{#snippet dropzone(_index: number)}{/snippet}
-
-{#snippet caret(_id: string)}{/snippet}
 
 {#snippet draft(_id: string)}{/snippet}

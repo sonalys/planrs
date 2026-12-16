@@ -125,10 +125,7 @@ describe('RichTextEditor flow collaboration', () => {
       },
       sectionContext: {
         widget: (() => {}) as unknown as Snippet<[string]>,
-        dropzone: (() => {}) as unknown as Snippet<[number]>,
         draft: (() => {}) as unknown as Snippet<[string]>,
-        caret: (() => {}) as unknown as Snippet<[string]>,
-        indexOf: () => 0,
       },
       onFlowSectionsChange: () => {},
       onchange: () => {},
@@ -168,10 +165,7 @@ describe('RichTextEditor flow collaboration', () => {
       },
       sectionContext: {
         widget: (() => {}) as unknown as Snippet<[string]>,
-        dropzone: (() => {}) as unknown as Snippet<[number]>,
         draft: (() => {}) as unknown as Snippet<[string]>,
-        caret: (() => {}) as unknown as Snippet<[string]>,
-        indexOf: () => 0,
       },
       onFlowSectionsChange: () => {},
       onchange: () => {},
