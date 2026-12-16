@@ -1,8 +1,9 @@
-import { Editor, type JSONContent } from '@tiptap/core'
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, isCanonicalV1, WasmCrdtDocument } from '@/lib/api/wasm'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorPlugins, createEditorSchema } from './editorSchema'
+import { PmEditor as Editor } from './pmEditor'
+import type { JSONContent } from './pmTypes'
 import { type RawXmlNode, rawXmlTreeFromJson } from './schemaFit'
 import {
   CODE_BLOCK_NODE,
@@ -13,7 +14,7 @@ import {
   SECTION_NODE,
 } from './storedNames'
 import { flowDocumentJSON } from './virtualSections'
-import { createYrsCollaborationExtension } from './yrsEditorBinding'
+import { createYrsCollaborationPlugins } from './yrsEditorBinding'
 
 const editors: Editor[] = []
 const docs: WasmCrdtDocument[] = []
@@ -28,9 +29,11 @@ afterEach(() => {
 })
 
 function editor(content = '<p></p>'): Editor {
+  const schema = createEditorSchema({ heading: true })
   const current = new Editor({
     element: document.body.appendChild(document.createElement('div')),
-    extensions: editorSchemaExtensions({ heading: true }),
+    schema,
+    plugins: createEditorPlugins(schema),
     content,
   })
   editors.push(current)
@@ -83,11 +86,13 @@ function boundEditor({
   const crdt = new WasmCrdtDocument()
   docs.push(crdt)
   const bridge = crdt.createEditorBridge(root, false)
+  const schema = createEditorSchema({ flow, heading: true })
   const current = new Editor({
     element: document.body.appendChild(document.createElement('div')),
-    extensions: [
-      ...editorSchemaExtensions({ flow, heading: true, undoRedo: false }),
-      createYrsCollaborationExtension({
+    schema,
+    plugins: [
+      ...createEditorPlugins(schema, { undoRedo: false }),
+      ...createYrsCollaborationPlugins({
         doc: crdt,
         bridge,
         ownsBridge: true,
@@ -316,14 +321,14 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
   })
 
   it('pastes plain-text ordered lists inside flow sections canonically, leaves heading sections as headings, and keeps spanning selections unchanged', () => {
-    const contentExtensions = editorSchemaExtensions({ heading: true })
+    const contentSchema = createEditorSchema({ heading: true })
     const doc = flowDocumentJSON(
       [
         { id: 's1', type: 'text', value: '' },
         { id: 'h1', type: 'heading', value: 'Title', level: 2 },
         { id: 's2', type: 'text', value: '<p>End</p>' },
       ],
-      contentExtensions,
+      contentSchema,
     ) as JSONContent
     const { editor: flowEditor, unit } = boundEditor({ flow: true, doc })
 

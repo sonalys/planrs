@@ -1,51 +1,71 @@
-import { generateHTML } from '@tiptap/html'
-import { Document } from '@tiptap/extension-document'
-import { Paragraph } from '@tiptap/extension-paragraph'
-import { Text } from '@tiptap/extension-text'
-import { TaskItem, TaskList } from '@tiptap/extension-list'
+import { DOMSerializer, Schema } from '@tiptap/pm/model'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { MAX_CHECKLIST_INDENT } from '@/lib/models/page/checklistIndent'
 
-const ChecklistTaskItem = TaskItem.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      key: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('data-checklist-key'),
-        renderHTML: (attributes) =>
-          attributes.key
-            ? { 'data-checklist-key': String(attributes.key) }
-            : {},
+const checklistSchema = new Schema({
+  nodes: {
+    doc: { content: 'taskList*' },
+    taskList: {
+      group: 'block',
+      content: 'taskItem+',
+      toDOM() {
+        return ['ul', { 'data-type': 'taskList', class: 'checklist-list' }, 0]
       },
-      ref: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('data-checklist-target'),
-        renderHTML: (attributes) =>
-          attributes.ref
-            ? { 'data-checklist-target': String(attributes.ref) }
-            : {},
+    },
+    taskItem: {
+      content: 'paragraph block*',
+      attrs: {
+        checked: { default: false },
+        key: { default: null },
+        ref: { default: null },
+        indent: { default: 0 },
       },
-      indent: {
-        default: 0,
-        parseHTML: (element) =>
-          Number.parseInt(element.getAttribute('data-indent') ?? '', 10) || 0,
-        renderHTML: (attributes) =>
-          attributes.indent ? { 'data-indent': String(attributes.indent) } : {},
+      toDOM(node) {
+        const attrs: Record<string, string> = {
+          'data-type': 'taskItem',
+          'data-checked': String(Boolean(node.attrs.checked)),
+        }
+        if (node.attrs.key) attrs['data-checklist-key'] = String(node.attrs.key)
+        if (node.attrs.ref) {
+          attrs['data-checklist-target'] = String(node.attrs.ref)
+        }
+        if (node.attrs.indent) attrs['data-indent'] = String(node.attrs.indent)
+        return [
+          'li',
+          attrs,
+          [
+            'label',
+            [
+              'input',
+              {
+                type: 'checkbox',
+                checked: node.attrs.checked ? 'checked' : null,
+              },
+            ],
+            ['span'],
+          ],
+          ['div', 0],
+        ]
       },
-    }
+    },
+    paragraph: {
+      group: 'block',
+      content: 'text*',
+      toDOM() {
+        return ['p', 0]
+      },
+    },
+    text: { group: 'inline' },
   },
 })
 
-const ChecklistTaskList = TaskList.configure({
-  HTMLAttributes: { class: 'checklist-list' },
-})
+const checklistSerializer = DOMSerializer.fromSchema(checklistSchema)
 
-function checklistListContent(
+export function checklistListHTML(
   items: readonly ChecklistItemState[],
-): Record<string, unknown> {
-  if (items.length === 0) return { type: 'doc', content: [] }
-  return {
+): string {
+  if (items.length === 0) return ''
+  const doc = checklistSchema.nodeFromJSON({
     type: 'doc',
     content: [
       {
@@ -62,20 +82,8 @@ function checklistListContent(
         })),
       },
     ],
-  }
-}
-
-const listExtensions = [
-  Document,
-  Paragraph,
-  Text,
-  ChecklistTaskList,
-  ChecklistTaskItem,
-]
-
-export function checklistListHTML(
-  items: readonly ChecklistItemState[],
-): string {
-  if (items.length === 0) return ''
-  return generateHTML(checklistListContent(items), listExtensions)
+  })
+  const host = document.createElement('div')
+  host.appendChild(checklistSerializer.serializeFragment(doc.content))
+  return host.innerHTML
 }

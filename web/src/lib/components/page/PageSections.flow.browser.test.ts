@@ -1,5 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte'
-import type { Editor } from '@tiptap/core'
+import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'

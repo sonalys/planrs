@@ -1,10 +1,10 @@
-import { Editor } from '@tiptap/core'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import ViewTextContent from '@/lib/components/page/ViewTextContent.svelte'
-import { editorSchemaExtensions } from './editorSchema'
-import { createYrsCollaborationExtension } from './yrsEditorBinding'
+import { createEditorPlugins, createEditorSchema } from './editorSchema'
+import { PmEditor as Editor } from './pmEditor'
+import { createYrsCollaborationPlugins } from './yrsEditorBinding'
 
 const UNSAFE = [
   'javascript:alert(1)',
@@ -56,11 +56,13 @@ describe("a stored link to a script's address (DR-0068 5d-2)", () => {
     for (const href of UNSAFE) {
       const doc = stored(href)
       const bridge = doc.createEditorBridge('text:value', false)
+      const schema = createEditorSchema({ heading: true })
       const editor = new Editor({
         element: document.body.appendChild(document.createElement('div')),
-        extensions: [
-          ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-          createYrsCollaborationExtension({
+        schema,
+        plugins: [
+          ...createEditorPlugins(schema, { undoRedo: false }),
+          ...createYrsCollaborationPlugins({
             doc,
             bridge,
             ownsBridge: true,

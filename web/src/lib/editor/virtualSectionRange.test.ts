@@ -1,7 +1,7 @@
 import { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import { describe, expect, it } from 'vitest'
-import { cachedEditorSchema, editorSchemaExtensions } from './editorSchema'
+import { cachedEditorSchema } from './editorSchema'
 import { HEADING_NODE, PARAGRAPH_NODE } from './storedNames'
 import {
   deleteTextAcrossSections,
@@ -20,15 +20,12 @@ import {
 } from './virtualSectionRange'
 
 const flowSchema = cachedEditorSchema(true, true)
-const contentExtensions = editorSchemaExtensions({
-  flow: false,
-  sectionWidgets: false,
-})
+const contentSchema = cachedEditorSchema(false, false)
 
 function buildDoc(sections: readonly FlowSectionInput[]): ProseMirrorNode {
   return ProseMirrorNode.fromJSON(
     flowSchema,
-    flowDocumentJSON(sections, contentExtensions),
+    flowDocumentJSON(sections, contentSchema),
   )
 }
 

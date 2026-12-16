@@ -1,4 +1,3 @@
-import StarterKit from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
 import {
   htmlIsLoneLink,
@@ -7,8 +6,9 @@ import {
   sanitizePageBlocks,
   sanitizeRichTextHtml,
 } from './clipboardHtml'
+import { createEditorSchema } from './editorSchema'
 
-const extensions = [StarterKit]
+const extensions = createEditorSchema({ heading: true })
 
 const hostile =
   '<h2 onclick="steal()">Title</h2>' +

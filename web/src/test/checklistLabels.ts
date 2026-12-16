@@ -1,4 +1,3 @@
-import { generateJSON } from '@tiptap/html'
 import { vi } from 'vitest'
 import { WasmCrdtDocument } from '@/lib/api/wasm'
 import { Awareness } from '@/lib/collab/collabAwareness'
@@ -7,7 +6,10 @@ import {
   notifyCrdtExternalChange,
   onCrdtLocalUpdate,
 } from '@/lib/collab/crdtBus'
-import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
+import {
+  cachedEditorSchema,
+  generateJsonFromHtml,
+} from '@/lib/editor/editorSchema'
 import { type RawXmlNode, rawXmlTreeFromJson } from '@/lib/editor/schemaFit'
 import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
 import type { DocumentId } from '@/lib/models/ids'
@@ -41,7 +43,7 @@ export function labelsPage(
   return doc
 }
 
-const labelExtensions = editorSchemaExtensions()
+const labelSchema = cachedEditorSchema(false, false, false)
 
 export function labelItems(
   doc: WasmCrdtDocument,
@@ -58,9 +60,9 @@ export function labelItems(
   }
   for (const item of added) {
     const raw = text(item)
-    const json = generateJSON(
+    const json = generateJsonFromHtml(
       raw.trim() === '' ? '<p></p>' : raw,
-      labelExtensions,
+      labelSchema,
     )
     doc.writeLabelPmDocJson(item.targetId, JSON.stringify(json))
   }

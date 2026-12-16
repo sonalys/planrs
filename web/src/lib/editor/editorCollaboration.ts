@@ -1,4 +1,3 @@
-import { Extension, type Extensions } from '@tiptap/core'
 import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
 import {
   type EditorState,
@@ -31,7 +30,6 @@ import { registerSelectionBlockSerializer } from '@/lib/collab/selectionReport'
 import { isDocumentId, isUserId } from '@/lib/models/ids'
 import {
   cachedEditorSchema,
-  editorSchemaExtensions,
   parseHtmlWithSchema,
 } from './editorSchema'
 import { isRichTextEmpty, normalizeRichText } from './richText'
@@ -62,20 +60,8 @@ export interface CollaborationConfig {
   labelId?: string | null
 }
 
-const cachedCollabExtensions = new Map<string, Extensions>()
-
-function collaborationSchemaExtensions(flow = false, heading = flow) {
-  const key = `${flow ? 1 : 0}:${heading ? 1 : 0}`
-  let extensions = cachedCollabExtensions.get(key)
-  if (!extensions) {
-    extensions = editorSchemaExtensions({ flow, heading })
-    cachedCollabExtensions.set(key, extensions)
-  }
-  return extensions
-}
-
-export function flowContentExtensions() {
-  return collaborationSchemaExtensions(false, true)
+export function flowContentSchema(): Schema {
+  return cachedEditorSchema(false, false, true)
 }
 
 function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
@@ -101,61 +87,51 @@ function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
   return DecorationSet.create(doc, decorations)
 }
 
-export const HardBreakFill = Extension.create({
-  name: 'hardBreakFill',
-  addProseMirrorPlugins() {
-    const key = new PluginKey<DecorationSet>('hardBreakFill')
-    return [
-      new Plugin<DecorationSet>({
-        key,
-        state: {
-          init: (_config, state) => hardBreakFillDecorations(state.doc),
-          apply: (transaction, current) =>
-            transaction.docChanged
-              ? hardBreakFillDecorations(transaction.doc)
-              : current,
-        },
-        props: {
-          decorations(state) {
-            return key.getState(state) ?? null
-          },
-        },
-      }),
-    ]
-  },
-})
+export function createHardBreakFillPlugin(): Plugin {
+  const key = new PluginKey<DecorationSet>('hardBreakFill')
+  return new Plugin<DecorationSet>({
+    key,
+    state: {
+      init: (_config, state) => hardBreakFillDecorations(state.doc),
+      apply: (transaction, current) =>
+        transaction.docChanged
+          ? hardBreakFillDecorations(transaction.doc)
+          : current,
+    },
+    props: {
+      decorations(state) {
+        return key.getState(state) ?? null
+      },
+    },
+  })
+}
 
-export const OpaqueInlineMarks = Extension.create({
-  name: 'opaqueInlineMarks',
-  addProseMirrorPlugins() {
-    return [
-      new Plugin({
-        appendTransaction: (transactions, _oldState, newState) => {
-          if (!transactions.some((transaction) => transaction.docChanged)) {
-            return null
-          }
-          const positions: number[] = []
-          newState.doc.descendants((node, position) => {
-            if (
-              node.marks.length > 0 &&
-              (node.type.name === REF_NODE || node.type.name === MENTION_NODE)
-            ) {
-              positions.push(position)
-            }
-          })
-          if (positions.length === 0) return null
-          const transaction = newState.tr
-          for (const position of positions) {
-            const node = newState.doc.nodeAt(position)
-            if (!node) continue
-            transaction.setNodeMarkup(position, null, node.attrs, [])
-          }
-          return transaction
-        },
-      }),
-    ]
-  },
-})
+export function createOpaqueInlineMarksPlugin(): Plugin {
+  return new Plugin({
+    appendTransaction: (transactions, _oldState, newState) => {
+      if (!transactions.some((transaction) => transaction.docChanged)) {
+        return null
+      }
+      const positions: number[] = []
+      newState.doc.descendants((node, position) => {
+        if (
+          node.marks.length > 0 &&
+          (node.type.name === REF_NODE || node.type.name === MENTION_NODE)
+        ) {
+          positions.push(position)
+        }
+      })
+      if (positions.length === 0) return null
+      const transaction = newState.tr
+      for (const position of positions) {
+        const node = newState.doc.nodeAt(position)
+        if (!node) continue
+        transaction.setNodeMarkup(position, null, node.attrs, [])
+      }
+      return transaction
+    },
+  })
+}
 
 export async function seedCollaborationFragment(
   config: CollaborationConfig,
@@ -868,56 +844,53 @@ function collaborationCursorPlugin(
   })
 }
 
-export function collaborationCaret(config: CollaborationConfig, flow: boolean) {
+export function createCollaborationCaretPlugins(
+  config: CollaborationConfig,
+  flow: boolean,
+): Plugin[] {
   const cursorSection = `cursor:${config.section}`
   const caretAwareness = selectionAwareness(config.awareness, config.section)
-  return Extension.create({
-    name: 'collaborationCaret',
-    priority: 999,
-    addProseMirrorPlugins() {
-      return [
-        new Plugin({
-          key: new PluginKey(`collaboration-caret-${config.section}`),
-          view: () => {
-            config.awareness.setLocalStateField('user', config.user)
-            return {}
-          },
-        }),
-        collaborationCursorPlugin(
-          caretAwareness,
-          cursorSection,
-          config.section,
-          (user: CaretUser) => {
-            if (user.showCaret === false) {
-              const anchor = document.createElement('span')
-              anchor.className = 'collaboration-caret-anchor'
-              anchor.setAttribute('aria-hidden', 'true')
-              return anchor
-            }
-            const color = user.color ?? '#888888'
-            const cursor = document.createElement('span')
-            cursor.classList.add('collaboration-caret')
-            cursor.style.setProperty('--collab-caret-color', color)
-            cursor.appendChild(document.createTextNode('\u2060'))
-            if (user.showLabel !== false) {
-              const label = document.createElement('span')
-              label.className = 'collaboration-caret-label'
-              label.style.backgroundColor = color
-              label.textContent = user.name ?? 'Guest'
-              cursor.appendChild(label)
-            }
-            cursor.appendChild(document.createTextNode('\u2060'))
-            return cursor
-          },
-          (user: CaretUser) => ({
-            style: `background-color: ${user.color ?? '#888888'}70`,
-            class: 'collaboration-selection',
-          }),
-          flow,
-        ),
-      ]
-    },
-  })
+  return [
+    new Plugin({
+      key: new PluginKey(`collaboration-caret-${config.section}`),
+      view: () => {
+        config.awareness.setLocalStateField('user', config.user)
+        return {}
+      },
+    }),
+    collaborationCursorPlugin(
+      caretAwareness,
+      cursorSection,
+      config.section,
+      (user: CaretUser) => {
+        if (user.showCaret === false) {
+          const anchor = document.createElement('span')
+          anchor.className = 'collaboration-caret-anchor'
+          anchor.setAttribute('aria-hidden', 'true')
+          return anchor
+        }
+        const color = user.color ?? '#888888'
+        const cursor = document.createElement('span')
+        cursor.classList.add('collaboration-caret')
+        cursor.style.setProperty('--collab-caret-color', color)
+        cursor.appendChild(document.createTextNode('\u2060'))
+        if (user.showLabel !== false) {
+          const label = document.createElement('span')
+          label.className = 'collaboration-caret-label'
+          label.style.backgroundColor = color
+          label.textContent = user.name ?? 'Guest'
+          cursor.appendChild(label)
+        }
+        cursor.appendChild(document.createTextNode('\u2060'))
+        return cursor
+      },
+      (user: CaretUser) => ({
+        style: `background-color: ${user.color ?? '#888888'}70`,
+        class: 'collaboration-selection',
+      }),
+      flow,
+    ),
+  ]
 }
 
 export interface PreservedLabelUndo {

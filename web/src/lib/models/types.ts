@@ -5,7 +5,7 @@ import type { FileBlockConfig } from '@/lib/models/page/file'
 import type { MathBlockConfig } from '@/lib/models/page/math'
 import type { PollBlockConfig } from '@/lib/models/page/poll'
 import type { RecurringBlockConfig } from '@/lib/models/page/recurring'
-import type { JSONContent } from '@tiptap/core'
+import type { JSONContent } from '@/lib/editor/pmTypes'
 import type {
   ColumnId,
   DocumentId,

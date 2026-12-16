@@ -1,15 +1,9 @@
 <script lang="ts">
-  import {
-    Editor,
-    Extension,
-    getMarkRange,
-    type JSONContent,
-  } from "@tiptap/core";
-  import Placeholder from "@tiptap/extension-placeholder";
   import { GapCursor } from "@tiptap/pm/gapcursor";
   import { redoDepth, undoDepth } from "@tiptap/pm/history";
   import type { ResolvedPos } from "@tiptap/pm/model";
   import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
+  import type { NodeViewConstructor } from "@tiptap/pm/view";
   import { flushSync, untrack } from "svelte";
   import type { WasmEditorBridge } from "@/lib/api/wasm";
   import {
@@ -41,17 +35,17 @@
   import {
     acquireLabelUndo,
     type CollaborationConfig,
-    collaborationCaret,
-    flowContentExtensions,
-    HardBreakFill,
-    OpaqueInlineMarks,
+    createCollaborationCaretPlugins,
+    createHardBreakFillPlugin,
+    createOpaqueInlineMarksPlugin,
+    flowContentSchema,
     seedCollaborationFragment,
     suspendLabelUndoAfterDestroy,
     takePreservedLabelBridge,
   } from "@/lib/editor/editorCollaboration";
   import {
-    createDocumentReferenceExtension,
-    createUserMentionExtension,
+    createDocumentReferenceNodeView,
+    createUserMentionNodeView,
     decorateReferenceLabels,
     decorateUserMentionLabels,
     extractReferencesFromNode,
@@ -63,7 +57,7 @@
   } from "@/lib/editor/editorReferences";
   import {
     cachedEditorSchema,
-    editorSchemaExtensions,
+    createEditorPlugins,
   } from "@/lib/editor/editorSchema";
   import {
     adoptNativeSelection,
@@ -74,13 +68,16 @@
     sectionTextRange,
     selectFlowCaretAtPoint,
   } from "@/lib/editor/flowSync";
-  import { ImageDropPreviewExtension } from "@/lib/editor/imageDropPreview";
+  import { imageDropPreviewPlugin } from "@/lib/editor/imageDropPreview";
   import type { PageClipboardBlock } from "@/lib/editor/pageClipboard";
   import {
     createInitialPickerState,
     createPickerTriggersController,
     type PickerState,
   } from "@/lib/editor/pickerTriggers";
+  import { PmEditor as Editor } from "@/lib/editor/pmEditor";
+  import { createPlaceholderPlugin } from "@/lib/editor/pmPlaceholder";
+  import { getMarkRange, type JSONContent } from "@/lib/editor/pmTypes";
   import { isRichTextEmpty, normalizeRichText } from "@/lib/editor/richText";
   import { clipboardTextFromSlice } from "@/lib/editor/richTextClipboard";
   import {
@@ -94,7 +91,7 @@
     richTextContentMisfit,
   } from "@/lib/editor/schemaFit";
   import {
-    createYrsCollaborationExtension,
+    createYrsCollaborationPlugins,
     isWasmChangeOrigin,
     isYrsEditorUndo,
     yrsEditorSyncPluginKey,
@@ -109,6 +106,7 @@
     HEADING_NODE,
     ITALIC_MARK,
     LINK_MARK,
+    MENTION_NODE,
     ORDERED_LIST_NODE,
     QUOTE_NODE,
     REF_NODE,
@@ -123,10 +121,10 @@
   } from "@/lib/editor/textAlign";
   import { pageUndoTimeline } from "@/lib/editor/undoTimeline";
   import {
+    createPageFlowSectionNodeView,
+    createPageSectionWidgetNodeView,
     type FlowSectionInput,
-    FlowSectionNode,
     flowDocumentJSON,
-    SectionWidgetNode,
     type SerializedFlowSection,
     sectionIdAt,
   } from "@/lib/editor/virtualSections";
@@ -424,28 +422,18 @@
     onError?.(unknown ? SCHEMA_BLOCKED_NOTICE : ARRANGEMENT_BLOCKED_NOTICE);
   }
 
-  const SchemaBlockGuard = Extension.create({
-    name: "schemaBlockGuard",
-    addProseMirrorPlugins() {
-      return [
-        new Plugin({
-          filterTransaction: (transaction) =>
-            !schemaBlocked ||
-            !transaction.docChanged ||
-            isWasmChangeOrigin(transaction),
-        }),
-      ];
-    },
-  });
+  const createSchemaBlockGuardPlugin = (): Plugin =>
+    new Plugin({
+      filterTransaction: (transaction) =>
+        !schemaBlocked ||
+        !transaction.docChanged ||
+        isWasmChangeOrigin(transaction),
+    });
   let boundUnitRemoved = false;
-  const BoundUnitGuard = Extension.create({
-    name: "boundUnitGuard",
-    addProseMirrorPlugins() {
-      return [new Plugin({ filterTransaction: () => !boundUnitRemoved })];
-    },
-  });
+  const createBoundUnitGuardPlugin = (): Plugin =>
+    new Plugin({ filterTransaction: () => !boundUnitRemoved });
 
-  const DocumentReference = createDocumentReferenceExtension({
+  const documentReferenceNodeView = createDocumentReferenceNodeView({
     pencilIconHtml: PENCIL_ICON,
     isReadOnly: () => readOnly,
     isReferenceOpen: () => pickerState.referenceOpen,
@@ -456,7 +444,7 @@
     storedReferenceLabels,
   });
 
-  const UserMention = createUserMentionExtension({
+  const userMentionNodeView = createUserMentionNodeView({
     getUsers: () => users,
     getCurrentUser: () => currentUser,
   });
@@ -1028,9 +1016,8 @@
       host.textContent = "";
       host.className = "";
     }
-    const sharedSchema = collaboration
-      ? cachedEditorSchema(flowMode, !!sectionContext)
-      : null;
+    const editorSchema = cachedEditorSchema(flowMode, !!sectionContext);
+    const sharedSchema = collaboration ? editorSchema : null;
     const boundLabelId = collaboration?.labelId ?? null;
     const preservedUndo =
       collaboration && boundLabelId && writable
@@ -1068,87 +1055,78 @@
       ? preservedUndo.owner
       : defaultHistoryOwner;
     activeHistoryStep = preservedUndo ? preservedUndo.step : stepOwnHistory;
-    const schemaExtensions = editorSchemaExtensions({
-      flow: flowMode,
-      sectionWidgets: !!sectionContext,
-      undoRedo: !collaboration && writable,
-      nodes: {
-        documentReference: DocumentReference,
-        userMention: UserMention,
-        flowSection: FlowSectionNode.configure({ context: sectionContext }),
-        sectionWidget: SectionWidgetNode.configure({
-          context: sectionContext,
-        }),
-      },
-    }).flatMap((ext) => {
-      if (writable) return [ext];
-      if (ext.name === "listKeymap") return [];
-      if (ext.name === "starterKit") {
-        return [ext.configure({ dropcursor: false, listKeymap: false })];
-      }
-      if (ext.name === LINK_MARK) {
-        return [ext.configure({ autolink: false, linkOnPaste: false })];
-      }
-      return [ext];
-    });
+    const plugins: Plugin[] = [
+      ...(collaboration ? [createSchemaBlockGuardPlugin()] : []),
+      ...(collaboration?.labelId ? [createBoundUnitGuardPlugin()] : []),
+      ...(collaboration && collabBridge
+        ? [
+            ...createYrsCollaborationPlugins({
+              bridge: collabBridge,
+              doc: collaboration.doc,
+              labelId: boundLabelId,
+              isSchemaBlocked: () => schemaBlocked || boundUnitRemoved,
+              onUnitRemoved: () => {
+                boundUnitRemoved = true;
+              },
+              onInvalidContent: () => {
+                if (boundUnitRemoved) return;
+                if (
+                  flowMode &&
+                  collabBridge &&
+                  !collabBridge.hasContent() &&
+                  !boundLabelId &&
+                  !collaboration.doc.isSectionSeeded(collaboration.section)
+                ) {
+                  return;
+                }
+                blockUnknownSchema(checkBridgeSchema());
+              },
+            }),
+            ...createCollaborationCaretPlugins(collaboration, flowMode),
+          ]
+        : []),
+      ...createEditorPlugins(editorSchema, {
+        writable,
+        undoRedo: !collaboration && writable,
+        inputRules: writable,
+        pasteRules: writable,
+        autolink: writable,
+        linkOnPaste: writable,
+        dropCursor: writable,
+        listKeymap: writable,
+        hasSectionHostContext: Boolean(sectionContext),
+      }),
+      createHardBreakFillPlugin(),
+      ...(writable ? [createOpaqueInlineMarksPlugin()] : []),
+      ...(writable && flowMode ? [imageDropPreviewPlugin(emptyTextSection)] : []),
+      ...(writable
+        ? [
+            createPlaceholderPlugin({
+              isEditable: () => !isLocked(),
+              placeholder: ({ node }) =>
+                flowMode && node.type.name === HEADING_NODE
+                  ? "Heading"
+                  : placeholder,
+            }),
+          ]
+        : []),
+    ];
+    const nodeViews: Record<string, NodeViewConstructor> = {
+      [REF_NODE]: documentReferenceNodeView,
+      [MENTION_NODE]: userMentionNodeView,
+      ...(flowMode
+        ? { [SECTION_NODE]: createPageFlowSectionNodeView(sectionContext) }
+        : {}),
+      ...(sectionContext
+        ? { [WIDGET_NODE]: createPageSectionWidgetNodeView(sectionContext) }
+        : {}),
+    };
     editor = new Editor({
-      element: useMount
-        ? ({ mount: host } as unknown as HTMLElement)
-        : host,
+      element: useMount ? { mount: host } : host,
+      schema: editorSchema,
       editable: !isLocked(),
-      enableInputRules: writable,
-      enablePasteRules: writable,
-      extensions: [
-        ...(collaboration ? [SchemaBlockGuard] : []),
-        ...(collaboration?.labelId ? [BoundUnitGuard] : []),
-        ...schemaExtensions,
-        HardBreakFill,
-        ...(writable ? [OpaqueInlineMarks] : []),
-        ...(writable && flowMode
-          ? [
-              ImageDropPreviewExtension.configure({
-                emptyBlock: emptyTextSection,
-              }),
-            ]
-          : []),
-        ...(writable
-          ? [
-              Placeholder.configure({
-                placeholder: ({ node }) =>
-                  flowMode && node.type.name === HEADING_NODE
-                    ? "Heading"
-                    : placeholder,
-              }),
-            ]
-          : []),
-        ...(collaboration && collabBridge
-          ? [
-              createYrsCollaborationExtension({
-                bridge: collabBridge,
-                doc: collaboration.doc,
-                labelId: boundLabelId,
-                isSchemaBlocked: () => schemaBlocked || boundUnitRemoved,
-                onUnitRemoved: () => {
-                  boundUnitRemoved = true;
-                },
-                onInvalidContent: () => {
-                  if (boundUnitRemoved) return;
-                  if (
-                    flowMode &&
-                    collabBridge &&
-                    !collabBridge.hasContent() &&
-                    !boundLabelId &&
-                    !collaboration.doc.isSectionSeeded(collaboration.section)
-                  ) {
-                    return;
-                  }
-                  blockUnknownSchema(checkBridgeSchema());
-                },
-              }),
-              collaborationCaret(collaboration, flowMode),
-            ]
-          : []),
-      ],
+      plugins,
+      nodeViews,
       content:
         collaboration && collabBridge && schemaBlocked && sharedSchema
           ? lenientPmDocFromRawXml(
@@ -1158,7 +1136,7 @@
           : collaboration
             ? ""
             : flowMode
-              ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+              ? flowDocumentJSON(flowSections ?? [], flowContentSchema())
               : (doc ?? normalizeRichText(value)),
       editorProps: {
         handleScrollToSelection: (view) => {
@@ -1830,7 +1808,7 @@
               collaboration,
               () =>
                 flowMode
-                  ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+                  ? flowDocumentJSON(flowSections ?? [], flowContentSchema())
                   : value,
               flowMode,
               editor?.state.schema ?? null,
@@ -1843,7 +1821,7 @@
         collaboration,
         () =>
           flowMode
-            ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+            ? flowDocumentJSON(flowSections ?? [], flowContentSchema())
             : value,
         flowMode,
         editor?.state.schema ?? null,

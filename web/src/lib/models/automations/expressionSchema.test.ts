@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { getSchema } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -12,8 +11,8 @@ import {
 } from '@/lib/api/wasm'
 import {
   atomLabel,
+  createExpressionSchema,
   type ExpressionNames,
-  expressionExtensions,
   NO_NAMES,
 } from './expressionSchema'
 
@@ -45,7 +44,7 @@ const vectors = JSON.parse(
   ),
 ) as { generation: GenerationVector[]; import: ImportVector[] }
 
-const schema = getSchema(expressionExtensions({ names: () => NO_NAMES }))
+const schema = createExpressionSchema({ names: () => NO_NAMES })
 
 function load(xml: string): { pm: ExpressionPmNode; doc: ProseMirrorNode } {
   const read = expressionPmFromXml(xml)

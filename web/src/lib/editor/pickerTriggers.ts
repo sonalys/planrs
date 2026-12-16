@@ -1,4 +1,4 @@
-import type { Editor } from '@tiptap/core'
+import type { PmEditor as Editor } from './pmEditor'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import {

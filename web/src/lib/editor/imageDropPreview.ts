@@ -1,4 +1,3 @@
-import { Extension } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
@@ -220,18 +219,6 @@ export function imageDropPreviewPlugin(
     },
   })
 }
-
-export const ImageDropPreviewExtension = Extension.create<{
-  emptyBlock: EmptyTextBlock
-}>({
-  name: 'imageDropPreview',
-  addOptions() {
-    return { emptyBlock: () => false }
-  },
-  addProseMirrorPlugins() {
-    return [imageDropPreviewPlugin(this.options.emptyBlock)]
-  },
-})
 
 export function sameImageDropPreview(
   left: ImageDropPreview | null,

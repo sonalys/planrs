@@ -1,9 +1,11 @@
+import type { NodeViewConstructor } from '@tiptap/pm/view'
 import { mount, unmount } from 'svelte'
 import PageSectionHost from '@/lib/components/page/PageSectionHost.svelte'
 import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
 import {
-  createFlowSectionNode,
-  createSectionWidgetNode,
+  createFlowSectionGuardPlugin,
+  createFlowSectionNodeView,
+  createSectionWidgetNodeView,
   flowStructureUpdate,
   type SectionHostMount,
   type SectionHostRole,
@@ -44,15 +46,26 @@ function registerDraftHost(
   return context?.registerDraftHost?.(sectionId, container) ?? null
 }
 
-export const FlowSectionNode =
-  createFlowSectionNode<PageSectionHostContext>(registerDraftHost)
+export function createPageFlowSectionNodeView(
+  context: PageSectionHostContext | null,
+): NodeViewConstructor {
+  return createFlowSectionNodeView<PageSectionHostContext>(
+    registerDraftHost,
+    context,
+  )
+}
 
-export const SectionWidgetNode = createSectionWidgetNode<PageSectionHostContext>(
-  mountSectionHost,
-  registerDraftHost,
-)
+export function createPageSectionWidgetNodeView(
+  context: PageSectionHostContext | null,
+): NodeViewConstructor {
+  return createSectionWidgetNodeView<PageSectionHostContext>(
+    mountSectionHost,
+    registerDraftHost,
+    context,
+  )
+}
 
-export { flowStructureUpdate }
+export { createFlowSectionGuardPlugin, flowStructureUpdate }
 export {
   deleteTextAcrossSections,
   type FlowSectionInput,

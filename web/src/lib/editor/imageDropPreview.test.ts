@@ -1,4 +1,3 @@
-import { getSchema } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import type { DecorationSet } from '@tiptap/pm/view'
@@ -9,7 +8,7 @@ import {
   imageDropPreviewKey,
   imageDropPreviewPlugin,
 } from './imageDropPreview'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorSchema } from './editorSchema'
 import { SECTION_NODE } from './storedNames'
 import {
   type FlowSectionInput,
@@ -17,10 +16,8 @@ import {
   sectionRange,
 } from './virtualSections'
 
-const contentExtensions = editorSchemaExtensions({ heading: true })
-const schema = getSchema(
-  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
-)
+const contentSchema = createEditorSchema({ heading: true })
+const schema = createEditorSchema({ flow: true, sectionWidgets: true })
 
 const plugin = imageDropPreviewPlugin((doc, id) => {
   const range = sectionRange(doc, id)
@@ -30,7 +27,7 @@ const plugin = imageDropPreviewPlugin((doc, id) => {
 
 function stateOf(sections: FlowSectionInput[]): EditorState {
   return EditorState.create({
-    doc: schema.nodeFromJSON(flowDocumentJSON(sections, contentExtensions)),
+    doc: schema.nodeFromJSON(flowDocumentJSON(sections, contentSchema)),
     plugins: [plugin],
   })
 }

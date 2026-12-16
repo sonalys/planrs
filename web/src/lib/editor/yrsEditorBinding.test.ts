@@ -1,4 +1,3 @@
-import { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
@@ -6,11 +5,12 @@ import {
   applyRemoteCrdtUpdate,
   onCrdtLocalUpdate,
 } from '@/lib/collab/crdtBus'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorPlugins, createEditorSchema } from './editorSchema'
+import { PmEditor as Editor } from './pmEditor'
 import {
   base64ToBytes,
   bytesToBase64,
-  createYrsCollaborationExtension,
+  createYrsCollaborationPlugins,
   decodePmPositionRelative,
   encodePmPositionRelative,
 } from './yrsEditorBinding'
@@ -20,11 +20,13 @@ const docs: WasmCrdtDocument[] = []
 
 function mount(doc: WasmCrdtDocument, root = 'text:body') {
   const bridge = doc.createEditorBridge(root, false)
+  const schema = createEditorSchema({ heading: true })
   const editor = new Editor({
     element: document.body.appendChild(document.createElement('div')),
-    extensions: [
-      ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-      createYrsCollaborationExtension({
+    schema,
+    plugins: [
+      ...createEditorPlugins(schema, { undoRedo: false }),
+      ...createYrsCollaborationPlugins({
         doc,
         bridge,
         ownsBridge: true,

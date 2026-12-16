@@ -1,4 +1,3 @@
-import type { Extensions } from '@tiptap/core'
 import {
   DOMSerializer,
   type Node as ProseMirrorNode,
@@ -6,7 +5,7 @@ import {
   Slice,
 } from '@tiptap/pm/model'
 import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
-import { parseHtmlWithSchema, schemaForExtensions } from './editorSchema'
+import { parseHtmlWithSchema } from './pmSchema'
 import { headingLevel as storedHeadingLevel } from './formatConstraints'
 import {
   BREAK_NODE,
@@ -163,9 +162,8 @@ function textSectionContent(
 
 export function flowDocumentJSON(
   sections: readonly FlowSectionInput[],
-  extensions: Extensions,
+  schema: Schema,
 ): Record<string, unknown> {
-  let schema: Schema | null = null
   let htmlParser: globalThis.DOMParser | undefined
   return {
     type: 'doc',
@@ -206,11 +204,8 @@ export function flowDocumentJSON(
           content: [{ type: PARAGRAPH_NODE }],
         }
       }
-      if (!schema) {
-        schema = schemaForExtensions(extensions)
-        if (typeof window !== 'undefined') {
-          htmlParser = new window.DOMParser()
-        }
+      if (!htmlParser && typeof window !== 'undefined') {
+        htmlParser = new window.DOMParser()
       }
       return {
         type: SECTION_NODE,

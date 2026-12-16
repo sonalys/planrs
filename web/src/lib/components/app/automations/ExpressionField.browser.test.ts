@@ -1,4 +1,4 @@
-import type { Editor } from '@tiptap/core'
+import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import {
   cleanup,
   render,

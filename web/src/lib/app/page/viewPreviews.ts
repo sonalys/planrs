@@ -1,5 +1,5 @@
 import { loadedCopy } from '@/lib/api/pageDeclaration'
-import type { JSONContent } from '@tiptap/core'
+import type { JSONContent } from '@/lib/editor/pmTypes'
 import { readPageState } from '@/lib/api/documentSockets'
 import { parseSnapshot } from '@/lib/api/wasm'
 import {

@@ -1,4 +1,3 @@
-import { Extension } from '@tiptap/core'
 import { keymap } from '@tiptap/pm/keymap'
 import {
   Fragment,
@@ -882,7 +881,7 @@ function applyRemotePatchToView(
   return true
 }
 
-function stepBridgeHistory(
+export function stepBridgeHistory(
   state: EditorState,
   tr: Transaction,
   dispatch: ((tr: Transaction) => void) | undefined,
@@ -1156,66 +1155,36 @@ function createYrsEditorPlugin(options: YrsEditorPluginOptions): Plugin {
   })
 }
 
-export function createYrsCollaborationExtension(
+export function createYrsCollaborationPlugins(
   options: YrsEditorPluginOptions,
-): Extension {
-  return Extension.create({
-    name: 'collaboration',
-    priority: 1000,
-    addCommands() {
-      return {
-        undo:
-          () =>
-          ({ state, tr, dispatch }) =>
-            stepBridgeHistory(
-              state,
-              tr,
-              dispatch,
-              'undo',
-              options.onLocalUpdate,
-            ),
-        redo:
-          () =>
-          ({ state, tr, dispatch }) =>
-            stepBridgeHistory(
-              state,
-              tr,
-              dispatch,
-              'redo',
-              options.onLocalUpdate,
-            ),
-      }
-    },
-    addProseMirrorPlugins() {
-      return [
-        createYrsEditorPlugin(options),
-        keymap({
-          'Mod-z': (state, dispatch) =>
-            stepBridgeHistory(
-              state,
-              state.tr,
-              dispatch,
-              'undo',
-              options.onLocalUpdate,
-            ),
-          'Mod-y': (state, dispatch) =>
-            stepBridgeHistory(
-              state,
-              state.tr,
-              dispatch,
-              'redo',
-              options.onLocalUpdate,
-            ),
-          'Mod-Shift-z': (state, dispatch) =>
-            stepBridgeHistory(
-              state,
-              state.tr,
-              dispatch,
-              'redo',
-              options.onLocalUpdate,
-            ),
-        }),
-      ]
-    },
-  })
+): Plugin[] {
+  return [
+    createYrsEditorPlugin(options),
+    keymap({
+      'Mod-z': (state, dispatch) =>
+        stepBridgeHistory(
+          state,
+          state.tr,
+          dispatch,
+          'undo',
+          options.onLocalUpdate,
+        ),
+      'Mod-y': (state, dispatch) =>
+        stepBridgeHistory(
+          state,
+          state.tr,
+          dispatch,
+          'redo',
+          options.onLocalUpdate,
+        ),
+      'Mod-Shift-z': (state, dispatch) =>
+        stepBridgeHistory(
+          state,
+          state.tr,
+          dispatch,
+          'redo',
+          options.onLocalUpdate,
+        ),
+    }),
+  ]
 }

@@ -1,16 +1,20 @@
-import { Editor } from '@tiptap/core'
 import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sanitizeRichTextHtml } from './clipboardHtml'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorPlugins, createEditorSchema } from './editorSchema'
+import { PmEditor as Editor } from './pmEditor'
 import { selectionTextAlign, storedTextAlign } from './textAlign'
 
-const extensions = editorSchemaExtensions({ heading: true })
+const schema = createEditorSchema({ heading: true })
 
 let editor: Editor | null = null
 
 function editorWith(content: string): Editor {
-  editor = new Editor({ extensions, content })
+  editor = new Editor({
+    schema,
+    plugins: createEditorPlugins(schema),
+    content,
+  })
   return editor
 }
 
@@ -93,7 +97,7 @@ describe('text alignment', () => {
     expect(
       sanitizeRichTextHtml(
         '<p style="text-align: center; color: red">Centre</p><p style="text-align: justify">Justified</p>',
-        extensions,
+        schema,
       ),
     ).toBe('<p style="text-align: center;">Centre</p><p>Justified</p>')
   })

@@ -1,9 +1,8 @@
-import { getSchema } from '@tiptap/core'
 import type { Schema } from '@tiptap/pm/model'
 import {
+  createEditorSchema,
   type EditorSchemaOptions,
-  editorSchemaExtensions,
-} from './editorSchema'
+} from './pmSchema'
 
 const SCHEMA_VARIANTS: Record<string, EditorSchemaOptions> = {
   page: { flow: true, heading: true, sectionWidgets: true },
@@ -67,7 +66,7 @@ function describeSchema(schema: Schema): Record<string, unknown> {
 export function editorSchemaDescription(): string {
   const variants: Record<string, unknown> = {}
   for (const [name, options] of Object.entries(SCHEMA_VARIANTS)) {
-    variants[name] = describeSchema(getSchema(editorSchemaExtensions(options)))
+    variants[name] = describeSchema(createEditorSchema(options))
   }
   return canonicalJSON(variants)
 }

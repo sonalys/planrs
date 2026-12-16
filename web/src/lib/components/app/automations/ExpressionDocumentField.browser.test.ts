@@ -1,4 +1,4 @@
-import type { Editor } from '@tiptap/core'
+import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import { TextSelection } from '@tiptap/pm/state'
 import { cleanup, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
