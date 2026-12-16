@@ -2353,3 +2353,48 @@ fn search_supports_immutable_mention_group_and_reference_tag_markers() {
         notes_id
     );
 }
+
+#[test]
+fn search_trigram_threshold_avoids_union_false_positives_on_multi_token_queries() {
+    let mut index = search_index::LocalSearchIndex::default();
+    index.mark_loaded();
+    for i in 0..200u32 {
+        let doc_id = format!("0194b1a0-0000-7000-8000-{i:012}");
+        let body = if i == 42 {
+            "Distributed sync engine architecture and offline state".to_string()
+        } else {
+            format!("Some section state {i} done pipeline entry end one notes")
+        };
+        index.replace_doc(
+            doc_id,
+            format!("Doc {i}"),
+            &BTreeMap::from([("body".to_string(), body)]),
+            true,
+        );
+    }
+
+    let query = planrs_api::parse_document_search_query(Some("sync engine"))
+        .unwrap()
+        .unwrap();
+    let candidates = index.candidates(&query, false);
+    let mut matched_full = 0usize;
+    for slot in 0..200u32 {
+        if candidates.classify(slot) == Some(search_index::CandidateKind::Full) {
+            matched_full += 1;
+        }
+    }
+    assert_eq!(matched_full, 1);
+    assert_eq!(
+        candidates.classify(42),
+        Some(search_index::CandidateKind::Full)
+    );
+
+    let fuzzy = planrs_api::parse_document_search_query(Some("snyc engnie"))
+        .unwrap()
+        .unwrap();
+    let fuzzy_cands = index.candidates(&fuzzy, false);
+    assert_eq!(
+        fuzzy_cands.classify(42),
+        Some(search_index::CandidateKind::Full)
+    );
+}

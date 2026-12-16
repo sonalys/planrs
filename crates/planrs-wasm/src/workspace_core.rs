@@ -21,12 +21,15 @@ const BLOB_ROW_KEYS: [&str; 7] = [
     "name",
 ];
 const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
-const CORE_SNAPSHOT_VERSION: u32 = 5;
+const CORE_SNAPSHOT_VERSION: u32 = 6;
+const MAX_CACHED_DOCUMENTS: usize = 16;
 
 pub struct WorkspaceCore {
     pages_by_id: bool,
     graphql: LocalGraphql,
     documents: HashMap<String, CrdtDocument>,
+    document_lru: HashMap<String, u64>,
+    lru_clock: u64,
     rows_replaced: HashSet<String>,
     relations: Vec<ApiAccessRelation>,
     access: AccessControl,
@@ -52,6 +55,8 @@ impl WorkspaceCore {
             pages_by_id: PAGES_BY_ID,
             graphql: LocalGraphql::new(),
             documents: HashMap::new(),
+            document_lru: HashMap::new(),
+            lru_clock: 0,
             rows_replaced: HashSet::new(),
             relations: Vec::new(),
             access: AccessControl::for_principal(principal.clone(), Vec::new(), []),
@@ -91,6 +96,8 @@ impl WorkspaceCore {
             .map(|document| document.id.to_string())
             .collect::<HashSet<_>>();
         self.documents.retain(|id, _| live_documents.contains(id));
+        self.document_lru
+            .retain(|id, _| live_documents.contains(id));
 
         if is_public {
             self.graphql
@@ -208,6 +215,7 @@ impl WorkspaceCore {
         let existing = self.graphql.document(document_id)?;
         let row = row_properties(existing.as_ref());
         let is_new = !self.documents.contains_key(document_id);
+        self.touch_document_lru(document_id);
         let document = match self.documents.entry(document_id.to_string()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -303,12 +311,18 @@ impl WorkspaceCore {
     ) -> Result<bool, String> {
         let existing = self.graphql.document(document_id)?;
         let row = row_properties(existing.as_ref());
-        let mut document = new_document(self.pages_by_id, document_id, &row)?;
-        if !state.is_empty() {
-            document
-                .apply_update(state)
-                .map_err(|error| error.to_string())?;
-        }
+        let document = if state.is_empty() {
+            new_document(self.pages_by_id, document_id, &row)?
+        } else {
+            let mut doc = CrdtDocument::restore(state, &[]).map_err(|error| error.to_string())?;
+            doc.declare_from_row(
+                self.pages_by_id,
+                document_id,
+                row.get("content_type").and_then(Value::as_str),
+            )
+            .map_err(|error| error.to_string())?;
+            doc
+        };
         let title_text = row
             .get("title")
             .and_then(Value::as_str)
@@ -338,15 +352,34 @@ impl WorkspaceCore {
             .map_or_default(CrdtDocument::encode_state)
     }
 
+    fn touch_document_lru(&mut self, document_id: &str) {
+        self.lru_clock = self.lru_clock.wrapping_add(1);
+        let tick = self.lru_clock;
+        if let Some(slot) = self.document_lru.get_mut(document_id) {
+            *slot = tick;
+            return;
+        }
+        while self.documents.len() >= MAX_CACHED_DOCUMENTS {
+            let Some(evict_id) = self
+                .document_lru
+                .iter()
+                .min_by_key(|(_, stamp)| **stamp)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            self.document_lru.remove(&evict_id);
+            self.documents.remove(&evict_id);
+            self.rows_replaced.remove(&evict_id);
+        }
+        self.document_lru.insert(document_id.to_owned(), tick);
+    }
+
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
         let snapshot = CoreSnapshot {
             version: CORE_SNAPSHOT_VERSION,
             graphql: self.graphql.snapshot()?,
-            documents: self
-                .documents
-                .iter()
-                .map(|(id, document)| (id.clone(), document.encode_state()))
-                .collect(),
+            documents: Vec::new(),
             relations: self.relations.clone(),
             groups: match &self.principal {
                 Principal::Authenticated(groups) => Some(groups.clone()),
@@ -372,20 +405,30 @@ impl WorkspaceCore {
             return false;
         };
         let mut documents = HashMap::new();
-        for (id, state) in snapshot.documents {
+        let mut document_lru = HashMap::new();
+        let mut lru_clock = 0u64;
+        for (id, state) in snapshot.documents.into_iter().take(MAX_CACHED_DOCUMENTS) {
             let row = row_properties(graphql.document(&id).ok().flatten().as_ref());
-            let Ok(mut document) = new_document(self.pages_by_id, &id, &row) else {
-                return false;
-            };
-            if document.apply_update(&state).is_err() {
+            let mut document = CrdtDocument::rebuild(&state);
+            if document
+                .declare_from_row(
+                    self.pages_by_id,
+                    &id,
+                    row.get("content_type").and_then(Value::as_str),
+                )
+                .is_err()
+            {
                 return false;
             }
             document.take_properties_changed();
-            let _ = document.extract_search_chunks();
+            lru_clock = lru_clock.wrapping_add(1);
+            document_lru.insert(id.clone(), lru_clock);
             documents.insert(id, document);
         }
         self.graphql = graphql;
         self.documents = documents;
+        self.document_lru = document_lru;
+        self.lru_clock = lru_clock;
         self.rows_replaced.clear();
         self.relations = snapshot.relations;
         self.principal = match snapshot.groups {

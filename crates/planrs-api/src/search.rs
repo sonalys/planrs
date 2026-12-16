@@ -531,43 +531,121 @@ pub fn expand_search_query_tags(
 }
 
 #[must_use]
-pub fn extract_trigram_keys(text: &str) -> Vec<[char; 3]> {
-    let mut set = BTreeSet::new();
-    let mut chars = Vec::new();
-    let flush = |chars: &mut Vec<char>, set: &mut BTreeSet<[char; 3]>| {
-        if chars.len() <= 2 {
-            chars.clear();
-            return;
+pub const fn pack_trigram(a: char, b: char, c: char) -> u64 {
+    ((a as u64) << 42) | ((b as u64) << 21) | (c as u64)
+}
+
+#[inline]
+const fn pack_ascii_trigram(a: u8, b: u8, c: u8) -> u64 {
+    ((a as u64) << 42) | ((b as u64) << 21) | (c as u64)
+}
+
+#[must_use]
+pub const fn unpack_trigram(packed: u64) -> [char; 3] {
+    let a = ((packed >> 42) & 0x1f_ffff) as u32;
+    let b = ((packed >> 21) & 0x1f_ffff) as u32;
+    let c = (packed & 0x1f_ffff) as u32;
+    [
+        match char::from_u32(a) {
+            Some(ch) => ch,
+            None => ' ',
+        },
+        match char::from_u32(b) {
+            Some(ch) => ch,
+            None => ' ',
+        },
+        match char::from_u32(c) {
+            Some(ch) => ch,
+            None => ' ',
+        },
+    ]
+}
+
+pub fn push_packed_trigrams(text: &str, out: &mut Vec<u64>) {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        out.reserve(bytes.len());
+        let mut p0 = b' ';
+        let mut p1 = b' ';
+        let mut in_word = false;
+        for &byte in bytes {
+            if byte.is_ascii_alphanumeric() {
+                let lower = byte.to_ascii_lowercase();
+                if !in_word {
+                    p0 = b' ';
+                    p1 = b' ';
+                    in_word = true;
+                }
+                out.push(pack_ascii_trigram(p0, p1, lower));
+                p0 = p1;
+                p1 = lower;
+            } else if in_word {
+                out.push(pack_ascii_trigram(p0, p1, b' '));
+                in_word = false;
+            }
         }
-        chars.push(' ');
-        for window in chars.windows(3) {
-            set.insert([window[0], window[1], window[2]]);
+        if in_word {
+            out.push(pack_ascii_trigram(p0, p1, b' '));
         }
-        chars.clear();
-    };
+        return;
+    }
+    let mut p0 = ' ';
+    let mut p1 = ' ';
+    let mut in_word = false;
     for ch in text.chars() {
         if ch.is_alphanumeric() {
-            if chars.is_empty() {
-                chars.push(' ');
-                chars.push(' ');
-            }
             if ch.is_ascii() {
-                chars.push(ch.to_ascii_lowercase());
+                let lower = ch.to_ascii_lowercase();
+                if !in_word {
+                    p0 = ' ';
+                    p1 = ' ';
+                    in_word = true;
+                }
+                out.push(pack_trigram(p0, p1, lower));
+                p0 = p1;
+                p1 = lower;
             } else {
                 for lower in ch.to_lowercase() {
                     if lower.is_alphanumeric() {
-                        chars.push(lower);
-                    } else {
-                        flush(&mut chars, &mut set);
+                        if !in_word {
+                            p0 = ' ';
+                            p1 = ' ';
+                            in_word = true;
+                        }
+                        out.push(pack_trigram(p0, p1, lower));
+                        p0 = p1;
+                        p1 = lower;
+                    } else if in_word {
+                        out.push(pack_trigram(p0, p1, ' '));
+                        in_word = false;
                     }
                 }
             }
-        } else if !chars.is_empty() {
-            flush(&mut chars, &mut set);
+        } else if in_word {
+            out.push(pack_trigram(p0, p1, ' '));
+            in_word = false;
         }
     }
-    flush(&mut chars, &mut set);
-    set.into_iter().collect()
+    if in_word {
+        out.push(pack_trigram(p0, p1, ' '));
+    }
+}
+
+#[must_use]
+pub fn extract_packed_trigrams(text: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    push_packed_trigrams(text, &mut out);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[must_use]
+pub fn extract_trigram_keys(text: &str) -> Vec<[char; 3]> {
+    extract_packed_trigrams(text)
+        .into_iter()
+        .map(unpack_trigram)
+        .collect()
 }
 
 #[must_use]

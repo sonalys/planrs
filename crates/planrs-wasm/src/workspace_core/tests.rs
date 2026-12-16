@@ -371,14 +371,24 @@ fn a_page_is_declared_from_its_row_and_its_row_holds_the_projection() {
     assert_eq!(row(&core, page)["State"], json!("Open"));
     assert!(row(&core, page).get("Status").is_none());
 
+    let snap = core.snapshot().unwrap();
     let mut restored = WorkspaceCore::new();
     restored.pages_by_id = true;
-    assert!(restored.restore(&core.snapshot().unwrap()));
+    assert!(restored.restore(&snap));
+    assert!(restored.documents.is_empty());
+    let state_bytes = crdt.encode_state();
+    restored
+        .apply_update(&page.to_string(), &state_bytes)
+        .unwrap();
+    restored
+        .apply_update(&table.to_string(), &state_bytes)
+        .unwrap();
     assert!(restored.documents[&page.to_string()].reads_properties_by_id());
     assert!(!restored.documents[&table.to_string()].reads_properties_by_id());
     let mut dark = WorkspaceCore::new();
     dark.pages_by_id = false;
-    assert!(dark.restore(&core.snapshot().unwrap()));
+    assert!(dark.restore(&snap));
+    dark.apply_update(&page.to_string(), &state_bytes).unwrap();
     assert!(!dark.documents[&page.to_string()].reads_properties_by_id());
 }
 #[test]
@@ -863,8 +873,8 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
     let mut bad_snap = snap;
     assert!(bad_snap.starts_with(CORE_SNAPSHOT_MAGIC));
     let version_offset = CORE_SNAPSHOT_MAGIC.len();
-    assert_eq!(bad_snap[version_offset], 5);
-    bad_snap[version_offset] = 4;
+    assert_eq!(bad_snap[version_offset], 6);
+    bad_snap[version_offset] = 5;
     let mut restored = WorkspaceCore::new();
     assert!(!restored.restore(&bad_snap));
 }
@@ -1007,4 +1017,48 @@ fn workspace_core_indexes_content_for_fuzzy_search_and_restricts_offline_only() 
         restored_hits["data"]["searchDocuments"][0]["document"]["id"],
         doc_offline.to_string()
     );
+}
+
+#[test]
+fn workspace_core_bounds_in_memory_crdt_lru_and_omits_crdts_from_snapshot() {
+    let mut core = WorkspaceCore::new();
+    let ids: Vec<DocumentId> = (0..(MAX_CACHED_DOCUMENTS + 8))
+        .map(|_| DocumentId::new())
+        .collect();
+    let summaries: Vec<ApiDocumentSummary> = ids.iter().map(|&id| document(id, "page")).collect();
+    core.import_workspace(
+        &serde_json::to_string(&summaries).unwrap(),
+        "[]",
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+
+    for (idx, &id) in ids.iter().enumerate() {
+        let mut crdt = CrdtDocument::new();
+        crdt.set_property("title", &json!(format!("Doc {idx}")))
+            .unwrap();
+        crdt.add_block(
+            &json!({ "id": "b1", "type": "text", "value": "payload ".repeat(200) }),
+            None,
+            None,
+        )
+        .unwrap();
+        core.apply_update(&id.to_string(), &crdt.encode_state())
+            .unwrap();
+    }
+
+    assert_eq!(core.documents.len(), MAX_CACHED_DOCUMENTS);
+    assert!(!core.documents.contains_key(&ids[0].to_string()));
+    assert!(core.documents.contains_key(&ids[ids.len() - 1].to_string()));
+
+    let snapshot = core.snapshot().unwrap();
+    let mut restored = WorkspaceCore::new();
+    assert!(restored.restore(&snapshot));
+    assert!(restored.documents.is_empty());
+    let found = restored.execute(
+        &format!("{{ document(id: \"{}\") {{ title }} }}", ids[0]),
+        "",
+    );
+    assert!(found.contains("Doc 0"), "{found}");
 }
