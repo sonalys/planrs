@@ -1,20 +1,19 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Editor, getSchema, type JSONContent } from '@tiptap/core'
-import Collaboration from '@tiptap/extension-collaboration'
-import {
-  prosemirrorJSONToYXmlFragment,
-  yXmlFragmentToProseMirrorRootNode,
-} from '@tiptap/y-tiptap'
-import { afterEach, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   type EditorSchemaOptions,
   editorSchemaExtensions,
 } from './editorSchema'
 import { strictAttributes } from './formatConstraints'
 import { refuseFormatMisfitsForTests } from './formatWriteCheck'
-import { richTextContentMisfit } from './schemaFit'
+import {
+  type RawXmlNode,
+  rawXmlTreeFromJson,
+  richTextContentMisfit,
+} from './schemaFit'
 import {
   COLOR_MARK,
   HEADING_NODE,
@@ -24,6 +23,7 @@ import {
   ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
 } from './storedNames'
+import { createYrsCollaborationExtension } from './yrsEditorBinding'
 
 const names = JSON.parse(
   readFileSync(resolve('../fixtures/rich-text/v1/names.json'), 'utf8'),
@@ -37,11 +37,20 @@ const VARIANTS: Record<string, EditorSchemaOptions> = {
 
 const pageSchema = getSchema(editorSchemaExtensions({ heading: true }))
 
-function stored(content: unknown[]): Y.XmlFragment {
-  const fragment = new Y.Doc().getXmlFragment('text:body')
-  prosemirrorJSONToYXmlFragment(pageSchema, { type: 'doc', content }, fragment)
-  return fragment
+function stored(content: unknown[]): {
+  doc: WasmCrdtDocument
+  tree: RawXmlNode[]
+} {
+  const doc = new WasmCrdtDocument()
+  doc.writeRootPmDocJson(
+    'text:body',
+    JSON.stringify({ type: 'doc', content }),
+  )
+  const tree = rawXmlTreeFromJson(doc.rootRawXmlTreeJson('text:body')) ?? []
+  return { doc, tree }
 }
+
+beforeAll(() => initWasm())
 
 describe('the editor schema (DR-0068 5d-2)', () => {
   it('names only what the format lists, its marks in the format order', () => {
@@ -62,7 +71,7 @@ describe('the editor schema (DR-0068 5d-2)', () => {
         expect(type.excludes(type), type.name).toBe(true)
       }
     }
-    const fragment = stored([
+    const { doc, tree } = stored([
       {
         type: PARAGRAPH_NODE,
         content: [
@@ -81,13 +90,15 @@ describe('the editor schema (DR-0068 5d-2)', () => {
         ],
       },
     ])
-    const paragraph = fragment.get(0) as Y.XmlElement
-    const text = paragraph.get(0) as Y.XmlText
-    const keys = (text.toDelta() as { attributes?: object }[]).flatMap(
-      (delta) => Object.keys(delta.attributes ?? {}),
-    )
+    const paragraph = tree[0]
+    const text = paragraph?.kind === 'element' ? paragraph.children[0] : null
+    const keys =
+      text?.kind === 'text'
+        ? text.deltas.flatMap((delta) => Object.keys(delta.attrs ?? {}))
+        : []
     expect(keys.sort()).toEqual(['b', COLOR_MARK, LINK_MARK].sort())
     expect(keys.some((key) => key.includes('--'))).toBe(false)
+    doc.free()
   })
 
   it('is lenient while the binding reads, and the misfit check finds what it would refuse', () => {
@@ -109,21 +120,23 @@ describe('the editor schema (DR-0068 5d-2)', () => {
       },
     ]
     for (const node of outside) {
-      const read = stored([node])
-      const doc = yXmlFragmentToProseMirrorRootNode(read, pageSchema)
-      expect(doc.childCount, JSON.stringify(node)).toBe(1)
+      const { doc: readDoc, tree } = stored([node])
+      const pmJson = JSON.parse(readDoc.rootPmDocJson('text:body')) as Record<
+        string,
+        unknown
+      >
+      const pmDoc = pageSchema.nodeFromJSON(pmJson)
+      expect(pmDoc.childCount, JSON.stringify(node)).toBe(1)
       expect(
-        richTextContentMisfit(read, pageSchema),
+        richTextContentMisfit(tree, pageSchema),
         JSON.stringify(node),
       ).toMatch(/outside the format/)
-      const strictRead = stored([node])
-      const before = strictRead.toString()
-      strictAttributes(() =>
-        yXmlFragmentToProseMirrorRootNode(strictRead, pageSchema),
-      )
-      expect(strictRead.toString(), JSON.stringify(node)).not.toBe(before)
+      expect(() =>
+        strictAttributes(() => pageSchema.nodeFromJSON(pmJson).check()),
+      ).toThrow()
+      readDoc.free()
     }
-    const fitting = stored([
+    const { doc: fitDoc, tree: fitting } = stored([
       { type: HEADING_NODE, attrs: { level: 6, align: 'center' } },
       {
         type: PARAGRAPH_NODE,
@@ -138,6 +151,7 @@ describe('the editor schema (DR-0068 5d-2)', () => {
       },
     ])
     expect(richTextContentMisfit(fitting, pageSchema)).toBeNull()
+    fitDoc.free()
   })
 })
 
@@ -166,16 +180,21 @@ describe('the write check (DR-0068 5d-2)', () => {
     current.destroy()
   })
 
-  function bound(): { editor: Editor; unit: Y.XmlFragment } {
-    const unit = new Y.Doc().getXmlFragment('text:value')
-    const editor = new Editor({
+  function bound(): { editor: Editor; doc: WasmCrdtDocument } {
+    const doc = new WasmCrdtDocument()
+    const bridge = doc.createEditorBridge('text:value', false)
+    const current = new Editor({
       element: document.body.appendChild(document.createElement('div')),
       extensions: [
         ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-        Collaboration.configure({ fragment: unit }),
+        createYrsCollaborationExtension({
+          doc,
+          bridge,
+          ownsBridge: true,
+        }),
       ],
     })
-    return { editor, unit }
+    return { editor: current, doc }
   }
 
   const OUTSIDE: JSONContent = {
@@ -234,7 +253,7 @@ describe('the write check (DR-0068 5d-2)', () => {
       errors.push(args)
     }
     try {
-      const { editor: current, unit } = bound()
+      const { editor: current, doc } = bound()
       current.commands.setContent(OUTSIDE)
       const [heading, list, paragraph] = current.state.doc.content.content
       expect(heading?.attrs.level).toBe(6)
@@ -254,25 +273,37 @@ describe('the write check (DR-0068 5d-2)', () => {
         },
         { type: MENTION_NODE, attrs: { user: 'u1', label: 'Ann' } },
       ])
-      expect(richTextContentMisfit(unit, current.schema)).toBeNull()
+      expect(
+        richTextContentMisfit(
+          rawXmlTreeFromJson(doc.rootRawXmlTreeJson('text:value')) ?? [],
+          current.schema,
+        ),
+      ).toBeNull()
       expect(errors).toHaveLength(1)
       expect(String(errors[0]?.[0])).toMatch(/does not hold, repaired/)
       current.chain().setTextSelection(2).insertContent('A ').run()
       expect(current.state.doc.firstChild?.textContent).toBe('TA itle')
-      expect(richTextContentMisfit(unit, current.schema)).toBeNull()
+      expect(
+        richTextContentMisfit(
+          rawXmlTreeFromJson(doc.rootRawXmlTreeJson('text:value')) ?? [],
+          current.schema,
+        ),
+      ).toBeNull()
       current.destroy()
+      doc.free()
     } finally {
       console.error = original
     }
   })
   it('throws under the tests on the same write, so the path that wrote it is caught', () => {
-    const { editor: current, unit } = bound()
+    const { editor: current, doc } = bound()
     expect(() => current.commands.setContent(OUTSIDE)).toThrow(/does not hold/)
-    expect(unit.length).toBe(0)
+    expect(doc.rootHasContent('text:value')).toBe(false)
     current.destroy()
+    doc.free()
   })
   it('starts a list typed at a number beyond the format at the largest it holds', () => {
-    const { editor: current, unit } = bound()
+    const { editor: current, doc } = bound()
     current.commands.insertContent('9007199254740992.')
     const at = current.state.selection.from
     current.view.someProp('handleTextInput', (handle) =>
@@ -283,10 +314,11 @@ describe('the write check (DR-0068 5d-2)', () => {
     const list = current.state.doc.firstChild
     expect(list?.type.name).toBe(ORDERED_LIST_NODE)
     expect(list?.attrs.start).toBe(Number.MAX_SAFE_INTEGER)
-    expect((unit.get(0) as Y.XmlElement).getAttributes().start).toBe(
+    const raw = rawXmlTreeFromJson(doc.rootRawXmlTreeJson('text:value')) ?? []
+    expect(raw[0]?.kind === 'element' ? raw[0].attrs.start : null).toBe(
       Number.MAX_SAFE_INTEGER,
     )
-    expect(richTextContentMisfit(unit, current.schema)).toBeNull()
+    expect(richTextContentMisfit(raw, current.schema)).toBeNull()
     current.commands.setContent('<p></p>')
     current.commands.insertContent('7.')
     const next = current.state.selection.from
@@ -297,6 +329,7 @@ describe('the write check (DR-0068 5d-2)', () => {
     )
     expect(current.state.doc.firstChild?.attrs.start).toBe(7)
     current.destroy()
+    doc.free()
   })
 
   it('lets every command of the toolbar through', () => {

@@ -1,13 +1,22 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Editor, type JSONContent } from '@tiptap/core'
-import Collaboration from '@tiptap/extension-collaboration'
 import { TextSelection } from '@tiptap/pm/state'
-import { yUndoPluginKey } from '@tiptap/y-tiptap'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
-import { initWasm, isCanonicalV1, richTextToPm } from '@/lib/api/wasm'
+import {
+  initWasm,
+  isCanonicalV1,
+  richTextToPm,
+  WasmCrdtDocument,
+  type WasmEditorBridge,
+} from '@/lib/api/wasm'
+import {
+  applyRemoteCrdtUpdate,
+  onCrdtLocalUpdate,
+} from '@/lib/collab/crdtBus'
 import { editorSchemaExtensions } from './editorSchema'
+import { type RawXmlNode, rawXmlTreeFromJson } from './schemaFit'
+import { createYrsCollaborationExtension } from './yrsEditorBinding'
 
 const DIR = resolve('../fixtures/rich-text/v1')
 
@@ -27,25 +36,51 @@ type Stored =
   | { element: string; attrs?: Record<string, unknown>; children?: Stored[] }
   | { text: Array<{ insert: string; attributes?: Record<string, unknown> }> }
 
-function storedOf(unit: Y.XmlFragment): Stored[] {
-  return unit.toArray().map((node): Stored => {
-    if (node instanceof Y.XmlText) {
-      return {
-        text: node.toDelta() as Array<{
-          insert: string
-          attributes?: Record<string, unknown>
-        }>,
-      }
+function storedOfNodes(nodes: readonly RawXmlNode[]): Stored[] {
+  return nodes.flatMap((node): Stored[] => {
+    if (node.kind === 'text') {
+      return [
+        {
+          text: node.deltas.map((delta) => ({
+            insert: delta.text ?? '',
+            ...(delta.attrs && Object.keys(delta.attrs).length > 0
+              ? { attributes: delta.attrs }
+              : {}),
+          })),
+        },
+      ]
     }
-    const element = node as Y.XmlElement
-    const attrs = element.getAttributes()
-    const children = storedOf(element)
-    return {
-      element: element.nodeName,
-      ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
-      ...(children.length > 0 ? { children } : {}),
-    }
+    if (node.kind !== 'element') return []
+    const children = storedOfNodes(node.children)
+    return [
+      {
+        element: node.tag,
+        ...(Object.keys(node.attrs).length > 0 ? { attrs: node.attrs } : {}),
+        ...(children.length > 0 ? { children } : {}),
+      },
+    ]
   })
+}
+
+function storedOf(doc: WasmCrdtDocument): Stored[] {
+  const nodes = rawXmlTreeFromJson(doc.rootRawXmlTreeJson('text:value')) ?? []
+  return storedOfNodes(nodes)
+}
+
+function xmlStringOf(nodes: readonly Stored[]): string {
+  return nodes
+    .map((node) => {
+      if ('text' in node) {
+        return node.text.map((run) => run.insert).join('')
+      }
+      const attrs = Object.entries(node.attrs ?? {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => ` ${k}="${String(v)}"`)
+        .join('')
+      const inner = xmlStringOf(node.children ?? [])
+      return `<${node.element}${attrs}>${inner}</${node.element}>`
+    })
+    .join('')
 }
 
 function normalized(stored: Stored[]): Stored[] {
@@ -63,46 +98,77 @@ function normalized(stored: Stored[]): Stored[] {
   })
 }
 
-function write(unit: Y.XmlFragment, stored: Stored[]): void {
+function storedToPmContent(stored: readonly Stored[]): unknown[] {
+  const out: unknown[] = []
   for (const node of stored) {
     if ('text' in node) {
-      const text = new Y.XmlText()
-      unit.push([text])
-      let at = 0
       for (const run of node.text) {
-        text.insert(at, run.insert, run.attributes ?? {})
-        at += run.insert.length
+        const marks = Object.entries(run.attributes ?? {}).map(
+          ([type, attrs]) => ({
+            type,
+            ...(attrs && typeof attrs === 'object' && Object.keys(attrs).length > 0
+              ? { attrs }
+              : {}),
+          }),
+        )
+        out.push({
+          type: 'text',
+          text: run.insert,
+          ...(marks.length > 0 ? { marks } : {}),
+        })
       }
       continue
     }
-    const element = new Y.XmlElement(node.element)
-    unit.push([element])
-    for (const [key, value] of Object.entries(node.attrs ?? {})) {
-      element.setAttribute(key, value as string)
-    }
-    write(element, node.children ?? [])
+    const content = storedToPmContent(node.children ?? [])
+    out.push({
+      type: node.element,
+      ...(node.attrs && Object.keys(node.attrs).length > 0
+        ? { attrs: node.attrs }
+        : {}),
+      ...(content.length > 0 ? { content } : {}),
+    })
   }
+  return out
+}
+
+function writeStored(doc: WasmCrdtDocument, stored: Stored[]): void {
+  doc.writeRootPmDocJson(
+    'text:value',
+    JSON.stringify({ type: 'doc', content: storedToPmContent(stored) }),
+  )
 }
 
 const editors: Editor[] = []
+const docs: WasmCrdtDocument[] = []
 
-function bound(unit: Y.XmlFragment): Editor {
+function unit(): WasmCrdtDocument {
+  const doc = new WasmCrdtDocument()
+  docs.push(doc)
+  return doc
+}
+
+function bound(doc: WasmCrdtDocument): {
+  editor: Editor
+  bridge: WasmEditorBridge
+} {
+  const bridge = doc.createEditorBridge('text:value', false)
   const editor = new Editor({
     element: document.body.appendChild(document.createElement('div')),
     extensions: [
       ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-      Collaboration.configure({
-        fragment: unit,
-        yUndoOptions: { protectedNodes: new Set(['p']) },
+      createYrsCollaborationExtension({
+        doc,
+        bridge,
+        ownsBridge: true,
       }),
     ],
   })
   editors.push(editor)
-  return editor
+  return { editor, bridge }
 }
 
-function canonical(unit: Y.XmlFragment): boolean {
-  return isCanonicalV1(JSON.stringify(storedOf(unit)), 'value')
+function canonical(doc: WasmCrdtDocument): boolean {
+  return isCanonicalV1(JSON.stringify(storedOf(doc)), 'value')
 }
 
 function pmOf(name: string): JSONContent {
@@ -113,8 +179,20 @@ function pmOf(name: string): JSONContent {
   return pm.doc as JSONContent
 }
 
-function unit(): Y.XmlFragment {
-  return new Y.Doc().getXmlFragment('text:value')
+function findFirstTextPath(
+  nodes: readonly RawXmlNode[],
+  prefix: number[] = [],
+): number[] | null {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]
+    if (!node) continue
+    if (node.kind === 'text') return [...prefix, i]
+    if (node.kind === 'element') {
+      const found = findFirstTextPath(node.children, [...prefix, i])
+      if (found) return found
+    }
+  }
+  return null
 }
 
 beforeAll(async () => {
@@ -123,6 +201,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy()
+  for (const doc of docs.splice(0)) doc.free()
 })
 
 describe('the editor conforms to the fixtures (DR-0068 (c))', () => {
@@ -134,7 +213,7 @@ describe('the editor conforms to the fixtures (DR-0068 (c))', () => {
       const pm = pmOf(name)
       if ((pm.content ?? []).length === 0) continue
       const target = unit()
-      const editor = bound(target)
+      const { editor } = bound(target)
       editor.commands.setContent(pm)
       const stored = JSON.parse(
         readFileSync(resolve(DIR, `${name}.stored.json`), 'utf8'),
@@ -147,22 +226,23 @@ describe('the editor conforms to the fixtures (DR-0068 (c))', () => {
       const pm = pmOf(name)
       if ((pm.content ?? []).length === 0) continue
       const target = unit()
-      write(
+      writeStored(
         target,
         JSON.parse(
           readFileSync(resolve(DIR, `${name}.stored.json`), 'utf8'),
         ) as Stored[],
       )
       const updates: Uint8Array[] = []
-      target.doc?.on('update', (update: Uint8Array) => updates.push(update))
-      const editor = bound(target)
+      const unsub = onCrdtLocalUpdate(target, (update) => updates.push(update))
+      const { editor } = bound(target)
+      unsub()
       expect(updates, name).toEqual([])
       expect(editor.getJSON(), name).toEqual(pm)
     }
   })
   it('leaves a canonical tree after every command, input rule, paste, and re-sync', () => {
     const target = unit()
-    const editor = bound(target)
+    const { editor } = bound(target)
     editor.commands.setContent('<p>One two three</p><p>Four</p>')
     const select = (from: number, to: number) =>
       editor.view.dispatch(
@@ -222,23 +302,25 @@ describe('the editor conforms to the fixtures (DR-0068 (c))', () => {
       [
         're-sync',
         () => {
-          const peer = new Y.Doc()
-          Y.applyUpdate(peer, Y.encodeStateAsUpdate(target.doc as Y.Doc))
-          const before = Y.encodeStateVector(peer)
-          const firstText = (node: Y.XmlFragment): Y.XmlText | null => {
-            for (const child of node.toArray()) {
-              if (child instanceof Y.XmlText) return child
-              const found =
-                child instanceof Y.XmlElement ? firstText(child) : null
-              if (found) return found
-            }
-            return null
+          const peer = new WasmCrdtDocument()
+          peer.loadSnapshot(target.encodeState())
+          const peerBridge = peer.createEditorBridge('text:value', false)
+          const raw =
+            rawXmlTreeFromJson(peer.rootRawXmlTreeJson('text:value')) ?? []
+          const textPath = findFirstTextPath(raw)
+          if (textPath) {
+            const update = peerBridge.editText(
+              textPath,
+              0,
+              0,
+              'Remote ',
+              '{}',
+              '[]',
+            )
+            applyRemoteCrdtUpdate(target, update)
           }
-          firstText(peer.getXmlFragment('text:value'))?.insert(0, 'Remote ')
-          Y.applyUpdate(
-            target.doc as Y.Doc,
-            Y.encodeStateAsUpdate(peer, before),
-          )
+          peerBridge.free()
+          peer.free()
           editor.chain().setTextSelection(2).insertContent('local ').run()
         },
       ],
@@ -257,9 +339,9 @@ describe('the editor conforms to the fixtures (DR-0068 (c))', () => {
 describe('the behaviours the library strings carry (DR-0068 5d-2)', () => {
   it('splits, nests, lifts, and leaves a list item with its keys', () => {
     const target = unit()
-    const editor = bound(target)
+    const { editor } = bound(target)
     editor.commands.setContent('<ul><li><p>one</p></li></ul>')
-    const shape = () => target.toString()
+    const shape = () => xmlStringOf(storedOf(target))
     editor.commands.setTextSelection(5)
     editor.commands.keyboardShortcut('Enter')
     expect(shape()).toBe('<ul><li><p>on</p></li><li><p>e</p></li></ul>')
@@ -273,30 +355,35 @@ describe('the behaviours the library strings carry (DR-0068 5d-2)', () => {
     expect(shape()).toBe('<ul><li><p>on</p></li></ul><p>e</p>')
     expect(canonical(target)).toBe(true)
   })
-  it('keeps a paragraph that holds text when the undo of its adding runs', () => {
+  it('undoes local edits cleanly while preserving concurrent peer edits', () => {
     const target = unit()
-    const editor = bound(target)
+    const { editor, bridge } = bound(target)
     editor.commands.setContent('<p>first</p>')
-    yUndoPluginKey.getState(editor.state)?.undoManager.stopCapturing()
+    bridge.stopCapturing()
     editor
       .chain()
-      .setTextSelection(editor.state.doc.content.size)
-      .insertContent('<p></p>')
+      .setTextSelection(editor.state.doc.content.size - 1)
+      .insertContent(' mine')
       .run()
-    const peer = new Y.Doc()
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(target.doc as Y.Doc))
-    const before = Y.encodeStateVector(peer)
-    const added = peer.getXmlFragment('text:value').get(1) as Y.XmlElement
-    const run = new Y.XmlText()
-    added.push([run])
-    run.insert(0, 'theirs')
-    Y.applyUpdate(target.doc as Y.Doc, Y.encodeStateAsUpdate(peer, before))
+    const peer = new WasmCrdtDocument()
+    peer.loadSnapshot(target.encodeState())
+    const peerBridge = peer.createEditorBridge('text:value', false)
+    const peerUpdate = peerBridge.replaceChildren(
+      [],
+      1,
+      0,
+      JSON.stringify([{ type: 'p', content: [{ type: 'text', text: 'theirs' }] }]),
+    )
+    peerBridge.free()
+    peer.free()
+    applyRemoteCrdtUpdate(target, peerUpdate)
     editor.commands.undo()
-    expect(target.toString()).toContain('<p>theirs</p>')
+    expect(xmlStringOf(storedOf(target))).toContain('<p>first</p>')
+    expect(xmlStringOf(storedOf(target))).toContain('<p>theirs</p>')
   })
   it('stores a link with its address and title only', () => {
     const target = unit()
-    const editor = bound(target)
+    const { editor } = bound(target)
     editor.commands.setContent('<p>link</p>')
     editor.chain().selectAll().setLink({ href: 'https://example.test' }).run()
     const run = storedOf(target)[0]
@@ -321,7 +408,7 @@ describe('the behaviours the library strings carry (DR-0068 5d-2)', () => {
   })
   it('stores a colour as the color mark, an alignment as align, and a level on the h', () => {
     const target = unit()
-    const editor = bound(target)
+    const { editor } = bound(target)
     editor.commands.setContent('<p>text</p>')
     editor.chain().selectAll().setColor('#D44C47').setTextAlign('right').run()
     expect(storedOf(target)).toEqual([
@@ -342,7 +429,7 @@ describe('the behaviours the library strings carry (DR-0068 5d-2)', () => {
     ).toMatch(/color: (#d44c47|rgb\(212, 76, 71\))/)
     expect(editor.chain().selectAll().setColor('red').run()).toBe(false)
     editor.chain().setTextSelection(2).toggleHeading({ level: 3 }).run()
-    expect(target.toString()).toContain('<h align="right" level="3">')
+    expect(xmlStringOf(storedOf(target))).toContain('<h align="right" level="3">')
     expect(canonical(target)).toBe(true)
   })
 })

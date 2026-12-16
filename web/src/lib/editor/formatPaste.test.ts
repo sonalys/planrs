@@ -1,10 +1,9 @@
 import { Editor, type JSONContent } from '@tiptap/core'
-import Collaboration from '@tiptap/extension-collaboration'
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
-import { initWasm, isCanonicalV1 } from '@/lib/api/wasm'
+import { initWasm, isCanonicalV1, WasmCrdtDocument } from '@/lib/api/wasm'
 import { editorSchemaExtensions } from './editorSchema'
+import { type RawXmlNode, rawXmlTreeFromJson } from './schemaFit'
 import {
   CODE_BLOCK_NODE,
   HEADING_NODE,
@@ -14,8 +13,10 @@ import {
   SECTION_NODE,
 } from './storedNames'
 import { flowDocumentJSON } from './virtualSections'
+import { createYrsCollaborationExtension } from './yrsEditorBinding'
 
 const editors: Editor[] = []
+const docs: WasmCrdtDocument[] = []
 
 beforeAll(async () => {
   await initWasm()
@@ -23,6 +24,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   for (const current of editors.splice(0)) current.destroy()
+  for (const doc of docs.splice(0)) doc.free()
 })
 
 function editor(content = '<p></p>'): Editor {
@@ -39,25 +41,35 @@ type Stored =
   | { element: string; attrs?: Record<string, unknown>; children?: Stored[] }
   | { text: Array<{ insert: string; attributes?: Record<string, unknown> }> }
 
-function storedOf(unit: Y.XmlFragment): Stored[] {
-  return unit.toArray().map((node): Stored => {
-    if (node instanceof Y.XmlText) {
-      return {
-        text: node.toDelta() as Array<{
-          insert: string
-          attributes?: Record<string, unknown>
-        }>,
-      }
+function storedOfNodes(nodes: readonly RawXmlNode[]): Stored[] {
+  return nodes.flatMap((node): Stored[] => {
+    if (node.kind === 'text') {
+      return [
+        {
+          text: node.deltas.map((delta) => ({
+            insert: delta.text ?? '',
+            ...(delta.attrs && Object.keys(delta.attrs).length > 0
+              ? { attributes: delta.attrs }
+              : {}),
+          })),
+        },
+      ]
     }
-    const element = node as Y.XmlElement
-    const attrs = element.getAttributes()
-    const children = storedOf(element)
-    return {
-      element: element.nodeName,
-      ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
-      ...(children.length > 0 ? { children } : {}),
-    }
+    if (node.kind !== 'element') return []
+    const children = storedOfNodes(node.children)
+    return [
+      {
+        element: node.tag,
+        ...(Object.keys(node.attrs).length > 0 ? { attrs: node.attrs } : {}),
+        ...(children.length > 0 ? { children } : {}),
+      },
+    ]
   })
+}
+
+function storedOf(doc: WasmCrdtDocument, rootName: string): Stored[] {
+  const nodes = rawXmlTreeFromJson(doc.rootRawXmlTreeJson(rootName)) ?? []
+  return storedOfNodes(nodes)
 }
 
 function boundEditor({
@@ -66,18 +78,25 @@ function boundEditor({
 }: {
   flow?: boolean
   doc?: JSONContent
-} = {}): { editor: Editor; unit: Y.XmlFragment } {
-  const unit = new Y.Doc().getXmlFragment(flow ? 'text:body' : 'text:value')
+} = {}): { editor: Editor; unit: { doc: WasmCrdtDocument; root: string } } {
+  const root = flow ? 'text:body' : 'text:value'
+  const crdt = new WasmCrdtDocument()
+  docs.push(crdt)
+  const bridge = crdt.createEditorBridge(root, false)
   const current = new Editor({
     element: document.body.appendChild(document.createElement('div')),
     extensions: [
       ...editorSchemaExtensions({ flow, heading: true, undoRedo: false }),
-      Collaboration.configure({ fragment: unit }),
+      createYrsCollaborationExtension({
+        doc: crdt,
+        bridge,
+        ownsBridge: true,
+      }),
     ],
   })
   if (doc) current.commands.setContent(doc)
   editors.push(current)
-  return { editor: current, unit }
+  return { editor: current, unit: { doc: crdt, root } }
 }
 
 function paste(data: Record<string, string>): ClipboardEvent {
@@ -191,7 +210,7 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
         content: listItems('one', 'two'),
       })
       expect(
-        isCanonicalV1(JSON.stringify(storedOf(unit)), 'value'),
+        isCanonicalV1(JSON.stringify(storedOf(unit.doc, unit.root)), 'value'),
         testCase.label,
       ).toBe(true)
     }
@@ -318,7 +337,9 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
     expect(firstSection.attrs.id).toBe('s1')
     expect(firstSection.firstChild?.type.name).toBe(ORDERED_LIST_NODE)
     expect(firstSection.firstChild?.attrs).toEqual({ start: 3, type: 'a' })
-    expect(isCanonicalV1(JSON.stringify(storedOf(unit)), 'body')).toBe(true)
+    expect(
+      isCanonicalV1(JSON.stringify(storedOf(unit.doc, unit.root)), 'body'),
+    ).toBe(true)
     const headingSection = flowEditor.state.doc.child(1)
     const headingStart = flowEditor.state.doc.child(0).nodeSize + 2
     flowEditor.commands.setTextSelection(
@@ -328,7 +349,9 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
     expect(flowEditor.state.doc.child(1).firstChild?.type.name).toBe(
       HEADING_NODE,
     )
-    expect(isCanonicalV1(JSON.stringify(storedOf(unit)), 'body')).toBe(true)
+    expect(
+      isCanonicalV1(JSON.stringify(storedOf(unit.doc, unit.root)), 'body'),
+    ).toBe(true)
     const before = flowEditor.state.doc.toJSON()
     const firstText = Selection.findFrom(
       flowEditor.state.doc.resolve(1),

@@ -388,7 +388,7 @@
   arrangeSelection={arrangeState.arrangeSelection}
   sectionDrafts={pageSectionsState.sectionDrafts}
   headingDrafts={pageSectionsState.headingDrafts}
-  collabDoc={pageDocumentState.collabDoc}
+  collabDoc={pageDocumentState.crdt}
   awaitCollaboration={true}
   editorSectionCommands={sectionCommandsState.editorSectionCommands}
   {availableNewSectionCommands}

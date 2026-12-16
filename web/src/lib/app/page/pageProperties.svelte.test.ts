@@ -7,7 +7,6 @@ import {
   it,
   vi,
 } from 'vitest'
-import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
 import {
   createProperty,
@@ -18,6 +17,7 @@ import {
   propertiesById,
   WasmAccessControl,
   WasmCrdtDocument,
+  WasmYrsDoc,
 } from '@/lib/api/wasm'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import type { LinkPreview } from '@/lib/models/page/link'
@@ -473,11 +473,14 @@ describe('the properties of a page read by id', () => {
     const [status] = rows()
     const crdt = pageDocumentState.crdt
     if (!status || !crdt) throw new Error('no property')
-    const replica = new Y.Doc()
-    Y.applyUpdate(replica, crdt.encodeState())
-    const before = Y.encodeStateVector(replica)
-    replica.getMap('map:property-names').set(status.key, { created: 1 })
-    crdt.applyUpdate(Y.encodeStateAsUpdate(replica, before))
+    const replica = WasmYrsDoc.fromState(crdt.encodeState())
+    const unnamedUpdate = replica.setMapJson(
+      'map:property-names',
+      status.key,
+      JSON.stringify({ created: 1 }),
+    )
+    replica.free()
+    crdt.applyUpdate(unnamedUpdate)
     refreshSnapshot()
     expect(rows()).toEqual([{ ...status, name: status.key }])
     expect(pagePropertiesState.userPageProperties[0]?.unnamed).toBe(true)

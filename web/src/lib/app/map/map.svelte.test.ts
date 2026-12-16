@@ -144,7 +144,6 @@ function openMapPage(
   const sent: Uint8Array[] = []
   routingState.selectedId = pageId
   pageDocumentState.crdt = crdt
-  pageDocumentState.collabDoc = null
   pageDocumentState.socket = {
     sendUpdate: (update: Uint8Array) => sent.push(update),
   } as unknown as DocumentSocket

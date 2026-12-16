@@ -198,7 +198,7 @@ describe('a checklist label bound in text:labels', () => {
       expect(found?.textContent).toBe(text)
       return found as HTMLElement
     })
-    return { doc, props, editor }
+    return { id, doc, props, editor }
   }
   it('writes typing into the label as it is typed, before any blur', async () => {
     const { doc, editor } = await boundLabel('Buy milk')
@@ -213,18 +213,23 @@ describe('a checklist label bound in text:labels', () => {
     expect(labelsXml(doc)).toBe(typed)
   })
   it('closes the editor of a label another person removes while it is typed in, and writes nothing into it', async () => {
-    const { doc, editor } = await boundLabel('Buy milk')
+    const { id, doc, editor } = await boundLabel('Buy milk')
     await userEvent.click(editor)
     await userEvent.keyboard('{End}x')
     await waitFor(() => expect(labelsXml(doc)).toContain('Buy milkx'))
     const updates = ownUpdates(doc)
 
-    fromPeer(doc, (peer) => peer.getXmlFragment(LABELS_ROOT).delete(0, 1))
+    fromPeer(doc, (peer) => {
+      const bridge = peer.createEditorBridge(LABELS_ROOT, false)
+      const update = bridge.replaceChildren([], 0, 1, '[]')
+      bridge.free()
+      return update
+    })
 
     await waitFor(() => expect(editor.isConnected).toBe(false))
     await userEvent.keyboard('more')
     expect(updates).toEqual([])
-    expect(labelsXml(doc)).toBe('')
+    expect(doc.hasLabel(id)).toBe(false)
   })
 })
 

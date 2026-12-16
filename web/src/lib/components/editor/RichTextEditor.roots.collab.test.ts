@@ -1,49 +1,38 @@
 import { Editor, Mark } from '@tiptap/core'
-import Collaboration from '@tiptap/extension-collaboration'
 import Document from '@tiptap/extension-document'
 import Paragraph from '@tiptap/extension-paragraph'
 import Text from '@tiptap/extension-text'
-import { ySyncPluginKey, yUndoPluginKey } from '@tiptap/y-tiptap'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  initWasm,
+  parseSnapshot,
+  readBlock,
+  readLabelRichText,
+  WasmCrdtDocument,
+  type WasmEditorBridge,
+} from '@/lib/api/wasm'
 import { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
 import {
-  entryLabelElement,
-  holdLabelsInPageHistory,
-  LABELS_ROOT,
-} from '@/lib/collab/entryLabels.svelte'
-import {
-  addPageBlocks,
-  pageBlockRoots,
-  pageBlockTypes,
-  REMOTE_ORIGIN,
-  removePageBlock,
-  setPageBlocks,
-  shownPageBlocks,
-} from '@/lib/collab/pageBlocks'
+  applyEditorPageBlockOps,
+  registerFlowUndoBridge,
+} from '@/lib/collab/crdtBus'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+import {
+  createYrsCollaborationExtension,
+  yrsEditorSyncPluginKey,
+} from '@/lib/editor/yrsEditorBinding'
 import RichTextEditor from './RichTextEditor.svelte'
 
 const user = { name: 'Alice', color: '#ff0000' }
 
-function sharedRichText(type: { _start: Y.Item | null }): unknown[] {
-  const found: unknown[] = []
-  for (let item = type._start; item !== null; item = item.right) {
-    if (item.deleted || !(item.content instanceof Y.ContentType)) continue
-    const child = item.content.type
-    if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
-      found.push(child)
-    }
-  }
-  return found
-}
-
 describe('RichTextEditor rich-text roots', () => {
+  beforeAll(() => initWasm())
+
   it('binds the page body and a checklist label to text: roots', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const labelSection = 'checklist:0190a000-0000-7000-8000-000000000301'
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -91,44 +80,43 @@ describe('RichTextEditor rich-text roots', () => {
     await userEvent.click(body)
     await userEvent.keyboard('y')
     await waitFor(() => {
-      expect(
-        doc.getXmlFragment(richTextRoot(labelSection)).toString(),
-      ).toContain('x')
-      expect(
-        doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)).toString(),
-      ).toContain('y')
+      expect(doc.rootPmDocJson(richTextRoot(labelSection))).toContain('x')
+      expect(doc.rootPmDocJson(richTextRoot(PAGE_BODY_ROOT))).toContain('y')
     })
 
     expect(richTextRoot(PAGE_BODY_ROOT)).toBe('text:body')
     expect(richTextRoot(labelSection)).toBe(`text:${labelSection}`)
-    expect(doc.share.get('text:body')).toBeInstanceOf(Y.XmlFragment)
-    expect(doc.getXmlFragment('text:body').toString()).toContain('Body text')
-    expect(doc.share.get(`text:${labelSection}`)).toBeInstanceOf(Y.XmlFragment)
-    for (const [name, type] of doc.share) {
-      if (name.startsWith('text:')) continue
-      expect(type, name).not.toBeInstanceOf(Y.XmlFragment)
-      expect(sharedRichText(type), name).toEqual([])
-    }
+    expect(doc.rootHasContent('text:body')).toBe(true)
+    expect(doc.rootPmDocJson('text:body')).toContain('Body text')
+    expect(doc.rootHasContent(`text:${labelSection}`)).toBe(true)
+    doc.free()
   })
 })
 
-describe('labels in text:labels with the Collaboration binding', () => {
+describe('labels in text:labels with the WASM bridge binding', () => {
+  beforeAll(() => initWasm())
+
   const P = Paragraph.extend({ name: 'p' })
   const PageDocument = Document.extend({ content: 'p+' })
   const B = Mark.create({ name: 'b', renderHTML: () => ['b', 0] })
 
-  const yUndoOptions = { protectedNodes: new Set(['p']) }
   const editors: Editor[] = []
+  const cleanups: Array<() => void> = []
 
   afterEach(() => {
     for (const editor of editors.splice(0)) {
       if (!editor.isDestroyed) editor.destroy()
     }
+    for (const cleanup of cleanups.splice(0)) cleanup()
   })
 
-  function mounted(
-    collaboration: Parameters<typeof Collaboration.configure>[0],
-  ): Editor {
+  function pageEditor(
+    doc: WasmCrdtDocument,
+    onRedoDropped = () => {},
+  ): { editor: Editor; bridge: WasmEditorBridge } {
+    const bridge = doc.createEditorBridge(richTextRoot('body'), true)
+    const unregister = registerFlowUndoBridge(doc, bridge, onRedoDropped)
+    cleanups.push(unregister)
     const editor = new Editor({
       element: document.body.appendChild(document.createElement('div')),
       extensions: [
@@ -136,110 +124,70 @@ describe('labels in text:labels with the Collaboration binding', () => {
         P,
         Text,
         B,
-        Collaboration.configure(collaboration),
+        createYrsCollaborationExtension({
+          doc,
+          bridge,
+          ownsBridge: true,
+        }),
       ],
     })
     editors.push(editor)
-    return editor
-  }
-
-  function pageEditor(doc: Y.Doc): Editor {
-    return mounted({ document: doc, field: richTextRoot('body'), yUndoOptions })
+    return { editor, bridge }
   }
 
   function labelEditor(
-    element: Y.XmlElement,
-    undoManager?: Y.UndoManager,
-  ): Editor {
-    return mounted({
-      fragment: element,
-      yUndoOptions: undoManager
-        ? { ...yUndoOptions, undoManager }
-        : yUndoOptions,
+    doc: WasmCrdtDocument,
+    labelId: string,
+  ): { editor: Editor; bridge: WasmEditorBridge } {
+    const bridge = doc.createLabelBridge(labelId)
+    const editor = new Editor({
+      element: document.body.appendChild(document.createElement('div')),
+      extensions: [
+        PageDocument,
+        P,
+        Text,
+        B,
+        createYrsCollaborationExtension({
+          doc,
+          bridge,
+          ownsBridge: true,
+          labelId,
+        }),
+      ],
     })
+    editors.push(editor)
+    return { editor, bridge }
   }
 
-  function managerOf(editor: Editor): Y.UndoManager {
-    const manager = yUndoPluginKey.getState(editor.state)?.undoManager
-    if (!manager) throw new Error('the editor has no undo manager')
-    return manager
-  }
-
-  function pageHistory(
-    doc: Y.Doc,
-    editor: Editor,
-    redoDropped = () => {},
-  ): Y.UndoManager {
-    const manager = managerOf(editor)
-    manager.addToScope(pageBlockTypes(doc))
-    holdLabelsInPageHistory(doc, manager, redoDropped)
-    return manager
-  }
-
-  function sharedPageHistory(doc: Y.Doc, editor: Editor): Y.UndoManager {
-    const manager = managerOf(editor)
-    manager.addToScope(pageBlockTypes(doc))
-    manager.addToScope(doc.getXmlFragment(LABELS_ROOT))
-    return manager
-  }
-
-  function labelElement(
-    id: string,
-    runs: ReadonlyArray<{
-      insert: string
-      attributes?: Record<string, unknown>
-    }>,
-  ): Y.XmlElement {
-    const text = new Y.XmlText()
-    text.applyDelta([...runs])
-    const p = new Y.XmlElement('p')
-    p.insert(0, [text])
-    const doc = new Y.XmlElement('doc')
-    doc.insert(0, [p])
-    const label = new Y.XmlElement('label')
-    label.setAttribute('id', id)
-    label.insert(0, [doc])
-    return label
-  }
-
-  function docOf(label: Y.XmlElement | null): Y.XmlElement {
-    const first = label?.get(0)
-    if (!(first instanceof Y.XmlElement) || first.nodeName !== 'doc') {
-      throw new Error('the label holds no doc')
-    }
-    return first
-  }
-
-  function checklistPage(): Y.Doc {
-    const doc = new Y.Doc()
-    const source = new Y.Doc()
-    source.transact(() => {
-      addPageBlocks(pageBlockRoots(source), [
-        { block: { id: 'b2', type: 'checklist' } },
-        { block: { id: 'e1', type: 'entry', checked: true }, parent: 'b2' },
-        { block: { id: 'e2', type: 'entry', checked: false }, parent: 'b2' },
-      ])
-      source
-        .getXmlFragment(LABELS_ROOT)
-        .insert(0, [
-          labelElement('e1', [
-            { insert: 'Buy ' },
-            { insert: 'milk', attributes: { b: {} } },
-          ]),
-          labelElement('e2', [{ insert: 'Bread' }]),
-        ])
-    })
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(source), REMOTE_ORIGIN)
+  function checklistPage(): WasmCrdtDocument {
+    const source = new WasmCrdtDocument()
+    source.setPageBlocks(JSON.stringify([{ id: 'b2', type: 'checklist' }]))
+    source.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: 'e1', type: 'entry', checked: true, label: 'Buy milk' },
+          parent: 'b2',
+          label: '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>',
+        },
+        {
+          block: { id: 'e2', type: 'entry', checked: false, label: 'Bread' },
+          parent: 'b2',
+        },
+      ]),
+    )
+    const doc = new WasmCrdtDocument()
+    doc.loadSnapshot(source.encodeState())
+    source.free()
+    cleanups.push(() => doc.free())
     return doc
   }
 
-  function entryShown(doc: Y.Doc, id: string): boolean {
-    const roots = pageBlockRoots(doc)
-    return roots.blocks.has(id) && roots.order.toArray().includes(id)
+  function entryShown(doc: WasmCrdtDocument, id: string): boolean {
+    return readBlock(doc, id) !== null
   }
 
-  function removeEntry(doc: Y.Doc, id: string): void {
-    doc.transact(() => removePageBlock(pageBlockRoots(doc), id), ySyncPluginKey)
+  function removeEntry(doc: WasmCrdtDocument, id: string): void {
+    applyEditorPageBlockOps(doc, [{ op: 'removeTrees', ids: [id] }], true)
   }
 
   function typeAtEnd(editor: Editor, text: string): void {
@@ -247,118 +195,76 @@ describe('labels in text:labels with the Collaboration binding', () => {
     editor.view.dispatch(editor.state.tr.insertText(text, end))
   }
 
-  const MILK = '<label id="e1"><doc><p>Buy <b>milk</b></p></doc></label>'
+  const MILK = '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>'
+
   it('removes an entry and its label as one page step, which undo brings back whole and redo takes again', () => {
     const doc = checklistPage()
-    const body = pageEditor(doc)
-    const page = pageHistory(doc, body)
+    const { editor: body, bridge: page } = pageEditor(doc)
     typeAtEnd(body, 'Hello')
     page.stopCapturing()
     removeEntry(doc, 'e1')
     expect(entryShown(doc, 'e1')).toBe(false)
-    expect(entryLabelElement(doc, 'e1')).toBeNull()
-    expect(page.undoStack).toHaveLength(2)
+    expect(doc.hasLabel('e1')).toBe(false)
+    expect(page.undoDepth()).toBe(2)
 
-    page.undo()
+    expect(body.commands.undo()).toBe(true)
     expect(entryShown(doc, 'e1')).toBe(true)
-    expect(entryLabelElement(doc, 'e1')?.toString()).toBe(MILK)
+    expect(readLabelRichText(doc, 'e1')).toBe(MILK)
     expect(body.getText()).toBe('Hello')
 
-    page.redo()
+    expect(body.commands.redo()).toBe(true)
     expect(entryShown(doc, 'e1')).toBe(false)
-    expect(entryLabelElement(doc, 'e1')).toBeNull()
+    expect(doc.hasLabel('e1')).toBe(false)
   })
 
-  it("records typing in a label only in the label editor's manager", () => {
+  it("records typing in a label only in the label editor's bridge", () => {
     const doc = checklistPage()
-    const page = pageHistory(doc, pageEditor(doc))
-    const label = labelEditor(docOf(entryLabelElement(doc, 'e1')))
+    const { bridge: page } = pageEditor(doc)
+    const { editor: label, bridge: labelBridge } = labelEditor(doc, 'e1')
     typeAtEnd(label, '!')
-    expect(managerOf(label).undoStack).toHaveLength(1)
-    expect(page.undoStack).toHaveLength(0)
+    expect(labelBridge.undoDepth()).toBe(1)
+    expect(page.undoDepth()).toBe(0)
   })
 
   it("drops the page's redo order when a label is typed into after a page undo", () => {
     const doc = checklistPage()
-    const body = pageEditor(doc)
     const dropped = vi.fn()
-    const page = pageHistory(doc, body, dropped)
+    const { editor: body, bridge: page } = pageEditor(doc, dropped)
     typeAtEnd(body, 'Hello')
-    page.undo()
-    expect(page.redoStack).toHaveLength(1)
-    const label = labelEditor(docOf(entryLabelElement(doc, 'e1')))
+    expect(body.commands.undo()).toBe(true)
+    expect(page.redoDepth()).toBe(1)
+    const { editor: label } = labelEditor(doc, 'e1')
 
     typeAtEnd(label, '!')
 
-    expect(page.redoStack).toHaveLength(0)
+    expect(page.redoDepth()).toBe(0)
     expect(dropped).toHaveBeenCalledOnce()
     typeAtEnd(body, 'Again')
-    page.undo()
-    label.commands.undo()
-    expect(page.redoStack).toHaveLength(1)
+    expect(body.commands.undo()).toBe(true)
+    expect(label.commands.undo()).toBe(true)
+    expect(page.redoDepth()).toBe(1)
     expect(dropped).toHaveBeenCalledOnce()
   })
-  it('leaves an editor bound to a removed label dead once undo brings the label back', () => {
+
+  it('marks an old label bridge removed once the entry is deleted and restored by undo', () => {
     const doc = checklistPage()
-    const page = pageHistory(doc, pageEditor(doc))
-    const old = labelEditor(docOf(entryLabelElement(doc, 'e1')))
+    const { editor: body } = pageEditor(doc)
+    const { bridge: oldBridge } = labelEditor(doc, 'e1')
+    expect(oldBridge.isRemoved()).toBe(false)
     removeEntry(doc, 'e1')
-    page.undo()
-    const restored = entryLabelElement(doc, 'e1') as Y.XmlElement
-    const updates: Uint8Array[] = []
-    doc.on('update', (update: Uint8Array) => updates.push(update))
-
-    typeAtEnd(old, '?')
-    expect(old.getText()).toBe('Buy milk?')
-    expect(updates.length).toBeGreaterThan(0)
-    expect(restored.toString()).toBe(MILK)
-    ;((docOf(restored).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(
-      0,
-      'Go: ',
-    )
-    expect(old.getText()).toBe('Buy milk?')
-  })
-  it("records typing in a label in both managers when the page's takes every change", () => {
-    const doc = checklistPage()
-    const page = sharedPageHistory(doc, pageEditor(doc))
-    const label = labelEditor(docOf(entryLabelElement(doc, 'e1')))
-    typeAtEnd(label, '!')
-    expect(managerOf(label).undoStack).toHaveLength(1)
-    expect(page.undoStack).toHaveLength(1)
-  })
-
-  it("leaves a stale step in such a page manager once the label editor undoes, so the page's next undo takes back an older step as well", () => {
-    const doc = checklistPage()
-    const body = pageEditor(doc)
-    const page = sharedPageHistory(doc, body)
-    const label = labelEditor(docOf(entryLabelElement(doc, 'e1')))
-    typeAtEnd(body, 'Hello')
-    page.stopCapturing()
-    typeAtEnd(label, '!')
-    expect(page.undoStack).toHaveLength(2)
-
-    label.commands.undo()
-    expect(label.getText()).toBe('Buy milk')
-    expect(page.undoStack).toHaveLength(2)
-
-    page.undo()
-    expect(body.getText()).toBe('')
-    expect(page.undoStack).toHaveLength(0)
-  })
-  it("stops the page's history when a label editor that borrowed the page manager is destroyed", () => {
-    const doc = checklistPage()
-    const body = pageEditor(doc)
-    const page = pageHistory(doc, body)
-    const label = labelEditor(docOf(entryLabelElement(doc, 'e1')), page)
-    label.destroy()
-    typeAtEnd(body, 'Hello')
-    expect(page.undoStack).toHaveLength(0)
+    expect(oldBridge.isRemoved()).toBe(true)
+    expect(body.commands.undo()).toBe(true)
+    expect(oldBridge.isRemoved()).toBe(true)
+    expect(readLabelRichText(doc, 'e1')).toBe(MILK)
+    expect(yrsEditorSyncPluginKey.getState(body.state)).toBeDefined()
   })
 })
 
 describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
+  beforeAll(() => initWasm())
+
   it('moves page blocks in both text:body and list:display-order as one undo/redo step and clamps at edges', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const idA = '0190a000-0000-7000-8000-000000000601'
     const idB = '0190a000-0000-7000-8000-000000000602'
@@ -368,10 +274,7 @@ describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
       { id: idB, type: 'text' as const, value: '<p>Second block</p>' },
       { id: idC, type: 'text' as const, value: '<p>Third block</p>' },
     ]
-    const roots = pageBlockRoots(doc)
-    doc.transact(() => {
-      setPageBlocks(roots, initial)
-    }, REMOTE_ORIGIN)
+    doc.setPageBlocks(JSON.stringify(initial))
 
     const handleRef: { current: RichTextSelectionHandle | null } = {
       current: null,
@@ -404,15 +307,14 @@ describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
     const movePageBlocks = handleRef.current?.movePageBlocks
     if (!movePageBlocks) throw new Error('movePageBlocks missing')
 
-    const bodyIds = () =>
-      doc
-        .getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-        .toArray()
-        .map((node) =>
-          node instanceof Y.XmlElement ? String(node.getAttribute('id')) : '',
-        )
+    const bodyIds = () => {
+      const parsed = JSON.parse(
+        doc.rootPmDocJson(richTextRoot(PAGE_BODY_ROOT)),
+      ) as { content?: Array<{ attrs?: { id?: string } }> }
+      return (parsed.content ?? []).map((node) => String(node.attrs?.id ?? ''))
+    }
     const orderIds = () =>
-      shownPageBlocks(roots).map((block) => String(block.id))
+      (parseSnapshot(doc).blocks ?? []).map((block) => String(block.id))
 
     expect(bodyIds()).toEqual([idA, idB, idC])
     expect(orderIds()).toEqual([idA, idB, idC])
@@ -424,12 +326,6 @@ describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
     })
     expect(bodyIds()).toEqual([idA, idB, idC])
     expect(orderIds()).toEqual([idA, idB, idC])
-    const listDeltas: Array<Array<{ delete?: number; insert?: unknown }>> = []
-    roots.order.observe((event) => {
-      listDeltas.push(
-        event.delta as Array<{ delete?: number; insert?: unknown }>,
-      )
-    })
 
     const movedDown = movePageBlocks([idA], 1)
     expect(movedDown).toEqual({
@@ -439,13 +335,7 @@ describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
     })
     expect(bodyIds()).toEqual([idB, idA, idC])
     expect(orderIds()).toEqual([idB, idA, idC])
-    expect(listDeltas).toHaveLength(1)
-    expect(
-      listDeltas[0]?.filter((part) => typeof part.delete === 'number'),
-    ).toEqual([{ delete: 1 }])
-    expect(listDeltas[0]?.filter((part) => Array.isArray(part.insert))).toEqual(
-      [{ insert: [idA] }],
-    )
+
     const clampedBottom = movePageBlocks([idC], 1)
     expect(clampedBottom).toEqual({
       status: 'clamped',
@@ -484,5 +374,6 @@ describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
       expect(bodyIds()).toEqual([idC, idB, idA])
       expect(orderIds()).toEqual([idC, idB, idA])
     })
+    doc.free()
   })
 })

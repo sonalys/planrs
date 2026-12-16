@@ -1,6 +1,5 @@
 import { tick, untrack } from 'svelte'
 import type { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
 import { reportLocalChanges } from '@/lib/api/automationReports'
 import { cacheJson, forgetSyncedDocument } from '@/lib/api/offline'
 import { declareFromRow, loadedCopy } from '@/lib/api/pageDeclaration'
@@ -12,6 +11,7 @@ import {
 } from '@/lib/api/socket'
 import {
   errorText,
+  mergeUpdatesWasm,
   parseSnapshot,
   propertySchemaVersions,
   readsPropertiesById,
@@ -31,7 +31,10 @@ import type {
   AwarenessPointer,
   AwarenessPresence,
 } from '@/lib/collab/awareness'
-import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
+import {
+  disposeCrdtChannel,
+  notifyCrdtExternalChange,
+} from '@/lib/collab/crdtBus'
 import { BLOCK_CARET_SELECTOR } from '@/lib/editor/blockCaret'
 import { workspaceCoreUpdateDocumentProperties } from '@/lib/api/workspaceCore'
 import { STRUCTURAL_PROPERTY_KEYS } from '@/lib/models/page/properties'
@@ -126,6 +129,7 @@ export {
 } from './pageCollaboration.svelte'
 
 function disposeCrdt(doc: WasmCrdtDocument | null): void {
+  disposeCrdtChannel(doc)
   if (doc && typeof doc.free === 'function') doc.free()
 }
 
@@ -238,7 +242,6 @@ function createShallowSnapshot(initial: Snapshot): {
 }
 
 class PageDocumentState {
-  collabDoc = $state.raw<Y.Doc | null>(null)
   collabAwareness = $state.raw<Awareness | null>(null)
   awarenessUsers = $state<AwarenessPresence[]>([])
   focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
@@ -259,7 +262,7 @@ class PageDocumentState {
 
   remoteFlowViews = $state.raw<Record<string, AwarenessFlowView[]>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
-  crdt: WasmCrdtDocument | null = null
+  crdt = $state.raw<WasmCrdtDocument | null>(null)
   socket: DocumentSocket | null = null
 
   readsById = $state(false)
@@ -300,7 +303,7 @@ function selectedPageFolderKey(id = routingState.selectedId): string | null {
   if (!id) return null
   const summary = documentSummary(id)
   const props = summary?.properties
-  if (!props || props.content_type !== 'page') return null
+  if (props?.content_type !== 'page') return null
   if (typeof props.parent === 'string' && props.parent.trim() !== '') return null
   const folder = typeof props.folder === 'string' ? props.folder.trim() : ''
   return folder === '' ? null : folder
@@ -368,9 +371,8 @@ function validateAndApplyIncomingUpdate(
     }
   }
   try {
-    if (pageDocumentState.collabDoc)
-      Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
     const structural = crdt.mergeTrustedUpdate(update)
+    notifyCrdtExternalChange(crdt, 'remote')
     const tracesChanged = takeAutomationTracesChanged(crdt)
     if (event) {
       if (event.resync) {
@@ -438,7 +440,7 @@ function resetPage(
         if (token === connectToken) syncOpenPagePropertySchemaContext()
       })
     }
-    createCollaboration(state, token, pageSocket)
+    createCollaboration(installedDocument, token, pageSocket)
     refreshSnapshot()
     if (pageDocumentState.crdt) {
       takeAutomationTracesChanged(pageDocumentState.crdt)
@@ -733,7 +735,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       syncOpenPagePropertySchemaContext()
     }
     accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
-    createCollaboration(initial, token, nextSocket)
+    createCollaboration(installedDocument, token, nextSocket)
     pageDocumentState.initialLoaded = true
     loadedToken = token
     for (const early of earlyUpdates.splice(0)) {
@@ -942,7 +944,7 @@ export function writePageBlocksOutcome(
     sendPageUpdate(
       updates.length === 1
         ? (updates[0] as Uint8Array)
-        : Y.mergeUpdates(updates),
+        : mergeUpdatesWasm(updates),
     )
     refreshSnapshot()
     touchSelectedDocument()
@@ -965,8 +967,9 @@ export function sendPageUpdate(update: Uint8Array): void {
   const socket = pageDocumentState.socket
   if (socket) flushSocketCollabUpdates(socket)
   socket?.sendUpdate(update)
-  if (pageDocumentState.collabDoc)
-    Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
+  if (pageDocumentState.crdt) {
+    notifyCrdtExternalChange(pageDocumentState.crdt, 'local')
+  }
   if (!addsNothing(update)) scheduleMentionReconcile(connectToken)
   reportPageAutomations()
 }
@@ -976,10 +979,9 @@ export function sendPageTraceUpdate(update: Uint8Array): void {
   const socket = pageDocumentState.socket
   if (socket) flushSocketCollabUpdates(socket)
   socket?.sendUpdate(update)
-  if (pageDocumentState.collabDoc)
-    Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
-  if (pageDocumentState.crdt)
+  if (pageDocumentState.crdt) {
     takeAutomationTracesChanged(pageDocumentState.crdt)
+  }
   pageDocumentState.tracesVersion += 1
 }
 

@@ -90,7 +90,7 @@ vi.mock('@/lib/app/core/documents.svelte', () => ({
 
 vi.mock('./pageDocument.svelte', () => ({
   pageDocumentState: {
-    collabDoc: null,
+    crdt: null,
   },
 }))
 

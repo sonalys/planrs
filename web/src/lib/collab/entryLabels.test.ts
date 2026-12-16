@@ -1,97 +1,114 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
-import { initWasm } from '@/lib/api/wasm'
 import {
-  addEntryLabel,
-  entryLabelElement,
-  entryLabelReader,
-  LABELS_ROOT,
-  labelDocElement,
-  removeEntryLabels,
-} from './entryLabels.svelte'
-
-function label(id: unknown, doc = true): Y.XmlElement {
-  const element = new Y.XmlElement('label')
-  element.setAttribute('id', id as string)
-  if (doc) element.insert(0, [new Y.XmlElement('doc')])
-  return element
-}
+  initWasm,
+  readLabelRichText,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import { applyRemoteCrdtUpdate } from './crdtBus'
+import { entryLabels } from './entryLabels.svelte'
 
 describe('entry labels in text:labels', () => {
   beforeAll(async () => {
     await initWasm()
   })
 
-  it('finds the first label naming an entry, skipping what is no label', () => {
-    const doc = new Y.Doc()
-    const root = doc.getXmlFragment(LABELS_ROOT)
-    const first = label('e1')
-    root.insert(0, [
-      new Y.XmlText('stray'),
-      new Y.XmlElement('note'),
-      label(''),
-      first,
-      label('e1'),
-    ])
-    expect(entryLabelElement(doc, 'e1')).toBe(first)
-    expect(entryLabelElement(doc, 'e2')).toBeNull()
-    expect(labelDocElement(first)?.nodeName).toBe('doc')
-    expect(labelDocElement(label('e3', false))).toBeNull()
+  it('tracks label existence and notifies listeners only for touched labels', () => {
+    const doc = new WasmCrdtDocument()
+    const labels = entryLabels(doc)
+    expect(labels.hasLabel('e1')).toBe(false)
+
+    const touched: string[] = []
+    const off1 = labels.onLabelChange('e1', () => touched.push('e1'))
+    const off2 = labels.onLabelChange('e2', () => touched.push('e2'))
+
+    const remote = new WasmCrdtDocument()
+    const u1 = remote.writeLabelContent('e1', null, 'Buy milk')
+    applyRemoteCrdtUpdate(doc, u1)
+    expect(labels.hasLabel('e1')).toBe(true)
+    expect(labels.hasLabel('e2')).toBe(false)
+
+    const u2 = remote.writeLabelContent('e2', null, 'Call Ana')
+    applyRemoteCrdtUpdate(doc, u2)
+    expect(labels.hasLabel('e2')).toBe(true)
+
+    const remoteBridge = remote.createLabelBridge('e1')
+    const edit1 = remoteBridge.editText([0, 0], 0, 0, 'Fresh ', '{}', '[]')
+    applyRemoteCrdtUpdate(doc, edit1)
+    expect(touched).toEqual(['e1'])
+
+    const remoteBridge2 = remote.createLabelBridge('e2')
+    const edit2 = remoteBridge2.editText([0, 0], 0, 0, 'Now ', '{}', '[]')
+    applyRemoteCrdtUpdate(doc, edit2)
+    expect(touched).toEqual(['e1', 'e2'])
+
+    remoteBridge.free()
+    remoteBridge2.free()
+
+    off1()
+    off2()
+    labels.dispose()
+    remote.free()
+    doc.free()
   })
 
-  it('removes every label naming the removed entries and nothing else', () => {
-    const doc = new Y.Doc()
-    const root = doc.getXmlFragment(LABELS_ROOT)
-    root.insert(0, [label('e1'), label('e2'), label('e1'), new Y.XmlText('x')])
-    expect(removeEntryLabels(doc, new Set(['e1']))).toBe(2)
-    expect(root.toArray().map((child) => child.toString())).toEqual([
-      '<label id="e2"><doc></doc></label>',
-      'x',
-    ])
-  })
   it("keeps two people's edits of different words of one label", () => {
-    const first = new Y.Doc()
-    const label = new Y.XmlElement('label')
-    label.setAttribute('id', 'e1')
-    const inner = new Y.XmlElement('doc')
-    const paragraph = new Y.XmlElement('p')
-    const run = new Y.XmlText()
-    run.insert(0, 'buy milk today')
-    paragraph.insert(0, [run])
-    inner.insert(0, [paragraph])
-    label.insert(0, [inner])
-    first.getXmlFragment(LABELS_ROOT).insert(0, [label])
-    const second = new Y.Doc()
-    Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
-    const text = (doc: Y.Doc) => {
-      const found = entryLabelElement(doc, 'e1')
-      const held = found ? labelDocElement(found) : null
-      if (!held) throw new Error('the entry has no label')
-      return (held.get(0) as Y.XmlElement).get(0) as Y.XmlText
-    }
-    text(first).insert(0, 'Please ')
-    text(second).insert('buy milk'.length, ' and eggs')
-    Y.applyUpdate(first, Y.encodeStateAsUpdate(second))
-    Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
-    expect(text(first).toString()).toBe('Please buy milk and eggs today')
-    expect(text(second).toString()).toBe(text(first).toString())
+    const first = new WasmCrdtDocument()
+    first.writeLabelContent('e1', null, 'buy milk today')
+
+    const second = new WasmCrdtDocument()
+    second.applyUpdate(first.encodeState())
+
+    const firstBridge = first.createLabelBridge('e1')
+    const secondBridge = second.createLabelBridge('e1')
+    const u1 = firstBridge.editText([0, 0], 0, 0, 'Please ', '{}', '[]')
+    const u2 = secondBridge.editText(
+      [0, 0],
+      'buy milk'.length,
+      0,
+      ' and eggs',
+      '{}',
+      '[]',
+    )
+    first.applyUpdate(u2)
+    second.applyUpdate(u1)
+
+    expect(readLabelRichText(first, 'e1')).toBe(
+      '<rich-text v="1"><p>Please buy milk and eggs today</p></rich-text>',
+    )
+    expect(readLabelRichText(second, 'e1')).toBe(readLabelRichText(first, 'e1'))
+
+    firstBridge.free()
+    secondBridge.free()
+    first.free()
+    second.free()
   })
-  it("reads every entry's label from one pass over the labels root", () => {
-    const doc = new Y.Doc()
-    doc.transact(() => {
-      addEntryLabel(doc, 'e1', 'Buy milk')
-      addEntryLabel(doc, 'e2', 'Call Ana')
-      const second = new Y.XmlElement('label')
-      second.setAttribute('id', 'e1')
-      doc.getXmlFragment(LABELS_ROOT).push([second])
-    })
-    const labelOf = entryLabelReader(doc)
-    expect(['e1', 'e2', 'e3', 'e1'].map(labelOf)).toEqual([
-      'Buy milk',
-      'Call Ana',
-      '',
-      'Buy milk',
-    ])
-    expect(entryLabelReader(new Y.Doc())('e1')).toBe('')
+
+  it('removes labels when the owning entry tree is removed', () => {
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(JSON.stringify([{ id: 'cl1', type: 'checklist' }]))
+    doc.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: 'e1', type: 'entry', label: 'One', checked: false },
+          parent: 'cl1',
+          label: '<rich-text v="1"><p>One</p></rich-text>',
+        },
+        {
+          block: { id: 'e2', type: 'entry', label: 'Two', checked: false },
+          parent: 'cl1',
+          label: '<rich-text v="1"><p>Two</p></rich-text>',
+        },
+      ]),
+    )
+    expect(doc.hasLabel('e1')).toBe(true)
+    expect(doc.hasLabel('e2')).toBe(true)
+
+    doc.removeBlockTrees(JSON.stringify(['e1']))
+    expect(doc.hasLabel('e1')).toBe(false)
+    expect(doc.hasLabel('e2')).toBe(true)
+    expect(readLabelRichText(doc, 'e2')).toBe(
+      '<rich-text v="1"><p>Two</p></rich-text>',
+    )
+    doc.free()
   })
 })

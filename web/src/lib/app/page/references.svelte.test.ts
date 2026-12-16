@@ -1,13 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import type { SocketHandlers } from '@/lib/api/socket'
-import { initWasm } from '@/lib/api/wasm'
-import {
-  listRoot,
-  mapRoot,
-  PAGE_BODY_ROOT,
-  richTextRoot,
-} from '@/lib/collab/pageBody'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import {
   HEADING_NODE,
   PARAGRAPH_NODE,
@@ -179,30 +173,45 @@ afterEach(() => {
     const headingId = newSectionId()
     const textId = newSectionId()
 
-    const yDoc = new Y.Doc()
-    const blocksMap = yDoc.getMap(mapRoot('blocks'))
-    const orderList = yDoc.getArray<string>(listRoot('display-order'))
-    blocksMap.set(headingId, { id: headingId, type: 'heading', level: 2 })
-    blocksMap.set(textId, { id: textId, type: 'text' })
-    orderList.push([headingId, textId])
-    const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    const headingSection = new Y.XmlElement(SECTION_NODE)
-    headingSection.setAttribute('id', headingId)
-    headingSection.setAttribute('kind', 'heading')
-    const headingEl = new Y.XmlElement(HEADING_NODE)
-    headingEl.setAttribute('level', '2')
-    headingEl.insert(0, [new Y.XmlText('Overview')])
-    headingSection.insert(0, [headingEl])
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(
+      JSON.stringify([
+        { id: headingId, type: 'heading', level: 2 },
+        { id: textId, type: 'text' },
+      ]),
+    )
+    doc.writeRootPmDocJson(
+      richTextRoot(PAGE_BODY_ROOT),
+      JSON.stringify({
+        type: 'doc',
+        content: [
+          {
+            type: SECTION_NODE,
+            attrs: { id: headingId, kind: 'heading' },
+            content: [
+              {
+                type: HEADING_NODE,
+                attrs: { level: 2 },
+                content: [{ type: 'text', text: 'Overview' }],
+              },
+            ],
+          },
+          {
+            type: SECTION_NODE,
+            attrs: { id: textId },
+            content: [
+              {
+                type: PARAGRAPH_NODE,
+                content: [{ type: 'text', text: 'Launch timeline notes' }],
+              },
+            ],
+          },
+        ],
+      }),
+    )
 
-    const textSection = new Y.XmlElement(SECTION_NODE)
-    textSection.setAttribute('id', textId)
-    const paragraphEl = new Y.XmlElement(PARAGRAPH_NODE)
-    paragraphEl.insert(0, [new Y.XmlText('Launch timeline notes')])
-    textSection.insert(0, [paragraphEl])
-    body.insert(0, [headingSection, textSection])
-
-    pageStates.set(pageId, Y.encodeStateAsUpdate(yDoc))
-    yDoc.destroy()
+    pageStates.set(pageId, doc.encodeState())
+    doc.free()
 
     documentsState.documentMetadata = {
       ...documentsState.documentMetadata,
@@ -406,22 +415,31 @@ afterEach(() => {
   })
 
   function buildBodyState(sectionId: string, text: string): Uint8Array {
-    const doc = new Y.Doc()
-    const blocksMap = doc.getMap(mapRoot('blocks'))
-    const orderList = doc.getArray<string>(listRoot('display-order'))
-    blocksMap.set(sectionId, { id: sectionId, type: 'heading', level: 2 })
-    orderList.push([sectionId])
-    const body = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    const section = new Y.XmlElement(SECTION_NODE)
-    section.setAttribute('id', sectionId)
-    section.setAttribute('kind', 'heading')
-    const heading = new Y.XmlElement(HEADING_NODE)
-    heading.setAttribute('level', '2')
-    heading.insert(0, [new Y.XmlText(text)])
-    section.insert(0, [heading])
-    body.insert(0, [section])
-    const state = Y.encodeStateAsUpdate(doc)
-    doc.destroy()
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(
+      JSON.stringify([{ id: sectionId, type: 'heading', level: 2 }]),
+    )
+    doc.writeRootPmDocJson(
+      richTextRoot(PAGE_BODY_ROOT),
+      JSON.stringify({
+        type: 'doc',
+        content: [
+          {
+            type: SECTION_NODE,
+            attrs: { id: sectionId, kind: 'heading' },
+            content: [
+              {
+                type: HEADING_NODE,
+                attrs: { level: 2 },
+                content: [{ type: 'text', text }],
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    const state = doc.encodeState()
+    doc.free()
     return state
   }
   it('resolves modern text:body section references from page state without issuing get_section', async () => {
@@ -453,25 +471,34 @@ afterEach(() => {
       sections: ['properties'],
     })
 
-    const remoteDoc = new Y.Doc()
-    const blocksMap = remoteDoc.getMap(mapRoot('blocks'))
-    const orderList = remoteDoc.getArray<string>(listRoot('display-order'))
-    blocksMap.set(sectionId, { id: sectionId, type: 'heading', level: 2 })
-    orderList.push([sectionId])
-    const body = remoteDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    const section = new Y.XmlElement(SECTION_NODE)
-    section.setAttribute('id', sectionId)
-    section.setAttribute('kind', 'heading')
-    const heading = new Y.XmlElement(HEADING_NODE)
-    heading.setAttribute('level', '2')
-    const headingText = new Y.XmlText('Initial heading <ok>')
-    heading.insert(0, [headingText])
-    section.insert(0, [heading])
-    body.insert(0, [section])
+    const remoteDoc = new WasmCrdtDocument()
+    remoteDoc.setPageBlocks(
+      JSON.stringify([{ id: sectionId, type: 'heading', level: 2 }]),
+    )
+    const initialText = 'Initial heading <ok>'
+    remoteDoc.writeRootPmDocJson(
+      richTextRoot(PAGE_BODY_ROOT),
+      JSON.stringify({
+        type: 'doc',
+        content: [
+          {
+            type: SECTION_NODE,
+            attrs: { id: sectionId, kind: 'heading' },
+            content: [
+              {
+                type: HEADING_NODE,
+                attrs: { level: 2 },
+                content: [{ type: 'text', text: initialText }],
+              },
+            ],
+          },
+        ],
+      }),
+    )
 
     const sectionHandlers = handlersOf.get(sectionTargetId)
     expect(sectionHandlers).toBeDefined()
-    sectionHandlers?.onInitial?.(Y.encodeStateAsUpdate(remoteDoc))
+    sectionHandlers?.onInitial?.(remoteDoc.encodeState())
 
     handlersOf.get(titleTargetId)?.onSectionEvent?.({
       type: 'section_event',
@@ -492,12 +519,18 @@ afterEach(() => {
         referenceValueKey(titleTargetId, null, 'title')
       ],
     ).toBe('Q1 Plan <ok>')
-    let captured: Uint8Array | null = null
-    remoteDoc.on('update', (bytes: Uint8Array) => {
-      captured = bytes
-    })
-    headingText.insert(headingText.length, ' updated')
-    if (!captured) throw new Error('CRDT update not captured')
+    const bridge = remoteDoc.createEditorBridge(
+      richTextRoot(PAGE_BODY_ROOT),
+      false,
+    )
+    const captured = bridge.editText(
+      [0, 0, 0],
+      initialText.length,
+      0,
+      ' updated',
+      '{}',
+      '[]',
+    )
     sectionHandlers?.onUpdate?.(captured, null)
 
     expect(
@@ -505,7 +538,8 @@ afterEach(() => {
         referenceValueKey(sectionTargetId, sectionId)
       ],
     ).toBe('Initial heading <ok> updated')
-    remoteDoc.destroy()
+    bridge.free()
+    remoteDoc.free()
   })
   it('hydrates unknown reference targets on demand (DR-0011) and redacts server-refused targets', () => {
     const unknownTarget = newDocumentId()
@@ -555,35 +589,61 @@ afterEach(() => {
     accessOverrides.canRead = (id) => id !== secretId && id !== offlineId
     accessOverrides.offlineUnavailable = (id) => id === offlineId
 
-    const yDoc = new Y.Doc()
-    const blocksMap = yDoc.getMap(mapRoot('blocks'))
-    const orderList = yDoc.getArray<string>(listRoot('display-order'))
-    blocksMap.set(deniedBlockId, { id: deniedBlockId, type: 'text' })
-    blocksMap.set(offlineBlockId, { id: offlineBlockId, type: 'text' })
-    orderList.push([deniedBlockId, offlineBlockId])
-    const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-
-    const deniedSection = new Y.XmlElement(SECTION_NODE)
-    deniedSection.setAttribute('id', deniedBlockId)
-    const deniedP = new Y.XmlElement(PARAGRAPH_NODE)
-    const deniedRef = new Y.XmlElement(REF_NODE)
-    deniedRef.setAttribute(REF_DOC_ATTR, secretId)
-    deniedRef.setAttribute('label', 'Top Secret Salary Sheet')
-    deniedP.insert(0, [new Y.XmlText('See '), deniedRef])
-    deniedSection.insert(0, [deniedP])
-
-    const offlineSection = new Y.XmlElement(SECTION_NODE)
-    offlineSection.setAttribute('id', offlineBlockId)
-    const offlineP = new Y.XmlElement(PARAGRAPH_NODE)
-    const offlineRef = new Y.XmlElement(REF_NODE)
-    offlineRef.setAttribute(REF_DOC_ATTR, offlineId)
-    offlineRef.setAttribute('label', 'Remote Spec')
-    offlineP.insert(0, [new Y.XmlText('Read '), offlineRef])
-    offlineSection.insert(0, [offlineP])
-
-    body.insert(0, [deniedSection, offlineSection])
-    const state = Y.encodeStateAsUpdate(yDoc)
-    yDoc.destroy()
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(
+      JSON.stringify([
+        { id: deniedBlockId, type: 'text' },
+        { id: offlineBlockId, type: 'text' },
+      ]),
+    )
+    doc.writeRootPmDocJson(
+      richTextRoot(PAGE_BODY_ROOT),
+      JSON.stringify({
+        type: 'doc',
+        content: [
+          {
+            type: SECTION_NODE,
+            attrs: { id: deniedBlockId },
+            content: [
+              {
+                type: PARAGRAPH_NODE,
+                content: [
+                  { type: 'text', text: 'See ' },
+                  {
+                    type: REF_NODE,
+                    attrs: {
+                      [REF_DOC_ATTR]: secretId,
+                      label: 'Top Secret Salary Sheet',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: SECTION_NODE,
+            attrs: { id: offlineBlockId },
+            content: [
+              {
+                type: PARAGRAPH_NODE,
+                content: [
+                  { type: 'text', text: 'Read ' },
+                  {
+                    type: REF_NODE,
+                    attrs: {
+                      [REF_DOC_ATTR]: offlineId,
+                      label: 'Remote Spec',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    const state = doc.encodeState()
+    doc.free()
     pageStates.set(outerId, state)
     const target = await loadReferenceTarget(outerId)
     expect(target.sections).toEqual([

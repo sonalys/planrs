@@ -7,10 +7,9 @@ import {
   readBlocksInside,
   readLabelRichText,
   recordAutomationTrace,
+  setBlockFields,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import * as Y from 'yjs'
-import { pageBlockRoots } from './pageBlocks'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 import { planDeepClone } from './deepClone'
 import {
@@ -473,64 +472,82 @@ describe('planDeepClone with arbitrary values', () => {
   const texts = [row, object, namedList, pointed, 'shaped-canvas', 'table']
 
   function storable(value: unknown): unknown {
-    if (typeof value !== 'object' || value === null || Array.isArray(value))
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return 0
+      if (Number.isInteger(value) && !Number.isSafeInteger(value)) return 0
       return value
+    }
+    if (Array.isArray(value)) return value.map(storable)
+    if (typeof value !== 'object' || value === null) return value
     return Object.fromEntries(
-      Object.entries(value).filter(([key]) => key !== 'constructor'),
+      Object.entries(value)
+        .filter(([key]) => key !== 'constructor')
+        .map(([key, entry]) => [key, storable(entry)]),
     )
   }
 
   function arbitraryPage(next: () => unknown): Uint8Array {
-    const doc = new Y.Doc()
-    const { blocks, order, parents, fields } = pageBlockRoots(doc)
-    doc.transact(() => {
-      const top: Array<Record<string, unknown> & { id: string }> = [
-        { id: 'text', type: 'text', value: next() },
-        { id: 'heading', type: 'heading', value: next(), level: next() },
-        { id: 'table', type: 'table', table: next() },
+    const safeNext = () => storable(next())
+    const doc = new WasmCrdtDocument()
+    const top: Array<Record<string, unknown> & { id: string }> = [
+      { id: 'text', type: 'text', value: safeNext() },
+      { id: 'heading', type: 'heading', value: safeNext(), level: safeNext() },
+      { id: 'table', type: 'table', table: safeNext() },
+      {
+        id: 'shaped-table',
+        type: 'table',
+        table: {
+          columns: [{ id: 'c1', name: safeNext(), type: safeNext() }, safeNext()],
+          rows: [{ $ref: row }, safeNext(), { $ref: safeNext() }],
+          cells: { [`${row}|c1`]: safeNext(), other: safeNext() },
+        },
+      },
+      { id: 'canvas', type: 'canvas', canvas: safeNext() },
+      {
+        id: 'shaped-canvas',
+        type: 'canvas',
+        canvas: { objects: [{ $ref: object }, safeNext()], height: safeNext() },
+      },
+      { id: 'list', type: 'checklist' },
+      { id: 'named', type: 'checklist', checklist: { $ref: namedList } },
+      { id: 'odd-list', type: 'checklist', checklist: safeNext() },
+      { id: 'view', type: 'view', view: safeNext() },
+      { id: 'image', type: 'image', image: safeNext() },
+      { id: 'link', type: 'link', link: safeNext() },
+      { id: 'other', type: safeNext(), table: safeNext(), canvas: safeNext() },
+    ]
+    doc.setPageBlocks(JSON.stringify(top))
+    doc.addBlocks(
+      JSON.stringify([
+        ...['e1', 'e2', 'e3'].map((entry) => ({
+          block: { id: entry, type: 'entry', page: safeNext() },
+          parent: 'list',
+        })),
         {
-          id: 'shaped-table',
-          type: 'table',
-          table: {
-            columns: [{ id: 'c1', name: next(), type: next() }, next()],
-            rows: [{ $ref: row }, next(), { $ref: next() }],
-            cells: { [`${row}|c1`]: next(), other: next() },
+          block: {
+            id: 'e4',
+            type: 'entry',
+            page: { $ref: pointed, label: safeNext(), done: safeNext() },
           },
+          parent: 'list',
         },
-        { id: 'canvas', type: 'canvas', canvas: next() },
         {
-          id: 'shaped-canvas',
-          type: 'canvas',
-          canvas: { objects: [{ $ref: object }, next()], height: next() },
+          block: { id: 'x1', type: safeNext(), checked: safeNext() },
+          parent: 'list',
         },
-        { id: 'list', type: 'checklist' },
-        { id: 'named', type: 'checklist', checklist: { $ref: namedList } },
-        { id: 'odd-list', type: 'checklist', checklist: next() },
-        { id: 'view', type: 'view', view: next() },
-        { id: 'image', type: 'image', image: next() },
-        { id: 'link', type: 'link', link: next() },
-        { id: 'other', type: next(), table: next(), canvas: next() },
-      ]
-      for (const block of top) {
-        blocks.set(block.id, block)
-        order.push([block.id])
-      }
-      for (const entry of ['e1', 'e2', 'e3']) {
-        blocks.set(entry, { id: entry, type: 'entry', page: next() })
-        parents.set(entry, 'list')
-        for (const field of ['checked', 'label', 'indent', 'custom'])
-          fields.set(`${entry}|${field}`, storable(next()))
-      }
-      blocks.set('e4', {
-        id: 'e4',
-        type: 'entry',
-        page: { $ref: pointed, label: next(), done: next() },
+      ]),
+    )
+    for (const entry of ['e1', 'e2', 'e3']) {
+      setBlockFields(doc, entry, {
+        checked: safeNext(),
+        label: safeNext(),
+        indent: safeNext(),
+        custom: safeNext(),
       })
-      parents.set('e4', 'list')
-      blocks.set('x1', { id: 'x1', type: next(), checked: next() })
-      parents.set('x1', 'list')
-    })
-    return Y.encodeStateAsUpdate(doc)
+    }
+    const state = doc.encodeState()
+    doc.free()
+    return state
   }
 
   function arbitraryDocument(

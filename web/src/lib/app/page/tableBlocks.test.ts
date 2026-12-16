@@ -1,7 +1,6 @@
 import { flushSync } from 'svelte'
 import type { SvelteMap } from 'svelte/reactivity'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
 import {
   initWasm,
@@ -10,8 +9,7 @@ import {
   readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import { shownBlocksInsideBlock } from '@/lib/collab/blocksInside'
-import { REMOTE_ORIGIN, shownPageBlocks } from '@/lib/collab/pageBlocks'
+import { onCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import {
   pageSectionsFromClipboard,
   parsePageClipboard,
@@ -45,7 +43,7 @@ vi.mock('@/lib/api/replicas', async (importOriginal) => ({
 }))
 
 const viewedPages = vi.hoisted(() => ({
-  docs: new Map<DocumentId, Y.Doc>(),
+  docs: new Map<DocumentId, WasmCrdtDocument>(),
   revisions: null as SvelteMap<DocumentId, number> | null,
 }))
 
@@ -62,15 +60,15 @@ vi.mock('./viewSources.svelte', async () => {
       const doc = viewedPages.docs.get(pageId)
       if (!doc) return null
       return (
-        (shownPageBlocks(doc).find((block) => block.id === blockId) as
-          | PageSectionEntry
-          | undefined) ?? null
+        ((parseSnapshot(doc).blocks ?? []).find(
+          (block) => block.id === blockId,
+        ) as PageSectionEntry | undefined) ?? null
       )
     },
     viewSourceBlocksInside: (pageId: DocumentId, blockId: string) => {
       revisions.get(pageId)
       const doc = viewedPages.docs.get(pageId)
-      return doc ? shownBlocksInsideBlock(doc, blockId) : []
+      return doc ? readBlocksInside(doc, blockId) : []
     },
   }
 })
@@ -125,21 +123,14 @@ function open(copy: Copy): void {
   routingState.selectedId = page
   pageDocumentState.crdt = copy.document
   pageDocumentState.socket = copy.socket
-  pageDocumentState.collabDoc = null
   refreshSnapshot()
 }
 
-function attachCollabDoc(copy: Copy): Y.Doc {
-  const doc = new Y.Doc()
-  Y.applyUpdate(doc, copy.document.encodeState(), REMOTE_ORIGIN)
-  doc.on('update', (update: Uint8Array, origin: unknown) => {
-    if (origin === REMOTE_ORIGIN) return
-    copy.document.mergeTrustedUpdate(update)
+function attachLocalForwarder(copy: Copy): () => void {
+  return onCrdtLocalUpdate(copy.document, (update) => {
     copy.socket.sendUpdate(update)
     refreshSnapshot()
   })
-  pageDocumentState.collabDoc = doc
-  return doc
 }
 
 function secondCopy(copy: Copy): Copy {
@@ -212,10 +203,10 @@ function tablePage(options?: {
 function syncViewedDoc(pageId: DocumentId, source: WasmCrdtDocument): void {
   let doc = viewedPages.docs.get(pageId)
   if (!doc) {
-    doc = new Y.Doc()
+    doc = new WasmCrdtDocument()
     viewedPages.docs.set(pageId, doc)
   }
-  Y.applyUpdate(doc, source.encodeState(), REMOTE_ORIGIN)
+  doc.applyUpdate(source.encodeState())
   viewedPages.revisions?.set(
     pageId,
     (viewedPages.revisions.get(pageId) ?? 0) + 1,
@@ -457,7 +448,7 @@ describe('local tables stored as page blocks', () => {
       JSON.stringify({ id: introId, type: 'text', value: '<p>Intro</p>' }),
     )
     refreshSnapshot()
-    const collab = attachCollabDoc(copy)
+    const stopForward = attachLocalForwarder(copy)
     const peer = secondCopy(copy)
     const peerTextId = newSectionId()
     const peerUpdate = peer.document.insertPageBlock(
@@ -474,10 +465,10 @@ describe('local tables stored as page blocks', () => {
     expect(readBlocksInside(copy.document, tableId)).toEqual([])
 
     copy.document.applyUpdate(peerUpdate)
-    Y.applyUpdate(collab, peerUpdate, REMOTE_ORIGIN)
     refreshSnapshot()
 
     await stepPageHistory('undo')
+    stopForward()
     expect(
       (parseSnapshot(copy.document).blocks ?? []).map((block) => block.id),
     ).toEqual([introId, tableId, peerTextId])

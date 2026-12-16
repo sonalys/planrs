@@ -7,20 +7,10 @@ import {
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import {
-  absolutePositionToRelativePosition,
-  relativePositionToAbsolutePosition,
-  ySyncPluginKey,
-} from '@tiptap/y-tiptap'
-import type * as Y from 'yjs'
-import {
-  insertPageBlock,
-  insertPageBlocks,
-  type NewPageBlock,
-  pageBlockIndex,
-  pageBlockRoots,
-  removePageBlock,
-  repairPageBlocks,
-} from '@/lib/collab/pageBlocks'
+  applyEditorPageBlockOps,
+  type EditorBlockOp,
+} from '@/lib/collab/crdtBus'
+import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { newSectionId } from '@/lib/models/ids'
 import { type LinkCardLayout, loneLink } from '@/lib/models/page/link'
 import type { MentionUser } from '@/lib/models/workspace/users'
@@ -90,6 +80,11 @@ import {
   serializeFlowSections,
   sliceWithinSection,
 } from './virtualSections'
+import {
+  decodePmPositionRelative,
+  encodePmPositionRelative,
+  yrsEditorSyncPluginKey,
+} from './yrsEditorBinding'
 
 export function isValidLinkInput(value: string): boolean {
   const trimmed = value.trim()
@@ -227,25 +222,17 @@ export function emptyTextSection(doc: ProseMirrorNode, id: string): boolean {
 
 interface BlockPlace {
   section: string
-  at: Y.RelativePosition | null
+  at: Uint8Array | null
 }
 
 function blockPlaceAt(view: EditorView, position: number): BlockPlace | null {
   const section = sectionIdAt(view.state.doc, position)
   if (!section) return null
-  const ystate = ySyncPluginKey.getState(view.state)
-  if (!ystate?.binding) return { section, at: null }
-  try {
-    return {
-      section,
-      at: absolutePositionToRelativePosition(
-        position,
-        ystate.type,
-        ystate.binding.mapping,
-      ),
-    }
-  } catch {
-    return { section, at: null }
+  const syncState = yrsEditorSyncPluginKey.getState(view.state)
+  if (!syncState) return { section, at: null }
+  return {
+    section,
+    at: encodePmPositionRelative(view.state.doc, syncState.bridge, position),
   }
 }
 
@@ -253,21 +240,15 @@ function resolveBlockPlace(
   view: EditorView,
   place: BlockPlace,
 ): { section: string; at: number | null } {
-  const ystate = ySyncPluginKey.getState(view.state)
-  if (!place.at || !ystate?.binding) {
+  const syncState = yrsEditorSyncPluginKey.getState(view.state)
+  if (!place.at || !syncState) {
     return { section: place.section, at: null }
   }
-  let position: number | null = null
-  try {
-    position = relativePositionToAbsolutePosition(
-      ystate.doc,
-      ystate.type,
-      place.at,
-      ystate.binding.mapping,
-    )
-  } catch {
-    position = null
-  }
+  const position = decodePmPositionRelative(
+    view.state.doc,
+    syncState.bridge,
+    place.at,
+  )
   if (position === null || position > view.state.doc.content.size) {
     return { section: place.section, at: null }
   }
@@ -492,7 +473,7 @@ export function createEditorClipboardController(
         : []),
     ]
     const sectionFrom = resolved.before(1)
-    page.manager.stopCapturing()
+    page.bridge.stopCapturing()
     const transaction = view.state.tr
       .setMeta(flowStructureUpdate, true)
       .replaceWith(sectionFrom, resolved.after(1), nodes)
@@ -506,32 +487,33 @@ export function createEditorClipboardController(
           (entry) => entry.id === tailId,
         )
       : undefined
-    page.doc.transact(() => {
-      const roots = pageBlockRoots(page.doc)
-      const held = pageBlockIndex(roots, sectionId)
-      if (!keep && held >= 0) removePageBlock(roots, sectionId)
-      const added: object[] = [
-        {
-          id: blockId,
-          type: 'link',
-          link: layout === 'stacked' ? { href, layout } : { href },
-        },
-      ]
-      if (tailSection) {
-        added.push({
-          id: tailSection.id,
-          type: 'text',
-          value: tailSection.value,
-        })
-      }
-      insertPageBlocks(
-        roots,
-        added,
-        held < 0 ? roots.order.length : keep ? held + 1 : held,
-      )
-      repairPageBlocks(roots)
-    }, ySyncPluginKey)
-    page.manager.stopCapturing()
+    const added: object[] = [
+      {
+        id: blockId,
+        type: 'link',
+        link: layout === 'stacked' ? { href, layout } : { href },
+      },
+    ]
+    if (tailSection) {
+      added.push({
+        id: tailSection.id,
+        type: 'text',
+        value: tailSection.value,
+      })
+    }
+    const hasAnchor = page.doc.block(sectionId) !== 'null'
+    const ops: EditorBlockOp[] = [
+      {
+        op: 'insertBlocks',
+        blocks: added,
+        ...(hasAnchor ? (keep ? { after: sectionId } : { before: sectionId }) : {}),
+      },
+    ]
+    if (!keep && hasAnchor) {
+      ops.push({ op: 'removeTrees', ids: [sectionId] })
+    }
+    applyEditorPageBlockOps(page.doc, ops, true)
+    page.bridge.stopCapturing()
     if (!tailSection) focusBlockEndOnceShown(blockId)
     return { id: blockId, replaced: keep ? null : sectionId }
   }
@@ -549,14 +531,13 @@ export function createEditorClipboardController(
     const linkType = schema.marks[LINK_MARK]
     const range = sectionRange(view.state.doc, id)
     if (!range?.atom || !flowSection || !paragraph || !linkType) return false
-    const roots = pageBlockRoots(page.doc)
-    if (pageBlockIndex(roots, id) < 0) return false
+    if (page.doc.block(id) === 'null') return false
     const sectionId = newSectionId()
     const section = flowSection.create(
       { id: sectionId, kind: 'text' },
       paragraph.create(null, schema.text(href, [linkType.create({ href })])),
     )
-    page.manager.stopCapturing()
+    page.bridge.stopCapturing()
     const transaction = view.state.tr
       .setMeta(flowStructureUpdate, true)
       .replaceWith(range.from, range.to, section)
@@ -568,17 +549,19 @@ export function createEditorClipboardController(
       serializeFlowSections(view.state.doc).find(
         (entry) => entry.id === sectionId,
       )?.value ?? ''
-    page.doc.transact(() => {
-      const held = pageBlockIndex(roots, id)
-      if (held >= 0) removePageBlock(roots, id)
-      insertPageBlock(
-        roots,
-        { id: sectionId, type: 'text', value },
-        held >= 0 ? held : roots.order.length,
-      )
-      repairPageBlocks(roots)
-    }, ySyncPluginKey)
-    page.manager.stopCapturing()
+    applyEditorPageBlockOps(
+      page.doc,
+      [
+        {
+          op: 'insertBlocks',
+          blocks: [{ id: sectionId, type: 'text', value }],
+          before: id,
+        },
+        { op: 'removeTrees', ids: [id] },
+      ],
+      true,
+    )
+    page.bridge.stopCapturing()
     view.focus()
     return true
   }

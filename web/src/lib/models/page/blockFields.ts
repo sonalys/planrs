@@ -73,37 +73,7 @@ export const APP_BLOCK_KEYS = [
   'recurring',
 ] as const
 
-export const CANVAS_HEIGHT_FIELD = 'height'
-
-export const MAP_DISPLAY_FIELD_NAMES = MAP_DISPLAY_FIELDS
-
-export const CANVAS_OBJECT_FIELDS = [
-  'shape',
-  'x',
-  'y',
-  'width',
-  'height',
-  'text',
-  'fill',
-  'stroke',
-  'text_color',
-  'font_size',
-  'stroke_width',
-  'stroke_style',
-  'arrow_style',
-  'corner',
-  'text_align',
-  'text_valign',
-  'scale',
-  'block',
-  'title',
-  'group',
-  'start',
-  'end',
-  'start_anchor',
-  'end_anchor',
-  'points',
-] as const
+const CANVAS_HEIGHT_FIELD = 'height'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -210,7 +180,7 @@ export function normalizePageBlock(raw: unknown): PageSectionEntry | null {
   }
   if (block.type === 'map') {
     const display = readMapDisplayFields(raw)
-    for (const key of MAP_DISPLAY_FIELD_NAMES) {
+    for (const key of MAP_DISPLAY_FIELDS) {
       if (!(key in raw)) continue
       const normalized = display[key]
       if (normalized === undefined) delete block[key]

@@ -1,7 +1,8 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
+import { WasmCrdtDocument } from '@/lib/api/wasm'
 import { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
+import { disposeCrdtChannel } from '@/lib/collab/crdtBus'
 import {
   SELECTION_FIELD,
   type AwarenessSelectionReport,
@@ -46,7 +47,7 @@ function publish(awareness: Awareness): void {
 }
 
 function renderCollaborativeEditor() {
-  const doc = new Y.Doc()
+  const doc = new WasmCrdtDocument()
   const awareness = new Awareness(doc)
   const result = render(RichTextEditor, {
     value: '',
@@ -75,7 +76,9 @@ function renderCollaborativeEditor() {
     awareness,
     cleanup: () => {
       result.unmount()
-      doc.destroy()
+      awareness.destroy()
+      disposeCrdtChannel(doc)
+      doc.free()
     },
   }
 }

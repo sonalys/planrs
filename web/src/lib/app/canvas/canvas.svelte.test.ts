@@ -151,7 +151,6 @@ function openCanvasPage(): OpenCanvas {
   const sent: Uint8Array[] = []
   routingState.selectedId = pageId
   pageDocumentState.crdt = crdt
-  pageDocumentState.collabDoc = null
   pageDocumentState.socket = {
     sendUpdate: (update: Uint8Array) => sent.push(update),
   } as unknown as DocumentSocket
@@ -267,7 +266,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  pageDocumentState.collabDoc = null
   pageDocumentState.crdt = null
   pageDocumentState.socket = null
   documentsState.documents = []

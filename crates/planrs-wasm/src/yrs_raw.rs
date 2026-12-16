@@ -1,6 +1,6 @@
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, OffsetKind, Options, ReadTxn, StateVector, Transact, Update};
+use yrs::{Any, Doc, Map, OffsetKind, Options, ReadTxn, StateVector, Transact, Update};
 
 pub fn merge_updates_packed(packed: &[u8]) -> Result<Vec<u8>, String> {
     if packed.len() < 4 {
@@ -92,6 +92,22 @@ impl RawYrsDoc {
     pub fn has_missing_updates(&self) -> bool {
         self.doc.transact().has_missing_updates()
     }
+
+    pub fn set_map_json(
+        &mut self,
+        root_name: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<Vec<u8>, String> {
+        let value = Any::from_json(value_json).map_err(|error| error.to_string())?;
+        let map = self.doc.get_or_insert_map(root_name);
+        let before = self.doc.transact().state_vector();
+        {
+            let mut txn = self.doc.transact_mut();
+            map.insert(&mut txn, key, value);
+        }
+        Ok(self.doc.transact().encode_state_as_update_v1(&before))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -159,6 +175,18 @@ pub mod wasm {
         #[must_use]
         pub fn has_missing_updates(&self) -> bool {
             self.inner.has_missing_updates()
+        }
+
+        #[wasm_bindgen(js_name = setMapJson)]
+        pub fn set_map_json(
+            &mut self,
+            root_name: &str,
+            key: &str,
+            value_json: &str,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.inner
+                .set_map_json(root_name, key, value_json)
+                .map_err(js_error)
         }
     }
 }

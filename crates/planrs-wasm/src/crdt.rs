@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use planrs_crdt::{
-    AutomationRun, CrdtDocument, LocalChanges, MAX_AUTOMATIONS, NewBlock, PAGES_BY_ID,
-    ReferenceNeed, SetSection,
+    AutomationRun, CrdtDocument, EditorBlockOp, LocalChanges, MAX_AUTOMATIONS, NewBlock,
+    PAGES_BY_ID, ReferenceNeed, SetSection,
 };
 use wasm_bindgen::prelude::*;
 
@@ -259,6 +259,48 @@ impl WasmCrdtDocument {
         Ok(())
     }
 
+    #[wasm_bindgen(getter, js_name = clientID)]
+    #[must_use]
+    pub fn client_id(&self) -> f64 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "client ids fit within JS safe integer range"
+        )]
+        {
+            self.document.client_id() as f64
+        }
+    }
+
+    #[wasm_bindgen(js_name = takeStructureChanged)]
+    #[must_use]
+    pub fn take_structure_changed(&self) -> bool {
+        self.document.take_structure_changed()
+    }
+
+    #[wasm_bindgen(js_name = commitLocalBridgeEdit)]
+    pub fn commit_local_bridge_edit(&mut self) -> Result<Vec<u8>, JsValue> {
+        self.document.clear_recorded_updates();
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = applyEditorBlockOps)]
+    pub fn apply_editor_block_ops(
+        &mut self,
+        ops_json: &str,
+        as_editor_origin: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        let ops: Vec<EditorBlockOp> = serde_json::from_str(ops_json).map_err(js_error)?;
+        let origin = as_editor_origin.then_some(crate::editor_bridge::EDITOR_LOCAL_ORIGIN);
+        let changed = self
+            .document
+            .apply_editor_block_ops(&ops, origin)
+            .map_err(js_error)?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        self.take_update()
+    }
+
     #[wasm_bindgen(js_name = hasBodyContent)]
     #[must_use]
     pub fn has_body_content(&self) -> bool {
@@ -275,11 +317,206 @@ impl WasmCrdtDocument {
     pub fn create_editor_bridge(
         &self,
         root_name: &str,
+        include_page_blocks: Option<bool>,
     ) -> Result<crate::editor_bridge::wasm::WasmEditorBridge, JsValue> {
         Ok(crate::editor_bridge::wasm::WasmEditorBridge::from_doc(
             self.document.yrs_doc().clone(),
             root_name,
+            include_page_blocks.unwrap_or(false),
         ))
+    }
+
+    #[wasm_bindgen(js_name = createLabelBridge)]
+    pub fn create_label_bridge(
+        &self,
+        label_id: &str,
+    ) -> Result<crate::editor_bridge::wasm::WasmEditorBridge, JsValue> {
+        crate::editor_bridge::wasm::WasmEditorBridge::for_label(
+            self.document.yrs_doc().clone(),
+            label_id,
+        )
+        .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = createLabelsWatcher)]
+    #[must_use]
+    pub fn create_labels_watcher(&self) -> crate::editor_bridge::wasm::WasmLabelsWatcher {
+        crate::editor_bridge::wasm::WasmLabelsWatcher::from_doc(self.document.yrs_doc())
+    }
+
+    #[wasm_bindgen(js_name = hasLabel)]
+    #[must_use]
+    pub fn has_label(&self, label_id: &str) -> bool {
+        crate::editor_bridge::has_label(self.document.yrs_doc(), label_id)
+    }
+
+    #[wasm_bindgen(js_name = ensureLabel)]
+    pub fn ensure_label(&mut self, label_id: &str) -> Result<Vec<u8>, JsValue> {
+        if !crate::editor_bridge::ensure_label_in_doc(self.document.yrs_doc(), label_id) {
+            return Ok(Vec::new());
+        }
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = writeLabelPmDocJson)]
+    pub fn write_label_pm_doc_json(
+        &mut self,
+        label_id: &str,
+        doc_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        crate::editor_bridge::write_label_pm_doc_json(self.document.yrs_doc(), label_id, doc_json)
+            .map_err(js_error)?;
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = writeLabelContent)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen passes optional strings by value"
+    )]
+    pub fn write_label_content(
+        &mut self,
+        label_id: &str,
+        rich_text: Option<String>,
+        plain: Option<String>,
+    ) -> Result<Vec<u8>, JsValue> {
+        crate::editor_bridge::write_label_content(
+            self.document.yrs_doc(),
+            label_id,
+            rich_text.as_deref(),
+            plain.as_deref(),
+        )
+        .map_err(js_error)?;
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = labelPmDocJson)]
+    pub fn label_pm_doc_json(&self, label_id: &str) -> Result<String, JsValue> {
+        crate::editor_bridge::label_pm_doc_json(self.document.yrs_doc(), label_id).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = labelRawXmlTreeJson)]
+    pub fn label_raw_xml_tree_json(&self, label_id: &str) -> Result<String, JsValue> {
+        crate::editor_bridge::label_raw_xml_tree_json(self.document.yrs_doc(), label_id)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = encodeLabelRelativePosition)]
+    pub fn encode_label_relative_position(
+        &self,
+        label_id: &str,
+        path: &[u32],
+        offset_utf16: u32,
+        assoc: i8,
+    ) -> Result<Vec<u8>, JsValue> {
+        crate::editor_bridge::encode_label_relative_position(
+            self.document.yrs_doc(),
+            label_id,
+            path,
+            offset_utf16,
+            assoc,
+        )
+        .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = decodeLabelRelativePosition)]
+    pub fn decode_label_relative_position(
+        &self,
+        label_id: &str,
+        encoded: &[u8],
+    ) -> Result<String, JsValue> {
+        crate::editor_bridge::decode_label_relative_position(
+            self.document.yrs_doc(),
+            label_id,
+            encoded,
+        )
+        .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = rootHasContent)]
+    #[must_use]
+    pub fn root_has_content(&self, root_name: &str) -> bool {
+        crate::editor_bridge::root_has_content(self.document.yrs_doc(), root_name)
+    }
+
+    #[wasm_bindgen(js_name = rootHasText)]
+    #[must_use]
+    pub fn root_has_text(&self, root_name: &str) -> bool {
+        crate::editor_bridge::root_has_text(self.document.yrs_doc(), root_name)
+    }
+
+    #[wasm_bindgen(js_name = rootPmDocJson)]
+    pub fn root_pm_doc_json(&self, root_name: &str) -> Result<String, JsValue> {
+        crate::editor_bridge::root_pm_doc_json(self.document.yrs_doc(), root_name).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = rootRawXmlTreeJson)]
+    pub fn root_raw_xml_tree_json(&self, root_name: &str) -> Result<String, JsValue> {
+        crate::editor_bridge::root_raw_xml_tree_json(self.document.yrs_doc(), root_name)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = writeRootPmDocJson)]
+    pub fn write_root_pm_doc_json(
+        &mut self,
+        root_name: &str,
+        doc_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        crate::editor_bridge::write_root_pm_doc_json(self.document.yrs_doc(), root_name, doc_json)
+            .map_err(js_error)?;
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = isSectionSeeded)]
+    #[must_use]
+    pub fn is_section_seeded(&self, section_key: &str) -> bool {
+        crate::editor_bridge::is_section_seeded(self.document.yrs_doc(), section_key)
+    }
+
+    #[wasm_bindgen(js_name = setSectionSeeded)]
+    pub fn set_section_seeded(
+        &mut self,
+        section_key: &str,
+        value: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        crate::editor_bridge::set_section_seeded(self.document.yrs_doc(), section_key, value);
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = claimSeedToken)]
+    pub fn claim_seed_token(&mut self, section_key: &str, token: &str) -> Result<Vec<u8>, JsValue> {
+        if !crate::editor_bridge::claim_seed_token(self.document.yrs_doc(), section_key, token) {
+            return Ok(Vec::new());
+        }
+        self.take_update()
+    }
+
+    #[wasm_bindgen(js_name = seedTokenMatches)]
+    #[must_use]
+    pub fn seed_token_matches(&self, section_key: &str, token: &str) -> bool {
+        crate::editor_bridge::seed_token_matches(self.document.yrs_doc(), section_key, token)
+    }
+
+    #[wasm_bindgen(js_name = seedRootIfEmpty)]
+    pub fn seed_root_if_empty(
+        &mut self,
+        root_name: &str,
+        section_key: &str,
+        doc_json: &str,
+        flow: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        let seeded = crate::editor_bridge::seed_root_if_empty(
+            self.document.yrs_doc(),
+            root_name,
+            section_key,
+            doc_json,
+            flow,
+        )
+        .map_err(js_error)?;
+        if !seeded {
+            return Ok(Vec::new());
+        }
+        self.take_update()
     }
     #[wasm_bindgen(js_name = readsPropertiesById)]
     #[must_use]

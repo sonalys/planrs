@@ -1,31 +1,32 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { tick } from 'svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
-import { LABELS_ROOT, labelDocElement } from '@/lib/collab/entryLabels.svelte'
-import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
-import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
+import {
+  applyRemoteCrdtUpdate,
+  disposeCrdtChannel,
+  onCrdtLocalUpdate,
+} from '@/lib/collab/crdtBus'
 import RichTextEditor from './RichTextEditor.svelte'
 
 const user = { name: 'Alice', color: '#ff0000' }
 
-function labelled(text: string): { doc: Y.Doc; label: Y.XmlElement } {
-  const source = new Y.Doc()
-  const run = new Y.XmlText()
-  run.insert(0, text)
-  const paragraph = new Y.XmlElement(PARAGRAPH_NODE)
-  paragraph.insert(0, [run])
-  const inner = new Y.XmlElement('doc')
-  inner.insert(0, [paragraph])
-  const element = new Y.XmlElement('label')
-  element.setAttribute('id', 'e1')
-  element.insert(0, [inner])
-  source.getXmlFragment(LABELS_ROOT).insert(0, [element])
-  const doc = new Y.Doc()
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(source), REMOTE_ORIGIN)
-  const label = doc.getXmlFragment(LABELS_ROOT).get(0) as Y.XmlElement
-  return { doc, label }
+function labelled(text: string): WasmCrdtDocument {
+  const source = new WasmCrdtDocument()
+  source.setPageBlocks(JSON.stringify([{ id: 'list', type: 'checklist' }]))
+  source.addBlocks(
+    JSON.stringify([
+      {
+        block: { id: 'e1', type: 'entry', label: text, checked: false },
+        parent: 'list',
+      },
+    ]),
+  )
+  const doc = new WasmCrdtDocument()
+  doc.loadSnapshot(source.encodeState())
+  source.free()
+  return doc
 }
 
 function enter(init: KeyboardEventInit, keyCode?: number): KeyboardEvent {
@@ -42,6 +43,8 @@ function enter(init: KeyboardEventInit, keyCode?: number): KeyboardEvent {
 }
 
 describe('a label editor (DR-0068 5d-2)', () => {
+  beforeAll(() => initWasm())
+
   it('leaves an Enter that confirms an IME composition alone, and takes a plain one', async () => {
     const onEnter = vi.fn(() => 'keep' as const)
     render(RichTextEditor, {
@@ -63,9 +66,7 @@ describe('a label editor (DR-0068 5d-2)', () => {
   })
 
   it('takes nothing once its label is removed, not even a change of whether it is editable', async () => {
-    const { doc, label } = labelled('Buy milk')
-    const fragment = labelDocElement(label)
-    if (!fragment) throw new Error('the label holds a doc')
+    const doc = labelled('Buy milk')
     const onchange = vi.fn()
     const props = {
       value: '',
@@ -77,22 +78,22 @@ describe('a label editor (DR-0068 5d-2)', () => {
         section: 'checklist:e1',
         awareness: new Awareness(doc),
         user,
-        fragment,
+        labelId: 'e1',
       },
       onchange,
     }
-    const { rerender } = render(RichTextEditor, props)
+    const { rerender, unmount } = render(RichTextEditor, props)
     const editor = await screen.findByRole('textbox', { name: 'Item label' })
     await waitFor(() => expect(editor).toHaveTextContent('Buy milk'))
     const own: Uint8Array[] = []
-    doc.on('update', (update: Uint8Array, origin: unknown) => {
-      if (origin !== REMOTE_ORIGIN) own.push(update)
+    onCrdtLocalUpdate(doc, (update) => {
+      own.push(update)
     })
-    const peer = new Y.Doc()
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc))
-    const before = Y.encodeStateVector(peer)
-    peer.getXmlFragment(LABELS_ROOT).delete(0, 1)
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, before), REMOTE_ORIGIN)
+    const peer = new WasmCrdtDocument()
+    peer.loadSnapshot(doc.encodeState())
+    const removal = peer.removeBlockTrees(JSON.stringify(['e1']))
+    peer.free()
+    applyRemoteCrdtUpdate(doc, removal)
     onchange.mockClear()
 
     await rerender({ ...props, readOnly: true })
@@ -100,5 +101,8 @@ describe('a label editor (DR-0068 5d-2)', () => {
     expect(editor).toHaveAttribute('contenteditable', 'true')
     expect(onchange).not.toHaveBeenCalled()
     expect(own).toEqual([])
+    unmount()
+    disposeCrdtChannel(doc)
+    doc.free()
   })
 })

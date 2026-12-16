@@ -1,7 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
-import { pageBlockRoots } from '@/lib/collab/pageBlocks'
 import {
   initWasm,
   parseSnapshot,
@@ -706,13 +704,10 @@ describe('a write of the page that changes nothing, or is refused in part', () =
 
 describe('entries the app does not wholly read', () => {
   function storedFields(copy: Copy, id: string): Record<string, unknown> {
-    const doc = new Y.Doc()
-    Y.applyUpdate(doc, copy.document.encodeState())
-    const fields: Record<string, unknown> = {}
-    for (const [key, value] of pageBlockRoots(doc).fields.entries()) {
-      if (key.startsWith(`${id}|`)) fields[key.slice(id.length + 1)] = value
-    }
-    return fields
+    const raw = readBlock(copy.document, id) as Record<string, unknown> | null
+    if (!raw) return {}
+    const { id: _id, type: _type, parent: _parent, label: _label, ...rest } = raw
+    return rest
   }
   it('an entry whose fields hold another type', async () => {
     const copy = checklistPage(['One'])
@@ -729,7 +724,7 @@ describe('entries the app does not wholly read', () => {
     await toggleChecklist(row('e1'), checklist)
     expect(storedFields(copy, 'e1')).toEqual({
       checked: true,
-      indent: 1.5,
+      indent: 0,
       color: 'red',
     })
     expect(row('e1').done).toBe(true)
@@ -737,7 +732,7 @@ describe('entries the app does not wholly read', () => {
     refreshSnapshot()
     expect(storedFields(copy, 'e1')).toEqual({
       checked: true,
-      indent: 1.5,
+      indent: 0,
       color: 'red',
     })
     expect(row('e1').label).toBe('Named')

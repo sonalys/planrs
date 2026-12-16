@@ -1,13 +1,12 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import type * as Y from 'yjs'
-  import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+  import type { WasmCrdtDocument } from '@/lib/api/wasm'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import type ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { loadRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
-  import { sectionContent } from '@/lib/editor/sectionContent'
+  import { sectionContentFromCrdt } from '@/lib/editor/sectionContent'
   import type { PageReference } from '@/lib/models/page/references'
   import type {
     SectionCommand,
@@ -53,7 +52,7 @@
     ) => void
     sectionDrafts: Draft<Record<string, string>>
     headingDrafts: Draft<Record<string, string>>
-    collabDoc: Y.Doc | null
+    collabDoc: WasmCrdtDocument | null
     editorSectionCommands: readonly SectionCommand[]
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>
     applyTextSectionCommand: (
@@ -139,10 +138,7 @@
 
 {#if section.type === 'heading'}
   {@const collabSection = collabDoc
-    ? sectionContent(
-        collabDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
-        section.id,
-      )
+    ? sectionContentFromCrdt(collabDoc, section.id)
     : null}
   {@const headingLevel = section.level ?? 2}
   {@const headingValue =
@@ -311,10 +307,7 @@
         {:then RichTextEditor}
           {@const collabSection =
             collabDoc && !sectionDrafts.value[section.id]
-              ? sectionContent(
-                  collabDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
-                  section.id,
-                )
+              ? sectionContentFromCrdt(collabDoc, section.id)
               : null}
           <RichTextEditor
             value={sectionDrafts.value[section.id] ??

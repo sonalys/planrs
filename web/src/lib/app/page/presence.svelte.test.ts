@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
 import {
   FLOW_POINTER_FIELD,
   FLOW_SELECTION_FIELD,
@@ -76,13 +75,11 @@ describe('restoreFocusKey for a contents entry', () => {
 })
 
 describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
-  let doc: Y.Doc | null = null
   let awareness: Awareness | null = null
 
   beforeEach(() => {
     resetFlowAwarenessTimers()
-    doc = new Y.Doc()
-    awareness = new Awareness(doc)
+    awareness = new Awareness({ clientID: 1 })
     pageDocumentState.collabAwareness = awareness
   })
 
@@ -93,9 +90,7 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
     pageDocumentState.remoteFlowSelections = {}
     pageDocumentState.remoteFlowViews = {}
     awareness?.destroy()
-    doc?.destroy()
     awareness = null
-    doc = null
   })
 
   it('publishes throttled pointer and view, immediate selection, and scopes cleanup per automation', () => {

@@ -1906,4 +1906,317 @@ impl CrdtDocument {
         self.check_blocks(txn)?;
         self.check_fields(txn)
     }
+    fn shown_top_level_ids<T: ReadTxn>(&self, txn: &T) -> Vec<String> {
+        let ShownBlocks { blocks, parents } = self.shown_blocks(txn);
+        blocks
+            .iter()
+            .filter_map(|(_, block)| page_block_id(block))
+            .filter(|id| !parents.contains_key(*id))
+            .map(str::to_owned)
+            .collect()
+    }
+    fn repair_order_in(&self, txn: &mut yrs::TransactionMut<'_>) {
+        let order = self.stored_block_order(txn);
+        let mut seen = std::collections::HashSet::with_capacity(order.len());
+        let mut stale: Vec<u32> = Vec::new();
+        for (place, id) in (0u32..).zip(&order) {
+            let valid = !id.is_empty()
+                && seen.insert(id.as_str())
+                && self.page_blocks.get(txn, id).is_some();
+            if !valid {
+                stale.push(place);
+            }
+        }
+        if !stale.is_empty() {
+            self.remove_order_places(txn, &stale);
+        }
+    }
+    fn move_top_blocks_in(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        ids: &[String],
+        before: Option<&str>,
+    ) -> bool {
+        let ShownBlocks { blocks, .. } = self.shown_blocks(txn);
+        let shown: std::collections::HashSet<&str> = blocks
+            .iter()
+            .filter_map(|(_, block)| page_block_id(block))
+            .collect();
+        let moving: Vec<&String> = ids
+            .iter()
+            .filter(|id| shown.contains(id.as_str()))
+            .collect();
+        if moving.is_empty() {
+            return false;
+        }
+        for id in &moving {
+            self.write_parent(txn, id, None);
+        }
+        let before = before.filter(|target| !moving.iter().any(|id| id.as_str() == *target));
+        let order = self.stored_block_order(txn);
+        let target = before
+            .filter(|target| shown.contains(target))
+            .and_then(|target| order.iter().position(|other| other == target))
+            .unwrap_or(order.len());
+        let moved: std::collections::HashSet<&str> = moving.iter().map(|id| id.as_str()).collect();
+        let places: Vec<usize> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| moved.contains(other.as_str()))
+            .map(|(place, _)| place)
+            .collect();
+        let in_place = places.len() == moving.len()
+            && places.last().is_none_or(|last| last + 1 == target)
+            && places.windows(2).all(|pair| pair[0] + 1 == pair[1])
+            && places
+                .iter()
+                .zip(&moving)
+                .all(|(place, id)| &order[*place] == *id);
+        if in_place {
+            return false;
+        }
+        let removed_before = places.iter().filter(|place| **place < target).count();
+        for place in places.iter().rev() {
+            self.page_block_order
+                .remove(txn, u32::try_from(*place).unwrap_or(u32::MAX));
+        }
+        let place = u32::try_from(target - removed_before).unwrap_or(u32::MAX);
+        self.page_block_order
+            .insert_range(txn, place, moving.iter().map(|id| id.as_str()));
+        true
+    }
+    pub fn apply_editor_block_ops(
+        &mut self,
+        ops: &[EditorBlockOp],
+        origin: Option<&[u8]>,
+    ) -> Result<bool, CrdtError> {
+        if ops.is_empty() {
+            return Ok(false);
+        }
+        let mut txn = match origin {
+            Some(bytes) => self.doc.transact_mut_with(bytes),
+            None => self.doc.transact_mut(),
+        };
+        let mut changed = false;
+        for op in ops {
+            match op {
+                EditorBlockOp::RemoveTrees { ids } => {
+                    if !ids.is_empty() {
+                        let doomed = self.with_insides(&txn, ids);
+                        if self.remove_in(&mut txn, &doomed) > 0 {
+                            changed = true;
+                        }
+                    }
+                }
+                EditorBlockOp::InsertBlocks {
+                    blocks,
+                    before,
+                    after,
+                    index,
+                } => {
+                    if blocks.is_empty() {
+                        continue;
+                    }
+                    let top_ids = self.shown_top_level_ids(&txn);
+                    let target_before = if let Some(b) = before {
+                        if !top_ids.iter().any(|id| id == b) {
+                            continue;
+                        }
+                        Some(b.clone())
+                    } else if let Some(a) = after {
+                        let Some(pos) = top_ids.iter().position(|id| id == a) else {
+                            continue;
+                        };
+                        top_ids.get(pos + 1).cloned()
+                    } else if let Some(idx) = index {
+                        top_ids.get(*idx).cloned()
+                    } else {
+                        None
+                    };
+                    for raw in blocks {
+                        let write = Self::stored_page_block(raw)?;
+                        let id = write.id.clone();
+                        self.write_parent(&mut txn, &id, None);
+                        self.write_block(&mut txn, write, target_before.as_deref())
+                            .map_err(|_| {
+                                CrdtError::InvalidSnapshot(
+                                    "an entry's label could not be written".into(),
+                                )
+                            })?;
+                        changed = true;
+                    }
+                }
+                EditorBlockOp::AddInside { items } => {
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let mut shown: std::collections::HashSet<String> = self
+                        .shown_blocks(&txn)
+                        .blocks
+                        .iter()
+                        .filter_map(|(_, block)| page_block_id(block))
+                        .map(str::to_owned)
+                        .collect();
+                    for item in items {
+                        let mut write = Self::stored_page_block(&item.block)?;
+                        write.label = item.label.as_deref().map(parsed_label).transpose()?;
+                        let parent = item.parent.as_deref();
+                        if parent == Some(write.id.as_str())
+                            || parent.is_some_and(|p| !shown.contains(p))
+                        {
+                            continue;
+                        }
+                        let id = write.id.clone();
+                        self.write_parent(&mut txn, &id, parent);
+                        self.write_block(&mut txn, write, item.before.as_deref())
+                            .map_err(|_| {
+                                CrdtError::InvalidSnapshot(
+                                    "an entry's label could not be written".into(),
+                                )
+                            })?;
+                        shown.insert(id);
+                        changed = true;
+                    }
+                }
+                EditorBlockOp::SetBlock { block, previous } => {
+                    let Some(id) = page_block_id(block).map(str::to_owned) else {
+                        return Err(CrdtError::InvalidSnapshot(
+                            "a page block needs an id".into(),
+                        ));
+                    };
+                    let Some(existing) = self.shown_block_record(&txn, &id) else {
+                        continue;
+                    };
+                    let effective = if let Some(prev_obj) =
+                        previous.as_ref().and_then(Value::as_object)
+                        && let Some(next_obj) = block.as_object()
+                    {
+                        let mut merged = existing.as_object().cloned().unwrap_or_default();
+                        merged.insert("id".to_owned(), Value::String(id));
+                        let keys: std::collections::BTreeSet<&str> = next_obj
+                            .keys()
+                            .chain(prev_obj.keys())
+                            .map(String::as_str)
+                            .collect();
+                        for key in keys {
+                            if key == "id" {
+                                continue;
+                            }
+                            let next_val = next_obj.get(key);
+                            let prev_val = prev_obj.get(key);
+                            if next_val == prev_val {
+                                continue;
+                            }
+                            match next_val {
+                                Some(v) => {
+                                    merged.insert(key.to_owned(), v.clone());
+                                }
+                                None => {
+                                    merged.remove(key);
+                                }
+                            }
+                        }
+                        Value::Object(merged)
+                    } else {
+                        block.clone()
+                    };
+                    let write = Self::stored_page_block(&effective)?;
+                    self.write_block(&mut txn, write, None).map_err(|_| {
+                        CrdtError::InvalidSnapshot("an entry's label could not be written".into())
+                    })?;
+                    changed = true;
+                }
+                EditorBlockOp::MoveBlocksAfter { ids, after } => {
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    let top_ids = self.shown_top_level_ids(&txn);
+                    let moved_set: std::collections::HashSet<&str> =
+                        ids.iter().map(String::as_str).collect();
+                    let target_before = match after.as_deref() {
+                        None => top_ids
+                            .iter()
+                            .find(|id| !moved_set.contains(id.as_str()))
+                            .cloned(),
+                        Some(anchor) => {
+                            top_ids.iter().position(|id| id == anchor).and_then(|pos| {
+                                top_ids
+                                    .iter()
+                                    .skip(pos + 1)
+                                    .find(|id| !moved_set.contains(id.as_str()))
+                                    .cloned()
+                            })
+                        }
+                    };
+                    if self.move_top_blocks_in(&mut txn, ids, target_before.as_deref()) {
+                        changed = true;
+                    }
+                }
+                EditorBlockOp::MoveBlocksBefore { ids, before } => {
+                    if !ids.is_empty() && self.move_top_blocks_in(&mut txn, ids, before.as_deref())
+                    {
+                        changed = true;
+                    }
+                }
+                EditorBlockOp::MoveBlockToIndex { id, index } => {
+                    let top_ids = self.shown_top_level_ids(&txn);
+                    if !top_ids.iter().any(|item| item == id) {
+                        continue;
+                    }
+                    let remaining: Vec<&str> = top_ids
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|item| *item != id.as_str())
+                        .collect();
+                    let target_before = remaining.get(*index).copied();
+                    if self.move_top_blocks_in(&mut txn, std::slice::from_ref(id), target_before) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.repair_order_in(&mut txn);
+        }
+        Ok(changed)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum EditorBlockOp {
+    RemoveTrees {
+        ids: Vec<String>,
+    },
+    InsertBlocks {
+        blocks: Vec<Value>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    AddInside {
+        items: Vec<NewBlock>,
+    },
+    SetBlock {
+        block: Value,
+        #[serde(default)]
+        previous: Option<Value>,
+    },
+    MoveBlocksAfter {
+        ids: Vec<String>,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    MoveBlocksBefore {
+        ids: Vec<String>,
+        #[serde(default)]
+        before: Option<String>,
+    },
+    MoveBlockToIndex {
+        id: String,
+        index: usize,
+    },
 }

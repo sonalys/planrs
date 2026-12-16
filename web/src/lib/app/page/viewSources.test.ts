@@ -1,15 +1,9 @@
-import { getSchema } from '@tiptap/core'
-import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { initWasm } from '@/lib/api/wasm'
-import * as Y from 'yjs'
 import {
-  addPageBlocks,
-  insertPageBlocks,
-  pageBlockRoots,
-  removePageBlock,
-  setPageBlocks,
-} from '@/lib/collab/pageBlocks'
+  initWasm,
+  mergeUpdatesWasm,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import {
   type DocumentId,
@@ -23,11 +17,6 @@ import {
   viewSourceSectionContent,
   viewSourceState,
 } from './viewSources.svelte'
-import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
-import {
-  addEntryLabel,
-  removeEntryLabels,
-} from '@/lib/collab/entryLabels.svelte'
 
 const fake = vi.hoisted(() => {
   interface Handlers {
@@ -108,10 +97,6 @@ vi.mock('@/lib/app/core/access.svelte', () => ({
   canReadReference: () => fake.state.readable,
 }))
 
-const schema = getSchema(
-  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
-)
-
 const objectA = newCanvasObjectId()
 const objectB = newCanvasObjectId()
 const objectC = newCanvasObjectId()
@@ -127,25 +112,20 @@ function paragraph(...runs: Array<{ text: string; bold?: boolean }>) {
   }
 }
 
-function sourcePage(): Y.Doc {
-  const doc = new Y.Doc()
-  doc.transact(() => {
-    setPageBlocks(pageBlockRoots(doc), [
+function sourcePage(): WasmCrdtDocument {
+  const doc = new WasmCrdtDocument()
+  doc.setPageBlocks(
+    JSON.stringify([
       { id: 'intro', type: 'text', value: '<p>Stale</p>' },
       { id: 'untyped', value: 'not a block' },
       { id: 'title', type: 'heading', level: 1, value: 'Old' },
       { id: 'notes', type: 'text', value: '' },
-      {
-        id: 'board',
-        type: 'canvas',
-      },
-      {
-        id: 'tasks',
-        type: 'checklist',
-        checklist: { $ref: objectC },
-      },
-    ])
-    addPageBlocks(pageBlockRoots(doc), [
+      { id: 'board', type: 'canvas' },
+      { id: 'tasks', type: 'checklist', checklist: { $ref: objectC } },
+    ]),
+  )
+  doc.addBlocks(
+    JSON.stringify([
       {
         block: {
           id: objectA,
@@ -162,52 +142,52 @@ function sourcePage(): Y.Doc {
         },
         parent: 'board',
       },
-    ])
-    prosemirrorJSONToYXmlFragment(
-      schema,
-      {
-        type: 'doc',
-        content: [
-          {
-            type: 'section',
-            attrs: { id: 'intro', kind: 'text' },
-            content: [paragraph({ text: 'Intro' })],
-          },
-          {
-            type: 'section',
-            attrs: { id: 'title', kind: 'heading' },
-            content: [
-              {
-                type: 'h',
-                attrs: { level: 2 },
-                content: [{ type: 'text', text: 'Plan' }],
-              },
-            ],
-          },
-          {
-            type: 'section',
-            attrs: { id: 'notes', kind: 'text' },
-            content: [
-              paragraph({ text: 'Hello ' }, { text: 'world', bold: true }),
-            ],
-          },
-          { type: 'widget', attrs: { id: 'board', kind: 'canvas' } },
-          { type: 'widget', attrs: { id: 'tasks', kind: 'checklist' } },
-        ],
-      },
-      doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
-    )
-  })
+    ]),
+  )
+  doc.writeRootPmDocJson(
+    richTextRoot(PAGE_BODY_ROOT),
+    JSON.stringify({
+      type: 'doc',
+      content: [
+        {
+          type: 'section',
+          attrs: { id: 'intro', kind: 'text' },
+          content: [paragraph({ text: 'Intro' })],
+        },
+        {
+          type: 'section',
+          attrs: { id: 'title', kind: 'heading' },
+          content: [
+            {
+              type: 'h',
+              attrs: { level: 2 },
+              content: [{ type: 'text', text: 'Plan' }],
+            },
+          ],
+        },
+        {
+          type: 'section',
+          attrs: { id: 'notes', kind: 'text' },
+          content: [
+            paragraph({ text: 'Hello ' }, { text: 'world', bold: true }),
+          ],
+        },
+        { type: 'widget', attrs: { id: 'board', kind: 'canvas' } },
+        { type: 'widget', attrs: { id: 'tasks', kind: 'checklist' } },
+      ],
+    }),
+  )
   return doc
 }
 
-function addBlocksAtTop(doc: Y.Doc, blocks: object[]): void {
-  const roots = pageBlockRoots(doc)
-  insertPageBlocks(roots, blocks, roots.order.length)
+function addBlocksAtTop(doc: WasmCrdtDocument, blocks: object[]): Uint8Array {
+  return doc.addBlocks(
+    JSON.stringify(blocks.map((block) => ({ block, parent: null }))),
+  )
 }
 
 function addEntries(
-  doc: Y.Doc,
+  doc: WasmCrdtDocument,
   parent: string,
   entries: Array<{
     id: string
@@ -216,33 +196,34 @@ function addEntries(
     indent?: number
     page?: object
   }>,
-): void {
-  const roots = pageBlockRoots(doc)
-  for (const { id, page, label, ...fields } of entries) {
-    roots.blocks.set(id, { id, type: 'entry', ...(page ? { page } : {}) })
-    roots.parents.set(id, parent)
-    roots.order.push([id])
-    for (const [name, value] of Object.entries(fields)) {
-      roots.fields.set(`${id}|${name}`, value)
-    }
-    if (label !== undefined) addEntryLabel(doc, id, label)
-  }
+): Uint8Array {
+  return doc.addBlocks(
+    JSON.stringify(
+      entries.map(({ id, page, label, ...fields }) => ({
+        block: {
+          id,
+          type: 'entry',
+          ...(page ? { page } : {}),
+          ...(label !== undefined ? { label } : {}),
+          ...fields,
+        },
+        parent,
+      })),
+    ),
+  )
 }
 
-function changes(doc: Y.Doc, change: () => void): Uint8Array {
-  const updates: Uint8Array[] = []
-  const record = (update: Uint8Array) => updates.push(update)
-  doc.on('update', record)
-  doc.transact(change)
-  doc.off('update', record)
-  return Y.mergeUpdates(updates)
-}
-
-function firstRun(doc: Y.Doc, index: number): Y.XmlText {
-  const section = doc
-    .getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    .get(index) as Y.XmlElement
-  return (section.get(0) as Y.XmlElement).get(0) as Y.XmlText
+function editSectionRun(
+  doc: WasmCrdtDocument,
+  sectionIndex: number,
+  offset: number,
+  insert: string,
+): Uint8Array {
+  const bridge = doc.createEditorBridge(richTextRoot(PAGE_BODY_ROOT), false)
+  const update = bridge.editText([sectionIndex, 0, 0], offset, 0, insert, '{}', '[]')
+  doc.commitLocalBridgeEdit()
+  bridge.free()
+  return update
 }
 
 function onlySocket() {
@@ -254,14 +235,14 @@ function onlySocket() {
 
 function loaded(source = sourcePage()): {
   page: DocumentId
-  source: Y.Doc
+  source: WasmCrdtDocument
   socket: InstanceType<typeof fake.FakeSocket>
   release: () => void
 } {
   const page = newDocumentId()
   const release = retainViewSource(page)
   const socket = onlySocket()
-  socket.handlers.onInitial?.(Y.encodeStateAsUpdate(source))
+  socket.handlers.onInitial?.(source.encodeState())
   return { page, source, socket, release }
 }
 
@@ -285,7 +266,7 @@ describe('view sources', () => {
       blocks: [],
     })
 
-    socket.handlers.onInitial?.(Y.encodeStateAsUpdate(sourcePage()))
+    socket.handlers.onInitial?.(sourcePage().encodeState())
 
     const state = viewSourceState(page)
     expect(state?.status).toBe('ready')
@@ -350,9 +331,7 @@ describe('view sources', () => {
 
   it('shows a canvas with its height field and child object blocks live', () => {
     const source = sourcePage()
-    source.transact(() => {
-      pageBlockRoots(source).fields.set('board|height', 480)
-    })
+    source.setBlockFields('board', JSON.stringify({ height: 480 }))
     const { page, socket, release } = loaded(source)
     expect(viewSourceBlock(page, 'board')?.height).toBe(480)
     expect(
@@ -360,20 +339,21 @@ describe('view sources', () => {
     ).toEqual([objectA, objectB])
 
     socket.handlers.onUpdate?.(
-      changes(source, () => {
-        const roots = pageBlockRoots(source)
-        removePageBlock(roots, objectB)
-        addPageBlocks(roots, [
-          {
-            block: {
-              id: objectC,
-              type: 'canvas_object',
-              shape: { type: 'string', value: 'diamond' },
+      mergeUpdatesWasm([
+        source.removeBlock(objectB),
+        source.addBlocks(
+          JSON.stringify([
+            {
+              block: {
+                id: objectC,
+                type: 'canvas_object',
+                shape: { type: 'string', value: 'diamond' },
+              },
+              parent: 'board',
             },
-            parent: 'board',
-          },
-        ])
-      }),
+          ]),
+        ),
+      ]),
       null,
     )
     expect(viewSourceBlock(page, 'board')?.height).toBe(480)
@@ -389,10 +369,7 @@ describe('view sources', () => {
     const intro = viewSourceSectionContent(page, 'intro')
     expect(viewSourceSectionContent(page, 'intro')).toBe(intro)
 
-    socket.handlers.onUpdate?.(
-      changes(source, () => firstRun(source, 2).insert(0, 'Big ')),
-      null,
-    )
+    socket.handlers.onUpdate?.(editSectionRun(source, 2, 0, 'Big '), null)
 
     const after = viewSourceState(page)
     expect(after).toBe(before)
@@ -412,10 +389,10 @@ describe('view sources', () => {
     })
 
     socket.handlers.onUpdate?.(
-      changes(source, () => {
-        firstRun(source, 1).insert(4, ' ahead')
-        removePageBlock(pageBlockRoots(source), 'intro')
-      }),
+      mergeUpdatesWasm([
+        editSectionRun(source, 1, 4, ' ahead'),
+        source.removeBlock('intro'),
+      ]),
       null,
     )
     expect(viewSourceSectionContent(page, 'title')).toEqual({
@@ -440,7 +417,7 @@ describe('view sources', () => {
     const first = retainViewSource(page)
     const second = retainViewSource(page)
     const socket = onlySocket()
-    socket.handlers.onInitial?.(Y.encodeStateAsUpdate(sourcePage()))
+    socket.handlers.onInitial?.(sourcePage().encodeState())
 
     first()
     first()
@@ -451,7 +428,7 @@ describe('view sources', () => {
     expect(socket.closed).toBe(true)
     expect(viewSourceState(page)).toBeNull()
     expect(viewSourceSectionContent(page, 'notes')).toBeNull()
-    socket.handlers.onInitial?.(Y.encodeStateAsUpdate(sourcePage()))
+    socket.handlers.onInitial?.(sourcePage().encodeState())
     expect(viewSourceState(page)).toBeNull()
 
     const again = retainViewSource(page)
@@ -462,10 +439,7 @@ describe('view sources', () => {
   it('writes nothing to its source', () => {
     const { page, source, socket, release } = loaded()
     expect(socket.handlers.canWrite?.()).toBe(false)
-    socket.handlers.onUpdate?.(
-      changes(source, () => firstRun(source, 0).insert(0, 'New ')),
-      null,
-    )
+    socket.handlers.onUpdate?.(editSectionRun(source, 0, 0, 'New '), null)
     viewSourceSectionContent(page, 'intro')
     viewSourceSectionContent(page, 'title')
     release()
@@ -486,7 +460,7 @@ describe('view sources', () => {
     fake.state.readable = true
     const next = retainViewSource(page)
     const socket = onlySocket()
-    socket.handlers.onInitial?.(Y.encodeStateAsUpdate(sourcePage()))
+    socket.handlers.onInitial?.(sourcePage().encodeState())
     expect(viewSourceState(page)?.status).toBe('ready')
     release()
     next()
@@ -525,14 +499,12 @@ describe('view sources', () => {
   it('reads a checklist’s entries from the page, in order, with tick and label', () => {
     const source = sourcePage()
     const pointed = newDocumentId()
-    source.transact(() => {
-      addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
-      addEntries(source, 'list', [
-        { id: 'e1', checked: true, label: '<p>Buy milk</p>' },
-        { id: 'e2', label: 'Call Ana', indent: 1 },
-        { id: 'e3', page: { $ref: pointed, label: 'title', done: 'done' } },
-      ])
-    })
+    addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
+    addEntries(source, 'list', [
+      { id: 'e1', checked: true, label: 'Buy milk' },
+      { id: 'e2', label: 'Call Ana', indent: 1 },
+      { id: 'e3', page: { $ref: pointed, label: 'title', done: 'done' } },
+    ])
     const { page, release } = loaded(source)
 
     expect(viewSourceBlock(page, 'list')).toEqual({
@@ -545,7 +517,7 @@ describe('view sources', () => {
         id: 'e1',
         type: 'entry',
         checked: true,
-        label: '<p>Buy milk</p>',
+        label: 'Buy milk',
         indent: 0,
         parent: 'list',
       },
@@ -573,10 +545,8 @@ describe('view sources', () => {
   })
   it("reads the entries' labels again once the core is loaded", async () => {
     const source = sourcePage()
-    source.transact(() => {
-      addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
-      addEntries(source, 'list', [{ id: 'e1', label: 'Buy milk' }])
-    })
+    addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
+    addEntries(source, 'list', [{ id: 'e1', label: 'Buy milk' }])
     wasmGate.hold()
     try {
       const { page, release } = loaded(source)
@@ -596,29 +566,26 @@ describe('view sources', () => {
 
   it('shows a change to the entries without a reload, and wakes only what reads them', () => {
     const source = sourcePage()
-    source.transact(() => {
-      addBlocksAtTop(source, [
-        { id: 'list', type: 'checklist' },
-        { id: 'more', type: 'checklist' },
-      ])
-      addEntries(source, 'list', [
-        { id: 'e1', label: 'One' },
-        { id: 'e2', label: 'Two' },
-      ])
-      addEntries(source, 'more', [{ id: 'm1', label: 'Other' }])
-    })
+    addBlocksAtTop(source, [
+      { id: 'list', type: 'checklist' },
+      { id: 'more', type: 'checklist' },
+    ])
+    addEntries(source, 'list', [
+      { id: 'e1', label: 'One' },
+      { id: 'e2', label: 'Two' },
+    ])
+    addEntries(source, 'more', [{ id: 'm1', label: 'Other' }])
     const { page, socket, release } = loaded(source)
     const state = viewSourceState(page)
     const before = viewSourceBlocksInside(page, 'list')
     const more = viewSourceBlocksInside(page, 'more')
     expect(viewSourceBlocksInside(page, 'list')).toBe(before)
-    const fields = pageBlockRoots(source).fields
+
     socket.handlers.onUpdate?.(
-      changes(source, () => {
-        fields.set('e2|checked', true)
-        removeEntryLabels(source, new Set(['e2']))
-        addEntryLabel(source, 'e2', 'Two, done')
-      }),
+      mergeUpdatesWasm([
+        source.setBlockFields('e2', JSON.stringify({ checked: true })),
+        source.writeLabelContent('e2', null, 'Two, done'),
+      ]),
       null,
     )
     const ticked = viewSourceBlocksInside(page, 'list')
@@ -632,14 +599,13 @@ describe('view sources', () => {
     expect(ticked[0]).toBe(before[0])
     expect(viewSourceBlocksInside(page, 'more')).toBe(more)
     expect(viewSourceState(page)).toBe(state)
-    const roots = pageBlockRoots(source)
+
     socket.handlers.onUpdate?.(
-      changes(source, () => {
-        addEntries(source, 'list', [{ id: 'e3', label: 'Three' }])
-        roots.order.delete(roots.order.toArray().indexOf('e1'), 1)
-        roots.order.push(['e1'])
-        removePageBlock(roots, 'e2')
-      }),
+      mergeUpdatesWasm([
+        addEntries(source, 'list', [{ id: 'e3', label: 'Three' }]),
+        source.moveBlock('e1', null),
+        source.removeBlock('e2'),
+      ]),
       null,
     )
     expect(viewSourceBlocksInside(page, 'list').map(({ id }) => id)).toEqual([
@@ -648,15 +614,9 @@ describe('view sources', () => {
     ])
     expect(viewSourceBlocksInside(page, 'list')[1]).toBe(before[0])
     const entries = viewSourceBlocksInside(page, 'list')
-    socket.handlers.onUpdate?.(
-      changes(source, () => firstRun(source, 0).insert(0, 'New ')),
-      null,
-    )
+    socket.handlers.onUpdate?.(editSectionRun(source, 0, 0, 'New '), null)
     expect(viewSourceBlocksInside(page, 'list')).toBe(entries)
-    socket.handlers.onUpdate?.(
-      changes(source, () => removePageBlock(roots, 'list')),
-      null,
-    )
+    socket.handlers.onUpdate?.(source.removeBlock('list'), null)
     expect(viewSourceBlocksInside(page, 'list')).toEqual([])
     expect(viewSourceBlocksInside(page, 'more')).toBe(more)
     release()
@@ -664,10 +624,8 @@ describe('view sources', () => {
 
   it('forgets the entries when the page can no longer be read', () => {
     const source = sourcePage()
-    source.transact(() => {
-      addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
-      addEntries(source, 'list', [{ id: 'e1', label: 'One' }])
-    })
+    addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
+    addEntries(source, 'list', [{ id: 'e1', label: 'One' }])
     const { page, socket, release } = loaded(source)
     expect(viewSourceBlocksInside(page, 'list')).toHaveLength(1)
     socket.handlers.onError?.('forbidden')
@@ -687,7 +645,7 @@ describe('view sources', () => {
     })
     expect(socket.closed).toBe(false)
 
-    socket.handlers.onInitial?.(Y.encodeStateAsUpdate(sourcePage()))
+    socket.handlers.onInitial?.(sourcePage().encodeState())
     expect(viewSourceState(page)?.status).toBe('ready')
     release()
   })

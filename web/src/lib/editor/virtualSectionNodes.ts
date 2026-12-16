@@ -1,5 +1,5 @@
 import { mergeAttributes, Node } from '@tiptap/core'
-import { isChangeOrigin } from '@tiptap/extension-collaboration'
+import { isWasmChangeOrigin } from './yrsEditorBinding'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { nonEmptyString, OFFERED_HEADING_LEVELS } from './formatConstraints'
@@ -330,7 +330,7 @@ export function createFlowSectionNode<Context>(
           key,
           filterTransaction: (transaction) => {
             if (!transaction.docChanged) return true
-            if (isChangeOrigin(transaction)) return true
+            if (isWasmChangeOrigin(transaction)) return true
             const uiEvent = transaction.getMeta('uiEvent')
             if (this.options.context) {
               if (transaction.getMeta(flowStructureUpdate)) return true

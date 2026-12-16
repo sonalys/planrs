@@ -55,7 +55,6 @@ function openReplica(replica: Replica): void {
   routingState.selectedId = pageId
   pageDocumentState.crdt = replica.document
   pageDocumentState.socket = replica.socket
-  pageDocumentState.collabDoc = null
   refreshSnapshot()
 }
 

@@ -5,18 +5,19 @@
     getMarkRange,
     type JSONContent,
   } from "@tiptap/core";
-  import Collaboration from "@tiptap/extension-collaboration";
   import Placeholder from "@tiptap/extension-placeholder";
   import { GapCursor } from "@tiptap/pm/gapcursor";
   import { redoDepth, undoDepth } from "@tiptap/pm/history";
-  import type { ResolvedPos, Schema } from "@tiptap/pm/model";
+  import type { ResolvedPos } from "@tiptap/pm/model";
   import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
-  import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
   import { flushSync, untrack } from "svelte";
-  import * as Y from "yjs";
-  import { holdLabelsInPageHistory } from "@/lib/collab/entryLabels.svelte";
-  import { type NewPageBlock, pageBlockTypes } from "@/lib/collab/pageBlocks";
-  import { mapRoot, richTextRoot } from "@/lib/collab/pageBody";
+  import type { WasmEditorBridge } from "@/lib/api/wasm";
+  import {
+    onCrdtExternalChange,
+    registerFlowUndoBridge,
+  } from "@/lib/collab/crdtBus";
+  import type { NewPageBlock } from "@/lib/collab/pageBlocks";
+  import { richTextRoot } from "@/lib/collab/pageBody";
   import { iconMarkup } from "@/lib/components/common/icons";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import LinkActionSheet from "@/lib/components/media/LinkActionSheet.svelte";
@@ -38,16 +39,15 @@
     safeLinkHref,
   } from "@/lib/editor/editorClipboard";
   import {
-    acquireFragmentUndo,
+    acquireLabelUndo,
     type CollaborationConfig,
     collaborationCaret,
     flowContentExtensions,
     HardBreakFill,
     OpaqueInlineMarks,
-    prepareFragmentUndoForMount,
     seedCollaborationFragment,
-    suspendFragmentUndoAfterDestroy,
-    unitRemoved,
+    suspendLabelUndoAfterDestroy,
+    takePreservedLabelBridge,
   } from "@/lib/editor/editorCollaboration";
   import {
     createDocumentReferenceExtension,
@@ -89,9 +89,16 @@
     type RichTextSelectionHandle,
   } from "@/lib/editor/richTextSelection";
   import {
+    lenientPmDocFromRawXml,
+    rawXmlTreeFromJson,
     richTextContentMisfit,
-    richTextMisfit,
   } from "@/lib/editor/schemaFit";
+  import {
+    createYrsCollaborationExtension,
+    isWasmChangeOrigin,
+    isYrsEditorUndo,
+    yrsEditorSyncPluginKey,
+  } from "@/lib/editor/yrsEditorBinding";
   import {
     BOLD_MARK,
     BULLET_LIST_NODE,
@@ -103,7 +110,6 @@
     ITALIC_MARK,
     LINK_MARK,
     ORDERED_LIST_NODE,
-    PARAGRAPH_NODE,
     QUOTE_NODE,
     REF_NODE,
     SECTION_NODE,
@@ -426,7 +432,7 @@
           filterTransaction: (transaction) =>
             !schemaBlocked ||
             !transaction.docChanged ||
-            transaction.getMeta(ySyncPluginKey) !== undefined,
+            isWasmChangeOrigin(transaction),
         }),
       ];
     },
@@ -468,8 +474,8 @@
   let historyRedoDepth = 0;
 
   function historyDepths(current: Editor): [number, number] {
-    const manager = yUndoPluginKey.getState(current.state)?.undoManager;
-    if (manager) return [manager.undoStack.length, manager.redoStack.length];
+    const bridge = yrsEditorSyncPluginKey.getState(current.state)?.bridge;
+    if (bridge) return [bridge.undoDepth(), bridge.redoDepth()];
     return [undoDepth(current.state), redoDepth(current.state)];
   }
 
@@ -1022,55 +1028,46 @@
       host.textContent = "";
       host.className = "";
     }
-    const sharedText = collaboration
-      ? (collaboration.fragment ??
-        collaboration.doc.getXmlFragment(richTextRoot(collaboration.section)))
-      : null;
-    const sharedSchema = sharedText
+    const sharedSchema = collaboration
       ? cachedEditorSchema(flowMode, !!sectionContext)
       : null;
-    const sharedMisfit = (
-      type: Y.XmlFragment | Y.XmlText,
-      schema: Schema,
-    ): string | null =>
-      type === sharedText
-        ? richTextContentMisfit(type, schema)
-        : richTextMisfit(type, schema);
-    const checkSharedText: Parameters<Y.XmlFragment["observeDeep"]>[0] = (
-      events,
-    ) => {
-      if (boundUnitRemoved || schemaBlocked || !sharedSchema) return;
-      for (const event of events) {
-        const target: unknown = event.target;
-        if (
-          (target instanceof Y.XmlFragment || target instanceof Y.XmlText) &&
-          sharedMisfit(target, sharedSchema) !== null
-        ) {
-          blockUnknownSchema();
-          return;
+    const boundLabelId = collaboration?.labelId ?? null;
+    const preservedUndo =
+      collaboration && boundLabelId && writable
+        ? acquireLabelUndo(collaboration.doc, boundLabelId)
+        : null;
+    let collabBridge: WasmEditorBridge | null = null;
+    if (collaboration) {
+      if (boundLabelId) {
+        const reused = preservedUndo
+          ? takePreservedLabelBridge(preservedUndo)
+          : null;
+        if (reused) {
+          collabBridge = reused;
+        } else if (collaboration.doc.hasLabel(boundLabelId)) {
+          collabBridge = collaboration.doc.createLabelBridge(boundLabelId);
+        } else {
+          boundUnitRemoved = true;
         }
+      } else {
+        collabBridge = collaboration.doc.createEditorBridge(
+          richTextRoot(collaboration.section),
+          flowMode,
+        );
       }
+    }
+    const checkBridgeSchema = (): boolean => {
+      if (!collabBridge || !sharedSchema) return false;
+      const tree = rawXmlTreeFromJson(collabBridge.rawXmlTreeJson());
+      return tree !== null && richTextContentMisfit(tree, sharedSchema) !== null;
     };
-    if (sharedText && sharedSchema && sharedMisfit(sharedText, sharedSchema)) {
+    if (collabBridge && checkBridgeSchema()) {
       blockUnknownSchema();
     }
-    sharedText?.observeDeep(checkSharedText);
-    const boundUnit = collaboration?.fragment ?? null;
-    const preservedUndo =
-      boundUnit && writable ? acquireFragmentUndo(boundUnit) : null;
-    const reusedUndoManager = preservedUndo
-      ? prepareFragmentUndoForMount(preservedUndo)
-      : null;
     activeHistoryOwner = preservedUndo
       ? preservedUndo.owner
       : defaultHistoryOwner;
     activeHistoryStep = preservedUndo ? preservedUndo.step : stepOwnHistory;
-    const watchBoundUnit = () => {
-      if (boundUnit && !boundUnitRemoved && unitRemoved(boundUnit)) {
-        boundUnitRemoved = true;
-      }
-    };
-    if (boundUnit) collaboration?.doc.on("beforeObserverCalls", watchBoundUnit);
     const schemaExtensions = editorSchemaExtensions({
       flow: flowMode,
       sectionWidgets: !!sectionContext,
@@ -1103,7 +1100,7 @@
       enablePasteRules: writable,
       extensions: [
         ...(collaboration ? [SchemaBlockGuard] : []),
-        ...(collaboration?.fragment ? [BoundUnitGuard] : []),
+        ...(collaboration?.labelId ? [BoundUnitGuard] : []),
         ...schemaExtensions,
         HardBreakFill,
         ...(writable ? [OpaqueInlineMarks] : []),
@@ -1124,52 +1121,45 @@
               }),
             ]
           : []),
-        ...(collaboration
+        ...(collaboration && collabBridge
           ? [
-              Collaboration.configure({
-                ...(collaboration.fragment
-                  ? { fragment: collaboration.fragment }
-                  : {
-                      document: collaboration.doc,
-                      field: richTextRoot(collaboration.section),
-                    }),
-                ySyncOptions: {
-                  onInvalidContent: () => {
-                    if (boundUnitRemoved) return;
-                    if (
-                      flowMode &&
-                      sharedText &&
-                      sharedText.length === 0 &&
-                      !collaboration.fragment &&
-                      collaboration.doc
-                        .getMap(mapRoot("collab"))
-                        .get(`seeded:${collaboration.section}`) !== true
-                    ) {
-                      return;
-                    }
-                    blockUnknownSchema(
-                      !sharedText ||
-                        !sharedSchema ||
-                        sharedMisfit(sharedText, sharedSchema) !== null,
-                    );
-                  },
+              createYrsCollaborationExtension({
+                bridge: collabBridge,
+                doc: collaboration.doc,
+                labelId: boundLabelId,
+                isSchemaBlocked: () => schemaBlocked || boundUnitRemoved,
+                onUnitRemoved: () => {
+                  boundUnitRemoved = true;
                 },
-                yUndoOptions: {
-                  protectedNodes: new Set([PARAGRAPH_NODE]),
-                  ...(reusedUndoManager
-                    ? { undoManager: reusedUndoManager }
-                    : {}),
+                onInvalidContent: () => {
+                  if (boundUnitRemoved) return;
+                  if (
+                    flowMode &&
+                    collabBridge &&
+                    !collabBridge.hasContent() &&
+                    !boundLabelId &&
+                    !collaboration.doc.isSectionSeeded(collaboration.section)
+                  ) {
+                    return;
+                  }
+                  blockUnknownSchema(checkBridgeSchema());
                 },
               }),
               collaborationCaret(collaboration, flowMode),
             ]
           : []),
       ],
-      content: collaboration
-        ? ""
-        : flowMode
-          ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
-          : (doc ?? normalizeRichText(value)),
+      content:
+        collaboration && collabBridge && schemaBlocked && sharedSchema
+          ? lenientPmDocFromRawXml(
+              rawXmlTreeFromJson(collabBridge.rawXmlTreeJson()) ?? [],
+              sharedSchema,
+            )
+          : collaboration
+            ? ""
+            : flowMode
+              ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+              : (doc ?? normalizeRichText(value)),
       editorProps: {
         handleScrollToSelection: (view) => {
           try {
@@ -1466,10 +1456,10 @@
         }),
       },
       onUpdate: ({ editor: current, transaction }) => {
-        const yChange = transaction.getMeta(ySyncPluginKey) as
-          | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
-          | undefined;
-        if (yChange?.isChangeOrigin && !yChange.isUndoRedoOperation) {
+        if (
+          isWasmChangeOrigin(transaction) &&
+          !isYrsEditorUndo(transaction)
+        ) {
           reportReferences();
           decorateReferenceLabels(
             editor,
@@ -1561,7 +1551,7 @@
           !isLocked() &&
           (transaction.docChanged ||
             transaction.getMeta("history$") !== undefined ||
-            transaction.getMeta(yUndoPluginKey) !== undefined)
+            isYrsEditorUndo(transaction))
         ) {
           trackHistory(current);
         }
@@ -1787,15 +1777,12 @@
     host.addEventListener("planrs-select-all", selectAllContent);
     host.addEventListener(PLACE_CARET_EVENT, placeCaret);
     if (useMount) host.addEventListener("focusout", handleRootFocusOut);
-    if (flowMode && collaboration) {
-      const manager = yUndoPluginKey.getState(editor.state)?.undoManager;
-      manager?.addToScope(pageBlockTypes(collaboration.doc));
-      if (manager) {
-        holdLabelsInPageHistory(collaboration.doc, manager, () => {
-          if (editor) trackHistory(editor);
-        });
-      }
-    }
+    const releaseFlowUndo =
+      flowMode && collaboration && collabBridge
+        ? registerFlowUndoBridge(collaboration.doc, collabBridge, () => {
+            if (editor) trackHistory(editor);
+          })
+        : null;
     const clipboardView = editor.view;
     const releaseClipboard = registerClipboardOwner(clipboardView.dom, {
       order: "target",
@@ -1818,25 +1805,40 @@
     if (flowMode) flowSync.syncHeadingLevelsSignature();
     if (editor) onselectionhandle?.(clipboard.selectionHandle(editor.view));
     reportReferences();
-    const collabMeta =
-      collaboration && !collaboration.fragment
-        ? collaboration.doc.getMap(mapRoot("collab"))
+    const seedAbort = new AbortController();
+    const unsubSeedWatch =
+      collaboration && !boundLabelId
+        ? onCrdtExternalChange(collaboration.doc, (origin) => {
+            if (
+              origin !== "remote" ||
+              seedAbort.signal.aborted ||
+              !collaboration ||
+              boundLabelId ||
+              schemaBlocked
+            ) {
+              return;
+            }
+            if (collaboration.doc.isSectionSeeded(collaboration.section)) return;
+            if (
+              collaboration.doc.rootHasContent(
+                richTextRoot(collaboration.section),
+              )
+            ) {
+              return;
+            }
+            void seedCollaborationFragment(
+              collaboration,
+              () =>
+                flowMode
+                  ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+                  : value,
+              flowMode,
+              editor?.state.schema ?? null,
+              seedAbort.signal,
+            );
+          })
         : null;
-    const onCollabMetaChange = () => {
-      if (
-        !collaboration ||
-        collaboration.fragment ||
-        schemaBlocked ||
-        !collabMeta
-      ) {
-        return;
-      }
-      const flag = `seeded:${collaboration.section}`;
-      if (collabMeta.has(flag)) return;
-      const fragment = collaboration.doc.getXmlFragment(
-        richTextRoot(collaboration.section),
-      );
-      if (fragment.length > 0) return;
+    if (collaboration && !boundLabelId && !schemaBlocked) {
       void seedCollaborationFragment(
         collaboration,
         () =>
@@ -1845,18 +1847,7 @@
             : value,
         flowMode,
         editor?.state.schema ?? null,
-      );
-    };
-    collabMeta?.observe(onCollabMetaChange);
-    if (collaboration && !collaboration.fragment && !schemaBlocked) {
-      void seedCollaborationFragment(
-        collaboration,
-        () =>
-          flowMode
-            ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
-            : value,
-        flowMode,
-        editor?.state.schema ?? null,
+        seedAbort.signal,
       );
     }
     return () => {
@@ -1883,31 +1874,27 @@
       if (useMount) host.removeEventListener("focusout", handleRootFocusOut);
       releaseClipboard();
       host.removeEventListener("planrs-focus-section", focusSectionListener);
-      sharedText?.unobserveDeep(checkSharedText);
-      collabMeta?.unobserve(onCollabMetaChange);
-      if (boundUnit) {
-        collaboration?.doc.off("beforeObserverCalls", watchBoundUnit);
-      }
+      seedAbort.abort();
+      releaseFlowUndo?.();
+      unsubSeedWatch?.();
       if (writable && flowMode && editor && !schemaBlocked) {
         onFlowBlur?.(flowSync.blurFlowSections());
       }
-      const currentManager = editor
-        ? (yUndoPluginKey.getState(editor.state)?.undoManager ?? null)
-        : null;
-      if (preservedUndo && currentManager && !boundUnitRemoved) {
-        currentManager.stopCapturing();
+      if (preservedUndo && collabBridge && !boundUnitRemoved) {
+        collabBridge.stopCapturing();
       }
       onselectionhandle?.(null);
       editor?.destroy();
       editor = null;
       const keptUndo =
         preservedUndo !== null &&
-        suspendFragmentUndoAfterDestroy(
+        suspendLabelUndoAfterDestroy(
           preservedUndo,
-          currentManager,
+          collabBridge,
           !boundUnitRemoved && writable,
         );
       if (!keptUndo) {
+        if (!preservedUndo) collabBridge?.free();
         pageUndoTimeline.forget(activeHistoryOwner);
       }
       if (useMount) {

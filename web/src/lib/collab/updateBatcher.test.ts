@@ -1,6 +1,17 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
-import { initWasm } from '@/lib/api/wasm'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+import {
+  initWasm,
+  WasmCrdtDocument,
+  WasmEditorBridge,
+} from '@/lib/api/wasm'
 import {
   UPDATE_DEBOUNCE_MS,
   UPDATE_MAX_WAIT_MS,
@@ -19,15 +30,41 @@ function batcherWithSink(): {
 }
 
 function typingUpdates(text: string): Uint8Array[] {
-  const source = new Y.Doc()
-  const updates: Uint8Array[] = []
-  source.on('update', (update) => updates.push(update))
-  const value = source.getText('body')
-  for (let index = 0; index < text.length; index += 1) {
+  const source = new WasmCrdtDocument()
+  const bridge = source.createEditorBridge('text:body', false)
+  const updates: Uint8Array[] = [
+    bridge.replaceChildren(
+      [],
+      0,
+      0,
+      JSON.stringify([
+        { type: 'paragraph', content: [{ type: 'text', text: text[0] ?? '' }] },
+      ]),
+    ),
+  ]
+  for (let index = 1; index < text.length; index += 1) {
     const character = text[index]
-    if (character) value.insert(index, character)
+    if (character) {
+      updates.push(bridge.editText([0, 0], index, 0, character, '{}', '[]'))
+    }
   }
+  bridge.free()
+  source.free()
   return updates
+}
+
+function readBodyText(updates: Uint8Array[]): string {
+  const doc = new WasmCrdtDocument()
+  for (const update of updates) doc.applyUpdate(update)
+  const bridge = WasmEditorBridge.fromState(doc.encodeState(), 'text:body')
+  const pm = JSON.parse(bridge.toPmDocJson()) as {
+    content?: Array<{ content?: Array<{ text?: string }> }>
+  }
+  bridge.free()
+  doc.free()
+  return (pm.content ?? [])
+    .flatMap((p) => (p.content ?? []).map((n) => n.text ?? ''))
+    .join('')
 }
 
 describe('UpdateBatcher', () => {
@@ -53,11 +90,7 @@ describe('UpdateBatcher', () => {
     expect(flushed).toHaveLength(1)
     expect(batcher.pending).toBe(0)
 
-    const target = new Y.Doc()
-    const [merged] = flushed
-    if (!merged) throw new Error('expected a merged update')
-    Y.applyUpdate(target, merged)
-    expect(target.getText('body').toString()).toBe('abc')
+    expect(readBodyText(flushed)).toBe('abc')
   })
 
   it('restarts the debounce when another keystroke arrives', () => {
@@ -75,35 +108,37 @@ describe('UpdateBatcher', () => {
     vi.advanceTimersByTime(10)
     expect(flushed).toHaveLength(1)
 
-    const target = new Y.Doc()
-    const [merged] = flushed
-    if (!merged) throw new Error('expected a merged update')
-    Y.applyUpdate(target, merged)
-    expect(target.getText('body').toString()).toBe('ab')
+    expect(readBodyText(flushed)).toBe('ab')
   })
 
   it('flushes a continuous burst at the max-wait boundary', () => {
-    const source = new Y.Doc()
-    const value = source.getText('body')
-    const updates: Uint8Array[] = []
-    source.on('update', (update) => updates.push(update))
+    const source = new WasmCrdtDocument()
+    const bridge = source.createEditorBridge('text:body', false)
     const { flushed, batcher } = batcherWithSink()
 
     let typed = 0
     let elapsed = 0
     while (elapsed < UPDATE_MAX_WAIT_MS * 2) {
-      value.insert(typed, 'x')
-      const update = updates[typed]
-      if (!update) throw new Error('expected a typing update')
+      const update =
+        typed === 0
+          ? bridge.replaceChildren(
+              [],
+              0,
+              0,
+              JSON.stringify([
+                { type: 'paragraph', content: [{ type: 'text', text: 'x' }] },
+              ]),
+            )
+          : bridge.editText([0, 0], typed, 0, 'x', '{}', '[]')
       batcher.push(update)
       typed += 1
       elapsed += 100
       vi.advanceTimersByTime(100)
     }
     expect(flushed.length).toBeGreaterThanOrEqual(2)
-    const target = new Y.Doc()
-    for (const update of flushed) Y.applyUpdate(target, update)
-    expect(target.getText('body').toString()).toBe('x'.repeat(typed))
+    expect(readBodyText(flushed)).toBe('x'.repeat(typed))
+    bridge.free()
+    source.free()
   })
 
   it('flushes immediately on request and clears pending timers', () => {

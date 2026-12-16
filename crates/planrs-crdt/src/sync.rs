@@ -150,9 +150,13 @@ impl CrdtDocument {
                 .get(&yrs::block::ClientID::new(client))
         }
     }
-    #[cfg(feature = "server")]
+    #[must_use]
     pub fn client_id(&self) -> u64 {
         self.doc.client_id().get()
+    }
+    #[must_use]
+    pub fn take_structure_changed(&self) -> bool {
+        self.structure_changed.swap(false, Ordering::Relaxed)
     }
 
     #[cfg_attr(

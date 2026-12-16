@@ -5,11 +5,7 @@ import {
   type Schema,
 } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
-import {
-  absolutePositionToRelativePosition,
-  initProseMirrorDoc,
-} from '@tiptap/y-tiptap'
-import * as Y from 'yjs'
+import type { WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   type AwarenessOpaqueReference,
   type AwarenessSelectionPart,
@@ -26,7 +22,12 @@ import {
   serializePlanrsClipboard,
 } from '@/lib/editor/richTextClipboard'
 import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
-import { richTextContentMisfit } from '@/lib/editor/schemaFit'
+import {
+  type RawTextDelta,
+  type RawXmlNode,
+  rawXmlTreeFromJson,
+  richTextContentMisfit,
+} from '@/lib/editor/schemaFit'
 import {
   BOLD_MARK,
   BREAK_NODE,
@@ -46,6 +47,10 @@ import {
   STRIKE_MARK,
   UNDERLINE_MARK,
 } from '@/lib/editor/storedNames'
+import {
+  bytesToBase64,
+  pmPositionToXmlLocation,
+} from '@/lib/editor/yrsEditorBinding'
 import { isDocumentId, isUserId } from '@/lib/models/ids'
 import { linkHref } from '@/lib/models/page/link'
 import {
@@ -62,6 +67,11 @@ import {
   type MentionUser,
 } from '@/lib/models/workspace/users'
 
+export interface LabelDocRef {
+  doc: WasmCrdtDocument
+  id: string
+}
+
 const HASHED_MARK = /(.*)(--[a-zA-Z0-9+/=]{8})$/
 const SAFE_COLOR = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24}|(rgb|hsl)a?\([0-9.,%\s/]+\))$/
 
@@ -69,9 +79,15 @@ function sharedLabelSchema(): Schema {
   return cachedEditorSchema(false, false)
 }
 
-export function isLabelSchemaBlocked(labelDoc: Y.XmlElement | null): boolean {
-  if (!labelDoc) return false
-  return richTextContentMisfit(labelDoc, sharedLabelSchema()) !== null
+function readLabelTree(labelRef: LabelDocRef | null): RawXmlNode[] | null {
+  if (!labelRef) return null
+  return rawXmlTreeFromJson(labelRef.doc.labelRawXmlTreeJson(labelRef.id))
+}
+
+export function isLabelSchemaBlocked(labelRef: LabelDocRef | null): boolean {
+  const tree = readLabelTree(labelRef)
+  if (!tree) return false
+  return richTextContentMisfit(tree, sharedLabelSchema()) !== null
 }
 
 function escapeHtml(text: string): string {
@@ -86,18 +102,12 @@ function normalizeMarkName(attribute: string): string {
   return HASHED_MARK.exec(attribute)?.[1] ?? attribute
 }
 
-function renderDeltaText(
-  text: Y.XmlText,
-): string {
+function renderDeltaText(deltas: readonly RawTextDelta[]): string {
   let out = ''
-  const deltas = text.toDelta() as Array<{
-    insert?: unknown
-    attributes?: Record<string, unknown>
-  }>
   for (const op of deltas) {
-    if (typeof op.insert !== 'string' || op.insert === '') continue
-    let chunk = escapeHtml(op.insert)
-    const attrs = op.attributes
+    if (!op.isString || !op.text) continue
+    let chunk = escapeHtml(op.text)
+    const attrs = op.attrs
     if (attrs) {
       let bold = false
       let italic = false
@@ -152,17 +162,17 @@ interface PassiveLabelRenderOptions {
 }
 
 function renderInlineChild(
-  node: unknown,
+  node: RawXmlNode,
   options: PassiveLabelRenderOptions,
 ): string {
-  if (node instanceof Y.XmlText) return renderDeltaText(node)
-  if (!(node instanceof Y.XmlElement)) return ''
-  const name = node.nodeName
+  if (node.kind === 'text') return renderDeltaText(node.deltas)
+  if (node.kind !== 'element') return ''
+  const name = node.tag
   if (name === BREAK_NODE) return '<br>'
   if (name === MENTION_NODE) {
-    const rawUser = node.getAttribute(MENTION_USER_ATTR)
+    const rawUser = node.attrs[MENTION_USER_ATTR]
     const userId = typeof rawUser === 'string' ? rawUser : ''
-    const rawLabel = node.getAttribute('label')
+    const rawLabel = node.attrs.label
     const storedLabel = typeof rawLabel === 'string' ? rawLabel : ''
     const groupName = groupNameFromMentionId(userId)
     const isSelf = isSelfOrMemberGroupMention(
@@ -183,15 +193,15 @@ function renderInlineChild(
     return `<span${idAttr} class="${classes}">@${escapeHtml(display)}</span>`
   }
   if (name === REF_NODE) {
-    const rawDoc = node.getAttribute(REF_DOC_ATTR)
+    const rawDoc = node.attrs[REF_DOC_ATTR]
     const docId = typeof rawDoc === 'string' ? rawDoc : ''
-    const rawSection = node.getAttribute(REF_SECTION_ATTR)
+    const rawSection = node.attrs[REF_SECTION_ATTR]
     const section = typeof rawSection === 'string' ? rawSection : ''
-    const rawProperty = node.getAttribute(REF_PROPERTY_ATTR)
+    const rawProperty = node.attrs[REF_PROPERTY_ATTR]
     const property = typeof rawProperty === 'string' ? rawProperty : ''
-    const rawPath = node.getAttribute(REF_PATH_ATTR)
+    const rawPath = node.attrs[REF_PATH_ATTR]
     const path = typeof rawPath === 'string' ? rawPath : ''
-    const rawLabel = node.getAttribute('label')
+    const rawLabel = node.attrs.label
     const storedLabel = typeof rawLabel === 'string' ? rawLabel : ''
     const resolved = options.referenceValues[`${docId}|${section}|${property}`]
     const redacted = resolved === REDACTED_REFERENCE
@@ -223,10 +233,7 @@ function renderInlineChild(
     if (title) attrs += ` title="${escapeHtml(title)}"`
     return `<span ${attrs}><span class="document-reference-label">${escapeHtml(displayLabel)}</span></span>`
   }
-  return node
-    .toArray()
-    .map((child) => renderInlineChild(child, options))
-    .join('')
+  return node.children.map((child) => renderInlineChild(child, options)).join('')
 }
 
 function emptyParagraphHtml(placeholder: string, editable: boolean): string {
@@ -237,25 +244,24 @@ function emptyParagraphHtml(placeholder: string, editable: boolean): string {
 }
 
 export function renderPassiveLabelHtml(
-  labelDoc: Y.XmlElement | null,
+  labelRef: LabelDocRef | null,
   fallbackLabel: string,
   options: PassiveLabelRenderOptions,
 ): string {
-  if (!labelDoc) {
+  const blocks = readLabelTree(labelRef)
+  if (!blocks) {
     if (fallbackLabel === '') {
       return emptyParagraphHtml(options.placeholder, false)
     }
     return `<p>${escapeHtml(fallbackLabel)}</p>`
   }
-  const blocks = labelDoc.toArray()
   if (blocks.length === 0) {
     return emptyParagraphHtml(options.placeholder, options.editable)
   }
   const rendered: string[] = []
   for (const block of blocks) {
-    if (block instanceof Y.XmlElement && block.nodeName === PARAGRAPH_NODE) {
-      const inner = block
-        .toArray()
+    if (block.kind === 'element' && block.tag === PARAGRAPH_NODE) {
+      const inner = block.children
         .map((child) => renderInlineChild(child, options))
         .join('')
       if (inner === '') {
@@ -279,21 +285,22 @@ export function renderPassiveLabelHtml(
 }
 
 export function extractLabelReferences(
-  labelDoc: Y.XmlElement | null,
+  labelRef: LabelDocRef | null,
 ): PageReference[] {
-  if (!labelDoc) return []
+  const blocks = readLabelTree(labelRef)
+  if (!blocks) return []
   const seen = new Set<string>()
   const result: PageReference[] = []
-  const walk = (node: unknown): void => {
-    if (!(node instanceof Y.XmlElement)) return
-    if (node.nodeName === REF_NODE) {
-      const rawDoc = node.getAttribute(REF_DOC_ATTR)
+  const walk = (node: RawXmlNode): void => {
+    if (node.kind !== 'element') return
+    if (node.tag === REF_NODE) {
+      const rawDoc = node.attrs[REF_DOC_ATTR]
       const id = typeof rawDoc === 'string' ? rawDoc : ''
       if (!isDocumentId(id)) return
-      const rawSection = node.getAttribute(REF_SECTION_ATTR)
+      const rawSection = node.attrs[REF_SECTION_ATTR]
       const section =
         typeof rawSection === 'string' && rawSection !== '' ? rawSection : null
-      const rawProperty = node.getAttribute(REF_PROPERTY_ATTR)
+      const rawProperty = node.attrs[REF_PROPERTY_ATTR]
       const property =
         typeof rawProperty === 'string' && rawProperty !== ''
           ? rawProperty
@@ -304,9 +311,9 @@ export function extractLabelReferences(
       result.push({ id, section, property })
       return
     }
-    for (const child of node.toArray()) walk(child)
+    for (const child of node.children) walk(child)
   }
-  for (const child of labelDoc.toArray()) walk(child)
+  for (const child of blocks) walk(child)
   return result
 }
 
@@ -652,8 +659,23 @@ function passiveOpaqueReference(
   return null
 }
 
+function encodeLabelPos(
+  labelRef: LabelDocRef,
+  doc: ProseMirrorNode,
+  pos: number,
+): string {
+  const { path, offset } = pmPositionToXmlLocation(doc, pos)
+  const bytes = labelRef.doc.encodeLabelRelativePosition(
+    labelRef.id,
+    new Uint32Array(path),
+    offset,
+    0,
+  )
+  return bytesToBase64(bytes)
+}
+
 export function serializePassiveLabelSelection(
-  labelDoc: Y.XmlElement,
+  labelRef: LabelDocRef,
   contentEl: HTMLElement,
   selectionRange: Range,
   scope: string,
@@ -675,7 +697,14 @@ export function serializePassiveLabelSelection(
     return []
   }
   if (endPoint < 0 || startPoint > 0) return []
-  const { doc, mapping } = initProseMirrorDoc(labelDoc, sharedLabelSchema())
+  const raw = labelRef.doc.labelPmDocJson(labelRef.id)
+  if (raw === 'null') return []
+  const schema = sharedLabelSchema()
+  const json = JSON.parse(raw) as Record<string, unknown>
+  const doc =
+    !Array.isArray(json.content) || json.content.length === 0
+      ? (schema.topNodeType.createAndFill() ?? schema.nodeFromJSON(json))
+      : schema.nodeFromJSON(json)
   const size = doc.content.size
   let from = 0
   let to = size
@@ -751,8 +780,8 @@ export function serializePassiveLabelSelection(
   let cursor = snappedFrom
   const pushText = (start: number, end: number): void => {
     try {
-      const anchor = absolutePositionToRelativePosition(start, labelDoc, mapping)
-      const head = absolutePositionToRelativePosition(end, labelDoc, mapping)
+      const anchor = encodeLabelPos(labelRef, doc, start)
+      const head = encodeLabelPos(labelRef, doc, end)
       parts.push({
         block: scope,
         kind: 'text',
@@ -772,16 +801,8 @@ export function serializePassiveLabelSelection(
     const opaque = passiveOpaqueReference(reference.node, reference.index)
     if (opaque) {
       try {
-        const anchor = absolutePositionToRelativePosition(
-          reference.start,
-          labelDoc,
-          mapping,
-        )
-        const head = absolutePositionToRelativePosition(
-          reference.end,
-          labelDoc,
-          mapping,
-        )
+        const anchor = encodeLabelPos(labelRef, doc, reference.start)
+        const head = encodeLabelPos(labelRef, doc, reference.end)
         parts.push({
           block: scope,
           kind: 'opaque',

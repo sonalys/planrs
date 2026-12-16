@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import {
   analyzeAutomation,
@@ -9,18 +8,17 @@ import {
   expressionXmlFromPm,
   initWasm,
   pagesById,
+  parseRichText,
   parseSnapshot,
   projectPropertiesByName,
   propertiesById,
   readBlocksInside,
+  readLabelRichText,
+  richTextPlain,
   runAutomation,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
-import {
-  entryLabelElement,
-  entryLabelReader,
-} from '@/lib/collab/entryLabels.svelte'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import {
   type AutomationHandle,
@@ -309,24 +307,29 @@ describe('planDemoWorkspace', () => {
       false,
     ])
   })
-  it("stores each checklist entry's label in its page's labels root, and in no field", () => {
+  it("stores each checklist entry's label in its page's labels root", () => {
     const { documents } = plan()
     let labelled = 0
     for (const { operation, snapshot } of documents) {
       if (!operation.update) continue
-      const doc = new Y.Doc()
-      Y.applyUpdate(doc, operation.update)
-      const fields = [...doc.getMap('map:fields').keys()]
-      expect(fields.filter((key) => key.endsWith('|label'))).toEqual([])
+      const doc = new WasmCrdtDocument()
+      doc.applyUpdate(operation.update)
       for (const entries of Object.values(snapshot.inside ?? {})) {
         for (const entry of entries) {
           if (entry.type !== 'entry') continue
-          const label = entryLabelElement(doc, entry.id as string)
-          expect(label, `${entry.id}`).not.toBeNull()
-          expect(entryLabelReader(doc)(entry.id as string)).toBe(entry.label)
+          expect(doc.hasLabel(entry.id as string), `${entry.id}`).toBe(true)
+          const rich = readLabelRichText(doc, entry.id as string)
+          expect(rich, `${entry.id}`).toBeDefined()
+          const parsed = parseRichText(rich as string, 'label')
+          const plain =
+            parsed.kind === 'richText'
+              ? richTextPlain(JSON.stringify(parsed.tree))
+              : null
+          expect(plain && 'text' in plain ? plain.text : '').toBe(entry.label)
           labelled += 1
         }
       }
+      doc.free()
     }
     expect(labelled).toBe(20)
   })
