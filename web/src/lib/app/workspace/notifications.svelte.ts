@@ -478,10 +478,10 @@ export function collectDueRecurringNotificationsFromSnapshot(
   if (!Array.isArray(blocks) || !inside) return []
   const out: UserNotification[] = []
   for (const block of blocks) {
-    if (!block || block.type !== 'recurring') continue
+    if (block?.type !== 'recurring') continue
     const children: readonly CoreBlock[] = inside[block.id] ?? []
     for (const child of children) {
-      if (!child || child.type !== 'recurring_task') continue
+      if (child?.type !== 'recurring_task') continue
       const completions = inside[child.id] ?? []
       const task = normalizeRecurringTask(child, completions)
       if (!task) continue

@@ -169,7 +169,7 @@ function schedulePersist(core: WorkspaceCore): void {
     persistTimer = null
     const snapshot = core.snapshot()
     if (snapshot.length > 0) {
-      void writeWorkspaceCoreSnapshot(snapshot)
+      void writeWorkspaceCoreSnapshot(snapshot).catch(() => undefined)
     }
   }, 250)
 }
