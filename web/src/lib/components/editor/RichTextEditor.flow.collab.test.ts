@@ -4,7 +4,12 @@ import type { Snippet } from 'svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { Awareness } from '@/lib/collab/collabAwareness'
+import {
+  applyRemoteCrdtUpdate,
+  onCrdtLocalUpdate,
+} from '@/lib/collab/crdtBus'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+import type { FlowSectionInput } from '@/lib/editor/virtualSections'
 import RichTextEditor from './RichTextEditor.svelte'
 
 async function renderSeeded(
@@ -530,5 +535,60 @@ describe('RichTextEditor flow collaboration', () => {
     expect(editor).toHaveTextContent('Keep me')
     expect(doc.rootPmDocJson(richTextRoot(section))).not.toContain(empty.id)
     doc.free()
+  })
+
+  it('does not loop claimSeedToken when the server echoes updates during the seed window', async () => {
+    const doc = new WasmCrdtDocument()
+    const awareness = new Awareness(doc)
+    const section = PAGE_BODY_ROOT
+    const first: FlowSectionInput = {
+      id: 'sec-echo-1',
+      type: 'text',
+      value: '<p>Seeded after echo</p>',
+    }
+    const widget: FlowSectionInput = {
+      id: 'sec-echo-widget',
+      type: 'widget',
+      widget: 'checklist',
+    }
+    const seedUpdates: Uint8Array[] = []
+    const unsub = onCrdtLocalUpdate(doc, (update, meta) => {
+      if (meta.origin === 'seed') {
+        seedUpdates.push(update)
+        queueMicrotask(() => {
+          applyRemoteCrdtUpdate(doc, update)
+        })
+      }
+    })
+    try {
+      await renderSeeded({
+        value: '',
+        flowSections: [first, widget],
+        collaboration: {
+          doc,
+          section,
+          awareness,
+          user: { name: 'Alice', color: '#ff0000' },
+        },
+        sectionContext: {
+          widget: (() => {}) as unknown as Snippet<[string]>,
+          draft: (() => {}) as unknown as Snippet<[string]>,
+        },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+      })
+      const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+      await waitFor(() => expect(editor).toHaveTextContent('Seeded after echo'), {
+        timeout: 2000,
+      })
+      expect(doc.isSectionSeeded(section)).toBe(true)
+      expect(seedUpdates.length).toBeLessThanOrEqual(2)
+      expect(
+        editor.querySelectorAll('[data-section-id], [data-section-widget-frame]'),
+      ).toHaveLength(2)
+    } finally {
+      unsub()
+      doc.free()
+    }
   })
 })

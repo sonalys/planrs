@@ -1790,39 +1790,18 @@
     if (editor) onselectionhandle?.(clipboard.selectionHandle(editor.view));
     reportReferences();
     const seedAbort = new AbortController();
-    const unsubSeedWatch =
-      collaboration && !boundLabelId
-        ? onCrdtExternalChange(collaboration.doc, (origin) => {
-            if (
-              origin !== "remote" ||
-              seedAbort.signal.aborted ||
-              !collaboration ||
-              boundLabelId ||
-              schemaBlocked
-            ) {
-              return;
-            }
-            if (collaboration.doc.isSectionSeeded(collaboration.section)) return;
-            if (
-              collaboration.doc.rootHasContent(
-                richTextRoot(collaboration.section),
-              )
-            ) {
-              return;
-            }
-            void seedCollaborationFragment(
-              collaboration,
-              () =>
-                flowMode
-                  ? flowDocumentJSON(flowSections ?? [], flowContentSchema())
-                  : value,
-              flowMode,
-              editor?.state.schema ?? null,
-              seedAbort.signal,
-            );
-          })
-        : null;
-    if (collaboration && !boundLabelId && !schemaBlocked) {
+    let seedInFlight = false;
+    const runSeed = () => {
+      if (
+        seedInFlight ||
+        seedAbort.signal.aborted ||
+        !collaboration ||
+        boundLabelId ||
+        schemaBlocked
+      ) {
+        return;
+      }
+      seedInFlight = true;
       void seedCollaborationFragment(
         collaboration,
         () =>
@@ -1832,7 +1811,38 @@
         flowMode,
         editor?.state.schema ?? null,
         seedAbort.signal,
-      );
+      ).finally(() => {
+        seedInFlight = false;
+      });
+    };
+    const unsubSeedWatch =
+      collaboration && !boundLabelId
+        ? onCrdtExternalChange(collaboration.doc, (origin) => {
+            if (
+              origin !== "remote" ||
+              seedInFlight ||
+              seedAbort.signal.aborted ||
+              !collaboration ||
+              boundLabelId ||
+              schemaBlocked
+            ) {
+              return;
+            }
+            if (collaboration.doc.hasSectionSeedEntry(collaboration.section)) {
+              return;
+            }
+            if (
+              collaboration.doc.rootHasContent(
+                richTextRoot(collaboration.section),
+              )
+            ) {
+              return;
+            }
+            runSeed();
+          })
+        : null;
+    if (collaboration && !boundLabelId && !schemaBlocked) {
+      runSeed();
     }
     return () => {
       ready = false;

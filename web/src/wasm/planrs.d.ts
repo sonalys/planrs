@@ -64,6 +64,7 @@ export class WasmCrdtDocument {
     getSection(section: string): string;
     hasBodyContent(): boolean;
     hasLabel(label_id: string): boolean;
+    hasSectionSeedEntry(section_key: string): boolean;
     insertPageBlock(index: number, value_json: string): Uint8Array;
     isSectionSeeded(section_key: string): boolean;
     labelPmDocJson(label_id: string): string;
@@ -415,6 +416,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_hasBodyContent: (a: number) => number;
     readonly wasmcrdtdocument_hasLabel: (a: number, b: number, c: number) => number;
+    readonly wasmcrdtdocument_hasSectionSeedEntry: (a: number, b: number, c: number) => number;
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_isSectionSeeded: (a: number, b: number, c: number) => number;
     readonly wasmcrdtdocument_labelPmDocJson: (a: number, b: number, c: number) => [number, number, number, number];

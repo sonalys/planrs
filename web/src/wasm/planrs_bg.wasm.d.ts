@@ -103,6 +103,7 @@ export const wasmcrdtdocument_extractSearchText: (a: number) => [number, number]
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_hasBodyContent: (a: number) => number;
 export const wasmcrdtdocument_hasLabel: (a: number, b: number, c: number) => number;
+export const wasmcrdtdocument_hasSectionSeedEntry: (a: number, b: number, c: number) => number;
 export const wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_isSectionSeeded: (a: number, b: number, c: number) => number;
 export const wasmcrdtdocument_labelPmDocJson: (a: number, b: number, c: number) => [number, number, number, number];
