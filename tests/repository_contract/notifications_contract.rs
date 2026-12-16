@@ -27,7 +27,7 @@ fn notification(
         actor_id,
         document_id,
         action: NotificationAction::Redirect {
-            document_id: document_id.unwrap_or_else(DocumentId::new).to_string(),
+            document_id: document_id.unwrap_or_default().to_string(),
             block_id: Some("block-1".to_string()),
             property: None,
             label: Some(title.to_string()),

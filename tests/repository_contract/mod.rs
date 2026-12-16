@@ -21,14 +21,14 @@ pub(super) trait ContractBackend: Sync + Send {
     fn invitations(&self) -> &dyn InvitationRepository;
 }
 
-pub(self) fn ts(secs: i64, micros: u32) -> DateTime<Utc> {
+fn ts(secs: i64, micros: u32) -> DateTime<Utc> {
     DateTime::from_timestamp(secs, micros * 1_000).expect("valid microsecond timestamp")
 }
 
-pub(self) fn member(username: &str) -> User {
+fn member(username: &str) -> User {
     User::new(username.to_string(), format!("hash:{username}"))
 }
 
-pub(self) fn admin(username: &str) -> User {
+fn admin(username: &str) -> User {
     User::new(username.to_string(), format!("hash:{username}")).with_groups(["admin", "member"])
 }

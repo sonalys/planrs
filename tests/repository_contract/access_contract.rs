@@ -75,7 +75,12 @@ pub(crate) async fn generation_bumps_and_owner_protection_contract(backend: &dyn
     generation = next;
     assert!(
         access
-            .has_relation(&[bob_sub.clone()], "document", &doc_id, "editor")
+            .has_relation(
+                std::slice::from_ref(&bob_sub),
+                "document",
+                &doc_id,
+                "editor"
+            )
             .await
             .unwrap()
     );
