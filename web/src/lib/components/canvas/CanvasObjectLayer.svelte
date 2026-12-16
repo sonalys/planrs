@@ -65,6 +65,8 @@
     inViewportIds: ReadonlySet<string> | null;
     selection: CanvasObjectId[];
     selections: AwarenessCanvasSelection[];
+    draggingSelfIds: ReadonlySet<string>;
+    draggingRemoteIds: ReadonlySet<string>;
     hiddenArrowId: CanvasObjectId | null;
     canWrite: boolean;
     inView: boolean;
@@ -94,6 +96,8 @@
     inViewportIds,
     selection,
     selections,
+    draggingSelfIds,
+    draggingRemoteIds,
     hiddenArrowId,
     canWrite,
     inView,
@@ -325,6 +329,9 @@
 {/snippet}
 
 {#each shown as object (object.id)}
+  {@const dragSelf = draggingSelfIds.has(object.id)}
+  {@const dragRemote = !dragSelf && draggingRemoteIds.has(object.id)}
+  {@const dragState = dragSelf ? "self" : dragRemote ? "remote" : undefined}
   {#if object.shape === "arrow"}
     {@const route = routes.get(object.id)}
     {@const path = route?.path}
@@ -332,7 +339,10 @@
       <div
         class="canvas-object canvas-arrow"
         class:selected={selectionSet.has(object.id)}
+        class:dragging-self={dragSelf}
+        class:dragging-remote={dragRemote}
         data-canvas-object={object.id}
+        data-canvas-dragging={dragState}
         data-shape="arrow"
         data-arrow-style={object.arrow_style}
         role="img"
@@ -381,10 +391,13 @@
     <div
       class="canvas-object canvas-block-object"
       class:selected={selectionSet.has(object.id)}
+      class:dragging-self={dragSelf}
+      class:dragging-remote={dragRemote}
       class:sharp={object.corner === "sharp"}
       class:tinted={object.fill !== "transparent"}
       class:inked={object.stroke !== "ink" && object.stroke_style !== "none"}
       data-canvas-object={object.id}
+      data-canvas-dragging={dragState}
       data-shape="block"
       data-block={block.type}
       role="group"
@@ -459,8 +472,11 @@
     <div
       class="canvas-object"
       class:selected={selectionSet.has(object.id)}
+      class:dragging-self={dragSelf}
+      class:dragging-remote={dragRemote}
       class:text-shape={object.shape === "text"}
       data-canvas-object={object.id}
+      data-canvas-dragging={dragState}
       data-shape={object.shape}
       data-font-size={object.font_size}
       role="img"

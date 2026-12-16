@@ -1,5 +1,10 @@
 import { COLLAB_COLORS } from '@/lib/utils/avatar'
-import { tryCanvasObjectId, tryDocumentId, tryUserId } from '@/lib/models/ids'
+import {
+  tryCanvasObjectId,
+  tryDocumentId,
+  tryUserId,
+  tryUuid,
+} from '@/lib/models/ids'
 import type { CanvasObjectId, DocumentId, UserId } from '@/lib/models/ids'
 import { safeAvatarUrl } from '@/lib/models/workspace/users'
 
@@ -39,6 +44,12 @@ export const CANVAS_SELECTION_FIELD = 'canvasSelection'
 export const MAX_CANVAS_SELECTION = 200
 
 export const CANVAS_VIEW_FIELD = 'canvasView'
+
+export const CANVAS_DRAG_FIELD = 'canvasDrag'
+
+export const CANVAS_DRAG_PING_MS = 2_000
+
+export const CANVAS_DRAG_TTL_MS = 6_000
 
 export const FLOW_POINTER_FIELD = 'flowPointer'
 
@@ -124,6 +135,23 @@ export interface AwarenessCanvasView extends AwarenessPresence {
   x: number
   y: number
   zoom: number
+}
+
+export interface CanvasDragOwner {
+  ownerId: string
+  clientId: number
+}
+
+export interface CanvasDragPayload {
+  ids: CanvasObjectId[]
+  ownerId: string
+  ping: number
+}
+
+export interface AwarenessCanvasDrag extends AwarenessPresence {
+  ownerId: string
+  ids: CanvasObjectId[]
+  ping: number
 }
 
 export interface AwarenessFlowPointer extends AwarenessPresence {
@@ -250,6 +278,74 @@ function normalizeCanvasSelection(
   return valid.length > 0 ? { block, ids: [...new Set(valid)] } : null
 }
 
+function normalizeCanvasDrag(
+  value: unknown,
+  userId?: UserId | null,
+): {
+  block: string
+  ids: CanvasObjectId[]
+  ownerId: string
+  ping: number
+} | null {
+  if (!value || typeof value !== 'object') return null
+  const { block, ids, ownerId, ping } = value as Record<string, unknown>
+  if (typeof block !== 'string' || block === '' || !Array.isArray(ids)) {
+    return null
+  }
+  if (typeof ping !== 'number' || !Number.isFinite(ping) || ping < 0) {
+    return null
+  }
+  const resolvedOwner = (userId ?? tryUuid(ownerId))?.toLowerCase() ?? null
+  if (!resolvedOwner) return null
+  const valid = ids
+    .slice(0, MAX_CANVAS_SELECTION)
+    .map((id) => tryCanvasObjectId(id))
+    .filter((id): id is CanvasObjectId => id !== null)
+  return valid.length > 0
+    ? {
+        block,
+        ids: [...new Set(valid)],
+        ownerId: resolvedOwner,
+        ping: Math.trunc(ping),
+      }
+    : null
+}
+
+export function compareCanvasDragOwners(
+  left: CanvasDragOwner,
+  right: CanvasDragOwner,
+): number {
+  const leftId = left.ownerId.toLowerCase()
+  const rightId = right.ownerId.toLowerCase()
+  if (leftId < rightId) return -1
+  if (leftId > rightId) return 1
+  return left.clientId - right.clientId
+}
+
+export function findWinningConflictingDrag(
+  selfOwner: CanvasDragOwner,
+  selfIds: ReadonlySet<string>,
+  remoteDrags: readonly AwarenessCanvasDrag[],
+): AwarenessCanvasDrag | null {
+  if (selfIds.size === 0 || remoteDrags.length === 0) return null
+  let winner: AwarenessCanvasDrag | null = null
+  for (const drag of remoteDrags) {
+    if (compareCanvasDragOwners(drag, selfOwner) >= 0) continue
+    let overlaps = false
+    for (const id of drag.ids) {
+      if (selfIds.has(id)) {
+        overlaps = true
+        break
+      }
+    }
+    if (!overlaps) continue
+    if (!winner || compareCanvasDragOwners(drag, winner) < 0) {
+      winner = drag
+    }
+  }
+  return winner
+}
+
 function normalizePointer(
   value: unknown,
 ): { block: string; x: number; y: number } | null {
@@ -272,6 +368,8 @@ export interface AwarenessPresenceResult {
   canvasSelections: Record<string, AwarenessCanvasSelection[]>
 
   canvasViews: Record<string, AwarenessCanvasView[]>
+
+  canvasDrags: Record<string, AwarenessCanvasDrag[]>
 
   flowPointers: Record<string, AwarenessFlowPointer[]>
 
@@ -562,6 +660,7 @@ export function collectAwarenessPresence(
     string,
     { block: string; view: AwarenessCanvasView; updatedAt: number }
   >()
+  const canvasDrags: Record<string, AwarenessCanvasDrag[]> = {}
   const flowPointerOf = new Map<
     string,
     { automation: string; pointer: AwarenessFlowPointer; updatedAt: number }
@@ -677,6 +776,18 @@ export function collectAwarenessPresence(
         })
       }
     }
+    const canvasDrag = normalizeCanvasDrag(state[CANVAS_DRAG_FIELD], id)
+    if (canvasDrag) {
+      canvasDrags[canvasDrag.block] = [
+        ...(canvasDrags[canvasDrag.block] ?? []),
+        {
+          ...presence,
+          ownerId: canvasDrag.ownerId,
+          ids: canvasDrag.ids,
+          ping: canvasDrag.ping,
+        },
+      ]
+    }
     const flowPointer = normalizeFlowPointer(state[FLOW_POINTER_FIELD])
     if (flowPointer) {
       const moved = updatedAt?.(clientId) ?? 0
@@ -768,6 +879,7 @@ export function collectAwarenessPresence(
     pointers,
     canvasSelections,
     canvasViews,
+    canvasDrags,
     flowPointers,
     flowSelections,
     flowViews,

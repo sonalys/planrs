@@ -5,6 +5,7 @@ import {
   MAX_SELECTION_PARTS,
   MAX_SELECTION_TEXT,
   awarenessChangePlan,
+  CANVAS_DRAG_FIELD,
   CANVAS_SELECTION_FIELD,
   CANVAS_VIEW_FIELD,
   FLOW_POINTER_FIELD,
@@ -15,11 +16,13 @@ import {
   SELECTION_FIELD,
   awarenessFocusKey,
   collectAwarenessPresence,
+  compareCanvasDragOwners,
+  findWinningConflictingDrag,
   normalizeSelectionPart,
   normalizeSelectionReport,
   resolveTextSelection,
 } from './awareness'
-import { documentId, userId } from '@/lib/models/ids'
+import { canvasObjectId, documentId, userId } from '@/lib/models/ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000401')
 const bob = userId('0190a000-0000-7000-8000-000000000402')
@@ -884,5 +887,154 @@ describe('flow awareness scope field (FR-AUTO-265)', () => {
       expect.objectContaining({ name: 'Bob' }),
     ])
     expect(result.flowViews['auto-1']?.[1]?.scope).toBeUndefined()
+  })
+})
+
+describe('canvas drag awareness and smallest-UUID conflict resolution', () => {
+  const shapeA = canvasObjectId('0190a000-0000-7000-8000-00000000a001')
+  const shapeB = canvasObjectId('0190a000-0000-7000-8000-00000000a002')
+  const guestUuid = '0190a000-0000-7000-8000-000000000403'
+
+  it('collects per-client canvas drags, enforces authenticated user UUID over spoofed ownerId, and preserves multi-tab sessions', () => {
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            [CANVAS_DRAG_FIELD]: {
+              block: 'canvas-1',
+              ids: [shapeA, shapeA],
+              ownerId: '00000000-0000-7000-8000-000000000000',
+              ping: 3,
+            },
+          }),
+        ],
+        [
+          2,
+          state('Alice', alice, {
+            [CANVAS_DRAG_FIELD]: {
+              block: 'canvas-1',
+              ids: [shapeA],
+              ownerId: alice,
+              ping: 1,
+            },
+          }),
+        ],
+        [
+          3,
+          {
+            user: { name: 'Guest', color: '#654321' },
+            [CANVAS_DRAG_FIELD]: {
+              block: 'canvas-1',
+              ids: [shapeB],
+              ownerId: guestUuid.toUpperCase(),
+              ping: 2,
+            },
+          },
+        ],
+        [
+          4,
+          state('Bob', bob, {
+            [CANVAS_DRAG_FIELD]: {
+              block: 'canvas-1',
+              ids: [shapeB],
+              ownerId: bob,
+              ping: -1,
+            },
+          }),
+        ],
+      ],
+      99,
+    )
+
+    expect(result.canvasDrags['canvas-1']).toHaveLength(3)
+    expect(result.canvasDrags['canvas-1']).toEqual([
+      expect.objectContaining({
+        clientId: 1,
+        name: 'Alice',
+        ownerId: alice,
+        ids: [shapeA],
+        ping: 3,
+      }),
+      expect.objectContaining({
+        clientId: 2,
+        name: 'Alice',
+        ownerId: alice,
+        ids: [shapeA],
+        ping: 1,
+      }),
+      expect.objectContaining({
+        clientId: 3,
+        name: 'Guest',
+        ownerId: guestUuid,
+        ids: [shapeB],
+        ping: 2,
+      }),
+    ])
+  })
+
+  it('resolves overlapping drag conflicts in favor of the smallest UUID and clientId tie-breaker', () => {
+    expect(
+      compareCanvasDragOwners(
+        { ownerId: alice, clientId: 10 },
+        { ownerId: bob, clientId: 1 },
+      ),
+    ).toBeLessThan(0)
+    expect(
+      compareCanvasDragOwners(
+        { ownerId: alice, clientId: 2 },
+        { ownerId: alice, clientId: 9 },
+      ),
+    ).toBeLessThan(0)
+
+    const remoteDrags = [
+      {
+        clientId: 10,
+        id: bob,
+        name: 'Bob',
+        color: '#222',
+        ownerId: bob,
+        ids: [shapeA],
+        ping: 1,
+      },
+      {
+        clientId: 20,
+        id: alice,
+        name: 'Alice',
+        color: '#111',
+        ownerId: alice,
+        ids: [shapeA],
+        ping: 1,
+      },
+    ]
+
+    expect(
+      findWinningConflictingDrag(
+        { ownerId: guestUuid, clientId: 30 },
+        new Set([shapeA]),
+        remoteDrags,
+      )?.ownerId,
+    ).toBe(alice)
+    expect(
+      findWinningConflictingDrag(
+        { ownerId: alice, clientId: 5 },
+        new Set([shapeA]),
+        remoteDrags,
+      ),
+    ).toBeNull()
+    expect(
+      findWinningConflictingDrag(
+        { ownerId: alice, clientId: 25 },
+        new Set([shapeA]),
+        remoteDrags,
+      )?.clientId,
+    ).toBe(20)
+    expect(
+      findWinningConflictingDrag(
+        { ownerId: guestUuid, clientId: 30 },
+        new Set([shapeB]),
+        remoteDrags,
+      ),
+    ).toBeNull()
   })
 })

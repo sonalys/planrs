@@ -3,12 +3,14 @@ import { createRawSnippet, mount, unmount } from 'svelte'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import type { AwarenessCanvasDrag } from '@/lib/collab/awareness'
 import type { CanvasObject } from '@/lib/models/canvas/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import {
   canvasObjectId,
   documentId,
   type CanvasObjectId,
+  userId,
 } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 import CanvasLinkPanel from './CanvasLinkPanel.svelte'
@@ -1681,5 +1683,178 @@ describe('CanvasBlock usability in Chromium', () => {
       belowHost.remove()
       fetchSpy.mockRestore()
     }
+  })
+
+  it('renders shadow-depth without translucency while dragging locally and shadow-depth with slight translucency when another user drags a block or shape', async () => {
+    const blockId = canvasObjectId('0190a000-0000-7000-8000-00000000e501')
+    const shapeId = canvasObjectId('0190a000-0000-7000-8000-00000000e502')
+    const alice = userId('0190a000-0000-7000-8000-000000000501')
+    const bob = userId('0190a000-0000-7000-8000-000000000502')
+    const objects: CanvasObject[] = [
+      shape(blockId, {
+        shape: 'block',
+        x: 40,
+        y: 40,
+        width: 220,
+        height: 140,
+        text: 'Notes',
+        block: { type: 'checklist' },
+      }),
+      shape(shapeId, {
+        shape: 'diamond',
+        x: 320,
+        y: 60,
+        width: 110,
+        height: 80,
+        text: 'Step',
+      }),
+    ]
+    const baseProps = {
+      sectionId: `canvas-browser-drag-style-${++block}`,
+      objects,
+      height: 360,
+      canWrite: true,
+      selfDragOwner: { ownerId: bob, clientId: 2 },
+      drags: [] as AwarenessCanvasDrag[],
+      oncreate: async () => null,
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: async () => [],
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+      blockContent: createRawSnippet(() => ({
+        render: () => '<div>Block body</div>',
+      })),
+    }
+
+    const view = render(CanvasBlock, { props: baseProps })
+    const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
+    const blockEl = view.container.querySelector<HTMLElement>(
+      `[data-canvas-object="${blockId}"]`,
+    )
+    const shapeEl = view.container.querySelector<HTMLElement>(
+      `[data-canvas-object="${shapeId}"]`,
+    )
+    if (!surface || !blockEl || !shapeEl) throw new Error('missing elements')
+
+    const restBlockShadow = getComputedStyle(blockEl).boxShadow
+    const rect = surface.getBoundingClientRect()
+    surface.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerId: 1,
+        clientX: rect.left + 80,
+        clientY: rect.top + 52,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerId: 1,
+        clientX: rect.left + 120,
+        clientY: rect.top + 72,
+      }),
+    )
+
+    await vi.waitFor(() => {
+      expect(blockEl.getAttribute('data-canvas-dragging')).toBe('self')
+    })
+    const selfBlockStyle = getComputedStyle(blockEl)
+    expect(selfBlockStyle.boxShadow).not.toBe(restBlockShadow)
+    expect(selfBlockStyle.opacity).toBe('1')
+
+    await view.rerender({
+      ...baseProps,
+      drags: [
+        {
+          clientId: 1,
+          id: alice,
+          name: 'Alice',
+          color: '#e03131',
+          ownerId: alice,
+          ids: [blockId, shapeId],
+          ping: 1,
+        },
+      ],
+    })
+
+    await vi.waitFor(() => {
+      expect(blockEl.getAttribute('data-canvas-dragging')).toBe('remote')
+      expect(shapeEl.getAttribute('data-canvas-dragging')).toBe('remote')
+    })
+    await vi.waitFor(() => {
+      expect(Number.parseFloat(getComputedStyle(blockEl).opacity)).toBeCloseTo(
+        0.72,
+        1,
+      )
+      expect(Number.parseFloat(getComputedStyle(shapeEl).opacity)).toBeCloseTo(
+        0.72,
+        1,
+      )
+    })
+    expect(getComputedStyle(blockEl).boxShadow).not.toBe(restBlockShadow)
+    expect(getComputedStyle(shapeEl).filter).toContain('drop-shadow')
+
+    surface.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerId: 1,
+        clientX: rect.left + 120,
+        clientY: rect.top + 72,
+      }),
+    )
+    expect(baseProps.onchange).not.toHaveBeenCalled()
+
+    await view.rerender({
+      ...baseProps,
+      drags: [],
+    })
+    await vi.waitFor(() => {
+      expect(shapeEl.getAttribute('data-canvas-dragging')).toBeNull()
+    })
+    surface.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerId: 2,
+        clientX: rect.left + 375,
+        clientY: rect.top + 100,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerId: 2,
+        clientX: rect.left + 405,
+        clientY: rect.top + 120,
+      }),
+    )
+    await vi.waitFor(() => {
+      expect(shapeEl.getAttribute('data-canvas-dragging')).toBe('self')
+    })
+    const selfShapeStyle = getComputedStyle(shapeEl)
+    expect(selfShapeStyle.filter).toContain('drop-shadow')
+    expect(selfShapeStyle.opacity).toBe('1')
+    surface.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerId: 2,
+        clientX: rect.left + 405,
+        clientY: rect.top + 120,
+      }),
+    )
   })
 })

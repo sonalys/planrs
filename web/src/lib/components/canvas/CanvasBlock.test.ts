@@ -2,6 +2,11 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { createRawSnippet, tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  type AwarenessCanvasDrag,
+  CANVAS_DRAG_PING_MS,
+  CANVAS_DRAG_TTL_MS,
+} from '@/lib/collab/awareness'
+import {
   CANVAS_INKS,
   type CanvasObject,
   type CanvasStyle,
@@ -4732,5 +4737,323 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     const rectSpy = vi.spyOn(surface, 'getBoundingClientRect')
     await fireEvent.wheel(surface, { deltaY: -120 })
     expect(rectSpy).not.toHaveBeenCalled()
+  })
+
+  it('cancels orphaned arrow creation, endpoint drags, and move drags when targets are deleted remotely, and prunes stale selection and editingValue', async () => {
+    const arrowId = canvasObjectId('0190a000-0000-7000-8000-00000000d901')
+    const linkedValId = canvasObjectId('0190a000-0000-7000-8000-00000000d902')
+    const thirdId = canvasObjectId('0190a000-0000-7000-8000-00000000d903')
+    const oncreate = vi.fn(async () => made as CanvasObjectId | null)
+    const onchange = vi.fn()
+    const onselection = vi.fn()
+    const initialObjects = [
+      shape(first, { x: 80, y: 80, width: 100, height: 60 }),
+      shape(second, { x: 280, y: 80, width: 100, height: 60 }),
+      shape(thirdId, { x: 80, y: 220, width: 100, height: 60 }),
+      shape(arrowId, {
+        shape: 'arrow',
+        start: first,
+        end: second,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+      }),
+      shape(linkedValId, {
+        x: 280,
+        y: 220,
+        width: 100,
+        height: 60,
+        textValue: { type: 'integer', value: 7 },
+        links: { text: { $ref: page, property: 'count' } },
+      }),
+    ]
+    const { container, rerender, surface, pointer } = setup({
+      objects: initialObjects,
+      oncreate,
+      onchange,
+      onselection,
+    })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Arrow' }))
+    await pointer('pointerdown', 180, 110, { pointerId: 1 })
+    await pointer('pointermove', 240, 110, { pointerId: 1 })
+    await nextFrame()
+    await rerender({
+      sectionId: `canvas-${block}`,
+      objects: initialObjects.filter(
+        (entry) => entry.id !== first && entry.id !== arrowId,
+      ),
+      height: 420,
+      canWrite: true,
+      oncreate,
+      onchange,
+      onselection,
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+    await pointer('pointerup', 320, 110, { pointerId: 1 })
+    expect(oncreate).not.toHaveBeenCalled()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Selection' }))
+    await pointer('pointerdown', 320, 110, { pointerId: 2 })
+    await pointer('pointermove', 350, 140, { pointerId: 2 })
+    await nextFrame()
+    await rerender({
+      sectionId: `canvas-${block}`,
+      objects: initialObjects.filter(
+        (entry) =>
+          entry.id !== first && entry.id !== arrowId && entry.id !== second,
+      ),
+      height: 420,
+      canWrite: true,
+      oncreate,
+      onchange,
+      onselection,
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+    await pointer('pointerup', 370, 160, { pointerId: 2 })
+    expect(onchange).not.toHaveBeenCalled()
+    expect(onselection).toHaveBeenLastCalledWith([])
+
+    await fireEvent.dblClick(surface, { clientX: 320, clientY: 250 })
+    await tick()
+    expect(container.querySelector('.canvas-value-editor')).not.toBeNull()
+    await rerender({
+      sectionId: `canvas-${block}`,
+      objects: [shape(thirdId, { x: 80, y: 220, width: 100, height: 60 })],
+      height: 420,
+      canWrite: true,
+      oncreate,
+      onchange,
+      onselection,
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+    await tick()
+    expect(container.querySelector('.canvas-value-editor')).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    await pointer('pointerdown', 200, 200, { pointerId: 3 })
+    await pointer('pointermove', 280, 260, { pointerId: 3 })
+    await nextFrame()
+    await pointer('pointerup', 280, 260, { pointerId: 3 })
+    await tick()
+    expect(oncreate).toHaveBeenCalledTimes(1)
+    expect(onselection).toHaveBeenLastCalledWith([made])
+  })
+
+  it('pins grabbed objects before DRAG_THRESHOLD so a remote off-viewport move does not unmount and remount them', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    try {
+      const box = shape(first, { x: 100, y: 100, width: 100, height: 60 })
+      const onchange = vi.fn()
+      const { container, rerender, pointer } = setup({
+        objects: [box],
+        onchange,
+      })
+      await tick()
+      const nodeBefore = container.querySelector(
+        `[data-canvas-object="${first}"]`,
+      )
+      expect(nodeBefore).not.toBeNull()
+
+      await pointer('pointerdown', 140, 120, { pointerId: 1 })
+      await rerender({
+        sectionId: `canvas-${block}`,
+        objects: [shape(first, { x: 4000, y: 4000, width: 100, height: 60 })],
+        height: 420,
+        canWrite: true,
+        onchange,
+        oncreate: vi.fn(async () => null),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+      })
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${first}"]`),
+      ).toBe(nodeBefore)
+
+      await pointer('pointermove', 170, 150, { pointerId: 1 })
+      await nextFrame()
+      expect(
+        container.querySelector(`[data-canvas-object="${first}"]`),
+      ).toBe(nodeBefore)
+      await pointer('pointerup', 170, 150, { pointerId: 1 })
+      expect(onchange).toHaveBeenCalledWith([
+        { id: first, values: { x: 130, y: 130 } },
+      ])
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('broadcasts drag start, sustained healthcheck pings, and drag end, resolves conflicts by smallest UUID, and expires stale remote drags', async () => {
+    vi.useFakeTimers()
+    try {
+      const smallOwner = userId('0190a000-0000-7000-8000-000000000001')
+      const largeOwner = userId('0190a000-0000-7000-8000-000000000009')
+      const ondrag = vi.fn()
+      const onchange = vi.fn()
+      const box = shape(first, { x: 100, y: 100, width: 100, height: 60 })
+      const baseProps = {
+        sectionId: `canvas-${block + 1}`,
+        objects: [box],
+        height: 420,
+        canWrite: true,
+        ondrag,
+        onchange,
+        oncreate: vi.fn(async () => null),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+      }
+      const { container, rerender, pointer } = setup({
+        ...baseProps,
+        selfDragOwner: { ownerId: largeOwner, clientId: 2 },
+        drags: [],
+      })
+
+      await pointer('pointerdown', 140, 120, { pointerId: 1 })
+      await pointer('pointerup', 141, 120, { pointerId: 1 })
+      await tick()
+      expect(ondrag).not.toHaveBeenCalled()
+
+      await pointer('pointerdown', 140, 120, { pointerId: 2 })
+      await pointer('pointermove', 170, 140, { pointerId: 2 })
+      vi.advanceTimersByTime(20)
+      await tick()
+
+      expect(ondrag).toHaveBeenCalledWith({
+        ids: [first],
+        ownerId: largeOwner,
+        ping: 1,
+      })
+      const el = container.querySelector(`[data-canvas-object="${first}"]`)
+      expect(el?.getAttribute('data-canvas-dragging')).toBe('self')
+      expect(el?.classList.contains('dragging-self')).toBe(true)
+
+      vi.advanceTimersByTime(CANVAS_DRAG_PING_MS)
+      expect(ondrag).toHaveBeenLastCalledWith({
+        ids: [first],
+        ownerId: largeOwner,
+        ping: 2,
+      })
+      vi.advanceTimersByTime(CANVAS_DRAG_PING_MS)
+      expect(ondrag).toHaveBeenLastCalledWith({
+        ids: [first],
+        ownerId: largeOwner,
+        ping: 3,
+      })
+
+      const smallerRemoteDrag: AwarenessCanvasDrag = {
+        clientId: 1,
+        id: smallOwner,
+        name: 'Alice',
+        color: '#e03131',
+        ownerId: smallOwner,
+        ids: [first],
+        ping: 1,
+      }
+      await rerender({
+        ...baseProps,
+        sectionId: `canvas-${block}`,
+        selfDragOwner: { ownerId: largeOwner, clientId: 2 },
+        drags: [smallerRemoteDrag],
+      })
+      await tick()
+
+      expect(ondrag).toHaveBeenLastCalledWith(null)
+      expect(el?.getAttribute('data-canvas-dragging')).toBe('remote')
+      expect(el?.classList.contains('dragging-remote')).toBe(true)
+      await pointer('pointerup', 190, 160, { pointerId: 2 })
+      expect(onchange).not.toHaveBeenCalled()
+
+      vi.advanceTimersByTime(CANVAS_DRAG_TTL_MS - 1_000)
+      await tick()
+      expect(el?.getAttribute('data-canvas-dragging')).toBe('remote')
+
+      await rerender({
+        ...baseProps,
+        sectionId: `canvas-${block}`,
+        selfDragOwner: { ownerId: largeOwner, clientId: 2 },
+        drags: [{ ...smallerRemoteDrag, ping: 2 }],
+      })
+      await tick()
+      vi.advanceTimersByTime(CANVAS_DRAG_TTL_MS - 1_000)
+      await tick()
+      expect(el?.getAttribute('data-canvas-dragging')).toBe('remote')
+
+      vi.advanceTimersByTime(1_050)
+      await tick()
+      expect(el?.getAttribute('data-canvas-dragging')).toBeNull()
+
+      ondrag.mockClear()
+      await rerender({
+        ...baseProps,
+        sectionId: `canvas-${block}`,
+        selfDragOwner: { ownerId: smallOwner, clientId: 1 },
+        drags: [],
+      })
+      await tick()
+
+      await pointer('pointerdown', 140, 120, { pointerId: 3 })
+      await pointer('pointermove', 175, 145, { pointerId: 3 })
+      vi.advanceTimersByTime(20)
+      await tick()
+      expect(el?.getAttribute('data-canvas-dragging')).toBe('self')
+
+      await rerender({
+        ...baseProps,
+        sectionId: `canvas-${block}`,
+        selfDragOwner: { ownerId: smallOwner, clientId: 1 },
+        drags: [
+          {
+            clientId: 2,
+            id: largeOwner,
+            name: 'Bob',
+            color: '#1971c2',
+            ownerId: largeOwner,
+            ids: [first],
+            ping: 1,
+          },
+        ],
+      })
+      await tick()
+      expect(el?.getAttribute('data-canvas-dragging')).toBe('self')
+      await pointer('pointerup', 175, 145, { pointerId: 3 })
+      await tick()
+      expect(onchange).toHaveBeenCalledWith([
+        { id: first, values: { x: 135, y: 125 } },
+      ])
+      expect(ondrag).toHaveBeenLastCalledWith(null)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -23,6 +23,7 @@ import {
 } from '@/lib/api/wasm'
 import type {
   AwarenessBlockSelection,
+  AwarenessCanvasDrag,
   AwarenessCanvasSelection,
   AwarenessCanvasView,
   AwarenessFlowPointer,
@@ -121,8 +122,10 @@ export {
   displayUsername,
   flushCollabUpdates,
   flushMentionReconcile,
+  localCanvasDragOwner,
   MENTION_RECONCILE_DELAY,
   refreshCollaborationIdentity,
+  reportCanvasDrag,
   reportCanvasPointer,
   reportCanvasSelection,
   reportCanvasView,
@@ -253,6 +256,8 @@ class PageDocumentState {
   >({})
 
   remoteCanvasViews = $state.raw<Record<string, AwarenessCanvasView[]>>({})
+
+  remoteCanvasDrags = $state.raw<Record<string, AwarenessCanvasDrag[]>>({})
 
   remoteFlowPointers = $state.raw<Record<string, AwarenessFlowPointer[]>>({})
 

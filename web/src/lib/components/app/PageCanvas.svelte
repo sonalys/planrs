@@ -47,7 +47,9 @@
     referencesState,
   } from "@/lib/app/page/references.svelte";
   import {
+    localCanvasDragOwner,
     pageDocumentState,
+    reportCanvasDrag,
     reportCanvasPointer,
     reportCanvasSelection,
     reportCanvasView,
@@ -121,6 +123,9 @@
     canWrite={accessState.pageCanWrite}
     pointers={pageDocumentState.remotePointers[section.id] ?? []}
     selections={pageDocumentState.remoteCanvasSelections[section.id] ?? []}
+    drags={pageDocumentState.remoteCanvasDrags[section.id] ?? []}
+    selfDragOwner={localCanvasDragOwner()}
+    ondrag={(drag) => reportCanvasDrag(section.id, drag)}
     people={pageDocumentState.awarenessUsers}
     views={pageDocumentState.remoteCanvasViews[section.id] ?? []}
     onview={(view) => reportCanvasView(section.id, view)}
