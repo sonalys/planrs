@@ -92,6 +92,28 @@ describe('CanvasImageEmbed', () => {
     )
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`/api/blobs/${BLOB}`)
   })
+  it('defers blob loading while off-viewport and downloads once on viewport', async () => {
+    const { container, rerender } = render(CanvasImageEmbed, {
+      ctx: context({ inViewport: false }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(
+      container
+        .querySelector('figure.image-block')
+        ?.getAttribute('data-state'),
+    ).toBe('idle')
+    expect(container.querySelector('img')).toBeNull()
+
+    await rerender({ ctx: context({ inViewport: true }) })
+    await until(() =>
+      expect(screen.getByRole('img', { name: 'Floor plan' }).tagName).toBe(
+        'IMG',
+      ),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`/api/blobs/${BLOB}`)
+  })
   it('downloads the blob and shows the image with its text alternative', async () => {
     const { container } = render(CanvasImageEmbed, { ctx: context() })
     await until(() =>

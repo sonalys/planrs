@@ -100,3 +100,14 @@ export {
   viewOf,
   zoomAt,
 } from './canvasGeometry'
+
+export {
+  blockIdsInViewport,
+  CANVAS_VIRTUAL_OVERSCAN_PX,
+  canvasViewportRect,
+  rectsIntersect,
+  sameObjectList,
+  sameStringSet,
+  shouldRefreshCullRect,
+  visibleCanvasObjects,
+} from './canvasVirtualizer'

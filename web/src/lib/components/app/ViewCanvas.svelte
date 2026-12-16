@@ -31,6 +31,7 @@
   function ignore(): void {}
 
   const CanvasBlock = $derived(lazyCanvasBlock.get());
+  const objects = $derived(canvasObjects(canvas, false, section.view?.$ref));
   const canvasHeight = $derived(canvas.height ?? CANVAS_DEFAULT_HEIGHT);
 </script>
 
@@ -42,7 +43,7 @@
 {#if CanvasBlock}
   <CanvasBlock
     sectionId={section.id}
-    objects={canvasObjects(canvas, false, section.view?.$ref)}
+    {objects}
     height={canvasHeight}
     canWrite={false}
     values={{

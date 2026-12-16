@@ -5,7 +5,7 @@ import type {
   CanvasBlockValue,
   CanvasEmbedContext,
 } from '@/lib/models/canvas/canvasBlock'
-import { canvasObjectId } from '@/lib/models/ids'
+import { canvasObjectId, documentId } from '@/lib/models/ids'
 
 const OBJECT = canvasObjectId('0190a000-0000-7000-8000-0000000000b1')
 const ERROR = 'Not a valid link.'
@@ -307,6 +307,39 @@ describe('CanvasLinkEmbed', () => {
     render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
     expect(fake.requests).toEqual([
       { id: OBJECT, href: 'https://example.com/a' },
+    ])
+  })
+  it('defers preview image loading and auto-preview fetches while off-viewport', async () => {
+    const imageBlob = documentId('0190a000-0000-7000-8000-0000000000c8')
+    const linkWithImage = {
+      href: 'https://example.com/a',
+      preview: { ...preview, image: { blob: imageBlob } },
+    }
+    const { container, rerender } = render(CanvasLinkEmbed, {
+      ctx: context({ type: 'link', link: linkWithImage }, { inViewport: false }),
+    })
+    expect(container.querySelector('article.link-card img')).toBeNull()
+
+    await rerender({
+      ctx: context({ type: 'link', link: linkWithImage }, { inViewport: true }),
+    })
+    const img = container.querySelector<HTMLImageElement>(
+      'article.link-card img',
+    )
+    expect(img?.getAttribute('src')).toBe(`/api/blobs/${imageBlob}`)
+
+    fake.awaiting = true
+    fake.online = true
+    const pendingLink = { href: 'https://example.com/b' }
+    await rerender({
+      ctx: context({ type: 'link', link: pendingLink }, { inViewport: false }),
+    })
+    expect(fake.requests).toEqual([])
+    await rerender({
+      ctx: context({ type: 'link', link: pendingLink }, { inViewport: true }),
+    })
+    expect(fake.requests).toEqual([
+      { id: OBJECT, href: 'https://example.com/b' },
     ])
   })
 })

@@ -39,6 +39,7 @@
   const href = $derived(linkHref(link?.href));
   const online = $derived(connectionState.networkOnline);
   const loading = $derived(canvasLinkLoading(ctx.objectId));
+  const inViewport = $derived(ctx.inViewport !== false);
 
   function loadPreview(): void {
     if (canWrite && href) void requestCanvasLinkPreview(ctx.objectId, href);
@@ -48,7 +49,7 @@
     if (canWrite && link) void setCanvasLinkLayout(ctx.objectId, link, next);
   }
   $effect(() => {
-    if (!canWrite || !online || !href || link?.preview) return;
+    if (!canWrite || !online || !href || link?.preview || !inViewport) return;
     if (!canvasLinkAwaitingPreview(ctx.objectId)) return;
     untrack(loadPreview);
   });
@@ -137,6 +138,7 @@
       {canWrite}
       {online}
       {blobUrl}
+      loadImage={inViewport}
       onLoadPreview={canWrite ? loadPreview : undefined}
       onLayoutChange={canWrite ? chooseLayout : undefined}
     />

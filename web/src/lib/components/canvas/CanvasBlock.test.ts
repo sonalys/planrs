@@ -4567,3 +4567,170 @@ describe('CanvasBlock pointermove and route performance', () => {
     }
   })
 })
+
+describe('CanvasBlock virtualization and viewport-gated embeds', () => {
+  it('virtualizes far off-screen objects, gates overscan embed inViewport, and mounts objects when panned or fitted into view', async () => {
+    const resizeCallbacks: Array<() => void> = []
+    const intersectionCallbacks: Array<IntersectionObserverCallback> = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resizeCallbacks.push(callback)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          intersectionCallbacks.push(callback)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    try {
+      const onViewBlock = canvasObjectId('0190a000-0000-7000-8000-00000000d901')
+      const overscanBlock = canvasObjectId(
+        '0190a000-0000-7000-8000-00000000d902',
+      )
+      const farBlock = canvasObjectId('0190a000-0000-7000-8000-00000000d903')
+      const farShape = canvasObjectId('0190a000-0000-7000-8000-00000000d904')
+      const farArrow = canvasObjectId('0190a000-0000-7000-8000-00000000d905')
+      const blob = documentId('0190a000-0000-7000-8000-00000000d9c1')
+      const content = embeds()
+      const { container, surface, onselection } = setup({
+        objects: [
+          blockObject(onViewBlock, {
+            x: 40,
+            y: 40,
+            width: 200,
+            height: 140,
+            block: { type: 'image', image: { blob } },
+          }),
+          blockObject(overscanBlock, {
+            x: 860,
+            y: 40,
+            width: 200,
+            height: 140,
+            block: { type: 'image', image: { blob } },
+          }),
+          blockObject(farBlock, {
+            x: 2400,
+            y: 40,
+            width: 200,
+            height: 140,
+            block: { type: 'image', image: { blob } },
+          }),
+          shape(farShape, { x: 2700, y: 40, width: 100, height: 60 }),
+          shape(farArrow, {
+            shape: 'arrow',
+            start: farBlock,
+            end: farShape,
+          }),
+        ],
+        blockContent: content.blockContent,
+      })
+
+      Object.defineProperty(surface, 'clientWidth', {
+        configurable: true,
+        value: 800,
+      })
+      Object.defineProperty(surface, 'clientHeight', {
+        configurable: true,
+        value: 420,
+      })
+      surface.getBoundingClientRect = () => new DOMRect(0, 0, 800, 420)
+      for (const cb of resizeCallbacks) cb()
+      await tick()
+
+      expect(
+        container.querySelector(`[data-canvas-object="${onViewBlock}"]`),
+      ).not.toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${overscanBlock}"]`),
+      ).not.toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${farBlock}"]`),
+      ).toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${farShape}"]`),
+      ).toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${farArrow}"]`),
+      ).toBeNull()
+      expect(content.context(onViewBlock)?.inViewport).toBe(false)
+      expect(content.context(overscanBlock)?.inViewport).toBe(false)
+
+      for (const cb of intersectionCallbacks) {
+        cb(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        )
+      }
+      await tick()
+
+      expect(content.context(onViewBlock)?.inViewport).toBe(true)
+      expect(content.context(overscanBlock)?.inViewport).toBe(false)
+
+      await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+      expect(onselection).toHaveBeenLastCalledWith([
+        onViewBlock,
+        overscanBlock,
+        farBlock,
+        farShape,
+        farArrow,
+      ])
+      expect(
+        container.querySelector(`[data-canvas-object="${farBlock}"]`),
+      ).toBeNull()
+
+      for (const cb of intersectionCallbacks) {
+        cb(
+          [{ isIntersecting: false } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        )
+      }
+      await tick()
+      expect(container.querySelectorAll('.canvas-object')).toHaveLength(0)
+
+      for (const cb of intersectionCallbacks) {
+        cb(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        )
+      }
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${onViewBlock}"]`),
+      ).not.toBeNull()
+
+      await fireEvent.click(
+        within(container).getByRole('button', { name: 'Fit canvas to view' }),
+      )
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${farBlock}"]`),
+      ).not.toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${farShape}"]`),
+      ).not.toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${farArrow}"]`),
+      ).not.toBeNull()
+      expect(content.context(farBlock)?.inViewport).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('ignores plain wheel events on an inline canvas without measuring surface layout', async () => {
+    const { surface } = setup()
+    const rectSpy = vi.spyOn(surface, 'getBoundingClientRect')
+    await fireEvent.wheel(surface, { deltaY: -120 })
+    expect(rectSpy).not.toHaveBeenCalled()
+  })
+})

@@ -283,6 +283,66 @@ describe('loading near the screen', () => {
     await until(() => expect(stateOf(container)).toBe('shown'))
     expect(observers).toEqual([])
   })
+  it('defers loading while deferred, aborts mid-download if deferred again, and keeps an already-shown image', async () => {
+    let resolveFetch: (response: Response) => void = () => {}
+    const signals: AbortSignal[] = []
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal)
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve
+      })
+    })
+    const { container, rerender } = render(ImageBlock, {
+      image: { blob, alt: 'Canvas photo' },
+      eager: true,
+      deferred: true,
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(observers).toEqual([])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(stateOf(container)).toBe('idle')
+
+    await rerender({
+      image: { blob, alt: 'Canvas photo' },
+      eager: true,
+      deferred: false,
+    })
+    await until(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(stateOf(container)).toBe('loading')
+
+    await rerender({
+      image: { blob, alt: 'Canvas photo' },
+      eager: true,
+      deferred: true,
+    })
+    expect(signals[0]?.aborted).toBe(true)
+    expect(stateOf(container)).toBe('idle')
+
+    await rerender({
+      image: { blob, alt: 'Canvas photo' },
+      eager: true,
+      deferred: false,
+    })
+    await until(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    resolveFetch(bytes())
+    await until(() => expect(stateOf(container)).toBe('shown'))
+
+    await rerender({
+      image: { blob, alt: 'Canvas photo' },
+      eager: true,
+      deferred: true,
+    })
+    expect(stateOf(container)).toBe('shown')
+
+    await rerender({
+      image: { blob, alt: 'Canvas photo' },
+      eager: true,
+      deferred: false,
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(stateOf(container)).toBe('shown')
+  })
   it('measures near the screen in the ancestor that scrolls, else the viewport', async () => {
     const scroller = document.createElement('div')
     scroller.style.overflowY = 'auto'

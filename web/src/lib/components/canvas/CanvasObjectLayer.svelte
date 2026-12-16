@@ -46,7 +46,6 @@
     canvasPlainText,
     diamondClipPaths,
     diamondCorners,
-    pathBounds,
     type PathSegment,
     pathSegments,
     type Point,
@@ -62,8 +61,8 @@
   interface Props {
     sectionId: string;
     shown: CanvasObject[];
-    paths: ReadonlyMap<string, readonly Point[]>;
     routes: ReadonlyMap<string, ArrowRoute>;
+    inViewportIds: ReadonlySet<string> | null;
     selection: CanvasObjectId[];
     selections: AwarenessCanvasSelection[];
     hiddenArrowId: CanvasObjectId | null;
@@ -91,8 +90,8 @@
   let {
     sectionId,
     shown,
-    paths,
     routes,
+    inViewportIds,
     selection,
     selections,
     hiddenArrowId,
@@ -128,9 +127,25 @@
   }
 
   const selectionSet = $derived(new Set(selection));
+  const documentTitles = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const document of values.documents) {
+      map.set(document.id, document.title);
+    }
+    return map;
+  });
+  const userNames = $derived.by(() => {
+    const map = new Map<string, string>();
+    if (!values.users) return map;
+    for (const user of values.users) {
+      map.set(user.id, user.username);
+    }
+    return map;
+  });
   const ALIGN = { left: "flex-start", center: "center", right: "flex-end" };
   const VALIGN = { top: "flex-start", middle: "center", bottom: "flex-end" };
   const remoteFrames = $derived.by(() => {
+    if (selections.length === 0) return [];
     const rings = new Map<string, number>();
     const frames: Array<
       Rect & { key: string; color: string; ring: number; name: string | null }
@@ -142,7 +157,7 @@
         if (!chosen.has(object.id)) continue;
         const box =
           object.shape === "arrow"
-            ? pathBounds(paths.get(object.id) ?? [])
+            ? (routes.get(object.id)?.bounds ?? null)
             : object;
         if (!box) continue;
         const ring = rings.get(object.id) ?? 0;
@@ -187,6 +202,7 @@
       ...blockContentBox(object, barHeight),
       zoom: viewportZoom * object.scale,
       selected: selectionSet.has(object.id),
+      inViewport: inViewportIds === null ? true : inViewportIds.has(object.id),
     };
   }
 
@@ -211,14 +227,10 @@
       $user?: unknown;
     } | null;
     if (entry?.type === "reference" && typeof inner?.$ref === "string") {
-      return (
-        values.documents.find((document) => document.id === inner.$ref)
-          ?.title ?? ""
-      );
+      return documentTitles.get(inner.$ref) ?? "";
     }
     if (entry?.type === "user" && typeof inner?.$user === "string") {
-      const name = values.users?.find((user) => user.id === inner.$user);
-      return `@${name?.username ?? inner.$user}`;
+      return `@${userNames.get(inner.$user) ?? inner.$user}`;
     }
     return canvasPlainText(value);
   }
@@ -348,7 +360,7 @@
           </svg>
         {:else}
           {@render strokes(
-            pathSegments(path),
+            route.segments,
             canvasPaint(object.stroke, "stroke"),
             object.stroke_width,
             object.stroke_style,

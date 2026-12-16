@@ -12,6 +12,7 @@ import {
 } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 import CanvasLinkPanel from './CanvasLinkPanel.svelte'
+import CanvasImageEmbed from '@/lib/components/app/canvas/CanvasImageEmbed.svelte'
 import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
 
 const first = canvasObjectId('0190a000-0000-7000-8000-00000000e001')
@@ -1455,6 +1456,230 @@ describe('CanvasBlock usability in Chromium', () => {
       expect(focusedTab.outlineOffset).toBe('2px')
     } finally {
       await session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
+  it('virtualizes off-viewport canvas objects and only fetches image blobs when both canvas and object are in the viewport', async () => {
+    await page.viewport(900, 680)
+    const blobNear = documentId('0190a000-0000-7000-8000-00000000e901')
+    const blobOverscan = documentId('0190a000-0000-7000-8000-00000000e902')
+    const blobFar = documentId('0190a000-0000-7000-8000-00000000e903')
+    const blobBelowFold = documentId('0190a000-0000-7000-8000-00000000e904')
+    const imgNearId = canvasObjectId('0190a000-0000-7000-8000-00000000e911')
+    const imgOverscanId = canvasObjectId('0190a000-0000-7000-8000-00000000e912')
+    const imgFarId = canvasObjectId('0190a000-0000-7000-8000-00000000e913')
+    const imgBelowId = canvasObjectId('0190a000-0000-7000-8000-00000000e914')
+    const farBoxId = canvasObjectId('0190a000-0000-7000-8000-00000000e915')
+
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (char) => char.charCodeAt(0),
+    )
+    const fetchedUrls: string[] = []
+    const originalFetch = window.fetch.bind(window)
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.startsWith('/api/blobs/')) {
+          fetchedUrls.push(url)
+          return new Response(pngBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(pngBytes.byteLength),
+            },
+          })
+        }
+        return originalFetch(input, init)
+      })
+
+    const imageEmbedSnippet = createRawSnippet<[CanvasEmbedContext]>(
+      (context) => ({
+        render: () => `<div data-test-img-host style="height:100%"></div>`,
+        setup(target) {
+          const instance = mount(CanvasImageEmbed, {
+            target,
+            props: {
+              get ctx() {
+                return context()
+              },
+            },
+          })
+          return () => {
+            void unmount(instance)
+          }
+        },
+      }),
+    )
+
+    const spacer = document.createElement('div')
+    spacer.style.height = '1800px'
+    const belowHost = document.createElement('div')
+
+    try {
+      block += 1
+      const { container } = render(CanvasBlock, {
+        props: {
+          sectionId: `canvas-virt-${block}`,
+          objects: [
+            shape(imgNearId, {
+              shape: 'block',
+              x: 40,
+              y: 60,
+              width: 200,
+              height: 150,
+              block: {
+                type: 'image',
+                image: { blob: blobNear, alt: 'Near photo' },
+              },
+            }),
+            shape(imgOverscanId, {
+              shape: 'block',
+              x: 960,
+              y: 60,
+              width: 200,
+              height: 150,
+              block: {
+                type: 'image',
+                image: { blob: blobOverscan, alt: 'Overscan photo' },
+              },
+            }),
+            shape(imgFarId, {
+              shape: 'block',
+              x: 2400,
+              y: 60,
+              width: 200,
+              height: 150,
+              block: {
+                type: 'image',
+                image: { blob: blobFar, alt: 'Far photo' },
+              },
+            }),
+            shape(farBoxId, { x: 2700, y: 60, width: 120, height: 80 }),
+          ],
+          blockContent: imageEmbedSnippet,
+          height: 420,
+          canWrite: true,
+          oncreate: vi.fn(async () => null),
+          onchange: vi.fn(),
+          onremove: vi.fn(),
+          onduplicate: vi.fn(async () => []),
+          onlayer: vi.fn(),
+          onheight: vi.fn(),
+          onlink: vi.fn(),
+          onunlink: vi.fn(),
+          onpointer: vi.fn(),
+          onselection: vi.fn(),
+          onview: vi.fn(),
+          onexit: vi.fn(),
+          onvalue: vi.fn(),
+        },
+      })
+
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector<HTMLImageElement>(
+            `[data-canvas-object="${imgNearId}"] img`,
+          ),
+        ).not.toBeNull()
+      })
+      expect(
+        container.querySelector(`[data-canvas-object="${imgFarId}"]`),
+      ).toBeNull()
+      expect(
+        container.querySelector(`[data-canvas-object="${farBoxId}"]`),
+      ).toBeNull()
+      expect(fetchedUrls).toEqual([`/api/blobs/${blobNear}`])
+
+      const surface = container.querySelector<HTMLElement>('.canvas-surface')
+      surface?.focus()
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Fit canvas to view' }),
+      )
+
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector<HTMLImageElement>(
+            `[data-canvas-object="${imgOverscanId}"] img`,
+          ),
+        ).not.toBeNull()
+        expect(
+          container.querySelector<HTMLImageElement>(
+            `[data-canvas-object="${imgFarId}"] img`,
+          ),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-canvas-object="${farBoxId}"]`),
+        ).not.toBeNull()
+      })
+      expect(fetchedUrls).toContain(`/api/blobs/${blobOverscan}`)
+      expect(fetchedUrls).toContain(`/api/blobs/${blobFar}`)
+
+      document.body.append(spacer, belowHost)
+      window.scrollTo(0, 0)
+      block += 1
+      const belowView = render(CanvasBlock, {
+        target: belowHost,
+        props: {
+          sectionId: `canvas-virt-${block}`,
+          objects: [
+            shape(imgBelowId, {
+              shape: 'block',
+              x: 40,
+              y: 60,
+              width: 200,
+              height: 150,
+              block: {
+                type: 'image',
+                image: { blob: blobBelowFold, alt: 'Below fold photo' },
+              },
+            }),
+          ],
+          blockContent: imageEmbedSnippet,
+          height: 420,
+          canWrite: true,
+          oncreate: vi.fn(async () => null),
+          onchange: vi.fn(),
+          onremove: vi.fn(),
+          onduplicate: vi.fn(async () => []),
+          onlayer: vi.fn(),
+          onheight: vi.fn(),
+          onlink: vi.fn(),
+          onunlink: vi.fn(),
+          onpointer: vi.fn(),
+          onselection: vi.fn(),
+          onview: vi.fn(),
+          onexit: vi.fn(),
+          onvalue: vi.fn(),
+        },
+      })
+      try {
+        await vi.waitFor(() => {
+          expect(
+            belowHost.querySelector(`[data-canvas-object="${imgBelowId}"]`),
+          ).toBeNull()
+        })
+        expect(fetchedUrls).not.toContain(`/api/blobs/${blobBelowFold}`)
+
+        belowHost.scrollIntoView({ block: 'center' })
+        await vi.waitFor(() => {
+          expect(
+            belowHost.querySelector<HTMLImageElement>(
+              `[data-canvas-object="${imgBelowId}"] img`,
+            ),
+          ).not.toBeNull()
+        })
+        expect(fetchedUrls).toContain(`/api/blobs/${blobBelowFold}`)
+      } finally {
+        belowView.unmount()
+      }
+    } finally {
+      window.scrollTo(0, 0)
+      spacer.remove()
+      belowHost.remove()
+      fetchSpy.mockRestore()
     }
   })
 })

@@ -41,6 +41,8 @@
 
     eager?: boolean;
 
+    deferred?: boolean;
+
     canWrite?: boolean;
 
     onlayout?: (layout: ImageLayout) => unknown;
@@ -67,6 +69,7 @@
   let {
     image,
     eager = false,
+    deferred = false,
     canWrite = false,
     onlayout,
     networkOnline = true,
@@ -108,7 +111,7 @@
 
   const message = $derived(imageViewMessage(view));
 
-  const active = $derived(eager || started);
+  const active = $derived(!deferred && (eager || started));
 
   let sliderColumn = $state(0);
   const minPercent = $derived(computeMinWidthPercent(sliderColumn));
@@ -141,7 +144,7 @@
     setQueued: (status) => {
       queued = status;
     },
-    isStarted: () => started,
+    isStarted: () => !deferred && started,
     hasFocus: () => focusTarget() === document.activeElement,
     restoreFocus: async () => {
       await tick();
@@ -185,7 +188,7 @@
     if (networkOnline) untrack(loader.reconnect);
   });
   $effect(() => {
-    if (eager || started || !figure) return;
+    if (deferred || eager || started || !figure) return;
     return observeNearViewport(figure, () => {
       started = true;
     });
@@ -193,7 +196,10 @@
 
   $effect(() => {
     const id = blob;
-    if (!active) return;
+    if (!active) {
+      untrack(() => loader.deferBlob(id));
+      return;
+    }
     untrack(() => {
       started = true;
       loader.activateBlob(id);

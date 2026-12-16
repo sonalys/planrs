@@ -1377,4 +1377,40 @@ describe('block objects', () => {
       links: { text: { $ref: source, property: 'title' } },
     })
   })
+  it('reuses cached canvasObjects references across unrelated updates and refreshes changed links', () => {
+    const page = openCanvasPage()
+    const source = newDocumentId()
+    const unrelated = newDocumentId()
+    tableDataState.tableDocValues = {
+      [source]: { title: 'Initial' },
+      [unrelated]: { title: 'Other' },
+    }
+    const linkedId = placeShape(page, 10, 20, {
+      text: canvasLinkValue({ $ref: source, property: 'title' }),
+    })
+    const plainId = placeShape(page, 120, 20, {
+      text: { type: 'string', value: 'Static' },
+    })
+    const section = pageDocumentState.snapshot.blocks?.[0]
+    if (!section) throw new Error('expected canvas section')
+
+    const first = canvasObjects(section as never, true)
+    tableDataState.tableDocValues = {
+      ...tableDataState.tableDocValues,
+      [unrelated]: { title: 'Changed other' },
+    }
+    const afterUnrelated = canvasObjects(section as never, true)
+    expect(afterUnrelated).toBe(first)
+
+    tableDataState.tableDocValues = {
+      ...tableDataState.tableDocValues,
+      [source]: { title: 'Updated' },
+    }
+    const afterLinked = canvasObjects(section as never, true)
+    expect(afterLinked).not.toBe(first)
+    expect(afterLinked.find((o) => o.id === linkedId)?.text).toBe('Updated')
+    expect(afterLinked.find((o) => o.id === plainId)).toBe(
+      first.find((o) => o.id === plainId),
+    )
+  })
 })

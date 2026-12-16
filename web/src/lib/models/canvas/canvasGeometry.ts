@@ -165,18 +165,42 @@ function shapeContains(
 
 type Outline = Rect & { shape: CanvasShape }
 
+const EMPTY_ARROW_MAP: ReadonlyMap<
+  string,
+  readonly Point[] | Pick<ArrowRoute, 'path' | 'bounds'>
+> = new Map()
+
 export function canvasObjectAt<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
-  paths: ReadonlyMap<string, readonly Point[]> = new Map(),
+  paths: ReadonlyMap<
+    string,
+    readonly Point[] | Pick<ArrowRoute, 'path' | 'bounds'>
+  > = EMPTY_ARROW_MAP,
   reach = 6,
 ): T | null {
   for (let index = objects.length - 1; index >= 0; index -= 1) {
     const object = objects[index]
     if (!object) continue
     if (object.shape === 'arrow') {
-      const path = paths.get(object.id)
-      if (path && distanceToPath(path, point) <= reach) return object
+      const entry = paths.get(object.id)
+      if (!entry) continue
+      if (!Array.isArray(entry)) {
+        const route = entry as Pick<ArrowRoute, 'path' | 'bounds'>
+        const bounds = route.bounds
+        if (
+          bounds &&
+          (point.x < bounds.x - reach ||
+            point.x > bounds.x + bounds.width + reach ||
+            point.y < bounds.y - reach ||
+            point.y > bounds.y + bounds.height + reach)
+        ) {
+          continue
+        }
+        if (distanceToPath(route.path, point) <= reach) return object
+        continue
+      }
+      if (distanceToPath(entry, point) <= reach) return object
       continue
     }
     if (shapeContains(object, point)) return object
@@ -282,15 +306,24 @@ export function nearestAnchor<T extends Outline & { id: string }>(
     const object = objects[index]
     if (!object || object.shape === 'arrow') continue
     if (isExcluded(object.id, exclude)) continue
+    if (
+      point.x < object.x - nearest ||
+      point.x > object.x + object.width + nearest ||
+      point.y < object.y - nearest ||
+      point.y > object.y + object.height + nearest
+    ) {
+      continue
+    }
     if (isOccludedAbove(objects, index, point, exclude)) continue
     for (const anchor of CANVAS_ANCHORS) {
       const at = anchorPoint(object, anchor)
-      if (isOccludedAbove(objects, index, at)) continue
       const distance = Math.hypot(at.x - point.x, at.y - point.y)
-      if (distance < nearest || (found === null && distance <= reach)) {
-        found = { object, anchor }
-        nearest = distance
+      if (!(distance < nearest || (found === null && distance <= reach))) {
+        continue
       }
+      if (isOccludedAbove(objects, index, at)) continue
+      found = { object, anchor }
+      nearest = distance
     }
   }
   return found
@@ -327,12 +360,11 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
     let bestDist = Number.POSITIVE_INFINITY
     for (const anchor of CANVAS_ANCHORS) {
       const at = anchorPoint(object, anchor)
-      if (isOccludedAbove(objects, index, at)) continue
       const dist = Math.hypot(at.x - point.x, at.y - point.y)
-      if (dist < bestDist) {
-        bestDist = dist
-        bestAnchor = anchor
-      }
+      if (dist >= bestDist) continue
+      if (isOccludedAbove(objects, index, at)) continue
+      bestDist = dist
+      bestAnchor = anchor
     }
     if (!bestAnchor) continue
     let candidateDist: number | null = null
@@ -528,6 +560,10 @@ export interface ArrowRoute {
   svgPath?: string
 
   midpoints: ArrowMidpoint[]
+
+  bounds: Rect | null
+
+  segments: PathSegment[]
 }
 
 function directAnchorPort(
@@ -640,7 +676,13 @@ function routeStraightArrow(
     path.push(pt)
   }
   if (path.length === 1) path.push(b)
-  return { path, legs, midpoints }
+  return {
+    path,
+    legs,
+    midpoints,
+    bounds: pathBounds(path),
+    segments: pathSegments(path),
+  }
 }
 
 function routeCurvedArrow(
@@ -749,7 +791,14 @@ function routeCurvedArrow(
       })
     }
   }
-  return { path, legs, svgPath: commands.join(' '), midpoints }
+  return {
+    path,
+    legs,
+    svgPath: commands.join(' '),
+    midpoints,
+    bounds: pathBounds(path),
+    segments: [],
+  }
 }
 
 export function routeArrow(
@@ -792,7 +841,13 @@ export function routeArrow(
       span: Math.abs(to.x - from.x) + Math.abs(to.y - from.y),
     })
   }
-  return { path, legs, midpoints }
+  return {
+    path,
+    legs,
+    midpoints,
+    bounds: pathBounds(path),
+    segments: pathSegments(path),
+  }
 }
 
 export function arrowRoute(
@@ -1022,7 +1077,18 @@ export function arrowHead(
 }
 
 export function pathBounds(path: readonly Point[]): Rect | null {
-  return boundsOf(path.map((point) => ({ ...point, width: 0, height: 0 })))
+  if (path.length === 0) return null
+  let left = Number.POSITIVE_INFINITY
+  let top = Number.POSITIVE_INFINITY
+  let right = Number.NEGATIVE_INFINITY
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const point of path) {
+    if (point.x < left) left = point.x
+    if (point.y < top) top = point.y
+    if (point.x > right) right = point.x
+    if (point.y > bottom) bottom = point.y
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
 export function diamondCorners(rect: Rect, inset = 0): Point[] {

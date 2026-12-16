@@ -1,6 +1,7 @@
 import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
 import {
   arrowLineStyle,
+  type ArrowRoute,
   atLeastSize,
   CANVAS_ANCHOR_REACH,
   CANVAS_MAX_HEIGHT,
@@ -19,7 +20,6 @@ import {
   canvasObjectAt,
   nearestAnchor,
   nearestBorderHover,
-  pathBounds,
   type Point,
   type Rect,
   rectContains,
@@ -144,6 +144,18 @@ export function blockContentBox(
   }
 }
 
+let textMeasureContext: CanvasRenderingContext2D | null | undefined
+
+function getTextMeasureContext(): CanvasRenderingContext2D | null {
+  if (textMeasureContext !== undefined) return textMeasureContext
+  try {
+    textMeasureContext = document.createElement('canvas').getContext('2d')
+  } catch {
+    textMeasureContext = null
+  }
+  return textMeasureContext
+}
+
 export function measureCanvasText(
   text: string,
   surface: HTMLDivElement | null,
@@ -153,7 +165,7 @@ export function measureCanvasText(
   const lines = text === '' ? [''] : text.split('\n')
   let width = 0
   try {
-    const context = document.createElement('canvas').getContext('2d')
+    const context = getTextMeasureContext()
     if (context && surface) {
       context.font = `${px}px ${getComputedStyle(surface).fontFamily}`
       for (const line of lines) {
@@ -187,7 +199,7 @@ export interface CanvasGestureContext {
   getBarHeight: () => number
   getStyle: () => CanvasStyle
   getShown: () => CanvasObject[]
-  getPaths: () => ReadonlyMap<string, readonly Point[]>
+  getRoutes: () => ReadonlyMap<string, ArrowRoute>
   getSelection: () => CanvasObjectId[]
   setSelection: (next: CanvasObjectId[]) => void
   getSelectedShapes: () => CanvasObject[]
@@ -198,6 +210,7 @@ export interface CanvasGestureContext {
   setGesture: (next: Gesture | null) => void
   getDrafts: () => Record<string, Draft>
   setDrafts: (next: Record<string, Draft>) => void
+  getHover: () => { at: Point; target: Attachment | null } | null
   setHover: (next: { at: Point; target: Attachment | null } | null) => void
   getHeightDraft: () => number | null
   setHeightDraft: (next: number | null) => void
@@ -269,7 +282,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   }
 
   function viewCenter(): Point {
-    const rect = ctx.getSurface()?.getBoundingClientRect()
+    const rect = readSurfaceRect()
     return { x: (rect?.width ?? 0) / 2, y: (rect?.height ?? 0) / 2 }
   }
 
@@ -277,7 +290,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     return canvasObjectAt(
       ctx.getShown(),
       point,
-      ctx.getPaths(),
+      ctx.getRoutes(),
       6 / ctx.getViewport().zoom,
     )
   }
@@ -342,8 +355,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       exclude,
     )
     if (near) return { id: near.object.id, anchor: near.anchor }
-    const shapes = shown.filter((object) => object.shape !== 'arrow')
-    const over = canvasObjectAt(shapes, point)
+    const over = canvasObjectAt(shown, point)
     return over && over.id !== exclude ? { id: over.id, anchor: null } : null
   }
 
@@ -531,14 +543,24 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
           BORDER_HOVER_REACH / viewport.zoom,
           selectedIds,
         )
-        ctx.setHover(
-          near
-            ? { at: point, target: { id: near.object.id, anchor: near.anchor } }
-            : null,
-        )
+        const prev = ctx.getHover()
+        if (!near) {
+          if (prev !== null) ctx.setHover(null)
+          return
+        }
+        if (
+          prev?.target?.id === near.object.id &&
+          prev.target.anchor === near.anchor
+        ) {
+          return
+        }
+        ctx.setHover({
+          at: point,
+          target: { id: near.object.id, anchor: near.anchor },
+        })
         return
       }
-      ctx.setHover(null)
+      if (ctx.getHover() !== null) ctx.setHover(null)
       return
     }
     if (!active || active.kind === 'height' || active.kind === 'pinch') return
@@ -592,21 +614,21 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       active.current = point
       if (active.kind === 'marquee') {
         const box = rectFromPoints(active.start, point)
-        const paths = ctx.getPaths()
-        ctx.setSelection(
-          grouped([
-            ...active.add,
-            ...ctx
-              .getShown()
-              .filter((object) => !active.add.includes(object.id))
-              .filter((object) => {
-                if (object.shape !== 'arrow') return rectContains(box, object)
-                const bounds = pathBounds(paths.get(object.id) ?? [])
-                return bounds !== null && rectContains(box, bounds)
-              })
-              .map((object) => object.id),
-          ]),
-        )
+        const routes = ctx.getRoutes()
+        const existing = new Set<string>(active.add)
+        const picked: CanvasObjectId[] = [...active.add]
+        for (const object of ctx.getShown()) {
+          if (existing.has(object.id)) continue
+          if (object.shape !== 'arrow') {
+            if (rectContains(box, object)) picked.push(object.id)
+            continue
+          }
+          const bounds = routes.get(object.id)?.bounds ?? null
+          if (bounds !== null && rectContains(box, bounds)) {
+            picked.push(object.id)
+          }
+        }
+        ctx.setSelection(grouped(picked))
       }
       return
     }
@@ -1087,9 +1109,9 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   function wheel(node: HTMLElement) {
     const listener = (event: WheelEvent) => {
       const command = event.ctrlKey || event.metaKey
+      if (!ctx.getExpanded() && !command) return
       const content = command ? null : blockContentAt(event)
       if (content && scrollsInside(event.target, content, event)) return
-      if (!ctx.getExpanded() && !command) return
       event.preventDefault()
       const factor = Math.exp(-event.deltaY * 0.0015)
       const viewport = ctx.getViewport()

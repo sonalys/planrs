@@ -135,6 +135,7 @@ interface ImageLoaderCallbacks {
 
 interface ImageLoader {
   activateBlob: (id: DocumentId | null) => void
+  deferBlob: (id: DocumentId | null) => void
   stop: () => void
   revoke: () => void
   undrawable: (url: string) => void
@@ -347,7 +348,25 @@ export function createImageLoader(
     }
   }
 
+  function deferBlob(id: DocumentId | null): void {
+    stop()
+    if (id !== shownBlob) {
+      shownBlob = id
+      revoke()
+      callbacks.setQueued(null)
+      callbacks.setView({ state: 'idle' })
+      retryDelay = FIRST_RETRY_MS
+      return
+    }
+    if (callbacks.getView().state === 'loading') {
+      callbacks.setView({ state: 'idle' })
+    }
+  }
+
   function activateBlob(id: DocumentId | null): void {
+    if (id === shownBlob && callbacks.getView().state === 'shown') {
+      return
+    }
     if (id !== shownBlob) {
       shownBlob = id
       revoke()
@@ -374,6 +393,7 @@ export function createImageLoader(
 
   return {
     activateBlob,
+    deferBlob,
     stop,
     revoke,
     undrawable,

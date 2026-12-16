@@ -41,6 +41,8 @@
     onAlignChange?: (align: LinkCardAlign) => unknown;
 
     blobUrl?: (id: DocumentId) => string;
+
+    loadImage?: boolean;
   }
 
   let {
@@ -53,6 +55,7 @@
     onLayoutChange,
     onAlignChange,
     blobUrl,
+    loadImage = true,
   }: Props = $props();
 
   const ALIGNMENTS = [
@@ -230,7 +233,14 @@
 
 <div class="link-section" bind:this={section} use:holdCard>
   {#if value}
-    <LinkPreviewCard link={value} {loading} {layout} {actions} {blobUrl} />
+    <LinkPreviewCard
+      link={value}
+      {loading}
+      {layout}
+      {actions}
+      {blobUrl}
+      {loadImage}
+    />
   {:else}
     <p class="link-section-unavailable">Link unavailable</p>
   {/if}
