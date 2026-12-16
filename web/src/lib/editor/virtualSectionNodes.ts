@@ -19,7 +19,7 @@ import { sectionHeadingLevel } from './virtualSectionRange'
 
 export const flowStructureUpdate = new PluginKey('flowStructureUpdate')
 
-export type SectionHostRole = 'widget' | 'dropzone' | 'draft' | 'caret'
+export type SectionHostRole = 'widget' | 'draft'
 
 export interface SectionHostMount {
   dom: HTMLDivElement
@@ -32,12 +32,24 @@ type SectionHostMounter<Context> = (
   role: SectionHostRole,
 ) => SectionHostMount | null
 
+type DraftHostRegistrar<Context> = (
+  context: Context | null,
+  sectionId: string,
+  container: HTMLElement,
+) => (() => void) | null
+
 interface SectionChromeOptions<Context = unknown> {
   context: Context | null
 }
 
+function isDraftHostNode(node: globalThis.Node | null): boolean {
+  if (!node) return false
+  const element = node instanceof Element ? node : node.parentElement
+  return element?.closest('.page-section-draft-host') !== null
+}
+
 export function createFlowSectionNode<Context>(
-  mountSectionHost: SectionHostMounter<Context>,
+  registerDraftHost: DraftHostRegistrar<Context>,
 ) {
   return Node.create<SectionChromeOptions<Context>>({
     name: SECTION_NODE,
@@ -114,26 +126,13 @@ export function createFlowSectionNode<Context>(
       const context = this.options.context
       return ({ node, editor, getPos }) => {
         let current = node
+        const sectionId = String(node.attrs.id ?? '')
         const dom = document.createElement('section')
         const contentWrapper = document.createElement('div')
         contentWrapper.className = 'page-block-content'
         const editorWrapper = document.createElement('div')
         const contentDOM = document.createElement('div')
-        const dropzoneHost = mountSectionHost(
-          context,
-          String(node.attrs.id ?? ''),
-          'dropzone',
-        )
-        const draftHost = mountSectionHost(
-          context,
-          String(node.attrs.id ?? ''),
-          'draft',
-        )
-        const caretHost = mountSectionHost(
-          context,
-          String(node.attrs.id ?? ''),
-          'caret',
-        )
+        const unregisterDraftHost = registerDraftHost(context, sectionId, dom)
         let menu: HTMLDivElement | null = null
         let trigger: HTMLButtonElement | null = null
         let levelButtons: HTMLButtonElement[] = []
@@ -164,6 +163,26 @@ export function createFlowSectionNode<Context>(
           options.className = 'heading-level-options'
           options.setAttribute('role', 'menu')
           options.setAttribute('aria-label', 'Heading level')
+          options.addEventListener('mousedown', (event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.closest('button[data-level]')
+            ) {
+              event.preventDefault()
+            }
+          })
+          options.addEventListener('click', (event) => {
+            if (!(event.target instanceof Element)) return
+            const button = event.target.closest<HTMLButtonElement>(
+              'button[data-level]',
+            )
+            if (!button) return
+            const level = Number(button.dataset.level)
+            if (!Number.isFinite(level)) return
+            event.preventDefault()
+            event.stopPropagation()
+            setLevel(level)
+          })
           levelButtons = OFFERED_HEADING_LEVELS.map((level) => {
             const button = document.createElement('button')
             button.type = 'button'
@@ -172,14 +191,6 @@ export function createFlowSectionNode<Context>(
             button.textContent = `H${level}`
             button.title = `Heading ${level}`
             button.setAttribute('aria-label', `Heading ${level}`)
-            button.addEventListener('mousedown', (event) =>
-              event.preventDefault(),
-            )
-            button.addEventListener('click', (event) => {
-              event.preventDefault()
-              event.stopPropagation()
-              setLevel(level)
-            })
             return button
           })
           options.append(...levelButtons)
@@ -190,10 +201,7 @@ export function createFlowSectionNode<Context>(
 
         editorWrapper.append(contentDOM)
         contentWrapper.append(editorWrapper)
-        if (dropzoneHost) dom.append(dropzoneHost.dom)
         dom.append(contentWrapper)
-        if (draftHost) dom.append(draftHost.dom)
-        if (caretHost) dom.append(caretHost.dom)
 
         const render = (next: typeof node): void => {
           current = next
@@ -218,23 +226,27 @@ export function createFlowSectionNode<Context>(
           contentDOM.className =
             kind === 'heading' ? 'heading-input' : 'rich-text-section'
           if (kind === 'heading') {
-            const headingMenu = ensureHeadingMenu()
             dom.dataset.headingLevel = String(level)
             contentDOM.dataset.headingLevel = String(level)
-            if (trigger) {
-              trigger.textContent = `H${level}`
-              trigger.title = 'Heading level'
-              trigger.setAttribute('aria-label', `Heading level: H${level}`)
+            if (editor.isEditable) {
+              const headingMenu = ensureHeadingMenu()
+              if (trigger) {
+                trigger.textContent = `H${level}`
+                trigger.title = 'Heading level'
+                trigger.setAttribute('aria-label', `Heading level: H${level}`)
+              }
+              for (const button of levelButtons) {
+                const buttonLevel = Number(button.dataset.level)
+                button.classList.toggle('active', buttonLevel === level)
+                button.setAttribute(
+                  'aria-checked',
+                  buttonLevel === level ? 'true' : 'false',
+                )
+              }
+              headingMenu.hidden = false
+            } else if (menu) {
+              menu.hidden = true
             }
-            for (const button of levelButtons) {
-              const buttonLevel = Number(button.dataset.level)
-              button.classList.toggle('active', buttonLevel === level)
-              button.setAttribute(
-                'aria-checked',
-                buttonLevel === level ? 'true' : 'false',
-              )
-            }
-            headingMenu.hidden = !editor.isEditable
           } else {
             delete dom.dataset.headingLevel
             delete contentDOM.dataset.headingLevel
@@ -249,14 +261,28 @@ export function createFlowSectionNode<Context>(
           stopEvent: (event) =>
             event.target instanceof globalThis.Node &&
             (menu?.contains(event.target) === true ||
-              dropzoneHost?.dom.contains(event.target) === true ||
-              draftHost?.dom.contains(event.target) === true ||
-              caretHost?.dom.contains(event.target) === true),
-          ignoreMutation: (mutation) =>
-            mutation.type !== 'selection' &&
-            (dropzoneHost?.dom.contains(mutation.target) === true ||
-              draftHost?.dom.contains(mutation.target) === true ||
-              caretHost?.dom.contains(mutation.target) === true),
+              isDraftHostNode(event.target)),
+          ignoreMutation: (mutation) => {
+            if (mutation.type === 'selection') return false
+            if (
+              menu?.contains(mutation.target) === true ||
+              isDraftHostNode(mutation.target)
+            ) {
+              return true
+            }
+            if (
+              mutation.type === 'childList' &&
+              (mutation.target === dom || mutation.target === editorWrapper)
+            ) {
+              for (const added of mutation.addedNodes) {
+                if (added === menu || isDraftHostNode(added)) return true
+              }
+              for (const removed of mutation.removedNodes) {
+                if (removed === menu || isDraftHostNode(removed)) return true
+              }
+            }
+            return false
+          },
           update: (next) => {
             if (next.type !== current.type) return false
             if (next.attrs.id !== current.attrs.id) return false
@@ -264,9 +290,7 @@ export function createFlowSectionNode<Context>(
             return true
           },
           destroy: () => {
-            dropzoneHost?.destroy()
-            draftHost?.destroy()
-            caretHost?.destroy()
+            unregisterDraftHost?.()
           },
         }
       }
@@ -310,6 +334,7 @@ export function createFlowSectionNode<Context>(
 
 export function createSectionWidgetNode<Context>(
   mountSectionHost: SectionHostMounter<Context>,
+  registerDraftHost: DraftHostRegistrar<Context>,
 ) {
   return Node.create<SectionChromeOptions<Context>>({
     name: WIDGET_NODE,
@@ -361,12 +386,9 @@ export function createSectionWidgetNode<Context>(
         dom.dataset.sectionWidgetFrame = sectionId
         dom.contentEditable = 'false'
         dom.tabIndex = -1
-        const dropzoneHost = mountSectionHost(context, sectionId, 'dropzone')
         const widgetHost = mountSectionHost(context, sectionId, 'widget')
-        const draftHost = mountSectionHost(context, sectionId, 'draft')
-        if (dropzoneHost) dom.append(dropzoneHost.dom)
+        const unregisterDraftHost = registerDraftHost(context, sectionId, dom)
         if (widgetHost) dom.append(widgetHost.dom)
-        if (draftHost) dom.append(draftHost.dom)
         return {
           dom,
           stopEvent: () => true,
@@ -378,9 +400,8 @@ export function createSectionWidgetNode<Context>(
             return true
           },
           destroy: () => {
-            dropzoneHost?.destroy()
+            unregisterDraftHost?.()
             widgetHost?.destroy()
-            draftHost?.destroy()
           },
         }
       }

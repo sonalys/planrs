@@ -81,6 +81,40 @@
   margin-bottom: 0;
 }
 
+.rich-text-content > .flow-text:nth-child(n + 16) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 3lh;
+}
+
+.rich-text-content > .flow-heading:nth-child(n + 16) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 1.8lh;
+}
+
+.rich-text-content
+  > .flow-section:nth-child(n + 16):is(
+    :hover,
+    :focus-within,
+    :has(.document-reference-tooltip.visible, .collaboration-caret)
+  ) {
+  content-visibility: visible;
+}
+
+@supports not (content-visibility: auto) {
+  .rich-text-content > .flow-text:nth-child(n + 16) {
+    contain: layout style paint;
+  }
+
+  .rich-text-content
+    > .flow-text:nth-child(n + 16):is(
+      :hover,
+      :focus-within,
+      :has(.document-reference-tooltip.visible, .collaboration-caret)
+    ) {
+    contain: none;
+  }
+}
+
 .flow-heading[data-heading-level="1"] .heading-input {
   font-size: 1.875rem;
 }

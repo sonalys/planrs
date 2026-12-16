@@ -36,11 +36,21 @@ function mountSectionHost(
   }
 }
 
-export const FlowSectionNode =
-  createFlowSectionNode<PageSectionHostContext>(mountSectionHost)
+function registerDraftHost(
+  context: PageSectionHostContext | null,
+  sectionId: string,
+  container: HTMLElement,
+): (() => void) | null {
+  return context?.registerDraftHost?.(sectionId, container) ?? null
+}
 
-export const SectionWidgetNode =
-  createSectionWidgetNode<PageSectionHostContext>(mountSectionHost)
+export const FlowSectionNode =
+  createFlowSectionNode<PageSectionHostContext>(registerDraftHost)
+
+export const SectionWidgetNode = createSectionWidgetNode<PageSectionHostContext>(
+  mountSectionHost,
+  registerDraftHost,
+)
 
 export { flowStructureUpdate }
 export {
