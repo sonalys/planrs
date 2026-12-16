@@ -10,6 +10,9 @@ import { pwaState } from './pwa.svelte'
 const PERIODIC_SYNC_TAG = 'planrs-recurring-check'
 const PERIODIC_SYNC_MIN_INTERVAL_MS = 3 * 60 * 60 * 1000
 const VERIFY_DUE_TIMEOUT_MS = 5000
+export const PUSH_PROMPT_SEEN_KEY = 'planrs:push-prompt-seen'
+export const PUSH_PROMPT_MESSAGE =
+  'Enable notifications for mentions, replies, and due tasks?'
 
 interface PeriodicSyncManagerLike {
   register(tag: string, options?: { minInterval?: number }): Promise<void>
@@ -84,12 +87,50 @@ class PushNotificationsState {
   busy = $state(false)
   error = $state('')
   iosRequiresInstall = $state(false)
+  firstOpenPromptVisible = $state(false)
 }
 
 export const pushState = new PushNotificationsState()
 
 const inMemoryNotifiedTags = new Set<string>()
 let cachedVapidPublicKey: string | null = null
+let promptSeenThisSession = false
+
+function hasSeenPushPrompt(): boolean {
+  if (promptSeenThisSession) return true
+  try {
+    return localStorage.getItem(PUSH_PROMPT_SEEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function markPushPromptSeen(): void {
+  promptSeenThisSession = true
+  try {
+    localStorage.setItem(PUSH_PROMPT_SEEN_KEY, '1')
+  } catch {}
+}
+
+export function maybeShowFirstOpenPushPrompt(): boolean {
+  if (hasSeenPushPrompt()) return false
+  if (
+    !pushState.supported ||
+    pushState.serverEnabled !== true ||
+    pushState.permission !== 'default' ||
+    pushState.subscribed
+  ) {
+    return false
+  }
+  markPushPromptSeen()
+  pushState.firstOpenPromptVisible = true
+  return true
+}
+
+export function dismissFirstOpenPushPrompt(): void {
+  markPushPromptSeen()
+  pushState.firstOpenPromptVisible = false
+}
 
 function isIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false
@@ -303,7 +344,15 @@ export async function syncExistingPushSubscription(): Promise<void> {
     return
   }
   await writeVapidPublicKey(config.vapid_public_key)
-  if (Notification.permission !== 'granted') return
+  if (Notification.permission !== 'granted') {
+    if (Notification.permission === 'default') {
+      maybeShowFirstOpenPushPrompt()
+    } else {
+      pushState.firstOpenPromptVisible = false
+    }
+    return
+  }
+  pushState.firstOpenPromptVisible = false
   const registration = await getActiveRegistration()
   if (!registration?.pushManager) return
   try {
@@ -327,6 +376,8 @@ export async function syncExistingPushSubscription(): Promise<void> {
 export async function enablePushNotifications(): Promise<boolean> {
   if (pushState.busy) return false
   pushState.error = ''
+  pushState.firstOpenPromptVisible = false
+  markPushPromptSeen()
   if (!hasPushApis()) {
     pushState.supported = false
     pushState.iosRequiresInstall = isIosDevice() && !pwaState.installed
@@ -434,6 +485,7 @@ export async function cleanupPushOnSignOut(): Promise<void> {
   } catch {}
   inMemoryNotifiedTags.clear()
   pushState.subscribed = false
+  pushState.firstOpenPromptVisible = false
   await clearPushMetaDb()
 }
 
@@ -601,6 +653,7 @@ export function installServiceWorkerNotificationBridge(
 export function resetPushStateForTests(): void {
   inMemoryNotifiedTags.clear()
   cachedVapidPublicKey = null
+  promptSeenThisSession = false
   pushState.supported = false
   pushState.permission = 'unsupported'
   pushState.serverEnabled = null
@@ -608,5 +661,6 @@ export function resetPushStateForTests(): void {
   pushState.busy = false
   pushState.error = ''
   pushState.iosRequiresInstall = false
+  pushState.firstOpenPromptVisible = false
   void cachedVapidPublicKey
 }

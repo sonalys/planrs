@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import {
   clearThemePreview,
+  setThemeChromeSurface,
   setThemePreference,
   setThemePreview,
 } from '@/lib/app/core/theme.svelte'
@@ -11,6 +12,7 @@ import type { ThemeManifest } from './schema'
 
 afterEach(() => {
   clearThemePreview()
+  setThemeChromeSurface('workspace')
   setThemePreference('system')
   document.getElementById('planrs-theme-boot')?.remove()
   document.querySelector('.theme-browser-fixture')?.remove()
@@ -289,5 +291,62 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     } finally {
       hueInput.remove()
     }
+  })
+  it('matches root html/body background and meta theme-color to the active mobile surface', async () => {
+    await page.viewport(390, 844)
+    const shell = document.createElement('div')
+    shell.className = 'app-shell theme-browser-fixture'
+    shell.innerHTML = `
+      <aside class="sidebar"><p>Nav</p></aside>
+      <div class="main-backdrop" aria-hidden="true"></div>
+      <header class="topbar"><div class="topbar-left">Workspace</div></header>
+      <main class="main"><article class="page">Hello</article></main>
+    `
+    document.body.append(shell)
+
+    setThemePreference('light')
+    expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
+      'rgb(255, 255, 255)',
+    )
+    expect(getComputedStyle(document.body).backgroundColor).toBe(
+      'rgb(255, 255, 255)',
+    )
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#ffffff')
+
+    setThemePreference('dark')
+    expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
+      'rgb(37, 37, 37)',
+    )
+    expect(getComputedStyle(document.body).backgroundColor).toBe(
+      'rgb(37, 37, 37)',
+    )
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#252525')
+
+    setThemePreview(DEFAULT_THEME_MANIFEST, { surface_tint: 'warm' }, 'dark')
+    expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
+      'rgb(40, 36, 31)',
+    )
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#28241f')
+
+    shell.classList.add('auth-mode')
+    setThemeChromeSurface('shell')
+    expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
+      'rgb(26, 23, 20)',
+    )
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#1a1714')
+
+    await page.viewport(1280, 800)
   })
 })

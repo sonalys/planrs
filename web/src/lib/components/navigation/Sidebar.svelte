@@ -463,17 +463,6 @@
   onkeydown={focusController.handleSidebarKeydown}
   onfocusout={focusController.handleSidebarFocusOut}
 >
-  <button
-    type="button"
-    class="sidebar-mobile-close"
-    aria-label="Close sidebar"
-    onclick={() => {
-      clearSelection()
-      mobileSidebarOpen = false
-    }}
-  >
-    <Icon name="close" />
-  </button>
   <div class="workspace-brand">
     <div class="workspace-mark">p</div>
     <div class="workspace-brand-text">

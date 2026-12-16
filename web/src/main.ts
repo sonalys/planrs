@@ -49,7 +49,7 @@ if (import.meta.env.DEV) {
 } else if ('serviceWorker' in navigator) {
   const registerServiceWorker = () => {
     void navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((registration) => {
         watchServiceWorkerRegistration(registration)
       })

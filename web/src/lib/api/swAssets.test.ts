@@ -871,6 +871,87 @@ describe('public/sw.js lifecycle and cache pruning', () => {
       tag: 'planrs-recurring-check',
     })
     expect(tagSyncSw.showNotification).toHaveBeenCalledOnce()
+
+    const focusReject = vi.fn(async () => {
+      throw new Error('focus rejected')
+    })
+    const fallbackSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      clientsList: [
+        {
+          url: 'https://planrs.test/#/',
+          focused: false,
+          visibilityState: 'hidden',
+          focus: focusReject,
+          postMessage: vi.fn(),
+        },
+      ],
+      fetchOverride(url) {
+        if (url === '/api/push/read') {
+          return new Response(null, { status: 204 })
+        }
+        return undefined
+      },
+    })
+    await fallbackSw.dispatch('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        tag: 'mention:fallback',
+        data: {
+          id: 'notif-ff',
+          tag: 'mention:fallback',
+          url: '/#/notifications',
+        },
+      },
+    })
+    expect(focusReject).toHaveBeenCalledOnce()
+    expect(fallbackSw.openWindow).toHaveBeenCalledWith('/#/notifications')
+
+    const subCalls: Array<{ method: string; body: string }> = []
+    const rotateSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      fetchOverride(url, init) {
+        if (url === '/api/push/subscriptions') {
+          subCalls.push({
+            method: String(init?.method ?? 'GET'),
+            body: String(init?.body ?? ''),
+          })
+          return new Response(null, { status: 204 })
+        }
+        return undefined
+      },
+    })
+    await rotateSw.dispatch('pushsubscriptionchange', {
+      oldSubscription: {
+        endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/old',
+      },
+      newSubscription: {
+        toJSON: () => ({
+          endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/new',
+          keys: { p256dh: 'p256-key', auth: 'auth-key' },
+        }),
+      },
+    })
+    expect(subCalls).toEqual([
+      {
+        method: 'DELETE',
+        body: JSON.stringify({
+          endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/old',
+        }),
+      },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/new',
+          p256dh: 'p256-key',
+          auth: 'auth-key',
+        }),
+      },
+    ])
     await clearPushMetaDb()
   })
 })

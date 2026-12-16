@@ -541,11 +541,51 @@ describe('theme model validation, contrast, and compiler', () => {
       frost: 'rich',
     })
     expect(sunsetRose.rootTokens['--popover-bg']).toContain('color-mix(in srgb')
+    expect(sunsetRose.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(sunsetRose.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
     const resolvedPopover = resolveThemeColor(
       sunsetRose.rootTokens,
       'dark',
       '--popover-bg',
     )
     expect(resolvedPopover?.a).toBeCloseTo(0.46, 5)
+  })
+  it('resolves opaque hex themeColor and shellThemeColor for color-mix tints and translucent topbars', () => {
+    const subtleDark = compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {
+      accent: 'indigo',
+      surface_tint: 'subtle',
+    })
+    expect(subtleDark.themeColor).toBe('#252525')
+    expect(subtleDark.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(subtleDark.shellThemeColor).not.toBe('#171717')
+
+    const richLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+      accent: 'indigo',
+      surface_tint: 'rich',
+    })
+    expect(richLight.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(richLight.themeColor).not.toBe('#ffffff')
+    expect(richLight.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(richLight.shellThemeColor).not.toBe('#f5f5f2')
+
+    const translucent: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.translucent-topbar',
+      name: 'Translucent Topbar',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: {
+        dark: {
+          tokens: {
+            '--bg': '#10141c',
+            '--page': '#1b2230',
+            '--topbar-bg': 'rgba(30, 41, 59, 0.5)',
+          },
+        },
+      },
+    }
+    const compiledTranslucent = compileThemeCss(translucent, 'dark')
+    expect(compiledTranslucent.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(compiledTranslucent.shellThemeColor).toBe('#10141c')
   })
 })

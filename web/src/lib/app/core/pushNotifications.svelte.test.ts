@@ -7,11 +7,14 @@ import {
 import {
   cleanupPushOnSignOut,
   disablePushNotifications,
+  dismissFirstOpenPushPrompt,
   enablePushNotifications,
   installServiceWorkerNotificationBridge,
+  PUSH_PROMPT_SEEN_KEY,
   pushState,
   resetPushStateForTests,
   showMobileNotification,
+  syncExistingPushSubscription,
   syncPeriodicRecurringCheck,
   verifyDueRecurringTasks,
 } from './pushNotifications.svelte'
@@ -106,6 +109,7 @@ function installMockPushBrowser(options: {
   })
 
   return {
+    requestPermission: FakeNotification.requestPermission,
     showNotification,
     subscribe,
     unsubscribe,
@@ -302,5 +306,59 @@ describe('pushNotifications', () => {
         { document_id: 'doc-1', task_id: 'task-1' },
       ]),
     ).toEqual({ status: 'unreachable' })
+  })
+
+  it('shows the first-open notification prompt automatically once and requests permission synchronously before network calls', async () => {
+    localStorage.removeItem(PUSH_PROMPT_SEEN_KEY)
+    const callOrder: string[] = []
+    const browser = installMockPushBrowser({
+      permission: 'default',
+      requestResult: 'granted',
+    })
+    const originalRequest = browser.requestPermission.getMockImplementation()
+    browser.requestPermission.mockImplementation(async () => {
+      callOrder.push('requestPermission')
+      return originalRequest ? originalRequest() : 'granted'
+    })
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      callOrder.push(`fetch:${url}`)
+      if (url === '/api/push/config') {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            vapid_public_key: 'B'.repeat(87),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(null, { status: 204 })
+    }) as unknown as typeof fetch
+
+    await syncExistingPushSubscription()
+    expect(pushState.firstOpenPromptVisible).toBe(true)
+    expect(localStorage.getItem(PUSH_PROMPT_SEEN_KEY)).toBe('1')
+
+    dismissFirstOpenPushPrompt()
+    expect(pushState.firstOpenPromptVisible).toBe(false)
+
+    resetPushStateForTests()
+    await syncExistingPushSubscription()
+    expect(pushState.firstOpenPromptVisible).toBe(false)
+
+    callOrder.length = 0
+    localStorage.removeItem(PUSH_PROMPT_SEEN_KEY)
+    resetPushStateForTests()
+    await syncExistingPushSubscription()
+    expect(pushState.firstOpenPromptVisible).toBe(true)
+
+    callOrder.length = 0
+    const enabled = await enablePushNotifications()
+    expect(enabled).toBe(true)
+    expect(pushState.firstOpenPromptVisible).toBe(false)
+    expect(callOrder[0]).toBe('requestPermission')
+    expect(callOrder[1]).toBe('fetch:/api/push/config')
+
+    localStorage.removeItem(PUSH_PROMPT_SEEN_KEY)
   })
 })

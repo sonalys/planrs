@@ -93,6 +93,7 @@
   } from '@/lib/app/core/offline.svelte'
   import { syncAppBadge } from '@/lib/app/core/pwa.svelte'
   import {
+    dismissFirstOpenPushPrompt,
     enablePushNotifications,
     pushState,
   } from '@/lib/app/core/pushNotifications.svelte'
@@ -139,6 +140,7 @@
     sessionState,
     signOutKeepingDeviceData,
   } from '@/lib/app/core/session.svelte'
+  import { setThemeChromeSurface } from '@/lib/app/core/theme.svelte'
   import {
     closeSettings,
     setAppearanceRoute,
@@ -449,6 +451,12 @@
       (authState.session !== null ||
         readJson<unknown>('session', null) !== null),
   )
+
+  $effect(() => {
+    setThemeChromeSurface(
+      authState.authMode && !reserveShellDuringBoot ? 'shell' : 'workspace',
+    )
+  })
 </script>
 
 <WindowEvents />
@@ -479,6 +487,11 @@
       updateAvailable={appUpdateState.available}
       onUpdate={applyAppUpdate}
       onDismissUpdate={dismissAppUpdate}
+      notificationPromptAvailable={!authState.booting &&
+        !authState.authMode &&
+        pushState.firstOpenPromptVisible}
+      onEnableNotifications={() => void enablePushNotifications()}
+      onDismissNotificationPrompt={dismissFirstOpenPushPrompt}
     />
 
     {#if authState.booting}

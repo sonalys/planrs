@@ -9,7 +9,9 @@ import {
 } from '@/lib/models/theme/builtins'
 import {
   compileThemeCss,
+  DEFAULT_DARK_SHELL_THEME_COLOR,
   DEFAULT_DARK_THEME_COLOR,
+  DEFAULT_LIGHT_SHELL_THEME_COLOR,
   DEFAULT_LIGHT_THEME_COLOR,
   resolveEffectiveScheme,
 } from '@/lib/models/theme/compiler'
@@ -50,10 +52,12 @@ interface ThemePreviewOverride {
   banner: boolean
 }
 
+export type ThemeChromeSurface = 'workspace' | 'shell'
+
 interface BootThemeCache {
   lockedScheme?: ThemeScheme | null
-  light?: { css: string; themeColor: string }
-  dark?: { css: string; themeColor: string }
+  light?: { css: string; themeColor: string; shellThemeColor?: string }
+  dark?: { css: string; themeColor: string; shellThemeColor?: string }
 }
 
 export function parseExplicitTheme(raw: string | null): ResolvedTheme | null {
@@ -109,16 +113,23 @@ function applyColorSchemeMeta(
 
 function applyThemeColorMeta(color: string | null): void {
   if (typeof document === 'undefined' || !document.head) return
-  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  const metas = document.querySelectorAll<HTMLMetaElement>(
+    'meta[name="theme-color"]',
+  )
   if (!color) {
-    meta?.remove()
+    for (const entry of metas) entry.remove()
     return
+  }
+  let meta = metas[0] ?? null
+  for (let i = 1; i < metas.length; i += 1) {
+    metas[i].remove()
   }
   if (!meta) {
     meta = document.createElement('meta')
     meta.name = 'theme-color'
     document.head.append(meta)
   }
+  meta.removeAttribute('media')
   meta.content = color
 }
 
@@ -217,11 +228,19 @@ function writeBootCache(
     const payload: BootThemeCache = { lockedScheme }
     if (target.schemes === 'both' || target.schemes === 'light') {
       const compiled = compileThemeCss(target, 'light', options)
-      payload.light = { css: compiled.css, themeColor: compiled.themeColor }
+      payload.light = {
+        css: compiled.css,
+        themeColor: compiled.themeColor,
+        shellThemeColor: compiled.shellThemeColor,
+      }
     }
     if (target.schemes === 'both' || target.schemes === 'dark') {
       const compiled = compileThemeCss(target, 'dark', options)
-      payload.dark = { css: compiled.css, themeColor: compiled.themeColor }
+      payload.dark = {
+        css: compiled.css,
+        themeColor: compiled.themeColor,
+        shellThemeColor: compiled.shellThemeColor,
+      }
     }
     return JSON.stringify(payload)
   }
@@ -237,6 +256,7 @@ function writeBootCache(
         [active.effectiveScheme]: {
           css: active.css,
           themeColor: active.themeColor,
+          shellThemeColor: active.shellThemeColor,
         },
       }
       encoded = JSON.stringify(compact)
@@ -267,6 +287,17 @@ let appearanceError = $state('')
 let previewOverride = $state<ThemePreviewOverride | null>(null)
 let loadGeneration = 0
 let saveGeneration = 0
+let chromeSurface: ThemeChromeSurface = 'workspace'
+let currentWorkspaceThemeColor = DEFAULT_LIGHT_THEME_COLOR
+let currentShellThemeColor = DEFAULT_LIGHT_SHELL_THEME_COLOR
+
+function syncThemeColorForSurface(): void {
+  applyThemeColorMeta(
+    chromeSurface === 'shell'
+      ? currentShellThemeColor
+      : currentWorkspaceThemeColor,
+  )
+}
 
 function resolvePersistedActive(): {
   key: string
@@ -372,16 +403,16 @@ function applyActiveTheme(): void {
   if (isUncustomizedDefault) {
     applyThemeStylesheet('')
     applyColorSchemeMeta(preference, schemeOverride)
-    if (typeof document !== 'undefined') {
-      const existingTc = document.querySelector('meta[name="theme-color"]')
-      if (existingTc) {
-        applyThemeColorMeta(
-          (schemeOverride ?? userScheme) === 'dark'
-            ? DEFAULT_DARK_THEME_COLOR
-            : DEFAULT_LIGHT_THEME_COLOR,
-        )
-      }
-    }
+    const effective = schemeOverride ?? userScheme
+    currentWorkspaceThemeColor =
+      effective === 'dark'
+        ? DEFAULT_DARK_THEME_COLOR
+        : DEFAULT_LIGHT_THEME_COLOR
+    currentShellThemeColor =
+      effective === 'dark'
+        ? DEFAULT_DARK_SHELL_THEME_COLOR
+        : DEFAULT_LIGHT_SHELL_THEME_COLOR
+    syncThemeColorForSurface()
     if (!previewOverride) {
       writeBootCache(null, {}, userScheme)
     }
@@ -399,7 +430,9 @@ function applyActiveTheme(): void {
   )
   applyThemeStylesheet(compiled.css)
   applyColorSchemeMeta(preference, lockedScheme)
-  applyThemeColorMeta(compiled.themeColor)
+  currentWorkspaceThemeColor = compiled.themeColor
+  currentShellThemeColor = compiled.shellThemeColor
+  syncThemeColorForSurface()
   if (!previewOverride) {
     writeBootCache(manifest, options, userScheme)
   }
@@ -536,6 +569,12 @@ export const themeState = {
   get error(): string {
     return appearanceError
   },
+}
+
+export function setThemeChromeSurface(surface: ThemeChromeSurface): void {
+  if (chromeSurface === surface) return
+  chromeSurface = surface
+  syncThemeColorForSurface()
 }
 
 export function setThemePreference(next: ThemePreference): void {
@@ -786,6 +825,16 @@ if (typeof window !== 'undefined') {
     !document.getElementById(BOOT_STYLE_ID)
   ) {
     applyColorSchemeMeta(initialPreference, null)
+    const initialResolved = resolvedUserScheme()
+    currentWorkspaceThemeColor =
+      initialResolved === 'dark'
+        ? DEFAULT_DARK_THEME_COLOR
+        : DEFAULT_LIGHT_THEME_COLOR
+    currentShellThemeColor =
+      initialResolved === 'dark'
+        ? DEFAULT_DARK_SHELL_THEME_COLOR
+        : DEFAULT_LIGHT_SHELL_THEME_COLOR
+    syncThemeColorForSurface()
   }
   window.addEventListener('storage', handleStorage)
   if (typeof BroadcastChannel !== 'undefined') {

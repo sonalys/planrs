@@ -441,7 +441,7 @@ export function setOfflinePolicy(pageId: string, value: string): void {
 
   persistOfflineSet()
   persistOfflineAccess()
-  if (policy === 'pinned') void requestPersistentStorage()
+  if (policy === 'pinned') void requestPersistentStorage({ userGesture: true })
   void trimOfflineRotation()
   if (policy !== 'excluded') {
     if (connectionState.networkOnline) {

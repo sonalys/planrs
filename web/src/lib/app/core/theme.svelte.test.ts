@@ -7,6 +7,7 @@ import {
   type ResolvedTheme,
   resetThemeStateForSignOut,
   selectTheme,
+  setThemeChromeSurface,
   setThemePreference,
   setThemePreview,
   STORAGE_KEY,
@@ -16,6 +17,7 @@ import {
   themeState,
   toggleThemePreference,
 } from './theme.svelte'
+import { DEFAULT_THEME_MANIFEST } from '@/lib/models/theme/builtins'
 import { workspace } from './connection.svelte'
 import type { ThemeManifest, UserAppearance } from '@/lib/models/theme/schema'
 
@@ -91,6 +93,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     vi.restoreAllMocks()
     window.matchMedia = originalMatchMedia
     localStorage.clear()
+    setThemeChromeSurface('workspace')
     document.head.innerHTML =
       '<meta name="color-scheme" content="light dark" />'
     syncThemeFromStorage()
@@ -339,15 +342,81 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     localStorage.removeItem(THEME_BOOT_STORAGE_KEY)
     localStorage.setItem(STORAGE_KEY, 'dark')
     document.head.innerHTML =
-      '<meta name="theme-color" content="#f5f5f2" /><meta name="color-scheme" content="light dark" />'
+      '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
     runInline()
+    const collapsedMetas = document.querySelectorAll<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    expect(collapsedMetas).toHaveLength(1)
+    expect(collapsedMetas[0]?.getAttribute('media')).toBeNull()
+    expect(collapsedMetas[0]?.content).toBe('#252525')
+
+    resetThemeStateForSignOut()
+    expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
+  })
+  it('syncs opaque theme-color for notification/navigation bars across schemes, surface tints, and auth shell mode', () => {
+    const html = readFileSync(resolve('index.html'), 'utf8')
+    expect(html).toMatch(
+      /<meta[\s\S]*?name="theme-color"[\s\S]*?content="#ffffff"[\s\S]*?media="\(prefers-color-scheme: light\)"/,
+    )
+    expect(html).toMatch(
+      /<meta[\s\S]*?name="theme-color"[\s\S]*?content="#252525"[\s\S]*?media="\(prefers-color-scheme: dark\)"/,
+    )
+
+    document.head.innerHTML =
+      '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
+    setThemePreference('dark')
+    const afterDark = document.querySelectorAll<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    expect(afterDark).toHaveLength(1)
+    expect(afterDark[0]?.getAttribute('media')).toBeNull()
+    expect(afterDark[0]?.content).toBe('#252525')
+
+    setThemeChromeSurface('shell')
     expect(
       document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
         ?.content,
     ).toBe('#171717')
 
-    resetThemeStateForSignOut()
-    expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
+    setThemePreference('light')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#f5f5f2')
+
+    setThemeChromeSurface('workspace')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#ffffff')
+
+    setThemePreview(
+      DEFAULT_THEME_MANIFEST,
+      { accent: 'rose', surface_tint: 'rich' },
+      'dark',
+    )
+    const richDark =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content ?? ''
+    expect(richDark).toMatch(/^#[0-9a-f]{6}$/)
+    expect(richDark).not.toBe('#252525')
+    expect(richDark).not.toBe('#171717')
+
+    setThemeChromeSurface('shell')
+    const richDarkShell =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content ?? ''
+    expect(richDarkShell).toMatch(/^#[0-9a-f]{6}$/)
+    expect(richDarkShell).not.toBe(richDark)
+    expect(richDarkShell).not.toBe('#171717')
+
+    setThemeChromeSurface('workspace')
+    clearThemePreview()
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#ffffff')
   })
   it('guards concurrent appearance updates against out-of-order responses', async () => {
     vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
