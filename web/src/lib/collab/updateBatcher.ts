@@ -1,4 +1,4 @@
-import * as Y from 'yjs'
+import { mergeUpdatesWasm } from '@/lib/api/wasm'
 
 export const UPDATE_DEBOUNCE_MS = 150
 export const UPDATE_MAX_WAIT_MS = 800
@@ -59,7 +59,7 @@ export class UpdateBatcher {
       return
     }
     try {
-      this.onFlush(Y.mergeUpdates(updates))
+      this.onFlush(mergeUpdatesWasm(updates))
     } catch {
       for (const update of updates) this.onFlush(update)
     }

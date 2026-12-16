@@ -1,4 +1,3 @@
-import * as Y from 'yjs'
 import { newDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { DocumentSummary } from '@/lib/models/types'
 import {
@@ -16,7 +15,12 @@ import {
 } from './socket'
 import { reportAutomationRuns, reportLocalChanges } from './automationReports'
 import { declareFromRow, loadedCopy } from './pageDeclaration'
-import { initWasm, isWasmLoaded, WasmCrdtDocument } from './wasm'
+import {
+  initWasm,
+  isWasmLoaded,
+  mergeUpdatesWasm,
+  WasmCrdtDocument,
+} from './wasm'
 import { encodeCreationContent, queueLocalCreation } from './workspaceSocket'
 
 interface ReplicaWrite {
@@ -196,7 +200,8 @@ function perform(
     return { key: null, outcome: Promise.resolve('stored') }
   }
   const [first] = updates
-  const update = updates.length === 1 && first ? first : Y.mergeUpdates(updates)
+  const update =
+    updates.length === 1 && first ? first : mergeUpdatesWasm(updates)
   const key = socket.sendUpdate(
     update,
     options.requires?.length ? { requires: options.requires } : {},
@@ -313,7 +318,7 @@ function buildContent(
         ? null
         : updates.length === 1 && first
           ? first
-          : Y.mergeUpdates(updates)
+          : mergeUpdatesWasm(updates)
     return { update, state: doc.encodeState() }
   } finally {
     if (typeof doc.free === 'function') doc.free()

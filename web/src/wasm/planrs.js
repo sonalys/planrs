@@ -1786,6 +1786,81 @@ export class WasmCrdtDocument {
 }
 if (Symbol.dispose) WasmCrdtDocument.prototype[Symbol.dispose] = WasmCrdtDocument.prototype.free;
 
+export class WasmYrsDoc {
+    static __wrap(ptr) {
+        const obj = Object.create(WasmYrsDoc.prototype);
+        obj.__wbg_ptr = ptr;
+        WasmYrsDocFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WasmYrsDocFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_wasmyrsdoc_free(ptr, 0);
+    }
+    /**
+     * @param {Uint8Array | number[]} update
+     */
+    applyUpdate(update) {
+        const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmyrsdoc_applyUpdate(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    encodeStateVector() {
+        const ret = wasm.wasmyrsdoc_encodeStateVector(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    encodeState() {
+        const ret = wasm.wasmyrsdoc_encodeState(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @param {Uint8Array | number[]} state
+     * @returns {WasmYrsDoc}
+     */
+    static fromState(state) {
+        const ptr0 = passArray8ToWasm0(state, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmyrsdoc_fromState(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return WasmYrsDoc.__wrap(ret[0]);
+    }
+    /**
+     * @returns {boolean}
+     */
+    hasMissingUpdates() {
+        const ret = wasm.wasmyrsdoc_hasMissingUpdates(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    constructor() {
+        const ret = wasm.wasmyrsdoc_new();
+        this.__wbg_ptr = ret;
+        WasmYrsDocFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) WasmYrsDoc.prototype[Symbol.dispose] = WasmYrsDoc.prototype.free;
+
 export class WorkspaceCore {
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
@@ -2628,6 +2703,48 @@ export function localCredentialVerifier(password, salt) {
 }
 
 /**
+ * @param {Uint8Array | number[]} first
+ * @param {Uint8Array | number[]} second
+ * @returns {Uint8Array}
+ */
+export function mergeTwoUpdates(first, second) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(first, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(second, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.mergeTwoUpdates(ptr0, len0, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v3;
+}
+
+/**
+ * @param {Uint8Array | number[]} packed
+ * @returns {Uint8Array}
+ */
+export function mergeUpdatesPacked(packed) {
+    const ptr0 = passArray8ToWasm0(packed, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.mergeUpdatesPacked(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
  * @returns {boolean}
  */
 export function pagesById() {
@@ -3269,9 +3386,6 @@ function __wbg_get_imports() {
             const ret = arg0.crypto;
             return ret;
         },
-        __wbg_getRandomValues_01076ebaa66264dc: function() { return handleError(function (arg0, arg1) {
-            globalThis.crypto.getRandomValues(getArrayU8FromWasm0(arg0, arg1));
-        }, arguments); },
         __wbg_getRandomValues_8b6f1f663e6f188d: function() { return handleError(function (arg0, arg1) {
             globalThis.crypto.getRandomValues(getArrayU8FromWasm0(arg0, arg1));
         }, arguments); },
@@ -3378,6 +3492,9 @@ const WasmAccessControlFinalization = (typeof FinalizationRegistry === 'undefine
 const WasmCrdtDocumentFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmcrdtdocument_free(ptr, 1));
+const WasmYrsDocFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_wasmyrsdoc_free(ptr, 1));
 const WorkspaceCoreFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_workspacecore_free(ptr, 1));

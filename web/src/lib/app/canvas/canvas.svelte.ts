@@ -1,4 +1,4 @@
-import * as Y from 'yjs'
+import { mergeUpdatesWasm } from '@/lib/api/wasm'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { readJson } from '@/lib/api/offline'
 import {
@@ -505,7 +505,7 @@ export async function applyCanvasChanges(
 function mergedUpdate(updates: Uint8Array[]): Uint8Array | undefined {
   const present = updates.filter((update) => update.length > 0)
   if (present.length === 0) return undefined
-  return present.length === 1 ? present[0] : Y.mergeUpdates(present)
+  return present.length === 1 ? present[0] : mergeUpdatesWasm(present)
 }
 
 export function storedValues(

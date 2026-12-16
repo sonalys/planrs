@@ -160,14 +160,14 @@ opt-level = "s"
 overflow-checks = true
 [profile.wasm-release]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
 [profile.wasm-release.package.rhai]
-opt-level = "z"
+opt-level = "s"
 
 [profile.wasm-release.package.yrs]
 overflow-checks = true

@@ -1,4 +1,3 @@
-import * as Y from 'yjs'
 import { tryDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { AccessRelation } from '@/lib/models/types'
 import { CHUNK_SIZE, MAX_UPDATE_SIZE } from './chunks'
@@ -19,6 +18,7 @@ import {
   rollbackToConfirmed,
 } from './offline'
 import { initWasm, isWasmLoaded, updateId as computeUpdateId } from './wasm'
+import { YrsReplicaDoc } from './yrsReplica'
 import type {
   ClientMessage,
   DocumentEventMessage,
@@ -122,7 +122,7 @@ export interface ReplayHost {
   hasBinaryGroup(documentId: string): boolean
   groupsOfDocument(documentId: string): ReadonlySet<HubGroup>
   allGroups(): IterableIterator<HubGroup>
-  resetViews(documentId: string, document: Y.Doc): void
+  resetViews(documentId: string, document: YrsReplicaDoc): void
   deliverFrame(
     documentId: string,
     update: Uint8Array,
@@ -330,10 +330,8 @@ export function snapshotSection(
   }
 }
 
-function documentFrom(state: Uint8Array): Y.Doc {
-  const document = new Y.Doc()
-  Y.applyUpdate(document, state, 'hub')
-  return document
+function documentFrom(state: Uint8Array): YrsReplicaDoc {
+  return new YrsReplicaDoc(state)
 }
 
 interface AckEntry {
@@ -356,7 +354,7 @@ interface Rollback {
 }
 
 export class SocketReplayController {
-  private readonly confirmed = new Map<string, Y.Doc>()
+  private readonly confirmed = new Map<string, YrsReplicaDoc>()
 
   private readonly unacked = new Map<string, Map<string, Uint8Array>>()
 
@@ -450,6 +448,7 @@ export class SocketReplayController {
   }
 
   dropDocumentState(documentId: string): void {
+    this.confirmed.get(documentId)?.free()
     this.confirmed.delete(documentId)
     this.forgetRecords(documentId)
     this.replayedDocuments.delete(documentId)
@@ -626,21 +625,19 @@ export class SocketReplayController {
     if (group.mode.kind === 'sections') return NO_STATE_VECTOR
     if (this.discardsWrites(group.documentId)) return NO_STATE_VECTOR
     const confirmed = this.confirmed.get(group.documentId)
-    return confirmed ? Y.encodeStateVector(confirmed) : NO_STATE_VECTOR
+    return confirmed ? confirmed.encodeStateVector() : NO_STATE_VECTOR
   }
 
   completeState(documentId: string, update: Uint8Array): Uint8Array | null {
     const confirmed = this.confirmed.get(documentId)
     if (!confirmed) return null
-    Y.applyUpdate(confirmed, update, 'hub')
-    if (
-      confirmed.store.pendingStructs !== null ||
-      confirmed.store.pendingDs !== null
-    ) {
+    confirmed.applyUpdate(update)
+    if (confirmed.hasMissingUpdates()) {
+      confirmed.free()
       this.confirmed.delete(documentId)
       return null
     }
-    return Y.encodeStateAsUpdate(confirmed)
+    return confirmed.encodeState()
   }
 
   interceptRollbackFrame(documentId: string, update: Uint8Array): boolean {
@@ -677,7 +674,7 @@ export class SocketReplayController {
   ): void {
     const confirmed = this.confirmed.get(documentId)
     if (confirmed) {
-      if (!inConfirmed) Y.applyUpdate(confirmed, update, 'hub')
+      if (!inConfirmed) confirmed.applyUpdate(update)
     } else if (isState) {
       this.confirmed.set(documentId, documentFrom(update))
     }
@@ -803,7 +800,7 @@ export class SocketReplayController {
       if (!entry) return
       const discarded = this.discardedInFlight.delete(entry.key)
       const confirmed = this.confirmed.get(documentId)
-      if (confirmed) Y.applyUpdate(confirmed, entry.update, 'hub')
+      if (confirmed) confirmed.applyUpdate(entry.update)
       this.forgetUnacked(documentId, [entry.key])
       this.localUpdates?.postMessage({ documentId, acked: entry.key })
       if (discarded) this.restoreStored(documentId, entry.update)
@@ -972,7 +969,7 @@ export class SocketReplayController {
     key: string,
     message: string,
     notify: boolean,
-    confirmed: Y.Doc,
+    confirmed: YrsReplicaDoc,
   ): Promise<string[]> {
     const known = this.unacked.get(documentId) ?? new Map<string, Uint8Array>()
     const later = [...known.keys()].filter(
@@ -982,9 +979,9 @@ export class SocketReplayController {
     const kept = [
       ...(this.unacked.get(documentId) ?? new Map<string, Uint8Array>()),
     ].toSorted(([left], [right]) => left.localeCompare(right))
-    const confirmedState = Y.encodeStateAsUpdate(confirmed)
+    const confirmedState = confirmed.encodeState()
     const rebuilt = documentFrom(confirmedState)
-    for (const [, update] of kept) Y.applyUpdate(rebuilt, update, 'hub')
+    for (const [, update] of kept) rebuilt.applyUpdate(update)
     const refused = [
       ...this.refuseDiscarded(documentId, [key, ...later]),
       ...this.refuseHeld(documentId, key),
@@ -1118,13 +1115,13 @@ export class SocketReplayController {
     this.awaitingReset.delete(documentId)
     if (this.host.groupsOfDocument(documentId).size > 0) {
       let confirmed = this.confirmed.get(documentId)
-      if (confirmed) Y.applyUpdate(confirmed, serverState, 'hub')
+      if (confirmed) confirmed.applyUpdate(serverState)
       else {
         confirmed = documentFrom(serverState)
         this.confirmed.set(documentId, confirmed)
       }
       const rebuilt = documentFrom(state)
-      Y.applyUpdate(rebuilt, Y.encodeStateAsUpdate(confirmed), 'hub')
+      rebuilt.applyUpdate(confirmed.encodeState())
       this.host.resetViews(documentId, rebuilt)
       for (const frame of rollback.frames)
         this.host.deliverFrame(documentId, frame)

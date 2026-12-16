@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
+import { initWasm } from '@/lib/api/wasm'
 import {
   UPDATE_DEBOUNCE_MS,
   UPDATE_MAX_WAIT_MS,
@@ -30,6 +31,8 @@ function typingUpdates(text: string): Uint8Array[] {
 }
 
 describe('UpdateBatcher', () => {
+  beforeAll(() => initWasm())
+
   beforeEach(() => {
     vi.useFakeTimers()
   })

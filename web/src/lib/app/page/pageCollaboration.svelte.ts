@@ -5,7 +5,7 @@ import {
 } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { addsNothing, type DocumentSocket } from '@/lib/api/socket'
-import { errorText } from '@/lib/api/wasm'
+import { errorText, mergeUpdatesWasm } from '@/lib/api/wasm'
 import {
   type AwarenessUser,
   awarenessChangePlan,
@@ -101,7 +101,9 @@ function reconcilePageMentions(token: number): void {
   }
   if (updates.length === 0) return
   const update =
-    updates.length === 1 ? (updates[0] as Uint8Array) : Y.mergeUpdates(updates)
+    updates.length === 1
+      ? (updates[0] as Uint8Array)
+      : mergeUpdatesWasm(updates)
   reconcilingMentions = true
   try {
     sendPageUpdate(update)

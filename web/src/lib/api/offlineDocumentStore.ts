@@ -1,4 +1,3 @@
-import * as Y from 'yjs'
 import { isDocumentId, type DocumentId } from '@/lib/models/ids'
 import type {
   Snapshot,
@@ -63,7 +62,12 @@ import {
   type UserNotification,
 } from '@/lib/models/workspace/notifications'
 import { loadedCopy } from './pageDeclaration'
-import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
+import {
+  WasmCrdtDocument,
+  WasmYrsDoc,
+  initWasm,
+  normalizeSnapshot,
+} from './wasm'
 
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const APPEARANCE_PATCH_KEY = 'appearancePatch'
@@ -728,18 +732,20 @@ export function rollbackToConfirmed(
           const entries = (records.result as PendingUpdate[]).toSorted(
             (left, right) => left.key.localeCompare(right.key),
           )
-          const document = new Y.Doc()
-          Y.applyUpdate(document, confirmed)
-          for (const entry of entries) {
-            if (entry.key.localeCompare(floor) >= 0) {
-              removed.push(entry.key)
-              pending.delete(entry.key)
-            } else {
-              Y.applyUpdate(document, entry.update)
+          const document = WasmYrsDoc.fromState(confirmed)
+          try {
+            for (const entry of entries) {
+              if (entry.key.localeCompare(floor) >= 0) {
+                removed.push(entry.key)
+                pending.delete(entry.key)
+              } else {
+                document.applyUpdate(entry.update)
+              }
             }
+            state = document.encodeState()
+          } finally {
+            document.free()
           }
-          state = Y.encodeStateAsUpdate(document)
-          document.destroy()
           const record: DocumentRecord = { id, state, updatedAt: Date.now() }
           transaction.objectStore(DOCUMENTS).put(record)
           replaceMentions(
