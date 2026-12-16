@@ -1431,7 +1431,7 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
                 version: "0.1.0".to_owned(),
                 name: Some("Background Monitor".to_owned()),
                 expected_public_key: None,
-                settings: json!({ "mode": "normal", "sleep_ms": 20 })
+                settings: json!({ "mode": "normal", "sleep_ms": 5 })
                     .as_object()
                     .unwrap()
                     .clone(),
@@ -1452,11 +1452,11 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
 
     let fast_config = SupervisorConfig {
         lease_ttl: Duration::from_secs(10),
-        heartbeat_interval: Duration::from_millis(100),
-        reconcile_interval: Duration::from_millis(40),
-        min_sleep: Duration::from_millis(10),
-        initial_backoff: Duration::from_millis(15),
-        max_backoff: Duration::from_millis(30),
+        heartbeat_interval: Duration::from_millis(35),
+        reconcile_interval: Duration::from_millis(12),
+        min_sleep: Duration::from_millis(3),
+        initial_backoff: Duration::from_millis(5),
+        max_backoff: Duration::from_millis(10),
         healthy_reset_after: Duration::from_secs(60),
         max_consecutive_failures: 5,
         shutdown_wait: Duration::from_secs(2),
@@ -1467,7 +1467,7 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
     disp_a.wait_for(2, Duration::from_secs(3)).await;
 
     let sup_b = PluginBackgroundSupervisor::spawn(node_b.clone(), disp_b.clone(), fast_config);
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(
         disp_b.count(),
         0,
@@ -1491,7 +1491,7 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
         .unwrap();
     assert_eq!(renamed.name, "Primary Monitor");
     assert_eq!(renamed.revision, installed.revision);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(35)).await;
     let after_rename_bg = node_a
         .installation(installed.id)
         .await
@@ -1531,7 +1531,7 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
             installed.id,
             UpdateRequest {
                 settings: Some(
-                    json!({ "mode": "crash", "sleep_ms": 10 })
+                    json!({ "mode": "crash", "sleep_ms": 2 })
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1564,14 +1564,14 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
             std::time::Instant::now() < deadline,
             "timed out waiting for circuit breaker; state={bg:?}"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(8)).await;
     }
     node_b
         .update(
             installed.id,
             UpdateRequest {
                 settings: Some(
-                    json!({ "mode": "normal", "sleep_ms": 20 })
+                    json!({ "mode": "normal", "sleep_ms": 5 })
                         .as_object()
                         .unwrap()
                         .clone(),

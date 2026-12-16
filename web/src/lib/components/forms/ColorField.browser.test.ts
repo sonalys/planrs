@@ -126,9 +126,8 @@ describe('ColorField', () => {
     render(ColorField, { value: '', ariaLabel: 'Accent', onchange, ondone })
 
     const button = await open('Accent: no color')
-    await expect
-      .poll(() => document.activeElement)
-      .toBe(screen.getByRole('textbox', { name: 'Accent hex' }))
+    const hex = await screen.findByRole('textbox', { name: 'Accent hex' })
+    await expect.poll(() => document.activeElement).toBe(hex)
     await userEvent.keyboard(' #1971C2 {Enter}')
 
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#1971c2')
@@ -175,9 +174,8 @@ describe('ColorField', () => {
     container.addEventListener('keydown', (event) => around(event.key))
 
     const button = await open('Accent: #e03131')
-    await expect
-      .poll(() => document.activeElement)
-      .toBe(screen.getByRole('textbox', { name: 'Accent hex' }))
+    const hex = await screen.findByRole('textbox', { name: 'Accent hex' })
+    await expect.poll(() => document.activeElement).toBe(hex)
     await userEvent.keyboard('#00ff00{Escape}')
 
     await expect.poll(() => popup().matches(':popover-open')).toBe(false)
@@ -238,9 +236,8 @@ describe('ColorField', () => {
 
     const button = await open('Accent: #e03131')
 
-    await expect
-      .poll(() => document.activeElement)
-      .toBe(screen.getByRole('textbox', { name: 'Accent hex' }))
+    const hex = await screen.findByRole('textbox', { name: 'Accent hex' })
+    await expect.poll(() => document.activeElement).toBe(hex)
     const below = button.getBoundingClientRect().bottom
     const top = popup().getBoundingClientRect().top
     expect(top).toBeGreaterThanOrEqual(below)

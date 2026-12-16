@@ -44,12 +44,18 @@ export default defineConfig({
       provider: playwright({
         launchOptions: {
           executablePath: chromiumPath,
-          args: ['--no-sandbox'],
+          args: [
+            '--no-sandbox',
+            '--disable-background-timer-throttling',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-renderer-backgrounding',
+          ],
           env: chromiumEnv,
         },
         contextOptions: {
           hasTouch: true,
           isMobile: true,
+          reducedMotion: 'reduce',
         },
       }),
       instances: [{ browser: 'chromium' }],

@@ -46,30 +46,36 @@ describe('RichTextEditor rich-text roots', () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
     const labelSection = 'checklist:0190a000-0000-7000-8000-000000000301'
-    render(RichTextEditor, {
-      value: '',
-      ariaLabel: 'Page body',
-      flowSections: [
-        {
-          id: '0190a000-0000-7000-8000-000000000302',
-          type: 'text',
-          value: '<p>Body text</p>',
-        },
-      ],
-      collaboration: { doc, section: PAGE_BODY_ROOT, awareness, user },
-      onFlowSectionsChange: () => {},
-      onchange: () => {},
-    })
-    render(RichTextEditor, {
-      value: '<p>Label</p>',
-      ariaLabel: 'Item label',
-      compact: true,
-      inlineOnly: true,
-      singleLine: true,
-      nativeSelection: true,
-      collaboration: { doc, section: labelSection, awareness, user },
-      onchange: () => {},
-    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      render(RichTextEditor, {
+        value: '',
+        ariaLabel: 'Page body',
+        flowSections: [
+          {
+            id: '0190a000-0000-7000-8000-000000000302',
+            type: 'text',
+            value: '<p>Body text</p>',
+          },
+        ],
+        collaboration: { doc, section: PAGE_BODY_ROOT, awareness, user },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+      })
+      render(RichTextEditor, {
+        value: '<p>Label</p>',
+        ariaLabel: 'Item label',
+        compact: true,
+        inlineOnly: true,
+        singleLine: true,
+        nativeSelection: true,
+        collaboration: { doc, section: labelSection, awareness, user },
+        onchange: () => {},
+      })
+      await vi.advanceTimersByTimeAsync(400)
+    } finally {
+      vi.useRealTimers()
+    }
     const body = await screen.findByRole('textbox', { name: 'Page body' })
     const label = await screen.findByRole('textbox', { name: 'Item label' })
     await waitFor(
@@ -370,17 +376,23 @@ describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
     const handleRef: { current: RichTextSelectionHandle | null } = {
       current: null,
     }
-    render(RichTextEditor, {
-      value: '',
-      ariaLabel: 'Page body',
-      flowSections: initial,
-      collaboration: { doc, section: PAGE_BODY_ROOT, awareness, user },
-      onFlowSectionsChange: () => {},
-      onchange: () => {},
-      onselectionhandle: (handle) => {
-        handleRef.current = handle
-      },
-    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      render(RichTextEditor, {
+        value: '',
+        ariaLabel: 'Page body',
+        flowSections: initial,
+        collaboration: { doc, section: PAGE_BODY_ROOT, awareness, user },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+        onselectionhandle: (handle) => {
+          handleRef.current = handle
+        },
+      })
+      await vi.advanceTimersByTimeAsync(400)
+    } finally {
+      vi.useRealTimers()
+    }
 
     const body = await screen.findByRole('textbox', { name: 'Page body' })
     await waitFor(() => {

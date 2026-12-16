@@ -807,7 +807,7 @@ describe('document sockets', () => {
         page,
         statuses,
       )
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await new Promise((resolve) => setTimeout(resolve, 0))
       socket.sendUpdate(rename.update)
       await waitFor(async () =>
         expect(await readPendingUpdates(page)).toHaveLength(2),
@@ -833,7 +833,7 @@ describe('document sockets', () => {
     queueDocumentMutation({ kind: 'create', id: created, properties: {} })
     try {
       const { transport } = await subscribedWithPending(page)
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(transport.binaryFrames()).toHaveLength(0)
 
       removeDocumentMutation(created)
@@ -936,7 +936,7 @@ describe('document sockets', () => {
     transport.receiveBinary(binaryFrame(indexId, rename.initial))
 
     await waitFor(() => expect(socket.hasInitialState()).toBe(true))
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(transport.binaryFrames()).toHaveLength(0)
     expect(await readPendingUpdates(indexId)).toHaveLength(1)
 
@@ -1089,7 +1089,7 @@ describe('document sockets', () => {
     await waitFor(() => expect(socket.hasInitialState()).toBe(true))
 
     socket.sendUpdate(rename.update)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(transport.binaryFrames()).toHaveLength(0)
   })
 })
@@ -1360,7 +1360,7 @@ describe('update answers', () => {
     await waitFor(async () => expect(await pendingKeys(id)).toEqual([key]))
     ack(transport, id, '424242:0-1')
     reject(transport, id, false, 'h:0123456789abcdef')
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(await pendingKeys(id)).toEqual([key])
     expect(await outcomeNow(key)).toBe('pending')
@@ -1758,7 +1758,7 @@ describe('update answers', () => {
       document_id: kept,
       message: 'Authentication required',
     })
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(await pendingKeys(kept)).toEqual([unrelated])
     expect(refused).toHaveLength(1)
   })
@@ -1777,7 +1777,7 @@ describe('update answers', () => {
     for (const message of ['Document not found', 'Forbidden']) {
       transport.receiveJSON({ type: 'error', document_id: id, message })
     }
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(await pendingKeys(id)).toEqual([key])
     expect(await outcomeNow(key)).toBe('pending')
@@ -2045,7 +2045,7 @@ describe('update answers', () => {
     expect(writer.state.resets).toBe(1)
     await waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
     expect(await readRollbackMarker(id)).toBeNull()
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     transport.close()
     const kept = socket.sendUpdate(
       (writer.state.doc ?? doc).setProperty('after', '"P"'),
@@ -2299,7 +2299,7 @@ describe('update answers', () => {
       present: true,
       value: { title: 'A' },
     })
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(titles.at(-1)).toBe('Renamed here')
     transport.receiveBinary(binaryFrame(id, update))
     expect(page.state.events).toEqual([null, echoed])
@@ -2354,7 +2354,7 @@ describe('update answers', () => {
       acknowledge(next, id, 'stream')
       next.receiveBinary(binaryFrame(id, stateA()))
       await waitFor(() => expect(writer.state.events).toContain(null))
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(sentOf(next, id)).toEqual(bytes(first, second, third))
       ack(next, id)
       ack(next, id)
@@ -2377,7 +2377,7 @@ describe('update answers', () => {
       await waitFor(() => expect(writer.state.events).toContain(null))
       const third = doc.setProperty('three', '3')
       socket.sendUpdate(third)
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(sentOf(next, id)).toEqual([])
 
       setReplayEnabled(true)

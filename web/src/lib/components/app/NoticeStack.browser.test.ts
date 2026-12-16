@@ -51,7 +51,7 @@ async function settledItems(count: number): Promise<HTMLElement[]> {
 
 function popoverProbe(): HTMLElement {
   const probe = document.createElement('div')
-  probe.className = 'context-menu'
+  probe.className = 'floating-menu context-menu'
   probe.style.color = 'var(--text)'
   document.body.append(probe)
   return probe
@@ -62,7 +62,9 @@ beforeEach(() => clearNotices())
 afterEach(async () => {
   releaseNotices()
   clearNotices()
-  await devtools().send('Emulation.setEmulatedMedia', { features: [] })
+  await devtools().send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  })
 })
 
 describe('NoticeStack in a browser', () => {
@@ -122,6 +124,9 @@ describe('NoticeStack in a browser', () => {
   })
   it('pops in and out, and the stack opens and closes its room', async () => {
     await page.viewport(1024, 768)
+    await devtools().send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    })
     render(NoticeStackHarness)
     showNotice('Saved.')
     const [entering] = await noticeItems(1)

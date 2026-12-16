@@ -65,10 +65,15 @@ function setVisibility(state: DocumentVisibilityState): void {
 describe('appUpdate detector', () => {
   let stop: (() => void) | null = null
   let originalSw: PropertyDescriptor | undefined
+  let originalVisibility: PropertyDescriptor | undefined
 
   beforeEach(() => {
     vi.useFakeTimers()
     resetAppUpdateStateForTests()
+    originalVisibility = Object.getOwnPropertyDescriptor(
+      document,
+      'visibilityState',
+    )
     setVisibility('visible')
     vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
     originalSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
@@ -78,6 +83,11 @@ describe('appUpdate detector', () => {
     stop?.()
     stop = null
     resetAppUpdateStateForTests()
+    if (originalVisibility) {
+      Object.defineProperty(document, 'visibilityState', originalVisibility)
+    } else {
+      Reflect.deleteProperty(document, 'visibilityState')
+    }
     if (originalSw) {
       Object.defineProperty(navigator, 'serviceWorker', originalSw)
     } else {

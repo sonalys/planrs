@@ -242,8 +242,28 @@ describe('an image added offline', () => {
         const url = new URL(String(input), location.href)
         const method = init?.method ?? 'GET'
         if (url.pathname === '/api/graphql') {
-          const { variables } = JSON.parse(String(init?.body)) as {
-            variables: { id: string }
+          const { query, variables } = JSON.parse(String(init?.body)) as {
+            query?: string
+            variables: { id?: string; blobId?: string; documentId?: string }
+          }
+          if (query?.includes('AddBlobReference')) {
+            const existing = serverBlobs.get(variables.blobId ?? '')
+            if (!existing) {
+              return Response.json({
+                errors: [
+                  {
+                    message: 'not found',
+                    extensions: { code: 'NOT_FOUND' },
+                  },
+                ],
+              })
+            }
+            existing.referrers.add(variables.documentId ?? '')
+            return Response.json({
+              data: {
+                addBlobReference: true,
+              },
+            })
           }
           return Response.json({
             data: {

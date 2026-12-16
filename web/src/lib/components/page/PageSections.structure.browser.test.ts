@@ -1335,14 +1335,21 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     const layoutToggle = container.querySelector<HTMLElement>(
       `[data-page-section="${image}"] .image-block-layout-toggle`,
     )
-    const layoutPanel = container.querySelector<HTMLElement>(
-      `[data-page-section="${image}"] .image-block-layout`,
-    )
     expect(layoutToggle).not.toBeNull()
-    expect(layoutPanel).not.toBeNull()
-    if (layoutToggle && layoutPanel) {
+    expect(
+      container.querySelector(
+        `[data-page-section="${image}"] .image-block-layout`,
+      ),
+    ).toBeNull()
+    if (layoutToggle) {
       layoutToggle.click()
-      await waitFor(() => expect(layoutPanel.hidden).toBe(false))
+      const layoutPanel = await waitFor(() => {
+        const found = container.querySelector<HTMLElement>(
+          `[data-page-section="${image}"] .image-block-layout`,
+        )
+        expect(found).not.toBeNull()
+        return found as HTMLElement
+      })
       const layoutButton = layoutPanel.querySelector<HTMLElement>('button')
       ;(layoutButton ?? layoutToggle).focus()
       await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
@@ -1351,7 +1358,13 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
       expect(blockIds(container)).toEqual(initial)
       layoutToggle.click()
-      await waitFor(() => expect(layoutPanel.hidden).toBe(true))
+      await waitFor(() =>
+        expect(
+          container.querySelector(
+            `[data-page-section="${image}"] .image-block-layout`,
+          ),
+        ).toBeNull(),
+      )
     }
     const readOnlyContainer = mountCompact({ pageCanWrite: false })
     await waitCompact(readOnlyContainer)

@@ -293,6 +293,17 @@ assert_contains "parallel run completed all 4" "$par_out" "0 cached, 4 run"
 assert_eq "all 4 parallel lanes ran concurrently" "$(ls -1 "$par_active" | wc -l | tr -d ' ')" "4"
 par_hit=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,clippy-wasm,web-lint,fixtures-check)
 assert_contains "second run hits all 4 parallel checks" "$par_hit" "4 cached, 0 run"
+rm -f "$par_active"/*
+web_par_out=$(PAR_BARRIER=2 PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks web-check,web-deadcode)
+assert_contains "web-check and web-deadcode run in 2 parallel lanes" "$web_par_out" "running 2 lane(s) in parallel"
+assert_contains "web-check and web-deadcode both ran" "$web_par_out" "0 cached, 2 run"
+assert_eq "web-check and web-deadcode ran concurrently" "$(ls -1 "$par_active" | wc -l | tr -d ' ')" "2"
+web_ser_out=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks web-test,web-build)
+if [[ $web_ser_out == *"running 2 lane(s) in parallel"* ]]; then
+  echo "FAIL [web-test and web-build share 1 lane]: unexpectedly ran in 2 lanes" >&2
+  fail=1
+fi
+assert_contains "web-test and web-build both ran" "$web_ser_out" "0 cached, 2 run"
 printf 'clippy' >"$par_fail"
 if PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks clippy,web-cache >/dev/null 2>&1; then
   echo "FAIL: parallel run with failing lane unexpectedly succeeded" >&2
