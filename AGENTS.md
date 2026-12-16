@@ -12,8 +12,8 @@
 - **Rust tests:** `make test` runs test binaries in parallel (`scripts/cargo-test-parallel.sh`; `PLANRS_TEST_SERIAL=1` for serial).
 - **Server / WASM:** Build server with `bash scripts/session-build.sh server` and run the printed copy in `/tmp/opencode/deployments/` (never `target/debug/planrs`). Build/restore WASM with `bash scripts/session-build.sh wasm --if-stale` (or `bun run --cwd web build:wasm`; uses shared content-addressed WASM cache, `wasm-dev` locally).
 - **Web deps:** `make web-install` (`scripts/web-install.sh`, auto-run by `bun run --cwd web test` and `test:browser`) hash-stamps lockfile/patches and hardlinks from Bun cache. Never symlink `web/node_modules`.
-- **Cached gates (`scripts/check-cache.sh`, parallel lanes):** Prefer `make` gates over raw `cargo`/`bun` so passing runs warm the shared check cache for `make merge-land`:
-  - `make fix` (auto-format Rust + auto-fix web lint) · `make check-affected` (auto-selects checks for diff vs `main`) · `make check-cache-status`
+- **Checks & gates (`scripts/check-cache.sh`, repo-wide lock):** Only one `check-cache.sh` run executes at a time across worktrees. Don't pre-run full check gates (`make check`, `make check-affected`, `make check-rust`, `make check-web`) before landing — iterate with targeted tests (`scripts/cargo test -p …`, `bun run --cwd web test -- …`) and `make fix`, then let `make merge-land` run affected checks atomically during merge:
+  - `make fix` (auto-format Rust + auto-fix web lint) · `make check-cache-status` · `make check-affected` (auto-selects checks for diff vs `main`)
   - Scoped (`NO_CACHE=1` forces cold run): `make static-rust` / `make static-web` / `make static` · `make check-rust` / `make check-web` / `make check` · `make script-test` · `make install-test`
   - Browser tests: `bun run --cwd web test:browser` (Chromium; never run `playwright install`).
 
@@ -31,7 +31,7 @@ Invoke `./scripts/agent-env.sh` from repo root with `--worktree <slug>` (omit on
 
 ## Land & clean up
 
-1. From a clean linked worktree with all commits: `make merge-land` (pre-flight cached checks → FIFO queue → rebase → affected cached checks → `--no-ff` merge onto `main`; `make merge-status` to inspect). Never resolve conflicts or re-run checks on `main`.
+1. From a clean linked worktree with all commits: `make merge-land` (FIFO queue → rebase onto `main` as needed → locked affected cached checks → `--no-ff` merge onto `main`; `make merge-status` to inspect). Don't run full checks or rebase in parallel before `make merge-land`; never resolve conflicts or re-run checks on `main`.
 2. Stop preview if started: `./scripts/agent-env.sh down --worktree <slug>`.
 3. From main checkout: `git worktree remove .worktrees/<slug> && git branch -d <slug> && make cache-prune` (`make cache-gc` sweeps >7d Cargo artifacts).
 

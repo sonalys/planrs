@@ -7,8 +7,10 @@ trap 'rm -rf "$tmp"' EXIT
 
 export HOME="$tmp/home"
 export XDG_CONFIG_HOME="$tmp/xdg"
+export TMPDIR="$tmp"
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
+unset PLANRS_CHECK_LOCK_FILE PLANRS_CHECK_LOCK_TIMEOUT
 mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 
 fail=0
@@ -314,6 +316,138 @@ par_retry=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.s
 assert_contains "passing sibling cached, failing lane re-runs" "$par_retry" "1 cached, 1 run"
 assert_contains "web-cache hit from cache" "$par_retry" "HIT  web-cache"
 assert_contains "clippy re-ran after failure" "$par_retry" "PASS clippy"
+
+lock_active="$tmp/lock-active"
+lock_mutex="$tmp/lock-metrics.mutex"
+lock_max_file="$tmp/lock-max-wt"
+lock_p1_ready="$tmp/lock-p1.ready"
+lock_p1_release="$tmp/lock-p1.release"
+mkdir -p "$lock_active"
+printf '0\n' >"$lock_max_file"
+lock_runner="$tmp/lock-runner.sh"
+cat >"$lock_runner" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+wt_name=\$(basename "\$PWD")
+check=\$1
+(
+  exec 8>>"$lock_mutex"
+  flock 8
+  : >"$lock_active/\${wt_name}.\${check}.\$\$"
+  cur=\$(ls -1 "$lock_active" | cut -d. -f1 | sort -u | wc -l | tr -d ' ')
+  prev=\$(cat "$lock_max_file")
+  if ((cur > prev)); then
+    printf '%s\n' "\$cur" >"$lock_max_file"
+  fi
+)
+if [[ \$wt_name == "wt-affected" && \$check == "fmt-check" ]]; then
+  : >"$lock_p1_ready"
+  for _ in \$(seq 1 250); do
+    [[ -f "$lock_p1_release" ]] && break
+    sleep 0.02
+  done
+fi
+rm -f "$lock_active/\${wt_name}.\${check}.\$\$"
+exit 0
+EOF
+chmod +x "$lock_runner"
+
+(PLANRS_CHECK_RUNNER="$lock_runner" bash "$wt/scripts/check-cache.sh" run --no-cache --checks fmt-check,web-lint >"$tmp/lock-run-1.out" 2>&1) &
+lock_p1=$!
+for _ in $(seq 1 250); do
+  [[ -f $lock_p1_ready ]] && break
+  sleep 0.02
+done
+(PLANRS_CHECK_RUNNER="$lock_runner" bash "$wt_it/scripts/check-cache.sh" run --no-cache --checks fmt-check,web-lint >"$tmp/lock-run-2.out" 2>&1) &
+lock_p2=$!
+for _ in $(seq 1 250); do
+  grep -q "waiting for check lock" "$tmp/lock-run-2.out" 2>/dev/null && break
+  kill -0 "$lock_p2" 2>/dev/null || break
+  sleep 0.02
+done
+: >"$lock_p1_release"
+wait "$lock_p1"
+wait "$lock_p2"
+assert_eq "repo-wide check lock prevents concurrent worktree runs" "$(cat "$lock_max_file")" "1"
+assert_contains "contending check run waits for check lock" "$(cat "$tmp/lock-run-2.out")" "waiting for check lock"
+
+wt2_dup="$tmp/wt-other-dup"
+git -C "$main_wt" worktree add -q -b feat/other-dup "$wt2_dup" feat/other
+rm -rf "$cache_dir/web-cache"
+wait_hit_log="$tmp/wait-hit.log"
+wait_hit_ready="$tmp/wait-hit.ready"
+wait_hit_release="$tmp/wait-hit.release"
+: >"$wait_hit_log"
+wait_hit_runner="$tmp/wait-hit-runner.sh"
+cat >"$wait_hit_runner" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "\$(basename "\$PWD")" "\$1" >>"$wait_hit_log"
+: >"$wait_hit_ready"
+for _ in \$(seq 1 250); do
+  [[ -f "$wait_hit_release" ]] && break
+  sleep 0.02
+done
+exit 0
+EOF
+chmod +x "$wait_hit_runner"
+
+(PLANRS_CHECK_RUNNER="$wait_hit_runner" bash "$wt2/scripts/check-cache.sh" run --checks web-cache >"$tmp/wait-hit-1.out" 2>&1) &
+wh_p1=$!
+for _ in $(seq 1 250); do
+  [[ -f $wait_hit_ready ]] && break
+  sleep 0.02
+done
+(PLANRS_CHECK_RUNNER="$wait_hit_runner" bash "$wt2_dup/scripts/check-cache.sh" run --checks web-cache >"$tmp/wait-hit-2.out" 2>&1) &
+wh_p2=$!
+for _ in $(seq 1 250); do
+  grep -q "waiting for check lock" "$tmp/wait-hit-2.out" 2>/dev/null && break
+  kill -0 "$wh_p2" 2>/dev/null || break
+  sleep 0.02
+done
+: >"$wait_hit_release"
+wait "$wh_p1"
+wait "$wh_p2"
+assert_eq "waiting check run reuses cache populated by lock holder" "$(wc -l <"$wait_hit_log" | tr -d ' ')" "1"
+assert_contains "waiting check run reports waiting for lock" "$(cat "$tmp/wait-hit-2.out")" "waiting for check lock"
+assert_contains "waiting check run hits cache after acquiring lock" "$(cat "$tmp/wait-hit-2.out")" "1 cached, 0 run"
+
+bg_runner="$tmp/bg-runner.sh"
+cat >"$bg_runner" <<'EOF'
+#!/usr/bin/env bash
+sleep 5 >/dev/null 2>&1 &
+exit 0
+EOF
+chmod +x "$bg_runner"
+PLANRS_CHECK_RUNNER="$bg_runner" bash "$wt/scripts/check-cache.sh" run --no-cache --checks fmt-check >/dev/null
+PLANRS_CHECK_LOCK_TIMEOUT=1 PLANRS_CHECK_RUNNER="$runner" bash "$wt_it/scripts/check-cache.sh" run --no-cache --checks fmt-check >/dev/null
+PLANRS_CHECK_RUNNER="$bg_runner" bash "$wt/scripts/check-cache.sh" run --no-cache --checks fmt-check,web-lint >/dev/null
+PLANRS_CHECK_LOCK_TIMEOUT=1 PLANRS_CHECK_RUNNER="$runner" bash "$wt_it/scripts/check-cache.sh" run --no-cache --checks fmt-check >/dev/null
+
+ext_lock="$tmp/ext-check.lock"
+ext_ready="$tmp/ext-lock.ready"
+(
+  exec 8>>"$ext_lock"
+  flock 8
+  : >"$ext_ready"
+  sleep 10
+) &
+ext_pid=$!
+for _ in $(seq 1 100); do
+  [[ -f $ext_ready ]] && break
+  sleep 0.02
+done
+timeout_out=""
+if timeout_out=$(PLANRS_CHECK_LOCK_FILE="$ext_lock" PLANRS_CHECK_RUNNER="$runner" bash "$wt2/scripts/check-cache.sh" run --no-cache --lock-timeout 0.2 --checks fmt-check 2>&1); then
+  echo "FAIL: check-cache run should have timed out on held lock" >&2
+  fail=1
+fi
+assert_contains "lock timeout prints timeout error" "$timeout_out" "timed out"
+cached_fast=$(PLANRS_CHECK_LOCK_FILE="$ext_lock" PLANRS_CHECK_LOCK_TIMEOUT=0.2 PLANRS_CHECK_RUNNER="$runner" bash "$wt2/scripts/check-cache.sh" run --checks web-cache)
+assert_contains "all-cached run skips lock" "$cached_fast" "1 cached, 0 run"
+dry_fast=$(PLANRS_CHECK_LOCK_FILE="$ext_lock" PLANRS_CHECK_LOCK_TIMEOUT=0.2 PLANRS_CHECK_RUNNER="$runner" bash "$wt2/scripts/check-cache.sh" run --no-cache --dry-run --checks fmt-check)
+assert_contains "dry-run skips lock" "$dry_fast" "[dry-run]"
+kill "$ext_pid" 2>/dev/null || true
+wait "$ext_pid" 2>/dev/null || true
 makefile_wasm=$(
   awk -F':=' '/^WASM_CRATES[[:space:]]*:=/ { print $2 }' "$repo_root/Makefile" |
     tr ' \t' '\n' | sed '/^$/d' | LC_ALL=C sort
