@@ -15,7 +15,6 @@
     isPointOccludedAbove,
     nearestAnchor,
     type PathSegment,
-    pathSegments,
     type Point,
     routeArrow,
   } from "@/lib/models/canvas/canvas";
@@ -25,7 +24,6 @@
   interface Props {
     shown: CanvasObject[];
     outlines: ReadonlyMap<string, CanvasObject>;
-    paths: ReadonlyMap<string, readonly Point[]>;
     routes: ReadonlyMap<string, ArrowRoute>;
     selection: CanvasObjectId[];
     canWrite: boolean;
@@ -40,7 +38,6 @@
   let {
     shown,
     outlines,
-    paths,
     routes,
     selection,
     canWrite,
@@ -84,6 +81,7 @@
       );
       return {
         path: route.path,
+        segments: route.segments,
         svgPath: route.svgPath,
         ...style,
         stroke_style: arrowLineStyle(style.stroke_style),
@@ -97,7 +95,8 @@
       const existing = routes.get(arrow.id);
       return {
         ...arrow,
-        path: existing?.path ?? paths.get(arrow.id) ?? [],
+        path: existing?.path ?? [],
+        segments: existing?.segments ?? [],
         svgPath: existing?.svgPath,
         detached: false,
       };
@@ -116,6 +115,7 @@
     return {
       ...arrow,
       path: route.path,
+      segments: route.segments,
       svgPath: route.svgPath,
       detached: !target,
     };
@@ -230,7 +230,7 @@
       </svg>
     {:else}
       {@render strokes(
-        pathSegments(arrowPreview.path),
+        arrowPreview.segments,
         canvasPaint(arrowPreview.stroke, "stroke"),
         arrowPreview.stroke_width,
         arrowPreview.stroke_style,

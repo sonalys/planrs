@@ -285,6 +285,10 @@
   transform-origin: 0 0;
 }
 
+.canvas-surface.dragging .canvas-world {
+  will-change: transform;
+}
+
 .canvas-object {
   position: absolute;
   display: flex;
@@ -1132,6 +1136,7 @@
   box-sizing: border-box;
 
   overflow: clip;
+  contain: layout style paint;
 
   isolation: isolate;
   border-radius: calc(8px * var(--block-scale, 1));

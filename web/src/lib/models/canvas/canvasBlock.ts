@@ -284,4 +284,5 @@ export interface CanvasEmbedContext {
   height: number
   zoom: number
   selected: boolean
+  inViewport?: boolean
 }

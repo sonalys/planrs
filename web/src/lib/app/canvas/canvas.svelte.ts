@@ -254,6 +254,35 @@ export function canvasDocumentIds(): DocumentId[] {
   return ids
 }
 
+interface ResolvedLinkDep {
+  docId: DocumentId
+  property: string
+  value: unknown
+  writable: boolean
+}
+
+interface CachedCanvasObject {
+  raw: CoreBlock
+  canWrite: boolean
+  deps: ResolvedLinkDep[]
+  object: CanvasObject
+}
+
+interface CachedCanvasList {
+  byId: Map<string, CachedCanvasObject>
+  list: CanvasObject[]
+}
+
+const resolvedCanvasCache = new Map<string, CachedCanvasList>()
+
+export function clearCanvasObjectCache(sectionId: string): void {
+  resolvedCanvasCache.delete(sectionId)
+  const suffix = `:${sectionId}`
+  for (const key of resolvedCanvasCache.keys()) {
+    if (key.endsWith(suffix)) resolvedCanvasCache.delete(key)
+  }
+}
+
 export function canvasObjects(
   section: PageSectionEntry,
   canWrite = accessState.pageCanWrite,
@@ -261,8 +290,48 @@ export function canvasObjects(
 ): CanvasObject[] {
   const values = tableDataState.tableDocValues
   const pageCanWrite = canWrite
-  return canvasBlocks(section.id, viewSourcePageId).map((block) =>
-    resolveCanvasObject(
+  const blocks = canvasBlocks(section.id, viewSourcePageId)
+  const cacheKey = viewSourcePageId
+    ? `${viewSourcePageId}:${section.id}`
+    : section.id
+  const previous = resolvedCanvasCache.get(cacheKey)
+  const nextById = new Map<string, CachedCanvasObject>()
+  const result: CanvasObject[] = []
+  let unchanged = previous !== undefined && previous.list.length === blocks.length
+
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]
+    if (!block) continue
+    const cached = previous?.byId.get(block.id)
+    let reused: CachedCanvasObject | null = null
+    if (cached && cached.canWrite === pageCanWrite && sameValue(cached.raw, block)) {
+      let depsMatch = true
+      for (const dep of cached.deps) {
+        const linked = values[dep.docId]
+        const nextValue = linked?.[dep.property]
+        const nextWritable = linked
+          ? pageCanWrite && canWriteReference(dep.docId)
+          : false
+        if (
+          nextWritable !== dep.writable ||
+          !sameValue(nextValue, dep.value)
+        ) {
+          depsMatch = false
+          break
+        }
+      }
+      if (depsMatch) reused = cached
+    }
+    if (reused) {
+      nextById.set(block.id, reused)
+      result.push(reused.object)
+      if (unchanged && previous?.list[index] !== reused.object) {
+        unchanged = false
+      }
+      continue
+    }
+    unchanged = false
+    const object = resolveCanvasObject(
       block.id as CanvasObjectId,
       block,
       pageCanWrite,
@@ -275,8 +344,33 @@ export function canvasObjects(
             }
           : undefined
       },
-    ),
-  )
+    )
+    const deps: ResolvedLinkDep[] = []
+    for (const link of Object.values(object.links)) {
+      if (!link) continue
+      const linked = values[link.$ref]
+      deps.push({
+        docId: link.$ref,
+        property: link.property,
+        value: linked?.[link.property],
+        writable: linked ? pageCanWrite && canWriteReference(link.$ref) : false,
+      })
+    }
+    const entry: CachedCanvasObject = {
+      raw: block,
+      canWrite: pageCanWrite,
+      deps,
+      object,
+    }
+    nextById.set(block.id, entry)
+    result.push(object)
+  }
+
+  if (unchanged && previous) {
+    return previous.list
+  }
+  resolvedCanvasCache.set(cacheKey, { byId: nextById, list: result })
+  return result
 }
 
 type PropertyWrites = Map<DocumentId, Record<string, unknown>>

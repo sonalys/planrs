@@ -24,6 +24,7 @@
 
   const config = $derived(ctx.block.type === "image" ? ctx.block.image : null);
   const canWrite = $derived(ctx.canWrite && !ctx.inView);
+  const deferred = $derived(ctx.inViewport === false);
   const fit = $derived<CanvasImageFit>(
     ctx.block.type === "image" ? canvasImageFit(ctx.block) : "fit",
   );
@@ -52,10 +53,12 @@
   <ImageBlock
     {image}
     eager
+    {deferred}
     {canWrite}
     networkOnline={connectionState.networkOnline}
     {blobUrl}
     {readQueuedImage}
+    readOfflineOwnedBlob={(id: DocumentId) => workspace.readOwnedCachedBlob(id)}
     {queuedImageStatus}
     {watchBlobQueue}
     onBlobDownloaded={(id: DocumentId, data: Blob) => {

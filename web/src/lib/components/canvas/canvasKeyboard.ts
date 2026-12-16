@@ -1,6 +1,7 @@
 import { htmlIsLoneLink } from '@/lib/editor/clipboardHtml'
 import { transferImageFiles } from '@/lib/editor/imageFiles'
 import {
+  type ArrowRoute,
   CANVAS_ARROW_STYLES,
   type CanvasArrowStyle,
   type CanvasObject,
@@ -62,7 +63,7 @@ export interface CanvasKeyboardContext {
   getSelection: () => CanvasObjectId[]
   setSelection: (next: CanvasObjectId[]) => void
   getSingle: () => CanvasObject | null
-  getPaths: () => ReadonlyMap<string, readonly Point[]>
+  getRoutes: () => ReadonlyMap<string, ArrowRoute>
   getDrafts: () => Record<string, Draft>
   setDrafts: (next: Record<string, Draft>) => void
   hasGesture: () => boolean
@@ -320,7 +321,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       const first = selected[0]
       const at =
         first.shape === 'arrow'
-          ? (ctx.getPaths().get(first.id)?.[0] ?? { x: 0, y: 0 })
+          ? (ctx.getRoutes().get(first.id)?.path[0] ?? { x: 0, y: 0 })
           : { x: first.x + first.width / 2, y: first.y + first.height / 2 }
       const viewport = ctx.getViewport()
       ctx.openMenu({

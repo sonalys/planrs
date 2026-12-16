@@ -20,6 +20,8 @@
     actions?: Snippet;
 
     blobUrl?: (id: DocumentId) => string;
+
+    loadImage?: boolean;
   }
 
   let {
@@ -28,6 +30,7 @@
     layout = "side",
     actions,
     blobUrl = defaultBlobUrl,
+    loadImage = true,
   }: Props = $props();
 
   const preview = $derived(link.preview);
@@ -37,6 +40,14 @@
   const description = $derived(preview?.description);
   const imageBlob = $derived(linkImageBlob(link));
   const src = $derived(imageBlob ? blobUrl(imageBlob) : null);
+  let loadedSrc = $state<string | null>(null);
+  $effect(() => {
+    if (loadImage && src) loadedSrc = src;
+    else if (!src) loadedSrc = null;
+  });
+  const activeSrc = $derived(
+    loadImage ? src : loadedSrc !== null && loadedSrc === src ? src : null,
+  );
   let failed = $state<string | null>(null);
   function retry(): void {
     if (failed !== null) failed = null;
@@ -50,14 +61,14 @@
   data-layout={layout}
   aria-busy={loading || undefined}
 >
-  {#if src && failed !== src}
+  {#if activeSrc && failed !== activeSrc}
     <img
-      {src}
+      src={activeSrc}
       alt=""
       loading="lazy"
       decoding="async"
       draggable="false"
-      onerror={() => (failed = src)}
+      onerror={() => (failed = activeSrc)}
     />
   {/if}
   <p class="link-card-title">

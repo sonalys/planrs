@@ -9,7 +9,11 @@ import {
   type CanvasStyle,
 } from '@/lib/models/canvas/canvas'
 import type { CanvasObjectId } from '@/lib/models/ids'
-import { CANVAS_STYLE_KEY, canvasState } from './canvas.svelte'
+import {
+  CANVAS_STYLE_KEY,
+  canvasState,
+  clearCanvasObjectCache,
+} from './canvas.svelte'
 
 let selectKey = 0
 
@@ -65,6 +69,7 @@ export function revealCanvasObjects(
 }
 
 export function forgetCanvasState(sectionId: string): void {
+  clearCanvasObjectCache(sectionId)
   if (canvasState.linkEditor?.sectionId === sectionId) {
     canvasState.linkEditor = null
   }

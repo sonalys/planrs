@@ -78,6 +78,7 @@
       : null,
   );
   const CanvasBlock = $derived(lazyCanvasBlock.get());
+  const objects = $derived(canvasObjects(section));
   const canvasHeight = $derived(section.height ?? CANVAS_DEFAULT_HEIGHT);
 </script>
 
@@ -115,7 +116,7 @@
 {#if CanvasBlock}
   <CanvasBlock
     sectionId={section.id}
-    objects={canvasObjects(section)}
+    {objects}
     height={canvasHeight}
     canWrite={accessState.pageCanWrite}
     pointers={pageDocumentState.remotePointers[section.id] ?? []}

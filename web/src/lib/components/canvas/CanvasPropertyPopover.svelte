@@ -411,13 +411,15 @@
     };
   });
   $effect(() => {
-    void menuOpen;
+    if (!menuOpen || !panelEl) {
+      untrack(() => placeFloatingPanel());
+      return;
+    }
     void menu;
     void selectionBounds;
     void viewport;
     void expanded;
     void panelTab;
-    void panelEl;
     untrack(() => placeFloatingPanel());
   });
   const menuDot = $derived.by(() => {

@@ -2,6 +2,7 @@
   import type { Viewport } from "@/lib/models/canvas/canvas";
   const viewports = new Map<string, Viewport>();
   const takenSelections = new Map<string, number>();
+  const EMPTY_IDS: ReadonlySet<string> = new Set();
 </script>
 
 <script lang="ts">
@@ -21,8 +22,10 @@
   import PropertyValueEditor from "@/lib/components/properties/PropertyValueEditor.svelte";
   import {
     type ArrowRouteCache,
+    blockIdsInViewport,
     boundsOf,
     CANVAS_DEFAULTS,
+    CANVAS_VIRTUAL_OVERSCAN_PX,
     type CanvasArrowStyle,
     type CanvasChange,
     type CanvasLayerMove,
@@ -34,10 +37,10 @@
     type CanvasStyle,
     type CanvasValues,
     canvasBlockNamedApart,
+    canvasViewportRect,
     fitTextBox,
     followViewport,
     leastUsedInk,
-    pathBounds,
     type Point,
     readCanvasStyle,
     type Rect,
@@ -46,9 +49,13 @@
     resolveCachedArrowRoutes,
     revealViewport,
     roundCanvas,
+    sameObjectList,
+    sameStringSet,
+    shouldRefreshCullRect,
     stepZoom,
     toCanvasPoint,
     viewOf,
+    visibleCanvasObjects,
     withGroups,
     zoomAt,
   } from "@/lib/models/canvas/canvas";
@@ -252,6 +259,11 @@
   const style = $derived(nextStyle ?? ownStyle);
   let ghostKey = 0;
   let viewSize = $state({ width: 0, height: 0 });
+  let surfaceVisibility = $state<"unknown" | "visible" | "hidden">(
+    typeof IntersectionObserver === "function" ? "unknown" : "visible",
+  );
+  let focusedEmbedId = $state<CanvasObjectId | null>(null);
+  let pendingFocusId = $state<CanvasObjectId | null>(null);
   let viewSentAt = 0;
   let viewTimer: ReturnType<typeof setTimeout> | null = null;
   let viewSent = "";
@@ -295,8 +307,10 @@
         const created = objects.find((object) => object.id === picked[0]);
         if (created?.block?.type === "link" && created.block.link === null) {
           const targetId = created.id;
+          pendingFocusId = targetId;
           void tick().then(() => {
             if (!destroyed) focusLinkAddressInput(targetId);
+            if (pendingFocusId === targetId) pendingFocusId = null;
           });
         }
       }
@@ -304,11 +318,15 @@
   });
 
   function boundsForReveal(targets: readonly CanvasObject[]): Rect | null {
-    const rects = targets.map((target) =>
-      target.shape === "arrow"
-        ? (pathBounds(paths.get(target.id) ?? []) ?? target)
-        : target,
-    );
+    const rects: Rect[] = [];
+    for (const target of targets) {
+      if (target.shape === "arrow") {
+        const bounds = routes.get(target.id)?.bounds;
+        if (bounds) rects.push(bounds);
+      } else {
+        rects.push(target);
+      }
+    }
     return boundsOf(rects);
   }
 
@@ -392,6 +410,25 @@
       observer?.disconnect();
       gestures.invalidateSurfaceRect();
     };
+  });
+  $effect(() => {
+    const node = surface;
+    if (!node) return;
+    if (typeof IntersectionObserver !== "function") {
+      surfaceVisibility = "visible";
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (destroyed) return;
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        surfaceVisibility = entry.isIntersecting ? "visible" : "hidden";
+      },
+      { threshold: 0 },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
   });
   $effect(() => {
     if (destroyed || loading || selectRequest?.reveal) return;
@@ -569,6 +606,30 @@
     };
   });
 
+  function handleSurfaceFocusIn(event: FocusEvent): void {
+    const content =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-canvas-block-content]")
+        : null;
+    focusedEmbedId =
+      content && surface?.contains(content)
+        ? ((content.dataset.canvasBlockContent as CanvasObjectId) ?? null)
+        : null;
+  }
+
+  function handleSurfaceFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Element) {
+      const content = next.closest<HTMLElement>("[data-canvas-block-content]");
+      if (content && surface?.contains(content)) {
+        focusedEmbedId =
+          (content.dataset.canvasBlockContent as CanvasObjectId) ?? null;
+        return;
+      }
+    }
+    focusedEmbedId = null;
+  }
+
   function handleSurfacePointerDownCapture(event: PointerEvent): void {
     if (event.pointerType !== "touch") entered = true;
   }
@@ -630,29 +691,28 @@
     following = key;
   }
 
-  const shown = $derived(
-    objects.map((object) => {
+  const shown = $derived.by(() => {
+    const keys = Object.keys(drafts);
+    if (keys.length === 0) return objects;
+    return objects.map((object) => {
       const draft = drafts[object.id];
       return draft ? { ...object, ...draft } : object;
-    }),
-  );
+    });
+  });
   const selectionSet = $derived(new Set(selection));
   const selected = $derived(
     shown.filter((object) => selectionSet.has(object.id)),
   );
-  const outlines = $derived(
-    new Map(
-      shown
-        .filter((object) => object.shape !== "arrow")
-        .map((object) => [object.id as string, object]),
-    ),
-  );
+  const outlines = $derived.by(() => {
+    const map = new Map<string, CanvasObject>();
+    for (const object of shown) {
+      if (object.shape !== "arrow") map.set(object.id, object);
+    }
+    return map;
+  });
   const routeCache: ArrowRouteCache = new Map();
   const routes = $derived(
     resolveCachedArrowRoutes(routeCache, shown, outlines),
-  );
-  const paths = $derived(
-    new Map([...routes].map(([id, route]) => [id, route.path])),
   );
   const selectedShapes = $derived(
     selected.filter((object) => object.shape !== "arrow"),
@@ -662,6 +722,72 @@
   const editedArrow = $derived(
     canWrite && single?.shape === "arrow" ? single : null,
   );
+  const surfaceHidden = $derived(!expanded && surfaceVisibility === "hidden");
+  const surfaceOnScreen = $derived(expanded || surfaceVisibility === "visible");
+  const pinnedIds = $derived.by<ReadonlySet<string>>(() => {
+    if (!editing && !focusedEmbedId && !pendingFocusId && !editedArrow) {
+      return EMPTY_IDS;
+    }
+    const ids = new Set<string>();
+    if (editing) ids.add(editing.id);
+    if (focusedEmbedId) ids.add(focusedEmbedId);
+    if (pendingFocusId) ids.add(pendingFocusId);
+    if (editedArrow) ids.add(editedArrow.id);
+    return ids;
+  });
+  let cachedCullRect: Rect | null = null;
+  let cachedCullZoom = 0;
+  const cullRect = $derived.by<Rect | null>(() => {
+    if (surfaceHidden) {
+      cachedCullRect = null;
+      cachedCullZoom = 0;
+      return null;
+    }
+    const visible = canvasViewportRect(viewport, viewSize, 0);
+    if (
+      shouldRefreshCullRect(
+        cachedCullRect,
+        visible,
+        viewport.zoom,
+        cachedCullZoom,
+      )
+    ) {
+      cachedCullRect = canvasViewportRect(
+        viewport,
+        viewSize,
+        CANVAS_VIRTUAL_OVERSCAN_PX,
+      );
+      cachedCullZoom = viewport.zoom;
+    }
+    return cachedCullRect;
+  });
+  let prevVisibleShown: CanvasObject[] = [];
+  const visibleShown = $derived.by(() => {
+    const next = surfaceHidden
+      ? pinnedIds.size === 0
+        ? []
+        : shown.filter((object) => pinnedIds.has(object.id))
+      : visibleCanvasObjects(shown, routes, cullRect, pinnedIds);
+    if (sameObjectList(prevVisibleShown, next)) return prevVisibleShown;
+    prevVisibleShown = next;
+    return next;
+  });
+  let prevInViewportIds: ReadonlySet<string> | null = EMPTY_IDS;
+  const inViewportIds = $derived.by<ReadonlySet<string> | null>(() => {
+    if (!surfaceOnScreen) {
+      prevInViewportIds = EMPTY_IDS;
+      return EMPTY_IDS;
+    }
+    const mediaRect = canvasViewportRect(viewport, viewSize, 0);
+    if (!mediaRect) {
+      prevInViewportIds = null;
+      return null;
+    }
+    const next = blockIdsInViewport(visibleShown, mediaRect);
+    if (sameStringSet(prevInViewportIds, next)) return prevInViewportIds;
+    prevInViewportIds = next;
+    return next;
+  });
   const shapeTool = $derived(
     tool !== "hand" && tool !== "select" && tool !== "arrow",
   );
@@ -723,7 +849,7 @@
     getBarHeight: () => barHeight,
     getStyle: () => style,
     getShown: () => shown,
-    getPaths: () => paths,
+    getRoutes: () => routes,
     getSelection: () => selection,
     setSelection: (next) => {
       selection = next;
@@ -740,6 +866,7 @@
     setDrafts: (next) => {
       drafts = next;
     },
+    getHover: () => hover,
     setHover: (next) => {
       hover = next;
     },
@@ -806,7 +933,7 @@
       selection = next;
     },
     getSingle: () => single,
-    getPaths: () => paths,
+    getRoutes: () => routes,
     getDrafts: () => drafts,
     setDrafts: (next) => {
       drafts = next;
@@ -1235,7 +1362,14 @@
         return;
       }
       selection = grouped([object.id]);
-      focusBlockContent(object.id);
+      if (!focusBlockContent(object.id)) {
+        centerViewportOn([object]);
+        pendingFocusId = object.id;
+        void tick().then(() => {
+          if (!destroyed) focusBlockContent(object.id);
+          if (pendingFocusId === object.id) pendingFocusId = null;
+        });
+      }
       return;
     }
     if (!canWrite || isLocked(object, "text")) return;
@@ -1576,6 +1710,8 @@
       onkeydowncapture={keyboard.handleKeydownCapture}
       onkeydown={keyboard.handleKeydown}
       onkeyup={keyboard.handleKeyup}
+      onfocusin={handleSurfaceFocusIn}
+      onfocusout={handleSurfaceFocusOut}
       onblur={() => (spaceHeld = false)}
       onpaste={keyboard.handlePaste}
       ondragover={gestures.handleDragOver}
@@ -1590,9 +1726,9 @@
       >
         <CanvasObjectLayer
           {sectionId}
-          {shown}
-          {paths}
+          shown={visibleShown}
           {routes}
+          {inViewportIds}
           {selection}
           {selections}
           hiddenArrowId={gesture?.kind === "end" && gesture.moved
@@ -1626,7 +1762,6 @@
         <CanvasArrowLayer
           {shown}
           {outlines}
-          {paths}
           {routes}
           {selection}
           {canWrite}
