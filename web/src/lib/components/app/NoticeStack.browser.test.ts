@@ -62,7 +62,9 @@ beforeEach(() => clearNotices())
 afterEach(async () => {
   releaseNotices()
   clearNotices()
-  await devtools().send('Emulation.setEmulatedMedia', { features: [] })
+  await devtools().send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  })
 })
 
 describe('NoticeStack in a browser', () => {

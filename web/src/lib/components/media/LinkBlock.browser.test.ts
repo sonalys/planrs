@@ -339,7 +339,7 @@ async function openLinkEditor(container: HTMLElement): Promise<void> {
     if (!found?.firstChild) throw new Error('link missing')
     return found
   })
-  await userEvent.click(anchor)
+  flowEditor(container).focus()
   const range = document.createRange()
   range.selectNodeContents(anchor)
   const selection = window.getSelection()

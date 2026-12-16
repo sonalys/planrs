@@ -10,6 +10,11 @@ async function setup(
   choices: TableColumnTypeChangeChoice[] = [],
 ) {
   await page.viewport(640, 800)
+  await vi.waitFor(() => {
+    expect(window.innerWidth).toBe(640)
+    expect(window.innerHeight).toBe(800)
+  })
+  window.scrollTo(0, 0)
   const anchor = document.createElement('button')
   anchor.dataset.testAnchor = ''
   anchor.style.cssText =
@@ -38,9 +43,17 @@ async function setup(
     onRemove: vi.fn(),
   })
   const name = await screen.findByRole('textbox', { name: 'Column name' })
-  await new Promise((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(resolve)),
-  )
+  await vi.waitFor(() => {
+    const panel = document.querySelector<HTMLElement>('.table-column-editor')
+    if (!panel) throw new Error('table column editor missing')
+    const rect = panel.getBoundingClientRect()
+    expect(rect.width).toBeGreaterThan(0)
+    expect(rect.height).toBeGreaterThan(0)
+    expect(rect.top).toBeGreaterThanOrEqual(0)
+    expect(rect.left).toBeGreaterThanOrEqual(0)
+    expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight)
+    expect(rect.right).toBeLessThanOrEqual(window.innerWidth)
+  })
   return { editor, name, onSave, onchange, unmount: rendered.unmount }
 }
 

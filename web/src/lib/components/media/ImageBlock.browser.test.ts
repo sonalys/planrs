@@ -161,15 +161,24 @@ afterEach(() => {
   routingState.selectedId = null
 })
 
+const pngBlobCache = new Map<string, Promise<Blob>>()
+
 async function png(name: string, width = 3, height = 2): Promise<File> {
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, 'image/png'),
-  )
-  if (!blob) throw new Error('no image')
-  return new File([blob], name, { type: 'image/png' })
+  const key = `${width}x${height}`
+  let pending = pngBlobCache.get(key)
+  if (!pending) {
+    pending = new Promise<Blob>((resolve, reject) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob)
+        else reject(new Error('no image'))
+      }, 'image/png')
+    })
+    pngBlobCache.set(key, pending)
+  }
+  return new File([await pending], name, { type: 'image/png' })
 }
 
 function transfer(files: File[], text?: string, html?: string): DataTransfer {
@@ -1302,7 +1311,9 @@ describe('image blocks in a selection and in focus', () => {
         getComputedStyle(figureOf(shown), '::after').forcedColorAdjust,
       ).toBe('none')
     } finally {
-      await session.send('Emulation.setEmulatedMedia', { features: [] })
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      })
     }
   })
   it('turns a focused placeholder’s own border into the focus border', async () => {

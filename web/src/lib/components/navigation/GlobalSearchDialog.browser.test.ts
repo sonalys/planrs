@@ -63,6 +63,7 @@ const GROUPS: GlobalSearchGroup[] = [
 describe('GlobalSearchDialog in a real browser', () => {
   it('opens as a native modal dialog, highlights fuzzy matches, navigates with keyboard, and dismisses on backdrop click', async () => {
     await page.viewport(1280, 800)
+    await vi.waitFor(() => expect(window.innerWidth).toBe(1280))
     const onSelect = vi.fn()
     const onClose = vi.fn()
     const onQueryChange = vi.fn()
