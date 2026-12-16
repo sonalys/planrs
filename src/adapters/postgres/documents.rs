@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -24,12 +25,13 @@ use super::{
         TailUpdate, client_owners_json, document_summary_from_row, every_minutes_from_row,
         optional_user_id_from_row, stored_document, tail_update_from_row, user_id_from_row,
     },
+    search_debounce::{PendingChunksGuard, SearchChunkDebouncer},
 };
 use crate::{
     adapters::document_cache::{
         Append, Appended, DocumentStore, StoredDocument, WriteBack, WroteBack,
     },
-    crdt::{CrdtDocument, SearchTextUpdate},
+    crdt::{CrdtDocument, SearchTextDelta, SearchTextUpdate},
     ports::repository::{
         AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency,
         DocumentActivity, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
@@ -410,6 +412,16 @@ pub(super) async fn apply_search_update_in_tx(
     }
 }
 
+fn filter_needs_search_index(filter: &planrs_api::CollectionFilterGroup) -> bool {
+    use planrs_api::CollectionFilterOperator as Op;
+    let rule_needs = |rule: &planrs_api::CollectionFilterRule| {
+        rule.property.trim().eq_ignore_ascii_case("title")
+            && matches!(rule.operator, Op::Contains | Op::NotContains)
+            && !rule.value.as_deref().unwrap_or("").trim().is_empty()
+    };
+    filter.rules.iter().any(rule_needs) || filter.refine.iter().any(rule_needs)
+}
+
 fn push_collection_rule_sql(
     qb: &mut QueryBuilder<sqlx::Postgres>,
     rule: &planrs_api::CollectionFilterRule,
@@ -454,16 +466,18 @@ fn push_collection_rule_sql(
                 if val_lower.is_empty() {
                     qb.push("FALSE");
                 } else {
-                    qb.push("lower(COALESCE(d.properties->>'title', '')) LIKE ")
-                        .push_bind(escape_like_pattern(&val_lower));
+                    qb.push("s.title_lower LIKE ")
+                        .push_bind(escape_like_pattern(&val_lower))
+                        .push(" ESCAPE '\\'");
                 }
             }
             Op::NotContains => {
                 if val_lower.is_empty() {
                     qb.push("TRUE");
                 } else {
-                    qb.push("lower(COALESCE(d.properties->>'title', '')) NOT LIKE ")
-                        .push_bind(escape_like_pattern(&val_lower));
+                    qb.push("s.title_lower NOT LIKE ")
+                        .push_bind(escape_like_pattern(&val_lower))
+                        .push(" ESCAPE '\\'");
                 }
             }
             _ => {
@@ -1741,6 +1755,7 @@ pub(super) struct PgDocumentStore {
     pub(super) pool: PgPool,
     pub(super) pages_by_id: bool,
     pub(super) history_archive_interval: Duration,
+    pub(super) search_debouncer: Arc<SearchChunkDebouncer>,
 }
 
 async fn load_updates_after<'e, E>(
@@ -1882,10 +1897,21 @@ impl DocumentStore for PgDocumentStore {
                 append.claims.iter().map(|(client, owner)| (client, owner)),
             ))
         });
+        let now_inst = Instant::now();
+        let defer_search = append.search_update.is_some_and(|update| {
+            self.search_debouncer
+                .should_defer(append.id, update, now_inst)
+        });
+        let sync_search = append.search_update.is_some() && !defer_search;
+        let mut pending_guard = if sync_search {
+            Some(self.search_debouncer.take_and_wait_guard(append.id).await)
+        } else {
+            None
+        };
         let needs_tx = append.automations.is_some()
             || append.triggers.is_some()
             || append.properties.is_some()
-            || append.search_update.is_some()
+            || sync_search
             || !append.moved_index_folders.is_empty();
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
@@ -1977,14 +2003,38 @@ impl DocumentStore for PgDocumentStore {
                     )
                     .await?;
                 }
-                if let Some(search_update) = append.search_update {
-                    apply_search_update_in_tx(
-                        &mut transaction,
-                        append.id,
-                        search_update,
-                        stored_at,
-                    )
-                    .await?;
+                if sync_search && let Some(search_update) = append.search_update {
+                    if let SearchTextUpdate::Patch(delta) = search_update
+                        && let Some(pending) =
+                            pending_guard.as_ref().and_then(PendingChunksGuard::chunks)
+                    {
+                        let mut merged = pending.clone();
+                        for deleted in &delta.deletes {
+                            merged.remove(deleted);
+                        }
+                        for (key, text) in &delta.upserts {
+                            merged.insert(key.clone(), text.clone());
+                        }
+                        let merged_update = SearchTextUpdate::Patch(SearchTextDelta {
+                            upserts: merged.into_iter().collect(),
+                            deletes: delta.deletes.clone(),
+                        });
+                        apply_search_update_in_tx(
+                            &mut transaction,
+                            append.id,
+                            &merged_update,
+                            stored_at,
+                        )
+                        .await?;
+                    } else {
+                        apply_search_update_in_tx(
+                            &mut transaction,
+                            append.id,
+                            search_update,
+                            stored_at,
+                        )
+                        .await?;
+                    }
                 }
                 transaction
                     .commit()
@@ -1992,6 +2042,13 @@ impl DocumentStore for PgDocumentStore {
                     .map_err(RepositoryError::storage(
                         "Failed to commit document update transaction",
                     ))?;
+                if let Some(mut guard) = pending_guard.take() {
+                    guard.disarm();
+                }
+                if sync_search && let Some(search_update) = append.search_update {
+                    self.search_debouncer
+                        .record_synced_update(append.id, search_update, now_inst);
+                }
             }
             row
         } else {
@@ -2014,6 +2071,14 @@ impl DocumentStore for PgDocumentStore {
                 ))?
         };
         if let Some(row) = row {
+            if defer_search && let Some(SearchTextUpdate::Patch(delta)) = append.search_update {
+                self.search_debouncer.enqueue_deferred(
+                    &self.pool,
+                    append.id,
+                    &delta.upserts,
+                    now_inst,
+                );
+            }
             return Ok(Appended::Stored {
                 event_id: column(&row, "id")?,
                 created_at: column(&row, "created_at")?,
@@ -2045,6 +2110,7 @@ impl DocumentStore for PgDocumentStore {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
         const CONTEXT: &str = "Failed to write back document state";
+        let mut pending_guard = self.search_debouncer.take_and_wait_guard(write.id).await;
         let mut transaction = self
             .pool
             .begin()
@@ -2060,6 +2126,7 @@ impl DocumentStore for PgDocumentStore {
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
         let Some(current_row) = current_row else {
+            pending_guard.disarm();
             return Ok(WroteBack::Gone);
         };
         let prev_snapshot: Vec<u8> = column(&current_row, "snapshot")?;
@@ -2067,15 +2134,17 @@ impl DocumentStore for PgDocumentStore {
         let prev_updated_at: DateTime<Utc> = column(&current_row, "updated_at")?;
         let prev_author_id = optional_user_id_from_row(&current_row, "author_id")?;
         if stored_event_id != write.snapshot_event_id {
-            sqlx::query(
-                "UPDATE documents SET updated_at = GREATEST(updated_at, COALESCE($2, updated_at)) \
-                 WHERE id = $1",
-            )
-            .bind(write.id.as_uuid())
-            .bind(write.newest_update_at)
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
+            if write
+                .newest_update_at
+                .is_some_and(|ts| ts > prev_updated_at)
+            {
+                sqlx::query("UPDATE documents SET updated_at = $2 WHERE id = $1")
+                    .bind(write.id.as_uuid())
+                    .bind(write.newest_update_at)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(CONTEXT))?;
+            }
             transaction
                 .commit()
                 .await
@@ -2151,18 +2220,34 @@ impl DocumentStore for PgDocumentStore {
                 .map_err(RepositoryError::storage(CONTEXT))?;
             }
         }
-        sqlx::query(
-            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
-             updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
-             WHERE id = $1",
-        )
-        .bind(write.id.as_uuid())
-        .bind(&state)
-        .bind(event_id)
-        .bind(write.newest_update_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(CONTEXT))?;
+        if write
+            .newest_update_at
+            .is_some_and(|ts| ts > prev_updated_at)
+        {
+            sqlx::query(
+                "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
+                 updated_at = $4 \
+                 WHERE id = $1",
+            )
+            .bind(write.id.as_uuid())
+            .bind(&state)
+            .bind(event_id)
+            .bind(write.newest_update_at)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        } else {
+            sqlx::query(
+                "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true \
+                 WHERE id = $1",
+            )
+            .bind(write.id.as_uuid())
+            .bind(&state)
+            .bind(event_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
         if merged_tail {
             let chunks = write.document.extract_search_chunks();
             replace_search_chunks_in_tx(
@@ -2172,11 +2257,17 @@ impl DocumentStore for PgDocumentStore {
                 write.newest_update_at.unwrap_or_else(Utc::now),
             )
             .await?;
+        } else if let Some(chunks) = pending_guard.chunks() {
+            SearchChunkDebouncer::flush_chunks_in_tx(&mut transaction, write.id, chunks).await?;
         }
         transaction
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+        pending_guard.disarm();
+        if merged_tail {
+            self.search_debouncer.drop_documents([write.id]);
+        }
         Ok(WroteBack::Stored {
             event_id,
             state_bytes: state.len(),
@@ -2488,10 +2579,14 @@ impl DocumentRepository for PostgresRepository {
         if search_plan.as_ref().is_some_and(|plan| plan.unresolvable) {
             return Ok(Vec::new());
         }
+        if query.search.is_some() {
+            self.search_debouncer.flush_all(&self.pool).await?;
+        }
         let has_cte = search_plan.as_ref().is_some_and(SearchPlan::has_cte);
         let needs_search_index = search_plan
             .as_ref()
-            .is_some_and(SearchPlan::needs_search_index_join);
+            .is_some_and(SearchPlan::needs_search_index_join)
+            || query.filter.as_ref().is_some_and(filter_needs_search_index);
 
         let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
         if let Some(plan) = &search_plan
@@ -2708,6 +2803,7 @@ impl DocumentRepository for PostgresRepository {
         if search_plan.unresolvable {
             return Ok(Vec::new());
         }
+        self.search_debouncer.flush_all(&self.pool).await?;
         let mut transaction = self
             .pool
             .begin_with("BEGIN READ ONLY")

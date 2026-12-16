@@ -6,6 +6,7 @@ mod listener;
 mod plugins;
 mod pool;
 mod rows;
+mod search_debounce;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -29,6 +30,7 @@ use self::{
     documents::{DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
     listener::AccessListener,
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
+    search_debounce::SearchChunkDebouncer,
     users::SessionCache,
 };
 use super::document_cache::{self, DocumentCache, Flushed};
@@ -191,6 +193,7 @@ pub struct PostgresRepository {
     documents: DocumentCache<PgDocumentStore>,
     access_cache: Arc<AccessCache>,
     session_cache: Arc<SessionCache>,
+    search_debouncer: Arc<SearchChunkDebouncer>,
     pages_by_id: bool,
     history_archive_interval: Duration,
 }
@@ -242,6 +245,7 @@ impl PostgresRepository {
                     ));
                     let access_cache = Arc::new(AccessCache::default());
                     let session_cache = Arc::new(SessionCache::default());
+                    let search_debouncer = Arc::new(SearchChunkDebouncer::default());
                     let listener = Arc::new(AccessListener::spawn(
                         options,
                         Arc::clone(&access_cache),
@@ -253,6 +257,7 @@ impl PostgresRepository {
                                 pool: pool.clone(),
                                 pages_by_id: PAGES_BY_ID,
                                 history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
+                                search_debouncer: Arc::clone(&search_debouncer),
                             },
                             document_cache::DEFAULT_CAPACITY,
                         ),
@@ -261,6 +266,7 @@ impl PostgresRepository {
                         listener,
                         access_cache,
                         session_cache,
+                        search_debouncer,
                         pages_by_id: PAGES_BY_ID,
                         history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                     });
@@ -294,6 +300,8 @@ impl PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn backfill_document_search_index(&self) -> RepositoryResult<u64> {
         use crate::ports::repository::DocumentRepository as _;
+
+        self.search_debouncer.flush_all(&self.pool).await?;
 
         sqlx::query(
             "UPDATE document_search_index s \
@@ -470,6 +478,7 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id: self.pages_by_id,
                     history_archive_interval: self.history_archive_interval,
+                    search_debouncer: Arc::clone(&self.search_debouncer),
                 },
                 capacity,
             ),
@@ -478,6 +487,7 @@ impl PostgresRepository {
             listener: self.listener,
             access_cache: self.access_cache,
             session_cache: self.session_cache,
+            search_debouncer: self.search_debouncer,
             pages_by_id: self.pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -490,6 +500,7 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id,
                     history_archive_interval: self.history_archive_interval,
+                    search_debouncer: Arc::clone(&self.search_debouncer),
                 },
                 self.documents.capacity(),
             ),
@@ -498,6 +509,7 @@ impl PostgresRepository {
             listener: self.listener,
             access_cache: self.access_cache,
             session_cache: self.session_cache,
+            search_debouncer: self.search_debouncer,
             pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -510,6 +522,7 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id: self.pages_by_id,
                     history_archive_interval: interval,
+                    search_debouncer: Arc::clone(&self.search_debouncer),
                 },
                 self.documents.capacity(),
             ),
@@ -518,6 +531,7 @@ impl PostgresRepository {
             listener: self.listener,
             access_cache: self.access_cache,
             session_cache: self.session_cache,
+            search_debouncer: self.search_debouncer,
             pages_by_id: self.pages_by_id,
             history_archive_interval: interval,
         }
@@ -534,7 +548,11 @@ impl PostgresRepository {
     }
     #[tracing::instrument(skip_all)]
     pub async fn flush_documents(&self) -> Flushed {
-        self.documents.flush().await
+        let flushed = self.documents.flush().await;
+        if let Err(error) = self.search_debouncer.flush_all(&self.pool).await {
+            tracing::warn!(%error, "Failed to flush debounced document search chunks");
+        }
+        flushed
     }
     pub fn spawn_document_write_back(
         &self,
@@ -552,6 +570,7 @@ impl PostgresRepository {
             .map(|row| Ok(DocumentId::from(column::<Uuid>(row, "id")?)))
             .collect::<RepositoryResult<Vec<_>>>()?;
         self.documents.discard(ids.iter().copied());
+        self.search_debouncer.drop_documents(ids.iter().copied());
         if !ids.is_empty() {
             self.access_cache.note_local_access_change();
         }
