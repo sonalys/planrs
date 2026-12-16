@@ -92,6 +92,7 @@
   } from "@/lib/editor/schemaFit";
   import {
     createYrsCollaborationPlugins,
+    hydrateDocFromBridge,
     isWasmChangeOrigin,
     isYrsEditorUndo,
     yrsEditorSyncPluginKey,
@@ -1048,8 +1049,12 @@
       const tree = rawXmlTreeFromJson(collabBridge.rawXmlTreeJson());
       return tree !== null && richTextContentMisfit(tree, sharedSchema) !== null;
     };
-    if (collabBridge && checkBridgeSchema()) {
-      blockUnknownSchema();
+    const initialHydrated =
+      collabBridge && sharedSchema
+        ? hydrateDocFromBridge(collabBridge, sharedSchema)
+        : null;
+    if (initialHydrated?.invalid) {
+      blockUnknownSchema(checkBridgeSchema());
     }
     activeHistoryOwner = preservedUndo
       ? preservedUndo.owner
@@ -1064,6 +1069,7 @@
               bridge: collabBridge,
               doc: collaboration.doc,
               labelId: boundLabelId,
+              initialHydrated: Boolean(initialHydrated && !initialHydrated.invalid),
               isSchemaBlocked: () => schemaBlocked || boundUnitRemoved,
               onUnitRemoved: () => {
                 boundUnitRemoved = true;
@@ -1134,7 +1140,7 @@
               sharedSchema,
             )
           : collaboration
-            ? ""
+            ? (initialHydrated?.doc ?? "")
             : flowMode
               ? flowDocumentJSON(flowSections ?? [], flowContentSchema())
               : (doc ?? normalizeRichText(value)),

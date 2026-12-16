@@ -118,6 +118,77 @@ export function richTextContentMisfit(
   return null
 }
 
+function pmMarkMisfit(mark: unknown, schema: Schema): string | null {
+  if (!mark || typeof mark !== 'object') return 'invalid mark'
+  const record = mark as { type?: unknown; attrs?: unknown }
+  if (typeof record.type !== 'string') return 'invalid mark type'
+  const type = schema.marks[record.type]
+  if (!type) return `unknown mark "${record.type}"`
+  if (record.attrs && typeof record.attrs === 'object') {
+    const extra = unknownAttribute(record.attrs, type.spec.attrs)
+    if (extra) return `unknown attribute "${extra}" on mark "${record.type}"`
+    const misfit = valueMisfit(
+      type,
+      record.attrs as Attrs,
+      `mark "${record.type}"`,
+    )
+    if (misfit) return misfit
+  }
+  return null
+}
+
+export function pmJsonMisfit(node: unknown, schema: Schema): string | null {
+  if (!node || typeof node !== 'object') return 'invalid node'
+  const record = node as {
+    type?: unknown
+    attrs?: unknown
+    content?: unknown
+    marks?: unknown
+  }
+  if (typeof record.type !== 'string') return 'invalid node type'
+  if (record.type === 'doc') {
+    if (!Array.isArray(record.content)) return null
+    for (const child of record.content) {
+      if (
+        !child ||
+        typeof child !== 'object' ||
+        (child as { type?: unknown }).type === 'text'
+      ) {
+        return 'content outside a block'
+      }
+      const misfit = pmJsonMisfit(child, schema)
+      if (misfit) return misfit
+    }
+    return null
+  }
+  if (record.type === 'text') {
+    if (Array.isArray(record.marks)) {
+      for (const mark of record.marks) {
+        const misfit = pmMarkMisfit(mark, schema)
+        if (misfit) return misfit
+      }
+    }
+    return null
+  }
+  const type = schema.nodes[record.type]
+  if (!type) return `unknown node "${record.type}"`
+  const attrs =
+    record.attrs && typeof record.attrs === 'object'
+      ? (record.attrs as Attrs)
+      : {}
+  const extra = unknownAttribute(attrs, type.spec.attrs)
+  if (extra) return `unknown attribute "${extra}" on "${record.type}"`
+  const value = valueMisfit(type, attrs, `"${record.type}"`)
+  if (value) return value
+  if (Array.isArray(record.content)) {
+    for (const child of record.content) {
+      const misfit = pmJsonMisfit(child, schema)
+      if (misfit) return misfit
+    }
+  }
+  return null
+}
+
 function knownAttrs(
   stored: Record<string, unknown>,
   spec: Record<string, { default?: unknown }> | undefined,

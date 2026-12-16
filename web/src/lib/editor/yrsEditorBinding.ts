@@ -27,7 +27,8 @@ import {
   notifyLabelEdited,
   onCrdtExternalChange,
 } from '@/lib/collab/crdtBus'
-import { rawXmlTreeFromJson, richTextContentMisfit } from './schemaFit'
+import { strictAttributes } from './formatConstraints'
+import { pmJsonMisfit } from './schemaFit'
 
 export interface YrsEditorSyncMeta {
   isRemote?: boolean
@@ -746,19 +747,6 @@ function comparePathsDesc(a: readonly number[], b: readonly number[]): number {
   return b.length - a.length
 }
 
-function initProseMirrorDocFromBridge(
-  bridge: WasmEditorBridge,
-  schema: Schema,
-): ProseMirrorNode {
-  const raw = bridge.toPmDocJson()
-  const json = JSON.parse(raw) as Record<string, unknown>
-  if (!Array.isArray(json.content) || json.content.length === 0) {
-    const empty = schema.topNodeType.createAndFill()
-    if (empty) return empty
-  }
-  return schema.nodeFromJSON(json)
-}
-
 function docFromJsonOrEmpty(
   json: Record<string, unknown>,
   schema: Schema,
@@ -770,12 +758,52 @@ function docFromJsonOrEmpty(
   return schema.nodeFromJSON(json)
 }
 
+function validatedDocFromJson(
+  json: Record<string, unknown>,
+  schema: Schema,
+): ProseMirrorNode {
+  const misfit = pmJsonMisfit(json, schema)
+  if (misfit !== null) throw new Error(misfit)
+  const doc = docFromJsonOrEmpty(json, schema)
+  strictAttributes(() => doc.check())
+  return doc
+}
+
+export function hydrateDocFromBridge(
+  bridge: WasmEditorBridge,
+  schema: Schema,
+): { doc: ProseMirrorNode | null; invalid: boolean } {
+  bridge.takeRemotePatch()
+  if (!bridge.hasContent()) {
+    return { doc: null, invalid: false }
+  }
+  try {
+    const json = JSON.parse(bridge.toPmDocJson()) as Record<string, unknown>
+    return { doc: validatedDocFromJson(json, schema), invalid: false }
+  } catch {
+    return { doc: null, invalid: true }
+  }
+}
+
+function initProseMirrorDocFromBridge(
+  bridge: WasmEditorBridge,
+  schema: Schema,
+  validate = false,
+): ProseMirrorNode {
+  const raw = bridge.toPmDocJson()
+  const json = JSON.parse(raw) as Record<string, unknown>
+  return validate
+    ? validatedDocFromJson(json, schema)
+    : docFromJsonOrEmpty(json, schema)
+}
+
 function applyRemotePatchToTransaction(
   tr: Transaction,
   schema: Schema,
   patchJson: string,
   meta: YrsEditorSyncMeta = { isRemote: true },
   bridge?: WasmEditorBridge,
+  validate = false,
 ): boolean {
   const patch = JSON.parse(patchJson) as RemotePatch
   if (patch.kind === 'none') return false
@@ -785,31 +813,59 @@ function applyRemotePatchToTransaction(
 
   const applyFull = () => {
     if (!bridge) return
-    const fullDoc = initProseMirrorDocFromBridge(bridge, schema)
+    const fullDoc = initProseMirrorDocFromBridge(bridge, schema, validate)
     if (!fullDoc.eq(tr.doc)) {
       tr.replaceWith(0, tr.doc.content.size, fullDoc.content)
     }
   }
 
-  try {
-    if (patch.kind === 'subtrees') {
-      const sorted = [...patch.patches].sort((a, b) =>
-        comparePathsDesc(a.path, b.path),
-      )
-      for (const item of sorted) {
+  if (patch.kind === 'subtrees') {
+    const sorted = [...patch.patches].sort((a, b) =>
+      comparePathsDesc(a.path, b.path),
+    )
+    const built: Array<{ path: number[]; node: ProseMirrorNode }> = []
+    for (const item of sorted) {
+      if (validate) {
+        const misfit = pmJsonMisfit(item.node, schema)
+        if (misfit !== null) throw new Error(misfit)
+      }
+      const nextNode = schema.nodeFromJSON(item.node)
+      if (validate) strictAttributes(() => nextNode.check())
+      built.push({ path: item.path, node: nextNode })
+    }
+    try {
+      for (const item of built) {
         const range = pathNodeRange(tr.doc, item.path)
         if (!range) {
           applyFull()
           return tr.docChanged
         }
-        const nextNode = schema.nodeFromJSON(item.node)
-        tr.replaceWith(range.from, range.to, nextNode)
+        tr.replaceWith(range.from, range.to, item.node)
       }
       return tr.docChanged
+    } catch {
+      if (!bridge) throw new Error('Could not apply remote editor patch')
+      applyFull()
+      return tr.docChanged
     }
+  }
 
-    if (patch.kind === 'rootSplices') {
-      for (const splice of patch.splices) {
+  if (patch.kind === 'rootSplices') {
+    const built = patch.splices.map((splice) => ({
+      index: splice.index,
+      delete: splice.delete,
+      nodes: splice.nodes.map((node) => {
+        if (validate) {
+          const misfit = pmJsonMisfit(node, schema)
+          if (misfit !== null) throw new Error(misfit)
+        }
+        const builtNode = schema.nodeFromJSON(node)
+        if (validate) strictAttributes(() => builtNode.check())
+        return builtNode
+      }),
+    }))
+    try {
+      for (const splice of built) {
         let from = 0
         const startIdx = Math.min(splice.index, tr.doc.childCount)
         for (let i = 0; i < startIdx; i += 1) {
@@ -820,27 +876,32 @@ function applyRemotePatchToTransaction(
         for (let i = startIdx; i < endIdx; i += 1) {
           to += tr.doc.child(i).nodeSize
         }
-        const nodes = splice.nodes.map((node) => schema.nodeFromJSON(node))
-        if (nodes.length === 0 && from === 0 && to === tr.doc.content.size) {
+        if (
+          splice.nodes.length === 0 &&
+          from === 0 &&
+          to === tr.doc.content.size
+        ) {
           const empty = schema.topNodeType.createAndFill()
           if (empty) {
             tr.replaceWith(0, tr.doc.content.size, empty.content)
             continue
           }
         }
-        tr.replaceWith(from, to, Fragment.from(nodes))
+        tr.replaceWith(from, to, Fragment.from(splice.nodes))
       }
       return tr.docChanged
+    } catch {
+      if (!bridge) throw new Error('Could not apply remote editor patch')
+      applyFull()
+      return tr.docChanged
     }
-
-    const fullDoc = docFromJsonOrEmpty(patch.doc, schema)
-    tr.replaceWith(0, tr.doc.content.size, fullDoc.content)
-    return tr.docChanged
-  } catch {
-    if (!bridge) throw new Error('Could not apply remote editor patch')
-    applyFull()
-    return tr.docChanged
   }
+
+  const fullDoc = validate
+    ? validatedDocFromJson(patch.doc, schema)
+    : docFromJsonOrEmpty(patch.doc, schema)
+  tr.replaceWith(0, tr.doc.content.size, fullDoc.content)
+  return tr.docChanged
 }
 
 function applyRemotePatchToState(
@@ -848,9 +909,17 @@ function applyRemotePatchToState(
   patchJson: string,
   meta: YrsEditorSyncMeta = { isRemote: true },
   bridge?: WasmEditorBridge,
+  validate = false,
 ): Transaction | null {
   const tr = state.tr
-  return applyRemotePatchToTransaction(tr, state.schema, patchJson, meta, bridge)
+  return applyRemotePatchToTransaction(
+    tr,
+    state.schema,
+    patchJson,
+    meta,
+    bridge,
+    validate,
+  )
     ? tr
     : null
 }
@@ -859,8 +928,9 @@ function fullSyncTransaction(
   state: EditorState,
   bridge: WasmEditorBridge,
   meta: YrsEditorSyncMeta,
+  validate = false,
 ): Transaction | null {
-  const fullDoc = initProseMirrorDocFromBridge(bridge, state.schema)
+  const fullDoc = initProseMirrorDocFromBridge(bridge, state.schema, validate)
   if (fullDoc.eq(state.doc)) return null
   const tr = state.tr
   tr.setMeta(yrsEditorSyncPluginKey, meta)
@@ -874,8 +944,15 @@ function applyRemotePatchToView(
   patchJson: string,
   meta: YrsEditorSyncMeta = { isRemote: true },
   bridge?: WasmEditorBridge,
+  validate = false,
 ): boolean {
-  const tr = applyRemotePatchToState(view.state, patchJson, meta, bridge)
+  const tr = applyRemotePatchToState(
+    view.state,
+    patchJson,
+    meta,
+    bridge,
+    validate,
+  )
   if (!tr) return false
   view.dispatch(tr)
   return true
@@ -994,6 +1071,7 @@ export interface YrsEditorPluginOptions {
   doc?: WasmCrdtDocument | null
   labelId?: string | null
   ownsBridge?: boolean
+  initialHydrated?: boolean
   onLocalUpdate?: (update: Uint8Array) => void
   onInvalidContent?: () => void
   onUnitRemoved?: () => void
@@ -1006,6 +1084,7 @@ function createYrsEditorPlugin(options: YrsEditorPluginOptions): Plugin {
     doc = null,
     labelId = null,
     ownsBridge = false,
+    initialHydrated = false,
     onLocalUpdate,
     onInvalidContent,
     onUnitRemoved,
@@ -1094,39 +1173,51 @@ function createYrsEditorPlugin(options: YrsEditorPluginOptions): Plugin {
           return
         }
         if (isSchemaBlocked?.()) return
-        const tree = rawXmlTreeFromJson(bridge.rawXmlTreeJson())
-        if (tree && richTextContentMisfit(tree, editorView.state.schema) !== null) {
-          onInvalidContent?.()
-          return
-        }
         syncing = true
         try {
-          const nowHasContent = bridge.hasContent()
           if (initial) {
-            bridge.takeRemotePatch()
-            hadBridgeContent = nowHasContent
-            if (nowHasContent) {
-              const tr = fullSyncTransaction(editorView.state, bridge, {
-                isRemote: true,
-              })
-              if (tr) editorView.dispatch(tr)
+            if (initialHydrated) {
+              bridge.takeRemotePatch()
+              hadBridgeContent = bridge.hasContent()
+              return
+            }
+            const hydrated = hydrateDocFromBridge(bridge, editorView.state.schema)
+            hadBridgeContent = bridge.hasContent()
+            if (hydrated.invalid) {
+              onInvalidContent?.()
+              return
+            }
+            if (hydrated.doc && !hydrated.doc.eq(editorView.state.doc)) {
+              const tr = editorView.state.tr
+              tr.setMeta(yrsEditorSyncPluginKey, { isRemote: true })
+              tr.setMeta('addToHistory', false)
+              tr.replaceWith(
+                0,
+                editorView.state.doc.content.size,
+                hydrated.doc.content,
+              )
+              if (tr.docChanged) editorView.dispatch(tr)
             }
           } else {
             const patchJson = bridge.takeRemotePatch()
-            if (patchJson !== '{"kind":"none"}') {
-              if (!hadBridgeContent || !nowHasContent) {
-                const tr = fullSyncTransaction(editorView.state, bridge, {
-                  isRemote: true,
-                })
-                if (tr) editorView.dispatch(tr)
-              } else {
-                applyRemotePatchToView(
-                  editorView,
-                  patchJson,
-                  { isRemote: true },
-                  bridge,
-                )
-              }
+            if (patchJson === '{"kind":"none"}') return
+            const nowHasContent = bridge.hasContent()
+            if (!hadBridgeContent || !nowHasContent) {
+              const tr = fullSyncTransaction(
+                editorView.state,
+                bridge,
+                { isRemote: true },
+                true,
+              )
+              if (tr) editorView.dispatch(tr)
+            } else {
+              applyRemotePatchToView(
+                editorView,
+                patchJson,
+                { isRemote: true },
+                bridge,
+                true,
+              )
             }
             hadBridgeContent = nowHasContent
           }
