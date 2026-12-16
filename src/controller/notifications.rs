@@ -7,6 +7,8 @@ use std::{
     time::Duration,
 };
 
+use tracing::Instrument as _;
+
 use super::access::filter_readable_users_for_document;
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
@@ -108,13 +110,16 @@ pub(crate) fn spawn_document_notifications(
         key,
         tracker: Arc::clone(&tracker),
     };
-    tokio::spawn(async move {
-        let _guard = guard;
-        let Ok(_permit) = tracker.semaphore.clone().acquire_owned().await else {
-            return;
-        };
-        dispatch_document_notifications(&state, document_id, actor_id, &detected).await;
-    });
+    tokio::spawn(
+        async move {
+            let _guard = guard;
+            let Ok(_permit) = tracker.semaphore.clone().acquire_owned().await else {
+                return;
+            };
+            dispatch_document_notifications(&state, document_id, actor_id, &detected).await;
+        }
+        .in_current_span(),
+    );
 }
 
 pub(super) async fn drain_pending_notifications(state: &AppState) {

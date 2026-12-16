@@ -393,6 +393,26 @@ fn otel_context_from_span_id(
     get_otel_context(span_id, &dispatch)
 }
 
+fn otel_context_from_scope<S>(
+    scope: Option<tracing_subscriber::registry::Scope<'_, S>>,
+    dispatch: &OnceLock<WeakDispatch>,
+) -> Option<Context>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    if let Some(scope) = scope {
+        for span in scope {
+            if let Some(context) = otel_context_from_span_id(&span.id(), dispatch)
+                && context.span().span_context().is_valid()
+            {
+                return Some(context);
+            }
+        }
+    }
+    let current = Context::current();
+    current.span().span_context().is_valid().then_some(current)
+}
+
 impl<S> Layer<S> for SqlxQuerySpans
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -438,10 +458,7 @@ where
             .with_kind(SpanKind::Client)
             .with_start_time(start)
             .with_attributes(attributes);
-        let parent = ctx
-            .event_span(event)
-            .map(|span| span.id())
-            .and_then(|id| otel_context_from_span_id(&id, &self.dispatch))
+        let parent = otel_context_from_scope(ctx.event_scope(event), &self.dispatch)
             .unwrap_or_else(Context::current);
         let mut span = self.tracer.build_with_context(builder, &parent);
         span.end_with_timestamp(end);
@@ -825,10 +842,11 @@ where
         mut writer: Writer<'_>,
         event: &tracing::Event<'_>,
     ) -> fmt::Result {
-        if let Some(context) = self.dispatch.as_deref().and_then(|dispatch| {
-            let id = ctx.lookup_current()?.id();
-            otel_context_from_span_id(&id, dispatch)
-        }) {
+        if let Some(context) = self
+            .dispatch
+            .as_deref()
+            .and_then(|dispatch| otel_context_from_scope(ctx.event_scope(), dispatch))
+        {
             let otel_span = context.span();
             let span_context = otel_span.span_context();
             if span_context.is_valid() {
@@ -1409,6 +1427,125 @@ mod tests {
             ),
             "{}",
             lines[3]
+        );
+    }
+
+    #[test]
+    fn external_crate_events_inherit_ancestor_trace_id_across_explicit_and_filtered_spans() {
+        use std::sync::{Arc, Mutex};
+
+        use opentelemetry::Context;
+        use opentelemetry_sdk::error::OTelSdkResult;
+        use opentelemetry_sdk::trace::{Span as SdkSpan, SpanData, SpanProcessor};
+
+        #[derive(Clone, Debug, Default)]
+        struct CollectingProcessor {
+            spans: Arc<Mutex<Vec<SpanData>>>,
+        }
+
+        impl SpanProcessor for CollectingProcessor {
+            fn on_start(&self, _span: &mut SdkSpan, _cx: &Context) {}
+
+            fn on_end(&self, span: SpanData) {
+                self.spans.lock().unwrap().push(span);
+            }
+
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+
+            fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+                Ok(())
+            }
+        }
+
+        struct VecWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for VecWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let collector = CollectingProcessor::default();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(collector.clone())
+            .build();
+        let tracer = provider.tracer("planrs-test");
+        let dispatch = Arc::new(OnceLock::new());
+        let logged = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let make_writer = {
+            let logged = Arc::clone(&logged);
+            move || -> VecWriter { VecWriter(Arc::clone(&logged)) }
+        };
+
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_opentelemetry::layer()
+                    .with_tracer(tracer.clone())
+                    .with_filter(EnvFilter::new("info")),
+            )
+            .with(SqlxQuerySpans::with_dispatch(tracer, Arc::clone(&dispatch)))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(make_writer)
+                    .event_format(TraceContextFormat::with_dispatch(dispatch))
+                    .with_filter(EnvFilter::new("debug")),
+            );
+
+        enable_scoped_subscribers();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        {
+            let root = info_span!("http.server.request");
+            {
+                let _root_entered = root.enter();
+                let inner = tracing::debug_span!(target: "external_crate", "internal_op");
+                let _inner_entered = inner.enter();
+                tracing::event!(
+                    target: "sqlx::postgres::notice",
+                    Level::WARN,
+                    "filtered inner span notice"
+                );
+            }
+            tracing::event!(
+                target: "external_crate::net",
+                parent: &root,
+                Level::WARN,
+                "explicit parent notice"
+            );
+        }
+        let _ = provider.shutdown();
+
+        let spans = collector.spans.lock().unwrap();
+        let root = spans
+            .iter()
+            .find(|span| span.name == "http.server.request")
+            .expect("root span exported");
+        let expected_prefix = format!(
+            "trace_id={} span_id={} ",
+            root.span_context.trace_id(),
+            root.span_context.span_id()
+        );
+        let output = String::from_utf8(logged.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 formatted log lines: {output:?}");
+        assert!(
+            lines[0].starts_with(&expected_prefix)
+                && lines[0].contains("sqlx::postgres::notice:")
+                && lines[0].contains("filtered inner span notice"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].starts_with(&expected_prefix)
+                && lines[1].contains("external_crate::net:")
+                && lines[1].contains("explicit parent notice"),
+            "{}",
+            lines[1]
         );
     }
 }

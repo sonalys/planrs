@@ -148,10 +148,7 @@ pub async fn load_engine(pool: &PgPool) -> Result<Engine> {
         })?;
     let model = load_model_with(&mut *transaction).await?;
     let store = load_store_with(&mut *transaction).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| Error::store(format!("failed to finish read transaction: {error}")))?;
+    drop(transaction);
     Engine::from_memory(model, store)
 }
 pub async fn replace_tuples(

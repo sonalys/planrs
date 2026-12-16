@@ -6,7 +6,7 @@ use sqlx::{postgres::PgDatabaseError, types::Json};
 use uuid::Uuid;
 
 use super::{
-    PostgresRepository, column,
+    PostgresRepository, column, commit_transaction,
     copy::{BinaryCopy, CopyError},
     rows::{client_owners_json, optional_user_id_from_row},
 };
@@ -723,8 +723,7 @@ impl DocumentBatchWriter for PostgresRepository {
             .await?;
         }
 
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit the document batch",

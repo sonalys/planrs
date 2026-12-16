@@ -8,7 +8,7 @@ use super::{
     PoolConfig,
     batch::{batch_rows, conflicting_entry},
     copy::{BinaryCopy, CopyError, decode},
-    is_transient_connect_error, setting_milliseconds,
+    is_transient_connect_error, run_uncancellable, setting_milliseconds,
 };
 use crate::ports::repository::{
     ClientOwners, DocumentBatchEntry, DocumentId, DocumentSummary, PlannedDocument, SubjectId,
@@ -324,4 +324,53 @@ fn unique_violation_names_the_conflicting_entry() {
         Some(entries[2].id)
     );
     assert_eq!(conflicting_entry("", &entries, &pages), Some(entries[0].id));
+}
+
+#[tokio::test]
+async fn run_uncancellable_finishes_when_caller_is_cancelled() {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+
+    let caller = tokio::spawn(run_uncancellable(
+        async move {
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            let _ = done_tx.send(());
+            Ok(())
+        },
+        "Test commit",
+    ));
+
+    started_rx.await.unwrap();
+    caller.abort();
+    let _ = caller.await;
+
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), done_rx)
+        .await
+        .expect("inner future should finish after caller cancellation")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn run_uncancellable_preserves_current_tracing_span() {
+    use tracing::Instrument as _;
+
+    crate::telemetry::enable_scoped_subscribers();
+    let subscriber = tracing_subscriber::registry();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let span = tracing::info_span!("tx_commit_parent");
+    let observed = run_uncancellable(
+        async {
+            Ok(tracing::Span::current()
+                .metadata()
+                .map(tracing::Metadata::name))
+        },
+        "Test commit",
+    )
+    .instrument(span)
+    .await
+    .unwrap();
+    assert_eq!(observed, Some("tx_commit_parent"));
 }
