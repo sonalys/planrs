@@ -8,21 +8,12 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
-import { ySyncPluginKey, yUndoPluginKey } from '@tiptap/y-tiptap'
-import type * as Y from 'yjs'
+import type { WasmCrdtDocument, WasmEditorBridge } from '@/lib/api/wasm'
 import {
-  addPageBlocks,
-  insertPageBlock,
-  insertPageBlocks,
-  movePageBlocksAfter,
-  type NewPageBlock,
-  pageBlockIndex,
-  pageBlockRoots,
-  removePageBlock,
-  repairPageBlocks,
-  setPageBlock,
-  shownPageBlocks,
-} from '@/lib/collab/pageBlocks'
+  applyEditorPageBlockOps,
+  type EditorBlockOp,
+} from '@/lib/collab/crdtBus'
+import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { newSectionId } from '@/lib/models/ids'
 import {
   revealCaretInView,
@@ -74,6 +65,7 @@ import {
   sectionRange,
   serializeFlowSections,
 } from './virtualSections'
+import { yrsEditorSyncPluginKey } from './yrsEditorBinding'
 
 function documentTextBounds(doc: ProseMirrorNode): {
   first: number
@@ -420,7 +412,7 @@ export function editorIsYBound(editor: Editor | null): boolean {
   return (
     editor.extensionManager.extensions.some(
       (extension) => extension.name === 'collaboration',
-    ) || !!ySyncPluginKey.getState(editor.state)
+    ) || !!yrsEditorSyncPluginKey.getState(editor.state)
   )
 }
 
@@ -766,7 +758,10 @@ export interface FlowSyncController {
   setFlowContent: (sections: readonly FlowSectionInput[]) => void
   updatePageStructure: (sections: FlowSectionInput[]) => void
   pruneFlowSections: (prune: ReadonlySet<string>, recorded?: boolean) => boolean
-  pageStructureHistory: () => { doc: Y.Doc; manager: Y.UndoManager } | null
+  pageStructureHistory: () => {
+    doc: WasmCrdtDocument
+    bridge: WasmEditorBridge
+  } | null
   recordsPageStructure: () => boolean
   selectionCoversBlock: (state: EditorState) => boolean
   replaceSelectionAcrossSections: (
@@ -967,7 +962,7 @@ export function createFlowSyncController(
     ) {
       return
     }
-    if (host.getCollaboration() || ySyncPluginKey.getState(state)) {
+    if (host.getCollaboration() || yrsEditorSyncPluginKey.getState(state)) {
       state.doc.forEach((node) => {
         const id = node.attrs.id
         if (typeof id === 'string' && id) currentById.set(id, node)
@@ -1049,8 +1044,8 @@ export function createFlowSyncController(
   }
 
   function pageStructureHistory(): {
-    doc: Y.Doc
-    manager: Y.UndoManager
+    doc: WasmCrdtDocument
+    bridge: WasmEditorBridge
   } | null {
     const editor = host.getEditor()
     const collaboration = host.getCollaboration()
@@ -1062,8 +1057,8 @@ export function createFlowSyncController(
     ) {
       return null
     }
-    const manager = yUndoPluginKey.getState(editor.state)?.undoManager
-    return manager ? { doc: collaboration.doc, manager } : null
+    const bridge = yrsEditorSyncPluginKey.getState(editor.state)?.bridge
+    return bridge ? { doc: collaboration.doc, bridge } : null
   }
 
   function recordsPageStructure(): boolean {
@@ -1096,24 +1091,21 @@ export function createFlowSyncController(
         }
         return { restore: null, recorded: true }
       }
-      page.manager.stopCapturing()
+      page.bridge.stopCapturing()
       if (transaction.docChanged || transaction.selectionSet) {
         view.dispatch(transaction.scrollIntoView())
       }
       pruneFlowSections(ids, true)
-      page.doc.transact(() => {
-        const roots = pageBlockRoots(page.doc)
-        for (const id of ids) removePageBlock(roots, id)
-        if (placeholder) {
-          insertPageBlock(
-            roots,
-            { id: placeholder, type: 'text', value: '' },
-            0,
-          )
-        }
-        repairPageBlocks(roots)
-      }, ySyncPluginKey)
-      page.manager.stopCapturing()
+      const ops: EditorBlockOp[] = [{ op: 'removeTrees', ids: [...ids] }]
+      if (placeholder) {
+        ops.push({
+          op: 'insertBlocks',
+          blocks: [{ id: placeholder, type: 'text', value: '' }],
+          index: 0,
+        })
+      }
+      applyEditorPageBlockOps(page.doc, ops, true)
+      page.bridge.stopCapturing()
       const currentEditor = host.getEditor()
       if (currentEditor) host.trackHistory(currentEditor)
       return {
@@ -1347,7 +1339,7 @@ export function createFlowSyncController(
       flowDocumentJSON(sections, flowContentExtensions()),
     ).content
     const tailId = place === 'split' ? newSectionId() : null
-    page.manager.stopCapturing()
+    page.bridge.stopCapturing()
     const transaction = view.state.tr.setMeta(flowStructureUpdate, true)
     let at = target ? target.to : doc.content.size
     if (target && emptyCaretParagraph) {
@@ -1382,38 +1374,39 @@ export function createFlowSyncController(
           (entry) => entry.id === tailId,
         )
       : undefined
-    page.doc.transact(() => {
-      const roots = pageBlockRoots(page.doc)
-      const heldIndex = pageBlockIndex(roots, afterId)
-      const addedBlocks: object[] = [...blocks]
-      if (tail) {
-        addedBlocks.push(
-          tail.type === 'heading'
-            ? {
-                id: tail.id,
-                type: 'heading',
-                value: tail.value,
-                level: tail.level,
-              }
-            : { id: tail.id, type: 'text', value: tail.value },
-        )
-      }
-      insertPageBlocks(
-        roots,
-        addedBlocks,
-        heldIndex < 0
-          ? roots.order.length
-          : place === 'before'
-            ? heldIndex
-            : heldIndex + 1,
+    const addedBlocks: object[] = [...blocks]
+    if (tail) {
+      addedBlocks.push(
+        tail.type === 'heading'
+          ? {
+              id: tail.id,
+              type: 'heading',
+              value: tail.value,
+              level: tail.level,
+            }
+          : { id: tail.id, type: 'text', value: tail.value },
       )
-      if (inside.length > 0) {
-        addPageBlocks(roots, inside)
-      }
-      if (replaced && heldIndex >= 0) removePageBlock(roots, afterId)
-      repairPageBlocks(roots)
-    }, ySyncPluginKey)
-    page.manager.stopCapturing()
+    }
+    const hasAnchor = page.doc.block(afterId) !== 'null'
+    const ops: EditorBlockOp[] = [
+      {
+        op: 'insertBlocks',
+        blocks: addedBlocks,
+        ...(hasAnchor
+          ? place === 'before' || replaced
+            ? { before: afterId }
+            : { after: afterId }
+          : {}),
+      },
+    ]
+    if (inside.length > 0) {
+      ops.push({ op: 'addInside', items: [...inside] })
+    }
+    if (replaced && hasAnchor) {
+      ops.push({ op: 'removeTrees', ids: [afterId] })
+    }
+    applyEditorPageBlockOps(page.doc, ops, true)
+    page.bridge.stopCapturing()
     return { replaced }
   }
 
@@ -1423,14 +1416,14 @@ export function createFlowSyncController(
     if (!page || !editor || host.isReadOnly() || !editor.view.editable) {
       return false
     }
-    const roots = pageBlockRoots(page.doc)
-    if (pageBlockIndex(roots, id) < 0) return false
-    page.manager.stopCapturing()
-    page.doc.transact(
-      () => setPageBlock(roots, { ...block, id }),
-      ySyncPluginKey,
+    if (page.doc.block(id) === 'null') return false
+    page.bridge.stopCapturing()
+    applyEditorPageBlockOps(
+      page.doc,
+      [{ op: 'setBlock', block: { ...block, id } }],
+      true,
     )
-    page.manager.stopCapturing()
+    page.bridge.stopCapturing()
     host.trackHistory(editor)
     return true
   }
@@ -1584,7 +1577,7 @@ export function createFlowSyncController(
     if (page) {
       host.clearCommandUndo()
       coveredSectionsUndo = null
-      page.manager.stopCapturing()
+      page.bridge.stopCapturing()
       host.setSyncing(true)
       try {
         view.dispatch(transaction)
@@ -1592,24 +1585,16 @@ export function createFlowSyncController(
         host.setSyncing(false)
       }
       lastFlowSignature = JSON.stringify(currentFlowSections())
-      page.doc.transact(() => {
-        const roots = pageBlockRoots(page.doc)
-        if (direction > 0) {
-          movePageBlocksAfter(roots, targetIds, neighbor.id)
-        } else {
-          const blocks = shownPageBlocks(roots)
-          const neighborIndex = blocks.findIndex(
-            (block) => block.id === neighbor.id,
-          )
-          if (neighborIndex >= 0) {
-            const beforeNeighbor =
-              neighborIndex > 0 ? (blocks[neighborIndex - 1]?.id ?? null) : null
-            movePageBlocksAfter(roots, targetIds, beforeNeighbor)
-          }
-        }
-        repairPageBlocks(roots)
-      }, ySyncPluginKey)
-      page.manager.stopCapturing()
+      applyEditorPageBlockOps(
+        page.doc,
+        [
+          direction > 0
+            ? { op: 'moveBlocksAfter', ids: targetIds, after: neighbor.id }
+            : { op: 'moveBlocksBefore', ids: targetIds, before: neighbor.id },
+        ],
+        true,
+      )
+      page.bridge.stopCapturing()
       host.trackHistory(editor)
       revealMovedCaret()
       return { status: 'moved', ids: targetIds, recorded: true }
@@ -1961,7 +1946,7 @@ export function createFlowSyncController(
       const breakEnd = leadingBreakEnd(firstChild)
       if (breakEnd !== null) {
         event.preventDefault()
-        pageStructureHistory()?.manager.stopCapturing()
+        pageStructureHistory()?.bridge.stopCapturing()
         const tr = view.state.tr
           .delete(rightOffset + 2, rightOffset + 2 + breakEnd)
           .setMeta('uiEvent', 'delete')
@@ -1975,7 +1960,7 @@ export function createFlowSyncController(
       if (isEmptyParagraph(firstChild)) {
         if (rightNode.childCount > 1) {
           event.preventDefault()
-          pageStructureHistory()?.manager.stopCapturing()
+          pageStructureHistory()?.bridge.stopCapturing()
           const tr = view.state.tr
             .delete(rightOffset + 1, rightOffset + 1 + firstChild.nodeSize)
             .setMeta('uiEvent', 'delete')
@@ -1998,7 +1983,7 @@ export function createFlowSyncController(
     if (!rightIsHeading && firstChild.type.name === RULE_NODE) {
       if (rightNode.childCount > 1) {
         event.preventDefault()
-        pageStructureHistory()?.manager.stopCapturing()
+        pageStructureHistory()?.bridge.stopCapturing()
         const tr = view.state.tr
           .delete(rightOffset + 1, rightOffset + 1 + firstChild.nodeSize)
           .setMeta('uiEvent', 'delete')
@@ -2073,9 +2058,9 @@ export function createFlowSyncController(
         if (fragment.size > 0) tr.insert(caretPos, fragment)
         tr.setSelection(TextSelection.create(tr.doc, caretPos))
         event.preventDefault()
-        pageStructureHistory()?.manager.stopCapturing()
+        pageStructureHistory()?.bridge.stopCapturing()
         view.dispatch(tr.scrollIntoView())
-        pageStructureHistory()?.manager.stopCapturing()
+        pageStructureHistory()?.bridge.stopCapturing()
         return true
       }
 
@@ -2103,9 +2088,9 @@ export function createFlowSyncController(
         if (fragment.size > 0) tr.insert(caretPos, fragment)
         tr.setSelection(TextSelection.create(tr.doc, caretPos))
         event.preventDefault()
-        pageStructureHistory()?.manager.stopCapturing()
+        pageStructureHistory()?.bridge.stopCapturing()
         view.dispatch(tr.scrollIntoView())
-        pageStructureHistory()?.manager.stopCapturing()
+        pageStructureHistory()?.bridge.stopCapturing()
         return true
       }
 

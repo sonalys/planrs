@@ -1,6 +1,11 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  initWasm,
+  parseSnapshot,
+  readBlock,
+  WasmCrdtDocument,
+  WasmYrsDoc,
+} from '@/lib/api/wasm'
 import {
   documentId,
   isUuidFolderPath,
@@ -99,35 +104,70 @@ function exchange(
 }
 
 function stateVectorOf(document: WasmCrdtDocument): Uint8Array {
-  const doc = new Y.Doc()
-  Y.applyUpdate(doc, document.encodeState())
-  return Y.encodeStateVector(doc)
+  const replica = WasmYrsDoc.fromState(document.encodeState())
+  const vector = replica.encodeStateVector()
+  replica.free()
+  return vector
+}
+
+function blockBodies(document: WasmCrdtDocument): Record<string, unknown> {
+  const snapshot = parseSnapshot(document)
+  const ids = new Set<string>([
+    ...(JSON.parse(document.listIds('display-order')) as string[]),
+    ...Object.keys(snapshot.parents ?? {}),
+  ])
+  const entries: Record<string, unknown> = {}
+  for (const id of [...ids].sort()) {
+    const raw = readBlock(document, id)
+    if (!raw) continue
+    const { parent: _parent, ...rest } = raw as Record<string, unknown>
+    entries[id] = rest
+  }
+  return entries
 }
 
 function rootsWritten(state: Uint8Array, updates: Uint8Array[]): string[] {
-  const doc = new Y.Doc()
-  const roots = new Map<unknown, string>()
-  for (const name of [
-    'map:blocks',
-    'map:parents',
-    'map:properties',
-    'map:sections',
-    'map:shape',
-  ]) {
-    roots.set(doc.getMap(name), name)
+  const before = new WasmCrdtDocument()
+  before.loadSnapshot(state)
+  const after = new WasmCrdtDocument()
+  after.loadSnapshot(state)
+  for (const update of updates) after.applyUpdate(update)
+  const beforeSnap = parseSnapshot(before)
+  const afterSnap = parseSnapshot(after)
+  const written: string[] = []
+  if (
+    JSON.stringify(blockBodies(before)) !== JSON.stringify(blockBodies(after))
+  ) {
+    written.push('map:blocks')
   }
-  for (const name of ['list:display-order', 'list:page-order']) {
-    roots.set(doc.getArray(name), name)
+  if (
+    JSON.stringify(beforeSnap.parents) !== JSON.stringify(afterSnap.parents)
+  ) {
+    written.push('map:parents')
   }
-  Y.applyUpdate(doc, state)
-  const written = new Set<string>()
-  doc.on('afterTransaction', (transaction: Y.Transaction) => {
-    for (const type of transaction.changed.keys()) {
-      written.add(roots.get(type) ?? 'other')
-    }
-  })
-  for (const update of updates) Y.applyUpdate(doc, update)
-  return [...written].sort()
+  if (
+    JSON.stringify(beforeSnap.properties) !==
+    JSON.stringify(afterSnap.properties)
+  ) {
+    written.push('map:properties')
+  }
+  if (
+    JSON.stringify(beforeSnap.sections) !== JSON.stringify(afterSnap.sections)
+  ) {
+    written.push('map:sections')
+  }
+  if (JSON.stringify(beforeSnap.shape) !== JSON.stringify(afterSnap.shape)) {
+    written.push('map:shape')
+  }
+  if (before.listIds('display-order') !== after.listIds('display-order')) {
+    written.push('list:display-order')
+  }
+  if (before.listIds('page-order') !== after.listIds('page-order')) {
+    written.push('list:page-order')
+  }
+  before.free()
+  after.free()
+  return written.sort()
 }
 
 beforeAll(async () => {

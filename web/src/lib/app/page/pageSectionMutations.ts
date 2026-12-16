@@ -21,26 +21,16 @@ import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
 import { noticesState, showWarning } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import {
-  addPageBlocks,
-  insertPageBlocks,
-  movePageBlock,
-  movePageBlocksAfter,
-  type NewPageBlock,
-  PAGE_STRUCTURE_ORIGIN,
-  type PageBlockPlace,
-  type PageBlockRoots,
-  pageBlockRoots,
-  removePageBlock,
-  repairPageBlocks,
-  setPageBlock,
-} from '@/lib/collab/pageBlocks'
-import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+  applyEditorPageBlockOps,
+  type EditorBlockOp,
+} from '@/lib/collab/crdtBus'
+import type { NewPageBlock, PageBlockPlace } from '@/lib/collab/pageBlocks'
 import {
   type PageClipboardBlock,
   pageSectionsFromClipboard,
 } from '@/lib/editor/pageClipboard'
 import { isRichTextEmpty } from '@/lib/editor/richText'
-import { sectionContent } from '@/lib/editor/sectionContent'
+import { sectionContentFromCrdt } from '@/lib/editor/sectionContent'
 import {
   BREAK_NODE,
   MENTION_NODE,
@@ -84,21 +74,16 @@ import { tableRowsState } from './tableRows.svelte'
 type HeadingLevel = 1 | 2 | 3
 
 async function applyPageSectionUpdate(
-  change: (roots: PageBlockRoots) => boolean,
+  ops: readonly EditorBlockOp[],
 ): Promise<boolean> {
   if (!requireLocalWrite()) return false
-  const doc = pageDocumentState.collabDoc
-  if (!pageDocumentState.crdt || !pageDocumentState.socket || !doc) {
+  const crdt = pageDocumentState.crdt
+  if (!crdt || !pageDocumentState.socket) {
     noticesState.editorError = 'Connect to a page before editing'
     return false
   }
   try {
-    let changed = false
-    doc.transact(() => {
-      const roots = pageBlockRoots(doc)
-      changed = change(roots)
-      if (changed) repairPageBlocks(roots)
-    }, PAGE_STRUCTURE_ORIGIN)
+    const changed = applyEditorPageBlockOps(crdt, ops, false)
     if (!changed) return false
     flushCollabUpdates()
     refreshSnapshot()
@@ -121,9 +106,9 @@ export function savePageSection(section: PageSectionEntry): Promise<boolean> {
   if (current && sameValue(current, section)) {
     return Promise.resolve(true)
   }
-  return applyPageSectionUpdate((roots) =>
-    setPageBlock(roots, section, current),
-  )
+  return applyPageSectionUpdate([
+    { op: 'setBlock', block: section, ...(current ? { previous: current } : {}) },
+  ])
 }
 
 export function insertPageSection(
@@ -140,21 +125,31 @@ export function insertPageSectionsAt(
   inside: readonly NewPageBlock[] = [],
 ): Promise<boolean> {
   if (sections.length === 0) return Promise.resolve(true)
-  return applyPageSectionUpdate((roots) => {
-    if (!insertPageBlocks(roots, sections, place)) return false
-    if (inside.length > 0) addPageBlocks(roots, inside)
-    return true
-  })
+  const ops: EditorBlockOp[] = [
+    {
+      op: 'insertBlocks',
+      blocks: [...sections],
+      ...(typeof place === 'number'
+        ? { index: place }
+        : 'before' in place
+          ? { before: place.before }
+          : { after: place.after }),
+    },
+  ]
+  if (inside.length > 0) {
+    ops.push({ op: 'addInside', items: [...inside] })
+  }
+  return applyPageSectionUpdate(ops)
 }
 
 function removePageSection(id: string): Promise<boolean> {
   if (pageSectionIndex(id) < 0) return Promise.resolve(false)
-  return applyPageSectionUpdate((roots) => removePageBlock(roots, id))
+  return applyPageSectionUpdate([{ op: 'removeTrees', ids: [id] }])
 }
 
 export function movePageSectionTo(id: string, index: number): Promise<boolean> {
   if (pageSectionIndex(id) < 0) return Promise.resolve(false)
-  return applyPageSectionUpdate((roots) => movePageBlock(roots, id, index))
+  return applyPageSectionUpdate([{ op: 'moveBlockToIndex', id, index }])
 }
 
 export function movePageSectionsTo(
@@ -162,9 +157,9 @@ export function movePageSectionsTo(
   after: string | null,
 ): Promise<boolean> {
   if (ids.length === 0) return Promise.resolve(false)
-  return applyPageSectionUpdate((roots) =>
-    movePageBlocksAfter(roots, ids, after),
-  )
+  return applyPageSectionUpdate([
+    { op: 'moveBlocksAfter', ids: [...ids], after },
+  ])
 }
 
 export async function addSectionAfter(
@@ -433,10 +428,10 @@ function jsonContentHasMeaningfulContent(node: unknown): boolean {
 }
 
 function isSectionContentEmpty(section: PageSectionEntry): boolean {
-  const doc = pageDocumentState.collabDoc
-  if (doc) {
-    const content = sectionContent(
-      doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
+  const crdt = pageDocumentState.crdt
+  if (crdt) {
+    const content = sectionContentFromCrdt(
+      crdt,
       section.id,
       pageSectionsState.pageSections,
     )

@@ -1,10 +1,10 @@
 import { Editor } from '@tiptap/core'
-import Collaboration from '@tiptap/extension-collaboration'
 import { render, screen, waitFor } from '@testing-library/svelte'
-import { afterEach, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import ViewTextContent from '@/lib/components/page/ViewTextContent.svelte'
 import { editorSchemaExtensions } from './editorSchema'
+import { createYrsCollaborationExtension } from './yrsEditorBinding'
 
 const UNSAFE = [
   'javascript:alert(1)',
@@ -18,29 +18,53 @@ function live(href: string | null): boolean {
 }
 
 const editors: Editor[] = []
+const docs: WasmCrdtDocument[] = []
+
+beforeAll(() => initWasm())
 
 afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy()
+  for (const doc of docs.splice(0)) doc.free()
 })
 
-function stored(href: string): Y.XmlFragment {
-  const unit = new Y.Doc().getXmlFragment('text:value')
-  const paragraph = new Y.XmlElement('p')
-  unit.push([paragraph])
-  const text = new Y.XmlText()
-  paragraph.push([text])
-  text.insert(0, 'click', { link: { href, title: null } })
-  return unit
+function stored(href: string): WasmCrdtDocument {
+  const doc = new WasmCrdtDocument()
+  docs.push(doc)
+  doc.writeRootPmDocJson(
+    'text:value',
+    JSON.stringify({
+      type: 'doc',
+      content: [
+        {
+          type: 'p',
+          content: [
+            {
+              type: 'text',
+              text: 'click',
+              marks: [{ type: 'link', attrs: { href, title: null } }],
+            },
+          ],
+        },
+      ],
+    }),
+  )
+  return doc
 }
 
 describe("a stored link to a script's address (DR-0068 5d-2)", () => {
   it('is never drawn live by the editor, nor in the HTML it hands on', () => {
     for (const href of UNSAFE) {
+      const doc = stored(href)
+      const bridge = doc.createEditorBridge('text:value', false)
       const editor = new Editor({
         element: document.body.appendChild(document.createElement('div')),
         extensions: [
           ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-          Collaboration.configure({ fragment: stored(href) }),
+          createYrsCollaborationExtension({
+            doc,
+            bridge,
+            ownsBridge: true,
+          }),
         ],
       })
       editors.push(editor)

@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   BOLD_MARK,
   BREAK_NODE,
@@ -34,6 +34,7 @@ import {
   domPointAtTextOffset,
   extractLabelReferences,
   isLabelSchemaBlocked,
+  type LabelDocRef,
   renderPassiveLabelHtml,
   restoreContainerSelection,
   serializePassiveLabelSelection,
@@ -46,44 +47,69 @@ const DOC_A = documentId('0190a000-0000-7000-8000-000000000101')
 const DOC_B = documentId('0190a000-0000-7000-8000-000000000102')
 
 function makeLabelDoc(
-  populate: (root: Y.XmlElement) => void,
-): { doc: Y.Doc; root: Y.XmlElement } {
-  const doc = new Y.Doc()
-  const root = doc.getXmlElement('label')
-  doc.transact(() => {
-    populate(root)
-  })
-  return { doc, root }
+  content: unknown[],
+): { doc: WasmCrdtDocument; ref: LabelDocRef } {
+  const doc = new WasmCrdtDocument()
+  doc.writeLabelPmDocJson('l1', JSON.stringify({ type: 'doc', content }))
+  return { doc, ref: { doc, id: 'l1' } }
 }
 
 describe('checklistLabelPreview', () => {
-  it('escapes HTML payloads, validates SAFE_COLOR, blocks javascript: links, and normalizes HASHED_MARK names', () => {
-    const { root } = makeLabelDoc((el) => {
-      const p = new Y.XmlElement(PARAGRAPH_NODE)
-      const text = new Y.XmlText()
-      p.insert(0, [text])
-      el.insert(0, [p])
-      text.insert(0, '<img src=x onerror=alert(1)>', {
-        [`${BOLD_MARK}--AbCd1234`]: {},
-        [ITALIC_MARK]: {},
-        [UNDERLINE_MARK]: {},
-        [STRIKE_MARK]: {},
-        [CODE_MARK]: {},
-        [COLOR_MARK]: { [COLOR_VALUE_ATTR]: '#12ab34' },
-        [LINK_MARK]: { href: 'https://example.com/a?x=1&y="2"' },
-      })
-      text.insert(text.length, ' unsafe-color', {
-        [COLOR_MARK]: { [COLOR_VALUE_ATTR]: 'red; background:url(javascript:1)' },
-      })
-      text.insert(text.length, ' unsafe-link', {
-        [LINK_MARK]: { href: 'javascript:alert(1)' },
-      })
-      text.insert(text.length, ' rgb-ok', {
-        [COLOR_MARK]: { [COLOR_VALUE_ATTR]: 'rgba(10, 20, 30, 0.5)' },
-      })
-    })
+  beforeAll(() => initWasm())
 
-    const html = renderPassiveLabelHtml(root, '', {
+  it('escapes HTML payloads, validates SAFE_COLOR, blocks javascript: links, and normalizes HASHED_MARK names', () => {
+    const { doc, ref } = makeLabelDoc([
+      {
+        type: PARAGRAPH_NODE,
+        content: [
+          {
+            type: 'text',
+            text: '<img src=x onerror=alert(1)>',
+            marks: [
+              { type: `${BOLD_MARK}--AbCd1234` },
+              { type: ITALIC_MARK },
+              { type: UNDERLINE_MARK },
+              { type: STRIKE_MARK },
+              { type: CODE_MARK },
+              { type: COLOR_MARK, attrs: { [COLOR_VALUE_ATTR]: '#12ab34' } },
+              {
+                type: LINK_MARK,
+                attrs: { href: 'https://example.com/a?x=1&y="2"' },
+              },
+            ],
+          },
+          {
+            type: 'text',
+            text: ' unsafe-color',
+            marks: [
+              {
+                type: COLOR_MARK,
+                attrs: {
+                  [COLOR_VALUE_ATTR]: 'red; background:url(javascript:1)',
+                },
+              },
+            ],
+          },
+          {
+            type: 'text',
+            text: ' unsafe-link',
+            marks: [{ type: LINK_MARK, attrs: { href: 'javascript:alert(1)' } }],
+          },
+          {
+            type: 'text',
+            text: ' rgb-ok',
+            marks: [
+              {
+                type: COLOR_MARK,
+                attrs: { [COLOR_VALUE_ATTR]: 'rgba(10, 20, 30, 0.5)' },
+              },
+            ],
+          },
+        ],
+      },
+    ])
+
+    const html = renderPassiveLabelHtml(ref, '', {
       users: [],
       referenceValues: {},
       placeholder: 'Task',
@@ -92,45 +118,45 @@ describe('checklistLabelPreview', () => {
 
     expect(html).not.toContain('<img')
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
-    expect(html).toContain('<strong><em><u><s><code>&lt;img src=x onerror=alert(1)&gt;</code></s></u></em></strong>')
+    expect(html).toContain(
+      '<strong><em><u><s><code>&lt;img src=x onerror=alert(1)&gt;</code></s></u></em></strong>',
+    )
     expect(html).toContain('style="color: #12ab34"')
     expect(html).toContain('href="https://example.com/a?x=1&amp;y=%222%22"')
     expect(html).not.toContain('background:url')
     expect(html).not.toContain('javascript:')
     expect(html).toContain('style="color: rgba(10, 20, 30, 0.5)"')
+    doc.free()
   })
 
   it('renders @self, @group, live username, and fallback mention classes and escapes display names', () => {
-    const { root } = makeLabelDoc((el) => {
-      const p = new Y.XmlElement(PARAGRAPH_NODE)
-      const selfMention = new Y.XmlElement(MENTION_NODE)
-      selfMention.setAttribute(MENTION_USER_ATTR, ALICE_ID)
-      selfMention.setAttribute('label', 'stale-alice')
+    const { doc, ref } = makeLabelDoc([
+      {
+        type: PARAGRAPH_NODE,
+        content: [
+          {
+            type: MENTION_NODE,
+            attrs: { [MENTION_USER_ATTR]: ALICE_ID, label: 'stale-alice' },
+          },
+          { type: BREAK_NODE },
+          {
+            type: MENTION_NODE,
+            attrs: { [MENTION_USER_ATTR]: 'group:design' },
+          },
+          {
+            type: MENTION_NODE,
+            attrs: { [MENTION_USER_ATTR]: 'group:ops' },
+          },
+          {
+            type: MENTION_NODE,
+            attrs: { [MENTION_USER_ATTR]: BOB_ID, label: '<bob>' },
+          },
+          { type: MENTION_NODE },
+        ],
+      },
+    ])
 
-      const groupMention = new Y.XmlElement(MENTION_NODE)
-      groupMention.setAttribute(MENTION_USER_ATTR, 'group:design')
-
-      const otherGroup = new Y.XmlElement(MENTION_NODE)
-      otherGroup.setAttribute(MENTION_USER_ATTR, 'group:ops')
-
-      const unknownMention = new Y.XmlElement(MENTION_NODE)
-      unknownMention.setAttribute(MENTION_USER_ATTR, BOB_ID)
-      unknownMention.setAttribute('label', '<bob>')
-
-      const bareMention = new Y.XmlElement(MENTION_NODE)
-
-      p.insert(0, [
-        selfMention,
-        new Y.XmlElement(BREAK_NODE),
-        groupMention,
-        otherGroup,
-        unknownMention,
-        bareMention,
-      ])
-      el.insert(0, [p])
-    })
-
-    const html = renderPassiveLabelHtml(root, '', {
+    const html = renderPassiveLabelHtml(ref, '', {
       users: [{ id: ALICE_ID, username: 'alice', groups: ['design'] }],
       currentUser: { id: ALICE_ID, username: 'alice', groups: ['design'] },
       referenceValues: {},
@@ -152,44 +178,62 @@ describe('checklistLabelPreview', () => {
       `<span data-user-id="${BOB_ID}" class="user-mention">@&lt;bob&gt;</span>`,
     )
     expect(html).toContain('<span class="user-mention">@user</span>')
+    doc.free()
   })
 
   it('renders resolved, redacted, circular, and offline references and deduplicates extractLabelReferences', () => {
-    const { root } = makeLabelDoc((el) => {
-      const p = new Y.XmlElement(PARAGRAPH_NODE)
+    const { doc, ref } = makeLabelDoc([
+      {
+        type: PARAGRAPH_NODE,
+        content: [
+          {
+            type: REF_NODE,
+            attrs: {
+              [REF_DOC_ATTR]: DOC_A,
+              [REF_SECTION_ATTR]: 'sec-1',
+              [REF_PROPERTY_ATTR]: 'title',
+              [REF_PATH_ATTR]: 'work/spec',
+              label: 'Stored',
+            },
+          },
+          {
+            type: REF_NODE,
+            attrs: {
+              [REF_DOC_ATTR]: DOC_A,
+              [REF_SECTION_ATTR]: 'sec-1',
+              [REF_PROPERTY_ATTR]: 'title',
+            },
+          },
+          {
+            type: REF_NODE,
+            attrs: {
+              [REF_DOC_ATTR]: DOC_B,
+              [REF_PROPERTY_ATTR]: 'secret',
+            },
+          },
+          {
+            type: REF_NODE,
+            attrs: {
+              [REF_DOC_ATTR]: DOC_B,
+              [REF_PROPERTY_ATTR]: 'loop',
+            },
+          },
+          {
+            type: REF_NODE,
+            attrs: {
+              [REF_DOC_ATTR]: DOC_B,
+              [REF_PROPERTY_ATTR]: 'off',
+            },
+          },
+          {
+            type: REF_NODE,
+            attrs: { [REF_DOC_ATTR]: 'not-a-uuid' },
+          },
+        ],
+      },
+    ])
 
-      const refOk = new Y.XmlElement(REF_NODE)
-      refOk.setAttribute(REF_DOC_ATTR, DOC_A)
-      refOk.setAttribute(REF_SECTION_ATTR, 'sec-1')
-      refOk.setAttribute(REF_PROPERTY_ATTR, 'title')
-      refOk.setAttribute(REF_PATH_ATTR, 'work/spec')
-      refOk.setAttribute('label', 'Stored')
-
-      const refDup = new Y.XmlElement(REF_NODE)
-      refDup.setAttribute(REF_DOC_ATTR, DOC_A)
-      refDup.setAttribute(REF_SECTION_ATTR, 'sec-1')
-      refDup.setAttribute(REF_PROPERTY_ATTR, 'title')
-
-      const refRedacted = new Y.XmlElement(REF_NODE)
-      refRedacted.setAttribute(REF_DOC_ATTR, DOC_B)
-      refRedacted.setAttribute(REF_PROPERTY_ATTR, 'secret')
-
-      const refCircular = new Y.XmlElement(REF_NODE)
-      refCircular.setAttribute(REF_DOC_ATTR, DOC_B)
-      refCircular.setAttribute(REF_PROPERTY_ATTR, 'loop')
-
-      const refOffline = new Y.XmlElement(REF_NODE)
-      refOffline.setAttribute(REF_DOC_ATTR, DOC_B)
-      refOffline.setAttribute(REF_PROPERTY_ATTR, 'off')
-
-      const refInvalid = new Y.XmlElement(REF_NODE)
-      refInvalid.setAttribute(REF_DOC_ATTR, 'not-a-uuid')
-
-      p.insert(0, [refOk, refDup, refRedacted, refCircular, refOffline, refInvalid])
-      el.insert(0, [p])
-    })
-
-    const html = renderPassiveLabelHtml(root, '', {
+    const html = renderPassiveLabelHtml(ref, '', {
       users: [],
       referenceValues: {
         [`${DOC_A}|sec-1|title`]: 'Live <Title>',
@@ -210,12 +254,13 @@ describe('checklistLabelPreview', () => {
     expect(html).toContain(`title="${OFFLINE_REASON}"`)
 
     expect(extractLabelReferences(null)).toEqual([])
-    expect(extractLabelReferences(root)).toEqual([
+    expect(extractLabelReferences(ref)).toEqual([
       { id: DOC_A, section: 'sec-1', property: 'title' },
       { id: DOC_B, section: null, property: 'secret' },
       { id: DOC_B, section: null, property: 'loop' },
       { id: DOC_B, section: null, property: 'off' },
     ])
+    doc.free()
   })
 
   it('handles null/empty labelDoc fallback HTML and detects unknown schema misfits', () => {
@@ -228,9 +273,9 @@ describe('checklistLabelPreview', () => {
       }),
     ).toBe('<p>&lt;unsafe&gt;</p>')
 
-    const { root: emptyRoot } = makeLabelDoc(() => {})
+    const { doc: emptyDoc, ref: emptyRef } = makeLabelDoc([])
     expect(
-      renderPassiveLabelHtml(emptyRoot, '', {
+      renderPassiveLabelHtml(emptyRef, '', {
         users: [],
         referenceValues: {},
         placeholder: 'Add "item"',
@@ -241,12 +286,14 @@ describe('checklistLabelPreview', () => {
     )
 
     expect(isLabelSchemaBlocked(null)).toBe(false)
-    expect(isLabelSchemaBlocked(emptyRoot)).toBe(false)
+    expect(isLabelSchemaBlocked(emptyRef)).toBe(false)
 
-    const { root: unknownRoot } = makeLabelDoc((el) => {
-      el.insert(0, [new Y.XmlElement('alien_future_block')])
-    })
-    expect(isLabelSchemaBlocked(unknownRoot)).toBe(true)
+    const { doc: unknownDoc, ref: unknownRef } = makeLabelDoc([
+      { type: 'alien_future_block' },
+    ])
+    expect(isLabelSchemaBlocked(unknownRef)).toBe(true)
+    emptyDoc.free()
+    unknownDoc.free()
   })
 
   it('maps DOM offsets, captures/restores selection, delegates passive selection handle, and serializes awareness parts', () => {
@@ -258,7 +305,9 @@ describe('checklistLabelPreview', () => {
     const point = domPointAtTextOffset(host, 8)
     expect(textOffsetInContainer(host, point.node, point.offset)).toBe(8)
     const clampedEnd = domPointAtTextOffset(host, 999)
-    expect(textOffsetInContainer(host, clampedEnd.node, clampedEnd.offset)).toBe(12)
+    expect(textOffsetInContainer(host, clampedEnd.node, clampedEnd.offset)).toBe(
+      12,
+    )
 
     const startPt = domPointAtTextOffset(host, 2)
     const endPt = domPointAtTextOffset(host, 9)
@@ -302,21 +351,22 @@ describe('checklistLabelPreview', () => {
     expect(passive.deleteRange(range)).toBe(true)
     expect(liveDelete).toHaveBeenCalledTimes(1)
 
-    const { root } = makeLabelDoc((el) => {
-      const p = new Y.XmlElement(PARAGRAPH_NODE)
-      const t1 = new Y.XmlText()
-      t1.insert(0, 'Ping ')
-      const mention = new Y.XmlElement(MENTION_NODE)
-      mention.setAttribute(MENTION_USER_ATTR, ALICE_ID)
-      mention.setAttribute('label', 'alice')
-      const t2 = new Y.XmlText()
-      t2.insert(0, ' now')
-      p.insert(0, [t1, mention, t2])
-      el.insert(0, [p])
-    })
+    const { doc, ref } = makeLabelDoc([
+      {
+        type: PARAGRAPH_NODE,
+        content: [
+          { type: 'text', text: 'Ping ' },
+          {
+            type: MENTION_NODE,
+            attrs: { [MENTION_USER_ATTR]: ALICE_ID, label: 'alice' },
+          },
+          { type: 'text', text: ' now' },
+        ],
+      },
+    ])
 
     const preview = document.createElement('div')
-    preview.innerHTML = renderPassiveLabelHtml(root, '', {
+    preview.innerHTML = renderPassiveLabelHtml(ref, '', {
       users: [{ id: ALICE_ID, username: 'alice', groups: [] }],
       referenceValues: {},
       placeholder: '',
@@ -327,7 +377,7 @@ describe('checklistLabelPreview', () => {
     const fullRange = document.createRange()
     fullRange.selectNodeContents(preview)
     const parts = serializePassiveLabelSelection(
-      root,
+      ref,
       preview,
       fullRange,
       'checklist:row-1',
@@ -341,5 +391,6 @@ describe('checklistLabelPreview', () => {
           part.reference.userId === ALICE_ID,
       ),
     ).toBe(true)
+    doc.free()
   })
 })

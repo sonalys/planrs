@@ -5,7 +5,8 @@ import {
   waitFor,
   within,
 } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm } from '@/lib/api/wasm'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import {
   documentId,
@@ -33,6 +34,10 @@ const tableBlock: PageSectionEntry = {
 }
 
 const commands = SECTION_COMMANDS.slice(0, 3)
+
+beforeAll(async () => {
+  await initWasm()
+})
 
 function renderHarness(
   initialIndex: number,

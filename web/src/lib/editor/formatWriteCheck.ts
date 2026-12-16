@@ -1,5 +1,5 @@
 import { Extension } from '@tiptap/core'
-import { isChangeOrigin } from '@tiptap/extension-collaboration'
+import { isWasmChangeOrigin } from './yrsEditorBinding'
 import type {
   Attrs,
   MarkType,
@@ -173,7 +173,7 @@ export const formatWriteCheck = Extension.create({
         key: formatWriteCheckKey,
         filterTransaction: (transaction) => {
           if (!refuseMisfits) return true
-          if (!transaction.docChanged || isChangeOrigin(transaction))
+          if (!transaction.docChanged || isWasmChangeOrigin(transaction))
             return true
           const misfit = blocksMisfit(
             changedBlocksForTransactions([transaction], transaction.doc),
@@ -185,7 +185,7 @@ export const formatWriteCheck = Extension.create({
           if (refuseMisfits) return null
           if (
             !transactions.some((transaction) => transaction.docChanged) ||
-            transactions.some((transaction) => isChangeOrigin(transaction))
+            transactions.some((transaction) => isWasmChangeOrigin(transaction))
           ) {
             return null
           }

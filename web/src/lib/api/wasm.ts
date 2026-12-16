@@ -11,6 +11,8 @@ import init, {
   verifyLocalCredential,
   WasmAccessControl,
   WasmCrdtDocument,
+  WasmEditorBridge,
+  WasmLabelsWatcher,
   WasmYrsDoc,
   WorkspaceCore,
 } from '@/wasm/planrs.js'
@@ -52,6 +54,8 @@ export {
   pagesById,
   WasmAccessControl,
   WasmCrdtDocument,
+  WasmEditorBridge,
+  WasmLabelsWatcher,
   WasmYrsDoc,
   WorkspaceCore,
   localCredentialVerifier,

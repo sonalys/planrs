@@ -5,18 +5,12 @@ import {
   Plugin,
   PluginKey,
   TextSelection,
+  type Transaction,
 } from '@tiptap/pm/state'
+import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import {
-  absolutePositionToRelativePosition,
-  createDecorations,
-  isStructuralTransaction,
-  prosemirrorJSONToYXmlFragment,
-  setMeta,
-  ySyncPluginKey,
-} from '@tiptap/y-tiptap'
+import type { WasmCrdtDocument, WasmEditorBridge } from '@/lib/api/wasm'
 import type { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
 import {
   type AwarenessOpaqueReference,
   type AwarenessOpaqueSelectionPart,
@@ -28,7 +22,11 @@ import {
   normalizeSelectionReport,
   SELECTION_FIELD,
 } from '@/lib/collab/awareness'
-import { mapRoot, richTextRoot } from '@/lib/collab/pageBody'
+import {
+  emitCrdtLocalUpdate,
+  registerCrdtDisposer,
+} from '@/lib/collab/crdtBus'
+import { richTextRoot } from '@/lib/collab/pageBody'
 import { registerSelectionBlockSerializer } from '@/lib/collab/selectionReport'
 import { isDocumentId, isUserId } from '@/lib/models/ids'
 import {
@@ -47,17 +45,21 @@ import {
   REF_SECTION_ATTR,
   SECTION_NODE,
 } from './storedNames'
+import {
+  base64ToBytes,
+  bytesToBase64,
+  decodePmPositionRelative,
+  encodePmPositionRelative,
+  yrsEditorSyncPluginKey,
+} from './yrsEditorBinding'
 
 export interface CollaborationConfig {
-  doc: Y.Doc
+  doc: WasmCrdtDocument
   section: string
   awareness: Awareness
-
   user: AwarenessUser
-
   onSchemaBlocked?: () => void
-
-  fragment?: Y.XmlElement | null
+  labelId?: string | null
 }
 
 const cachedCollabExtensions = new Map<string, Extensions>()
@@ -155,28 +157,6 @@ export const OpaqueInlineMarks = Extension.create({
   },
 })
 
-export function unitRemoved(unit: Y.XmlElement): boolean {
-  let item: Y.Item | null = unit._item
-  while (item) {
-    if (item.deleted) return true
-    const parent: unknown = item.parent
-    item = parent instanceof Y.AbstractType ? parent._item : null
-  }
-  return false
-}
-
-function fragmentHasText(fragment: { toString(): string }): boolean {
-  return (
-    fragment
-      .toString()
-      .replace(/<[^>]*>/g, '')
-      .replace(/\u200b/g, '')
-      .trim() !== ''
-  )
-}
-
-const COLLABORATION_SEED_ORIGIN = 'planrs-collaboration-seed'
-
 export async function seedCollaborationFragment(
   config: CollaborationConfig,
   content:
@@ -185,15 +165,22 @@ export async function seedCollaborationFragment(
     | (() => string | Record<string, unknown>),
   flow = false,
   editorSchema?: Schema | null,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const meta = config.doc.getMap(mapRoot('collab'))
-  const flag = `seeded:${config.section}`
-  const fragment = config.doc.getXmlFragment(richTextRoot(config.section))
+  if (signal?.aborted) return
+  const root = richTextRoot(config.section)
+  const doc = config.doc
   const hasContent = () =>
-    flow ? fragment.length > 0 : fragmentHasText(fragment)
-  if (meta.get(flag) === true) return
+    flow ? doc.rootHasContent(root) : doc.rootHasText(root)
+  if (doc.isSectionSeeded(config.section)) return
   if (hasContent()) {
-    meta.set(flag, true)
+    const flagUpdate = doc.setSectionSeeded(config.section, true)
+    if (flagUpdate.byteLength > 0) {
+      emitCrdtLocalUpdate(doc, flagUpdate, {
+        origin: 'seed',
+        fromBridge: false,
+      })
+    }
     return
   }
   if (!flow) {
@@ -203,22 +190,54 @@ export async function seedCollaborationFragment(
       isRichTextEmpty(initial) &&
       !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(initial)
     ) {
-      meta.set(flag, true)
+      const flagUpdate = doc.setSectionSeeded(config.section, true)
+      if (flagUpdate.byteLength > 0) {
+        emitCrdtLocalUpdate(doc, flagUpdate, {
+          origin: 'seed',
+          fromBridge: false,
+        })
+      }
       return
     }
   }
-  const token = `${config.doc.clientID}:${Math.random().toString(36).slice(2)}`
-  meta.set(flag, token)
-  if (meta.get(flag) !== token) return
+  const token = `${doc.clientID}:${Math.random().toString(36).slice(2)}`
+  const claimUpdate = doc.claimSeedToken(config.section, token)
+  if (claimUpdate.byteLength === 0) return
+  emitCrdtLocalUpdate(doc, claimUpdate, { origin: 'seed', fromBridge: false })
   const seedSchema = editorSchema ?? cachedEditorSchema(flow)
-  await new Promise((resolve) => setTimeout(resolve, 350))
-  if (meta.get(flag) !== token) return
-  if (hasContent()) {
-    meta.set(flag, true)
-    return
-  }
-
+  let disposed = false
+  let releaseDisposer: (() => void) | null = null
+  await new Promise<void>((resolve) => {
+    const onAbort = () => {
+      disposed = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      releaseDisposer?.()
+      releaseDisposer = null
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      releaseDisposer?.()
+      releaseDisposer = null
+      resolve()
+    }, 350)
+    releaseDisposer = registerCrdtDisposer(doc, onAbort)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+  if (disposed || signal?.aborted) return
   try {
+    if (!doc.seedTokenMatches(config.section, token)) return
+    if (hasContent()) {
+      const flagUpdate = doc.setSectionSeeded(config.section, true)
+      if (flagUpdate.byteLength > 0) {
+        emitCrdtLocalUpdate(doc, flagUpdate, {
+          origin: 'seed',
+          fromBridge: false,
+        })
+      }
+      return
+    }
     const resolved = typeof content === 'function' ? content() : content
     const json =
       typeof resolved === 'string'
@@ -227,10 +246,15 @@ export async function seedCollaborationFragment(
             seedSchema,
           ).toJSON() as Record<string, unknown>)
         : resolved
-    config.doc.transact(() => {
-      prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
-      meta.set(flag, true)
-    }, COLLABORATION_SEED_ORIGIN)
+    const update = doc.seedRootIfEmpty(
+      root,
+      config.section,
+      JSON.stringify(json),
+      flow,
+    )
+    if (update.byteLength > 0) {
+      emitCrdtLocalUpdate(doc, update, { origin: 'seed', fromBridge: false })
+    }
   } catch (error) {
     console.warn('Could not seed collaborative text', error)
   }
@@ -242,10 +266,11 @@ type CaretUser = {
   showLabel?: boolean
   showCaret?: boolean
 }
+
 type EditorSelectionPayload = {
   scope: string
-  anchor: Y.RelativePosition
-  head: Y.RelativePosition
+  anchor: string
+  head: string
 }
 
 function editorPartPayload(
@@ -256,12 +281,14 @@ function editorPartPayload(
   const scope = payload.scope
   const anchor = payload.anchor
   const head = payload.head
-  if (typeof scope !== 'string' || !anchor || !head) return null
-  return {
-    scope,
-    anchor: anchor as Y.RelativePosition,
-    head: head as Y.RelativePosition,
+  if (
+    typeof scope !== 'string' ||
+    typeof anchor !== 'string' ||
+    typeof head !== 'string'
+  ) {
+    return null
   }
+  return { scope, anchor, head }
 }
 
 function selectionAwareness(awareness: Awareness, scope: string): Awareness {
@@ -400,72 +427,60 @@ function referencePartFor(
 }
 
 function editorTextPart(
-  ystate: NonNullable<ReturnType<typeof ySyncPluginKey.getState>>,
+  doc: ProseMirrorNode,
+  bridge: WasmEditorBridge,
   block: string,
   offsetBase: number,
   from: number,
   to: number,
   scope: string,
 ): AwarenessTextSelectionPart | null {
-  try {
-    const anchor = absolutePositionToRelativePosition(
-      from,
-      ystate.type,
-      ystate.binding.mapping,
-    )
-    const head = absolutePositionToRelativePosition(
-      to,
-      ystate.type,
-      ystate.binding.mapping,
-    )
-    return {
-      block,
-      kind: 'text',
-      anchor: from - offsetBase,
-      head: to - offsetBase,
-      text: '',
-      prefix: '',
-      suffix: '',
-      payload: { scope, anchor, head },
-    }
-  } catch {
-    return null
+  const anchorBytes = encodePmPositionRelative(doc, bridge, from)
+  const headBytes = encodePmPositionRelative(doc, bridge, to)
+  if (!anchorBytes || !headBytes) return null
+  return {
+    block,
+    kind: 'text',
+    anchor: from - offsetBase,
+    head: to - offsetBase,
+    text: '',
+    prefix: '',
+    suffix: '',
+    payload: {
+      scope,
+      anchor: bytesToBase64(anchorBytes),
+      head: bytesToBase64(headBytes),
+    },
   }
 }
 
 function editorOpaquePart(
-  ystate: NonNullable<ReturnType<typeof ySyncPluginKey.getState>>,
+  doc: ProseMirrorNode,
+  bridge: WasmEditorBridge,
   block: string,
   scope: string,
   reference: AwarenessOpaqueReference,
   from: number,
   to: number,
 ): AwarenessOpaqueSelectionPart | null {
-  try {
-    const anchor = absolutePositionToRelativePosition(
-      from,
-      ystate.type,
-      ystate.binding.mapping,
-    )
-    const head = absolutePositionToRelativePosition(
-      to,
-      ystate.type,
-      ystate.binding.mapping,
-    )
-    return {
-      block,
-      kind: 'opaque',
-      reference,
-      payload: { scope, anchor, head },
-    }
-  } catch {
-    return null
+  const anchorBytes = encodePmPositionRelative(doc, bridge, from)
+  const headBytes = encodePmPositionRelative(doc, bridge, to)
+  if (!anchorBytes || !headBytes) return null
+  return {
+    block,
+    kind: 'opaque',
+    reference,
+    payload: {
+      scope,
+      anchor: bytesToBase64(anchorBytes),
+      head: bytesToBase64(headBytes),
+    },
   }
 }
 
 function serializeEditorBlock(
   view: EditorView,
-  ystate: NonNullable<ReturnType<typeof ySyncPluginKey.getState>>,
+  bridge: WasmEditorBridge,
   block: string,
   offsetBase: number,
   blockFrom: number,
@@ -501,7 +516,8 @@ function serializeEditorBlock(
     const textEnd = Math.min(reference.start, to)
     if (cursor < textEnd) {
       const part = editorTextPart(
-        ystate,
+        view.state.doc,
+        bridge,
         block,
         offsetBase,
         cursor,
@@ -513,7 +529,8 @@ function serializeEditorBlock(
     const opaque = referencePartFor(reference.node, reference.index)
     if (opaque) {
       const part = editorOpaquePart(
-        ystate,
+        view.state.doc,
+        bridge,
         block,
         scope,
         opaque,
@@ -525,7 +542,15 @@ function serializeEditorBlock(
     cursor = Math.max(cursor, reference.end)
   }
   if (cursor < to || parts.length === 0) {
-    const part = editorTextPart(ystate, block, offsetBase, cursor, to, scope)
+    const part = editorTextPart(
+      view.state.doc,
+      bridge,
+      block,
+      offsetBase,
+      cursor,
+      to,
+      scope,
+    )
     if (part) parts.push(part)
   }
   return parts
@@ -585,8 +610,8 @@ function serializeEditorSelection(
   scope: string,
   flow: boolean,
 ): AwarenessSelectionPart[] {
-  const ystate = ySyncPluginKey.getState(view.state)
-  if (!ystate || selection.rangeCount === 0) return []
+  const syncState = yrsEditorSyncPluginKey.getState(view.state)
+  if (!syncState || selection.rangeCount === 0) return []
   const range = selection.getRangeAt(0)
   const bounds = document.createRange()
   bounds.selectNodeContents(view.dom)
@@ -636,7 +661,7 @@ function serializeEditorSelection(
     const snappedTo = snapToInline(view.state.doc, to, -1, snappedFrom, size)
     return serializeEditorBlock(
       view,
-      ystate,
+      syncState.bridge,
       scope,
       0,
       0,
@@ -673,7 +698,7 @@ function serializeEditorSelection(
     parts.push(
       ...serializeEditorBlock(
         view,
-        ystate,
+        syncState.bridge,
         block,
         contentFrom,
         contentFrom,
@@ -685,6 +710,86 @@ function serializeEditorSelection(
     )
   })
   return parts.slice(0, MAX_SELECTION_PARTS)
+}
+
+function isStructuralTransaction(
+  tr: Transaction,
+  oldDoc: ProseMirrorNode,
+): boolean {
+  for (let i = 0; i < tr.steps.length; i += 1) {
+    const step = tr.steps[i]
+    const docBefore = tr.docs[i] ?? oldDoc
+    if (step instanceof ReplaceAroundStep) return true
+    if (step instanceof ReplaceStep) {
+      if (step.slice.openStart > 0 || step.slice.openEnd > 0) return true
+      const $from = docBefore.resolve(step.from)
+      const $to = docBefore.resolve(step.to)
+      if (!$from.sameParent($to) || !$from.parent.isTextblock) return true
+    }
+  }
+  return false
+}
+
+function createWasmDecorations(
+  state: EditorState,
+  awareness: Awareness,
+  awarenessFilter: (currentClientId: number, clientId: number) => boolean,
+  cursorBuilder: (user: CaretUser) => HTMLElement,
+  selectionBuilder: (user: CaretUser) => { style: string; class: string },
+): DecorationSet {
+  const syncState = yrsEditorSyncPluginKey.getState(state)
+  if (!syncState) return DecorationSet.empty
+  const { bridge } = syncState
+  const decorations: Decoration[] = []
+  const maxPos = state.doc.content.size
+  for (const [clientId, aw] of awareness.getStates()) {
+    if (!awarenessFilter(awareness.clientID, clientId)) continue
+    const cursor = aw.cursor as
+      | { anchor?: unknown; head?: unknown }
+      | null
+      | undefined
+    if (
+      !cursor ||
+      typeof cursor.anchor !== 'string' ||
+      typeof cursor.head !== 'string'
+    ) {
+      continue
+    }
+    const anchorBytes = base64ToBytes(cursor.anchor)
+    const headBytes = base64ToBytes(cursor.head)
+    if (!anchorBytes || !headBytes) continue
+    const rawAnchor = decodePmPositionRelative(state.doc, bridge, anchorBytes)
+    const rawHead = decodePmPositionRelative(state.doc, bridge, headBytes)
+    if (rawAnchor === null || rawHead === null) continue
+    const anchor = Math.max(0, Math.min(maxPos, rawAnchor))
+    const head = Math.max(0, Math.min(maxPos, rawHead))
+    const rawUser =
+      aw.user && typeof aw.user === 'object'
+        ? (aw.user as Partial<CaretUser>)
+        : {}
+    const user: CaretUser = {
+      name: typeof rawUser.name === 'string' ? rawUser.name : `User: ${clientId}`,
+      color: typeof rawUser.color === 'string' ? rawUser.color : '#888888',
+      ...(rawUser.showLabel !== undefined
+        ? { showLabel: rawUser.showLabel }
+        : {}),
+      ...(rawUser.showCaret !== undefined
+        ? { showCaret: rawUser.showCaret }
+        : {}),
+    }
+    decorations.push(
+      Decoration.widget(head, () => cursorBuilder(user), {
+        key: `${clientId}`,
+        side: 10,
+      }),
+    )
+    const from = Math.min(anchor, head)
+    const to = Math.max(anchor, head)
+    if (from < to) {
+      decorations.push(Decoration.inline(from, to, selectionBuilder(user)))
+    }
+  }
+  return DecorationSet.create(state.doc, decorations)
 }
 
 function collaborationCursorPlugin(
@@ -701,9 +806,9 @@ function collaborationCursorPlugin(
   const awarenessFilter = (currentClientId: number, clientId: number) =>
     currentClientId !== clientId
   const decorationsFor = (state: EditorState): DecorationSet =>
-    createDecorations(
+    createWasmDecorations(
       state,
-      awareness as unknown as Parameters<typeof createDecorations>[1],
+      awareness,
       awarenessFilter,
       cursorBuilder,
       selectionBuilder,
@@ -713,11 +818,11 @@ function collaborationCursorPlugin(
     state: {
       init: (_config, state) => decorationsFor(state),
       apply: (tr, previous, oldState, newState) => {
-        const ystate = ySyncPluginKey.getState(newState)
+        const syncState = yrsEditorSyncPluginKey.getState(newState)
         const awarenessUpdated = (
           tr.getMeta(pluginKey) as { awarenessUpdated?: boolean } | undefined
         )?.awarenessUpdated
-        if (ystate?.isChangeOrigin || awarenessUpdated) {
+        if (syncState?.isChangeOrigin || awarenessUpdated) {
           return decorationsFor(newState)
         }
         if (tr.docChanged && isStructuralTransaction(tr, oldState.doc)) {
@@ -746,7 +851,9 @@ function collaborationCursorPlugin(
       })
       const onAwarenessChange = () => {
         if (!editorView.isDestroyed) {
-          setMeta(editorView, pluginKey, { awarenessUpdated: true })
+          editorView.dispatch(
+            editorView.state.tr.setMeta(pluginKey, { awarenessUpdated: true }),
+          )
         }
       }
       awareness.on('change', onAwarenessChange)
@@ -813,89 +920,104 @@ export function collaborationCaret(config: CollaborationConfig, flow: boolean) {
   })
 }
 
-type InternalUndoManager = Y.UndoManager & {
-  restore?: () => void
-  afterTransactionHandler?: (transaction: Y.Transaction) => void
-}
-
-export interface PreservedFragmentUndo {
-  readonly fragment: Y.XmlElement
+export interface PreservedLabelUndo {
+  readonly doc: WasmCrdtDocument
+  readonly labelId: string
   readonly owner: object
   readonly step: (direction: 'undo' | 'redo') => void
-  manager: InternalUndoManager | null
+  bridge: WasmEditorBridge | null
   stepMounted: ((direction: 'undo' | 'redo') => void) | null
 }
 
-const preservedFragmentUndos = new WeakMap<
-  Y.XmlElement,
-  PreservedFragmentUndo
+const preservedLabelUndos = new WeakMap<
+  WasmCrdtDocument,
+  Map<string, PreservedLabelUndo>
 >()
 
-export function acquireFragmentUndo(
-  fragment: Y.XmlElement,
-): PreservedFragmentUndo {
-  const existing = preservedFragmentUndos.get(fragment)
+function labelUndoMap(doc: WasmCrdtDocument): Map<string, PreservedLabelUndo> {
+  const existing = preservedLabelUndos.get(doc)
   if (existing) return existing
-  const entry: PreservedFragmentUndo = {
-    fragment,
+  const map = new Map<string, PreservedLabelUndo>()
+  preservedLabelUndos.set(doc, map)
+  registerCrdtDisposer(doc, () => {
+    for (const entry of map.values()) {
+      entry.bridge?.free()
+      entry.bridge = null
+    }
+    map.clear()
+    preservedLabelUndos.delete(doc)
+  })
+  return map
+}
+
+export function acquireLabelUndo(
+  doc: WasmCrdtDocument,
+  labelId: string,
+): PreservedLabelUndo {
+  const map = labelUndoMap(doc)
+  const existing = map.get(labelId)
+  if (existing) return existing
+  const entry: PreservedLabelUndo = {
+    doc,
+    labelId,
     owner: {},
-    manager: null,
+    bridge: null,
     stepMounted: null,
     step: (direction) => {
       if (entry.stepMounted) {
         entry.stepMounted(direction)
         return
       }
-      const manager = entry.manager
-      if (!manager?.doc || unitRemoved(fragment)) return
-      const doc = manager.doc
-      const handler = manager.afterTransactionHandler
-      manager.trackedOrigins.add(manager)
-      if (handler) doc.on('afterTransaction', handler)
+      const bridge = entry.bridge
+      if (!bridge || bridge.isRemoved()) return
+      const result = direction === 'undo' ? bridge.undo() : bridge.redo()
       try {
-        if (direction === 'undo') manager.undo()
-        else manager.redo()
+        if (result.changed && result.update.byteLength > 0) {
+          emitCrdtLocalUpdate(doc, result.update, {
+            origin: 'undo',
+            fromBridge: true,
+          })
+        }
       } finally {
-        if (handler) doc.off('afterTransaction', handler)
-        manager.trackedOrigins.delete(manager)
+        result.free()
       }
     },
   }
-  preservedFragmentUndos.set(fragment, entry)
+  map.set(labelId, entry)
   return entry
 }
 
-export function prepareFragmentUndoForMount(
-  entry: PreservedFragmentUndo,
-): Y.UndoManager | null {
-  const manager = entry.manager
-  if (!manager?.doc) return null
-  delete manager.restore
-  manager.trackedOrigins.add(manager)
-  if (manager.afterTransactionHandler) {
-    manager.doc.on('afterTransaction', manager.afterTransactionHandler)
+export function takePreservedLabelBridge(
+  entry: PreservedLabelUndo,
+): WasmEditorBridge | null {
+  const bridge = entry.bridge
+  if (!bridge) return null
+  if (bridge.isRemoved()) {
+    bridge.free()
+    entry.bridge = null
+    return null
   }
-  manager.doc.on('destroy', manager.destroy)
-  return manager
+  entry.bridge = null
+  return bridge
 }
 
-export function suspendFragmentUndoAfterDestroy(
-  entry: PreservedFragmentUndo,
-  manager: Y.UndoManager | null,
+export function suspendLabelUndoAfterDestroy(
+  entry: PreservedLabelUndo,
+  bridge: WasmEditorBridge | null,
   keep: boolean,
 ): boolean {
   entry.stepMounted = null
   if (
     keep &&
-    manager &&
-    (manager.undoStack.length > 0 || manager.redoStack.length > 0)
+    bridge &&
+    !bridge.isRemoved() &&
+    (bridge.undoDepth() > 0 || bridge.redoDepth() > 0)
   ) {
-    const internal = manager as InternalUndoManager
-    delete internal.restore
-    entry.manager = internal
+    entry.bridge = bridge
     return true
   }
-  entry.manager = null
-  preservedFragmentUndos.delete(entry.fragment)
+  bridge?.free()
+  entry.bridge = null
+  preservedLabelUndos.get(entry.doc)?.delete(entry.labelId)
   return false
 }

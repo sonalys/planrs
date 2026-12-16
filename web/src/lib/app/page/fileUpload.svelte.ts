@@ -10,7 +10,6 @@ import { workspace } from '@/lib/app/core/connection.svelte'
 import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
 import { showError } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
-import { shownPageBlocks } from '@/lib/collab/pageBlocks'
 import { type DocumentId, newSectionId } from '@/lib/models/ids'
 import {
   FILE_SIZE_LIMIT,
@@ -19,7 +18,6 @@ import {
 } from '@/lib/models/page/file'
 import { imageDimension } from '@/lib/models/page/image'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { pageDocumentState } from './pageDocument.svelte'
 import {
   findPageSection,
   forgetSectionState,
@@ -226,17 +224,10 @@ async function uploadOneFile(
 
 function pageFileBlobs(): Set<string> {
   const blobs = new Set<string>()
-  const doc = pageDocumentState.collabDoc
-  const rawBlocks: unknown[] = doc
-    ? shownPageBlocks(doc)
-    : pageSectionsState.pageSections
-  for (const entry of rawBlocks) {
-    const block = entry as {
-      type?: unknown
-      file?: { blob?: unknown } | null
+  for (const section of pageSectionsState.pageSections) {
+    if (section.type === 'file' && typeof section.file?.blob === 'string') {
+      blobs.add(section.file.blob)
     }
-    const blob = block.file?.blob
-    if (block.type === 'file' && typeof blob === 'string') blobs.add(blob)
   }
   return blobs
 }

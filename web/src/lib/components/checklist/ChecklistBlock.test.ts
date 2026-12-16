@@ -6,7 +6,8 @@ import {
   waitFor,
 } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm } from '@/lib/api/wasm'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type {
   ChecklistDraft,
@@ -21,6 +22,8 @@ import ChecklistBlock from './ChecklistBlock.svelte'
 import { checklistDocument } from '@/test/checklistLabels'
 
 const EDITOR_LOAD = { timeout: 10_000 }
+
+beforeAll(() => initWasm())
 
 function item(overrides: Partial<ChecklistItemState> = {}): ChecklistItemState {
   const targetId = newDocumentId()

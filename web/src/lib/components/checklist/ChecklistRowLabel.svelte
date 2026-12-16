@@ -1,10 +1,7 @@
 <script lang="ts">
   import { untrack, type ComponentProps } from "svelte";
   import { loadedRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
-  import {
-    entryLabels,
-    labelDocElement,
-  } from "@/lib/collab/entryLabels.svelte";
+  import { entryLabels } from "@/lib/collab/entryLabels.svelte";
   import { remoteSelectionRects } from "@/lib/collab/textSelection";
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import { isDocumentId, isUserId } from "@/lib/models/ids";
@@ -79,14 +76,14 @@
   const collaboration = $derived(
     row.config.collaborationFor(`checklist:${item.targetId}`),
   );
-  const labelDoc = $derived.by(() => {
+  const labelRef = $derived.by(() => {
     if (!collaboration) return null;
-    const label = entryLabels(collaboration.doc).label(item.targetId);
-    return label ? labelDocElement(label) : null;
+    if (!entryLabels(collaboration.doc).hasLabel(item.targetId)) return null;
+    return { doc: collaboration.doc, id: item.targetId };
   });
   const labelCollaboration = $derived(
-    labelDoc && collaboration
-      ? { ...collaboration, fragment: labelDoc, onSchemaBlocked: undefined }
+    labelRef && collaboration
+      ? { ...collaboration, labelId: item.targetId, onSchemaBlocked: undefined }
       : null,
   );
 
@@ -94,7 +91,7 @@
   $effect(() => {
     const collab = collaboration;
     const targetId = item.targetId;
-    if (!collab || !labelDoc) return;
+    if (!collab || !labelRef) return;
     return entryLabels(collab.doc).onLabelChange(targetId, () => {
       labelContentVersion += 1;
     });
@@ -102,7 +99,7 @@
 
   const schemaBlocked = $derived.by(() => {
     void labelContentVersion;
-    return isLabelSchemaBlocked(labelDoc);
+    return isLabelSchemaBlocked(labelRef);
   });
 
   const canEdit = $derived(
@@ -131,7 +128,7 @@
   const passiveHtml = $derived.by(() => {
     if (shouldMountEditor || RichTextEditor === null) return "";
     void labelContentVersion;
-    return renderPassiveLabelHtml(labelDoc, item.label, {
+    return renderPassiveLabelHtml(labelRef, item.label, {
       users: row.config.users ?? [],
       currentUser: row.config.currentUser ?? null,
       referenceValues: row.referenceValues ?? {},
@@ -186,7 +183,7 @@
   $effect(() => {
     if (shouldMountEditor || RichTextEditor === null) return;
     void labelContentVersion;
-    const refs = extractLabelReferences(labelDoc);
+    const refs = extractLabelReferences(labelRef);
     const key = refs.length === 0 ? "[]" : JSON.stringify(refs);
     if (key === lastReportedPassiveRefs) return;
     lastReportedPassiveRefs = key;
@@ -356,7 +353,7 @@
   }}
 >
   {#if RichTextEditor}
-    {#key labelDoc ?? collaboration?.doc ?? null}
+    {#key labelRef ? `${labelRef.id}:${collaboration?.doc ? 1 : 0}` : (collaboration?.doc ?? null)}
       <div
         class="rich-text-section compact inline-only"
         class:read-only={!canEdit}

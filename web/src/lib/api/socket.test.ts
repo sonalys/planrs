@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import {
   sentCommands,
   sentUpdates,
@@ -32,7 +31,14 @@ import {
   type UpdatesRefused,
   updateOutcome,
 } from './socket'
-import { initWasm, parseSnapshot, updateId, WasmCrdtDocument } from './wasm'
+import {
+  initWasm,
+  mergeUpdatesWasm,
+  parseSnapshot,
+  updateId,
+  WasmCrdtDocument,
+  WasmYrsDoc,
+} from './wasm'
 import {
   referenceSection,
   type PageReference,
@@ -174,6 +180,29 @@ async function subscriptions(
 
 function titlePageReference(id: ReturnType<typeof documentId>): PageReference {
   return { id, section: null, property: null }
+}
+
+function decodeStateVector(bytes: Uint8Array): Map<number, number> {
+  let offset = 0
+  const readVarUint = (): number => {
+    let value = 0
+    let factor = 1
+    while (offset < bytes.length) {
+      const byte = bytes[offset++] ?? 0
+      value += (byte & 0x7f) * factor
+      if (byte < 0x80) break
+      factor *= 128
+    }
+    return value
+  }
+  const count = readVarUint()
+  const map = new Map<number, number>()
+  for (let index = 0; index < count; index += 1) {
+    const client = readVarUint()
+    const clock = readVarUint()
+    map.set(client, clock)
+  }
+  return map
 }
 
 function snapshotFromState(state: Uint8Array) {
@@ -639,9 +668,10 @@ describe('document sockets', () => {
     )
     const transport = await openedSocket()
     await subscriptions(transport)
-    const doc = new Y.Doc()
-    doc.getMap('map:properties').set('title', 'First')
-    const state = Y.encodeStateAsUpdate(doc)
+    await initWasm()
+    const doc = new WasmCrdtDocument()
+    doc.setProperty('title', JSON.stringify('First'))
+    const state = doc.encodeState()
     transport.receiveFrame(
       {
         type: 'subscribed',
@@ -652,14 +682,14 @@ describe('document sockets', () => {
       { type: 'update', document_id: target, payload: state },
     )
     await waitFor(() => expect(states).toHaveLength(1))
-    const before = Y.encodeStateVector(doc)
-    doc.getMap('map:properties').set('title', 'Second')
+    const delta = doc.setProperty('title', JSON.stringify('Second'))
+    doc.free()
     transport.receiveFrame(
       { type: 'document_event', document_id: target, id: 2, resync: false },
       {
         type: 'update',
         document_id: target,
-        payload: Y.encodeStateAsUpdate(doc, before),
+        payload: delta,
       },
     )
     await waitFor(() => expect(events).toEqual([2]))
@@ -720,8 +750,11 @@ describe('document sockets', () => {
     )
     const transport = await openedSocket()
     await subscriptions(transport)
-    const doc = new Y.Doc()
-    doc.getMap('map:properties').set('title', 'State')
+    await initWasm()
+    const doc = new WasmCrdtDocument()
+    doc.setProperty('title', JSON.stringify('State'))
+    const payload = doc.encodeState()
+    doc.free()
     transport.receiveFrame(
       {
         type: 'subscribed',
@@ -732,7 +765,7 @@ describe('document sockets', () => {
       {
         type: 'update',
         document_id: target,
-        payload: Y.encodeStateAsUpdate(doc),
+        payload,
       },
     )
     await waitFor(() => expect(states).toHaveLength(1))
@@ -892,11 +925,15 @@ describe('document sockets', () => {
         update_id: transport.nextUpdateId(page),
       })
       await waitFor(() => expect(synced).toEqual([page]))
-      const liveDoc = new Y.Doc()
-      Y.applyUpdate(liveDoc, rename.initial)
-      const before = Y.encodeStateVector(liveDoc)
-      liveDoc.getMap('map:properties').set('title', 'Live edit')
-      socket.sendUpdate(Y.encodeStateAsUpdate(liveDoc, before))
+      await initWasm()
+      const liveDoc = new WasmCrdtDocument()
+      liveDoc.loadSnapshot(rename.initial)
+      const liveUpdate = liveDoc.setProperty(
+        'title',
+        JSON.stringify('Live edit'),
+      )
+      liveDoc.free()
+      socket.sendUpdate(liveUpdate)
       await waitFor(() => expect(transport.binaryFrames()).toHaveLength(2))
       transport.receiveJSON({
         type: 'update_ack',
@@ -1186,11 +1223,11 @@ describe('update answers', () => {
   }
 
   function acceptedOn(state: Uint8Array, update: Uint8Array): boolean {
-    const document = new Y.Doc()
-    Y.applyUpdate(document, state)
-    Y.applyUpdate(document, update)
-    const accepted = document.store.pendingStructs === null
-    document.destroy()
+    const document = new WasmYrsDoc()
+    document.applyUpdate(state)
+    document.applyUpdate(update)
+    const accepted = !document.hasMissingUpdates()
+    document.free()
     return accepted
   }
 
@@ -1531,7 +1568,7 @@ describe('update answers', () => {
       ack(transport, id)
     }
 
-    const B = Y.mergeUpdates([
+    const B = mergeUpdatesWasm([
       doc.setProperty('local', '"B"'),
       ...(options.sameList
         ? [doc.insertPageBlock(1, JSON.stringify(block(LOCAL_BLOCK, 'Local')))]
@@ -1543,7 +1580,7 @@ describe('update answers', () => {
       ? writing.sendUpdate(doc.setProperty('local', '"B2"'))
       : null
 
-    const C = Y.mergeUpdates([
+    const C = mergeUpdatesWasm([
       remote.setProperty('remote', '"C"'),
       ...(options.sameList
         ? [
@@ -2530,18 +2567,18 @@ describe('update answers', () => {
     async function reconnectedHolder(id: ReturnType<typeof documentId>) {
       const { socket, transport, writer, doc } = await streamWithStateA(id)
       const A = doc.encodeState()
-      const server = new Y.Doc()
-      Y.applyUpdate(server, A)
+      const server = new WasmYrsDoc()
+      server.applyUpdate(A)
       const remote = copyOf(A)
       const C = remote.setProperty('remote', '"C"')
       relay(transport, id, C)
-      Y.applyUpdate(server, C)
+      server.applyUpdate(C)
       await waitFor(() => expect(contentOf(doc).properties.remote).toBe('C'))
       const U = doc.setProperty('kept', '"U"')
       const kept = socket.sendUpdate(U)
       ack(transport, id)
       expect(await updateOutcome(kept ?? '')).toBe('stored')
-      Y.applyUpdate(server, U)
+      server.applyUpdate(U)
       const L = doc.setProperty('local', '"L"')
       expect(socket.sendUpdate(L)).not.toBeNull()
 
@@ -2559,15 +2596,16 @@ describe('update answers', () => {
       expect(
         sentStateVectors(transport, id).map((sent) => sent.length),
       ).toEqual([0])
-      expect(Y.decodeStateVector(vector)).toEqual(
-        Y.decodeStateVector(Y.encodeStateVector(server)),
+      expect(decodeStateVector(vector)).toEqual(
+        decodeStateVector(server.encodeStateVector()),
       )
-      const withLocal = new Y.Doc()
-      Y.applyUpdate(withLocal, Y.encodeStateAsUpdate(server))
-      Y.applyUpdate(withLocal, L)
-      expect(Y.decodeStateVector(vector)).not.toEqual(
-        Y.decodeStateVector(Y.encodeStateVector(withLocal)),
+      const withLocal = new WasmYrsDoc()
+      withLocal.applyUpdate(server.encodeState())
+      withLocal.applyUpdate(L)
+      expect(decodeStateVector(vector)).not.toEqual(
+        decodeStateVector(withLocal.encodeStateVector()),
       )
+      withLocal.free()
     })
     it.each([
       { chunked: false, since: true },
@@ -2579,20 +2617,17 @@ describe('update answers', () => {
         const id = documentId(
           `0190a000-0000-7000-8000-00000000036${chunked ? (since ? 2 : 3) : 1}`,
         )
-        const { next, writer, doc, server, remote, L, vector } =
+        const { next, writer, doc, server, remote, L } =
           await reconnectedHolder(id)
         const during = chunked ? 'D'.repeat(300_000) : 'D'
-        Y.applyUpdate(
-          server,
-          remote.setProperty('during', JSON.stringify(during)),
+        const duringUpdate = remote.setProperty(
+          'during',
+          JSON.stringify(during),
         )
-        const state = since
-          ? Y.encodeStateAsUpdate(server, vector)
-          : Y.encodeStateAsUpdate(server)
+        server.applyUpdate(duringUpdate)
+        const state = since ? duringUpdate : server.encodeState()
         if (since) {
-          expect(state.length).toBeLessThan(
-            Y.encodeStateAsUpdate(server).length,
-          )
+          expect(state.length).toBeLessThan(server.encodeState().length)
         }
         const frames = chunkFrames(state)
         expect(frames.length > 1).toBe(chunked)
@@ -2611,7 +2646,7 @@ describe('update answers', () => {
         expect([...(next.binaryFrames()[0]?.subarray(16) ?? [])]).toEqual([
           ...L,
         ])
-        const blocks = contentOf(copyOf(Y.encodeStateAsUpdate(server))).blocks
+        const blocks = contentOf(copyOf(server.encodeState())).blocks
         expect(blocks).toHaveLength(2)
         await waitFor(async () => {
           const copy = await readCachedState(id)
@@ -2655,10 +2690,10 @@ describe('update answers', () => {
     it('asks for the whole state when what it is sent misses what it builds on', async () => {
       const id = documentId('0190a000-0000-7000-8000-000000000365')
       const { next, writer, doc, server } = await reconnectedHolder(id)
-      const other = copyOf(Y.encodeStateAsUpdate(server))
+      const other = copyOf(server.encodeState())
       other.setProperty('extra', '"E1"')
       const dependent = other.setProperty('extra', '"E2"')
-      expect(acceptedOn(Y.encodeStateAsUpdate(server), dependent)).toBe(false)
+      expect(acceptedOn(server.encodeState(), dependent)).toBe(false)
 
       acknowledge(next, id, 'stream', true)
       next.receiveBinary(binaryFrame(id, dependent))

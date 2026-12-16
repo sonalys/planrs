@@ -35,9 +35,10 @@ pub use automations::{
     TriggerInvocation,
 };
 pub use blocks::{
-    BLOCK_PARENTS_ROOT, FIELDS_ROOT, MAX_BLOCK_FIELDS, MAX_FIELD_BYTES, NewBlock,
+    BLOCK_PARENTS_ROOT, EditorBlockOp, FIELDS_ROOT, MAX_BLOCK_FIELDS, MAX_FIELD_BYTES, NewBlock,
     PAGE_BLOCK_ORDER_ROOT, PAGE_BLOCKS_ROOT, automation_field_value, keep_changed_labels,
 };
+pub use labels::{ensure_label_doc, label_doc, label_element, write_label_content};
 pub use notifications::{
     CommentSnapshot, DetectedDocumentNotification, MentionTarget, NotificationSnapshot,
     diff_notification_snapshots, diff_notification_snapshots_with_seen,
@@ -1363,8 +1364,8 @@ fn sync_labels_fragment<T: ReadTxn>(
     for (id, target_label) in &target_labels {
         if let Some(existing_label) = existing_by_id.get(id) {
             if let (Some(target_doc), Some(existing_doc)) = (
-                labels::label_doc(target_txn, target_label),
-                labels::label_doc(&*dest_txn, existing_label),
+                label_doc(target_txn, target_label),
+                label_doc(&*dest_txn, existing_label),
             ) {
                 sync_xml_fragment(
                     target_txn,

@@ -3,9 +3,12 @@ import {
   Awareness,
   encodeAwarenessUpdate,
 } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
 import { addsNothing, type DocumentSocket } from '@/lib/api/socket'
-import { errorText, mergeUpdatesWasm } from '@/lib/api/wasm'
+import {
+  errorText,
+  mergeUpdatesWasm,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import {
   type AwarenessUser,
   awarenessChangePlan,
@@ -17,11 +20,7 @@ import {
   POINTER_FIELD,
 } from '@/lib/collab/awareness'
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
-import {
-  PAGE_STRUCTURE_ORIGIN,
-  pageBlockRoots,
-  REMOTE_ORIGIN,
-} from '@/lib/collab/pageBlocks'
+import { onCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import { UpdateBatcher } from '@/lib/collab/updateBatcher'
 import { memberDisplayName } from '@/lib/models/workspace/users'
 import {
@@ -48,6 +47,7 @@ import {
 } from './presence'
 
 let collabUser = $state<AwarenessUser | null>(null)
+let unsubLocalUpdates: (() => void) | null = null
 
 const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
 
@@ -224,13 +224,13 @@ export function refreshCollaborationIdentity(): void {
 
 export function collaborationFor(section: string) {
   if (
-    !pageDocumentState.collabDoc ||
+    !pageDocumentState.crdt ||
     !pageDocumentState.collabAwareness ||
     !collabUser
   )
     return null
   return {
-    doc: pageDocumentState.collabDoc,
+    doc: pageDocumentState.crdt,
     section,
     awareness: pageDocumentState.collabAwareness,
     user: collabUser,
@@ -284,12 +284,11 @@ export function destroyCollaboration(): void {
     batcher.dispose()
   }
   collabUpdateBatchers.clear()
-  const doc = pageDocumentState.collabDoc
+  unsubLocalUpdates?.()
+  unsubLocalUpdates = null
   const awareness = pageDocumentState.collabAwareness
-  if (doc) doc.destroy()
-  else awareness?.destroy()
+  awareness?.destroy()
   pageDocumentState.collabAwareness = null
-  pageDocumentState.collabDoc = null
   collabUser = null
   presenceState.collabFocusKey = null
   presenceState.collabCellFocusKey = null
@@ -346,26 +345,13 @@ export function applyRemoteAwarenessUpdate(
   } catch {}
 }
 
-function changesPageBlocks(doc: Y.Doc, transaction: Y.Transaction): boolean {
-  const { blocks, order, parents, fields } = pageBlockRoots(doc)
-  const changed: ReadonlyMap<unknown, unknown> = transaction.changed
-  return (
-    changed.has(blocks) ||
-    changed.has(order) ||
-    changed.has(parents) ||
-    changed.has(fields)
-  )
-}
-
 export function createCollaboration(
-  initial: Uint8Array,
+  crdt: WasmCrdtDocument,
   token: number,
   pageSocket: DocumentSocket,
 ): void {
   destroyCollaboration()
-  const doc = new Y.Doc()
-  Y.applyUpdate(doc, initial)
-  const awareness = new Awareness(doc)
+  const awareness = new Awareness(crdt)
   const user = collaborationIdentity()
   awareness.setLocalStateField('user', user)
   const activeFocus = focusKeyFromTarget(document.activeElement)
@@ -379,41 +365,33 @@ export function createCollaboration(
     awareness.setLocalStateField(CELL_FOCUS_FIELD, { key: activeCellFocus })
   }
   collabUser = user
-  pageDocumentState.collabDoc = doc
   pageDocumentState.collabAwareness = awareness
   refreshAwarenessUsers(awareness)
   refreshCollabSelection()
 
-  doc.on(
-    'update',
-    (
-      update: Uint8Array,
-      origin: unknown,
-      _doc: Y.Doc,
-      transaction: Y.Transaction,
-    ) => {
-      if (!isCurrentConnectToken(token) || pageDocumentState.collabDoc !== doc)
-        return
-      if (origin === REMOTE_ORIGIN) return
-      let written: Uint8Array | undefined
+  unsubLocalUpdates = onCrdtLocalUpdate(crdt, (update, meta) => {
+    if (!isCurrentConnectToken(token) || pageDocumentState.crdt !== crdt) return
+    let written: Uint8Array | undefined
+    if (meta.fromBridge) {
       try {
-        written = pageDocumentState.crdt?.mergeLocalUpdate(update)
+        written = crdt.commitLocalBridgeEdit()
       } catch (error) {
         noticesState.editorError = errorText(error)
       }
-      queueCollabUpdate(update, pageSocket, token)
-      if (written && !addsNothing(written)) sendPageUpdate(written)
-      else reportPageAutomations()
-      scheduleMentionReconcile(token)
-      if (
-        origin !== PAGE_STRUCTURE_ORIGIN &&
-        changesPageBlocks(doc, transaction)
-      ) {
-        flushCollabUpdates()
-        refreshSnapshot()
-      }
-    },
-  )
+    }
+    queueCollabUpdate(update, pageSocket, token)
+    if (written && !addsNothing(written)) sendPageUpdate(written)
+    else reportPageAutomations()
+    scheduleMentionReconcile(token)
+    const tookStructure = crdt.takeStructureChanged()
+    const structureChanged =
+      meta.origin !== 'structure' &&
+      (tookStructure || Boolean(meta.structureChanged))
+    if (structureChanged) {
+      flushCollabUpdates()
+      refreshSnapshot()
+    }
+  })
 
   awareness.on(
     'update',

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from "svelte";
   import { mount, onMount, unmount, untrack } from "svelte";
-  import type * as Y from "yjs";
+  import type { WasmCrdtDocument } from "@/lib/api/wasm";
   import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { PAGE_BODY_ROOT } from "@/lib/collab/pageBody";
   import type ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
@@ -357,7 +357,7 @@
     endPageSectionDrag: () => void;
     sectionDrafts: Draft<Record<string, string>>;
     headingDrafts: Draft<Record<string, string>>;
-    collabDoc: Y.Doc | null;
+    collabDoc: WasmCrdtDocument | null;
     editorSectionCommands: readonly SectionCommand[];
     availableNewSectionCommands: () => SectionCommand[];
     dropzone: Snippet<[number]>;

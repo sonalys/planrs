@@ -1,18 +1,17 @@
 <script lang="ts">
   import type { ComponentProps } from "svelte";
   import { onDestroy } from "svelte";
-  import { Awareness } from "@/lib/collab/collabAwareness";
-  import * as Y from "yjs";
-  import { shownBlocksInside } from "@/lib/collab/blocksInside";
   import {
-    addPageBlocks,
-    type NewPageBlock,
-    observePageBlocks,
-    pageBlockRoots,
-    REMOTE_ORIGIN,
-    setPageBlocks,
-    shownPageBlocks,
-  } from "@/lib/collab/pageBlocks";
+    parseSnapshot,
+    WasmCrdtDocument,
+  } from "@/lib/api/wasm";
+  import { Awareness } from "@/lib/collab/collabAwareness";
+  import {
+    disposeCrdtChannel,
+    onCrdtExternalChange,
+    onCrdtLocalUpdate,
+  } from "@/lib/collab/crdtBus";
+  import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { pageSectionsFromClipboard } from "@/lib/editor/pageClipboard";
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import { type DocumentId, newSectionId } from "@/lib/models/ids";
@@ -148,9 +147,8 @@
     return { status: "ready", block, content };
   }
 
-  const doc = new Y.Doc();
+  const doc = new WasmCrdtDocument();
   const awareness = new Awareness(doc);
-  const blocks = pageBlockRoots(doc);
   const initialTableInside = (): NewPageBlock[] => {
     const made: NewPageBlock[] = [];
     for (const [tableId, config] of Object.entries(tableConfigs)) {
@@ -178,25 +176,43 @@
     }
     return made;
   };
-  doc.transact(() => {
-    setPageBlocks(blocks, initial);
-    const tableBlocks = initialTableInside();
-    if (tableBlocks.length > 0) addPageBlocks(blocks, tableBlocks);
-  }, REMOTE_ORIGIN);
-  const readBlocks = (): PageSectionEntry[] =>
-    shownPageBlocks(blocks) as unknown as PageSectionEntry[];
-  let sections = $state.raw(readBlocks());
-  let insideBlocks = $state.raw(shownBlocksInside(blocks));
+  doc.setPageBlocks(JSON.stringify(initial));
+  const tableBlocks = initialTableInside();
+  if (tableBlocks.length > 0) doc.addBlocks(JSON.stringify(tableBlocks));
+  doc.takeStructureChanged();
+  const readSnapshot = () => {
+    const snap = parseSnapshot(doc);
+    return {
+      blocks: (snap.blocks ?? []) as unknown as PageSectionEntry[],
+      inside: snap.inside ?? {},
+    };
+  };
+  const first = readSnapshot();
+  let sections = $state.raw(first.blocks);
+  let insideBlocks = $state.raw<Record<string, CoreBlock[]>>(first.inside);
   const showBlocks = (): void => {
-    sections = readBlocks();
-    insideBlocks = shownBlocksInside(blocks);
+    const next = readSnapshot();
+    sections = next.blocks;
+    insideBlocks = next.inside;
     onBlocks?.(sections);
   };
-  const stopBlocks = observePageBlocks(blocks, showBlocks);
+  const stopLocal = onCrdtLocalUpdate(doc, (_update, meta) => {
+    const tookStructure = doc.takeStructureChanged();
+    if (tookStructure || meta.structureChanged) {
+      showBlocks();
+    }
+  });
+  const stopExternal = onCrdtExternalChange(doc, () => {
+    if (doc.takeStructureChanged()) {
+      showBlocks();
+    }
+  });
   onDestroy(() => {
-    stopBlocks();
+    stopLocal();
+    stopExternal();
     awareness.destroy();
-    doc.destroy();
+    disposeCrdtChannel(doc);
+    doc.free();
   });
   let lists = $state.raw(initialLists);
   $effect.pre(() => {
@@ -238,7 +254,7 @@
   }
 
   function tableConfigFor(sectionId: string): TableSectionConfig {
-    const inside = insideBlocks.get(sectionId);
+    const inside = insideBlocks[sectionId];
     if (inside && inside.length > 0) return tableFromBlocks(inside);
     return tableConfigs[sectionId] ?? EMPTY_TABLE_CONFIG;
   }

@@ -1,14 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
-  addPageBlocks,
-  insertPageBlock,
-  pageBlockRoots,
-  REMOTE_ORIGIN,
-  removePageBlock,
-  setPageBlocks,
-  shownPageBlocks,
-} from '@/lib/collab/pageBlocks'
+  initWasm,
+  parseSnapshot,
+  readBlock,
+  WasmCrdtDocument,
+  WasmYrsDoc,
+} from '@/lib/api/wasm'
+import { onCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import { newDocumentId, type SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { pageDocumentState } from './pageDocument.svelte'
@@ -29,9 +27,11 @@ vi.mock('./pageDocument.svelte', async (importOriginal) => ({
   refreshSnapshot: () => {},
 }))
 
+beforeAll(() => initWasm())
+
 afterEach(() => {
   routingState.selectedId = null
-  pageDocumentState.collabDoc = null
+  pageDocumentState.crdt?.free()
   pageDocumentState.crdt = null
   pageDocumentState.socket = null
   pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks: null }
@@ -39,36 +39,40 @@ afterEach(() => {
 
 describe('pageImageBlobs', () => {
   it('lists the blobs of page image blocks, file blocks, and canvas image objects', () => {
-    const doc = new Y.Doc()
-    const roots = pageBlockRoots(doc)
-    setPageBlocks(roots, [
-      { id: 'a', type: 'image', image: { blob: 'b-1' } },
-      { id: 'b', type: 'text', value: '<p>b-2</p>' },
-      { id: 'c', type: 'image', image: null },
-      { id: 'd', type: 'image', image: { blob: 'b-3' } },
-      {
-        id: 'f',
-        type: 'file',
-        file: {
-          blob: 'b-file',
-          name: 'spec.pdf',
-          mediaType: 'application/pdf',
-          size: 100,
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(
+      JSON.stringify([
+        { id: 'a', type: 'image', image: { blob: 'b-1' } },
+        { id: 'b', type: 'text', value: '<p>b-2</p>' },
+        { id: 'c', type: 'image', image: null },
+        { id: 'd', type: 'image', image: { blob: 'b-3' } },
+        {
+          id: 'f',
+          type: 'file',
+          file: {
+            blob: 'b-file',
+            name: 'spec.pdf',
+            mediaType: 'application/pdf',
+            size: 100,
+          },
         },
-      },
-      { id: 'cv1', type: 'canvas' },
-    ])
-    addPageBlocks(roots, [
-      {
-        parent: 'cv1',
-        block: {
-          id: 'o1',
-          type: 'canvas_object',
-          block: { type: 'image', image: { blob: 'b-4' } },
+        { id: 'cv1', type: 'canvas' },
+      ]),
+    )
+    doc.addBlocks(
+      JSON.stringify([
+        {
+          parent: 'cv1',
+          block: {
+            id: 'o1',
+            type: 'canvas_object',
+            block: { type: 'image', image: { blob: 'b-4' } },
+          },
         },
-      },
-    ])
-    pageDocumentState.collabDoc = doc
+      ]),
+    )
+    pageDocumentState.crdt = doc
+    pageDocumentState.snapshot = parseSnapshot(doc)
 
     expect([...pageImageBlobs()]).toEqual(['b-1', 'b-3', 'b-file', 'b-4'])
   })
@@ -84,27 +88,38 @@ const text = (id: string, value = id): PageSectionEntry => ({
   value,
 })
 
-function openPage(blocks: PageSectionEntry[]): Y.Doc {
-  const doc = new Y.Doc()
-  setPageBlocks(pageBlockRoots(doc), blocks)
+function openPage(blocks: PageSectionEntry[]): WasmCrdtDocument {
+  const doc = new WasmCrdtDocument()
+  doc.setPageBlocks(JSON.stringify(blocks))
   routingState.selectedId = newDocumentId()
-  pageDocumentState.collabDoc = doc
-  pageDocumentState.crdt = {} as never
-  pageDocumentState.socket = {} as never
-  pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks }
+  pageDocumentState.crdt = doc
+  pageDocumentState.socket = {
+    sendUpdate: vi.fn(),
+  } as never
+  pageDocumentState.snapshot = parseSnapshot(doc)
   return doc
 }
 
-function remoteInsertAtTop(doc: Y.Doc, block: PageSectionEntry): void {
-  const other = new Y.Doc()
-  Y.applyUpdate(other, Y.encodeStateAsUpdate(doc))
-  const before = Y.encodeStateVector(other)
-  insertPageBlock(pageBlockRoots(other), block, 0)
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(other, before), REMOTE_ORIGIN)
+function remoteInsertAtTop(
+  doc: WasmCrdtDocument,
+  block: PageSectionEntry,
+): void {
+  const other = new WasmCrdtDocument()
+  other.loadSnapshot(doc.encodeState())
+  const update = other.insertPageBlock(0, JSON.stringify(block))
+  other.free()
+  doc.applyUpdate(update)
 }
 
-const stored = (doc: Y.Doc) =>
-  shownPageBlocks(doc) as unknown as PageSectionEntry[]
+const stored = (doc: WasmCrdtDocument) =>
+  (parseSnapshot(doc).blocks ?? []) as unknown as PageSectionEntry[]
+
+function stateVector(doc: WasmCrdtDocument): Uint8Array {
+  const replica = WasmYrsDoc.fromState(doc.encodeState())
+  const vector = replica.encodeStateVector()
+  replica.free()
+  return vector
+}
 
 describe('page block writes after a remote change', () => {
   it('saves the block it names, not the one at its old position', async () => {
@@ -131,35 +146,25 @@ describe('page block writes after a remote change', () => {
     expect(await insertPageSection({ after: 'a' }, text('n'))).toBe(true)
     expect(stored(doc).map((block) => block.id)).toEqual(['r', 'a', 'n', 'b'])
 
-    removePageBlock(pageBlockRoots(doc), 'r')
-    const before = Y.encodeStateVector(doc)
+    doc.removeBlock('r')
+    const before = stateVector(doc)
     expect(await savePageSection(text('r', 'gone'))).toBe(false)
     expect(await insertPageSection({ before: 'r' }, text('m'))).toBe(false)
-    expect(Y.encodeStateVector(doc)).toEqual(before)
+    expect(stateVector(doc)).toEqual(before)
   })
 })
 
 describe('dragging page blocks', () => {
   it('moves only the dragged blocks, in one transaction', async () => {
     const doc = openPage(['a', 'b', 'c', 'd', 'e'].map((id) => text(id)))
-    let transactions = 0
-    doc.on('afterTransaction', () => {
-      transactions += 1
-    })
-    const changes: { insert: number; delete: number }[] = []
-    pageBlockRoots(doc).order.observe((event) => {
-      let insert = 0
-      let removed = 0
-      for (const step of event.changes.delta) {
-        if (Array.isArray(step.insert)) insert += step.insert.length
-        if (step.delete) removed += step.delete
-      }
-      changes.push({ insert, delete: removed })
+    const updates: Uint8Array[] = []
+    const unsub = onCrdtLocalUpdate(doc, (update) => {
+      updates.push(update)
     })
 
     expect(await movePageSectionsTo(['a', 'c'], 'd')).toBe(true)
-    expect(transactions).toBe(1)
-    expect(changes).toEqual([{ insert: 2, delete: 2 }])
+    unsub()
+    expect(updates).toHaveLength(1)
     expect(stored(doc).map((block) => block.id)).toEqual([
       'b',
       'd',
@@ -169,7 +174,7 @@ describe('dragging page blocks', () => {
     ])
   })
 
-  it('keeps a canvas block height in map:fields without writing it into map:blocks on reorder', async () => {
+  it('keeps a canvas block height across reorder', async () => {
     const canvas: PageSectionEntry = {
       id: 'k' as SectionId,
       type: 'canvas',
@@ -179,11 +184,11 @@ describe('dragging page blocks', () => {
 
     expect(await movePageSectionsTo(['k'], null)).toBe(true)
     expect(stored(doc)).toEqual([canvas, text('a')])
-    expect(pageBlockRoots(doc).blocks.get('k')).toEqual({
+    expect(readBlock(doc, 'k')).toEqual({
       id: 'k',
       type: 'canvas',
+      height: 560,
     })
-    expect(pageBlockRoots(doc).fields.get('k|height')).toBe(560)
   })
 })
 
@@ -215,7 +220,7 @@ describe('blocks holding values of another type', () => {
     const doc = openPage([raw])
     const shown = pageSectionsState.pageSections[0] as PageSectionEntry
     expect(await savePageSection({ ...shown, value: 'New' })).toBe(true)
-    expect(pageBlockRoots(doc).blocks.get('h')).toEqual({
+    expect(readBlock(doc, 'h')).toEqual({
       id: 'h',
       type: 'heading',
       level: 'big',

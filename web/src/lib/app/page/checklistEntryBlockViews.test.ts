@@ -1,19 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import {
-  addPageBlocks,
-  pageBlockRoots,
-  removePageBlock,
-  setPageBlocks,
-} from '@/lib/collab/pageBlocks'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
-import {
-  addEntryLabel,
-  removeEntryLabels,
-} from '@/lib/collab/entryLabels.svelte'
 
 const fake = vi.hoisted(() => {
   interface Handlers {
@@ -84,26 +73,26 @@ const { blockChecklistForSection, blockChecklistItems, setChecklistList } =
 
 const POINTED = newDocumentId()
 
-function sourcePage(): Y.Doc {
-  const doc = new Y.Doc()
-  doc.transact(() => {
-    const roots = pageBlockRoots(doc)
-    setPageBlocks(roots, [{ id: 'list', type: 'checklist' }])
-    const entries = [
-      { id: 'e1', fields: { checked: true, label: '<p>Buy milk</p>' } },
-      { id: 'e2', page: { $ref: POINTED, label: 'title', done: 'done' } },
-    ]
-    for (const { id, page, fields } of entries) {
-      roots.blocks.set(id, { id, type: 'entry', ...(page ? { page } : {}) })
-      roots.parents.set(id, 'list')
-      roots.order.push([id])
-      const { label, ...rest } = (fields ?? {}) as Record<string, unknown>
-      for (const [name, value] of Object.entries(rest)) {
-        roots.fields.set(`${id}|${name}`, value)
-      }
-      if (typeof label === 'string') addEntryLabel(doc, id, label)
-    }
-  })
+function sourcePage(): WasmCrdtDocument {
+  const doc = new WasmCrdtDocument()
+  doc.setPageBlocks(JSON.stringify([{ id: 'list', type: 'checklist' }]))
+  doc.addBlocks(
+    JSON.stringify([
+      {
+        block: { id: 'e1', type: 'entry', checked: true, label: 'Buy milk' },
+        parent: 'list',
+        label: '<rich-text v="1"><p>Buy milk</p></rich-text>',
+      },
+      {
+        block: {
+          id: 'e2',
+          type: 'entry',
+          page: { $ref: POINTED, label: 'title', done: 'done' },
+        },
+        parent: 'list',
+      },
+    ]),
+  )
   return doc
 }
 
@@ -147,9 +136,7 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
 
     const source = sourcePage()
     const release = retainViewSource(viewed)
-    socketOf(viewed, 'stream').handlers.onInitial?.(
-      Y.encodeStateAsUpdate(source),
-    )
+    socketOf(viewed, 'stream').handlers.onInitial?.(source.encodeState())
 
     const rows = () =>
       blockChecklistItems(view).map((item) => ({
@@ -160,22 +147,21 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
       }))
     expect(blockChecklistForSection(view)?.entries?.view).toBe(true)
     expect(rows()).toEqual([
-      { id: 'e1', label: '<p>Buy milk</p>', done: true, loaded: true },
+      { id: 'e1', label: 'Buy milk', done: true, loaded: true },
       { id: 'e2', label: '', done: false, loaded: true },
     ])
-    const updates: Uint8Array[] = []
-    source.on('update', (update: Uint8Array) => updates.push(update))
-    source.transact(() => {
-      removeEntryLabels(source, new Set(['e1']))
-      addEntryLabel(source, 'e1', '<p>Buy oat milk</p>')
-      pageBlockRoots(source).fields.set('e1|checked', false)
-    })
-    for (const update of updates) {
+    const u1 = source.writeLabelContent(
+      'e1',
+      '<rich-text v="1"><p>Buy oat milk</p></rich-text>',
+      null,
+    )
+    const u2 = source.setBlockFields('e1', JSON.stringify({ checked: false }))
+    for (const update of [u1, u2]) {
       socketOf(viewed, 'stream').handlers.onUpdate?.(update, null)
     }
     expect(rows()[0]).toEqual({
       id: 'e1',
-      label: '<p>Buy oat milk</p>',
+      label: 'Buy oat milk',
       done: false,
       loaded: true,
     })
@@ -217,15 +203,11 @@ function openView() {
   const source = sourcePage()
   const release = retainViewSource(viewed)
   const stream = socketOf(viewed, 'stream')
-  stream.handlers.onInitial?.(Y.encodeStateAsUpdate(source))
+  stream.handlers.onInitial?.(source.encodeState())
 
-  const change = (make: (roots: ReturnType<typeof pageBlockRoots>) => void) => {
-    const updates: Uint8Array[] = []
-    const record = (update: Uint8Array) => updates.push(update)
-    source.on('update', record)
-    source.transact(() => make(pageBlockRoots(source)))
-    source.off('update', record)
-    for (const update of updates) stream.handlers.onUpdate?.(update, null)
+  const change = (make: (doc: WasmCrdtDocument) => Uint8Array) => {
+    const update = make(source)
+    stream.handlers.onUpdate?.(update, null)
   }
   const rows = () =>
     blockChecklistItems(view).map((item) => ({
@@ -244,17 +226,19 @@ describe('a view of a checklist is a pointer to it', () => {
     const { view, change, rows, streams, stream, release } = openView()
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
 
-    change((roots) =>
-      addPageBlocks(roots, [
-        {
-          block: { id: 'e3', type: 'entry', label: '<p>Call Ana</p>' },
-          parent: 'list',
-          before: 'e2',
-        },
-      ]),
+    change((doc) =>
+      doc.addBlocks(
+        JSON.stringify([
+          {
+            block: { id: 'e3', type: 'entry', label: 'Call Ana' },
+            parent: 'list',
+            before: 'e2',
+          },
+        ]),
+      ),
     )
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e3', 'e2'])
-    expect(rows()[1]).toEqual({ id: 'e3', label: '<p>Call Ana</p>' })
+    expect(rows()[1]).toEqual({ id: 'e3', label: 'Call Ana' })
     expect(blockChecklistForSection(view)?.entries?.view).toBe(true)
     expect(streams()).toEqual([stream])
     release()
@@ -263,7 +247,7 @@ describe('a view of a checklist is a pointer to it', () => {
     const { change, rows, streams, stream, release } = openView()
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
 
-    change((roots) => removePageBlock(roots, 'e1'))
+    change((doc) => doc.removeBlock('e1'))
     expect(rows().map(({ id }) => id)).toEqual(['e2'])
     expect(streams()).toEqual([stream])
     release()
@@ -272,12 +256,9 @@ describe('a view of a checklist is a pointer to it', () => {
     const { change, rows, streams, stream, release } = openView()
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
 
-    change((roots) => {
-      roots.order.delete(roots.order.toArray().indexOf('e1'), 1)
-      roots.order.push(['e1'])
-    })
+    change((doc) => doc.moveBlock('e1', null))
     expect(rows().map(({ id }) => id)).toEqual(['e2', 'e1'])
-    expect(rows()[1]).toEqual({ id: 'e1', label: '<p>Buy milk</p>' })
+    expect(rows()[1]).toEqual({ id: 'e1', label: 'Buy milk' })
     expect(streams()).toEqual([stream])
     release()
   })
@@ -293,7 +274,7 @@ describe('a view of a checklist is a pointer to it', () => {
     expect(rows()).toHaveLength(2)
     expect(target().status).toBe('ready')
 
-    change((roots) => removePageBlock(roots, 'list'))
+    change((doc) => doc.removeBlock('list'))
     expect(rows()).toEqual([])
     expect(blockChecklistForSection(view)).toBeNull()
     expect(target()).toEqual({

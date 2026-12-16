@@ -27,7 +27,7 @@ fn label_named<T: ReadTxn>(txn: &T, node: yrs::Out) -> Option<(String, yrs::XmlE
         _ => None,
     }
 }
-pub(crate) fn label_element<T: ReadTxn>(txn: &T, id: &str) -> Option<yrs::XmlElementRef> {
+pub fn label_element<T: ReadTxn>(txn: &T, id: &str) -> Option<yrs::XmlElementRef> {
     let root = txn.get_xml_fragment(LABELS_ROOT)?;
     rich_text_bridge::children_of(&root, txn)
         .into_iter()
@@ -37,10 +37,7 @@ pub(crate) fn label_element<T: ReadTxn>(txn: &T, id: &str) -> Option<yrs::XmlEle
                 .map(|(_, label)| label)
         })
 }
-pub(crate) fn label_doc<T: ReadTxn>(
-    txn: &T,
-    label: &yrs::XmlElementRef,
-) -> Option<yrs::XmlElementRef> {
+pub fn label_doc<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> Option<yrs::XmlElementRef> {
     rich_text_bridge::children_of(AsRef::<yrs::XmlFragmentRef>::as_ref(label), txn)
         .into_iter()
         .find_map(|node| match node {
@@ -60,7 +57,7 @@ pub(crate) fn label_plain_text<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) 
         })
         .map_or_else(String::new, |nodes| planrs_richtext::plain_text(&nodes))
 }
-pub(crate) fn ensure_label_doc(txn: &mut yrs::TransactionMut<'_>, id: &str) -> yrs::XmlElementRef {
+pub fn ensure_label_doc(txn: &mut yrs::TransactionMut<'_>, id: &str) -> yrs::XmlElementRef {
     use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
     if let Some(label) = label_element(&*txn, id) {
         if let Some(doc) = label_doc(&*txn, &label) {
@@ -112,6 +109,23 @@ pub(crate) fn write_label(
             rich_text_bridge::write_tree(txn, &rich_text_bridge::Unit::element(&doc), tree)
         }
     }
+}
+pub fn write_label_content(
+    txn: &mut yrs::TransactionMut<'_>,
+    id: &str,
+    rich_text: Option<&str>,
+    plain: Option<&str>,
+) -> Result<(), CrdtError> {
+    let err = || CrdtError::InvalidSnapshot("an entry's label could not be written".into());
+    if let Some(raw) = rich_text {
+        let parsed = parsed_label(raw)?;
+        return write_label(txn, id, &parsed).map_err(|_| err());
+    }
+    if let Some(text) = plain {
+        return write_label_plain(txn, id, text).map_err(|_| err());
+    }
+    let _ = ensure_label_doc(txn, id);
+    Ok(())
 }
 pub(crate) fn label_xml<T: ReadTxn>(txn: &T, id: &str) -> Option<String> {
     let label = label_element(txn, id)?;

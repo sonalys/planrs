@@ -106,7 +106,6 @@ const PREBUNDLED_DEPENDENCIES = [
   '@tiptap/extension-bubble-menu',
   '@tiptap/extension-code',
   '@tiptap/extension-code-block',
-  '@tiptap/extension-collaboration',
   '@tiptap/extension-document',
   '@tiptap/extension-hard-break',
   '@tiptap/extension-heading',
@@ -125,11 +124,7 @@ const PREBUNDLED_DEPENDENCIES = [
   '@tiptap/pm/state',
   '@tiptap/pm/view',
   '@tiptap/starter-kit',
-  '@tiptap/y-tiptap',
   'emoji-picker-element/picker',
-  'y-protocols/awareness',
-  'y-prosemirror',
-  'yjs',
 ]
 
 function agentOtelProxy(otelUrl: string): Plugin {
@@ -297,11 +292,6 @@ export default defineConfig(({ command }) => {
                 name: 'vendor-svelte',
                 test: /[\\/]node_modules[\\/]svelte[\\/]/,
                 priority: 30,
-              },
-              {
-                name: 'vendor-collab',
-                test: /[\\/]node_modules[\\/](yjs|y-protocols|lib0)[\\/]/,
-                priority: 28,
               },
               {
                 name: 'vendor-emoji',

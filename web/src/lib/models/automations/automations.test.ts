@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
 import {
   analyzeAutomation,
   automationFunctions,
@@ -58,7 +57,6 @@ import {
   variableDescription,
   variableKey,
 } from './automations'
-import { removeEntryLabels } from '@/lib/collab/entryLabels.svelte'
 
 beforeAll(async () => {
   await initWasm()
@@ -792,25 +790,13 @@ describe('automations in the core', () => {
     expect(parseAutomationRuns(reader.takeAutomationRuns())).toEqual([])
     expect(JSON.parse(reader.takeLocalChanges())).toEqual({})
     expect(ticked.length).toBeGreaterThan(2)
-    const editor = new Y.Doc()
-    Y.applyUpdate(editor, page.encodeState())
-    let removal: Uint8Array = new Uint8Array()
-    editor.on('update', (update: Uint8Array) => {
-      removal = update
-    })
-    editor.transact(() => {
-      const order = editor.getArray<string>('list:display-order')
-      order.delete(order.toArray().indexOf('e2'), 1)
-      editor.getMap('map:blocks').delete('e2')
-      editor.getMap('map:parents').delete('e2')
-      for (const field of ['checked', 'indent'])
-        editor.getMap('map:fields').delete(`e2|${field}`)
-      removeEntryLabels(editor, new Set(['e2']))
-    })
     const twin = new WasmCrdtDocument()
     twin.applyUpdate(page.encodeState())
 
-    const written = page.mergeLocalUpdate(removal)
+    const written = page.applyEditorBlockOps(
+      JSON.stringify([{ op: 'removeTrees', ids: ['e2'] }]),
+      true,
+    )
     expect(written.length).toBeGreaterThan(2)
     expect(
       parseAutomationRuns(page.takeAutomationRuns()).map(
@@ -836,7 +822,7 @@ describe('automations in the core', () => {
       },
     })
 
-    twin.mergeTrustedUpdate(removal)
+    twin.mergeTrustedUpdate(written)
     expect(parseAutomationRuns(twin.takeAutomationRuns())).toEqual([])
     expect(JSON.parse(twin.takeLocalChanges())).toEqual({})
   })

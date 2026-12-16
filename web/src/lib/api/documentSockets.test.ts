@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import {
   sentCommands,
   serverFrameEvent,
@@ -102,15 +101,14 @@ function authorOf(update: Uint8Array): {
   from: number
   to: number
 } {
-  const meta = Y.parseUpdateMeta(update)
-  const clients = [...meta.to.keys()]
-  expect(clients).toHaveLength(1)
-  const client = clients[0] ?? -1
-  expect(updateId(update).split(':')[0]).toBe(String(client))
+  const parts = updateId(update).split(',')
+  expect(parts).toHaveLength(1)
+  const match = /^(\d+):(\d+)-(\d+)$/.exec(parts[0] ?? '')
+  expect(match).not.toBeNull()
   return {
-    client,
-    from: meta.from.get(client) ?? 0,
-    to: meta.to.get(client) ?? 0,
+    client: Number(match?.[1] ?? -1),
+    from: Number(match?.[2] ?? 0),
+    to: Number(match?.[3] ?? 0),
   }
 }
 

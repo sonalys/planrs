@@ -1,23 +1,26 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import * as Y from 'yjs'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
-import { initWasm, updateId, WasmCrdtDocument } from './wasm'
+import {
+  initWasm,
+  mergeUpdatesWasm,
+  updateId,
+  WasmCrdtDocument,
+} from './wasm'
 
-function yjsId(update: Uint8Array): string {
-  const { from, to } = Y.parseUpdateMeta(update)
-  return [...from.keys()]
-    .toSorted((left, right) => left - right)
-    .map((client) => `${client}:${from.get(client)}-${to.get(client)}`)
-    .join(',')
-}
-
-function yjsUpdate(doc: Y.Doc, change: () => void): Uint8Array {
-  const updates: Uint8Array[] = []
-  const collect = (update: Uint8Array) => updates.push(update)
-  doc.on('update', collect)
-  change()
-  doc.off('update', collect)
-  return Y.mergeUpdates(updates)
+function parseRanges(id: string): Array<{
+  client: number
+  from: number
+  to: number
+}> {
+  return id.split(',').map((part) => {
+    const match = /^(\d+):(\d+)-(\d+)$/.exec(part)
+    if (!match) throw new Error(`unexpected updateId: ${id}`)
+    return {
+      client: Number(match[1]),
+      from: Number(match[2]),
+      to: Number(match[3]),
+    }
+  })
 }
 
 describe('update ids', () => {
@@ -25,48 +28,64 @@ describe('update ids', () => {
     await initWasm()
   })
 
-  function bodyText(doc: Y.Doc): Y.XmlText {
-    const fragment = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    const existing = fragment.get(0)
-    if (existing instanceof Y.XmlText) return existing
-    const text = new Y.XmlText()
-    fragment.insert(0, [text])
-    return text
-  }
+  it('produces sorted client clock ranges for single, multi-client, merged, and gapped updates', () => {
+    const left = new WasmCrdtDocument()
+    const right = new WasmCrdtDocument()
+    const leftBridge = left.createEditorBridge(
+      richTextRoot(PAGE_BODY_ROOT),
+      false,
+    )
+    const typed = leftBridge.replaceChildren(
+      [],
+      0,
+      0,
+      JSON.stringify([
+        { type: 'paragraph', content: [{ type: 'text', text: 'hello' }] },
+      ]),
+    )
+    left.commitLocalBridgeEdit()
+    const edited = leftBridge.editText([0, 0], 5, 0, ' world', '{}', '[]')
+    left.commitLocalBridgeEdit()
+    const more = mergeUpdatesWasm([edited, left.setProperty('k', '1')])
+    right.applyUpdate(mergeUpdatesWasm([typed, more]))
+    const other = right.setPageBlocks(
+      JSON.stringify([{ id: 'b1', type: 'text', value: '1' }]),
+    )
+    const merged = mergeUpdatesWasm([typed, more, other])
+    const later = leftBridge.editText([0, 0], 0, 0, '!', '{}', '[]')
+    const gapped = mergeUpdatesWasm([typed, other, later])
 
-  it('match the ranges Yjs reads from updates Yjs made', () => {
-    const left = new Y.Doc()
-    left.clientID = 4_000_000_001
-    const right = new Y.Doc()
-    right.clientID = 17
-    const typed = yjsUpdate(left, () => bodyText(left).insert(0, 'hello'))
-    const more = yjsUpdate(left, () => {
-      bodyText(left).insert(5, ' world')
-      left.getMap('map:properties').set('k', 1)
+    const [typedRange] = parseRanges(updateId(typed))
+    const [moreRange] = parseRanges(updateId(more))
+    const [otherRange] = parseRanges(updateId(other))
+    expect(typedRange?.client).toBe(left.clientID)
+    expect(typedRange?.from).toBe(0)
+    expect(moreRange?.client).toBe(left.clientID)
+    expect(moreRange?.from).toBe(typedRange?.to)
+    expect(otherRange?.client).toBe(right.clientID)
+
+    const mergedRanges = parseRanges(updateId(merged))
+    expect(mergedRanges).toHaveLength(2)
+    expect(mergedRanges[0]?.client).toBeLessThan(mergedRanges[1]?.client ?? 0)
+    expect(mergedRanges.find((r) => r.client === left.clientID)).toEqual({
+      client: left.clientID,
+      from: 0,
+      to: moreRange?.to,
     })
-    Y.applyUpdate(right, Y.mergeUpdates([typed, more]))
-    const other = yjsUpdate(right, () =>
-      right.getArray('list:display-order').insert(0, ['1', '2', '3']),
+    expect(mergedRanges.find((r) => r.client === right.clientID)).toEqual(
+      otherRange,
     )
-    const merged = Y.mergeUpdates([typed, more, other])
-    const gapped = Y.mergeUpdates([
-      typed,
-      other,
-      yjsUpdate(left, () => {
-        bodyText(left).insert(0, '!')
-      }),
-    ])
 
-    for (const update of [typed, more, other, merged, gapped]) {
-      expect(updateId(update)).toBe(yjsId(update))
-    }
-    expect(updateId(typed)).toBe('4000000001:0-6')
-    expect(updateId(merged)).toBe(
-      `17:0-3,4000000001:0-${yjsId(more).split('-')[1]}`,
-    )
+    const gappedRanges = parseRanges(updateId(gapped))
+    expect(gappedRanges).toHaveLength(2)
+    expect(gappedRanges[0]?.client).toBeLessThan(gappedRanges[1]?.client ?? 0)
+
+    leftBridge.free()
+    left.free()
+    right.free()
   })
 
-  it('match the ranges Yjs reads from updates the shared core made', () => {
+  it('produces consistent ranges for updates from WasmCrdtDocument and merged state', () => {
     const document = new WasmCrdtDocument()
     const updates = [
       document.setProperty('title', JSON.stringify('A')),
@@ -75,24 +94,42 @@ describe('update ids', () => {
       ),
       document.setProperty('title', JSON.stringify('B')),
     ]
+    let cursor = 0
     for (const update of updates) {
-      expect(updateId(update)).toBe(yjsId(update))
-      expect(updateId(update)).toMatch(/^\d+:\d+-\d+$/)
+      const id = updateId(update)
+      expect(id).toMatch(/^\d+:\d+-\d+$/)
+      const [range] = parseRanges(id)
+      expect(range?.client).toBe(document.clientID)
+      expect(range?.from).toBe(cursor)
+      expect(range?.to).toBeGreaterThan(cursor)
+      cursor = range?.to ?? cursor
     }
-    const merged = Y.mergeUpdates(updates)
-    expect(updateId(merged)).toBe(yjsId(merged))
-    expect(updateId(document.encodeState())).toBe(yjsId(document.encodeState()))
+    const merged = mergeUpdatesWasm(updates)
+    expect(updateId(merged)).toBe(`${document.clientID}:0-${cursor}`)
+    expect(updateId(document.encodeState())).toBe(
+      `${document.clientID}:0-${cursor}`,
+    )
+    document.free()
   })
 
   it('name an update that only deletes by the hash of its bytes', () => {
-    const doc = new Y.Doc()
-    yjsUpdate(doc, () => bodyText(doc).insert(0, 'hello'))
-    const deleted = yjsUpdate(doc, () => bodyText(doc).delete(1, 2))
-    expect(Y.parseUpdateMeta(deleted).from.size).toBe(0)
+    const doc = new WasmCrdtDocument()
+    const bridge = doc.createEditorBridge(richTextRoot(PAGE_BODY_ROOT), false)
+    bridge.replaceChildren(
+      [],
+      0,
+      0,
+      JSON.stringify([
+        { type: 'paragraph', content: [{ type: 'text', text: 'hello' }] },
+      ]),
+    )
+    const deleted = bridge.editText([0, 0], 1, 2, '', '{}', '[]')
 
     const id = updateId(deleted)
     expect(id).toMatch(/^h:[0-9a-f]{16}$/)
     expect(updateId(deleted)).toBe(id)
     expect(updateId(new Uint8Array(deleted))).toBe(id)
+    bridge.free()
+    doc.free()
   })
 })

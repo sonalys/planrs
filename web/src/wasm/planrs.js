@@ -300,6 +300,23 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
+     * @param {string} ops_json
+     * @param {boolean} as_editor_origin
+     * @returns {Uint8Array}
+     */
+    applyEditorBlockOps(ops_json, as_editor_origin) {
+        const val2 = +as_editor_origin;
+        const ptr0 = passStringToWasm0(ops_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_applyEditorBlockOps(this.__wbg_ptr, ptr0, len0, val2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
+    /**
      * @param {Uint8Array | number[]} update
      */
     applyUpdate(update) {
@@ -497,6 +514,31 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * @param {string} section_key
+     * @param {string} token
+     * @returns {Uint8Array}
+     */
+    claimSeedToken(section_key, token) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(section_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(token, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_claimSeedToken(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
+    /**
      * @returns {Uint8Array}
      */
     clearAutomationTraces() {
@@ -507,6 +549,13 @@ export class WasmCrdtDocument {
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    get clientID() {
+        const ret = wasm.wasmcrdtdocument_clientID(this.__wbg_ptr);
+        return ret;
     }
     /**
      * @returns {string}
@@ -530,17 +579,50 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * @returns {Uint8Array}
+     */
+    commitLocalBridgeEdit() {
+        const ret = wasm.wasmcrdtdocument_commitLocalBridgeEdit(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @param {string} root_name
+     * @param {boolean | null} [include_page_blocks]
      * @returns {WasmEditorBridge}
      */
-    createEditorBridge(root_name) {
+    createEditorBridge(root_name, include_page_blocks) {
         const ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.wasmcrdtdocument_createEditorBridge(this.__wbg_ptr, ptr0, len0);
+        const ret = wasm.wasmcrdtdocument_createEditorBridge(this.__wbg_ptr, ptr0, len0, isLikeNone(include_page_blocks) ? 0xFFFFFF : include_page_blocks ? 1 : 0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         return WasmEditorBridge.__wrap(ret[0]);
+    }
+    /**
+     * @param {string} label_id
+     * @returns {WasmEditorBridge}
+     */
+    createLabelBridge(label_id) {
+        const ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_createLabelBridge(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return WasmEditorBridge.__wrap(ret[0]);
+    }
+    /**
+     * @returns {WasmLabelsWatcher}
+     */
+    createLabelsWatcher() {
+        const ret = wasm.wasmcrdtdocument_createLabelsWatcher(this.__wbg_ptr);
+        return WasmLabelsWatcher.__wrap(ret);
     }
     /**
      * @param {string} page_id
@@ -580,6 +662,40 @@ export class WasmCrdtDocument {
         const ret = wasm.wasmcrdtdocument_declarePage(this.__wbg_ptr, ptr0, len0);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {string} label_id
+     * @param {Uint8Array | number[]} encoded
+     * @returns {string}
+     */
+    decodeLabelRelativePosition(label_id, encoded) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passArray8ToWasm0(encoded, wasm.__wbindgen_malloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.wasmcrdtdocument_decodeLabelRelativePosition(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
         }
     }
     /**
@@ -632,6 +748,35 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * @param {string} label_id
+     * @param {Uint32Array | number[]} path
+     * @param {number} offset_utf16
+     * @param {number} assoc
+     * @returns {Uint8Array}
+     */
+    encodeLabelRelativePosition(label_id, path, offset_utf16, assoc) {
+        const val3 = +offset_utf16;
+        const val4 = +assoc;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray32ToWasm0(path, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_encodeLabelRelativePosition(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v5;
+    }
+    /**
      * @returns {Uint8Array}
      */
     encodeState() {
@@ -639,6 +784,21 @@ export class WasmCrdtDocument {
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
+    }
+    /**
+     * @param {string} label_id
+     * @returns {Uint8Array}
+     */
+    ensureLabel(label_id) {
+        const ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_ensureLabel(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v2;
     }
     /**
      * @param {string} trigger_key_json
@@ -744,6 +904,16 @@ export class WasmCrdtDocument {
         return ret !== 0;
     }
     /**
+     * @param {string} label_id
+     * @returns {boolean}
+     */
+    hasLabel(label_id) {
+        const ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_hasLabel(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * @param {number} index
      * @param {string} value_json
      * @returns {Uint8Array}
@@ -759,6 +929,64 @@ export class WasmCrdtDocument {
         var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v3;
+    }
+    /**
+     * @param {string} section_key
+     * @returns {boolean}
+     */
+    isSectionSeeded(section_key) {
+        const ptr0 = passStringToWasm0(section_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_isSectionSeeded(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+     * @param {string} label_id
+     * @returns {string}
+     */
+    labelPmDocJson(label_id) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmcrdtdocument_labelPmDocJson(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * @param {string} label_id
+     * @returns {string}
+     */
+    labelRawXmlTreeJson(label_id) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmcrdtdocument_labelRawXmlTreeJson(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
     }
     /**
      * @param {string} id
@@ -1354,6 +1582,125 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
+     * @param {string} root_name
+     * @returns {boolean}
+     */
+    rootHasContent(root_name) {
+        const ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_rootHasContent(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+     * @param {string} root_name
+     * @returns {boolean}
+     */
+    rootHasText(root_name) {
+        const ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_rootHasText(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+     * @param {string} root_name
+     * @returns {string}
+     */
+    rootPmDocJson(root_name) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmcrdtdocument_rootPmDocJson(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * @param {string} root_name
+     * @returns {string}
+     */
+    rootRawXmlTreeJson(root_name) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmcrdtdocument_rootRawXmlTreeJson(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * @param {string} root_name
+     * @param {string} section_key
+     * @param {string} doc_json
+     * @param {boolean} flow
+     * @returns {Uint8Array}
+     */
+    seedRootIfEmpty(root_name, section_key, doc_json, flow) {
+        const val4 = +flow;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(section_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(doc_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_seedRootIfEmpty(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v5;
+    }
+    /**
+     * @param {string} section_key
+     * @param {string} token
+     * @returns {boolean}
+     */
+    seedTokenMatches(section_key, token) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(section_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(token, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_seedTokenMatches(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        return ret !== 0;
+    }
+    /**
      * @param {string | null} [actor_id]
      */
     setActorId(actor_id) {
@@ -1680,6 +2027,23 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
+     * @param {string} section_key
+     * @param {boolean} value
+     * @returns {Uint8Array}
+     */
+    setSectionSeeded(section_key, value) {
+        const val2 = +value;
+        const ptr0 = passStringToWasm0(section_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_setSectionSeeded(this.__wbg_ptr, ptr0, len0, val2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
+    /**
      * @param {string} section
      * @param {string} value_json
      * @returns {Uint8Array}
@@ -1775,6 +2139,13 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * @returns {boolean}
+     */
+    takeStructureChanged() {
+        const ret = wasm.wasmcrdtdocument_takeStructureChanged(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     triggerCapableBlocksJson() {
@@ -1827,6 +2198,85 @@ export class WasmCrdtDocument {
             throw takeFromExternrefTable0(ret[0]);
         }
     }
+    /**
+     * @param {string} label_id
+     * @param {string | null} [rich_text]
+     * @param {string | null} [plain]
+     * @returns {Uint8Array}
+     */
+    writeLabelContent(label_id, rich_text, plain) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(rich_text) ? 0 : passStringToWasm0(rich_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = isLikeNone(plain) ? 0 : passStringToWasm0(plain, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_writeLabelContent(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v4;
+    }
+    /**
+     * @param {string} label_id
+     * @param {string} doc_json
+     * @returns {Uint8Array}
+     */
+    writeLabelPmDocJson(label_id, doc_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(label_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(doc_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_writeLabelPmDocJson(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
+    /**
+     * @param {string} root_name
+     * @param {string} doc_json
+     * @returns {Uint8Array}
+     */
+    writeRootPmDocJson(root_name, doc_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(doc_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_writeRootPmDocJson(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
 }
 if (Symbol.dispose) WasmCrdtDocument.prototype[Symbol.dispose] = WasmCrdtDocument.prototype.free;
 
@@ -1846,6 +2296,21 @@ export class WasmEditorBridge {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_wasmeditorbridge_free(ptr, 0);
+    }
+    /**
+     * @param {string} ops_json
+     * @returns {Uint8Array}
+     */
+    applyLocalBatchNoHistory(ops_json) {
+        const ptr0 = passStringToWasm0(ops_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmeditorbridge_applyLocalBatchNoHistory(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v2;
     }
     /**
      * @param {string} ops_json
@@ -1898,6 +2363,13 @@ export class WasmEditorBridge {
      */
     canUndo() {
         const ret = wasm.wasmeditorbridge_canUndo(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    clearRedo() {
+        const ret = wasm.wasmeditorbridge_clearRedo(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
@@ -2053,6 +2525,20 @@ export class WasmEditorBridge {
         return WasmEditorBridge.__wrap(ret[0]);
     }
     /**
+     * @returns {boolean}
+     */
+    hasContent() {
+        const ret = wasm.wasmeditorbridge_hasContent(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    isRemoved() {
+        const ret = wasm.wasmeditorbridge_isRemoved(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @param {Uint32Array | number[]} parent_path
      * @param {number} first_child_idx
      * @returns {Uint8Array}
@@ -2079,6 +2565,34 @@ export class WasmEditorBridge {
         this.__wbg_ptr = ret;
         WasmEditorBridgeFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * @returns {string}
+     */
+    rawXmlTreeJson() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmeditorbridge_rawXmlTreeJson(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    redoDepth() {
+        const ret = wasm.wasmeditorbridge_redoDepth(this.__wbg_ptr);
+        return ret >>> 0;
     }
     /**
      * @returns {WasmEditorUndoResult}
@@ -2244,6 +2758,13 @@ export class WasmEditorBridge {
         }
     }
     /**
+     * @returns {number}
+     */
+    undoDepth() {
+        const ret = wasm.wasmeditorbridge_undoDepth(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @returns {WasmEditorUndoResult}
      */
     undo() {
@@ -2306,6 +2827,47 @@ export class WasmEditorUndoResult {
     }
 }
 if (Symbol.dispose) WasmEditorUndoResult.prototype[Symbol.dispose] = WasmEditorUndoResult.prototype.free;
+
+export class WasmLabelsWatcher {
+    static __wrap(ptr) {
+        const obj = Object.create(WasmLabelsWatcher.prototype);
+        obj.__wbg_ptr = ptr;
+        WasmLabelsWatcherFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WasmLabelsWatcherFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_wasmlabelswatcher_free(ptr, 0);
+    }
+    /**
+     * @returns {string}
+     */
+    takeChangedJson() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmlabelswatcher_takeChangedJson(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) WasmLabelsWatcher.prototype[Symbol.dispose] = WasmLabelsWatcher.prototype.free;
 
 export class WasmYrsDoc {
     static __wrap(ptr) {
@@ -2378,6 +2940,35 @@ export class WasmYrsDoc {
         this.__wbg_ptr = ret;
         WasmYrsDocFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * @param {string} root_name
+     * @param {string} key
+     * @param {string} value_json
+     * @returns {Uint8Array}
+     */
+    setMapJson(root_name, key, value_json) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(root_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmyrsdoc_setMapJson(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v4;
     }
 }
 if (Symbol.dispose) WasmYrsDoc.prototype[Symbol.dispose] = WasmYrsDoc.prototype.free;
@@ -4019,6 +4610,9 @@ const WasmEditorBridgeFinalization = (typeof FinalizationRegistry === 'undefined
 const WasmEditorUndoResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmeditorundoresult_free(ptr, 1));
+const WasmLabelsWatcherFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_wasmlabelswatcher_free(ptr, 1));
 const WasmYrsDocFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmyrsdoc_free(ptr, 1));

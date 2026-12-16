@@ -1,6 +1,26 @@
 import type { Attrs, MarkType, NodeType, Schema } from '@tiptap/pm/model'
-import * as Y from 'yjs'
 import { strictAttributes } from './formatConstraints'
+
+export interface RawTextDelta {
+  isString: boolean
+  text?: string
+  attrs?: Record<string, unknown>
+}
+
+export type RawXmlNode =
+  | {
+      kind: 'element'
+      tag: string
+      attrs: Record<string, unknown>
+      children: RawXmlNode[]
+    }
+  | {
+      kind: 'text'
+      deltas: RawTextDelta[]
+    }
+  | {
+      kind: 'unknown'
+    }
 
 const HASHED_MARK = /(.*)(--[a-zA-Z0-9+/=]{8})$/
 
@@ -40,13 +60,10 @@ function valueMisfit(
   return null
 }
 
-function textMisfit(text: Y.XmlText, schema: Schema): string | null {
-  for (const delta of text.toDelta() as {
-    insert: unknown
-    attributes?: Record<string, unknown>
-  }[]) {
-    if (typeof delta.insert !== 'string') return 'an embed in text'
-    for (const [attribute, value] of Object.entries(delta.attributes ?? {})) {
+function textMisfit(deltas: readonly RawTextDelta[], schema: Schema): string | null {
+  for (const delta of deltas) {
+    if (!delta.isString) return 'an embed in text'
+    for (const [attribute, value] of Object.entries(delta.attrs ?? {})) {
       const name = markName(attribute)
       const type = schema.marks[name]
       if (!type) return `unknown mark "${name}"`
@@ -61,43 +78,120 @@ function textMisfit(text: Y.XmlText, schema: Schema): string | null {
   return null
 }
 
-function elementMisfit(element: Y.XmlElement, schema: Schema): string | null {
-  const type = schema.nodes[element.nodeName]
-  if (!type) return `unknown node "${element.nodeName}"`
-  const attributes = element.getAttributes()
-  const extra = unknownAttribute(attributes, type.spec.attrs)
-  if (extra) return `unknown attribute "${extra}" on "${element.nodeName}"`
-  const value = valueMisfit(type, attributes, `"${element.nodeName}"`)
+function elementMisfit(
+  element: Extract<RawXmlNode, { kind: 'element' }>,
+  schema: Schema,
+): string | null {
+  const type = schema.nodes[element.tag]
+  if (!type) return `unknown node "${element.tag}"`
+  const extra = unknownAttribute(element.attrs, type.spec.attrs)
+  if (extra) return `unknown attribute "${extra}" on "${element.tag}"`
+  const value = valueMisfit(type, element.attrs, `"${element.tag}"`)
   if (value) return value
-  for (const child of element.toArray()) {
+  for (const child of element.children) {
     const misfit =
-      child instanceof Y.XmlElement
+      child.kind === 'element'
         ? elementMisfit(child, schema)
-        : child instanceof Y.XmlText
-          ? textMisfit(child, schema)
-          : `unknown content in "${element.nodeName}"`
+        : child.kind === 'text'
+          ? textMisfit(child.deltas, schema)
+          : `unknown content in "${element.tag}"`
     if (misfit) return misfit
   }
   return null
 }
 
-export function richTextMisfit(
-  type: Y.XmlFragment | Y.XmlText,
-  schema: Schema,
-): string | null {
-  if (type instanceof Y.XmlText) return textMisfit(type, schema)
-  if (type instanceof Y.XmlElement) return elementMisfit(type, schema)
-  return richTextContentMisfit(type, schema)
+export function rawXmlTreeFromJson(raw: string): RawXmlNode[] | null {
+  if (!raw || raw === 'null') return null
+  const parsed = JSON.parse(raw) as unknown
+  return Array.isArray(parsed) ? (parsed as RawXmlNode[]) : null
 }
 
 export function richTextContentMisfit(
-  unit: Y.XmlFragment,
+  nodes: readonly RawXmlNode[],
   schema: Schema,
 ): string | null {
-  for (const child of unit.toArray()) {
-    if (!(child instanceof Y.XmlElement)) return 'content outside a block'
+  for (const child of nodes) {
+    if (child.kind !== 'element') return 'content outside a block'
     const misfit = elementMisfit(child, schema)
     if (misfit) return misfit
   }
   return null
+}
+
+function knownAttrs(
+  stored: Record<string, unknown>,
+  spec: Record<string, { default?: unknown }> | undefined,
+): Record<string, unknown> {
+  if (!spec) return {}
+  const result: Record<string, unknown> = {}
+  for (const [name, attrSpec] of Object.entries(spec)) {
+    if (Object.hasOwn(stored, name)) result[name] = stored[name]
+    else if ('default' in attrSpec) result[name] = attrSpec.default
+  }
+  return result
+}
+
+function lenientChildrenFromRawXml(
+  nodes: readonly RawXmlNode[],
+  schema: Schema,
+): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = []
+  for (const child of nodes) {
+    if (child.kind === 'text') {
+      for (const delta of child.deltas) {
+        if (!delta.isString || !delta.text) continue
+        const marks: Array<{ type: string; attrs?: Record<string, unknown> }> =
+          []
+        for (const [attribute, value] of Object.entries(delta.attrs ?? {})) {
+          const name = markName(attribute)
+          const markType = schema.marks[name]
+          if (!markType) continue
+          const attrs = knownAttrs(
+            value && typeof value === 'object'
+              ? (value as Record<string, unknown>)
+              : {},
+            markType.spec.attrs,
+          )
+          marks.push(
+            Object.keys(attrs).length > 0
+              ? { type: name, attrs }
+              : { type: name },
+          )
+        }
+        out.push(
+          marks.length > 0
+            ? { type: 'text', text: delta.text, marks }
+            : { type: 'text', text: delta.text },
+        )
+      }
+      continue
+    }
+    if (child.kind !== 'element') continue
+    const nodeType = schema.nodes[child.tag]
+    if (!nodeType) continue
+    const attrs = knownAttrs(child.attrs, nodeType.spec.attrs)
+    const content = lenientChildrenFromRawXml(child.children, schema)
+    const node: Record<string, unknown> = { type: child.tag }
+    if (Object.keys(attrs).length > 0) node.attrs = attrs
+    if (content.length > 0) node.content = content
+    out.push(node)
+  }
+  return out
+}
+
+export function lenientPmDocFromRawXml(
+  nodes: readonly RawXmlNode[],
+  schema: Schema,
+): Record<string, unknown> {
+  const content = lenientChildrenFromRawXml(nodes, schema)
+  if (content.length > 0) {
+    try {
+      return schema.nodeFromJSON({ type: 'doc', content }).toJSON() as Record<
+        string,
+        unknown
+      >
+    } catch {}
+  }
+  const empty = schema.topNodeType.createAndFill()
+  return (empty ? empty.toJSON() : { type: 'doc' }) as Record<string, unknown>
 }

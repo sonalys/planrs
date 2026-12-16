@@ -2,7 +2,7 @@ import { getSchema } from '@tiptap/core'
 import { DOMParser, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState, type Plugin, TextSelection } from '@tiptap/pm/state'
 import { sliceAt } from './richTextClipboard'
-import { ySyncPluginKey } from '@tiptap/y-tiptap'
+import { yrsEditorSyncPluginKey } from './yrsEditorBinding'
 import { describe, expect, it } from 'vitest'
 import {
   type FlowSectionInput,
@@ -244,7 +244,7 @@ describe('opaque section widgets', () => {
     expect(plugin?.spec.filterTransaction?.(local, state)).toBe(false)
     const remote = state.tr
       .delete(0, state.doc.firstChild?.nodeSize ?? 0)
-      .setMeta(ySyncPluginKey, { isChangeOrigin: true })
+      .setMeta(yrsEditorSyncPluginKey, { isRemote: true })
     expect(plugin?.spec.filterTransaction?.(remote, state)).toBe(true)
   })
 })

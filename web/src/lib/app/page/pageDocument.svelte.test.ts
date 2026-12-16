@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
-import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  initWasm,
+  WasmCrdtDocument,
+  WasmEditorBridge,
+} from '@/lib/api/wasm'
+import { emitCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import { newDocumentId } from '@/lib/models/ids'
 
 const pages = vi.hoisted(() => {
@@ -57,10 +61,22 @@ describe('sendPageUpdate', () => {
   it('sends the typing the editor still batches first', async () => {
     pages.state.initial = new WasmCrdtDocument().encodeState()
     await connectDocument(newDocumentId())
-    const doc = pageDocumentState.collabDoc
     const crdt = pageDocumentState.crdt
-    if (!doc || !crdt) throw new Error('the page was not opened')
-    doc.getText('typed').insert(0, 'hello')
+    if (!crdt) throw new Error('the page was not opened')
+    const bridge = crdt.createEditorBridge('text:body', false)
+    const typedUpdate = bridge.replaceChildren(
+      [],
+      0,
+      0,
+      JSON.stringify([
+        { type: 'paragraph', content: [{ type: 'text', text: 'hello' }] },
+      ]),
+    )
+    emitCrdtLocalUpdate(crdt, typedUpdate, {
+      origin: 'local',
+      fromBridge: true,
+    })
+    bridge.free()
     expect(pages.state.sent).toHaveLength(0)
 
     const update = crdt.setProperty('status', JSON.stringify('done'))
@@ -69,9 +85,14 @@ describe('sendPageUpdate', () => {
     expect(pages.state.sent).toHaveLength(2)
     const [typed, sent] = pages.state.sent
     expect([...(sent ?? [])]).toEqual([...update])
-    const received = new Y.Doc()
-    Y.applyUpdate(received, typed ?? new Uint8Array())
-    expect(received.getText('typed').toString()).toBe('hello')
+    const received = WasmEditorBridge.fromState(
+      typed ?? new Uint8Array(),
+      'text:body',
+    )
+    expect(JSON.parse(received.toPmDocJson())).toMatchObject({
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+    })
+    received.free()
   })
 })
 
@@ -91,15 +112,24 @@ describe('the members the page tags', () => {
     vi.useFakeTimers()
     pages.state.initial = new WasmCrdtDocument().encodeState()
     await connectDocument(newDocumentId())
-    const doc = pageDocumentState.collabDoc
     const crdt = pageDocumentState.crdt
-    if (!doc || !crdt) throw new Error('the page was not opened')
-    const body = doc.getXmlFragment('text:body')
-    const paragraph = new Y.XmlElement('p')
-    const mention = new Y.XmlElement('mention')
-    mention.setAttribute('user', 'ann')
-    paragraph.insert(0, [mention])
-    body.insert(0, [paragraph])
+    if (!crdt) throw new Error('the page was not opened')
+    const bridge = crdt.createEditorBridge('text:body', false)
+    const addedMention = bridge.replaceChildren(
+      [],
+      0,
+      0,
+      JSON.stringify([
+        {
+          type: 'paragraph',
+          content: [{ type: 'mention', attrs: { user: 'ann' } }],
+        },
+      ]),
+    )
+    emitCrdtLocalUpdate(crdt, addedMention, {
+      origin: 'local',
+      fromBridge: true,
+    })
     sendPageUpdate(
       crdt.setProperty(
         'owner',
@@ -114,7 +144,12 @@ describe('the members the page tags', () => {
     const sent = pages.state.sent.length
     vi.advanceTimersByTime(MENTION_RECONCILE_DELAY * 2)
     expect(pages.state.sent).toHaveLength(sent)
-    body.delete(0, 1)
+    const removedMention = bridge.replaceChildren([], 0, 1, '[]')
+    emitCrdtLocalUpdate(crdt, removedMention, {
+      origin: 'local',
+      fromBridge: true,
+    })
+    bridge.free()
     closeSelectedPage()
     expect(registered()).toEqual(['bob'])
   })

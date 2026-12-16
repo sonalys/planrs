@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
 import {
   sentCommands,
   sentUpdates,
@@ -43,7 +42,14 @@ import {
   setReplayEnabled,
   updateOutcome,
 } from './socket'
-import { initWasm, parseSnapshot, updateId, WasmCrdtDocument } from './wasm'
+import {
+  initWasm,
+  mergeUpdatesWasm,
+  parseSnapshot,
+  updateId,
+  WasmCrdtDocument,
+  WasmYrsDoc,
+} from './wasm'
 import { WorkspaceClient } from './workspaceSocket'
 
 class FakeWebSocket {
@@ -173,11 +179,11 @@ function clientOf(update: Uint8Array): string {
 }
 
 function acceptedOn(state: Uint8Array, update: Uint8Array): boolean {
-  const document = new Y.Doc()
-  Y.applyUpdate(document, state)
-  Y.applyUpdate(document, update)
-  const accepted = document.store.pendingStructs === null
-  document.destroy()
+  const document = new WasmYrsDoc()
+  document.applyUpdate(state)
+  document.applyUpdate(update)
+  const accepted = !document.hasMissingUpdates()
+  document.free()
   return accepted
 }
 
@@ -417,7 +423,7 @@ describe('replicas', () => {
 
     let refusedUpdate: Uint8Array = new Uint8Array()
     const B = await replica.write((doc) => {
-      refusedUpdate = Y.mergeUpdates([
+      refusedUpdate = mergeUpdatesWasm([
         doc.setProperty('local', '"B"'),
         ...(options.sameList
           ? [

@@ -3,7 +3,7 @@ import type {
   AwarenessBlockSelection,
   AwarenessSelectionPart,
 } from '@/lib/collab/awareness'
-import { entryLabels, labelDocElement } from '@/lib/collab/entryLabels.svelte'
+import { entryLabels } from '@/lib/collab/entryLabels.svelte'
 import { richTextToPlainText } from '@/lib/editor/richText'
 import type {
   ChecklistDraft,
@@ -421,10 +421,12 @@ export function createChecklistDomPool(
       return null
     }
     if (!collab) return null
-    const label = entryLabels(collab.doc).label(targetId)
-    const labelDoc = label ? labelDocElement(label) : null
-    if (!labelDoc) return null
-    return { contentEl, labelDoc, selectionKey }
+    if (!entryLabels(collab.doc).hasLabel(targetId)) return null
+    return {
+      contentEl,
+      labelRef: { doc: collab.doc, id: targetId },
+      selectionKey,
+    }
   }
 
   function handlesPassiveSelectionHolder(
@@ -455,7 +457,7 @@ export function createChecklistDomPool(
       if (!target) continue
       parts.push(
         ...serializePassiveLabelSelection(
-          target.labelDoc,
+          target.labelRef,
           target.contentEl,
           range,
           target.selectionKey,

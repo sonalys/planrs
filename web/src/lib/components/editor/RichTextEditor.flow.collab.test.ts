@@ -1,9 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { Snippet } from 'svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { Awareness } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
@@ -21,8 +21,10 @@ async function renderSeeded(
 }
 
 describe('RichTextEditor flow collaboration', () => {
+  beforeAll(() => initWasm())
+
   it('seeds one run fragment from the per-section values', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     await renderSeeded({
       value: '',
@@ -56,17 +58,18 @@ describe('RichTextEditor flow collaboration', () => {
       },
       { timeout: 2000 },
     )
-    const fragment = doc.getXmlFragment(
-      richTextRoot('flow:0190a000-0000-7000-8000-000000000101'),
-    )
-    expect(fragment.length).toBeGreaterThan(0)
     expect(
-      doc.getXmlFragment(richTextRoot('0190a000-0000-7000-8000-000000000101'))
-        .length,
-    ).toBe(0)
+      doc.rootHasContent(
+        richTextRoot('flow:0190a000-0000-7000-8000-000000000101'),
+      ),
+    ).toBe(true)
+    expect(
+      doc.rootHasContent(richTextRoot('0190a000-0000-7000-8000-000000000101')),
+    ).toBe(false)
+    doc.free()
   })
   it('keeps the seeded content when undo is pressed on a page just opened', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000111'
     await renderSeeded({
@@ -97,10 +100,11 @@ describe('RichTextEditor flow collaboration', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(editor).toHaveTextContent('Seeded text')
-    expect(doc.getXmlFragment(richTextRoot(section)).length).toBeGreaterThan(0)
+    expect(doc.rootHasContent(richTextRoot(section))).toBe(true)
+    doc.free()
   })
   it('seeds a page containing an opaque widget section', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = PAGE_BODY_ROOT
     await renderSeeded({
@@ -135,13 +139,12 @@ describe('RichTextEditor flow collaboration', () => {
       timeout: 2000,
     })
     await waitFor(() => {
-      expect(
-        doc.getXmlFragment(richTextRoot(section)).toString().toLowerCase(),
-      ).toContain('<widget')
+      expect(doc.rootPmDocJson(richTextRoot(section))).toContain('"type":"widget"')
     })
+    doc.free()
   })
   it('opens a page whose sections are stored, starting with a widget, without a selection warning', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const section = PAGE_BODY_ROOT
     const props = () => ({
       value: '',
@@ -172,10 +175,7 @@ describe('RichTextEditor flow collaboration', () => {
     })
     const seeded = await renderSeeded(props())
     await waitFor(
-      () =>
-        expect(
-          doc.getXmlFragment(richTextRoot(section)).length,
-        ).toBeGreaterThan(0),
+      () => expect(doc.rootHasContent(richTextRoot(section))).toBe(true),
       { timeout: 2000 },
     )
     seeded.unmount()
@@ -197,9 +197,10 @@ describe('RichTextEditor flow collaboration', () => {
     } finally {
       warn.mockRestore()
     }
+    doc.free()
   })
   it('keeps a native heading stored in a text section', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000103'
     await renderSeeded({
@@ -226,12 +227,24 @@ describe('RichTextEditor flow collaboration', () => {
         expect(editor.querySelector('h1')?.textContent).toBe('Stored heading'),
       { timeout: 2000 },
     )
-    expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
-      '<h level="1">Stored heading</h>',
-    )
+    const pm = JSON.parse(doc.rootPmDocJson(richTextRoot(section))) as {
+      content?: Array<{
+        content?: Array<{
+          type?: string
+          attrs?: { level?: number }
+          content?: Array<{ text?: string }>
+        }>
+      }>
+    }
+    expect(pm.content?.[0]?.content?.[0]).toMatchObject({
+      type: 'h',
+      attrs: { level: 1 },
+      content: [{ text: 'Stored heading' }],
+    })
+    doc.free()
   })
   it('writes an App-driven section insertion back into the run fragment', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000301'
     const base = [
@@ -280,14 +293,15 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor).toHaveTextContent('Added section')
-      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
+      expect(doc.rootPmDocJson(richTextRoot(section))).toContain(
         'Added section',
       )
     })
+    doc.free()
   })
 
   it('prunes a section the app removed without losing the caret', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000401'
     const keep = {
@@ -341,17 +355,16 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor).not.toHaveTextContent('Drop me')
-      expect(
-        doc.getXmlFragment(richTextRoot(section)).toString(),
-      ).not.toContain('Drop me')
+      expect(doc.rootPmDocJson(richTextRoot(section))).not.toContain('Drop me')
       expect(window.getSelection()?.anchorNode?.textContent).toContain(
         'Keep me',
       )
     })
+    doc.free()
   })
 
   it('drops an empty virtual section without waiting for a revision', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000501'
     const keep = {
@@ -398,17 +411,14 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
-      expect(
-        doc.getXmlFragment(richTextRoot(section)).toString(),
-      ).not.toContain(empty.id)
-      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
-        tail.id,
-      )
+      expect(doc.rootPmDocJson(richTextRoot(section))).not.toContain(empty.id)
+      expect(doc.rootPmDocJson(richTextRoot(section))).toContain(tail.id)
     })
+    doc.free()
   })
 
   it('keeps an unknown non-empty section until the app is authoritative', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000601'
     const keep = {
@@ -454,13 +464,12 @@ describe('RichTextEditor flow collaboration', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(editor).toHaveTextContent('Remote insertion')
-    expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
-      remote.id,
-    )
+    expect(doc.rootPmDocJson(richTextRoot(section))).toContain(remote.id)
+    doc.free()
   })
 
   it('does not resurrect a pruned empty section on undo', async () => {
-    const doc = new Y.Doc()
+    const doc = new WasmCrdtDocument()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000611'
     const keep = {
@@ -519,8 +528,7 @@ describe('RichTextEditor flow collaboration', () => {
     await waitFor(() => expect(editor.textContent).not.toContain('x'))
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
     expect(editor).toHaveTextContent('Keep me')
-    expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain(
-      empty.id,
-    )
+    expect(doc.rootPmDocJson(richTextRoot(section))).not.toContain(empty.id)
+    doc.free()
   })
 })

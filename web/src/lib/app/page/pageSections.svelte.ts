@@ -4,8 +4,6 @@ import {
 } from '@/lib/app/canvas/canvasSections.svelte'
 import { accessState } from '@/lib/app/core/access.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
-import { shownBlocksInside } from '@/lib/collab/blocksInside'
-import { shownPageBlocks } from '@/lib/collab/pageBlocks'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import {
   CANVAS_BLOCK_PROPERTY,
@@ -93,24 +91,16 @@ export function pageSectionIndex(id: string): number {
 
 export function pageImageBlobs(): Set<string> {
   const blobs = new Set<string>()
-  const doc = pageDocumentState.collabDoc
-  if (!doc) return blobs
-  for (const shown of shownPageBlocks(doc)) {
-    const block = shown as {
-      type?: unknown
-      image?: { blob?: unknown } | null
-      file?: { blob?: unknown } | null
+  if (!pageDocumentState.crdt) return blobs
+  for (const section of pageSectionsState.pageSections) {
+    if (section.type === 'image' && typeof section.image?.blob === 'string') {
+      blobs.add(section.image.blob)
     }
-    const imageBlob = block.image?.blob
-    if (block.type === 'image' && typeof imageBlob === 'string') {
-      blobs.add(imageBlob)
-    }
-    const fileBlob = block.file?.blob
-    if (block.type === 'file' && typeof fileBlob === 'string') {
-      blobs.add(fileBlob)
+    if (section.type === 'file' && typeof section.file?.blob === 'string') {
+      blobs.add(section.file.blob)
     }
   }
-  for (const blocks of shownBlocksInside(doc).values()) {
+  for (const blocks of Object.values(pageDocumentState.snapshot.inside ?? {})) {
     for (const block of blocks) {
       const canvasBlock = readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
       if (canvasBlock?.type === 'image') blobs.add(canvasBlock.image.blob)
@@ -198,7 +188,7 @@ export function ensureMinimumPageSection() {
 }
 
 async function persistSection(id: string, html: string): Promise<void> {
-  if (pageDocumentState.collabDoc) return
+  if (pageDocumentState.collabAwareness) return
   const value = isRichTextEmpty(html) ? '' : html
   const section = findPageSection(id)
   if (!section || section.value === value) return
@@ -206,7 +196,7 @@ async function persistSection(id: string, html: string): Promise<void> {
 }
 
 export function scheduleSectionSave(id: string, html: string): void {
-  if (pageDocumentState.collabDoc) return
+  if (pageDocumentState.collabAwareness) return
   pageSectionsState.sectionDrafts.value = {
     ...pageSectionsState.sectionDrafts.value,
     [id]: html,
@@ -229,7 +219,7 @@ export function saveSection(id: string, html: string): void {
     sectionSaveTimers.delete(id)
   }
   if (isRichTextEmpty(html) && discardEmptyLastSection(id)) return
-  if (pageDocumentState.collabDoc) {
+  if (pageDocumentState.collabAwareness) {
     flushCollabUpdates()
     return
   }
@@ -237,7 +227,7 @@ export function saveSection(id: string, html: string): void {
 }
 
 async function persistHeadingSection(id: string, value: string): Promise<void> {
-  if (pageDocumentState.collabDoc) return
+  if (pageDocumentState.collabAwareness) return
   const section = findPageSection(id)
   if (section?.type !== 'heading') return
   if ((section.value ?? '') === value) return
@@ -250,7 +240,7 @@ async function persistHeadingSection(id: string, value: string): Promise<void> {
 }
 
 export function scheduleHeadingSave(id: string, value: string): void {
-  if (pageDocumentState.collabDoc) return
+  if (pageDocumentState.collabAwareness) return
   pageSectionsState.headingDrafts.value = {
     ...pageSectionsState.headingDrafts.value,
     [id]: value,
@@ -273,7 +263,7 @@ export function saveHeadingSection(id: string, value: string): void {
     sectionSaveTimers.delete(id)
   }
   if (value.trim() === '' && discardEmptyLastSection(id)) return
-  if (pageDocumentState.collabDoc) {
+  if (pageDocumentState.collabAwareness) {
     flushCollabUpdates()
     return
   }

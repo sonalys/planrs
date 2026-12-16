@@ -2,12 +2,13 @@ import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
+import { WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   applyAwarenessUpdate,
   Awareness,
   encodeAwarenessUpdate,
 } from '@/lib/collab/collabAwareness'
-import * as Y from 'yjs'
+import { disposeCrdtChannel } from '@/lib/collab/crdtBus'
 import {
   CANVAS_SELECTION_FIELD,
   CELL_FOCUS_FIELD,
@@ -823,9 +824,9 @@ async function mountFullPage() {
     lazyLinkedTableView.preload(),
   ])
   await page.viewport(1280, 960)
-  const doc = new Y.Doc()
+  const doc = new WasmCrdtDocument()
   const localAwareness = new Awareness(doc)
-  const remoteDoc = new Y.Doc()
+  const remoteDoc = new WasmCrdtDocument()
   const remoteAwareness = new Awareness(remoteDoc)
 
   const sections = makeAllSections()
@@ -885,7 +886,7 @@ async function mountFullPage() {
       expect(root.querySelector('.comments-reaction-emoji')).not.toBeNull()
       const img = root.querySelector<HTMLImageElement>('img')
       expect(img?.complete).toBe(true)
-      expect(doc.getMap('map:collab').get('seeded:body')).toBe(true)
+      expect(doc.isSectionSeeded('body')).toBe(true)
     },
     { timeout: 6000 },
   )
@@ -903,8 +904,10 @@ async function mountFullPage() {
       rendered.unmount()
       localAwareness.destroy()
       remoteAwareness.destroy()
-      doc.destroy()
-      remoteDoc.destroy()
+      disposeCrdtChannel(doc)
+      disposeCrdtChannel(remoteDoc)
+      doc.free()
+      remoteDoc.free()
     },
   }
 }

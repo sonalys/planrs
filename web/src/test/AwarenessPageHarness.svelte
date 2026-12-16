@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
+  import type { WasmCrdtDocument } from '@/lib/api/wasm'
   import { Awareness } from '@/lib/collab/collabAwareness'
-  import * as Y from 'yjs'
   import {
     type AwarenessBlockSelection,
     type AwarenessCanvasSelection,
@@ -33,7 +33,7 @@
   interface Props {
     title: string
     sections: PageSectionEntry[]
-    doc: Y.Doc
+    doc: WasmCrdtDocument
     awareness: Awareness
     checklistItems: ChecklistItemState[]
     tableConfigs: Record<string, TableSectionConfig>
