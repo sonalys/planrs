@@ -44,7 +44,10 @@ use crate::{
         },
         seed::WORKSPACE_FOLDER,
         themes::{UpdateAppearanceRequest, UserAppearanceView},
-        workspace::{ActivityPerson, ServerWorkspaceBackend, page_size, resolve_activity_person},
+        workspace::{
+            ActivityPerson, RelationChangeBatchItem, ServerWorkspaceBackend, page_size,
+            resolve_activity_person,
+        },
     },
 };
 use axum::{
@@ -1666,6 +1669,43 @@ impl GraphqlMutation {
         changes: Vec<RelationChangeInput>,
     ) -> FieldResult<bool> {
         let backend = graphql_backend(context);
+        let has_owner_transfer = changes
+            .iter()
+            .any(|change| change.relation.as_deref() == Some("owner"));
+        if !has_owner_transfer {
+            let mut items = Vec::with_capacity(changes.len());
+            for change in changes {
+                let Ok(subject_id) = SubjectId::parse(&change.subject_id) else {
+                    return Err(graphql_message("Invalid user id"));
+                };
+                let relation = change.relation.filter(|value| !value.is_empty());
+                items.push(RelationChangeBatchItem {
+                    subject_id,
+                    object_type: change.object_type,
+                    object_id: change.object_id,
+                    relation,
+                });
+            }
+            let effect = backend
+                .apply_non_owner_relation_changes_batch(items)
+                .await
+                .map_err(graphql_error)?;
+            if effect.inheritance_changed {
+                super::events::publish_inheritance_change(
+                    &context.state,
+                    &effect.affected_documents,
+                )
+                .await
+                .map_err(|error| graphql_message(error.into_client_message()))?;
+            } else {
+                for subject in effect.subjects {
+                    super::events::publish_subject_relations(&context.state, &subject)
+                        .await
+                        .map_err(|error| graphql_message(error.into_client_message()))?;
+                }
+            }
+            return Ok(true);
+        }
         let mut affected_subjects = Vec::new();
         let mut seen_subjects = HashSet::new();
         let mut inheritance_changed = false;

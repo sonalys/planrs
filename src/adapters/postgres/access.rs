@@ -12,6 +12,7 @@ use super::{PostgresRepository, column, rows::access_relation_from_row};
 use crate::ports::repository::{
     AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryError,
     RepositoryResult, SubjectId, UserId,
+    access::{BatchRelationChange, BatchRelationOutcome},
 };
 
 const MAX_CACHE_ENTRIES: usize = 256;
@@ -983,6 +984,201 @@ impl AccessRepository for PostgresRepository {
             self.access_cache.note_local_access_change();
         }
         Ok(outcome)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client", changes = changes.len()))]
+    async fn apply_non_owner_relation_changes(
+        &self,
+        changes: &[BatchRelationChange],
+    ) -> RepositoryResult<BatchRelationOutcome> {
+        if changes.is_empty() {
+            return Ok(BatchRelationOutcome::Applied {
+                deleted_keys: Vec::new(),
+            });
+        }
+        let mut dedup_positions: HashMap<(&str, &str, &str), usize> =
+            HashMap::with_capacity(changes.len());
+        let mut collapsed: Vec<&BatchRelationChange> = Vec::with_capacity(changes.len());
+        for change in changes {
+            let key = (
+                change.subject_id.as_str(),
+                change.object_type.as_str(),
+                change.object_id.as_str(),
+            );
+            if let Some(&pos) = dedup_positions.get(&key) {
+                collapsed[pos] = change;
+            } else {
+                dedup_positions.insert(key, collapsed.len());
+                collapsed.push(change);
+            }
+        }
+
+        let mut all_subjects: Vec<&str> = Vec::with_capacity(collapsed.len());
+        let mut all_types: Vec<&str> = Vec::with_capacity(collapsed.len());
+        let mut all_objects: Vec<&str> = Vec::with_capacity(collapsed.len());
+
+        let mut del_subjects: Vec<&str> = Vec::new();
+        let mut del_types: Vec<&str> = Vec::new();
+        let mut del_objects: Vec<&str> = Vec::new();
+
+        let mut ins_subjects: Vec<&str> = Vec::new();
+        let mut ins_types: Vec<&str> = Vec::new();
+        let mut ins_objects: Vec<&str> = Vec::new();
+        let mut ins_relations: Vec<&str> = Vec::new();
+
+        for change in &collapsed {
+            all_subjects.push(change.subject_id.as_str());
+            all_types.push(change.object_type.as_str());
+            all_objects.push(change.object_id.as_str());
+            match change.relation.as_deref() {
+                Some(relation) => {
+                    ins_subjects.push(change.subject_id.as_str());
+                    ins_types.push(change.object_type.as_str());
+                    ins_objects.push(change.object_id.as_str());
+                    ins_relations.push(relation);
+                }
+                None => {
+                    del_subjects.push(change.subject_id.as_str());
+                    del_types.push(change.object_type.as_str());
+                    del_objects.push(change.object_id.as_str());
+                }
+            }
+        }
+
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start batched access relation update",
+        ))?;
+
+        let existing_relations: Vec<String> = sqlx::query_scalar(
+            "SELECT r.relation \
+             FROM access_relations r \
+             JOIN unnest($1::text[], $2::text[], $3::text[]) \
+                  AS t(subject_id, object_type, object_id) \
+               ON r.subject_id = t.subject_id \
+              AND r.object_type = t.object_type \
+              AND r.object_id = t.object_id \
+             ORDER BY r.subject_id, r.object_type, r.object_id \
+             FOR UPDATE",
+        )
+        .bind(&all_subjects)
+        .bind(&all_types)
+        .bind(&all_objects)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to inspect existing access relations",
+        ))?;
+
+        if existing_relations
+            .iter()
+            .any(|relation| relation == "owner")
+        {
+            transaction
+                .rollback()
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to roll back protected owner relation update",
+                ))?;
+            return Ok(BatchRelationOutcome::ProtectedOwner);
+        }
+
+        let deleted_rows: Vec<PgRow> = if !del_subjects.is_empty() && !ins_subjects.is_empty() {
+            sqlx::query(
+                "WITH deleted AS ( \
+                     DELETE FROM access_relations r \
+                     USING unnest($1::text[], $2::text[], $3::text[]) \
+                           AS d(subject_id, object_type, object_id) \
+                     WHERE r.subject_id = d.subject_id \
+                       AND r.object_type = d.object_type \
+                       AND r.object_id = d.object_id \
+                       AND r.relation <> 'owner' \
+                     RETURNING r.subject_id, r.object_type, r.object_id \
+                 ), \
+                 upserted AS ( \
+                     INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+                     SELECT u.subject_id, u.object_type, u.object_id, u.relation \
+                     FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]) \
+                          AS u(subject_id, object_type, object_id, relation) \
+                     ON CONFLICT (subject_id, object_type, object_id) \
+                     DO UPDATE SET relation = EXCLUDED.relation \
+                     WHERE access_relations.relation <> 'owner' \
+                 ) \
+                 SELECT subject_id, object_type, object_id FROM deleted",
+            )
+            .bind(&del_subjects)
+            .bind(&del_types)
+            .bind(&del_objects)
+            .bind(&ins_subjects)
+            .bind(&ins_types)
+            .bind(&ins_objects)
+            .bind(&ins_relations)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to apply batched access relation changes",
+            ))?
+        } else if !del_subjects.is_empty() {
+            sqlx::query(
+                "DELETE FROM access_relations r \
+                 USING unnest($1::text[], $2::text[], $3::text[]) \
+                       AS d(subject_id, object_type, object_id) \
+                 WHERE r.subject_id = d.subject_id \
+                   AND r.object_type = d.object_type \
+                   AND r.object_id = d.object_id \
+                   AND r.relation <> 'owner' \
+                 RETURNING r.subject_id, r.object_type, r.object_id",
+            )
+            .bind(&del_subjects)
+            .bind(&del_types)
+            .bind(&del_objects)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to delete batched access relations",
+            ))?
+        } else {
+            sqlx::query(
+                "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+                 SELECT u.subject_id, u.object_type, u.object_id, u.relation \
+                 FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) \
+                      AS u(subject_id, object_type, object_id, relation) \
+                 ON CONFLICT (subject_id, object_type, object_id) \
+                 DO UPDATE SET relation = EXCLUDED.relation \
+                 WHERE access_relations.relation <> 'owner'",
+            )
+            .bind(&ins_subjects)
+            .bind(&ins_types)
+            .bind(&ins_objects)
+            .bind(&ins_relations)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to upsert batched access relations",
+            ))?;
+            Vec::new()
+        };
+
+        let mut deleted_keys = Vec::with_capacity(deleted_rows.len());
+        for row in &deleted_rows {
+            let subject_raw: String = column(row, "subject_id")?;
+            let subject_id = SubjectId::parse(&subject_raw)
+                .map_err(RepositoryError::corrupt("Invalid access relation subject"))?;
+            let object_type: String = column(row, "object_type")?;
+            let object_id: String = column(row, "object_id")?;
+            deleted_keys.push((subject_id, object_type, object_id));
+        }
+
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit batched access relation changes",
+            ))?;
+
+        if !deleted_keys.is_empty() || !ins_subjects.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
+        Ok(BatchRelationOutcome::Applied { deleted_keys })
     }
 }
 

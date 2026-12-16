@@ -6,6 +6,22 @@ pub enum DeleteRelationOutcome {
     ProtectedOwner,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchRelationChange {
+    pub subject_id: SubjectId,
+    pub object_type: String,
+    pub object_id: String,
+    pub relation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchRelationOutcome {
+    Applied {
+        deleted_keys: Vec<(SubjectId, String, String)>,
+    },
+    ProtectedOwner,
+}
+
 #[async_trait::async_trait]
 pub trait AccessRepository: Sync + Send {
     fn enforces_write_generation_fence(&self) -> bool {
@@ -139,5 +155,49 @@ pub trait AccessRepository: Sync + Send {
         } else {
             Ok(DeleteRelationOutcome::NotFound)
         }
+    }
+    async fn apply_non_owner_relation_changes(
+        &self,
+        changes: &[BatchRelationChange],
+    ) -> RepositoryResult<BatchRelationOutcome> {
+        let mut deleted_keys = Vec::new();
+        for change in changes {
+            match &change.relation {
+                Some(relation) => {
+                    if !self
+                        .set_non_owner_relation(
+                            &change.subject_id,
+                            &change.object_type,
+                            &change.object_id,
+                            relation,
+                        )
+                        .await?
+                    {
+                        return Ok(BatchRelationOutcome::ProtectedOwner);
+                    }
+                }
+                None => match self
+                    .delete_non_owner_relation(
+                        &change.subject_id,
+                        &change.object_type,
+                        &change.object_id,
+                    )
+                    .await?
+                {
+                    DeleteRelationOutcome::ProtectedOwner => {
+                        return Ok(BatchRelationOutcome::ProtectedOwner);
+                    }
+                    DeleteRelationOutcome::Deleted => {
+                        deleted_keys.push((
+                            change.subject_id.clone(),
+                            change.object_type.clone(),
+                            change.object_id.clone(),
+                        ));
+                    }
+                    DeleteRelationOutcome::NotFound => {}
+                },
+            }
+        }
+        Ok(BatchRelationOutcome::Applied { deleted_keys })
     }
 }

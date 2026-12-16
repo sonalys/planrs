@@ -17,6 +17,7 @@ use crate::{
         DeleteRelationOutcome, DocumentComment, DocumentId, DocumentMention, DocumentSummary,
         RepoDocumentQuery, RepoDocumentSearchQuery, SubjectId,
         UploadedBlobsQuery as RepoUploadedBlobsQuery, UserId,
+        access::{BatchRelationChange, BatchRelationOutcome},
     },
 };
 use base64::Engine as _;
@@ -272,6 +273,19 @@ pub(crate) struct RelationChangeEffect {
     pub(crate) affected_document: Option<DocumentId>,
 }
 
+pub(crate) struct BatchRelationChangesEffect {
+    pub(crate) subjects: Vec<SubjectId>,
+    pub(crate) inheritance_changed: bool,
+    pub(crate) affected_documents: Vec<DocumentId>,
+}
+
+pub(crate) struct RelationChangeBatchItem {
+    pub(crate) subject_id: SubjectId,
+    pub(crate) object_type: String,
+    pub(crate) object_id: String,
+    pub(crate) relation: Option<String>,
+}
+
 impl ServerWorkspaceBackend<'_> {
     pub(crate) async fn set_relation_quiet(
         &self,
@@ -498,6 +512,191 @@ impl ServerWorkspaceBackend<'_> {
             },
             inheritance_changed,
             affected_document,
+        })
+    }
+
+    pub(crate) async fn apply_non_owner_relation_changes_batch(
+        &self,
+        items: Vec<RelationChangeBatchItem>,
+    ) -> Result<BatchRelationChangesEffect, WorkspaceError> {
+        if items.is_empty() {
+            return Ok(BatchRelationChangesEffect {
+                subjects: Vec::new(),
+                inheritance_changed: false,
+                affected_documents: Vec::new(),
+            });
+        }
+
+        let mut normalized = Vec::with_capacity(items.len());
+        let mut unique_targets: Vec<(String, String)> = Vec::new();
+        let mut seen_targets: HashSet<(String, String)> = HashSet::new();
+        let mut required_doc_ids: Vec<DocumentId> = Vec::new();
+        let mut seen_doc_ids: HashSet<DocumentId> = HashSet::new();
+
+        for item in items {
+            if !valid_object_type(&item.object_type) {
+                return Err(workspace_invalid("Invalid object type"));
+            }
+            if item.object_id.trim().is_empty() {
+                return Err(workspace_invalid("Invalid object id"));
+            }
+            let object_id = if item.object_type == "folder" {
+                normalize_folder_key(&item.object_id)
+                    .ok_or_else(|| workspace_invalid("Invalid folder key"))?
+            } else {
+                DocumentId::parse(&item.object_id)
+                    .map_or_else(|_| item.object_id.clone(), |id| id.to_string())
+            };
+            if let Some(relation) = &item.relation {
+                if !matches!(relation.as_str(), "viewer" | "editor" | "none") {
+                    return Err(workspace_invalid("Invalid relation"));
+                }
+                if item.subject_id.is_inherit() {
+                    if relation != "none" {
+                        return Err(workspace_invalid(
+                            "Inheritance override only accepts 'none'",
+                        ));
+                    }
+                    if item.object_type == "folder" && object_id == WORKSPACE_FOLDER {
+                        return Err(workspace_invalid(
+                            "The workspace root folder has no parent folder to inherit from",
+                        ));
+                    }
+                }
+                if item.subject_id.is_public() && !matches!(relation.as_str(), "viewer" | "none") {
+                    return Err(workspace_invalid("Public link access is read-only"));
+                }
+                if item.object_type == "document" {
+                    let document_id = DocumentId::parse(&object_id)
+                        .map_err(|_| workspace_invalid("Invalid document id"))?;
+                    if seen_doc_ids.insert(document_id) {
+                        required_doc_ids.push(document_id);
+                    }
+                }
+            }
+            let target_key = (item.object_type.clone(), object_id.clone());
+            if seen_targets.insert(target_key.clone()) {
+                unique_targets.push(target_key);
+            }
+            normalized.push(BatchRelationChange {
+                subject_id: item.subject_id,
+                object_type: item.object_type,
+                object_id,
+                relation: item.relation,
+            });
+        }
+
+        for (object_type, object_id) in &unique_targets {
+            if !can_manage_relations(self.state, self.principal, object_type, object_id)
+                .await
+                .map_err(workspace_backend_error)?
+            {
+                return Err(WorkspaceError::Unauthorized);
+            }
+        }
+
+        if !required_doc_ids.is_empty() {
+            let summaries = self
+                .state
+                .dependencies
+                .document_repository
+                .get_document_summaries(&required_doc_ids)
+                .await
+                .map_err(workspace_backend_error)?;
+            let found_ids: HashSet<DocumentId> =
+                summaries.into_iter().map(|summary| summary.id).collect();
+            if required_doc_ids.iter().any(|id| !found_ids.contains(id)) {
+                return Err(workspace_invalid("Document not found"));
+            }
+        }
+
+        let deleted_keys = match self
+            .state
+            .dependencies
+            .access_repository
+            .apply_non_owner_relation_changes(&normalized)
+            .await
+            .map_err(workspace_backend_error)?
+        {
+            BatchRelationOutcome::ProtectedOwner => return Err(WorkspaceError::Unauthorized),
+            BatchRelationOutcome::Applied { deleted_keys } => deleted_keys,
+        };
+
+        let deleted_set: HashSet<(SubjectId, String, String)> = deleted_keys.into_iter().collect();
+        let any_mutated =
+            normalized.iter().any(|change| change.relation.is_some()) || !deleted_set.is_empty();
+        if any_mutated {
+            self.principal.invalidate_relations();
+        }
+
+        let mut affected_subjects = Vec::new();
+        let mut seen_subjects = HashSet::new();
+        let mut inheritance_changed = false;
+        let mut affected_documents = Vec::new();
+        let mut seen_documents = HashSet::new();
+
+        for change in normalized {
+            match change.relation {
+                Some(relation) => {
+                    tracing::info!(
+                        target: "audit",
+                        event = "access.relation_set",
+                        actor_id = %self.principal.subject_id,
+                        subject_id = %change.subject_id,
+                        object_type = %change.object_type,
+                        object_id = %change.object_id,
+                        relation = %relation,
+                        "Set access relation"
+                    );
+                    if change.subject_id.is_inherit() {
+                        inheritance_changed = true;
+                        if change.object_type == "document"
+                            && let Ok(doc_id) = DocumentId::parse(&change.object_id)
+                            && seen_documents.insert(doc_id)
+                        {
+                            affected_documents.push(doc_id);
+                        }
+                    } else if seen_subjects.insert(change.subject_id.clone()) {
+                        affected_subjects.push(change.subject_id);
+                    }
+                }
+                None => {
+                    let relation_existed = deleted_set.contains(&(
+                        change.subject_id.clone(),
+                        change.object_type.clone(),
+                        change.object_id.clone(),
+                    ));
+                    tracing::info!(
+                        target: "audit",
+                        event = "access.relation_deleted",
+                        actor_id = %self.principal.subject_id,
+                        subject_id = %change.subject_id,
+                        object_type = %change.object_type,
+                        object_id = %change.object_id,
+                        relation_existed,
+                        "Deleted access relation"
+                    );
+                    if relation_existed {
+                        if change.subject_id.is_inherit() {
+                            inheritance_changed = true;
+                            if change.object_type == "document"
+                                && let Ok(doc_id) = DocumentId::parse(&change.object_id)
+                                && seen_documents.insert(doc_id)
+                            {
+                                affected_documents.push(doc_id);
+                            }
+                        } else if seen_subjects.insert(change.subject_id.clone()) {
+                            affected_subjects.push(change.subject_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(BatchRelationChangesEffect {
+            subjects: affected_subjects,
+            inheritance_changed,
+            affected_documents,
         })
     }
     async fn expand_search_query(
