@@ -701,3 +701,6 @@ async fn a_write_check_covers_a_bounded_batch_of_due_documents() {
     due.sort_unstable();
     assert_eq!((few[0], covered), (fresh[0], due));
 }
+
+#[path = "../../../tests/repository_contract/memory_contract.rs"]
+mod memory_contract;
