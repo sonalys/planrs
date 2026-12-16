@@ -683,12 +683,16 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     const widgetHolder = focusElement?.closest(
       '[data-section-widget-frame] [data-selection-key]',
     )
-    const nestedEditor = focusElement?.closest('.rich-text-content') ?? null
+    const focusWidget = focusElement?.closest('[data-section-widget-frame]')
+    const rawNestedEditor = focusElement?.closest('.rich-text-content') ?? null
+    const nestedEditor =
+      focusWidget && rawNestedEditor && !focusWidget.contains(rawNestedEditor)
+        ? null
+        : rawNestedEditor
     const focusEditor =
       widgetHolder && nestedEditor && widgetHolder.contains(nestedEditor)
         ? nestedEditor
         : (widgetHolder ?? nestedEditor)
-    const focusWidget = focusElement?.closest('[data-section-widget-frame]')
     const entersWidget = Boolean(
       focusWidget && !focusWidget.contains(start.editor),
     )
