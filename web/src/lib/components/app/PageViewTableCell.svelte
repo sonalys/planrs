@@ -3,7 +3,11 @@
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import ViewTableCell from '@/lib/components/table/ViewTableCell.svelte'
-  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
+  import type {
+    TableColumnConfig,
+    TableRowConfig,
+    TableSectionConfig,
+  } from '@/lib/models/types'
   import {
     tableCellDisplayEmpty,
     tableCellKey,
@@ -25,15 +29,17 @@
 
   let {
     config,
+    column: columnProp,
     context,
   }: {
     config: TableSectionConfig
+    column?: TableColumnConfig
     context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
   } = $props()
 
   const row = $derived(context.row.original)
   const column = $derived(
-    config.columns.find((entry) => entry.id === context.column.id),
+    columnProp ?? config.columns.find((entry) => entry.id === context.column.id),
   )
   const cellValue = $derived(column ? row.cells[column.id] : undefined)
 </script>

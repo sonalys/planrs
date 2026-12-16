@@ -9,7 +9,11 @@
   } from "@tanstack/svelte-table";
   import { untrack, type Snippet } from "svelte";
   import type { ColumnId, TableRowKey } from "@/lib/models/ids";
-  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import type {
+    TableColumnConfig,
+    TableRowConfig,
+    TableSectionConfig,
+  } from "@/lib/models/types";
   import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
   import TableBlock from "./TableBlock.svelte";
 
@@ -47,6 +51,7 @@
         {
           sectionId: string;
           config: TableSectionConfig;
+          column?: TableColumnConfig;
           context: CellContext<typeof features, TableRowConfig, unknown>;
         },
       ]
@@ -135,6 +140,9 @@
               return sectionId;
             },
             config: stableConfig,
+            get column() {
+              return model.columnsById.get(id);
+            },
             context,
           }),
       }),

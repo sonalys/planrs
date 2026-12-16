@@ -578,8 +578,28 @@ div.table-column-button:hover {
   }
 }
 
-:where(.data-table tbody tr:nth-child(even):not(.table-drop-placeholder)) > td {
+:where(
+    .data-table
+      tbody
+      tr:nth-child(even):not(.table-drop-placeholder):not(.table-virtual-spacer)
+  )
+  > td {
   background: var(--table-stripe);
+}
+
+.data-table.is-virtualized tbody tr:nth-child(even) > td {
+  background: transparent;
+}
+
+.data-table.is-virtualized tbody tr[data-row-even] > td {
+  background: var(--table-stripe);
+}
+
+.data-table tbody .table-virtual-spacer td {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
 }
 
 .data-table

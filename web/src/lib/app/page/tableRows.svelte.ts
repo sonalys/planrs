@@ -177,7 +177,10 @@ export function handleTableRowReorderKeydown(
 export function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
   if (!requirePageWrite()) return
   const row =
-    event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    (event.target instanceof Element
+      ? event.target.closest<HTMLElement>('tr[data-table-row-ref]')
+      : null) ??
+    (event.currentTarget instanceof HTMLElement ? event.currentTarget : null)
   const sectionId =
     row
       ?.closest<HTMLElement>('[data-page-section]')
@@ -222,7 +225,13 @@ export function tableRowDropAtY(clientY: number): {
     : document.querySelector<HTMLElement>(
         `tr[data-table-row-ref="${CSS.escape(tableRowsState.tableRowDrag)}"]`,
       )
-  const table = source?.closest('table')
+  const table =
+    source?.closest('table') ??
+    (tableRowsState.tableRowDragSection
+      ? document.querySelector<HTMLElement>(
+          `section[data-page-section="${CSS.escape(tableRowsState.tableRowDragSection)}"] table.data-table`,
+        )
+      : null)
   if (!table) return null
   const bounds = table.getBoundingClientRect()
   if (clientY < bounds.top || clientY > bounds.bottom) return null

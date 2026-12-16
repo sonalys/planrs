@@ -3,7 +3,12 @@ import {
   CHECKLIST_CLIPBOARD_MIME,
   parseChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
-import type { ColumnId, TableRowKey } from '@/lib/models/ids'
+import {
+  type ColumnId,
+  type TableRowKey,
+  tryColumnId,
+  tryTableRowKey,
+} from '@/lib/models/ids'
 import { linkImageBlob } from '@/lib/models/page/link'
 import {
   propertyEntry,
@@ -13,6 +18,7 @@ import {
 import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import { CellEditSaves } from '@/lib/table/cellEditSaves.svelte'
+import type { TableBodyEventHandlers } from '@/lib/table/tableBodyEvents'
 import {
   adjacentTableCell,
   parseTableCellClipboard,
@@ -328,13 +334,16 @@ function moveTableCellFocus(
   }
 }
 
-export function handleTableCellPointerDown(event: PointerEvent): void {
+export function handleTableCellPointerDown(
+  event: PointerEvent,
+  cellElement?: HTMLElement,
+): void {
   tableCellPointerTarget = null
   tableCellPointerType = event.pointerType
   if (event.button !== 0) return
   const target = event.target as HTMLElement | null
   if (target?.closest('button, input, select, textarea')) return
-  const cell = event.currentTarget as HTMLElement
+  const cell = cellElement ?? (event.currentTarget as HTMLElement)
   if (!cell.contains(document.activeElement)) {
     tableCellPointerTarget = cell
   }
@@ -347,12 +356,13 @@ export function handleTableCellClick(
   editing: boolean,
   allowAnchor = false,
   sectionId?: string,
+  cellElement?: HTMLElement,
 ): void {
   if (!accessState.pageCanWrite || editing) return
   const target = event.target as HTMLElement | null
   if (target?.closest('button, input, select, textarea')) return
   if (!allowAnchor && target?.closest('a')) return
-  const cell = event.currentTarget as HTMLElement
+  const cell = cellElement ?? (event.currentTarget as HTMLElement)
   const firstClick = tableCellPointerTarget === cell
   tableCellPointerTarget = null
   if (firstClick) {
@@ -368,6 +378,7 @@ export function handleTableCellClickCapture(
   _column: TableColumnConfig,
   editing: boolean,
   sectionId?: string,
+  cellElement?: HTMLElement,
 ): void {
   if (event.detail === 0) return
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -378,7 +389,7 @@ export function handleTableCellClickCapture(
   const target = event.target as HTMLElement | null
   if (!target?.closest('a')) return
   if (pointerType === 'touch' || pointerType === 'pen') return
-  const cell = event.currentTarget as HTMLElement
+  const cell = cellElement ?? (event.currentTarget as HTMLElement)
   const firstClick = tableCellPointerTarget === cell
   tableCellPointerTarget = null
   if (!firstClick) return
@@ -392,8 +403,9 @@ export function handleTableCellKeydown(
   rowRef: TableRowKey,
   column: TableColumnConfig,
   sectionId?: string,
+  cellElement?: HTMLElement,
 ): void {
-  if (event.target !== event.currentTarget) return
+  if (event.target !== (cellElement ?? event.currentTarget)) return
   const targetSectionId = activeSectionId(sectionId) ?? undefined
   if (event.altKey) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -629,5 +641,89 @@ export function saveTableCell(
       (apply) =>
         updateTableCellField(targetSectionId, rowRef, column.id, apply),
     )
+  }
+}
+
+function delegatedTableCellTarget(event: Event): {
+  cell: HTMLElement
+  sectionId: string
+  rowRef: TableRowKey
+  column: TableColumnConfig
+  editing: boolean
+} | null {
+  const target = event.target
+  if (!(target instanceof Element)) return null
+  const cell = target.closest<HTMLElement>('.table-cell[data-table-section-id]')
+  if (!cell) return null
+  const sectionId = cell.dataset.tableSectionId
+  const rowRef = tryTableRowKey(cell.dataset.tableRowRef)
+  const columnId = tryColumnId(cell.dataset.tableColumnId)
+  if (!sectionId || !rowRef || !columnId) return null
+  const column = blockTableConfig(sectionId).columns.find(
+    (entry) => entry.id === columnId,
+  )
+  if (!column) return null
+  const edit = tableCellsState.tableCellEdit
+  const editing =
+    tableCellCanWrite(sectionId) &&
+    edit?.sectionId === sectionId &&
+    edit.rowRef === rowRef &&
+    edit.columnId === column.id
+  return { cell, sectionId, rowRef, column, editing }
+}
+
+export function createPageTableCellHandlers(): TableBodyEventHandlers {
+  return {
+    onpointerdown(event: PointerEvent): void {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const cell = target.closest<HTMLElement>(
+        '.table-cell[data-table-section-id]',
+      )
+      if (!cell) return
+      handleTableCellPointerDown(event, cell)
+    },
+    onclickcapture(event: MouseEvent): void {
+      const target = delegatedTableCellTarget(event)
+      if (!target) return
+      handleTableCellClickCapture(
+        event,
+        target.rowRef,
+        target.column,
+        target.editing,
+        target.sectionId,
+        target.cell,
+      )
+    },
+    onclick(event: MouseEvent): void {
+      const target = delegatedTableCellTarget(event)
+      if (!target) return
+      handleTableCellClick(
+        event,
+        target.rowRef,
+        target.column,
+        target.editing,
+        false,
+        target.sectionId,
+        target.cell,
+      )
+    },
+    onkeydown(event: KeyboardEvent): void {
+      if (
+        !(event.target instanceof HTMLElement) ||
+        !event.target.matches('.table-cell[data-table-section-id]')
+      ) {
+        return
+      }
+      const target = delegatedTableCellTarget(event)
+      if (!target || target.editing) return
+      handleTableCellKeydown(
+        event,
+        target.rowRef,
+        target.column,
+        target.sectionId,
+        target.cell,
+      )
+    },
   }
 }

@@ -8,7 +8,11 @@
     tableFeatures,
   } from "@tanstack/svelte-table";
   import { untrack, type Snippet } from "svelte";
-  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import type {
+    TableColumnConfig,
+    TableRowConfig,
+    TableSectionConfig,
+  } from "@/lib/models/types";
   import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
   import ViewTableBlock from "./ViewTableBlock.svelte";
 
@@ -32,6 +36,7 @@
       [
         {
           config: TableSectionConfig;
+          column?: TableColumnConfig;
           context: CellContext<typeof features, TableRowConfig, unknown>;
         },
       ]
@@ -72,6 +77,9 @@
       cell: (context: CellContext<typeof features, TableRowConfig, unknown>) =>
         renderSnippet(cell, {
           config: stableConfig,
+          get column() {
+            return model.columnsById.get(id);
+          },
           context,
         }),
     }));

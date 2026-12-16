@@ -1,6 +1,10 @@
 import { tick } from 'svelte'
 import { tryColumnId, tryTableRowKey, tryUuid } from '@/lib/models/ids'
 import { type TableCellPosition, tableCellKey } from '@/lib/table/tableCells'
+import {
+  REVEAL_TABLE_ROW_EVENT,
+  type RevealTableRowDetail,
+} from '@/lib/table/tableBodyEvents'
 import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
   contentEditableCaretRangeAtColumn,
@@ -490,9 +494,30 @@ export function focusTableCell(
   scrollDirection?: ScrollDirection,
 ): boolean {
   const cell = `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
-  const element = document.querySelector<HTMLElement>(
-    sectionId ? `[data-page-section="${CSS.escape(sectionId)}"] ${cell}` : cell,
-  )
+  const selector = sectionId
+    ? `[data-page-section="${CSS.escape(sectionId)}"] ${cell}`
+    : cell
+  let element = document.querySelector<HTMLElement>(selector)
+  if (!element) {
+    const scope = sectionId
+      ? document.querySelector<HTMLElement>(
+          `[data-page-section="${CSS.escape(sectionId)}"] table.data-table`,
+        )
+      : null
+    const tables = scope
+      ? [scope]
+      : [...document.querySelectorAll<HTMLElement>('table.data-table')]
+    for (const table of tables) {
+      const detail: RevealTableRowDetail = { rowRef, revealed: false }
+      table.dispatchEvent(
+        new CustomEvent<RevealTableRowDetail>(REVEAL_TABLE_ROW_EVENT, {
+          detail,
+        }),
+      )
+      if (detail.revealed) break
+    }
+    element = document.querySelector<HTMLElement>(selector)
+  }
   if (!element) return false
   element.focus({ preventScroll: true })
   revealCaretInView(element, scrollDirection)

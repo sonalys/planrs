@@ -9,7 +9,12 @@
     propertyEntry,
     tableColumnType,
   } from "@/lib/models/page/properties";
-  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import type {
+    TableColumnConfig,
+    TableRowConfig,
+    TableSectionConfig,
+  } from "@/lib/models/types";
+  import { getTableBodyEventHandlers } from "@/lib/table/tableBodyEvents";
   import { focusTableCellEditorOnMount } from "@/lib/navigation/focusNavigation";
   import {
     cellEditorMinWidth,
@@ -61,16 +66,27 @@
   let {
     sectionId,
     config,
+    column: columnProp,
     context,
   }: {
     sectionId: string;
     config: TableSectionConfig;
+    column?: TableColumnConfig;
     context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
   } = $props();
 
+  const delegatedBody = getTableBodyEventHandlers() !== null;
   const currentRow = () => context.row.original;
   const currentColumn = () =>
-    config.columns.find((entry) => entry.id === context.column.id);
+    columnProp ?? config.columns.find((entry) => entry.id === context.column.id);
+
+  function handleOpenDocument(
+    id: DocumentId,
+    section?: string | null,
+    property?: string | null,
+  ): void {
+    void openDocumentReference(id, section, property);
+  }
 
   const row = $derived(currentRow());
   const column = $derived(currentColumn());
@@ -104,15 +120,19 @@
     tableCellsState.tableCellEdit.rowRef === row.id &&
     tableCellsState.tableCellEdit.columnId === column.id}
   {@const cellTypeMismatch =
-    !cellRedacted && tableCellValueForColumn(cellValue, column.type).mismatch}
+    !cellRedacted &&
+    cellValue !== undefined &&
+    cellValue !== null &&
+    tableCellValueForColumn(cellValue, column.type).mismatch}
   {@const cellDisplayValue =
     cellValue === undefined && canWrite && column.type === "boolean"
       ? defaultTablePropertyValue(column.type)
       : cellValue}
-  {@const cellDisplayEntry = propertyEntry(cellDisplayValue)}
+  {@const cellEmpty = tableCellDisplayEmpty(cellDisplayValue)}
+  {@const cellDisplayEntry = cellEmpty ? null : propertyEntry(cellDisplayValue)}
   {@const cellShowsLink =
     !cellRedacted &&
-    !tableCellDisplayEmpty(cellDisplayValue) &&
+    cellDisplayEntry !== null &&
     (cellDisplayEntry.type === "reference" || cellDisplayEntry.type === "url")}
   {@const pageId = routingState.selectedId}
       <div
@@ -129,6 +149,7 @@
         ? "Click link again to open, or press Enter to edit"
         : undefined}
     data-table-cell={cellSelectionKey}
+    data-table-section-id={sectionId}
     data-table-row-ref={row.id}
     data-table-column-id={column.id}
     data-selection-key={cellSelectionKey}
@@ -137,54 +158,60 @@
     style:--remote-selection-color={cellReferenceColor ?? undefined}
     role={accessState.pageCanWrite && !editing ? "button" : undefined}
     tabindex={editing ? -1 : 0}
-    onpointerdown={handleTableCellPointerDown}
-    onclickcapture={(event) => {
-      const targetColumn = currentColumn();
-      if (!targetColumn) return;
-      const targetRow = currentRow();
-      const isEditing =
-        tableCellCanWrite(sectionId) &&
-        tableCellsState.tableCellEdit?.sectionId === sectionId &&
-        tableCellsState.tableCellEdit.rowRef === targetRow.id &&
-        tableCellsState.tableCellEdit.columnId === targetColumn.id;
-      handleTableCellClickCapture(
-        event,
-        targetRow.id,
-        targetColumn,
-        isEditing,
-        sectionId,
-      );
-    }}
-    onclick={(event) => {
-      const targetColumn = currentColumn();
-      if (!targetColumn) return;
-      const targetRow = currentRow();
-      const isEditing =
-        tableCellCanWrite(sectionId) &&
-        tableCellsState.tableCellEdit?.sectionId === sectionId &&
-        tableCellsState.tableCellEdit.rowRef === targetRow.id &&
-        tableCellsState.tableCellEdit.columnId === targetColumn.id;
-      handleTableCellClick(
-        event,
-        targetRow.id,
-        targetColumn,
-        isEditing,
-        false,
-        sectionId,
-      );
-    }}
-    onkeydown={(event) => {
-      const targetColumn = currentColumn();
-      if (!targetColumn) return;
-      const targetRow = currentRow();
-      const isEditing =
-        tableCellCanWrite(sectionId) &&
-        tableCellsState.tableCellEdit?.sectionId === sectionId &&
-        tableCellsState.tableCellEdit.rowRef === targetRow.id &&
-        tableCellsState.tableCellEdit.columnId === targetColumn.id;
-      if (isEditing) return;
-      handleTableCellKeydown(event, targetRow.id, targetColumn, sectionId);
-    }}
+    onpointerdown={delegatedBody ? undefined : handleTableCellPointerDown}
+    onclickcapture={delegatedBody
+      ? undefined
+      : (event) => {
+          const targetColumn = currentColumn();
+          if (!targetColumn) return;
+          const targetRow = currentRow();
+          const isEditing =
+            tableCellCanWrite(sectionId) &&
+            tableCellsState.tableCellEdit?.sectionId === sectionId &&
+            tableCellsState.tableCellEdit.rowRef === targetRow.id &&
+            tableCellsState.tableCellEdit.columnId === targetColumn.id;
+          handleTableCellClickCapture(
+            event,
+            targetRow.id,
+            targetColumn,
+            isEditing,
+            sectionId,
+          );
+        }}
+    onclick={delegatedBody
+      ? undefined
+      : (event) => {
+          const targetColumn = currentColumn();
+          if (!targetColumn) return;
+          const targetRow = currentRow();
+          const isEditing =
+            tableCellCanWrite(sectionId) &&
+            tableCellsState.tableCellEdit?.sectionId === sectionId &&
+            tableCellsState.tableCellEdit.rowRef === targetRow.id &&
+            tableCellsState.tableCellEdit.columnId === targetColumn.id;
+          handleTableCellClick(
+            event,
+            targetRow.id,
+            targetColumn,
+            isEditing,
+            false,
+            sectionId,
+          );
+        }}
+    onkeydown={delegatedBody
+      ? undefined
+      : (event) => {
+          const targetColumn = currentColumn();
+          if (!targetColumn) return;
+          const targetRow = currentRow();
+          const isEditing =
+            tableCellCanWrite(sectionId) &&
+            tableCellsState.tableCellEdit?.sectionId === sectionId &&
+            tableCellsState.tableCellEdit.rowRef === targetRow.id &&
+            tableCellsState.tableCellEdit.columnId === targetColumn.id;
+          if (isEditing) return;
+          handleTableCellKeydown(event, targetRow.id, targetColumn, sectionId);
+        }}
   >
     {#if cellSelections.length > 0}
       <RemoteTextSelection
@@ -194,7 +221,7 @@
         mode={cellSelectionText === null ? "chip" : "both"}
       />
     {/if}
-    {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
+    {#if cellEmpty && !cellRedacted}
       <span class="muted">—</span>
     {:else}
       <PropertyValueDisplay
@@ -218,8 +245,7 @@
               );
             }
           : undefined}
-        onOpenDocument={(id, section, property) =>
-          void openDocumentReference(id, section, property)}
+        onOpenDocument={handleOpenDocument}
         onOpenUser={openUserProfile}
       />
     {/if}

@@ -10,6 +10,7 @@
   import { blockTableConfig } from "@/lib/app/page/blockTables.svelte";
   import {
     activateTableSection,
+    createPageTableCellHandlers,
     tableCellsState,
     tableFeatureSet,
   } from "@/lib/app/page/tableCells.svelte";
@@ -30,10 +31,16 @@
   } from "@/lib/app/page/tableRows.svelte";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import type { ColumnId } from "@/lib/models/ids";
-  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import type {
+    TableColumnConfig,
+    TableRowConfig,
+    TableSectionConfig,
+  } from "@/lib/models/types";
+  import { setTableBodyEventHandlers } from "@/lib/table/tableBodyEvents";
   import { keepWheelInContent } from "./embedScroll";
 
   let { ctx }: { ctx: CanvasEmbedContext } = $props();
+  setTableBodyEventHandlers(createPageTableCellHandlers());
 
   const id = $derived(ctx.objectId as string);
   const readOnly = $derived(!ctx.canWrite);
@@ -63,11 +70,13 @@
 {#snippet cellSnippet(args: {
   sectionId: string;
   config: TableSectionConfig;
+  column?: TableColumnConfig;
   context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
 })}
   <PageTableCell
     sectionId={args.sectionId}
     config={args.config}
+    column={args.column}
     context={args.context}
   />
 {/snippet}
@@ -81,9 +90,14 @@
 
 {#snippet readOnlyCellSnippet(args: {
   config: TableSectionConfig;
+  column?: TableColumnConfig;
   context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
 })}
-  <PageViewTableCell config={args.config} context={args.context} />
+  <PageViewTableCell
+    config={args.config}
+    column={args.column}
+    context={args.context}
+  />
 {/snippet}
 
 <section

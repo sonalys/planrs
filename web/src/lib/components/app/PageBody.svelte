@@ -23,9 +23,11 @@
   import { showError } from '@/lib/app/core/notices.svelte'
   import type {
     PageSectionEntry,
+    TableColumnConfig,
     TableRowConfig,
     TableSectionConfig,
   } from '@/lib/models/types'
+  import { setTableBodyEventHandlers } from '@/lib/table/tableBodyEvents'
   import { accessState, checklistItemCanWrite } from '@/lib/app/core/access.svelte'
   import { arrangeState, togglePageReorderMode } from '@/lib/app/page/arrange.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
@@ -167,6 +169,7 @@
   } from '@/lib/app/page/sectionDrag.svelte'
   import {
     activateTableSection,
+    createPageTableCellHandlers,
     tableCellsState,
     tableFeatureSet,
   } from '@/lib/app/page/tableCells.svelte'
@@ -191,6 +194,8 @@
     openViewSourceEditor,
     resolveViewTarget,
   } from '@/lib/app/page/viewSource.svelte'
+
+  setTableBodyEventHandlers(createPageTableCellHandlers())
 </script>
 
 {#snippet tableHeaderSnippet(args: {
@@ -215,11 +220,13 @@
 {#snippet tableCellSnippet(args: {
   sectionId: string
   config: TableSectionConfig
+  column?: TableColumnConfig
   context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
 })}
   <PageTableCell
     sectionId={args.sectionId}
     config={args.config}
+    column={args.column}
     context={args.context}
   />
 {/snippet}
@@ -233,9 +240,14 @@
 
 {#snippet viewTableCellSnippet(args: {
   config: TableSectionConfig
+  column?: TableColumnConfig
   context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
 })}
-  <PageViewTableCell config={args.config} context={args.context} />
+  <PageViewTableCell
+    config={args.config}
+    column={args.column}
+    context={args.context}
+  />
 {/snippet}
 
 {#snippet tableColumnEditorPanel()}<PageTableColumnEditor />{/snippet}
