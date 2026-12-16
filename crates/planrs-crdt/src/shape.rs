@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+#[cfg(feature = "server")]
+use std::collections::HashMap;
 use std::sync::{Arc, atomic::Ordering};
 
 use chrono::{DateTime, NaiveDate};
@@ -384,6 +386,23 @@ impl CrdtDocument {
             .get(&txn, section)
             .map(|value| any_to_json(value.to_json(&txn)))
             .transpose()
+    }
+    #[cfg(feature = "server")]
+    pub fn snapshot_sections(&self) -> Result<HashMap<String, Value>, CrdtError> {
+        let mut map = HashMap::new();
+        {
+            let txn = self.doc.transact();
+            for (section, value) in self.sections.iter(&txn) {
+                if section != PROPERTIES_SECTION {
+                    map.insert(section.to_owned(), any_to_json(value.to_json(&txn))?);
+                }
+            }
+        }
+        map.insert(
+            PROPERTIES_SECTION.to_owned(),
+            Value::Object(self.get_properties()?),
+        );
+        Ok(map)
     }
     pub fn set_property(&mut self, name: &str, value: &Value) -> Result<(), CrdtError> {
         let name = self.writable_property_name(name)?;
