@@ -1,3 +1,142 @@
+<script lang="ts" module>
+  import {
+    clampLat,
+    isValidLat,
+    isValidLng,
+    MAX_MAP_ZOOM,
+    MIN_MAP_ZOOM,
+    roundCoordinate,
+    wrapLng,
+  } from "@/lib/models/map/map";
+  import { cacheJson, readJson } from "@/lib/storage/jsonCache";
+
+  const MAP_VIEWPORT_KEY = "mapViewport";
+  const MAX_REMEMBERED_MAP_SECTIONS = 50;
+
+  interface RememberedMapViewport {
+    lng: number;
+    lat: number;
+    zoom: number;
+    bearing?: number;
+    pitch?: number;
+  }
+
+  interface RememberedMapViewportStore {
+    last?: RememberedMapViewport;
+    bySection?: Record<string, RememberedMapViewport>;
+  }
+
+  function normalizeRememberedViewport(
+    raw: unknown,
+  ): RememberedMapViewport | null {
+    if (!raw || typeof raw !== "object") return null;
+    const record = raw as Record<string, unknown>;
+    const rawLng = record.lng;
+    const rawLat = record.lat;
+    const rawZoom = record.zoom;
+    if (
+      typeof rawLng !== "number" ||
+      typeof rawLat !== "number" ||
+      typeof rawZoom !== "number" ||
+      !Number.isFinite(rawLng) ||
+      !Number.isFinite(rawLat) ||
+      !Number.isFinite(rawZoom)
+    ) {
+      return null;
+    }
+    const lng = roundCoordinate(wrapLng(rawLng));
+    const lat = roundCoordinate(clampLat(rawLat));
+    if (!isValidLat(lat) || !isValidLng(lng)) return null;
+    const zoom =
+      Math.round(
+        Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, rawZoom)) * 100,
+      ) / 100;
+    const result: RememberedMapViewport = { lng, lat, zoom };
+    if (
+      typeof record.bearing === "number" &&
+      Number.isFinite(record.bearing) &&
+      Math.abs(record.bearing) > 0.01
+    ) {
+      const wrapped = ((((record.bearing + 180) % 360) + 360) % 360) - 180;
+      const bearing = Math.round(wrapped * 10) / 10;
+      if (Math.abs(bearing) > 0.01) result.bearing = bearing;
+    }
+    if (
+      typeof record.pitch === "number" &&
+      Number.isFinite(record.pitch) &&
+      record.pitch > 0.01
+    ) {
+      const pitch =
+        Math.round(Math.min(60, Math.max(0, record.pitch)) * 10) / 10;
+      if (pitch > 0.01) result.pitch = pitch;
+    }
+    return result;
+  }
+
+  function readRememberedViewportStore(): RememberedMapViewportStore {
+    const raw = readJson<unknown>(MAP_VIEWPORT_KEY, null);
+    if (!raw || typeof raw !== "object") return {};
+    const record = raw as Record<string, unknown>;
+    const direct = normalizeRememberedViewport(record);
+    if (direct) return { last: direct };
+    const store: RememberedMapViewportStore = {};
+    const last = normalizeRememberedViewport(record.last);
+    if (last) store.last = last;
+    if (record.bySection && typeof record.bySection === "object") {
+      const bySection: Record<string, RememberedMapViewport> = {};
+      for (const [id, entry] of Object.entries(
+        record.bySection as Record<string, unknown>,
+      )) {
+        if (!id) continue;
+        const valid = normalizeRememberedViewport(entry);
+        if (valid) bySection[id] = valid;
+      }
+      if (Object.keys(bySection).length > 0) store.bySection = bySection;
+    }
+    return store;
+  }
+
+  function readRememberedMapViewport(
+    sectionId: string,
+  ): RememberedMapViewport | null {
+    const store = readRememberedViewportStore();
+    if (sectionId && store.bySection?.[sectionId]) {
+      return store.bySection[sectionId];
+    }
+    return store.last ?? null;
+  }
+
+  function writeRememberedMapViewport(
+    sectionId: string,
+    viewport: RememberedMapViewport,
+  ): void {
+    const normalized = normalizeRememberedViewport(viewport);
+    if (!normalized) return;
+    const store = readRememberedViewportStore();
+    const bySection: Record<string, RememberedMapViewport> = {
+      ...(store.bySection ?? {}),
+    };
+    if (sectionId) {
+      delete bySection[sectionId];
+      bySection[sectionId] = normalized;
+      const keys = Object.keys(bySection);
+      if (keys.length > MAX_REMEMBERED_MAP_SECTIONS) {
+        for (const oldest of keys.slice(
+          0,
+          keys.length - MAX_REMEMBERED_MAP_SECTIONS,
+        )) {
+          delete bySection[oldest];
+        }
+      }
+    }
+    const next: RememberedMapViewportStore = {
+      last: normalized,
+      ...(Object.keys(bySection).length > 0 ? { bySection } : {}),
+    };
+    cacheJson(MAP_VIEWPORT_KEY, next);
+  }
+</script>
+
 <script lang="ts">
   import "@/styles/map-block.css";
   import "@/styles/canvas.css";
@@ -19,7 +158,6 @@
   import {
     BUILDINGS_3D_LAYER_ID,
     builtinMapPinIconName,
-    clampLat,
     clampMapHeight,
     clampMapZoom,
     DEFAULT_MAP_DISPLAY,
@@ -30,8 +168,6 @@
     isGlobePointOccluded,
     MAP_DEFAULT_HEIGHT,
     MAP_DEFAULT_STYLE,
-    MAX_MAP_ZOOM,
-    MIN_MAP_ZOOM,
     type MapChange,
     type MapDisplayConfig,
     type MapLinkInit,
@@ -57,8 +193,6 @@
     osmExternalUrl,
     parseLocationInput,
     resolveMapStyleSpec,
-    roundCoordinate,
-    wrapLng,
   } from "@/lib/models/map/map";
   import {
     applyMapThemeToStyle,
@@ -500,11 +634,13 @@
     entered = true;
     const instance = mapInstance;
     if (!instance) return;
+    userControlledViewport = true;
     collapseAttributionOnInteraction?.();
     if (!prefersReducedMotion() && typeof instance.easeTo === "function") {
       instance.easeTo({ bearing: 0, pitch: 0, duration: 220 });
     } else {
       instance.jumpTo?.({ bearing: 0, pitch: 0 });
+      rememberViewport(instance);
     }
     liveBearing = 0;
     livePitch = 0;
@@ -687,10 +823,35 @@
       } catch {}
     }
   }
-  function fitToChildren(animate: boolean): void {
+  function rememberViewport(instance: MapLibreMap | null): void {
+    if (!instance || syncingCamera || !userControlledViewport) return;
+    const center = instance.getCenter?.();
+    const zoom = instance.getZoom?.();
+    if (
+      !center ||
+      typeof center.lng !== "number" ||
+      typeof center.lat !== "number" ||
+      typeof zoom !== "number"
+    ) {
+      return;
+    }
+    writeRememberedMapViewport(sectionId, {
+      lng: center.lng,
+      lat: center.lat,
+      zoom,
+      bearing: instance.getBearing?.() ?? 0,
+      pitch: instance.getPitch?.() ?? 0,
+    });
+  }
+
+  function fitToChildren(animate: boolean, forceDefaultEmpty = false): void {
     const instance = mapInstance;
     if (!instance) return;
     const fit = viewportFit;
+    const remembered =
+      fit.kind === "empty" && !forceDefaultEmpty
+        ? readRememberedMapViewport(sectionId)
+        : null;
     const duration = animate && !prefersReducedMotion() ? 260 : 0;
     activeStepToken += 1;
     pendingStepZoom = null;
@@ -709,22 +870,37 @@
                 (fit.bounds[0][0] + fit.bounds[1][0]) / 2,
                 (fit.bounds[0][1] + fit.bounds[1][1]) / 2,
               ]
-            : fit.center;
-        const zoom = fit.kind === "bounds" ? DEFAULT_MAP_ZOOM : fit.zoom;
+            : remembered
+              ? [remembered.lng, remembered.lat]
+              : fit.center;
+        const zoom =
+          fit.kind === "bounds"
+            ? DEFAULT_MAP_ZOOM
+            : remembered
+              ? remembered.zoom
+              : fit.zoom;
+        const bearing =
+          remembered && effectiveDisplay.tilt3d
+            ? (remembered.bearing ?? 0)
+            : 0;
+        const pitch =
+          remembered && effectiveDisplay.tilt3d
+            ? (remembered.pitch ?? 45)
+            : 0;
         if (duration > 0 && typeof instance.easeTo === "function") {
           instance.easeTo({
             center,
             zoom,
-            bearing: 0,
-            pitch: 0,
+            bearing,
+            pitch,
             duration,
           });
         } else {
           instance.jumpTo({
             center,
             zoom,
-            bearing: 0,
-            pitch: 0,
+            bearing,
+            pitch,
           });
         }
       }
@@ -785,6 +961,7 @@
       }
     } else {
       instance.jumpTo({ zoom: nextZoom });
+      rememberViewport(instance);
     }
     if (nextZoom === MIN_MAP_ZOOM || nextZoom === MAX_MAP_ZOOM) {
       keepFocusInsideCard();
@@ -820,6 +997,7 @@
       }
     } else {
       instance.jumpTo({ zoom: targetZoom });
+      rememberViewport(instance);
     }
   }
 
@@ -834,7 +1012,14 @@
     closeFloatingMenus();
     collapseAttributionOnInteraction?.();
     userControlledViewport = false;
-    fitToChildren(true);
+    fitToChildren(true, true);
+    if (viewportFit.kind === "empty") {
+      writeRememberedMapViewport(sectionId, {
+        lng: viewportFit.center[0],
+        lat: viewportFit.center[1],
+        zoom: viewportFit.zoom,
+      });
+    }
   }
 
   function handleFitClick(event: MouseEvent): void {
@@ -995,6 +1180,7 @@
     } else {
       instance.jumpTo({ zoom: nextZoom });
     }
+    rememberViewport(instance);
     syncProjectedPoints();
   }
 
@@ -1487,6 +1673,7 @@
         instance.panBy([dx, dy], {
           duration: prefersReducedMotion() ? 0 : 120,
         });
+        rememberViewport(instance);
       }
       return;
     }
@@ -2065,16 +2252,38 @@
           maplibregl.setWorkerUrl?.(workerUrl);
         }
         const initialFit = untrack(() => viewportFit);
+        const initialDisplay = untrack(() => effectiveDisplay);
+        const rememberedInitial =
+          initialFit.kind === "empty"
+            ? readRememberedMapViewport(untrack(() => sectionId))
+            : null;
         const initialCenter: [number, number] =
           initialFit.kind === "bounds"
             ? [
                 (initialFit.bounds[0][0] + initialFit.bounds[1][0]) / 2,
                 (initialFit.bounds[0][1] + initialFit.bounds[1][1]) / 2,
               ]
-            : initialFit.center;
+            : rememberedInitial
+              ? [rememberedInitial.lng, rememberedInitial.lat]
+              : initialFit.center;
         const initialZoom =
-          initialFit.kind === "bounds" ? DEFAULT_MAP_ZOOM : initialFit.zoom;
-        const initialDisplay = untrack(() => effectiveDisplay);
+          initialFit.kind === "bounds"
+            ? DEFAULT_MAP_ZOOM
+            : rememberedInitial
+              ? rememberedInitial.zoom
+              : initialFit.zoom;
+        const initialBearing =
+          rememberedInitial && initialDisplay.tilt3d
+            ? (rememberedInitial.bearing ?? 0)
+            : 0;
+        const initialPitch =
+          rememberedInitial &&
+          initialDisplay.tilt3d &&
+          rememberedInitial.pitch !== undefined
+            ? rememberedInitial.pitch
+            : initialDisplay.tilt3d
+              ? 45
+              : 0;
         const initialActive = untrack(() =>
           resolveActiveMapStyle(initialDisplay, darkTheme),
         );
@@ -2089,7 +2298,8 @@
             zoom: initialZoom,
             minZoom: MIN_MAP_ZOOM,
             maxZoom: MAX_MAP_ZOOM,
-            pitch: initialDisplay.tilt3d ? 45 : 0,
+            bearing: initialBearing,
+            pitch: initialPitch,
             maxPitch: initialDisplay.tilt3d ? 60 : 0,
             dragRotate: initialDisplay.tilt3d,
             pitchWithRotate: initialDisplay.tilt3d,
@@ -2153,6 +2363,32 @@
             userControlledViewport = true;
             closeFloatingMenus();
           }
+        });
+
+        instance.on("rotatestart", (event) => {
+          if (
+            event &&
+            typeof event === "object" &&
+            "originalEvent" in event &&
+            event.originalEvent
+          ) {
+            userControlledViewport = true;
+          }
+        });
+
+        instance.on("pitchstart", (event) => {
+          if (
+            event &&
+            typeof event === "object" &&
+            "originalEvent" in event &&
+            event.originalEvent
+          ) {
+            userControlledViewport = true;
+          }
+        });
+
+        instance.on("moveend", () => {
+          rememberViewport(instance);
         });
 
         instance.on("click", (event: MapMouseEvent) => {
@@ -2222,6 +2458,7 @@
           pendingStepZoom = null;
           liveZoom = instance.getZoom();
           syncProjectedPoints();
+          rememberViewport(instance);
         });
 
         mountedMap = instance;
@@ -2273,6 +2510,7 @@
       draggingCoords.clear();
       pinPoints = new Map();
       if (mountedMap) {
+        rememberViewport(mountedMap);
         mountedMap.remove();
       }
       if (mapInstance === mountedMap) {
@@ -2745,14 +2983,6 @@
           onSelectLink={handleSelectLink}
           onContextMenuLink={openContextMenuAt}
         />
-
-        {#if pins.length === 0}
-          <p class="map-hint">
-            {isWritable
-              ? "Pick the Pin tool (P) and click the map to place a pin."
-              : "This map has no pins."}
-          </p>
-        {/if}
 
         <MapToolbar
           {uid}

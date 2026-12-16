@@ -296,12 +296,14 @@ function setColorSchemeMeta(content: 'light' | 'dark' | null): void {
 
 describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
   beforeEach(() => {
+    localStorage.clear()
     mockMaps.length = 0
     setColorSchemeMeta(null)
   })
 
   afterEach(() => {
     cleanup()
+    localStorage.clear()
     setColorSchemeMeta(null)
   })
   it('renders without a card top bar and matches entered CanvasBlock blue border across themes without leaking focus to ProseMirror', async () => {
