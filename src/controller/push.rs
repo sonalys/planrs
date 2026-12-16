@@ -27,8 +27,9 @@ use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
     ports::repository::{
-        DocumentId, NotificationAction, NotificationKind, PushSubscriptionInput, SubjectId, UserId,
-        UserNotificationRecord, UserRepository, VapidKeyRecord,
+        DocumentId, NewUserNotification, NotificationAction, NotificationKind,
+        PushSubscriptionInput, SubjectId, UserId, UserNotificationRecord, UserRepository,
+        VapidKeyRecord,
     },
     services::web_push::{
         MAX_PUSH_PLAINTEXT_BYTES, PushDeliveryOutcome, PushError, PushMessage, PushTarget,
@@ -409,6 +410,18 @@ pub(super) struct MarkPushReadRequest {
     id: Option<String>,
     #[serde(default)]
     dedup_key: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    document_id: Option<String>,
+    #[serde(default)]
+    block_id: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
 #[tracing::instrument(name = "http.push_mark_read", skip_all)]
@@ -435,12 +448,13 @@ pub(super) async fn mark_push_notification_read(
     } else {
         None
     };
+    let dedup_key = payload
+        .dedup_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 512);
     if updated.is_none()
-        && let Some(dedup_key) = payload
-            .dedup_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && value.len() <= 512)
+        && let Some(dedup_key) = dedup_key
     {
         updated = state
             .dependencies
@@ -448,6 +462,87 @@ pub(super) async fn mark_push_notification_read(
             .mark_user_notification_read_by_dedup_key(user.user_id, dedup_key)
             .await
             .map_err(internal_error)?;
+    }
+    if updated.is_none()
+        && let Some(dedup_key) = dedup_key
+        && let Some(raw_title) = payload
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        && let Some(raw_doc_id) = payload
+            .document_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        && let Ok(doc_id) = DocumentId::parse(raw_doc_id)
+    {
+        let principal =
+            AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups.clone());
+        let readable = matches!(
+            document_with_access(&state, &principal, doc_id)
+                .await
+                .map_err(internal_error)?,
+            Some((summary, access)) if access.can_read() && summary.deleted_at.is_none()
+        );
+        if readable {
+            let kind = payload
+                .kind
+                .as_deref()
+                .map(str::trim)
+                .and_then(|raw| NotificationKind::parse(raw).ok())
+                .unwrap_or_else(|| {
+                    if dedup_key.starts_with("recurring:") {
+                        NotificationKind::RecurringTaskDue
+                    } else {
+                        NotificationKind::Automation
+                    }
+                });
+            let block_id = payload
+                .block_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 128)
+                .map(ToOwned::to_owned);
+            let now = Utc::now();
+            let created_at = payload
+                .created_at
+                .as_deref()
+                .and_then(|raw| DateTime::parse_from_rfc3339(raw.trim()).ok())
+                .map(|dt| dt.with_timezone(&Utc).min(now));
+            let body = payload
+                .body
+                .as_deref()
+                .map_or_else(String::new, |raw| truncate_utf8(raw.trim(), 600));
+            let entry = NewUserNotification {
+                user_id: user.user_id,
+                kind,
+                title: truncate_utf8(raw_title, 200),
+                body,
+                actor_id: None,
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id,
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(dedup_key.to_owned()),
+                created_at,
+            };
+            let _ = state
+                .dependencies
+                .user_repository
+                .insert_user_notifications(&[entry])
+                .await
+                .map_err(internal_error)?;
+            updated = state
+                .dependencies
+                .user_repository
+                .mark_user_notification_read_by_dedup_key(user.user_id, dedup_key)
+                .await
+                .map_err(internal_error)?;
+        }
     }
     if let Some(record) = updated {
         publish_notification_event(
@@ -530,7 +625,7 @@ pub(super) async fn verify_due_recurring(
         state
             .dependencies
             .user_repository
-            .list_user_notifications(user.user_id, None, 30),
+            .list_user_notifications(user.user_id, None, 100),
     )
     .map_err(internal_error)?;
     let read_cursor_ms = read_cursor

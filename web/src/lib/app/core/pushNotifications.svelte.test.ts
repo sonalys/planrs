@@ -10,6 +10,7 @@ import {
   dismissFirstOpenPushPrompt,
   enablePushNotifications,
   installServiceWorkerNotificationBridge,
+  markPushNotificationReadOnServer,
   PUSH_PROMPT_SEEN_KEY,
   pushState,
   resetPushStateForTests,
@@ -651,5 +652,42 @@ describe('pushNotifications', () => {
     expect(await recoverPromise).toBe(true)
     expect(pushState.subscribed).toBe(true)
     expect(subscribe).toHaveBeenCalledOnce()
+  })
+
+  it('forwards fallback metadata to /api/push/read when provided', async () => {
+    const calls: Array<{ url: string; body: string }> = []
+    globalThis.fetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), body: String(init?.body ?? '') })
+        return new Response(null, { status: 204 })
+      },
+    ) as unknown as typeof fetch
+
+    expect(
+      await markPushNotificationReadOnServer(
+        null,
+        'recurring:doc-1:Task due: Pay bills:count:1@1000',
+        {
+          kind: 'recurring_task_due',
+          title: 'Task due: Pay bills',
+          body: 'Pay bills is due.',
+          documentId: 'doc-1',
+          blockId: 'task-1',
+          createdAt: '2026-12-16T10:00:00.000Z',
+        },
+      ),
+    ).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.url).toBe('/api/push/read')
+    expect(JSON.parse(calls[0]?.body ?? '{}')).toEqual({
+      id: null,
+      dedup_key: 'recurring:doc-1:Task due: Pay bills:count:1@1000',
+      kind: 'recurring_task_due',
+      title: 'Task due: Pay bills',
+      body: 'Pay bills is due.',
+      document_id: 'doc-1',
+      block_id: 'task-1',
+      created_at: '2026-12-16T10:00:00.000Z',
+    })
   })
 })

@@ -413,7 +413,8 @@ export function startApp() {
     if (
       event.key === 'planrs:offline:notificationReadCursor' ||
       event.key === 'planrs:offline:notificationReadIds' ||
-      event.key === 'planrs:offline:notificationsCache'
+      event.key === 'planrs:offline:notificationsCache' ||
+      event.key === 'planrs:offline:offlineNotifications'
     ) {
       syncNotificationsFromStorage()
       return

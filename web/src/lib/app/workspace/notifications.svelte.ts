@@ -7,6 +7,7 @@ import {
   hasQueuedNotificationCursor,
   hasQueuedNotificationReads,
   listCachedDocumentIds,
+  queueNotificationRead,
   readCachedNotificationCursor,
   readCachedNotificationReadIds,
   readCachedServerNotifications,
@@ -45,6 +46,7 @@ import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import {
   type PendingNotificationReadRef,
+  type PushReadFallbackMeta,
   readPendingNotificationReads,
   readRecurringSchedule,
   type ScheduledRecurringTask,
@@ -145,6 +147,102 @@ function syncPendingFlag(): void {
     hasQueuedNotificationCursor() || hasQueuedNotificationReads()
 }
 
+function isNotificationWindowUnfocused(): boolean {
+  if (typeof document === 'undefined') return false
+  if (document.visibilityState !== 'visible') return true
+  return typeof document.hasFocus === 'function' && !document.hasFocus()
+}
+
+function notificationReadFallbackMeta(
+  notification: UserNotification,
+): PushReadFallbackMeta {
+  const documentId =
+    notification.document_id ??
+    (notification.action.kind === 'redirect'
+      ? notification.action.document_id
+      : null)
+  const blockId =
+    notification.action.kind === 'redirect'
+      ? (notification.action.block_id ?? null)
+      : null
+  return {
+    kind: notification.kind,
+    title: notification.title,
+    ...(notification.body ? { body: notification.body } : {}),
+    ...(documentId ? { documentId } : {}),
+    ...(blockId ? { blockId } : {}),
+    createdAt: notification.created_at,
+  }
+}
+
+function fallbackMetaFromRef(
+  ref: PendingNotificationReadRef,
+): PushReadFallbackMeta | undefined {
+  if (
+    !ref.kind &&
+    !ref.title &&
+    !ref.body &&
+    !ref.documentId &&
+    !ref.blockId &&
+    !ref.createdAt
+  ) {
+    return undefined
+  }
+  return {
+    ...(ref.kind ? { kind: ref.kind } : {}),
+    ...(ref.title ? { title: ref.title } : {}),
+    ...(ref.body ? { body: ref.body } : {}),
+    ...(ref.documentId ? { documentId: ref.documentId } : {}),
+    ...(ref.blockId ? { blockId: ref.blockId } : {}),
+    ...(ref.createdAt ? { createdAt: ref.createdAt } : {}),
+  }
+}
+
+function pruneSupersededOfflineItems(): void {
+  if (notificationsState.offlineItems.length === 0) return
+  const serverDedupKeys = new Set<string>()
+  for (const item of notificationsState.serverItems) {
+    if (item.dedup_key) serverDedupKeys.add(item.dedup_key)
+  }
+  if (serverDedupKeys.size === 0) return
+  const next = notificationsState.offlineItems.filter(
+    (item) => !item.dedup_key || !serverDedupKeys.has(item.dedup_key),
+  )
+  if (next.length !== notificationsState.offlineItems.length) {
+    notificationsState.offlineItems = next
+    cacheOfflineNotifications(next)
+  }
+}
+
+function markLocalServerNotificationRead(id: string): void {
+  const nowIso = new Date().toISOString()
+  let updated = false
+  const next = notificationsState.serverItems.map((item) => {
+    if (item.id !== id || item.read_at) return item
+    updated = true
+    return { ...item, read_at: nowIso }
+  })
+  if (updated) {
+    notificationsState.serverItems = next
+    cacheServerNotifications(next)
+    pruneConfirmedReadIds()
+  }
+}
+
+function markLocalOfflineNotificationRead(id: string): void {
+  const nowIso = new Date().toISOString()
+  let updated = false
+  const next = notificationsState.offlineItems.map((item) => {
+    if (item.id !== id || item.read_at) return item
+    updated = true
+    return { ...item, read_at: nowIso }
+  })
+  if (updated) {
+    notificationsState.offlineItems = next
+    cacheOfflineNotifications(next)
+  }
+}
+
 function dismissNotificationInTray(
   notification: Pick<UserNotification, 'id' | 'dedup_key'>,
 ): void {
@@ -223,6 +321,7 @@ function upsertServerNotification(
   const next = [merged, ...rest].sort(compareNotificationDesc)
   notificationsState.serverItems = next
   cacheServerNotifications(next)
+  pruneSupersededOfflineItems()
   return merged
 }
 
@@ -262,18 +361,30 @@ function pruneConfirmedReadIds(): void {
 async function enqueuePendingMobileNotificationRead(
   id: string | null,
   dedupKey: string | null,
+  meta?: PushReadFallbackMeta | null,
 ): Promise<void> {
   if (!id && !dedupKey) return
   const existing = await readPendingNotificationReads()
-  const duplicate = existing.some(
+  const entryIndex = existing.findIndex(
     (entry) =>
       entry.id === (id ?? null) && entry.dedupKey === (dedupKey ?? null),
   )
-  if (!duplicate) {
-    await writePendingNotificationReads([
-      ...existing,
-      { id: id ?? null, dedupKey: dedupKey ?? null },
-    ])
+  const nextEntry: PendingNotificationReadRef = {
+    id: id ?? null,
+    dedupKey: dedupKey ?? null,
+    ...(meta?.kind ? { kind: meta.kind } : {}),
+    ...(meta?.title ? { title: meta.title } : {}),
+    ...(meta?.body ? { body: meta.body } : {}),
+    ...(meta?.documentId ? { documentId: meta.documentId } : {}),
+    ...(meta?.blockId ? { blockId: meta.blockId } : {}),
+    ...(meta?.createdAt ? { createdAt: meta.createdAt } : {}),
+  }
+  if (entryIndex === -1) {
+    await writePendingNotificationReads([...existing, nextEntry])
+  } else if (meta) {
+    const updated = [...existing]
+    updated[entryIndex] = { ...updated[entryIndex], ...nextEntry }
+    await writePendingNotificationReads(updated)
   }
 }
 
@@ -294,6 +405,7 @@ function hydrateFromCache(): void {
     for (const id of cachedIds) mergedIds.add(id)
     notificationsState.readIds = mergedIds
   }
+  pruneSupersededOfflineItems()
   syncPendingFlag()
 }
 
@@ -396,6 +508,21 @@ export function syncNotificationsFromStorage(): void {
     }
     notificationsState.serverItems = merged.sort(compareNotificationDesc)
   }
+  const cachedOffline = readOfflineNotifications()
+  if (cachedOffline.length > 0 || notificationsState.offlineItems.length > 0) {
+    const currentOfflineById = new Map(
+      notificationsState.offlineItems.map((item) => [item.id, item]),
+    )
+    const mergedOffline = cachedOffline.map((item) => {
+      const current = currentOfflineById.get(item.id)
+      if (!item.read_at && current?.read_at) {
+        return { ...item, read_at: current.read_at }
+      }
+      return item
+    })
+    notificationsState.offlineItems = mergedOffline.sort(compareNotificationDesc)
+  }
+  pruneSupersededOfflineItems()
   const nextCursor = mergeReadCursors(
     notificationsState.readCursor,
     readCachedNotificationCursor(),
@@ -440,8 +567,7 @@ export function handleLiveNotificationEvent(payload: {
     if (
       !previouslySeen &&
       isUnreadNotification(merged) &&
-      typeof document !== 'undefined' &&
-      document.visibilityState !== 'visible'
+      isNotificationWindowUnfocused()
     ) {
       void showMobileNotification(
         {
@@ -453,6 +579,7 @@ export function handleLiveNotificationEvent(payload: {
           kind: merged.kind,
           documentId: merged.document_id,
           blockId: merged.action.block_id ?? null,
+          createdAt: merged.created_at,
         },
         (url, id, tag) => {
           void openMobileNotificationTarget(url, id, tag)
@@ -503,6 +630,7 @@ export async function loadNotifications(): Promise<void> {
       if (preservedReadAt) {
         cacheServerNotifications(mergedItems)
       }
+      pruneSupersededOfflineItems()
       notificationsState.nextCursor = page.next_cursor
       const mergedCursor = mergeReadCursors(
         notificationsState.readCursor,
@@ -595,23 +723,54 @@ export async function markNotificationRead(
   notificationsState.readIds = nextIds
   cacheNotificationReadIds(nextIds)
   dismissNotificationInTray(notification)
+  const fallbackMeta = notificationReadFallbackMeta(notification)
   if (notification.source === 'server') {
+    let synced = false
     try {
       const updated = await workspace.markMyNotificationRead(notification.id)
       if (updated) {
         applySyncedNotification(updated)
+        synced = true
       }
     } catch {
-    } finally {
-      syncPendingFlag()
     }
-  } else if (notification.dedup_key) {
-    const synced = await markNotificationReadByPushRef(
-      null,
-      notification.dedup_key,
-    )
-    if (!synced) {
-      await enqueuePendingMobileNotificationRead(null, notification.dedup_key)
+    if (!synced && !readQueuedNotificationReads().includes(notification.id)) {
+      const pushed = connectionState.networkOnline
+        ? await markPushNotificationReadOnServer(
+            notification.id,
+            notification.dedup_key ?? null,
+            fallbackMeta,
+          )
+        : false
+      if (pushed) {
+        markLocalServerNotificationRead(notification.id)
+      } else {
+        queueNotificationRead(notification.id)
+        if (notification.dedup_key) {
+          await enqueuePendingMobileNotificationRead(
+            notification.id,
+            notification.dedup_key,
+            fallbackMeta,
+          )
+        }
+      }
+    }
+    syncPendingFlag()
+  } else {
+    markLocalOfflineNotificationRead(notification.id)
+    if (notification.dedup_key) {
+      const synced = await markNotificationReadByPushRef(
+        null,
+        notification.dedup_key,
+        fallbackMeta,
+      )
+      if (!synced) {
+        await enqueuePendingMobileNotificationRead(
+          null,
+          notification.dedup_key,
+          fallbackMeta,
+        )
+      }
     }
   }
 }
@@ -619,6 +778,7 @@ export async function markNotificationRead(
 export async function markNotificationReadByPushRef(
   id: string | null,
   dedupKey: string | null,
+  meta?: PushReadFallbackMeta | null,
 ): Promise<boolean> {
   if (!authState.session) return false
   const normalizedId = id?.trim() || null
@@ -649,7 +809,8 @@ export async function markNotificationReadByPushRef(
   }
 
   const readAtNow = new Date().toISOString()
-  if (matching.some((item) => item.source === 'server')) {
+  const hasMatchingServer = matching.some((item) => item.source === 'server')
+  if (hasMatchingServer) {
     let serverUpdated = false
     const updatedServer = notificationsState.serverItems.map((item) => {
       const matched =
@@ -662,6 +823,27 @@ export async function markNotificationReadByPushRef(
     if (serverUpdated) {
       notificationsState.serverItems = updatedServer
       cacheServerNotifications(updatedServer)
+    }
+  }
+
+  const matchingOffline = notificationsState.offlineItems.find(
+    (item) =>
+      (normalizedId !== null && item.id === normalizedId) ||
+      (normalizedDedup !== null && item.dedup_key === normalizedDedup),
+  )
+  if (matchingOffline) {
+    let offlineUpdated = false
+    const updatedOffline = notificationsState.offlineItems.map((item) => {
+      const matched =
+        (normalizedId !== null && item.id === normalizedId) ||
+        (normalizedDedup !== null && item.dedup_key === normalizedDedup)
+      if (!matched || item.read_at) return item
+      offlineUpdated = true
+      return { ...item, read_at: readAtNow }
+    })
+    if (offlineUpdated) {
+      notificationsState.offlineItems = updatedOffline
+      cacheOfflineNotifications(updatedOffline)
     }
   }
 
@@ -680,7 +862,18 @@ export async function markNotificationReadByPushRef(
   if (!connectionState.networkOnline) {
     return false
   }
-  return markPushNotificationReadOnServer(normalizedId, normalizedDedup)
+  const effectiveMeta =
+    meta ??
+    (matchingOffline && !hasMatchingServer
+      ? notificationReadFallbackMeta(matchingOffline)
+      : undefined)
+  return effectiveMeta
+    ? markPushNotificationReadOnServer(
+        normalizedId,
+        normalizedDedup,
+        effectiveMeta,
+      )
+    : markPushNotificationReadOnServer(normalizedId, normalizedDedup)
 }
 
 export async function flushPendingMobileNotificationReads(): Promise<void> {
@@ -689,7 +882,11 @@ export async function flushPendingMobileNotificationReads(): Promise<void> {
   if (pending.length === 0) return
   const remaining: PendingNotificationReadRef[] = []
   for (const ref of pending) {
-    const synced = await markNotificationReadByPushRef(ref.id, ref.dedupKey)
+    const synced = await markNotificationReadByPushRef(
+      ref.id,
+      ref.dedupKey,
+      fallbackMetaFromRef(ref),
+    )
     if (!synced) remaining.push(ref)
   }
   await writePendingNotificationReads(remaining)
@@ -1127,8 +1324,7 @@ export async function checkDueRecurringTasksWithSync(
       }
       if (
         outcome.unreadNotifications.length > 0 &&
-        typeof document !== 'undefined' &&
-        document.visibilityState !== 'visible'
+        isNotificationWindowUnfocused()
       ) {
         for (const entry of outcome.unreadNotifications) {
           void showMobileNotification(
@@ -1141,6 +1337,7 @@ export async function checkDueRecurringTasksWithSync(
               kind: entry.kind,
               documentId: entry.document_id,
               blockId: entry.block_id,
+              createdAt: entry.created_at,
             },
             (url, id, tag) => {
               void openMobileNotificationTarget(url, id, tag)
@@ -1198,6 +1395,7 @@ export async function checkDueRecurringTasksWithSync(
           kind: 'recurring_task_due',
           documentId: item.docId,
           blockId: item.taskId,
+          createdAt: item.dueIso,
         },
         (url, id, tag) => {
           void openMobileNotificationTarget(url, id, tag)
@@ -1488,6 +1686,7 @@ export async function scanOfflineDueRecurringTasks(
           kind: item.kind,
           documentId: item.document_id,
           blockId: item.action.block_id ?? null,
+          createdAt: item.created_at,
         },
         (url, id, tag) => {
           void openMobileNotificationTarget(url, id, tag)

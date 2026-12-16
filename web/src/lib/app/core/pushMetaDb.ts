@@ -24,7 +24,16 @@ export interface StoredRecurringSchedule {
   items: ScheduledRecurringTask[]
 }
 
-export interface PendingNotificationReadRef {
+export interface PushReadFallbackMeta {
+  kind?: string | null
+  title?: string | null
+  body?: string | null
+  documentId?: string | null
+  blockId?: string | null
+  createdAt?: string | null
+}
+
+export interface PendingNotificationReadRef extends PushReadFallbackMeta {
   id: string | null
   dedupKey: string | null
 }
@@ -157,6 +166,12 @@ export function writeVapidPublicKey(key: string | null): Promise<void> {
   return writeKey(VAPID_KEY, key)
 }
 
+function nonEmptyTrimmed(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== ''
+    ? value.trim()
+    : undefined
+}
+
 export async function readPendingNotificationReads(): Promise<
   PendingNotificationReadRef[]
 > {
@@ -165,14 +180,35 @@ export async function readPendingNotificationReads(): Promise<
   const out: PendingNotificationReadRef[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
-    const rec = item as { id?: unknown; dedupKey?: unknown }
-    const id =
-      typeof rec.id === 'string' && rec.id.trim() !== '' ? rec.id.trim() : null
-    const dedupKey =
-      typeof rec.dedupKey === 'string' && rec.dedupKey.trim() !== ''
-        ? rec.dedupKey.trim()
-        : null
-    if (id || dedupKey) out.push({ id, dedupKey })
+    const rec = item as {
+      id?: unknown
+      dedupKey?: unknown
+      kind?: unknown
+      title?: unknown
+      body?: unknown
+      documentId?: unknown
+      blockId?: unknown
+      createdAt?: unknown
+    }
+    const id = nonEmptyTrimmed(rec.id) ?? null
+    const dedupKey = nonEmptyTrimmed(rec.dedupKey) ?? null
+    if (!id && !dedupKey) continue
+    const kind = nonEmptyTrimmed(rec.kind)
+    const title = nonEmptyTrimmed(rec.title)
+    const body = nonEmptyTrimmed(rec.body)
+    const documentId = nonEmptyTrimmed(rec.documentId)
+    const blockId = nonEmptyTrimmed(rec.blockId)
+    const createdAt = nonEmptyTrimmed(rec.createdAt)
+    out.push({
+      id,
+      dedupKey,
+      ...(kind ? { kind } : {}),
+      ...(title ? { title } : {}),
+      ...(body ? { body } : {}),
+      ...(documentId ? { documentId } : {}),
+      ...(blockId ? { blockId } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    })
   }
   return out
 }

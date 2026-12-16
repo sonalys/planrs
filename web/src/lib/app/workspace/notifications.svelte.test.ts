@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   cacheNotificationCursor,
   cacheServerNotifications,
+  readOfflineNotifications,
   readQueuedNotificationReads,
 } from '@/lib/api/offline'
 import { authState } from '@/lib/app/core/auth.svelte'
@@ -420,16 +421,25 @@ describe('notifications store', () => {
     ]
 
     await markNotificationRead(notificationsState.offlineItems[0])
+    const expectedMeta = {
+      kind: 'recurring_task_due',
+      title: 'Task due: Backup',
+      body: 'Backup is due.',
+      documentId: DOC_ID,
+      createdAt: '2026-12-15T12:05:00.000Z',
+    }
     expect(await readPendingNotificationReads()).toEqual([
-      { id: null, dedupKey: recurringDedup },
+      { id: null, dedupKey: recurringDedup, ...expectedMeta },
     ])
+    expect(notificationsState.offlineItems[0]?.read_at).toBeTruthy()
+    expect(readOfflineNotifications()[0]?.read_at).toBeTruthy()
 
     connectionState.networkOnline = true
     const pushReadSpy = vi
       .spyOn(pushNotifications, 'markPushNotificationReadOnServer')
       .mockResolvedValue(true)
     await flushPendingMobileNotificationReads()
-    expect(pushReadSpy).toHaveBeenCalledWith(null, recurringDedup)
+    expect(pushReadSpy).toHaveBeenCalledWith(null, recurringDedup, expectedMeta)
     expect(await readPendingNotificationReads()).toEqual([])
 
     notificationsState.loaded = true
@@ -531,5 +541,153 @@ describe('notifications store', () => {
     })
     syncNotificationsFromStorage()
     expect(notificationsState.unreadCount).toBe(0)
+  })
+
+  it('persists offline recurring read metadata, prunes superseded offline items, and falls back when GraphQL mark-read fails', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = true
+
+    const blockId = newSectionId()
+    const recurringDedup = `recurring:${DOC_ID}:Task due: Water plants:count:2@1797328800000`
+    notificationsState.offlineItems = [
+      {
+        id: 'offline:recurring:online-1',
+        kind: 'recurring_task_due',
+        source: 'offline',
+        title: 'Task due: Water plants',
+        body: 'Water plants is due.',
+        actor_id: null,
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID, block_id: blockId },
+        dedup_key: recurringDedup,
+        created_at: '2026-12-15T13:00:00.000Z',
+      },
+    ]
+    const pushReadSpy = vi
+      .spyOn(pushNotifications, 'markPushNotificationReadOnServer')
+      .mockResolvedValue(true)
+
+    await markNotificationRead(notificationsState.offlineItems[0])
+    expect(pushReadSpy).toHaveBeenCalledWith(null, recurringDedup, {
+      kind: 'recurring_task_due',
+      title: 'Task due: Water plants',
+      body: 'Water plants is due.',
+      documentId: DOC_ID,
+      blockId,
+      createdAt: '2026-12-15T13:00:00.000Z',
+    })
+    expect(notificationsState.offlineItems[0]?.read_at).toBeTruthy()
+    expect(notificationsState.unreadCount).toBe(0)
+
+    handleLiveNotificationEvent({
+      notification: {
+        id: '0190a000-0000-7000-8000-000000000501',
+        kind: 'recurring_task_due',
+        title: 'Task due: Water plants',
+        body: 'Water plants is due.',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID, block_id: blockId },
+        dedup_key: recurringDedup,
+        created_at: '2026-12-15T13:00:00.000Z',
+        read_at: '2026-12-15T13:01:00.000Z',
+      },
+    })
+    expect(notificationsState.offlineItems).toEqual([])
+    expect(readOfflineNotifications()).toEqual([])
+
+    const serverNotifId = '0190a000-0000-7000-8000-000000000502'
+    handleLiveNotificationEvent({
+      notification: {
+        id: serverNotifId,
+        kind: 'mention',
+        title: 'Alice mentioned you',
+        body: 'Check this',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        dedup_key: 'mention:fallback-1',
+        created_at: '2026-12-15T13:05:00.000Z',
+      },
+    })
+    vi.spyOn(workspace, 'markMyNotificationRead').mockRejectedValueOnce(
+      new Error('GraphQL failed'),
+    )
+    pushReadSpy.mockResolvedValueOnce(true)
+
+    await markNotificationRead(notificationsState.serverItems[0])
+    expect(pushReadSpy).toHaveBeenLastCalledWith(
+      serverNotifId,
+      'mention:fallback-1',
+      {
+        kind: 'mention',
+        title: 'Alice mentioned you',
+        body: 'Check this',
+        documentId: DOC_ID,
+        createdAt: '2026-12-15T13:05:00.000Z',
+      },
+    )
+    expect(notificationsState.serverItems[0]?.read_at).toBeTruthy()
+    expect(readQueuedNotificationReads()).toEqual([])
+
+    const queuedId = '0190a000-0000-7000-8000-000000000503'
+    handleLiveNotificationEvent({
+      notification: {
+        id: queuedId,
+        kind: 'mention',
+        title: 'Second mention',
+        body: 'Retry me',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        dedup_key: 'mention:fallback-2',
+        created_at: '2026-12-15T13:10:00.000Z',
+      },
+    })
+    vi.spyOn(workspace, 'markMyNotificationRead').mockResolvedValueOnce(null)
+    pushReadSpy.mockResolvedValueOnce(false)
+
+    await markNotificationRead(notificationsState.serverItems[0])
+    expect(readQueuedNotificationReads()).toEqual([queuedId])
+    expect(notificationsState.cursorSyncPending).toBe(true)
+    await clearPushMetaDb()
+  })
+
+  it('triggers desktop notifications when the window is visible but unfocused', () => {
+    const showSpy = vi
+      .spyOn(pushNotifications, 'showMobileNotification')
+      .mockResolvedValue(true)
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(
+      document,
+      'visibilityState',
+    )
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    })
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    try {
+      handleLiveNotificationEvent({
+        notification: {
+          id: '0190a000-0000-7000-8000-000000000601',
+          kind: 'mention',
+          title: 'Desktop unfocused mention',
+          body: 'Should alert',
+          document_id: DOC_ID,
+          action: { kind: 'redirect', document_id: DOC_ID },
+          created_at: '2026-12-15T14:00:00.000Z',
+        },
+      })
+      expect(showSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: '0190a000-0000-7000-8000-000000000601',
+          title: 'Desktop unfocused mention',
+          createdAt: '2026-12-15T14:00:00.000Z',
+        }),
+        expect.any(Function),
+      )
+    } finally {
+      hasFocusSpy.mockRestore()
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      }
+    }
   })
 })
