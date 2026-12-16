@@ -620,6 +620,49 @@ export async function showMobileNotification(
   }
 }
 
+export async function dismissDisplayedNotifications(
+  matcher: (entry: {
+    id: string | null
+    tag: string | null
+    createdAt: string | null
+  }) => boolean,
+): Promise<void> {
+  const registration = await getActiveRegistration()
+  if (!registration || typeof registration.getNotifications !== 'function') {
+    return
+  }
+  try {
+    const displayed = await registration.getNotifications()
+    for (const item of displayed) {
+      const data =
+        item.data && typeof item.data === 'object'
+          ? (item.data as {
+              id?: unknown
+              tag?: unknown
+              created_at?: unknown
+            })
+          : null
+      const id =
+        typeof data?.id === 'string' && data.id.trim() !== ''
+          ? data.id.trim()
+          : null
+      const tag =
+        typeof data?.tag === 'string' && data.tag.trim() !== ''
+          ? data.tag.trim()
+          : typeof item.tag === 'string' && item.tag.trim() !== ''
+            ? item.tag.trim()
+            : null
+      const createdAt =
+        typeof data?.created_at === 'string' && data.created_at.trim() !== ''
+          ? data.created_at.trim()
+          : null
+      if (matcher({ id, tag, createdAt })) {
+        item.close()
+      }
+    }
+  } catch {}
+}
+
 export function installServiceWorkerNotificationBridge(
   onOpenUrl: (url: string, notificationId: string | null, tag: string | null) => void,
   onPushReceived?: () => void,

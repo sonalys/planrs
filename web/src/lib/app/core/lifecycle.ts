@@ -12,7 +12,10 @@ import type {
 } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import type { IndexTree } from '@/lib/models/workspace/indexTree'
-import type { NotificationReadCursor } from '@/lib/models/workspace/notifications'
+import type {
+  NotificationReadCursor,
+  UserNotification,
+} from '@/lib/models/workspace/notifications'
 import type {
   AppearanceRoute,
   AutomationsRoute,
@@ -52,6 +55,8 @@ export interface CoreLifecycleHooks {
   onFavoritesSynced: (favorites: UserFavorite[]) => void
   onViewPreferenceSynced: (preference: UserViewPreference) => void
   onNotificationCursorSynced: (cursor: NotificationReadCursor) => void
+  onNotificationSynced: (notification: UserNotification) => void
+  refreshNotifications: () => Promise<void>
 
   loadWorkspace: () => Promise<void>
   loadPublicWorkspace: () => Promise<void>
@@ -127,6 +132,8 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   onFavoritesSynced: () => {},
   onViewPreferenceSynced: () => {},
   onNotificationCursorSynced: () => {},
+  onNotificationSynced: () => {},
+  refreshNotifications: async () => {},
 
   loadWorkspace: async () => {},
   loadPublicWorkspace: async () => {},

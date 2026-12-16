@@ -79,6 +79,7 @@ const OFFLINE_NOTIFICATIONS_KEY = 'offlineNotifications'
 const NOTIFICATION_READ_CURSOR_KEY = 'notificationReadCursor'
 const NOTIFICATION_READ_IDS_KEY = 'notificationReadIds'
 const NOTIFICATION_CURSOR_OUTBOX_KEY = 'notificationCursorOutbox'
+const NOTIFICATION_READS_OUTBOX_KEY = 'notificationReadsOutbox'
 const MAX_CACHED_NOTIFICATIONS = 200
 const MAX_CACHED_NOTIFICATION_READ_IDS = 500
 
@@ -1869,6 +1870,53 @@ export function removeQueuedNotificationCursor(
 
 export function hasQueuedNotificationCursor(): boolean {
   return readQueuedNotificationCursor() !== null
+}
+
+export function readQueuedNotificationReads(): string[] {
+  const raw = readJson<unknown>(NOTIFICATION_READS_OUTBOX_KEY, [])
+  if (!Array.isArray(raw)) return []
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    unique.push(trimmed)
+  }
+  return unique.slice(-MAX_CACHED_NOTIFICATION_READ_IDS)
+}
+
+export function queueNotificationRead(id: string): string[] {
+  const trimmed = id.trim()
+  const existing = readQueuedNotificationReads()
+  if (!trimmed || existing.includes(trimmed)) return existing
+  const next = [...existing, trimmed].slice(-MAX_CACHED_NOTIFICATION_READ_IDS)
+  cacheJson(NOTIFICATION_READS_OUTBOX_KEY, next)
+  notifyUnsentChange()
+  return next
+}
+
+export function removeQueuedNotificationRead(id: string): void {
+  const trimmed = id.trim()
+  if (!trimmed) return
+  const existing = readQueuedNotificationReads()
+  const next = existing.filter((entry) => entry !== trimmed)
+  if (next.length === existing.length) return
+  if (next.length === 0) {
+    removeJson(NOTIFICATION_READS_OUTBOX_KEY)
+  } else {
+    cacheJson(NOTIFICATION_READS_OUTBOX_KEY, next)
+  }
+  notifyUnsentChange()
+}
+
+export function hasQueuedNotificationReads(): boolean {
+  return readQueuedNotificationReads().length > 0
+}
+
+export function queuedNotificationReadCount(): number {
+  return readQueuedNotificationReads().length
 }
 
 function clearDocumentStoreMemory(): void {

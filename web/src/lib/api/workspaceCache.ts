@@ -47,12 +47,14 @@ import { MAX_ANCESTORS } from './documentAccess'
 import {
   cacheDocumentInitial,
   cacheJson,
+  cacheNotificationCursor,
+  cacheServerNotifications,
   isUnsyncedDocument,
   jsonStorageKey,
   listQueuedBlobUploads,
-  cacheNotificationCursor,
   queueAppearancePatch,
   queueNotificationCursor,
+  queueNotificationRead,
   readCachedNotificationCursor,
   readCachedServerNotifications,
   queueDocumentMutation,
@@ -1475,8 +1477,22 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return cacheNotificationCursor(entry.cursor) ?? entry.cursor
   }
 
-  async markMyNotificationRead(_id: string): Promise<UserNotification | null> {
-    return null
+  async markMyNotificationRead(id: string): Promise<UserNotification | null> {
+    const trimmed = id.trim()
+    if (!trimmed) return null
+    queueNotificationRead(trimmed)
+    const cached = readCachedServerNotifications()
+    const nowIso = new Date().toISOString()
+    let updated: UserNotification | null = null
+    const next = cached.map((item) => {
+      if (item.id !== trimmed) return item
+      updated = item.read_at ? item : { ...item, read_at: nowIso }
+      return updated
+    })
+    if (updated) {
+      cacheServerNotifications(next)
+    }
+    return updated
   }
 
   async folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {

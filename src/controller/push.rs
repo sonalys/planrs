@@ -286,7 +286,7 @@ pub(super) async fn mark_push_notification_read(
             "Authentication required".to_owned(),
         ));
     };
-    let updated = if let Some(raw_id) = payload.id.as_deref().map(str::trim)
+    let mut updated = if let Some(raw_id) = payload.id.as_deref().map(str::trim)
         && let Ok(uuid) = Uuid::parse_str(raw_id)
     {
         state
@@ -295,21 +295,23 @@ pub(super) async fn mark_push_notification_read(
             .mark_user_notification_read(user.user_id, uuid)
             .await
             .map_err(internal_error)?
-    } else if let Some(dedup_key) = payload
-        .dedup_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 512)
+    } else {
+        None
+    };
+    if updated.is_none()
+        && let Some(dedup_key) = payload
+            .dedup_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 512)
     {
-        state
+        updated = state
             .dependencies
             .user_repository
             .mark_user_notification_read_by_dedup_key(user.user_id, dedup_key)
             .await
-            .map_err(internal_error)?
-    } else {
-        None
-    };
+            .map_err(internal_error)?;
+    }
     if let Some(record) = updated {
         publish_notification_event(
             &state,
@@ -383,12 +385,17 @@ pub(super) async fn verify_due_recurring(
     let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
     let user_id_str = user.user_id.to_string();
 
-    let read_cursor = state
-        .dependencies
-        .user_repository
-        .get_notification_read_cursor(user.user_id)
-        .await
-        .map_err(internal_error)?;
+    let (read_cursor, recent) = tokio::try_join!(
+        state
+            .dependencies
+            .user_repository
+            .get_notification_read_cursor(user.user_id),
+        state
+            .dependencies
+            .user_repository
+            .list_user_notifications(user.user_id, None, 30),
+    )
+    .map_err(internal_error)?;
     let read_cursor_ms = read_cursor
         .as_ref()
         .and_then(|cursor| DateTime::parse_from_rfc3339(&cursor.read_at).ok())
@@ -396,6 +403,11 @@ pub(super) async fn verify_due_recurring(
     let read_cursor_id = read_cursor
         .as_ref()
         .and_then(|cursor| cursor.notification_id.as_deref());
+    let read_dedup_keys: HashSet<&str> = recent
+        .iter()
+        .filter(|record| record.read_at.is_some())
+        .filter_map(|record| record.dedup_key.as_deref())
+        .collect();
 
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut normalized: Vec<(DocumentId, String, String)> = Vec::new();
@@ -492,12 +504,6 @@ pub(super) async fn verify_due_recurring(
             None => task_rotation_mode == "unassigned" && *user_can_write,
         };
         let due_ms = eval.trigger_due_at_ms;
-        let already_acknowledged = read_cursor_ms
-            .is_some_and(|cursor_ms| due_ms.is_some_and(|task_due| task_due <= cursor_ms));
-        let due = eligible
-            && !already_acknowledged
-            && matches!(eval.status, "due" | "overdue")
-            && due_ms.is_some_and(|ms| ms <= now_ms);
         let occurrence_key = due_ms.map(|ms| format!("count:{}@{ms}", eval.next_count));
         let title = format!("Task due: {}", eval.title);
         let body = if eval.due_at.is_empty() {
@@ -508,6 +514,15 @@ pub(super) async fn verify_due_recurring(
         let dedup_key = occurrence_key
             .as_deref()
             .map(|occ| format!("recurring:{doc_str}:{title}:{occ}"));
+        let already_acknowledged = read_cursor_ms
+            .is_some_and(|cursor_ms| due_ms.is_some_and(|task_due| task_due <= cursor_ms))
+            || dedup_key
+                .as_deref()
+                .is_some_and(|key| read_dedup_keys.contains(key));
+        let due = eligible
+            && !already_acknowledged
+            && matches!(eval.status, "due" | "overdue")
+            && due_ms.is_some_and(|ms| ms <= now_ms);
         results.push(VerifyDueResult {
             document_id: doc_str,
             task_id,
@@ -521,14 +536,8 @@ pub(super) async fn verify_due_recurring(
         });
     }
 
-    let recent = state
-        .dependencies
-        .user_repository
-        .list_user_notifications(user.user_id, None, 15)
-        .await
-        .map_err(internal_error)?;
     let mut unread_notifications = Vec::new();
-    for record in recent {
+    for record in &recent {
         if record.read_at.is_some() {
             continue;
         }
@@ -560,8 +569,11 @@ pub(super) async fn verify_due_recurring(
             url: notification_target_url(&record.action),
             document_id: record.document_id.map(|id| id.to_string()),
             block_id,
-            created_at: record.created_at,
+            created_at: record.created_at.clone(),
         });
+        if unread_notifications.len() >= 15 {
+            break;
+        }
     }
 
     Ok(Json(VerifyDueResponse {

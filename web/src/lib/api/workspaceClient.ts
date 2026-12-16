@@ -11,6 +11,7 @@ import type {
 } from '@/lib/models/automations/automations'
 import type { ThemeCatalog, UserAppearance } from '@/lib/models/theme/schema'
 import {
+  compareNotificationDesc,
   mergeReadCursors,
   type NotificationPage,
   type NotificationReadCursor,
@@ -68,22 +69,27 @@ import {
   hasQueuedCreations,
   hasQueuedFavorites,
   hasQueuedNotificationCursor,
+  hasQueuedNotificationReads,
   hasQueuedViewPreferences,
   isNetworkError,
   isUnsyncedDocument,
   listQueuedBlobUploads,
   mergeAppearancePayloads,
+  queuedNotificationReadCount,
   readAppearancePatch,
   readCachedNotificationCursor,
+  readCachedServerNotifications,
   readDocumentMutations,
   readPropertyPatches,
   readQueuedFavorites,
   readQueuedNotificationCursor,
+  readQueuedNotificationReads,
   readQueuedViewPreferences,
   readTrashMutations,
   removeDocumentMutation,
   removePropertyPatch,
   removeQueuedNotificationCursor,
+  removeQueuedNotificationRead,
   removeQueuedViewPreference,
   removeTrashMutation,
   type DocumentMutation,
@@ -142,6 +148,16 @@ function isServerFailure(error: unknown): boolean {
   return false
 }
 
+function upsertCachedServerNotification(updated: UserNotification): void {
+  const existing = readCachedServerNotifications()
+  const rest = existing.filter(
+    (item) =>
+      item.id !== updated.id &&
+      (!updated.dedup_key || item.dedup_key !== updated.dedup_key),
+  )
+  cacheServerNotifications([updated, ...rest].sort(compareNotificationDesc))
+}
+
 const CREATION_RETRY_BASE_MS = 2_000
 const CREATION_RETRY_MAX_MS = 60_000
 const CREATION_FAILURES_TO_REPORT = 3
@@ -169,6 +185,7 @@ export interface WorkspaceClientOptions {
   onFavoritesSynced?: (favorites: UserFavorite[]) => void
   onViewPreferenceSynced?: (preference: UserViewPreference) => void
   onNotificationCursorSynced?: (cursor: NotificationReadCursor) => void
+  onNotificationSynced?: (notification: UserNotification) => void
   onTrashRejected?: (
     id: DocumentId,
     action: 'delete' | 'restore',
@@ -201,6 +218,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   private viewPrefsReadEpoch = 0
   private notificationCursorFlush: Promise<boolean> | null = null
   private notificationCursorEpoch = 0
+  private notificationReadsFlush: Promise<boolean> | null = null
   private documentFlushAgain = false
   private documentFlushStopped = false
   private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
@@ -398,6 +416,10 @@ export class WorkspaceClient implements WorkspaceSocket {
     return hasQueuedNotificationCursor() ? 1 : 0
   }
 
+  pendingNotificationReads(): number {
+    return queuedNotificationReadCount()
+  }
+
   flushDocumentMutations(): Promise<boolean> {
     if (this.documentFlush) {
       this.documentFlushAgain = true
@@ -432,6 +454,7 @@ export class WorkspaceClient implements WorkspaceSocket {
           await this.flushFavorites()
           await this.flushViewPreferences()
           await this.flushNotificationCursor()
+          await this.flushNotificationReads()
         })
       }
     })
@@ -452,12 +475,14 @@ export class WorkspaceClient implements WorkspaceSocket {
     const favoritesChanged = await this.flushFavorites()
     const viewPrefsChanged = await this.flushViewPreferences()
     const notificationCursorChanged = await this.flushNotificationCursor()
+    const notificationReadsChanged = await this.flushNotificationReads()
     return (
       documentChanged ||
       appearanceChanged ||
       favoritesChanged ||
       viewPrefsChanged ||
-      notificationCursorChanged
+      notificationCursorChanged ||
+      notificationReadsChanged
     )
   }
 
@@ -1673,20 +1698,92 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.notificationCursorFlush
   }
 
+  flushNotificationReads(): Promise<boolean> {
+    if (this.notificationReadsFlush) return this.notificationReadsFlush
+    if (!this.canReplay()) return Promise.resolve(false)
+    const queued = readQueuedNotificationReads()
+    if (queued.length === 0) return Promise.resolve(false)
+    let stoppedEarly = false
+    this.notificationReadsFlush = (async () => {
+      let changed = false
+      for (const id of queued) {
+        if (!this.canReplay()) {
+          stoppedEarly = true
+          break
+        }
+        try {
+          const updated = await this.remote.markMyNotificationRead(id)
+          removeQueuedNotificationRead(id)
+          if (updated) {
+            upsertCachedServerNotification(updated)
+            this.options.onNotificationSynced?.(updated)
+          }
+          changed = true
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            stoppedEarly = true
+            break
+          }
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
+            stoppedEarly = true
+            break
+          }
+          if (isServerFailure(error)) {
+            stoppedEarly = true
+            break
+          }
+          removeQueuedNotificationRead(id)
+        }
+      }
+      return changed
+    })().finally(() => {
+      this.notificationReadsFlush = null
+      if (!stoppedEarly && hasQueuedNotificationReads() && this.canReplay()) {
+        void this.flushNotificationReads()
+      }
+    })
+    return this.notificationReadsFlush
+  }
+
   async myNotifications(
     before?: string | null,
     limit?: number,
   ): Promise<NotificationPage> {
-    if (hasQueuedNotificationCursor() && this.canReplay()) {
-      await this.flushNotificationCursor()
+    if (this.canReplay()) {
+      if (hasQueuedNotificationCursor()) {
+        await this.flushNotificationCursor()
+      }
+      if (hasQueuedNotificationReads()) {
+        await this.flushNotificationReads()
+      }
     }
     const { value, fromServer } = await this.callFrom(
       () => this.remote.myNotifications(before, limit),
       () => this.local.myNotifications(),
     )
     if (fromServer) {
+      const stillQueuedReads = new Set(readQueuedNotificationReads())
+      const items =
+        stillQueuedReads.size > 0
+          ? (() => {
+              const cachedById = new Map(
+                readCachedServerNotifications().map((item) => [item.id, item]),
+              )
+              const nowIso = new Date().toISOString()
+              return value.items.map((item) =>
+                !item.read_at && stillQueuedReads.has(item.id)
+                  ? {
+                      ...item,
+                      read_at: cachedById.get(item.id)?.read_at ?? nowIso,
+                    }
+                  : item,
+              )
+            })()
+          : value.items
       if (!before) {
-        cacheServerNotifications(value.items)
+        cacheServerNotifications(items)
       }
       const queued = readQueuedNotificationCursor()
       const mergedCursor = mergeReadCursors(
@@ -1696,6 +1793,7 @@ export class WorkspaceClient implements WorkspaceSocket {
       if (mergedCursor) cacheNotificationCursor(mergedCursor)
       return {
         ...value,
+        items,
         read_cursor: mergedCursor,
       }
     }
@@ -1744,10 +1842,37 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   async markMyNotificationRead(id: string): Promise<UserNotification | null> {
-    return this.call(
-      () => this.remote.markMyNotificationRead(id),
-      () => this.local.markMyNotificationRead(id),
-    )
+    const trimmed = id.trim()
+    if (!trimmed) return null
+    if (
+      !this.options.isOnline() ||
+      this.options.isDeviceDataOnHold?.() ||
+      (hasQueuedNotificationReads() && !this.canReplay())
+    ) {
+      return this.local.markMyNotificationRead(trimmed)
+    }
+    try {
+      const updated = await this.remote.markMyNotificationRead(trimmed)
+      removeQueuedNotificationRead(trimmed)
+      if (updated) {
+        upsertCachedServerNotification(updated)
+      }
+      return updated
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        const queued = await this.local.markMyNotificationRead(trimmed)
+        reportSessionEnded()
+        return queued
+      }
+      if (isNetworkError(error)) {
+        this.options.onOffline?.()
+        return this.local.markMyNotificationRead(trimmed)
+      }
+      if (isServerFailure(error)) {
+        return this.local.markMyNotificationRead(trimmed)
+      }
+      throw error
+    }
   }
 
   folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {

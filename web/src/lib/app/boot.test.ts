@@ -11,7 +11,7 @@ import {
   refreshAccessRelations,
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { connectionState } from '@/lib/app/core/connection.svelte'
+import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   confirmAccountAfterReconnect,
   replayAllowed,
@@ -195,14 +195,26 @@ describe('startApp parallel boot waterfall', () => {
       expect(authState.session?.user_id).toBe(ada.user_id)
     })
 
+    const notifSpy = vi
+      .spyOn(workspace, 'myNotifications')
+      .mockResolvedValue({
+        items: [],
+        next_cursor: null,
+        read_cursor: null,
+      })
+
     const emit = (status: SocketStatus) => {
       for (const listener of statusListeners) listener(status, '')
     }
     emit('open')
     expect(confirmAccountAfterReconnect).not.toHaveBeenCalled()
+    expect(notifSpy).not.toHaveBeenCalled()
     emit('connecting')
     emit('open')
     expect(confirmAccountAfterReconnect).toHaveBeenCalledOnce()
+    await vi.waitFor(() => {
+      expect(notifSpy).toHaveBeenCalledOnce()
+    })
   })
   it('confirms an unconfirmed offline session on the first WebSocket open', async () => {
     vi.mocked(initWasm).mockResolvedValue(undefined)

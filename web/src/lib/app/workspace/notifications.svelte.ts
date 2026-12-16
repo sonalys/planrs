@@ -5,12 +5,14 @@ import {
   cacheOfflineNotifications,
   cacheServerNotifications,
   hasQueuedNotificationCursor,
+  hasQueuedNotificationReads,
   listCachedDocumentIds,
   readCachedNotificationCursor,
   readCachedNotificationReadIds,
   readCachedServerNotifications,
   readCachedState,
   readOfflineNotifications,
+  readQueuedNotificationReads,
   snapshotFromState,
 } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
@@ -50,6 +52,7 @@ import {
   writeRecurringSchedule,
 } from '@/lib/app/core/pushMetaDb'
 import {
+  dismissDisplayedNotifications,
   markPushNotificationReadOnServer,
   pushState,
   showMobileNotification,
@@ -74,6 +77,7 @@ const MAX_OFFLINE_SCAN_DOCS = 64
 const MIN_PERIODIC_SYNC_INTERVAL_MS = 3 * 60 * 60 * 1000
 const MAX_VERIFY_CANDIDATES = 64
 const MIN_WAKEUP_DELAY_MS = 1_000
+const RESUME_REFRESH_MIN_INTERVAL_MS = 2_000
 
 class NotificationsState {
   pageOpen = $state(false)
@@ -109,6 +113,8 @@ let scanning = false
 let checkingDue = false
 let lastScheduleSyncAtMs = 0
 let scheduleWarmedForUser: string | null = null
+let inFlightLoad: Promise<void> | null = null
+let lastServerLoadAtMs = 0
 const scheduledByDoc = new Map<string, ScheduledRecurringTask[]>()
 const recurringPresenceCache = new Map<
   string,
@@ -135,7 +141,140 @@ function makeOfflineId(prefix: string): string {
 }
 
 function syncPendingFlag(): void {
-  notificationsState.cursorSyncPending = hasQueuedNotificationCursor()
+  notificationsState.cursorSyncPending =
+    hasQueuedNotificationCursor() || hasQueuedNotificationReads()
+}
+
+function dismissNotificationInTray(
+  notification: Pick<UserNotification, 'id' | 'dedup_key'>,
+): void {
+  const id = notification.id
+  const dedupKey = notification.dedup_key ?? null
+  void dismissDisplayedNotifications((entry) => {
+    if (entry.id && entry.id === id) return true
+    if (
+      entry.tag &&
+      (entry.tag === id || (dedupKey !== null && entry.tag === dedupKey))
+    ) {
+      return true
+    }
+    return false
+  })
+}
+
+function dismissReadNotificationsInTray(): void {
+  const cursor = notificationsState.readCursor
+  const readIds = notificationsState.readIds
+  const readItemsById = new Set<string>()
+  const readTags = new Set<string>()
+  for (const item of notificationsState.items) {
+    if (isNotificationRead(item, cursor, readIds)) {
+      readItemsById.add(item.id)
+      readTags.add(item.id)
+      if (item.dedup_key) readTags.add(item.dedup_key)
+    }
+  }
+  for (const id of readIds) {
+    readItemsById.add(id)
+    readTags.add(id)
+  }
+  const allCaughtUp =
+    notificationsState.loaded && notificationsState.unreadCount === 0
+  if (
+    !allCaughtUp &&
+    readItemsById.size === 0 &&
+    readTags.size === 0 &&
+    !cursor
+  ) {
+    return
+  }
+  void dismissDisplayedNotifications((entry) => {
+    if (allCaughtUp) return true
+    if (entry.id && readItemsById.has(entry.id)) return true
+    if (entry.tag && readTags.has(entry.tag)) return true
+    if (cursor && entry.createdAt) {
+      return isNotificationRead(
+        { id: entry.id ?? '', created_at: entry.createdAt },
+        cursor,
+        readIds,
+      )
+    }
+    return false
+  })
+}
+
+function upsertServerNotification(
+  incoming: UserNotification,
+): UserNotification {
+  const existing = notificationsState.serverItems.find(
+    (item) =>
+      item.id === incoming.id ||
+      (incoming.dedup_key !== null && item.dedup_key === incoming.dedup_key),
+  )
+  const merged: UserNotification =
+    !incoming.read_at && existing?.read_at
+      ? { ...incoming, read_at: existing.read_at }
+      : incoming
+  const rest = notificationsState.serverItems.filter(
+    (item) =>
+      item.id !== merged.id &&
+      (!merged.dedup_key || item.dedup_key !== merged.dedup_key),
+  )
+  const next = [merged, ...rest].sort(compareNotificationDesc)
+  notificationsState.serverItems = next
+  cacheServerNotifications(next)
+  return merged
+}
+
+function pruneConfirmedReadIds(): void {
+  if (notificationsState.readIds.size === 0) return
+  const pendingServerIds = new Set(readQueuedNotificationReads())
+  const serverById = new Map(
+    notificationsState.serverItems.map((item) => [item.id, item]),
+  )
+  const cursor = hasQueuedNotificationCursor()
+    ? null
+    : notificationsState.readCursor
+  let changed = false
+  const next = new Set<string>()
+  for (const id of notificationsState.readIds) {
+    if (pendingServerIds.has(id)) {
+      next.add(id)
+      continue
+    }
+    const serverItem = serverById.get(id)
+    if (serverItem?.read_at) {
+      changed = true
+      continue
+    }
+    if (cursor && serverItem && isNotificationRead(serverItem, cursor, null)) {
+      changed = true
+      continue
+    }
+    next.add(id)
+  }
+  if (changed) {
+    notificationsState.readIds = next
+    cacheNotificationReadIds(next)
+  }
+}
+
+async function enqueuePendingMobileNotificationRead(
+  id: string | null,
+  dedupKey: string | null,
+): Promise<void> {
+  if (!id && !dedupKey) return
+  const existing = await readPendingNotificationReads()
+  const duplicate = existing.some(
+    (entry) =>
+      entry.id === (id ?? null) && entry.dedupKey === (dedupKey ?? null),
+  )
+  if (!duplicate) {
+    await writePendingNotificationReads([
+      ...existing,
+      { id: id ?? null, dedupKey: dedupKey ?? null },
+    ])
+  }
 }
 
 function hydrateFromCache(): void {
@@ -199,6 +338,8 @@ export function clearNotificationsState(): void {
   scheduledByDoc.clear()
   scheduleWarmedForUser = null
   lastScheduleSyncAtMs = 0
+  inFlightLoad = null
+  lastServerLoadAtMs = 0
   notificationsState.pageOpen = false
   notificationsState.popoverOpen = false
   notificationsState.serverItems = []
@@ -213,6 +354,15 @@ export function clearNotificationsState(): void {
   notificationsState.cursorSyncPending = false
 }
 
+export function applySyncedNotification(notification: UserNotification): void {
+  const merged = upsertServerNotification(notification)
+  if (merged.read_at) {
+    pruneConfirmedReadIds()
+    dismissNotificationInTray(merged)
+  }
+  syncPendingFlag()
+}
+
 export function applySyncedNotificationCursor(
   cursor: NotificationReadCursor,
 ): void {
@@ -220,8 +370,53 @@ export function applySyncedNotificationCursor(
   if (merged) {
     notificationsState.readCursor = merged
     cacheNotificationCursor(merged)
+    pruneConfirmedReadIds()
+    dismissReadNotificationsInTray()
   }
   syncPendingFlag()
+}
+
+export function syncNotificationsFromStorage(): void {
+  if (!authState.session) return
+  const cachedServer = readCachedServerNotifications()
+  if (cachedServer.length > 0) {
+    const currentById = new Map(
+      notificationsState.serverItems.map((item) => [item.id, item]),
+    )
+    const merged = cachedServer.map((item) => {
+      const current = currentById.get(item.id)
+      if (!item.read_at && current?.read_at) {
+        return { ...item, read_at: current.read_at }
+      }
+      return item
+    })
+    const seen = new Set(merged.map((item) => item.id))
+    for (const item of notificationsState.serverItems) {
+      if (!seen.has(item.id)) merged.push(item)
+    }
+    notificationsState.serverItems = merged.sort(compareNotificationDesc)
+  }
+  const nextCursor = mergeReadCursors(
+    notificationsState.readCursor,
+    readCachedNotificationCursor(),
+  )
+  if (nextCursor) {
+    notificationsState.readCursor = nextCursor
+  }
+  const cachedIds = readCachedNotificationReadIds()
+  if (cachedIds.length > 0) {
+    const mergedIds = new Set(notificationsState.readIds)
+    let changed = false
+    for (const id of cachedIds) {
+      if (!mergedIds.has(id)) {
+        mergedIds.add(id)
+        changed = true
+      }
+    }
+    if (changed) notificationsState.readIds = mergedIds
+  }
+  syncPendingFlag()
+  dismissReadNotificationsInTray()
 }
 
 export function handleLiveNotificationEvent(payload: {
@@ -237,31 +432,27 @@ export function handleLiveNotificationEvent(payload: {
         (parsedNotification.dedup_key !== null &&
           item.dedup_key === parsedNotification.dedup_key),
     )
-    const rest = notificationsState.serverItems.filter(
-      (item) =>
-        item.id !== parsedNotification.id &&
-        (!parsedNotification.dedup_key ||
-          item.dedup_key !== parsedNotification.dedup_key),
-    )
-    const next = [parsedNotification, ...rest].sort(compareNotificationDesc)
-    notificationsState.serverItems = next
-    cacheServerNotifications(next)
+    const merged = upsertServerNotification(parsedNotification)
+    if (merged.read_at) {
+      pruneConfirmedReadIds()
+      dismissNotificationInTray(merged)
+    }
     if (
       !previouslySeen &&
-      isUnreadNotification(parsedNotification) &&
+      isUnreadNotification(merged) &&
       typeof document !== 'undefined' &&
       document.visibilityState !== 'visible'
     ) {
       void showMobileNotification(
         {
-          title: parsedNotification.title,
-          body: parsedNotification.body,
-          tag: parsedNotification.dedup_key ?? parsedNotification.id,
-          url: notificationActionUrl(parsedNotification),
-          id: parsedNotification.id,
-          kind: parsedNotification.kind,
-          documentId: parsedNotification.document_id,
-          blockId: parsedNotification.action.block_id ?? null,
+          title: merged.title,
+          body: merged.body,
+          tag: merged.dedup_key ?? merged.id,
+          url: notificationActionUrl(merged),
+          id: merged.id,
+          kind: merged.kind,
+          documentId: merged.document_id,
+          blockId: merged.action.block_id ?? null,
         },
         (url, id, tag) => {
           void openMobileNotificationTarget(url, id, tag)
@@ -283,28 +474,60 @@ export async function loadNotifications(): Promise<void> {
     clearNotificationsState()
     return
   }
-  hydrateFromCache()
-  notificationsState.loading = true
-  notificationsState.error = ''
-  try {
-    const page = await workspace.myNotifications(null, 30)
-    notificationsState.serverItems = page.items
-    notificationsState.nextCursor = page.next_cursor
-    const mergedCursor = mergeReadCursors(
-      notificationsState.readCursor,
-      page.read_cursor,
-    )
-    notificationsState.readCursor = mergedCursor
-    if (mergedCursor) cacheNotificationCursor(mergedCursor)
-    notificationsState.loaded = true
-  } catch (error) {
-    notificationsState.error = errorText(error)
-  } finally {
-    notificationsState.loading = false
-    syncPendingFlag()
-  }
-  await flushPendingMobileNotificationReads()
-  if (!connectionState.connectionOnline) void scanOfflineDueRecurringTasks()
+  if (inFlightLoad) return inFlightLoad
+  const run = (async () => {
+    hydrateFromCache()
+    notificationsState.loading = true
+    notificationsState.error = ''
+    try {
+      if (connectionState.networkOnline) {
+        await flushPendingMobileNotificationReads()
+      }
+      const page = await workspace.myNotifications(null, 30)
+      const currentReadAtById = new Map<string, string>()
+      for (const item of notificationsState.serverItems) {
+        if (item.read_at) currentReadAtById.set(item.id, item.read_at)
+      }
+      let preservedReadAt = false
+      const mergedItems = page.items.map((item) => {
+        if (!item.read_at) {
+          const existingReadAt = currentReadAtById.get(item.id)
+          if (existingReadAt) {
+            preservedReadAt = true
+            return { ...item, read_at: existingReadAt }
+          }
+        }
+        return item
+      })
+      notificationsState.serverItems = mergedItems
+      if (preservedReadAt) {
+        cacheServerNotifications(mergedItems)
+      }
+      notificationsState.nextCursor = page.next_cursor
+      const mergedCursor = mergeReadCursors(
+        notificationsState.readCursor,
+        page.read_cursor,
+      )
+      notificationsState.readCursor = mergedCursor
+      if (mergedCursor) cacheNotificationCursor(mergedCursor)
+      notificationsState.loaded = true
+      if (connectionState.networkOnline) {
+        lastServerLoadAtMs = Date.now()
+      }
+      pruneConfirmedReadIds()
+      dismissReadNotificationsInTray()
+    } catch (error) {
+      notificationsState.error = errorText(error)
+    } finally {
+      notificationsState.loading = false
+      syncPendingFlag()
+    }
+    if (!connectionState.connectionOnline) void scanOfflineDueRecurringTasks()
+  })().finally(() => {
+    if (inFlightLoad === run) inFlightLoad = null
+  })
+  inFlightLoad = run
+  return run
 }
 
 export async function loadMoreNotifications(): Promise<void> {
@@ -371,18 +594,24 @@ export async function markNotificationRead(
   nextIds.add(notification.id)
   notificationsState.readIds = nextIds
   cacheNotificationReadIds(nextIds)
+  dismissNotificationInTray(notification)
   if (notification.source === 'server') {
     try {
       const updated = await workspace.markMyNotificationRead(notification.id)
       if (updated) {
-        const rest = notificationsState.serverItems.filter(
-          (item) => item.id !== updated.id,
-        )
-        const next = [updated, ...rest].sort(compareNotificationDesc)
-        notificationsState.serverItems = next
-        cacheServerNotifications(next)
+        applySyncedNotification(updated)
       }
     } catch {
+    } finally {
+      syncPendingFlag()
+    }
+  } else if (notification.dedup_key) {
+    const synced = await markNotificationReadByPushRef(
+      null,
+      notification.dedup_key,
+    )
+    if (!synced) {
+      await enqueuePendingMobileNotificationRead(null, notification.dedup_key)
     }
   }
 }
@@ -419,10 +648,8 @@ export async function markNotificationReadByPushRef(
     cacheNotificationReadIds(nextIds)
   }
 
-  let hasMatchedServerItem = false
   const readAtNow = new Date().toISOString()
   if (matching.some((item) => item.source === 'server')) {
-    hasMatchedServerItem = true
     let serverUpdated = false
     const updatedServer = notificationsState.serverItems.map((item) => {
       const matched =
@@ -438,8 +665,20 @@ export async function markNotificationReadByPushRef(
     }
   }
 
+  void dismissDisplayedNotifications((entry) => {
+    if (normalizedId !== null && entry.id === normalizedId) return true
+    if (
+      entry.tag !== null &&
+      ((normalizedId !== null && entry.tag === normalizedId) ||
+        (normalizedDedup !== null && entry.tag === normalizedDedup))
+    ) {
+      return true
+    }
+    return false
+  })
+
   if (!connectionState.networkOnline) {
-    return !hasMatchedServerItem && normalizedId === null
+    return false
   }
   return markPushNotificationReadOnServer(normalizedId, normalizedDedup)
 }
@@ -463,17 +702,7 @@ export async function openMobileNotificationTarget(
 ): Promise<void> {
   const synced = await markNotificationReadByPushRef(id, tag)
   if (!synced && (id || tag)) {
-    const existing = await readPendingNotificationReads()
-    const duplicate = existing.some(
-      (entry) =>
-        entry.id === (id ?? null) && entry.dedupKey === (tag ?? null),
-    )
-    if (!duplicate) {
-      await writePendingNotificationReads([
-        ...existing,
-        { id: id ?? null, dedupKey: tag ?? null },
-      ])
-    }
+    await enqueuePendingMobileNotificationRead(id, tag)
   }
   if (typeof window !== 'undefined' && typeof url === 'string') {
     const trimmed = url.trim()
@@ -495,6 +724,7 @@ export async function markAllNotificationsRead(): Promise<void> {
   notificationsState.readIds = new Set()
   cacheNotificationReadIds([])
   await persistCursor(cursorThroughAll(notificationsState.items))
+  dismissReadNotificationsInTray()
 }
 
 export function closeNotifications(): void {
@@ -505,7 +735,7 @@ export function toggleNotificationsPopover(): void {
   const next = !notificationsState.popoverOpen
   notificationsState.popoverOpen = next
   if (next && authState.session) {
-    if (!notificationsState.loaded) {
+    if (connectionState.networkOnline || !notificationsState.loaded) {
       void loadNotifications()
     } else if (!connectionState.connectionOnline) {
       void scanOfflineDueRecurringTasks()
@@ -1093,6 +1323,15 @@ function handleVisibilityOrOnlineWakeup(): void {
   }
   rescheduleNextRecurringWakeup()
   void checkDueRecurringTasksWithSync()
+  const browserOnline =
+    typeof navigator === 'undefined' || navigator.onLine !== false
+  if (
+    connectionState.networkOnline &&
+    browserOnline &&
+    Date.now() - lastServerLoadAtMs >= RESUME_REFRESH_MIN_INTERVAL_MS
+  ) {
+    void loadNotifications()
+  }
 }
 
 export function collectDueRecurringNotificationsFromSnapshot(

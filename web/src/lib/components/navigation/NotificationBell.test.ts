@@ -143,7 +143,7 @@ describe('NotificationBell', () => {
     })
   })
 
-  it('renders an individual mark-as-read check button for unread notifications without triggering select', async () => {
+  it('filters out read notifications in the popover and renders an individual mark-as-read button for unread items', async () => {
     const unreadItem = makeNotification({ id: 'u1', title: 'New ping' })
     const readItem = makeNotification({ id: 'r1', title: 'Old ping' })
     const onSelect = vi.fn()
@@ -152,7 +152,7 @@ describe('NotificationBell', () => {
     render(
       NotificationBell,
       props({
-        items: [unreadItem, readItem],
+        items: [readItem, unreadItem],
         unreadCount: 1,
         open: true,
         isUnread: (item) => item.id === 'u1',
@@ -161,15 +161,54 @@ describe('NotificationBell', () => {
       }),
     )
 
-    const markBtn = screen.getByRole('button', {
-      name: 'Mark "New ping" as read',
-    })
+    expect(screen.queryByText('Old ping')).toBeNull()
     expect(
       screen.queryByRole('button', { name: 'Mark "Old ping" as read' }),
     ).toBeNull()
 
+    const markBtn = screen.getByRole('button', {
+      name: 'Mark "New ping" as read',
+    })
     await userEvent.click(markBtn)
     expect(onMarkRead).toHaveBeenCalledExactlyOnceWith(unreadItem)
     expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('shows unread notifications beyond the first 8 items and shows an unread empty message when all are read', () => {
+    const readItems = Array.from({ length: 10 }, (_, idx) =>
+      makeNotification({ id: `r-${idx}`, title: `Read ${idx}` }),
+    )
+    const unreadItems = Array.from({ length: 3 }, (_, idx) =>
+      makeNotification({ id: `u-${idx}`, title: `Unread ${idx}` }),
+    )
+
+    const { unmount } = render(
+      NotificationBell,
+      props({
+        items: [...readItems, ...unreadItems],
+        unreadCount: unreadItems.length,
+        open: true,
+        isUnread: (item) => item.id.startsWith('u-'),
+      }),
+    )
+
+    expect(screen.queryByText('Read 0')).toBeNull()
+    expect(screen.getByText('Unread 0')).toBeInTheDocument()
+    expect(screen.getByText('Unread 1')).toBeInTheDocument()
+    expect(screen.getByText('Unread 2')).toBeInTheDocument()
+    unmount()
+
+    render(
+      NotificationBell,
+      props({
+        items: readItems,
+        unreadCount: 0,
+        open: true,
+        isUnread: () => false,
+      }),
+    )
+
+    expect(screen.getByText('No unread notifications.')).toBeInTheDocument()
+    expect(screen.queryByText('Read 0')).toBeNull()
   })
 })
