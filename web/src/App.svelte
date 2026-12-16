@@ -49,6 +49,7 @@
     showAutomationList,
   } from '@/lib/app/automations/automations.svelte'
   import { pageVariables } from '@/lib/app/automations/automationValues'
+  import { readJson } from '@/lib/storage/jsonCache'
   import { installPageLifecycle, startApp } from '@/lib/app/boot'
   import { unbindDeletedCanvasLinks } from '@/lib/app/canvas/canvas.svelte'
   import { unbindDeletedMapLinks } from '@/lib/app/map/map.svelte'
@@ -435,7 +436,10 @@
     authState.booting &&
       !authState.setupRequired &&
       authState.invitationCode === null &&
-      !isSignedOutMarked(),
+      !routingState.pendingRoute?.inviteCode &&
+      !isSignedOutMarked() &&
+      (authState.session !== null ||
+        readJson<unknown>('session', null) !== null),
   )
 </script>
 

@@ -199,37 +199,6 @@ img.image-block-focus:focus {
   margin-inline-start: auto;
 }
 
-.image-drop-preview {
-  display: flow-root;
-  white-space: normal;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.image-drop-preview-split {
-  padding-block-start: var(--section-gap);
-}
-
-.image-drop-preview-block {
-  padding-block: 4px calc(4px + var(--section-gap));
-}
-
-.image-drop-preview-box {
-  box-sizing: border-box;
-  inline-size: 320px;
-  max-inline-size: 100%;
-  aspect-ratio: 4 / 3;
-  border: 2px dashed var(--drop-preview-color, var(--accent));
-  border-radius: 4px;
-  background: var(--drop-preview-fill, var(--accent-soft));
-}
-
-@media (forced-colors: active) {
-  .image-drop-preview-box {
-    border-color: Highlight;
-  }
-}
-
 .image-block-resize {
   position: absolute;
   inset-block-end: calc(4px - 8px);
@@ -452,73 +421,5 @@ img.image-block-focus:focus {
   .image-block-choice[aria-pressed="true"] {
     outline: 2px solid Highlight;
     outline-offset: 1px;
-  }
-}
-
-.image-upload-status {
-  position: fixed;
-  inset-block-end: 16px;
-  inset-inline-end: 16px;
-  z-index: var(--z-menu);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--page);
-  box-shadow: var(--shadow);
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-
-progress.image-upload-spinner:indeterminate {
-  --spinner-color: var(--accent);
-  --track-color: var(--border);
-  --thickness: 2px;
-  --spinner-duration: 1s;
-  inline-size: 14px;
-  block-size: 14px;
-  border: 0;
-  border-radius: 50%;
-  appearance: none;
-  background: conic-gradient(var(--spinner-color) 0 120deg, transparent 0)
-    var(--track-color);
-  mask-image: radial-gradient(
-    farthest-side,
-    transparent calc(100% - var(--thickness)),
-    black calc(100% - var(--thickness))
-  );
-  animation: image-upload-spin var(--spinner-duration) linear infinite;
-}
-
-progress.image-upload-spinner:indeterminate::-webkit-progress-bar,
-progress.image-upload-spinner:indeterminate::-webkit-progress-value {
-  display: none;
-  background: none;
-}
-
-progress.image-upload-spinner:indeterminate::-moz-progress-bar {
-  display: none;
-  background: none;
-}
-
-@media (forced-colors: active) {
-  progress.image-upload-spinner:indeterminate {
-    forced-color-adjust: none;
-    --spinner-color: CanvasText;
-    --track-color: Canvas;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  progress.image-upload-spinner:indeterminate {
-    --spinner-duration: 6s;
-  }
-}
-
-@keyframes image-upload-spin {
-  to {
-    rotate: 1turn;
   }
 }

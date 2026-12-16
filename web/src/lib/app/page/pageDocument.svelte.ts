@@ -33,6 +33,8 @@ import type {
 } from '@/lib/collab/awareness'
 import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { BLOCK_CARET_SELECTOR } from '@/lib/editor/blockCaret'
+import { workspaceCoreUpdateDocumentProperties } from '@/lib/api/workspaceCore'
+import { STRUCTURAL_PROPERTY_KEYS } from '@/lib/models/page/properties'
 import type { DocumentId } from '@/lib/models/ids'
 import type { CoreBlock, Snapshot } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
@@ -820,11 +822,42 @@ export function refreshSnapshot(): void {
   if (!pageTitleState.titleEditing) pageTitleState.titleDraft.value = nextTitle
 
   if (routingState.selectedId) {
+    const selectedId = routingState.selectedId
     const sidebarTitle = nextTitle.trim() || 'Untitled'
-    if (documentsState.pageTitles[routingState.selectedId] !== sidebarTitle) {
+    if (documentsState.pageTitles[selectedId] !== sidebarTitle) {
       documentsState.pageTitles = {
         ...documentsState.pageTitles,
-        [routingState.selectedId]: sidebarTitle,
+        [selectedId]: sidebarTitle,
+      }
+    }
+    const existingDoc = documentsState.selectedDocument
+    if (existingDoc && existingDoc.id === selectedId) {
+      const mergedProperties: Record<string, unknown> = {}
+      for (const key of STRUCTURAL_PROPERTY_KEYS) {
+        if (key in existingDoc.properties) {
+          mergedProperties[key] = existingDoc.properties[key]
+        }
+      }
+      for (const [key, value] of Object.entries(storedProperties)) {
+        if (!STRUCTURAL_PROPERTY_KEYS.has(key)) {
+          mergedProperties[key] = value
+        }
+      }
+      if (!sameValue(existingDoc.properties, mergedProperties)) {
+        const updatedDoc = { ...existingDoc, properties: mergedProperties }
+        documentsState.documents = documentsState.documents.map((document) =>
+          document.id === selectedId ? updatedDoc : document,
+        )
+        if (documentsState.documentMetadata[selectedId]) {
+          documentsState.documentMetadata = {
+            ...documentsState.documentMetadata,
+            [selectedId]: updatedDoc,
+          }
+        }
+        void workspaceCoreUpdateDocumentProperties(
+          selectedId,
+          mergedProperties,
+        ).catch(() => undefined)
       }
     }
   }

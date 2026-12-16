@@ -645,43 +645,6 @@
   font-weight: 700;
 }
 
-.user-identity {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.user-name-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-
-.user-name-line strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.user-name-link {
-  overflow: hidden;
-  color: var(--text);
-  font-weight: 600;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.user-name-link:hover,
-.user-name-link:focus-visible {
-  color: var(--accent);
-  text-decoration-color: currentColor;
-}
-
 .user-meta {
   display: flex;
   align-items: center;

@@ -30,6 +30,13 @@ function selectionChanged(): void {
 
 export function watchSelection(watch: SelectionWatcher): () => void {
   if (selectionWatchers.size === 0) {
+    const selection =
+      typeof document !== 'undefined' ? document.getSelection() : null
+    hasActiveRangedSelection =
+      selection !== null &&
+      selection.rangeCount > 0 &&
+      (selection.anchorNode !== selection.focusNode ||
+        selection.anchorOffset !== selection.focusOffset)
     document.addEventListener('selectionchange', selectionChanged)
     document.addEventListener('planrs-bridge-selectionchange', selectionChanged)
   }

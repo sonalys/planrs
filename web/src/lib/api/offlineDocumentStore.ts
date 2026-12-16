@@ -167,7 +167,18 @@ const MAX_LIVE_CRDT_DOCS = 12
 const stateCache = new Map<string, Uint8Array>()
 let stateCacheBytes = 0
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const flushingStateCounts = new Map<string, number>()
 const liveCrdtCache = new Map<string, WasmCrdtDocument>()
+
+function reserveFlush(id: string): void {
+  flushingStateCounts.set(id, (flushingStateCounts.get(id) ?? 0) + 1)
+}
+
+function releaseFlush(id: string): void {
+  const next = (flushingStateCounts.get(id) ?? 0) - 1
+  if (next <= 0) flushingStateCounts.delete(id)
+  else flushingStateCounts.set(id, next)
+}
 
 function freeLiveCrdt(id: string): void {
   const doc = liveCrdtCache.get(id)
@@ -234,7 +245,13 @@ function evictStateCacheIfNeeded(keepId?: string): void {
     ) {
       break
     }
-    if (candidate === keepId || stateWriteTimers.has(candidate)) continue
+    if (
+      candidate === keepId ||
+      stateWriteTimers.has(candidate) ||
+      flushingStateCounts.has(candidate)
+    ) {
+      continue
+    }
     deleteStateCacheEntry(candidate)
   }
 }
@@ -285,8 +302,9 @@ function publishState(
   stateWriteTimers.set(
     id,
     setTimeout(() => {
+      reserveFlush(id)
       stateWriteTimers.delete(id)
-      void flushState(id)
+      void flushState(id, true)
     }, STATE_WRITE_DELAY),
   )
   setStateCacheEntry(id, state)
@@ -328,9 +346,10 @@ async function writeUnlessMarked(
   })
 }
 
-async function flushState(id: string): Promise<void> {
-  if (areDeviceWritesStopped()) return
+async function flushState(id: string, reserved = false): Promise<void> {
+  if (!reserved) reserveFlush(id)
   try {
+    if (areDeviceWritesStopped()) return
     await withLock(id, async () => {
       const state = stateCache.get(id)
       if (!state) return
@@ -341,10 +360,13 @@ async function flushState(id: string): Promise<void> {
       } else {
         if (tagged) clearMentionsCacheEntry(id, tagged)
         if (commented) clearCommentersCacheEntry(id, commented)
-        evictStateCacheIfNeeded()
       }
     })
-  } catch {}
+  } catch {
+  } finally {
+    releaseFlush(id)
+    evictStateCacheIfNeeded()
+  }
 }
 
 async function flushCachedStates(): Promise<void> {
@@ -357,11 +379,12 @@ export async function flushPendingDocumentStates(): Promise<void> {
   for (const id of ids) {
     const timer = stateWriteTimers.get(id)
     if (timer) {
+      reserveFlush(id)
       clearTimeout(timer)
       stateWriteTimers.delete(id)
     }
   }
-  await Promise.all(ids.map((id) => flushState(id)))
+  await Promise.all(ids.map((id) => flushState(id, true)))
 }
 
 if (typeof window !== 'undefined') {
@@ -485,15 +508,22 @@ async function applyToLiveCrdt(
 ): Promise<MergedState> {
   await initWasm()
   let document: WasmCrdtDocument | null = null
+  let resolvedBase = base
   if (replaceBase) {
     freeLiveCrdt(id)
   } else {
     document = getLiveCrdt(id)
+    if (!document && resolvedBase === null) {
+      resolvedBase = await loadState(id)
+      document = getLiveCrdt(id)
+    }
   }
   if (!document) {
     document = new WasmCrdtDocument()
     try {
-      if (base && base.length > 0) document.loadSnapshot(base)
+      if (resolvedBase && resolvedBase.length > 0) {
+        document.loadSnapshot(resolvedBase)
+      }
       for (const update of updates) {
         if (update.length > 0) document.applyUpdate(update)
       }
@@ -524,6 +554,17 @@ async function applyToLiveCrdt(
   }
 }
 
+export function readLiveDocumentPropertiesJson(id: string): string | null {
+  const doc = liveCrdtCache.get(id)
+  if (!doc) return null
+  try {
+    if (!doc.readsPropertiesById()) return null
+    return doc.projectPropertiesByName()
+  } catch {
+    return null
+  }
+}
+
 export function mergeDocumentStateForIndex(
   id: string,
   update: Uint8Array,
@@ -531,27 +572,15 @@ export function mergeDocumentStateForIndex(
   return withLock(id, async () => {
     await initWasm()
     if ((await rollbackMarker(id)) !== null) return update
-    let document = getLiveCrdt(id)
-    if (!document) {
-      const base = await loadState(id)
-      document = new WasmCrdtDocument()
-      try {
-        if (base && base.length > 0) document.loadSnapshot(base)
-        if (update.length > 0) document.applyUpdate(update)
-      } catch (error) {
-        document.free()
-        throw error
-      }
-      setLiveCrdt(id, document)
-    } else if (update.length > 0) {
-      try {
-        document.applyUpdate(update)
-      } catch (error) {
-        freeLiveCrdt(id)
-        throw error
-      }
+    const base = await loadState(id)
+    const document = new WasmCrdtDocument()
+    try {
+      if (base && base.length > 0) document.loadSnapshot(base)
+      if (update.length > 0) document.applyUpdate(update)
+      return document.encodeState()
+    } finally {
+      document.free()
     }
-    return document.encodeState()
   })
 }
 
@@ -758,10 +787,9 @@ export function cacheDocumentUpdate(
 ): Promise<Uint8Array | null> {
   return withLock(id, async () => {
     if ((await rollbackMarker(id)) !== null) return null
-    const base = getLiveCrdt(id) ? null : await loadState(id)
     const { state, members, commenters } = await applyToLiveCrdt(
       id,
-      base,
+      null,
       [update],
       false,
     )
@@ -785,10 +813,9 @@ export function cacheLocalUpdate(
   if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
   const write = withLock(id, async () => {
     const marked = (await rollbackMarker(id)) !== null
-    const base = marked || getLiveCrdt(id) ? null : await loadState(id)
     const merged = marked
       ? null
-      : await applyToLiveCrdt(id, base, [update], false)
+      : await applyToLiveCrdt(id, null, [update], false)
     if (merged) {
       publishState(id, merged.state, merged.members, merged.commenters)
     }

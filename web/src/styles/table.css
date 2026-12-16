@@ -604,9 +604,9 @@ div.table-column-button:hover {
 
 .data-table
   tbody
-  > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
-    :focus-within
-  ):not(:has(.is-editing)) {
+  > tr:nth-child(n + 31):not(.table-drop-placeholder):not(
+    .table-virtual-spacer
+  ):not(.dragging):not(:focus-within):not(:has(.is-editing)) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 34px;
 }
@@ -614,9 +614,9 @@ div.table-column-button:hover {
 @supports not (content-visibility: auto) {
   .data-table
     tbody
-    > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
-      :focus-within
-    ):not(:has(.is-editing)) {
+    > tr:nth-child(n + 31):not(.table-drop-placeholder):not(
+      .table-virtual-spacer
+    ):not(.dragging):not(:focus-within):not(:has(.is-editing)) {
     contain: layout style;
   }
 }

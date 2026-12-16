@@ -199,10 +199,15 @@
 .app-shell.booting-shell .sidebar,
 .app-shell.booting-shell .sidebar-resizer,
 .app-shell.booting-shell .sidebar-backdrop,
+.app-shell.booting-shell .main-backdrop,
 .app-shell.booting-shell .main-scrollbar-proxy,
 .app-shell.booting-shell .topbar {
   visibility: hidden;
   pointer-events: none;
+}
+
+.app-shell.booting-shell .main {
+  background: var(--shell-bg);
 }
 
 .toc-toggle-slot {

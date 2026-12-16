@@ -310,52 +310,87 @@
     };
   });
 
-  let virtualSlice = $derived.by(() => {
+  type VirtualTableRow = (typeof allRows)[number];
+  type VirtualEntry =
+    | { kind: "row"; key: string; row: VirtualTableRow; index: number }
+    | { kind: "spacer"; key: string; height: number };
+
+  let virtualEntries = $derived.by<VirtualEntry[]>(() => {
     const rows = allRows;
     const total = rows.length;
     if (total <= VIRTUAL_TABLE_ROW_THRESHOLD) {
-      return {
-        start: 0,
-        end: total,
-        items: rows,
-        pinnedBefore: null as (typeof rows)[number] | null,
-        pinnedBeforeIndex: -1,
-        pinnedAfter: null as (typeof rows)[number] | null,
-        pinnedAfterIndex: -1,
-        topSpacerHeight: 0,
-        bottomSpacerHeight: 0,
-      };
+      return rows.map((row, index) => ({
+        kind: "row",
+        key: row.id,
+        row,
+        index,
+      }));
     }
     const start = Math.max(0, Math.min(windowStart, Math.max(0, total - 1)));
     const end = Math.min(total, Math.max(windowEnd, start + 1));
-    let pinnedBefore: (typeof rows)[number] | null = null;
-    let pinnedBeforeIndex = -1;
-    let pinnedAfter: (typeof rows)[number] | null = null;
-    let pinnedAfterIndex = -1;
-    const keepRef = focusedRowRef;
-    if (keepRef !== null) {
-      const keepIndex = rows.findIndex((row) => row.original.id === keepRef);
-      if (keepIndex >= 0 && keepIndex < start) {
-        pinnedBefore = rows[keepIndex] ?? null;
-        pinnedBeforeIndex = keepIndex;
-      } else if (keepIndex >= end) {
-        pinnedAfter = rows[keepIndex] ?? null;
-        pinnedAfterIndex = keepIndex;
-      }
+    const pinnedBefore: number[] = [];
+    const pinnedAfter: number[] = [];
+    const seenPinned = new Set<number>();
+    for (const ref of [focusedRowRef, rowDrag]) {
+      if (ref === null) continue;
+      const index = rows.findIndex((row) => row.original.id === ref);
+      if (index < 0 || seenPinned.has(index)) continue;
+      seenPinned.add(index);
+      if (index < start) pinnedBefore.push(index);
+      else if (index >= end) pinnedAfter.push(index);
     }
-    const topRows = Math.max(0, start - (pinnedBefore ? 1 : 0));
-    const bottomRows = Math.max(0, total - end - (pinnedAfter ? 1 : 0));
-    return {
-      start,
-      end,
-      items: rows.slice(start, end),
-      pinnedBefore,
-      pinnedBeforeIndex,
-      pinnedAfter,
-      pinnedAfterIndex,
-      topSpacerHeight: topRows * estimatedRowHeight,
-      bottomSpacerHeight: bottomRows * estimatedRowHeight,
-    };
+    pinnedBefore.sort((a, b) => a - b);
+    pinnedAfter.sort((a, b) => a - b);
+    const entries: VirtualEntry[] = [];
+    let cursor = 0;
+    for (let pos = 0; pos < pinnedBefore.length; pos += 1) {
+      const idx = pinnedBefore[pos] as number;
+      const row = rows[idx];
+      if (!row) continue;
+      if (idx > cursor) {
+        entries.push({
+          kind: "spacer",
+          key: pos === 0 ? "__spacer_top" : `__spacer_before_${row.id}`,
+          height: (idx - cursor) * estimatedRowHeight,
+        });
+      }
+      entries.push({ kind: "row", key: row.id, row, index: idx });
+      cursor = idx + 1;
+    }
+    if (start > cursor) {
+      entries.push({
+        kind: "spacer",
+        key: pinnedBefore.length === 0 ? "__spacer_top" : "__spacer_gap_top",
+        height: (start - cursor) * estimatedRowHeight,
+      });
+    }
+    for (let idx = start; idx < end; idx += 1) {
+      const row = rows[idx];
+      if (row) entries.push({ kind: "row", key: row.id, row, index: idx });
+    }
+    cursor = end;
+    for (let pos = 0; pos < pinnedAfter.length; pos += 1) {
+      const idx = pinnedAfter[pos] as number;
+      const row = rows[idx];
+      if (!row) continue;
+      if (idx > cursor) {
+        entries.push({
+          kind: "spacer",
+          key: pos === 0 ? "__spacer_gap_bottom" : `__spacer_after_${row.id}`,
+          height: (idx - cursor) * estimatedRowHeight,
+        });
+      }
+      entries.push({ kind: "row", key: row.id, row, index: idx });
+      cursor = idx + 1;
+    }
+    if (total > cursor) {
+      entries.push({
+        kind: "spacer",
+        key: "__spacer_bottom",
+        height: (total - cursor) * estimatedRowHeight,
+      });
+    }
+    return entries;
   });
 
   function rowRefFromEvent(event: Event): TableRowKey | null {
@@ -526,121 +561,50 @@
       <tbody
         bind:this={tbodyEl}
         use:bindBodyEvents
-        onfocusin={virtualized ? handleBodyFocusIn : undefined}
-        onfocusout={virtualized ? handleBodyFocusOut : undefined}
+        onfocusin={handleBodyFocusIn}
+        onfocusout={handleBodyFocusOut}
         ondragstart={dragEnabled ? handleBodyDragStart : undefined}
         ondragend={dragEnabled ? handleBodyDragEnd : undefined}
         ondragover={pageCanWrite ? handleBodyDragOver : undefined}
         ondrop={pageCanWrite ? handleBodyDrop : undefined}
       >
-        {#if virtualSlice.pinnedBefore}
-          {@const row = virtualSlice.pinnedBefore}
-          {@const dropSide = rowDropSide(row.original.id)}
-          {#if dropSide === "before"}
-            <tr class="table-drop-placeholder" aria-hidden="true">
-              <td colspan={row.getAllCells().length}></td>
+        {#each virtualEntries as entry (entry.key)}
+          {#if entry.kind === "spacer"}
+            <tr class="table-virtual-spacer" aria-hidden="true">
+              <td colspan={colCount} style:height={`${entry.height}px`}></td>
             </tr>
-          {/if}
-          <tr
-            class:dragging={rowDrag === row.original.id}
-            data-touch-drag={dragEnabled ? "hold" : undefined}
-            data-table-row-ref={row.original.id}
-            data-row-even={virtualSlice.pinnedBeforeIndex % 2 === 1
-              ? ""
-              : undefined}
-          >
-            {#each row.getAllCells() as cell (cell.id)}
-              <td class:table-tools-cell={cell.column.id === "__tools"}>
-                <FlexRender {cell} />
-              </td>
-            {/each}
-            {#if row.getAllCells().length === 0}
-              <td class="table-empty-row-cell"></td>
+          {:else}
+            {@const row = entry.row}
+            {@const dropSide = rowDropSide(row.original.id)}
+            {#if dropSide === "before"}
+              <tr class="table-drop-placeholder" aria-hidden="true">
+                <td colspan={row.getAllCells().length}></td>
+              </tr>
             {/if}
-          </tr>
-          {#if dropSide === "after"}
-            <tr class="table-drop-placeholder" aria-hidden="true">
-              <td colspan={row.getAllCells().length}></td>
+            <tr
+              class:dragging={rowDrag === row.original.id}
+              data-touch-drag={dragEnabled ? "hold" : undefined}
+              data-table-row-ref={row.original.id}
+              data-row-even={virtualized && entry.index % 2 === 1
+                ? ""
+                : undefined}
+            >
+              {#each row.getAllCells() as cell (cell.id)}
+                <td class:table-tools-cell={cell.column.id === "__tools"}>
+                  <FlexRender {cell} />
+                </td>
+              {/each}
+              {#if row.getAllCells().length === 0}
+                <td class="table-empty-row-cell"></td>
+              {/if}
             </tr>
-          {/if}
-        {/if}
-        {#if virtualSlice.topSpacerHeight > 0}
-          <tr class="table-virtual-spacer" aria-hidden="true">
-            <td
-              colspan={colCount}
-              style:height={`${virtualSlice.topSpacerHeight}px`}
-            ></td>
-          </tr>
-        {/if}
-        {#each virtualSlice.items as row, offset (row.id)}
-          {@const dropSide = rowDropSide(row.original.id)}
-          {#if dropSide === "before"}
-            <tr class="table-drop-placeholder" aria-hidden="true">
-              <td colspan={row.getAllCells().length}></td>
-            </tr>
-          {/if}
-          <tr
-            class:dragging={rowDrag === row.original.id}
-            data-touch-drag={dragEnabled ? "hold" : undefined}
-            data-table-row-ref={row.original.id}
-            data-row-even={virtualized && (virtualSlice.start + offset) % 2 === 1
-              ? ""
-              : undefined}
-          >
-            {#each row.getAllCells() as cell (cell.id)}
-              <td class:table-tools-cell={cell.column.id === "__tools"}>
-                <FlexRender {cell} />
-              </td>
-            {/each}
-            {#if row.getAllCells().length === 0}
-              <td class="table-empty-row-cell"></td>
+            {#if dropSide === "after"}
+              <tr class="table-drop-placeholder" aria-hidden="true">
+                <td colspan={row.getAllCells().length}></td>
+              </tr>
             {/if}
-          </tr>
-          {#if dropSide === "after"}
-            <tr class="table-drop-placeholder" aria-hidden="true">
-              <td colspan={row.getAllCells().length}></td>
-            </tr>
           {/if}
         {/each}
-        {#if virtualSlice.bottomSpacerHeight > 0}
-          <tr class="table-virtual-spacer" aria-hidden="true">
-            <td
-              colspan={colCount}
-              style:height={`${virtualSlice.bottomSpacerHeight}px`}
-            ></td>
-          </tr>
-        {/if}
-        {#if virtualSlice.pinnedAfter}
-          {@const row = virtualSlice.pinnedAfter}
-          {@const dropSide = rowDropSide(row.original.id)}
-          {#if dropSide === "before"}
-            <tr class="table-drop-placeholder" aria-hidden="true">
-              <td colspan={row.getAllCells().length}></td>
-            </tr>
-          {/if}
-          <tr
-            class:dragging={rowDrag === row.original.id}
-            data-touch-drag={dragEnabled ? "hold" : undefined}
-            data-table-row-ref={row.original.id}
-            data-row-even={virtualSlice.pinnedAfterIndex % 2 === 1
-              ? ""
-              : undefined}
-          >
-            {#each row.getAllCells() as cell (cell.id)}
-              <td class:table-tools-cell={cell.column.id === "__tools"}>
-                <FlexRender {cell} />
-              </td>
-            {/each}
-            {#if row.getAllCells().length === 0}
-              <td class="table-empty-row-cell"></td>
-            {/if}
-          </tr>
-          {#if dropSide === "after"}
-            <tr class="table-drop-placeholder" aria-hidden="true">
-              <td colspan={row.getAllCells().length}></td>
-            </tr>
-          {/if}
-        {/if}
       </tbody>
     </table>
   </div>
