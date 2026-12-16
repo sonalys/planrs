@@ -43,7 +43,11 @@ use tracing_opentelemetry::{OpenTelemetrySpanExt, get_otel_context};
 use tracing_subscriber::{
     EnvFilter,
     filter::LevelFilter,
-    fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
+    fmt::{
+        FmtContext, FormatEvent, FormatFields, FormattedFields,
+        format::Writer,
+        time::{FormatTime, SystemTime as FmtSystemTime},
+    },
     layer::{Context as LayerContext, Filter, Layer, SubscriberExt},
     registry::LookupSpan,
     util::SubscriberInitExt,
@@ -604,6 +608,189 @@ impl Extractor for HeaderExtractor<'_> {
         self.0.keys().map(HeaderName::as_str).collect()
     }
 }
+fn crate_relative_file(path: &str) -> &str {
+    const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
+
+    if let Some(rest) = path
+        .strip_prefix(MANIFEST_DIR)
+        .and_then(|rest| rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')))
+    {
+        return rest;
+    }
+    if let Some((_, after_registry)) = path.split_once("registry/src/")
+        && let Some((_, crate_path)) = after_registry.split_once('/')
+    {
+        return crate_path;
+    }
+    if let Some((_, after_git)) = path.split_once("git/checkouts/") {
+        return after_git;
+    }
+    if let Some((_, after_rustc)) = path.split_once("/rustc/")
+        && let Some((_, std_path)) = after_rustc.split_once('/')
+    {
+        return std_path;
+    }
+    path
+}
+
+#[derive(Default)]
+struct LogMetadataVisitor {
+    target: Option<String>,
+    file: Option<String>,
+    line: Option<u32>,
+}
+
+impl Visit for LogMetadataVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "log.target" => self.target = Some(value.to_string()),
+            "log.file" => self.file = Some(value.to_string()),
+            _ => {}
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "log.line" {
+            self.line = u32::try_from(value).ok();
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        match field.name() {
+            "log.target" if self.target.is_none() => {
+                self.target = Some(SqlxEventVisitor::debug_value(value));
+            }
+            "log.file" if self.file.is_none() => {
+                self.file = Some(SqlxEventVisitor::debug_value(value));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn write_dimmed(writer: &mut Writer<'_>, text: &str) -> fmt::Result {
+    if writer.has_ansi_escapes() {
+        write!(writer, "\x1b[2m{text}\x1b[0m")
+    } else {
+        writer.write_str(text)
+    }
+}
+
+fn write_bold(writer: &mut Writer<'_>, text: &str) -> fmt::Result {
+    if writer.has_ansi_escapes() {
+        write!(writer, "\x1b[1m{text}\x1b[0m")
+    } else {
+        writer.write_str(text)
+    }
+}
+
+fn write_timestamp(writer: &mut Writer<'_>) -> fmt::Result {
+    if writer.has_ansi_escapes() {
+        writer.write_str("\x1b[2m")?;
+        if FmtSystemTime.format_time(writer).is_err() {
+            writer.write_str("<unknown time>")?;
+        }
+        writer.write_str("\x1b[0m ")
+    } else {
+        if FmtSystemTime.format_time(writer).is_err() {
+            writer.write_str("<unknown time>")?;
+        }
+        writer.write_char(' ')
+    }
+}
+
+fn write_level(writer: &mut Writer<'_>, level: Level) -> fmt::Result {
+    if writer.has_ansi_escapes() {
+        let code = match level {
+            Level::ERROR => "31",
+            Level::WARN => "33",
+            Level::INFO => "32",
+            Level::DEBUG => "34",
+            Level::TRACE => "35",
+        };
+        write!(writer, "\x1b[{code}m{level:>5}\x1b[0m ")
+    } else {
+        write!(writer, "{level:>5} ")
+    }
+}
+
+fn format_event_with_location<S, N>(
+    ctx: &FmtContext<'_, S, N>,
+    mut writer: Writer<'_>,
+    event: &tracing::Event<'_>,
+) -> fmt::Result
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+{
+    let meta = event.metadata();
+    let log_meta = (meta.target() == "log").then(|| {
+        let mut visitor = LogMetadataVisitor::default();
+        event.record(&mut visitor);
+        visitor
+    });
+    let target = log_meta
+        .as_ref()
+        .and_then(|logged| logged.target.as_deref())
+        .unwrap_or_else(|| meta.target());
+    let file = log_meta
+        .as_ref()
+        .and_then(|logged| logged.file.as_deref())
+        .or_else(|| meta.file())
+        .map(crate_relative_file);
+    let line = log_meta
+        .as_ref()
+        .and_then(|logged| logged.line)
+        .or_else(|| meta.line());
+
+    write_timestamp(&mut writer)?;
+    write_level(&mut writer, *meta.level())?;
+
+    if let Some(scope) = ctx.event_scope() {
+        let mut seen = false;
+        for span in scope.from_root() {
+            write_bold(&mut writer, span.metadata().name())?;
+            seen = true;
+            let ext = span.extensions();
+            if let Some(fields) = ext.get::<FormattedFields<N>>()
+                && !fields.is_empty()
+            {
+                write_bold(&mut writer, "{")?;
+                write!(&mut writer, "{fields}")?;
+                write_bold(&mut writer, "}")?;
+            }
+            write_dimmed(&mut writer, ":")?;
+        }
+        if seen {
+            writer.write_char(' ')?;
+        }
+    }
+
+    write_dimmed(&mut writer, target)?;
+    write_dimmed(&mut writer, ":")?;
+    writer.write_char(' ')?;
+
+    if let Some(file) = file {
+        if writer.has_ansi_escapes() {
+            writer.write_str("\x1b[2m")?;
+            writer.write_str(file)?;
+            if let Some(line) = line {
+                write!(&mut writer, ":{line}")?;
+            }
+            writer.write_str(":\x1b[0m ")?;
+        } else {
+            writer.write_str(file)?;
+            if let Some(line) = line {
+                write!(&mut writer, ":{line}")?;
+            }
+            writer.write_str(": ")?;
+        }
+    }
+
+    ctx.format_fields(writer.by_ref(), event)?;
+    writeln!(writer)
+}
+
 struct TraceContextFormat {
     inner: tracing_subscriber::fmt::format::Format,
     dispatch: Option<Arc<OnceLock<WeakDispatch>>>,
@@ -653,7 +840,11 @@ where
                 )?;
             }
         }
-        self.inner.format_event(ctx, writer, event)
+        if matches!(*event.metadata().level(), Level::WARN | Level::ERROR) {
+            format_event_with_location(ctx, writer, event)
+        } else {
+            self.inner.format_event(ctx, writer, event)
+        }
     }
 }
 
@@ -1110,6 +1301,114 @@ mod tests {
         assert!(
             log_targets.iter().any(|target| target == "audit"),
             "OTel logs should retain regular INFO logs: {log_targets:?}"
+        );
+    }
+
+    #[test]
+    fn crate_relative_file_normalizes_workspace_and_dependency_paths() {
+        assert_eq!(
+            crate_relative_file("src/adapters/postgres.rs"),
+            "src/adapters/postgres.rs"
+        );
+        assert_eq!(
+            crate_relative_file("crates/planrs-api/src/lib.rs"),
+            "crates/planrs-api/src/lib.rs"
+        );
+        let manifest_path = format!("{}/src/telemetry.rs", env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(crate_relative_file(&manifest_path), "src/telemetry.rs");
+        assert_eq!(
+            crate_relative_file(
+                "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-postgres-0.9.1/src/connection/stream.rs"
+            ),
+            "sqlx-postgres-0.9.1/src/connection/stream.rs"
+        );
+        assert_eq!(
+            crate_relative_file(
+                "/usr/local/cargo/git/checkouts/sample-12345678/abcdef0/src/lib.rs"
+            ),
+            "sample-12345678/abcdef0/src/lib.rs"
+        );
+        assert_eq!(
+            crate_relative_file("/rustc/abcdef0123456789/library/core/src/panicking.rs"),
+            "library/core/src/panicking.rs"
+        );
+    }
+
+    #[test]
+    fn warn_and_error_logs_include_crate_relative_file_and_line() {
+        use std::sync::{Arc, Mutex};
+
+        struct VecWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for VecWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let logged = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let make_writer = {
+            let logged = Arc::clone(&logged);
+            move || -> VecWriter { VecWriter(Arc::clone(&logged)) }
+        };
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(make_writer)
+                .event_format(TraceContextFormat::default()),
+        );
+
+        enable_scoped_subscribers();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let span = info_span!("request", id = 7_u64);
+        let _entered = span.enter();
+
+        tracing::info!("plain info line");
+        let warn_line = line!() + 1;
+        tracing::warn!("something warned");
+        let error_line = line!() + 1;
+        tracing::error!("something failed");
+        tracing::event!(
+            target: "log",
+            Level::WARN,
+            "log.target" = "sqlx::postgres::notice",
+            "log.file" = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-postgres-0.9.1/src/connection/stream.rs",
+            "log.line" = 198_u64,
+            message = "there is no transaction in progress",
+        );
+
+        let output = String::from_utf8(logged.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 4, "expected 4 formatted log lines: {output:?}");
+
+        assert!(lines[0].contains(" INFO "), "{}", lines[0]);
+        assert!(lines[0].contains("plain info line"), "{}", lines[0]);
+        assert!(!lines[0].contains("src/telemetry.rs:"), "{}", lines[0]);
+
+        assert!(lines[1].contains(" WARN "), "{}", lines[1]);
+        assert!(lines[1].contains("request{id=7}: "), "{}", lines[1]);
+        assert!(
+            lines[1].contains(&format!("src/telemetry.rs:{warn_line}: something warned")),
+            "{}",
+            lines[1]
+        );
+
+        assert!(lines[2].contains("ERROR "), "{}", lines[2]);
+        assert!(
+            lines[2].contains(&format!("src/telemetry.rs:{error_line}: something failed")),
+            "{}",
+            lines[2]
+        );
+
+        assert!(
+            lines[3].contains(
+                "sqlx::postgres::notice: sqlx-postgres-0.9.1/src/connection/stream.rs:198: there is no transaction in progress"
+            ),
+            "{}",
+            lines[3]
         );
     }
 }
