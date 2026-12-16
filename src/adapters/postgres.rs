@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use self::{
     access::AccessCache,
-    documents::{DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
+    documents::{BlobSummaryCache, DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
     listener::AccessListener,
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
     search_debounce::SearchChunkDebouncer,
@@ -194,6 +194,7 @@ pub struct PostgresRepository {
     access_cache: Arc<AccessCache>,
     session_cache: Arc<SessionCache>,
     search_debouncer: Arc<SearchChunkDebouncer>,
+    blob_summary_cache: Arc<BlobSummaryCache>,
     pages_by_id: bool,
     history_archive_interval: Duration,
 }
@@ -246,6 +247,7 @@ impl PostgresRepository {
                     let access_cache = Arc::new(AccessCache::default());
                     let session_cache = Arc::new(SessionCache::default());
                     let search_debouncer = Arc::new(SearchChunkDebouncer::default());
+                    let blob_summary_cache = Arc::new(BlobSummaryCache::default());
                     let listener = Arc::new(AccessListener::spawn(
                         options,
                         Arc::clone(&access_cache),
@@ -267,6 +269,7 @@ impl PostgresRepository {
                         access_cache,
                         session_cache,
                         search_debouncer,
+                        blob_summary_cache,
                         pages_by_id: PAGES_BY_ID,
                         history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                     });
@@ -488,6 +491,7 @@ impl PostgresRepository {
             access_cache: self.access_cache,
             session_cache: self.session_cache,
             search_debouncer: self.search_debouncer,
+            blob_summary_cache: self.blob_summary_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -510,6 +514,7 @@ impl PostgresRepository {
             access_cache: self.access_cache,
             session_cache: self.session_cache,
             search_debouncer: self.search_debouncer,
+            blob_summary_cache: self.blob_summary_cache,
             pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -532,6 +537,7 @@ impl PostgresRepository {
             access_cache: self.access_cache,
             session_cache: self.session_cache,
             search_debouncer: self.search_debouncer,
+            blob_summary_cache: self.blob_summary_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: interval,
         }
@@ -571,6 +577,7 @@ impl PostgresRepository {
             .collect::<RepositoryResult<Vec<_>>>()?;
         self.documents.discard(ids.iter().copied());
         self.search_debouncer.drop_documents(ids.iter().copied());
+        self.blob_summary_cache.invalidate_many(ids.iter().copied());
         if !ids.is_empty() {
             self.access_cache.note_local_access_change();
         }

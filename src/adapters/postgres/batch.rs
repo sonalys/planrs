@@ -336,12 +336,16 @@ pub(super) fn batch_rows(
                 .timestamptz(created_at)?;
         }
 
-        rows.search_index_ids.push(id);
-        rows.search_index_updated_at.push(updated_at);
-        for (chunk_key, chunk_text) in plan.search_chunks {
-            rows.search_chunk_doc_ids.push(id);
-            rows.search_chunk_keys.push(chunk_key);
-            rows.search_chunk_texts.push(chunk_text);
+        let is_blob = plan.properties.get("content_type").and_then(Value::as_str)
+            == Some(crate::auth::BLOB_CONTENT_TYPE);
+        if !is_blob {
+            rows.search_index_ids.push(id);
+            rows.search_index_updated_at.push(updated_at);
+            for (chunk_key, chunk_text) in plan.search_chunks {
+                rows.search_chunk_doc_ids.push(id);
+                rows.search_chunk_keys.push(chunk_key);
+                rows.search_chunk_texts.push(chunk_text);
+            }
         }
         rows.summaries.push(DocumentSummary {
             id: entry.id,
@@ -512,6 +516,14 @@ impl DocumentBatchWriter for PostgresRepository {
         let events = planned.iter().map(|plan| plan.events.len()).sum();
         let event_ids = reserve_event_ids(&mut transaction, events).await?;
         let rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
+        if !rows.search_index_ids.is_empty() {
+            sqlx::query("SELECT set_config('planrs.skip_search_title_trigger', 'on', true)")
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to configure batch search indexing",
+                ))?;
+        }
         copy_batch_rows(&mut transaction, COPY_DOCUMENTS, rows.documents)
             .await
             .map_err(|error| {
