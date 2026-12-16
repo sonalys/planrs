@@ -140,12 +140,17 @@
     const nav = root;
     const mirror = measure;
     if (!nav || !mirror) return;
+    if (items.length === 0) {
+      visibleCount = 0;
+      return;
+    }
     const update = () => {
       if (items.length === 0) {
         visibleCount = 0;
         return;
       }
-      if (mirror.scrollWidth <= nav.clientWidth) {
+      const navWidth = nav.clientWidth;
+      if (mirror.scrollWidth <= navWidth) {
         visibleCount = items.length;
         return;
       }
@@ -159,14 +164,16 @@
         const node = nodes[index];
         if (!node) break;
         const addition = gap + node.getBoundingClientRect().width;
-        if (used + addition > nav.clientWidth) break;
+        if (used + addition > navWidth) break;
         used += addition;
         count += 1;
       }
       visibleCount = Math.max(1, count);
     };
-    update();
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      update();
+      return;
+    }
     let frame = 0;
     const schedule = () => {
       if (frame !== 0) return;

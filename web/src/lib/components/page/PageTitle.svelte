@@ -78,19 +78,39 @@
 
   $effect(() => {
     void value;
-    void parts.emoji;
+    const emoji = parts.emoji;
     const sizerNode = sizer;
     const mirrorNode = emojiMirror;
-    syncEmojiTrigger();
-    if (typeof ResizeObserver === "undefined" || !sizerNode || !mirrorNode) {
+    if (!emoji || !sizerNode || !mirrorNode) {
+      triggerStyle = "";
+      triggerHidden = false;
       return;
     }
-    const observer = new ResizeObserver(() => {
+    if (typeof ResizeObserver === "undefined") {
       syncEmojiTrigger();
-    });
+      return;
+    }
+    let frame = 0;
+    const schedule = () => {
+      if (frame !== 0) return;
+      if (typeof requestAnimationFrame === "function") {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          syncEmojiTrigger();
+        });
+      } else {
+        syncEmojiTrigger();
+      }
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(sizerNode);
     observer.observe(mirrorNode);
-    return () => observer.disconnect();
+    return () => {
+      if (frame !== 0 && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frame);
+      }
+      observer.disconnect();
+    };
   });
 
   function endTextSelection(): void {

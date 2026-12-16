@@ -5,7 +5,11 @@ import {
   mergeAttributes,
   Node,
 } from '@tiptap/core'
-import type { Schema } from '@tiptap/pm/model'
+import {
+  DOMParser as ProseMirrorDOMParser,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import { nonEmptyString, withoutForbidden } from './formatConstraints'
 import {
@@ -203,6 +207,8 @@ export function editorSchemaExtensions({
 }
 
 const cachedSchemas = new Map<string, Schema>()
+const cachedSchemasByExtensions = new WeakMap<Extensions, Schema>()
+const cachedParsersBySchema = new WeakMap<Schema, ProseMirrorDOMParser>()
 
 export function cachedEditorSchema(
   flow = false,
@@ -215,4 +221,32 @@ export function cachedEditorSchema(
     cachedSchemas.set(key, schema)
   }
   return schema
+}
+
+export function schemaForExtensions(extensions: Extensions): Schema {
+  let schema = cachedSchemasByExtensions.get(extensions)
+  if (!schema) {
+    schema = getSchema(extensions)
+    cachedSchemasByExtensions.set(extensions, schema)
+  }
+  return schema
+}
+
+export function parseHtmlWithSchema(
+  html: string,
+  schema: Schema,
+  htmlParser?: globalThis.DOMParser,
+): ProseMirrorNode {
+  if (typeof window === 'undefined') {
+    throw new Error('parseHtmlWithSchema requires a browser environment')
+  }
+  let pmParser = cachedParsersBySchema.get(schema)
+  if (!pmParser) {
+    pmParser = ProseMirrorDOMParser.fromSchema(schema)
+    cachedParsersBySchema.set(schema, pmParser)
+  }
+  const parser = htmlParser ?? new window.DOMParser()
+  const doc = parser.parseFromString(html, 'text/html')
+  if (!doc) throw new Error('Failed to parse HTML string')
+  return pmParser.parse(doc.body)
 }

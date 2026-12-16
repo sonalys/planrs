@@ -1,7 +1,7 @@
-import { getSchema, type Extensions } from '@tiptap/core'
-import { generateJSON } from '@tiptap/html'
+import type { Extensions } from '@tiptap/core'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { ChecklistClipboardEntry } from './checklistClipboard'
+import { parseHtmlWithSchema, schemaForExtensions } from './editorSchema'
 import type { PageClipboardBlock } from './pageClipboard'
 import { inertHtml } from './richText'
 import { linkHref } from '@/lib/models/page/link'
@@ -9,7 +9,7 @@ import { linkHref } from '@/lib/models/page/link'
 function parse(html: string, extensions: Extensions): ProseMirrorNode | null {
   if (html.trim() === '') return null
   try {
-    return getSchema(extensions).nodeFromJSON(generateJSON(html, extensions))
+    return parseHtmlWithSchema(html, schemaForExtensions(extensions))
   } catch {
     return null
   }
