@@ -115,6 +115,11 @@ for port in ${FAKE_BUSY_PORTS-}; do
   echo "LISTEN 0      4096   0.0.0.0:$port       0.0.0.0:*"
 done
 EOF
+
+cat >"$fakes/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
 chmod +x "$fakes"/* "$standalone"/*
 tools="$work/tools"
 mkdir -p "$tools"
@@ -242,7 +247,6 @@ check "FR-INSTALL-010 the project name follows Compose's rules for the folder" \
   grep -qx 'name: myplanrs' "$dir/compose.yml"
 check "FR-INSTALL-010 printed commands quote the folder" says "cd ~/'My Planrs' && docker compose up -d"
 
-bad_count=0
 home="$work/dot-dir"
 mkdir -p "$home/work-dir"
 run "$home" PLANRS_START=no PLANRS_DIR="$home/work-dir/."
@@ -251,13 +255,35 @@ check "FR-INSTALL-010 PLANRS_DIR ending in /. names the project after the folder
 run "$home" PLANRS_START=no PLANRS_DIR="$home/a/../b//"
 check "FR-INSTALL-010 .. and extra slashes in PLANRS_DIR are resolved" \
   bash -c 'grep -qx "name: b" "$0/b/compose.yml" && test ! -e "$0/a"' "$home"
-for bad in PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=65536 PLANRS_BIND=localhost \
-  PLANRS_BIND=::1 PLANRS_BIND=1.2.3 PLANRS_BIND=1.2.3.4.5 PLANRS_BIND=999.1.1.1 \
-  PLANRS_BIND=010.0.0.1 PLANRS_BIND=1.2.3.4. "PLANRS_IMAGE=bad image" 'PLANRS_IMAGE=x$(id)'; do
-  home="$work/bad-$((++bad_count))"
-  run "$home" PLANRS_START=no "$bad"
+declare -a bad_items=(
+  PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=65536 PLANRS_BIND=localhost
+  PLANRS_BIND=::1 PLANRS_BIND=1.2.3 PLANRS_BIND=1.2.3.4.5 PLANRS_BIND=999.1.1.1
+  PLANRS_BIND=010.0.0.1 PLANRS_BIND=1.2.3.4. "PLANRS_IMAGE=bad image" 'PLANRS_IMAGE=x$(id)'
+)
+for i in "${!bad_items[@]}"; do
+  bad="${bad_items[$i]}"
+  bhome="$work/bad-$((i + 1))"
+  (
+    mkdir -p "$bhome/state"
+    rc=0
+    env -i PATH="$fake_path" HOME="$bhome" FAKE_LOG="$bhome/docker.log" \
+      FAKE_ENV_LOG="$bhome/env.log" FAKE_STATE="$bhome/state" \
+      FAKE_UNEXPECTED="$bhome/unexpected.log" PLANRS_START=no "$bad" \
+      "$setsid" "$shell" <"$installer" >"$bhome/out.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" >"$bhome/rc"
+  ) &
+done
+wait
+for i in "${!bad_items[@]}"; do
+  bad="${bad_items[$i]}"
+  bhome="$work/bad-$((i + 1))"
+  if [[ -s "$bhome/unexpected.log" ]]; then
+    cat "$bhome/unexpected.log" >>"$unexpected"
+  fi
+  code="$(cat "$bhome/rc")"
+  out="$(cat "$bhome/out.log")"
   check "FR-INSTALL-011 $bad is refused before anything is written" \
-    bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs"
+    bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$bhome/planrs"
 done
 
 home="$work/occupied"
@@ -439,20 +465,36 @@ else
   printf 'skip FR-INSTALL-012 terminal prompt (util-linux script not found)\n'
 fi
 
-pipe_lines() { # pipe_lines <home> <count>: the first <count> lines of the installer
-  mkdir -p "$1/state"
-  head -n "$2" "$installer" |
-    env -i PATH="$fake_path" HOME="$1" FAKE_LOG="$1/docker.log" FAKE_ENV_LOG="$1/env.log" \
-      FAKE_STATE="$1/state" FAKE_UNEXPECTED="$unexpected" PLANRS_START=no \
+pipe_lines() {
+  local dir="$1" count="$2" unexp="${3:-$unexpected}"
+  mkdir -p "$dir/state"
+  head -n "$count" "$installer" |
+    env -i PATH="$fake_path" HOME="$dir" FAKE_LOG="$dir/docker.log" FAKE_ENV_LOG="$dir/env.log" \
+      FAKE_STATE="$dir/state" FAKE_UNEXPECTED="$unexp" PLANRS_START=no \
       "$setsid" "$shell" >/dev/null 2>&1 || true
 }
 total_lines="$(wc -l <"$installer")"
 pipe_lines "$work/cut-control" "$total_lines"
 check "FR-INSTALL-002 control: the whole download through the same pipe installs" \
   test -f "$work/cut-control/planrs/compose.yml"
-cut_ran=""
+cut_jobs=0
+cut_max_jobs=12
+declare -a cut_keeps=()
 for ((keep = 1; keep < total_lines; keep += 7)); do
-  pipe_lines "$work/cut-$keep" "$keep"
+  cut_keeps+=("$keep")
+  pipe_lines "$work/cut-$keep" "$keep" "$work/cut-$keep/unexpected.log" &
+  cut_jobs=$((cut_jobs + 1))
+  if ((cut_jobs >= cut_max_jobs)); then
+    wait -n || true
+    cut_jobs=$((cut_jobs - 1))
+  fi
+done
+wait
+cut_ran=""
+for keep in "${cut_keeps[@]}"; do
+  if [[ -s "$work/cut-$keep/unexpected.log" ]]; then
+    cat "$work/cut-$keep/unexpected.log" >>"$unexpected"
+  fi
   if [[ -e "$work/cut-$keep/planrs" || -s "$work/cut-$keep/docker.log" ]]; then
     cut_ran="$cut_ran $keep"
   fi

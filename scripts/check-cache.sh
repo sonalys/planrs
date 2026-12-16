@@ -501,7 +501,7 @@ check_lane() {
   case "$1" in
     clippy | test) printf 'rust\n' ;;
     clippy-wasm) printf 'wasm\n' ;;
-    web-check | web-deadcode | web-test | web-build) printf 'web\n' ;;
+    web-test | web-build) printf 'web\n' ;;
     script-test | install-test) printf 'scripts\n' ;;
     *) printf '%s\n' "$1" ;;
   esac

@@ -52,24 +52,55 @@ git_repo checkout --quiet -b no-manifest
 git_repo rm --quiet "$dir/MANIFEST.sha256"
 git_repo commit --quiet -m "no manifest"
 git_repo checkout --quiet main
+case_seq=0
+active_cases=0
+max_cases=12
+fail_dir="$work/failures"
+mkdir -p "$fail_dir"
+base_repo="$repo"
+
 check() {
-  local name="$1" want="$2" message="${3:-}" output status
-  git_repo checkout --quiet --force main
-  git_repo clean --quiet -fdx
-  eval "$change"
-  rehash
-  git_repo add --all
-  set +e
-  output="$(FIXTURES_BASE="${base:-main}" bash "$repo/scripts/check-fixtures.sh" 2>&1)"
-  status=$?
-  set -e
-  if [[ "$want" == ok && $status -ne 0 ]]; then
-    fail "$name: should pass, failed: $output"
-  elif [[ "$want" == fails && $status -eq 0 ]]; then
-    fail "$name: should fail, passed"
-  elif [[ "$want" == fails && "$output" != *"$message"* ]]; then
-    fail "$name: should fail with '$message', said: $output"
+  local name="$1" want="$2" message="${3:-}"
+  local case_change="${change:-:}" case_base="${base:-main}"
+  case_seq=$((case_seq + 1))
+  local cid=$case_seq
+  (
+    local case_dir="$work/case-$cid"
+    mkdir -p "$case_dir"
+    repo="$case_dir/repo"
+    cp -a "$base_repo" "$repo"
+    work="$case_dir"
+    eval "$case_change"
+    rehash
+    git_repo add --all
+    set +e
+    local output status
+    output="$(FIXTURES_BASE="$case_base" bash "$repo/scripts/check-fixtures.sh" 2>&1)"
+    status=$?
+    set -e
+    if [[ "$want" == ok && $status -ne 0 ]]; then
+      printf '%s: should pass, failed: %s\n' "$name" "$output" >"$fail_dir/$cid.err"
+    elif [[ "$want" == fails && $status -eq 0 ]]; then
+      printf '%s: should fail, passed\n' "$name" >"$fail_dir/$cid.err"
+    elif [[ "$want" == fails && "$output" != *"$message"* ]]; then
+      printf "%s: should fail with '%s', said: %s\n" "$name" "$message" "$output" >"$fail_dir/$cid.err"
+    fi
+  ) &
+  active_cases=$((active_cases + 1))
+  if ((active_cases >= max_cases)); then
+    wait -n || true
+    active_cases=$((active_cases - 1))
   fi
+}
+
+wait_checks() {
+  wait
+  active_cases=0
+  local err
+  for err in "$fail_dir"/*.err; do
+    [[ -f "$err" ]] || continue
+    fail "$(cat "$err")"
+  done
 }
 
 change=':' check "unchanged" ok
@@ -138,6 +169,7 @@ change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": f
   check "an always-stored attribute added" fails "names.json drops or changes"
 change=':' base=no-manifest check "a base without the manifest" fails "without its MANIFEST.sha256"
 change=':' base=missing check "the base ref missing" fails "base ref 'missing' is missing"
+wait_checks
 base=main
 git_repo checkout --quiet --force main
 git_repo clean --quiet -fdx

@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
-import { createServer as createViteServer, type ViteDevServer } from 'vite'
+import {
+  createServer as createViteServer,
+  loadConfigFromFile,
+  type Plugin,
+  type ViteDevServer,
+} from 'vite'
 import {
   buildPreviewStorageResetScript,
   DEFAULT_SESSION_COOKIE_NAME,
@@ -277,14 +282,40 @@ describe('Vite dev proxy cookie and storage isolation', () => {
     process.env.PLANRS_DEV_SESSION_COOKIE = 'planrs_session_5173'
     process.env.PLANRS_DEV_PREVIEW_ID = 'wt-test-boot-1'
 
+    const loaded = await loadConfigFromFile(
+      { command: 'serve', mode: 'development' },
+      join(webRoot, 'vite.config.ts'),
+      webRoot,
+      'silent',
+    )
+    assert.ok(loaded?.config, 'expected vite.config.ts to load')
+    const isolationPlugin = (loaded.config.plugins ?? [])
+      .flat()
+      .find(
+        (plugin): plugin is Plugin =>
+          Boolean(
+            plugin &&
+              typeof plugin === 'object' &&
+              'name' in plugin &&
+              plugin.name === 'planrs-agent-preview-isolation',
+          ),
+      )
+    assert.ok(isolationPlugin, 'expected planrs-agent-preview-isolation plugin')
     vite = await createViteServer({
       root: webRoot,
-      configFile: join(webRoot, 'vite.config.ts'),
+      configFile: false,
       logLevel: 'silent',
+      plugins: [isolationPlugin],
+      optimizeDeps: {
+        noDiscovery: true,
+        include: [],
+      },
       server: {
         host: 'localhost',
         port: 0,
         strictPort: false,
+        watch: null,
+        proxy: loaded.config.server?.proxy,
       },
     })
     await vite.listen()

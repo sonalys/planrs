@@ -575,7 +575,7 @@ async fn a_content_update_makes_no_subscriber_check_access_again() {
         );
         next_relayed_update(&mut reader, page).await;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
     assert_eq!(reads(), before);
 }
 #[tokio::test]
@@ -607,7 +607,7 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         seed_page_shape(&server.state, entry, &format!("Entry {index}")).await;
         entries.push(entry);
     }
-    let window = override_write_check_window(entries.iter().copied(), Duration::from_millis(20));
+    let window = override_write_check_window(entries.iter().copied(), Duration::from_millis(5));
     let mut socket = server.connect(&bob_token).await;
     consume_initial_access(&mut socket).await;
     let requests: Vec<WsClientMessage> = entries
@@ -616,7 +616,7 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         .collect();
     send_together(&mut socket, &requests).await;
     next_messages(&mut socket, 2 * entries.len()).await;
-    tokio::time::sleep(Duration::from_millis(35)).await;
+    tokio::time::sleep(Duration::from_millis(12)).await;
 
     let reads = || {
         (

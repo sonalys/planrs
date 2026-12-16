@@ -25,7 +25,7 @@ jq -r '
   | (.package_id | split("#")) as $pid
   | (if (($pid[1]? // "") | contains("@")) then ($pid[1] | split("@")[0]) else ($pid[0] | split("/")[-1]) end) as $pkg
   | (.manifest_path | sub("/Cargo\\.toml$"; "")) as $mdir
-  | (if ($tname | test("robustness|postgres")) then 0
+  | (if (($tname | test("robustness|postgres")) or ($pkg == "planrs-crdt" and $tkind == "lib")) then 0
      elif ($pkg == "planrs" and $tname == "planrs" and $tkind == "lib") then 1
      elif ($tname | test("integration|conformance")) then 2
      elif ($pkg | test("planrs-automation|planrs-crdt")) then 3
