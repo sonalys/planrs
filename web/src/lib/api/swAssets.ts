@@ -1,5 +1,15 @@
 export const SW_VERSION_PLACEHOLDER = '__PLANRS_BUILD_VERSION__'
 export const PRECOMPRESS_MIN_BYTES = 1024
+export const REQUIRED_SHELL_FILES = [
+  'index.html',
+  'favicon.svg',
+  'manifest.webmanifest',
+  'icon-192.png',
+  'icon-512.png',
+  'icon-maskable-512.png',
+  'apple-touch-icon.png',
+  'sw.js',
+] as const
 
 const PRECACHE_EXTENSION =
   /\.(m?js|css|wasm|json|svg|png|jpe?g|gif|webp|woff2?)$/
@@ -27,7 +37,12 @@ function isOptionalRuntimeAsset(fileName: string): boolean {
 
 function isPrecacheAsset(fileName: string): boolean {
   if (isPrecompressedSidecar(fileName)) return false
-  if (fileName === 'sw-assets.json' || fileName === '/sw-assets.json') {
+  if (
+    fileName === 'sw-assets.json' ||
+    fileName === '/sw-assets.json' ||
+    fileName === 'sw.js' ||
+    fileName === '/sw.js'
+  ) {
     return false
   }
   if (isOptionalRuntimeAsset(fileName)) return false
