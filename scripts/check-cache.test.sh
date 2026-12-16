@@ -388,8 +388,17 @@ assert_eq "T-M1 Dockerfile wasm-release clean matches Makefile" "$dockerfile_was
 assert_eq "T-M1 Dockerfile COPY manifests match Cargo.toml members" "$dockerfile_copied_crates" "$cargo_member_crates"
 assert_contains "T-M1 session-build.sh uses --out-name planrs" \
   "$(cat "$repo_root/scripts/session-build.sh")" "--out-name planrs"
+dockerfile_text=$(cat "$repo_root/Dockerfile")
 assert_contains "T-M1 Dockerfile uses --out-name planrs" \
-  "$(cat "$repo_root/Dockerfile")" "--out-name planrs"
+  "$dockerfile_text" "--out-name planrs"
+assert_contains "T-M1 Dockerfile installs Binaryen release tarball" \
+  "$dockerfile_text" "WebAssembly/binaryen/releases/download/version_"
+assert_contains "T-M1 Dockerfile smoke-tests WASM load" \
+  "$dockerfile_text" "planrs_bg.wasm"
+if [[ $dockerfile_text == *"apt-get install"*"binaryen"* ]]; then
+  echo "FAIL [T-M1 Dockerfile must not install Bookworm apt binaryen]" >&2
+  fail=1
+fi
 
 if ((fail)); then
   exit 1

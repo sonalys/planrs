@@ -215,6 +215,77 @@ stale_out=$(
     bash "$wt_a/scripts/session-build.sh" wasm --if-stale 2>&1
 )
 assert_eq "server-only or spec edit does not invalidate wasm_stale" "$stale_out" ""
+fake_release_bin="$tmp/fake-release-bin"
+fake_release_target="$tmp/fake-release-target"
+wasm_opt_calls="$tmp/wasm-opt-calls"
+mkdir -p "$fake_release_bin" "$fake_release_target"
+: >"$wasm_opt_calls"
+printf '#!/usr/bin/env bash\necho "rustc 1.100.0"\n' >"$fake_release_bin/rustc"
+cat >"$fake_release_bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == metadata ]]; then
+  printf '{"target_directory":"%s"}\n' "$FAKE_TARGET"
+  exit 0
+fi
+mkdir -p "$CARGO_TARGET_DIR/wasm32-unknown-unknown/wasm-release"
+printf 'raw-wasm' >"$CARGO_TARGET_DIR/wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm"
+EOF
+cat >"$fake_release_bin/wasm-bindgen" <<'EOF'
+#!/usr/bin/env bash
+out_dir=""
+while (($#)); do
+  if [[ $1 == --out-dir ]]; then
+    out_dir=$2
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'export default function init() {}\n' >"$out_dir/planrs.js"
+printf 'unoptimized-wasm' >"$out_dir/planrs_bg.wasm"
+EOF
+cat >"$fake_release_bin/wasm-opt" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == --version ]]; then
+  echo "$FAKE_WASM_OPT_VERSION"
+  exit 0
+fi
+echo "$@" >>"$FAKE_WASM_OPT_CALLS"
+out=""
+while (($#)); do
+  if [[ $1 == -o ]]; then
+    out=$2
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'optimized-wasm' >"$out"
+EOF
+chmod +x "$fake_release_bin/"*
+old_opt_out=$(
+  PATH="$fake_release_bin:/usr/bin:/bin" \
+    RUSTC_WRAPPER="" \
+    FAKE_TARGET="$fake_release_target" \
+    FAKE_WASM_OPT_VERSION="wasm-opt version 108" \
+    FAKE_WASM_OPT_CALLS="$wasm_opt_calls" \
+    PLANRS_WASM_CACHE_DIR="$tmp/wasm-opt-cache" \
+    bash "$wt_a/scripts/session-build.sh" wasm --release --no-cache 2>&1
+)
+assert_contains "session-build skips old wasm-opt 108" "$old_opt_out" "skipping wasm-opt (need version >= 120"
+assert_eq "old wasm-opt 108 was not invoked" "$(wc -l <"$wasm_opt_calls" | tr -d ' ')" "0"
+assert_eq "old wasm-opt keeps unoptimized output" "$(cat "$wt_a/web/src/wasm/planrs_bg.wasm")" "unoptimized-wasm"
+new_opt_out=$(
+  PATH="$fake_release_bin:/usr/bin:/bin" \
+    RUSTC_WRAPPER="" \
+    FAKE_TARGET="$fake_release_target" \
+    FAKE_WASM_OPT_VERSION="wasm-opt version 133 (version_133)" \
+    FAKE_WASM_OPT_CALLS="$wasm_opt_calls" \
+    PLANRS_WASM_CACHE_DIR="$tmp/wasm-opt-cache" \
+    bash "$wt_a/scripts/session-build.sh" wasm --release --no-cache 2>&1
+)
+assert_eq "modern wasm-opt 133 was invoked" "$(wc -l <"$wasm_opt_calls" | tr -d ' ')" "1"
+assert_eq "modern wasm-opt writes optimized output" "$(cat "$wt_a/web/src/wasm/planrs_bg.wasm")" "optimized-wasm"
 mkdir -p "$wt_a/web/node_modules" "$wt_a/web/patches"
 printf '{"name":"web"}\n' >"$wt_a/web/package.json"
 printf 'lock-v1\n' >"$wt_a/web/bun.lock"
