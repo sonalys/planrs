@@ -1,14 +1,14 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
+use std::sync::Mutex;
 
-use planrs_api::{
-    AccessRelation as ApiAccessRelation, DocumentId, DocumentSummary as ApiDocumentSummary,
-};
-use planrs_auth::{AccessControl, DocumentMeta, MAX_ANCESTORS, MEMBER_GROUP, Principal};
+use planrs_api::{AccessRelation as ApiAccessRelation, DocumentId, UserId};
+use planrs_auth::{AccessControl, MAX_ANCESTORS, MEMBER_GROUP, Principal};
 use planrs_local_graphql::{
-    Document as GraphqlDocument, DocumentInput, LocalGraphql, RelationInput,
+    Document as GraphqlDocument, DocumentInput, LocalGraphql, RelationInput, UserFavoriteInput,
+    UserViewPreferenceInput,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use planrs_crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS, SearchTextUpdate};
 const BLOB_ROW_KEYS: [&str; 7] = [
@@ -21,8 +21,14 @@ const BLOB_ROW_KEYS: [&str; 7] = [
     "name",
 ];
 const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
-const CORE_SNAPSHOT_VERSION: u32 = 6;
+const CORE_SNAPSHOT_VERSION: u32 = 7;
 const MAX_CACHED_DOCUMENTS: usize = 16;
+
+struct AccessState {
+    access: AccessControl,
+    trashed: HashSet<DocumentId>,
+    stale: bool,
+}
 
 pub struct WorkspaceCore {
     pages_by_id: bool,
@@ -32,20 +38,53 @@ pub struct WorkspaceCore {
     lru_clock: u64,
     rows_replaced: HashSet<String>,
     relations: Vec<ApiAccessRelation>,
-    access: AccessControl,
-    trashed: HashSet<DocumentId>,
+    graphql_relations_stale: bool,
+    access_state: Mutex<AccessState>,
     principal: Principal,
     offline_set: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct CoreSnapshot {
+struct CoreSnapshotHeader {
     version: u32,
-    graphql: Vec<u8>,
     documents: Vec<(String, Vec<u8>)>,
     relations: Vec<ApiAccessRelation>,
     groups: Option<Vec<String>>,
     offline_set: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CoreSnapshotHeaderRef<'a> {
+    version: u32,
+    documents: &'a [(String, Vec<u8>)],
+    relations: &'a [ApiAccessRelation],
+    groups: Option<&'a [String]>,
+    offline_set: &'a [String],
+}
+
+#[derive(Deserialize)]
+struct RawDocumentImport {
+    id: DocumentId,
+    created_at: String,
+    updated_at: String,
+    #[serde(default)]
+    deleted_at: Option<String>,
+    #[serde(default)]
+    deleted_by: Option<UserId>,
+    properties: Box<RawValue>,
+}
+
+#[derive(Deserialize, Default)]
+struct ParentOnly {
+    #[serde(default)]
+    parent: Option<Value>,
+}
+
+fn extract_parent_id(properties_json: &str) -> Option<DocumentId> {
+    serde_json::from_str::<ParentOnly>(properties_json)
+        .ok()
+        .and_then(|row| row.parent)
+        .and_then(|val| val.as_str().and_then(|s| DocumentId::parse(s).ok()))
 }
 
 impl WorkspaceCore {
@@ -59,8 +98,12 @@ impl WorkspaceCore {
             lru_clock: 0,
             rows_replaced: HashSet::new(),
             relations: Vec::new(),
-            access: AccessControl::for_principal(principal.clone(), Vec::new(), []),
-            trashed: HashSet::new(),
+            graphql_relations_stale: false,
+            access_state: Mutex::new(AccessState {
+                access: AccessControl::for_principal(principal.clone(), Vec::new(), []),
+                trashed: HashSet::new(),
+                stale: false,
+            }),
             principal,
             offline_set: Vec::new(),
         }
@@ -73,7 +116,7 @@ impl WorkspaceCore {
         groups_json: &str,
         offline_set_json: &str,
     ) -> Result<(), String> {
-        let documents: Vec<ApiDocumentSummary> =
+        let documents: Vec<RawDocumentImport> =
             serde_json::from_str(documents_json).map_err(|error| error.to_string())?;
         let relations: Vec<ApiAccessRelation> =
             serde_json::from_str(relations_json).map_err(|error| error.to_string())?;
@@ -90,73 +133,87 @@ impl WorkspaceCore {
         };
         let is_public = principal.is_public();
         let was_authenticated = !self.principal.is_public();
-        let filtered = filter_documents(&documents, &offline_set, !is_public);
-        let live_documents = filtered
-            .iter()
-            .map(|document| document.id.to_string())
-            .collect::<HashSet<_>>();
-        self.documents.retain(|id, _| live_documents.contains(id));
-        self.document_lru
-            .retain(|id, _| live_documents.contains(id));
+        let keep_indices = filter_document_indices(&documents, &offline_set, !is_public);
+        let all_kept = keep_indices.len() == documents.len();
+        let mut keep_mask = if all_kept {
+            Vec::new()
+        } else {
+            let mut mask = vec![false; documents.len()];
+            for idx in &keep_indices {
+                mask[*idx] = true;
+            }
+            mask
+        };
+        let needs_all_ids = !is_public && !all_kept && self.graphql.has_document_caches();
+        let mut skipped_ids = if needs_all_ids {
+            Vec::with_capacity(documents.len() - keep_indices.len())
+        } else {
+            Vec::new()
+        };
+        let mut document_inputs = Vec::with_capacity(keep_indices.len());
+        for (idx, document) in documents.into_iter().enumerate() {
+            if !all_kept && !keep_mask[idx] {
+                if needs_all_ids {
+                    skipped_ids.push(document.id.to_string());
+                }
+                continue;
+            }
+            document_inputs.push(DocumentInput {
+                id: document.id.to_string(),
+                created_at: document.created_at,
+                updated_at: document.updated_at,
+                deleted_at: document.deleted_at,
+                deleted_by: document.deleted_by.map(|id| id.to_string()),
+                properties: document.properties.get().to_owned(),
+            });
+        }
+        keep_mask.clear();
+        let needs_live_set = is_public || !self.documents.is_empty();
+        let live_documents = if needs_live_set {
+            document_inputs
+                .iter()
+                .map(|document| document.id.clone())
+                .collect::<HashSet<_>>()
+        } else {
+            HashSet::new()
+        };
+        if !self.documents.is_empty() {
+            self.documents.retain(|id, _| live_documents.contains(id));
+            self.document_lru
+                .retain(|id, _| live_documents.contains(id));
+        }
 
         if is_public {
             self.graphql
                 .clear_private_caches(was_authenticated, &live_documents)?;
-        } else {
-            let all_document_ids = documents
-                .iter()
-                .map(|document| document.id.to_string())
-                .collect::<HashSet<_>>();
+        } else if self.graphql.has_document_caches() {
+            let mut all_document_ids = if needs_live_set {
+                live_documents
+            } else {
+                document_inputs
+                    .iter()
+                    .map(|document| document.id.clone())
+                    .collect::<HashSet<_>>()
+            };
+            all_document_ids.extend(skipped_ids);
             self.graphql.prune_document_caches(&all_document_ids)?;
         }
 
-        let document_inputs = filtered
-            .iter()
-            .map(|document| DocumentInput {
-                id: document.id.to_string(),
-                created_at: document.created_at.clone(),
-                updated_at: document.updated_at.clone(),
-                deleted_at: document.deleted_at.clone(),
-                deleted_by: document.deleted_by.map(|id| id.to_string()),
-                properties: serde_json::to_string(&document.properties)
-                    .unwrap_or_else(|_| "{}".to_string()),
-            })
-            .collect::<Vec<_>>();
         self.graphql.replace_documents(document_inputs)?;
-        self.rows_replaced = self.documents.keys().cloned().collect();
-        self.redeclare_documents()?;
-        let relation_inputs = relations
-            .iter()
-            .filter(|relation| projection_accepts(relation))
-            .map(|relation| RelationInput {
-                subject_id: relation.subject_id.to_string(),
-                object_type: relation.object_type.clone(),
-                object_id: relation.object_id.to_string(),
-                relation: relation.relation.clone(),
-            })
-            .collect::<Vec<_>>();
-        self.graphql.replace_relations(relation_inputs)?;
-
+        if self.documents.is_empty() {
+            self.rows_replaced.clear();
+        } else {
+            self.rows_replaced = self.documents.keys().cloned().collect();
+            self.redeclare_documents()?;
+        }
+        self.graphql.clear_relations()?;
         self.relations = relations;
+        self.graphql_relations_stale = !self.relations.is_empty();
         self.principal = principal;
         self.offline_set = offline_set;
-        let mut metas = Vec::with_capacity(filtered.len());
-        let mut trashed = HashSet::new();
-        for document in &filtered {
-            let is_trashed = document.deleted_at.is_some();
-            if is_trashed {
-                trashed.insert(document.id);
-                if is_public {
-                    continue;
-                }
-            }
-            metas.push(DocumentMeta::from_properties(
-                document.id,
-                &document.properties,
-            ));
-        }
-        self.rebuild_access_from_metas(metas, trashed);
+        self.mark_access_stale();
         let _ = self.graphql.take_access_dirty();
+        self.graphql.mark_core_dirty();
         Ok(())
     }
     fn redeclare_documents(&mut self) -> Result<(), String> {
@@ -180,8 +237,46 @@ impl WorkspaceCore {
         Ok(())
     }
 
+    fn ensure_graphql_relations_synced(&mut self) {
+        if !self.graphql_relations_stale {
+            return;
+        }
+        let relation_inputs = self
+            .relations
+            .iter()
+            .filter(|relation| projection_accepts(relation))
+            .map(|relation| RelationInput {
+                subject_id: relation.subject_id.to_string(),
+                object_type: relation.object_type.clone(),
+                object_id: relation.object_id.to_string(),
+                relation: relation.relation.clone(),
+            })
+            .collect::<Vec<_>>();
+        let was_core_dirty = self.graphql.take_core_dirty();
+        if self.graphql.replace_relations(relation_inputs).is_ok() {
+            let _ = self.graphql.take_access_dirty();
+            let _ = self.graphql.take_core_dirty();
+            if was_core_dirty {
+                self.graphql.mark_core_dirty();
+            }
+            self.graphql_relations_stale = false;
+        } else if was_core_dirty {
+            self.graphql.mark_core_dirty();
+        }
+    }
+
     pub fn execute(&mut self, query: &str, variables_json: &str) -> String {
+        if self.graphql_relations_stale
+            && (query.contains("elation") || query.contains("pruneCaches"))
+        {
+            self.ensure_graphql_relations_synced();
+        }
         let output = self.graphql.execute(query, variables_json, None);
+        self.sync_after_mutation();
+        output
+    }
+
+    fn sync_after_mutation(&mut self) {
         let (access_dirty, relations_dirty) = self.graphql.take_access_dirty();
         if relations_dirty && let Ok(rows) = self.graphql.all_relations() {
             let unprojected: Vec<ApiAccessRelation> = self
@@ -204,11 +299,11 @@ impl WorkspaceCore {
                 .collect::<Vec<_>>();
             next.extend(unprojected);
             self.relations = next;
+            self.graphql_relations_stale = false;
         }
-        if access_dirty {
-            let _ = self.rebuild_access();
+        if access_dirty || relations_dirty {
+            self.mark_access_stale();
         }
-        output
     }
 
     pub fn apply_update(&mut self, document_id: &str, update: &[u8]) -> Result<bool, String> {
@@ -375,39 +470,94 @@ impl WorkspaceCore {
         self.document_lru.insert(document_id.to_owned(), tick);
     }
 
-    pub fn snapshot(&self) -> Result<Vec<u8>, String> {
-        let snapshot = CoreSnapshot {
+    fn encode_snapshot(&self, include_search: bool) -> Result<Vec<u8>, String> {
+        let header = CoreSnapshotHeaderRef {
             version: CORE_SNAPSHOT_VERSION,
-            graphql: self.graphql.snapshot()?,
-            documents: Vec::new(),
-            relations: self.relations.clone(),
+            documents: &[],
+            relations: &self.relations,
             groups: match &self.principal {
-                Principal::Authenticated(groups) => Some(groups.clone()),
+                Principal::Authenticated(groups) => Some(groups.as_slice()),
                 Principal::Public => None,
             },
-            offline_set: self.offline_set.clone(),
+            offline_set: &self.offline_set,
         };
-        let payload = postcard::to_allocvec(&snapshot).map_err(|error| error.to_string())?;
-        Ok([CORE_SNAPSHOT_MAGIC, &payload].concat())
+        let mut out = Vec::with_capacity(CORE_SNAPSHOT_MAGIC.len() + 65_536);
+        out.extend_from_slice(CORE_SNAPSHOT_MAGIC);
+        let out = postcard::to_extend(&header, out).map_err(|error| error.to_string())?;
+        self.graphql
+            .write_workspace_snapshot_into(out, include_search)
+    }
+
+    pub fn snapshot(&self) -> Result<Vec<u8>, String> {
+        self.encode_snapshot(true)
+    }
+
+    pub fn snapshot_core(&self) -> Result<Vec<u8>, String> {
+        self.encode_snapshot(false)
+    }
+
+    pub fn take_core_dirty(&self) -> bool {
+        self.graphql.take_core_dirty()
+    }
+
+    pub fn take_dirty_search_changes_packed(&self) -> Result<Vec<u8>, String> {
+        let (upserts, deletes) = self.graphql.take_dirty_search_changes()?;
+        if upserts.is_empty() && deletes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut total = 8usize;
+        for (id, bytes) in &upserts {
+            total += 8 + id.len() + bytes.len();
+        }
+        for id in &deletes {
+            total += 4 + id.len();
+        }
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(
+            &u32::try_from(upserts.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        for (id, bytes) in upserts {
+            out.extend_from_slice(&u32::try_from(id.len()).unwrap_or(u32::MAX).to_le_bytes());
+            out.extend_from_slice(id.as_bytes());
+            out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
+            out.extend_from_slice(&bytes);
+        }
+        out.extend_from_slice(
+            &u32::try_from(deletes.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        for id in deletes {
+            out.extend_from_slice(&u32::try_from(id.len()).unwrap_or(u32::MAX).to_le_bytes());
+            out.extend_from_slice(id.as_bytes());
+        }
+        Ok(out)
+    }
+
+    pub fn restore_search_doc(&self, doc_id: &str, bytes: &[u8]) -> bool {
+        self.graphql.restore_search_doc(doc_id, bytes).is_ok()
     }
 
     pub fn restore(&mut self, snapshot: &[u8]) -> bool {
         let Some(payload) = snapshot.strip_prefix(CORE_SNAPSHOT_MAGIC) else {
             return false;
         };
-        let Ok(snapshot) = postcard::from_bytes::<CoreSnapshot>(payload) else {
+        let Ok((header, graphql_bytes)) = postcard::take_from_bytes::<CoreSnapshotHeader>(payload)
+        else {
             return false;
         };
-        if snapshot.version != CORE_SNAPSHOT_VERSION {
+        if header.version != CORE_SNAPSHOT_VERSION {
             return false;
         }
-        let Ok(graphql) = LocalGraphql::restore(&snapshot.graphql) else {
+        let Ok((graphql, _)) = LocalGraphql::restore_prefix(graphql_bytes) else {
             return false;
         };
         let mut documents = HashMap::new();
         let mut document_lru = HashMap::new();
         let mut lru_clock = 0u64;
-        for (id, state) in snapshot.documents.into_iter().take(MAX_CACHED_DOCUMENTS) {
+        for (id, state) in header.documents.into_iter().take(MAX_CACHED_DOCUMENTS) {
             let row = row_properties(graphql.document(&id).ok().flatten().as_ref());
             let Ok(mut document) = CrdtDocument::restore(&state, &[]) else {
                 return false;
@@ -432,86 +582,252 @@ impl WorkspaceCore {
         self.document_lru = document_lru;
         self.lru_clock = lru_clock;
         self.rows_replaced.clear();
-        self.relations = snapshot.relations;
-        self.principal = match snapshot.groups {
+        self.relations = header.relations;
+        self.graphql_relations_stale = !self.relations.is_empty();
+        self.principal = match header.groups {
             Some(groups) => Principal::authenticated(groups),
             None => Principal::Public,
         };
-        self.offline_set = snapshot.offline_set;
-        self.rebuild_access().is_ok()
+        self.offline_set = header.offline_set;
+        self.mark_access_stale();
+        true
+    }
+
+    fn mark_access_stale(&self) {
+        if let Ok(mut guard) = self.access_state.lock() {
+            guard.stale = true;
+        }
+    }
+
+    fn with_access<R>(&self, f: impl FnOnce(&AccessState) -> R) -> R {
+        let mut guard = self
+            .access_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.stale
+            && let Ok((metas, trashed)) = self
+                .graphql
+                .document_metas_for_access(self.principal.is_public())
+        {
+            let relations = self
+                .relations
+                .iter()
+                .map(|relation| planrs_auth::AccessRelation {
+                    subject_id: relation.subject_id.clone(),
+                    object_type: relation.object_type.clone(),
+                    object_id: relation.object_id.clone(),
+                    relation: relation.relation.clone(),
+                })
+                .collect::<Vec<_>>();
+            guard.trashed = trashed;
+            guard.access = AccessControl::for_principal(self.principal.clone(), relations, metas);
+            guard.stale = false;
+        }
+        f(&guard)
     }
 
     pub fn can_read(&self, document_id: &str) -> bool {
         let Ok(id) = DocumentId::parse(document_id) else {
             return false;
         };
-        if self.trashed.contains(&id) && self.principal.is_public() {
-            return false;
-        }
-        self.access.can_read_document_id(id)
+        self.with_access(|state| {
+            if state.trashed.contains(&id) && self.principal.is_public() {
+                return false;
+            }
+            state.access.can_read_document_id(id)
+        })
     }
 
     pub fn can_write(&self, document_id: &str) -> bool {
         let Ok(id) = DocumentId::parse(document_id) else {
             return false;
         };
-        if self.trashed.contains(&id) {
-            return false;
-        }
-        self.access.can_write_document_id(id)
+        self.with_access(|state| {
+            if state.trashed.contains(&id) {
+                return false;
+            }
+            state.access.can_write_document_id(id)
+        })
     }
 
     pub fn can_read_folder(&self, key: &str) -> bool {
-        self.access.can_read_folder(key)
+        self.with_access(|state| state.access.can_read_folder(key))
     }
 
     pub fn can_write_folder(&self, key: &str) -> bool {
-        self.access.can_write_folder(key)
+        self.with_access(|state| state.access.can_write_folder(key))
     }
 
     pub fn can_create_folder(&self, key: &str) -> bool {
-        self.access.can_create_folder(key)
+        self.with_access(|state| state.access.can_create_folder(key))
     }
 
-    fn rebuild_access(&mut self) -> Result<(), String> {
-        let documents = self.graphql.all_documents()?;
-        let mut metas = Vec::with_capacity(documents.len());
-        let mut trashed = HashSet::new();
-        for document in documents {
-            let id = DocumentId::parse(&document.id).map_err(|error| error.to_string())?;
-            let is_trashed = document.deleted_at.is_some();
-            if is_trashed {
-                trashed.insert(id);
-                if self.principal.is_public() {
-                    continue;
-                }
-            }
-            let properties: Value = serde_json::from_str(&document.properties)
-                .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
-            metas.push(DocumentMeta::from_properties(id, &properties));
-        }
-        self.rebuild_access_from_metas(metas, trashed);
-        let _ = self.graphql.take_access_dirty();
-        Ok(())
+    pub fn documents_fast(
+        &self,
+        filter_json: &str,
+        before: Option<&str>,
+        limit: i32,
+        trashed: bool,
+    ) -> Result<String, String> {
+        let filter: BTreeMap<String, String> = if filter_json.is_empty() || filter_json == "{}" {
+            BTreeMap::new()
+        } else {
+            serde_json::from_str(filter_json).map_err(|error| error.to_string())?
+        };
+        let clamped = usize::try_from(limit.clamp(1, 500)).unwrap_or(50);
+        self.graphql
+            .documents_summary_json(&filter, before, clamped, trashed)
     }
 
-    fn rebuild_access_from_metas(
+    pub fn document_fast(&self, id: &str) -> Result<Option<String>, String> {
+        self.graphql.document_summary_json(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_documents_fast(
+        &self,
+        folder: Option<&str>,
+        filter_rules_json: Option<&str>,
+        search: Option<&str>,
+        offline_only: bool,
+        sort_by: Option<&str>,
+        sort_dir: Option<&str>,
+        group_by: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<i32>,
+        include_snippets: bool,
+        include_subfolders: bool,
+        snippet_limit: Option<i32>,
+    ) -> Result<String, String> {
+        self.graphql.query_documents_summary_json(
+            folder,
+            filter_rules_json,
+            search,
+            offline_only,
+            sort_by,
+            sort_dir,
+            group_by,
+            cursor,
+            limit,
+            include_snippets,
+            include_subfolders,
+            snippet_limit,
+        )
+    }
+
+    pub fn search_documents_fast(
+        &self,
+        query: &str,
+        folder: Option<&str>,
+        include_subfolders: bool,
+        offline_only: bool,
+        limit: Option<i32>,
+    ) -> Result<String, String> {
+        let is_public = self.principal.is_public();
+        self.with_access(|state| {
+            self.graphql.search_documents_summary_json(
+                query,
+                folder,
+                include_subfolders,
+                offline_only,
+                limit,
+                |doc_id| {
+                    let Ok(id) = DocumentId::parse(doc_id) else {
+                        return false;
+                    };
+                    if state.trashed.contains(&id) && is_public {
+                        return false;
+                    }
+                    state.access.can_read_document_id(id)
+                },
+            )
+        })
+    }
+
+    pub fn update_document_properties_fast(
         &mut self,
-        metas: Vec<DocumentMeta>,
-        trashed: HashSet<DocumentId>,
-    ) {
-        let relations = self
-            .relations
-            .iter()
-            .map(|relation| planrs_auth::AccessRelation {
-                subject_id: relation.subject_id.clone(),
-                object_type: relation.object_type.clone(),
-                object_id: relation.object_id.clone(),
-                relation: relation.relation.clone(),
-            })
-            .collect::<Vec<_>>();
-        self.trashed = trashed;
-        self.access = AccessControl::for_principal(self.principal.clone(), relations, metas);
+        id: &str,
+        properties_json: &str,
+    ) -> Result<String, String> {
+        let out = self
+            .graphql
+            .update_document_properties_summary_json(id, properties_json)?;
+        self.sync_after_mutation();
+        Ok(out)
+    }
+
+    pub fn theme_catalog_fast(&self) -> Result<String, String> {
+        self.graphql.theme_catalog_json()
+    }
+
+    pub fn my_appearance_fast(&self) -> Result<String, String> {
+        self.graphql.my_appearance_json()
+    }
+
+    pub fn plugin_catalog_fast(&self) -> Result<String, String> {
+        self.graphql.plugin_catalog_json()
+    }
+
+    pub fn folder_property_schemas_fast(&self) -> Result<String, String> {
+        self.graphql.folder_property_schemas_json()
+    }
+
+    pub fn document_activity_fast(&self, id: &str) -> Result<Option<String>, String> {
+        self.graphql.document_activity_json(id)
+    }
+
+    pub fn document_automations_fast(&self, id: &str) -> Result<String, String> {
+        self.graphql.document_automations_json(id)
+    }
+
+    pub fn set_my_view_preference_fast(
+        &self,
+        scope_key: String,
+        view_mode: String,
+        sort_by: String,
+        sort_dir: String,
+        group_by: String,
+    ) -> Result<String, String> {
+        let saved = self
+            .graphql
+            .set_my_view_preference(&UserViewPreferenceInput {
+                scope_key,
+                view_mode,
+                sort_by,
+                sort_dir,
+                group_by,
+            })?;
+        serde_json::to_string(&saved).map_err(|error| error.to_string())
+    }
+
+    pub fn set_my_favorites_fast(&self, items_json: &str) -> Result<String, String> {
+        let items: Vec<UserFavoriteInput> =
+            serde_json::from_str(items_json).map_err(|error| error.to_string())?;
+        let saved = self.graphql.set_my_favorites(items)?;
+        serde_json::to_string(&saved).map_err(|error| error.to_string())
+    }
+
+    pub fn replace_document_search_chunks_fast(
+        &self,
+        document_id: &str,
+        title_text: &str,
+        chunks_json: &str,
+        offline_available: bool,
+    ) -> Result<(), String> {
+        let chunks: BTreeMap<String, String> =
+            serde_json::from_str(chunks_json).map_err(|error| error.to_string())?;
+        self.graphql.replace_document_search_chunks(
+            document_id,
+            title_text,
+            &chunks,
+            offline_available,
+        )
+    }
+
+    pub fn sync_offline_available_documents_fast(&self, ids_json: &str) -> Result<String, String> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|error| error.to_string())?;
+        let missing = self.graphql.sync_offline_available_documents(&ids)?;
+        serde_json::to_string(&missing).map_err(|error| error.to_string())
     }
 }
 
@@ -554,16 +870,17 @@ fn projection_accepts(relation: &ApiAccessRelation) -> bool {
     }
 }
 
-fn filter_documents(
-    documents: &[ApiDocumentSummary],
+fn filter_document_indices(
+    documents: &[RawDocumentImport],
     offline_set: &[String],
     keep_trashed: bool,
-) -> Vec<ApiDocumentSummary> {
+) -> Vec<usize> {
     if offline_set.is_empty() {
         return documents
             .iter()
-            .filter(|document| keep_trashed || document.deleted_at.is_none())
-            .cloned()
+            .enumerate()
+            .filter(|(_, document)| keep_trashed || document.deleted_at.is_none())
+            .map(|(idx, _)| idx)
             .collect();
     }
     let by_id = documents
@@ -591,12 +908,7 @@ fn filter_documents(
             if depth >= MAX_ANCESTORS {
                 break;
             }
-            let parent = document
-                .properties
-                .get("parent")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let Some(parent_id) = DocumentId::parse(parent).ok() else {
+            let Some(parent_id) = extract_parent_id(document.properties.get()) else {
                 break;
             };
             if !keep.insert(parent_id) {
@@ -608,10 +920,11 @@ fn filter_documents(
     }
     documents
         .iter()
-        .filter(|document| {
+        .enumerate()
+        .filter(|(_, document)| {
             keep.contains(&document.id) && (keep_trashed || document.deleted_at.is_none())
         })
-        .cloned()
+        .map(|(idx, _)| idx)
         .collect()
 }
 
@@ -693,9 +1006,196 @@ pub mod wasm {
             self.inner.snapshot().map_err(js_error)
         }
 
+        #[wasm_bindgen(js_name = snapshotCore)]
+        pub fn snapshot_core(&self) -> Result<Vec<u8>, JsValue> {
+            self.inner.snapshot_core().map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = takeCoreDirty)]
+        pub fn take_core_dirty(&self) -> bool {
+            self.inner.take_core_dirty()
+        }
+
+        #[wasm_bindgen(js_name = takeDirtySearchChangesPacked)]
+        pub fn take_dirty_search_changes_packed(&self) -> Result<Vec<u8>, JsValue> {
+            self.inner
+                .take_dirty_search_changes_packed()
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = restoreSearchDoc)]
+        pub fn restore_search_doc(&self, doc_id: &str, bytes: &[u8]) -> bool {
+            self.inner.restore_search_doc(doc_id, bytes)
+        }
+
         #[wasm_bindgen(js_name = restore)]
         pub fn restore(&mut self, snapshot: &[u8]) -> bool {
             self.inner.restore(snapshot)
+        }
+
+        #[allow(clippy::needless_pass_by_value)]
+        #[wasm_bindgen(js_name = documentsFast)]
+        pub fn documents_fast(
+            &self,
+            filter_json: &str,
+            before: Option<String>,
+            limit: i32,
+            trashed: bool,
+        ) -> Result<String, JsValue> {
+            self.inner
+                .documents_fast(filter_json, before.as_deref(), limit, trashed)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = documentFast)]
+        pub fn document_fast(&self, id: &str) -> Result<Option<String>, JsValue> {
+            self.inner.document_fast(id).map_err(js_error)
+        }
+
+        #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+        #[wasm_bindgen(js_name = queryDocumentsFast)]
+        pub fn query_documents_fast(
+            &self,
+            folder: Option<String>,
+            filter_rules_json: Option<String>,
+            search: Option<String>,
+            offline_only: bool,
+            sort_by: Option<String>,
+            sort_dir: Option<String>,
+            group_by: Option<String>,
+            cursor: Option<String>,
+            limit: Option<i32>,
+            include_snippets: bool,
+            include_subfolders: bool,
+            snippet_limit: Option<i32>,
+        ) -> Result<String, JsValue> {
+            self.inner
+                .query_documents_fast(
+                    folder.as_deref(),
+                    filter_rules_json.as_deref(),
+                    search.as_deref(),
+                    offline_only,
+                    sort_by.as_deref(),
+                    sort_dir.as_deref(),
+                    group_by.as_deref(),
+                    cursor.as_deref(),
+                    limit,
+                    include_snippets,
+                    include_subfolders,
+                    snippet_limit,
+                )
+                .map_err(js_error)
+        }
+
+        #[allow(clippy::needless_pass_by_value)]
+        #[wasm_bindgen(js_name = searchDocumentsFast)]
+        pub fn search_documents_fast(
+            &self,
+            query: &str,
+            folder: Option<String>,
+            include_subfolders: bool,
+            offline_only: bool,
+            limit: Option<i32>,
+        ) -> Result<String, JsValue> {
+            self.inner
+                .search_documents_fast(
+                    query,
+                    folder.as_deref(),
+                    include_subfolders,
+                    offline_only,
+                    limit,
+                )
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = updateDocumentPropertiesFast)]
+        pub fn update_document_properties_fast(
+            &mut self,
+            id: &str,
+            properties_json: &str,
+        ) -> Result<String, JsValue> {
+            self.inner
+                .update_document_properties_fast(id, properties_json)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = themeCatalogFast)]
+        pub fn theme_catalog_fast(&self) -> Result<String, JsValue> {
+            self.inner.theme_catalog_fast().map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = myAppearanceFast)]
+        pub fn my_appearance_fast(&self) -> Result<String, JsValue> {
+            self.inner.my_appearance_fast().map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = pluginCatalogFast)]
+        pub fn plugin_catalog_fast(&self) -> Result<String, JsValue> {
+            self.inner.plugin_catalog_fast().map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = folderPropertySchemasFast)]
+        pub fn folder_property_schemas_fast(&self) -> Result<String, JsValue> {
+            self.inner.folder_property_schemas_fast().map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = documentActivityFast)]
+        pub fn document_activity_fast(&self, id: &str) -> Result<Option<String>, JsValue> {
+            self.inner.document_activity_fast(id).map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = documentAutomationsFast)]
+        pub fn document_automations_fast(&self, id: &str) -> Result<String, JsValue> {
+            self.inner.document_automations_fast(id).map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = setMyViewPreferenceFast)]
+        pub fn set_my_view_preference_fast(
+            &self,
+            scope_key: String,
+            view_mode: String,
+            sort_by: String,
+            sort_dir: String,
+            group_by: String,
+        ) -> Result<String, JsValue> {
+            self.inner
+                .set_my_view_preference_fast(scope_key, view_mode, sort_by, sort_dir, group_by)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = setMyFavoritesFast)]
+        pub fn set_my_favorites_fast(&self, items_json: &str) -> Result<String, JsValue> {
+            self.inner
+                .set_my_favorites_fast(items_json)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = replaceDocumentSearchChunksFast)]
+        pub fn replace_document_search_chunks_fast(
+            &self,
+            document_id: &str,
+            title_text: &str,
+            chunks_json: &str,
+            offline_available: bool,
+        ) -> Result<(), JsValue> {
+            self.inner
+                .replace_document_search_chunks_fast(
+                    document_id,
+                    title_text,
+                    chunks_json,
+                    offline_available,
+                )
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = syncOfflineAvailableDocumentsFast)]
+        pub fn sync_offline_available_documents_fast(
+            &self,
+            ids_json: &str,
+        ) -> Result<String, JsValue> {
+            self.inner
+                .sync_offline_available_documents_fast(ids_json)
+                .map_err(js_error)
         }
 
         #[wasm_bindgen(js_name = canRead)]

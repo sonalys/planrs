@@ -349,9 +349,12 @@ self.addEventListener('fetch', (event) => {
   )
 })
 
+let cachedPushMetaDb = null
+
 function openPushMetaDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
-  return new Promise((resolve) => {
+  if (cachedPushMetaDb) return cachedPushMetaDb
+  const opened = new Promise((resolve) => {
     try {
       const request = indexedDB.open(PUSH_META_DB, 1)
       request.onupgradeneeded = () => {
@@ -360,12 +363,28 @@ function openPushMetaDb() {
           db.createObjectStore(PUSH_META_STORE)
         }
       }
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => resolve(null)
+      request.onsuccess = () => {
+        const db = request.result
+        db.onversionchange = () => {
+          db.close()
+          if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        }
+        db.onclose = () => {
+          if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        }
+        resolve(db)
+      }
+      request.onerror = () => {
+        if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        resolve(null)
+      }
     } catch {
+      if (cachedPushMetaDb === opened) cachedPushMetaDb = null
       resolve(null)
     }
   })
+  cachedPushMetaDb = opened
+  return opened
 }
 
 async function readPushMeta(key) {
@@ -377,10 +396,8 @@ async function readPushMeta(key) {
       const req = tx.objectStore(PUSH_META_STORE).get(key)
       req.onsuccess = () => resolve(req.result ?? null)
       req.onerror = () => resolve(null)
-      tx.oncomplete = () => db.close()
-      tx.onabort = () => db.close()
     } catch {
-      db.close()
+      cachedPushMetaDb = null
       resolve(null)
     }
   })
@@ -398,20 +415,11 @@ async function writePushMeta(key, value) {
       } else {
         store.put(value, key)
       }
-      tx.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-      tx.onerror = () => {
-        db.close()
-        resolve()
-      }
-      tx.onabort = () => {
-        db.close()
-        resolve()
-      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
     } catch {
-      db.close()
+      cachedPushMetaDb = null
       resolve()
     }
   })

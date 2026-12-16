@@ -27,10 +27,11 @@ import {
   queuedBlobCount,
   readJson,
   readJsonArray,
+  readWorkspaceCoreRecords,
   writeOfflineDocumentIds,
 } from './offline'
 import { initWasm, WasmCrdtDocument, WorkspaceCore } from './wasm'
-import { LocalWorkspaceSocket } from './workspaceCache'
+import { fromBase64, LocalWorkspaceSocket, toBase64 } from './workspaceCache'
 import {
   readOwnedCachedBlob,
   seedWorkspaceCore,
@@ -848,6 +849,95 @@ describe('WorkspaceCore offline parity', () => {
       query: 'quaterly budgt',
     })
     expect(afterForget).toEqual([])
+  })
+
+  it('round-trips toBase64 and fromBase64 across edge lengths and whitespace', () => {
+    for (const length of [0, 1, 2, 3, 4, 5, 257, 32_768, 70_000]) {
+      const input = new Uint8Array(length)
+      for (let i = 0; i < length; i += 1) {
+        input[i] = (i * 73 + 19) & 0xff
+      }
+      const encoded = toBase64(input)
+      const decoded = fromBase64(encoded)
+      expect(decoded.byteLength).toBe(input.byteLength)
+      expect(decoded).toEqual(input)
+    }
+    const spaced = fromBase64(' SGVs \n bG8= ')
+    expect(new TextDecoder().decode(spaced)).toBe('Hello')
+  })
+
+  it('invalidates LocalWorkspaceSocket localStorage cache immediately on writes and persists split search docs across reload', async () => {
+    const admin = userId('0190a000-0000-7000-8000-00000000e101')
+    const page1 = makePage(newDocumentId(), { title: 'First Spec' })
+    const page2 = makePage(newDocumentId(), { title: 'Second Spec' })
+    const rel1: AccessRelation = {
+      subject_id: admin,
+      object_type: 'document',
+      object_id: page1.id,
+      relation: 'owner',
+    }
+    const rel2: AccessRelation = {
+      subject_id: admin,
+      object_type: 'document',
+      object_id: page2.id,
+      relation: 'owner',
+    }
+    cacheJson('session', { user_id: admin, username: 'admin', groups: ['admin'] })
+    cacheJson('documents', [page1])
+    cacheJson('offlineAccess', {
+      userId: admin,
+      groups: ['admin'],
+      relations: [rel1],
+      documents: [],
+      savedAt: Date.now(),
+    })
+
+    const socket = new LocalWorkspaceSocket()
+    expect((await socket.listDocuments({}, null, 10)).items.map((d) => d.id)).toEqual([page1.id])
+    expect(await socket.relations()).toEqual([rel1])
+
+    cacheJson('documents', [page1, page2])
+    cacheJson('offlineAccess', {
+      userId: admin,
+      groups: ['admin'],
+      relations: [rel1, rel2],
+      documents: [],
+      savedAt: Date.now(),
+    })
+    const listedAfter = await socket.listDocuments({}, null, 10)
+    expect(new Set(listedAfter.items.map((d) => d.id))).toEqual(
+      new Set([page1.id, page2.id]),
+    )
+    expect(await socket.relations()).toHaveLength(2)
+
+    const crdt = new WasmCrdtDocument()
+    crdt.setProperty('title', JSON.stringify('First Spec'))
+    crdt.addBlock(
+      JSON.stringify({
+        id: 'b1',
+        type: 'text',
+        value: 'Hyperion split snapshot delta persistence check.',
+      }),
+      null,
+      null,
+    )
+    const state = crdt.encodeState()
+    crdt.free()
+    await cacheDocumentInitial(page1.id, state)
+    await socket.searchDocuments({ query: 'Hyperion' })
+
+    await vi.waitFor(async () => {
+      const records = await readWorkspaceCoreRecords()
+      expect(records.core).not.toBeNull()
+      expect(records.searchDocs.some((entry) => entry.id === page1.id)).toBe(true)
+    })
+
+    vi.resetModules()
+    const reloadedCore = await import('./workspaceCore')
+    const reloadedHits = await reloadedCore.workspaceCoreSearchDocuments({
+      query: 'Hyperion',
+    })
+    expect(reloadedHits.map((hit) => hit.document.id)).toEqual([page1.id])
 
     await clearDeviceData()
     vi.resetModules()
@@ -856,6 +946,6 @@ describe('WorkspaceCore offline parity', () => {
       ownerId: 'u-ada',
     })
     expect(afterClear.items).toEqual([])
-    expect(await freshCore.workspaceCoreUploadedBlobMeta(b3)).toBeNull()
+    expect(await freshCore.workspaceCoreUploadedBlobMeta(page1.id)).toBeNull()
   })
 })

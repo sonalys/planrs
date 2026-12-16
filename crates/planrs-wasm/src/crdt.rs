@@ -973,6 +973,18 @@ impl WasmCrdtDocument {
         self.document.encode_state()
     }
 
+    #[wasm_bindgen(js_name = takeMentionsChanged)]
+    #[must_use]
+    pub fn take_mentions_changed(&self) -> bool {
+        self.document.take_mentions_changed()
+    }
+
+    #[wasm_bindgen(js_name = takeCommentersChanged)]
+    #[must_use]
+    pub fn take_commenters_changed(&self) -> bool {
+        self.document.take_commenters_changed()
+    }
+
     #[wasm_bindgen(js_name = getSection)]
     pub fn get_section(&self, section: &str) -> Result<String, JsValue> {
         serde_json::to_string(&self.document.get_section(section).map_err(js_error)?)

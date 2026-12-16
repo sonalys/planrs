@@ -207,16 +207,17 @@ impl LocalSearchIndex {
             .filter_map(|(doc_id, &slot)| self.entry(slot).map(|entry| (doc_id.as_str(), entry)))
     }
 
-    pub(crate) fn retain_docs(&mut self, keep: &HashSet<String>) {
+    pub(crate) fn retain_docs(&mut self, keep: &HashSet<String>) -> Vec<String> {
         let evicted: Vec<String> = self
             .id_to_slot
             .keys()
             .filter(|doc_id| !keep.contains(*doc_id))
             .cloned()
             .collect();
-        for doc_id in evicted {
-            self.remove(&doc_id);
+        for doc_id in &evicted {
+            self.remove(doc_id);
         }
+        evicted
     }
 
     pub(crate) fn contains(&self, doc_id: &str) -> bool {
@@ -522,15 +523,15 @@ impl LocalSearchIndex {
         self.free_slots.push(slot);
     }
 
-    pub(crate) fn update_title_if_present(&mut self, doc_id: &str, title_text: &str) {
+    pub(crate) fn update_title_if_present(&mut self, doc_id: &str, title_text: &str) -> bool {
         let Some(slot) = self.slot_of(doc_id) else {
-            return;
+            return false;
         };
         let needs_update = self.entries[slot as usize]
             .as_ref()
             .is_some_and(|existing| existing.title_text != title_text);
         if !needs_update {
-            return;
+            return false;
         }
         let (title_lower, title_raw) = extract_title_words(title_text);
         let next = self.intern_sorted_words(title_raw);
@@ -539,17 +540,24 @@ impl LocalSearchIndex {
             existing.title_lower = title_lower;
             std::mem::replace(&mut existing.title_words, next.clone())
         } else {
-            return;
+            return false;
         };
         self.diff_word_postings(&prev, &next, slot, true);
+        true
     }
 
-    pub(crate) fn set_offline_available(&mut self, available: &HashSet<String>) {
+    pub(crate) fn set_offline_available(&mut self, available: &HashSet<String>) -> Vec<String> {
+        let mut changed = Vec::new();
         for (doc_id, &slot) in &self.id_to_slot {
             if let Some(entry) = self.entries[slot as usize].as_mut() {
-                entry.offline_available = available.contains(doc_id);
+                let next = available.contains(doc_id);
+                if entry.offline_available != next {
+                    entry.offline_available = next;
+                    changed.push(doc_id.clone());
+                }
             }
         }
+        changed
     }
 
     fn slot_offline_ok(&self, slot: u32, offline_only: bool) -> bool {

@@ -1873,9 +1873,7 @@ fn local_graphql_query_documents_favorites_and_view_preferences() {
         json!("card")
     );
 
-    local
-        .clear_private_caches(true, &std::collections::HashSet::new())
-        .unwrap();
+    local.clear_private_caches(true, &HashSet::new()).unwrap();
     let after_clear = execute(
         "{ myFavorites { targetId } myViewPreferences { scopeKey } }",
         json!({}),
@@ -2232,7 +2230,7 @@ fn search_supports_immutable_mention_group_and_reference_tag_markers() {
     let roadmap_id = "0194b1a0-0000-7000-8000-000000000310";
     let notes_id = "0194b1a0-0000-7000-8000-000000000311";
     let bob = planrs_api::UserId::parse(bob_id).unwrap();
-    let roadmap = planrs_api::DocumentId::parse(roadmap_id).unwrap();
+    let roadmap = DocumentId::parse(roadmap_id).unwrap();
 
     {
         let mut db = gql.database.lock().unwrap();
@@ -2522,4 +2520,98 @@ fn search_fuzzy_and_marker_queries_preserve_full_recall_and_precision() {
         search_titles(&mut gql, "syg notes"),
         vec!["Sync Eng".to_string()]
     );
+}
+
+#[test]
+fn stored_document_escaped_properties_and_fast_rfc3339_timestamps() {
+    let gql = LocalGraphql::new();
+    let folder_key = "0190a000-0000-7000-8000-0000000000f0";
+    let doc_leap = "0190a000-0000-7000-8000-00000000aa01";
+    let doc_offset = "0190A000-0000-7000-8000-00000000AA02";
+    let doc_invalid_props = "0190a000-0000-7000-8000-00000000aa03";
+
+    gql.replace_documents(vec![
+        DocumentInput {
+            id: doc_leap.to_string(),
+            created_at: "2024-02-29T23:59:59.999999999Z".to_string(),
+            updated_at: "2024-02-29T23:59:59.999999999Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "content_type": "page",
+                "folder": folder_key,
+                "title": "Quoted \"Spec\" \\ Path"
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: doc_offset.to_string(),
+            created_at: "2026-06-01T12:30:00+02:00".to_string(),
+            updated_at: "2026-06-01T12:30:00+02:00".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "content_type": "page",
+                "folder": folder_key,
+                "title": "Offset Timestamp"
+            })
+            .to_string(),
+        },
+        DocumentInput {
+            id: doc_invalid_props.to_string(),
+            created_at: "2025-02-29T00:00:00Z".to_string(),
+            updated_at: "2025-02-29T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: "not-json".to_string(),
+        },
+    ])
+    .unwrap();
+
+    let raw_page = gql
+        .query_documents_summary_json(
+            Some(folder_key),
+            None,
+            None,
+            false,
+            Some("updated_at"),
+            Some("desc"),
+            None,
+            None,
+            Some(10),
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw_page).unwrap();
+    let ids: Vec<&str> = parsed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![doc_offset, doc_leap]);
+    assert_eq!(
+        parsed["items"][1]["properties"]["title"],
+        "Quoted \"Spec\" \\ Path"
+    );
+
+    let invalid_summary: serde_json::Value = serde_json::from_str(
+        &gql.document_summary_json(doc_invalid_props)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(invalid_summary["properties"], json!({}));
+
+    let snap = gql.snapshot().unwrap();
+    let restored = LocalGraphql::restore(&snap).unwrap();
+    let restored_doc = restored.document(doc_leap).unwrap().unwrap();
+    assert_eq!(
+        restored_doc.title.as_deref(),
+        Some("Quoted \"Spec\" \\ Path")
+    );
+    let restored_upper = restored.document(doc_offset).unwrap().unwrap();
+    assert_eq!(restored_upper.title.as_deref(), Some("Offset Timestamp"));
 }

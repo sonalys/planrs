@@ -199,11 +199,9 @@ impl CrdtDocument {
     pub fn take_references_changed(&self) -> bool {
         self.references_changed.swap(false, Ordering::Relaxed)
     }
-    #[cfg(feature = "server")]
     pub fn take_mentions_changed(&self) -> bool {
         self.mentions_changed.swap(false, Ordering::Relaxed)
     }
-    #[cfg(feature = "server")]
     pub fn take_commenters_changed(&self) -> bool {
         self.commenters_changed.swap(false, Ordering::Relaxed)
     }

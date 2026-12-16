@@ -1443,3 +1443,64 @@ describe('another version of the app in another tab', () => {
     await deleteOfflineDatabase()
   })
 })
+
+describe('lazy CRDT state encoding and dirty mention/commenter tracking', () => {
+  it('materializes queued live updates on readCachedState and tracks mentions/commenters only when modified', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const wasm = await import('./wasm')
+    const offline = await import('./offline')
+    const store = await import('./offlineDocumentStore')
+    await wasm.initWasm()
+    const docId = documentId('0190a000-0000-7000-8000-0000000009f1')
+    const alice = subjectId('0190a000-0000-7000-8000-0000000009a1')
+    const author = new wasm.WasmCrdtDocument()
+    author.setProperty('title', JSON.stringify('Initial'))
+    const initial = author.encodeState()
+    await offline.cacheDocumentInitial(docId, initial)
+    await store.flushPendingDocumentStates()
+
+    const encodeSpy = vi.spyOn(wasm.WasmCrdtDocument.prototype, 'encodeState')
+    const mentionsSpy = vi.spyOn(wasm.WasmCrdtDocument.prototype, 'mentions')
+    const commentersSpy = vi.spyOn(wasm.WasmCrdtDocument.prototype, 'commenters')
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        const update = author.setProperty('notes', JSON.stringify(`edit-${i}`))
+        await offline.cacheLocalUpdate(docId, offline.newUpdateKey(), update)
+      }
+      expect(encodeSpy).toHaveBeenCalledTimes(0)
+      expect(mentionsSpy).toHaveBeenCalledTimes(0)
+      expect(commentersSpy).toHaveBeenCalledTimes(0)
+
+      const stateBeforeFlush = await offline.readCachedState(docId)
+      if (!stateBeforeFlush) {
+        throw new Error('expected cached state before flush')
+      }
+      const verify = new wasm.WasmCrdtDocument()
+      verify.loadSnapshot(stateBeforeFlush)
+      expect(wasm.parseSnapshot(verify).properties).toMatchObject({
+        notes: 'edit-9',
+      })
+      verify.free()
+
+      const mentionUpdate = author.setMention(alice, true)
+      const commenterUpdate = author.setCommenter(alice, true)
+      await offline.cacheLocalUpdate(docId, offline.newUpdateKey(), mentionUpdate)
+      await offline.cacheLocalUpdate(docId, offline.newUpdateKey(), commenterUpdate)
+      expect(mentionsSpy).toHaveBeenCalledTimes(1)
+      expect(commentersSpy).toHaveBeenCalledTimes(1)
+      await store.flushPendingDocumentStates()
+
+      const tagged = await offline.readTaggingDocuments(alice)
+      expect(tagged.map((entry) => entry.id)).toContain(docId)
+      const commented = await offline.readCommentedDocuments(alice)
+      expect(commented.map((entry) => entry.id)).toContain(docId)
+    } finally {
+      encodeSpy.mockRestore()
+      mentionsSpy.mockRestore()
+      commentersSpy.mockRestore()
+      author.free()
+      await deleteOfflineDatabase()
+    }
+  })
+})

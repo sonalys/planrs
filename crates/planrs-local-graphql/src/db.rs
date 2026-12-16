@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::ops::Bound;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -10,15 +11,19 @@ use planrs_api::{
     SearchableUser, SortDirection, SubjectId, UserId, UserViewPreferenceRecord, clamp_blob_limit,
     clamp_document_search_limit, clamp_query_limit, compare_documents, cursor_for_document,
     expand_search_query_tags, extract_search_snippet_resolved, format_blob_cursor, is_after_cursor,
-    is_standalone_workspace_page, matches_blob_search, matches_collection_filter,
-    parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens, parse_document_search_query,
-    resolve_folder_property_schema, validate_favorites,
+    matches_blob_search, matches_collection_filter, parse_blob_cursor, parse_blob_kind,
+    parse_blob_search_tokens, parse_document_search_query, resolve_folder_property_schema,
+    validate_favorites,
 };
 use planrs_auth::{
-    AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS,
-    WORKSPACE_FOLDER, parent_folder_key, resolve_inherited_relations, valid_folder_key,
+    AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, DocumentMeta,
+    MAX_BLOB_REFERRERS, WORKSPACE_FOLDER, parent_folder_key, resolve_inherited_relations,
+    valid_folder_key,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Value as JsonValue, json};
 
 use crate::search_index::{CandidateKind, LocalSearchIndex};
@@ -35,13 +40,33 @@ pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
     valid_folder_key(key)
 }
 
-fn canonical_document_id(id: &str) -> String {
-    DocumentId::parse(id).map_or_else(|_| id.to_string(), |parsed| parsed.to_string())
+fn is_canonical_lowercase_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36
+        || bytes[8] != b'-'
+        || bytes[13] != b'-'
+        || bytes[18] != b'-'
+        || bytes[23] != b'-'
+    {
+        return false;
+    }
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            continue;
+        }
+        if !matches!(byte, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
 }
 
-const CACHE_KEY_THEME_CATALOG: &str = "theme_catalog";
-const CACHE_KEY_MY_APPEARANCE: &str = "my_appearance";
-const CACHE_KEY_PLUGIN_CATALOG: &str = "plugin_catalog";
+fn canonical_document_id(id: &str) -> String {
+    if is_canonical_lowercase_uuid(id) {
+        return id.to_owned();
+    }
+    DocumentId::parse(id).map_or_else(|_| id.to_string(), |parsed| parsed.to_string())
+}
 
 fn default_user_appearance() -> UserAppearance {
     UserAppearance {
@@ -65,37 +90,346 @@ fn default_plugin_catalog() -> PluginCatalog {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+enum PropField {
+    #[default]
+    None,
+    Slice(u32, u32),
+    Owned(String),
+}
+
+impl PropField {
+    fn as_str<'a>(&'a self, props: &'a str) -> Option<&'a str> {
+        match self {
+            Self::None => None,
+            Self::Slice(start, end) => props.get(*start as usize..*end as usize),
+            Self::Owned(value) => Some(value.as_str()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RawExtractedFields<'de> {
+    content_type: Option<&'de RawValue>,
+    folder: Option<&'de RawValue>,
+    parent: Option<&'de RawValue>,
+    title: Option<&'de RawValue>,
+    referrers: Option<&'de RawValue>,
+}
+
+impl<'de> Deserialize<'de> for RawExtractedFields<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DocFieldsVisitor;
+
+        impl<'de> Visitor<'de> for DocFieldsVisitor {
+            type Value = RawExtractedFields<'de>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut fields = RawExtractedFields::default();
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "content_type" => {
+                            fields.content_type = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "folder" => {
+                            fields.folder = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "parent" => {
+                            fields.parent = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "title" => {
+                            fields.title = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "referrers" => {
+                            fields.referrers = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(fields)
+            }
+        }
+
+        deserializer.deserialize_map(DocFieldsVisitor)
+    }
+}
+
+struct ExtractedDocFields {
+    content_type: PropField,
+    folder: PropField,
+    parent: PropField,
+    title: PropField,
+    referrers: Vec<DocumentId>,
+}
+
+impl Default for ExtractedDocFields {
+    fn default() -> Self {
+        Self {
+            content_type: PropField::None,
+            folder: PropField::None,
+            parent: PropField::None,
+            title: PropField::None,
+            referrers: Vec::new(),
+        }
+    }
+}
+
+fn raw_to_prop_field(props: &str, raw: Option<&RawValue>) -> PropField {
+    let Some(raw) = raw else {
+        return PropField::None;
+    };
+    let s = raw.get();
+    if s.len() >= 2 && s.as_bytes()[0] == b'"' && s.as_bytes()[s.len() - 1] == b'"' {
+        let inner = &s[1..s.len() - 1];
+        if !inner.as_bytes().contains(&b'\\') {
+            let base = props.as_ptr() as usize;
+            let ptr = inner.as_ptr() as usize;
+            if ptr >= base && ptr + inner.len() <= base + props.len() {
+                let start = ptr - base;
+                let end = start + inner.len();
+                if let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) {
+                    return PropField::Slice(start, end);
+                }
+            }
+            return PropField::Owned(inner.to_owned());
+        }
+        if let Ok(unescaped) = serde_json::from_str::<String>(s) {
+            return PropField::Owned(unescaped);
+        }
+    }
+    PropField::None
+}
+
+fn parse_raw_referrers(raw: &RawValue) -> Vec<DocumentId> {
+    let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let s = item.get();
+        if s.len() < 2 || s.as_bytes()[0] != b'"' || s.as_bytes()[s.len() - 1] != b'"' {
+            continue;
+        }
+        let inner = &s[1..s.len() - 1];
+        if !inner.as_bytes().contains(&b'\\') {
+            if let Ok(id) = DocumentId::parse(inner) {
+                out.push(id);
+            }
+        } else if let Ok(unescaped) = serde_json::from_str::<String>(s)
+            && let Ok(id) = DocumentId::parse(&unescaped)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
+fn extract_document_fields(properties: &str) -> (ExtractedDocFields, bool) {
+    match serde_json::from_str::<RawExtractedFields<'_>>(properties) {
+        Ok(raw) => {
+            let content_type = raw_to_prop_field(properties, raw.content_type);
+            let folder = raw_to_prop_field(properties, raw.folder);
+            let parent = raw_to_prop_field(properties, raw.parent);
+            let title = raw_to_prop_field(properties, raw.title);
+            let referrers = if content_type.as_str(properties) == Some(BLOB_CONTENT_TYPE)
+                && let Some(raw_ref) = raw.referrers
+            {
+                parse_raw_referrers(raw_ref)
+            } else {
+                Vec::new()
+            };
+            (
+                ExtractedDocFields {
+                    content_type,
+                    folder,
+                    parent,
+                    title,
+                    referrers,
+                },
+                true,
+            )
+        }
+        Err(_) => (ExtractedDocFields::default(), false),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoredDocument {
     id: String,
+    parsed_id: Option<DocumentId>,
+    canonical_id_override: Option<String>,
     created_at: String,
+    created_at_secs: i64,
+    created_at_nanos: u32,
     updated_at: String,
+    updated_at_secs: i64,
+    updated_at_nanos: u32,
     deleted_at: Option<String>,
     deleted_by: Option<String>,
     properties: String,
+    properties_valid_object: bool,
+    content_type: PropField,
+    folder: PropField,
+    parent: PropField,
+    title: PropField,
+    referrers: Vec<DocumentId>,
+    is_standalone_page: bool,
 }
 
 impl StoredDocument {
     fn from_input(input: DocumentInput) -> Self {
+        let parsed_id = DocumentId::parse(&input.id).ok();
+        let canonical_id_override = parsed_id.and_then(|id| {
+            if is_canonical_lowercase_uuid(&input.id) {
+                None
+            } else {
+                let formatted = id.to_string();
+                (formatted != input.id).then_some(formatted)
+            }
+        });
+        let created_dt = parse_timestamp(&input.created_at);
+        let updated_dt = parse_timestamp(&input.updated_at);
+        let (fields, properties_valid_object) = extract_document_fields(&input.properties);
+        let is_standalone_page = fields.content_type.as_str(&input.properties) == Some("page")
+            && fields
+                .parent
+                .as_str(&input.properties)
+                .is_none_or(str::is_empty)
+            && fields
+                .folder
+                .as_str(&input.properties)
+                .is_some_and(|f| !f.is_empty());
         Self {
             id: input.id,
+            parsed_id,
+            canonical_id_override,
             created_at: input.created_at,
+            created_at_secs: created_dt.timestamp(),
+            created_at_nanos: created_dt.timestamp_subsec_nanos(),
             updated_at: input.updated_at,
+            updated_at_secs: updated_dt.timestamp(),
+            updated_at_nanos: updated_dt.timestamp_subsec_nanos(),
             deleted_at: input.deleted_at,
             deleted_by: input.deleted_by,
             properties: input.properties,
+            properties_valid_object,
+            content_type: fields.content_type,
+            folder: fields.folder,
+            parent: fields.parent,
+            title: fields.title,
+            referrers: fields.referrers,
+            is_standalone_page,
         }
     }
 
+    fn canonical_id(&self) -> &str {
+        self.canonical_id_override.as_deref().unwrap_or(&self.id)
+    }
+
+    fn content_type(&self) -> Option<&str> {
+        self.content_type.as_str(&self.properties)
+    }
+
+    fn folder(&self) -> Option<&str> {
+        self.folder.as_str(&self.properties)
+    }
+
+    fn parent(&self) -> Option<&str> {
+        self.parent.as_str(&self.properties)
+    }
+
+    fn title(&self) -> Option<&str> {
+        self.title.as_str(&self.properties)
+    }
+
+    fn created_at_dt(&self) -> DateTime<Utc> {
+        DateTime::from_timestamp(self.created_at_secs, self.created_at_nanos)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+    }
+
+    fn updated_at_dt(&self) -> DateTime<Utc> {
+        DateTime::from_timestamp(self.updated_at_secs, self.updated_at_nanos)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+    }
+
+    fn access_meta_eq(&self, other: &Self) -> bool {
+        self.deleted_at.is_some() == other.deleted_at.is_some()
+            && self.content_type() == other.content_type()
+            && self.folder() == other.folder()
+            && self.parent() == other.parent()
+            && self.referrers == other.referrers
+    }
+
     fn to_document(&self) -> Document {
-        Document::from_parts(
-            self.id.clone(),
-            self.created_at.clone(),
-            self.updated_at.clone(),
-            self.deleted_at.clone(),
-            self.deleted_by.clone(),
-            self.properties.clone(),
-        )
+        Document {
+            id: self.id.clone(),
+            created_at: self.created_at.clone(),
+            updated_at: self.updated_at.clone(),
+            deleted_at: self.deleted_at.clone(),
+            deleted_by: self.deleted_by.clone(),
+            properties: self.properties.clone(),
+            title: self.title().map(str::to_owned),
+            content_type: self.content_type().map(str::to_owned),
+            folder: self.folder().map(str::to_owned),
+            parent: self.parent().map(str::to_owned),
+        }
+    }
+
+    fn to_document_meta(&self, id: DocumentId) -> DocumentMeta {
+        DocumentMeta {
+            id,
+            content_type: self.content_type().unwrap_or_default().to_owned(),
+            folder: self.folder().map(str::to_owned),
+            parent: self.parent().map(str::to_owned),
+            referrers: self.referrers.clone(),
+        }
+    }
+}
+
+mod stored_documents_serde {
+    use super::{
+        BTreeMap, Deserializer, SeqAccess, SerializeSeq, Serializer, StoredDocument, Visitor, fmt,
+    };
+
+    pub(super) fn serialize<S: Serializer>(
+        map: &BTreeMap<String, StoredDocument>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(map.len()))?;
+        for doc in map.values() {
+            seq.serialize_element(doc)?;
+        }
+        seq.end()
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, StoredDocument>, D::Error> {
+        struct DocsVisitor;
+
+        impl<'de> Visitor<'de> for DocsVisitor {
+            type Value = BTreeMap<String, StoredDocument>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a sequence of stored documents")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut map = BTreeMap::new();
+                while let Some(doc) = seq.next_element::<StoredDocument>()? {
+                    map.insert(doc.id.clone(), doc);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_seq(DocsVisitor)
     }
 }
 
@@ -162,16 +496,19 @@ struct BorrowedSearchDoc<'a> {
 
 #[derive(Default, Serialize, Deserialize)]
 struct LocalStore {
+    #[serde(with = "stored_documents_serde")]
     documents: BTreeMap<String, StoredDocument>,
     relations: BTreeMap<(String, String, String), String>,
     uploaded_blobs: BTreeMap<String, StoredUploadedBlob>,
     users: BTreeMap<String, StoredUser>,
     groups: BTreeMap<String, bool>,
-    singleton_cache: BTreeMap<String, String>,
-    document_automations: BTreeMap<String, String>,
-    document_activities: BTreeMap<String, String>,
-    user_activity_pages: BTreeMap<(String, String), String>,
-    user_document_pages: BTreeMap<(String, String), String>,
+    theme_catalog: Option<ThemeCatalog>,
+    my_appearance: Option<UserAppearance>,
+    plugin_catalog: Option<PluginCatalog>,
+    document_automations: BTreeMap<String, Vec<DocumentAutomationStatus>>,
+    document_activities: BTreeMap<String, DocumentActivity>,
+    user_activity_pages: BTreeMap<(String, String), UserActivityPage>,
+    user_document_pages: BTreeMap<(String, String), DocumentPage>,
     user_favorites: Vec<StoredFavorite>,
     user_view_preferences: BTreeMap<String, StoredViewPreference>,
     folder_property_schemas: BTreeMap<String, StoredFolderPropertySchema>,
@@ -180,16 +517,19 @@ struct LocalStore {
 
 #[derive(Serialize)]
 struct LocalStoreRef<'a> {
+    #[serde(serialize_with = "stored_documents_serde::serialize")]
     documents: &'a BTreeMap<String, StoredDocument>,
     relations: &'a BTreeMap<(String, String, String), String>,
     uploaded_blobs: &'a BTreeMap<String, StoredUploadedBlob>,
     users: &'a BTreeMap<String, StoredUser>,
     groups: &'a BTreeMap<String, bool>,
-    singleton_cache: &'a BTreeMap<String, String>,
-    document_automations: &'a BTreeMap<String, String>,
-    document_activities: &'a BTreeMap<String, String>,
-    user_activity_pages: &'a BTreeMap<(String, String), String>,
-    user_document_pages: &'a BTreeMap<(String, String), String>,
+    theme_catalog: &'a Option<ThemeCatalog>,
+    my_appearance: &'a Option<UserAppearance>,
+    plugin_catalog: &'a Option<PluginCatalog>,
+    document_automations: &'a BTreeMap<String, Vec<DocumentAutomationStatus>>,
+    document_activities: &'a BTreeMap<String, DocumentActivity>,
+    user_activity_pages: &'a BTreeMap<(String, String), UserActivityPage>,
+    user_document_pages: &'a BTreeMap<(String, String), DocumentPage>,
     user_favorites: &'a [StoredFavorite],
     user_view_preferences: &'a BTreeMap<String, StoredViewPreference>,
     folder_property_schemas: &'a BTreeMap<String, StoredFolderPropertySchema>,
@@ -200,7 +540,100 @@ fn valid_dimension(value: i32) -> Option<i32> {
     (1..=100_000).contains(&value).then_some(value)
 }
 
+fn parse_2_digits(bytes: &[u8], offset: usize) -> Option<u32> {
+    let d0 = bytes[offset].wrapping_sub(b'0');
+    let d1 = bytes[offset + 1].wrapping_sub(b'0');
+    (d0 < 10 && d1 < 10).then_some(u32::from(d0) * 10 + u32::from(d1))
+}
+
+fn parse_4_digits(bytes: &[u8], offset: usize) -> Option<i32> {
+    let hi = parse_2_digits(bytes, offset)?;
+    let lo = parse_2_digits(bytes, offset + 2)?;
+    Some((hi * 100 + lo).cast_signed())
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_rfc3339_utc_fast(iso: &str) -> Option<DateTime<Utc>> {
+    let b = iso.as_bytes();
+    if b.len() < 20 || b[b.len() - 1] != b'Z' {
+        return None;
+    }
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let year = parse_4_digits(b, 0)?;
+    let month = parse_2_digits(b, 5)?;
+    let day = parse_2_digits(b, 8)?;
+    if month == 0 || month > 12 || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    let hour = parse_2_digits(b, 11)?;
+    let minute = parse_2_digits(b, 14)?;
+    let second = parse_2_digits(b, 17)?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let nanos = if b.len() == 20 {
+        0u32
+    } else {
+        if b[19] != b'.' || b.len() == 21 {
+            return None;
+        }
+        let frac = &b[20..b.len() - 1];
+        if frac.len() > 9 {
+            return None;
+        }
+        let mut value = 0u32;
+        let mut scale = 100_000_000u32;
+        for &ch in frac {
+            let digit = ch.wrapping_sub(b'0');
+            if digit >= 10 {
+                return None;
+            }
+            value += u32::from(digit) * scale;
+            scale /= 10;
+        }
+        value
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
+    DateTime::from_timestamp(secs, nanos)
+}
+
 fn parse_timestamp_strict(iso: &str) -> Option<DateTime<Utc>> {
+    if let Some(dt) = parse_rfc3339_utc_fast(iso) {
+        return Some(dt);
+    }
     DateTime::parse_from_rfc3339(iso)
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
@@ -218,201 +651,86 @@ fn is_image_media_type(media_type: &str) -> bool {
     media_type.to_ascii_lowercase().starts_with("image/")
 }
 
-fn skip_json_value(bytes: &[u8], mut i: usize) -> Option<usize> {
-    let len = bytes.len();
-    if i >= len {
-        return None;
-    }
-    match bytes[i] {
-        b'"' => {
-            i += 1;
-            while i < len {
-                match bytes[i] {
-                    b'\\' => i += 2,
-                    b'"' => return Some(i + 1),
-                    b if b < 0x20 => return None,
-                    _ => i += 1,
-                }
-            }
-            None
-        }
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            while i < len {
-                match bytes[i] {
-                    b'"' => {
-                        i += 1;
-                        while i < len {
-                            match bytes[i] {
-                                b'\\' => i += 2,
-                                b'"' => {
-                                    i += 1;
-                                    break;
-                                }
-                                b if b < 0x20 => return None,
-                                _ => i += 1,
-                            }
-                        }
-                    }
-                    b'{' | b'[' => {
-                        depth += 1;
-                        i += 1;
-                    }
-                    b'}' | b']' => {
-                        depth = depth.checked_sub(1)?;
-                        i += 1;
-                        if depth == 0 {
-                            return Some(i);
-                        }
-                    }
-                    _ => i += 1,
-                }
-            }
-            None
-        }
-        _ => {
-            let start = i;
-            while i < len
-                && !matches!(bytes[i], b',' | b'}' | b']')
-                && !bytes[i].is_ascii_whitespace()
-            {
-                i += 1;
-            }
-            (i > start).then_some(i)
-        }
+fn push_json_str(out: &mut String, value: &str) {
+    if !value.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
+        out.push('"');
+        out.push_str(value);
+        out.push('"');
+    } else if let Ok(escaped) = serde_json::to_string(value) {
+        out.push_str(&escaped);
+    } else {
+        out.push_str("\"\"");
     }
 }
 
-enum FastJsonStr<'a> {
-    Found(&'a str),
-    Missing,
-    Fallback,
-}
-
-fn fast_json_top_level_str<'a>(json: &'a str, target_key: &str) -> FastJsonStr<'a> {
-    let bytes = json.as_bytes();
-    let len = bytes.len();
-    let mut i = 0usize;
-    let skip_ws = |idx: &mut usize| {
-        while *idx < len && bytes[*idx].is_ascii_whitespace() {
-            *idx += 1;
-        }
-    };
-    skip_ws(&mut i);
-    if i >= len || bytes[i] != b'{' {
-        return FastJsonStr::Fallback;
-    }
-    i += 1;
-    let mut found: Option<&'a str> = None;
-    loop {
-        skip_ws(&mut i);
-        if i >= len {
-            return FastJsonStr::Fallback;
-        }
-        if bytes[i] == b'}' {
-            i += 1;
-            skip_ws(&mut i);
-            return if i == len {
-                found.map_or(FastJsonStr::Missing, FastJsonStr::Found)
-            } else {
-                FastJsonStr::Fallback
-            };
-        }
-        if bytes[i] != b'"' {
-            return FastJsonStr::Fallback;
-        }
-        i += 1;
-        let key_start = i;
-        while i < len && bytes[i] != b'"' {
-            if bytes[i] == b'\\' || bytes[i] < 0x20 {
-                return FastJsonStr::Fallback;
-            }
-            i += 1;
-        }
-        if i >= len {
-            return FastJsonStr::Fallback;
-        }
-        let key = &json[key_start..i];
-        i += 1;
-        skip_ws(&mut i);
-        if i >= len || bytes[i] != b':' {
-            return FastJsonStr::Fallback;
-        }
-        i += 1;
-        skip_ws(&mut i);
-        if i >= len {
-            return FastJsonStr::Fallback;
-        }
-        if key == target_key {
-            if bytes[i] == b'"' {
-                i += 1;
-                let val_start = i;
-                while i < len && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' || bytes[i] < 0x20 {
-                        return FastJsonStr::Fallback;
-                    }
-                    i += 1;
-                }
-                if i >= len {
-                    return FastJsonStr::Fallback;
-                }
-                found = Some(&json[val_start..i]);
-                i += 1;
-            } else {
-                found = None;
-                let Some(next) = skip_json_value(bytes, i) else {
-                    return FastJsonStr::Fallback;
-                };
-                i = next;
-            }
-        } else {
-            let Some(next) = skip_json_value(bytes, i) else {
-                return FastJsonStr::Fallback;
-            };
-            i = next;
-        }
-        skip_ws(&mut i);
-        if i >= len {
-            return FastJsonStr::Fallback;
-        }
-        match bytes[i] {
-            b',' => i += 1,
-            b'}' => {
-                i += 1;
-                skip_ws(&mut i);
-                return if i == len {
-                    found.map_or(FastJsonStr::Missing, FastJsonStr::Found)
-                } else {
-                    FastJsonStr::Fallback
-                };
-            }
-            _ => return FastJsonStr::Fallback,
-        }
+fn push_raw_json_or(out: &mut String, raw: &str, fallback: &str) {
+    if serde_json::from_str::<&RawValue>(raw).is_ok() {
+        out.push_str(raw);
+    } else {
+        out.push_str(fallback);
     }
 }
 
-fn extract_title_property(properties: &str) -> Option<String> {
-    match fast_json_top_level_str(properties, "title") {
-        FastJsonStr::Found(title) => Some(title.to_owned()),
-        FastJsonStr::Missing => None,
-        FastJsonStr::Fallback => {
-            serde_json::from_str::<JsonValue>(properties)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("title")
-                        .and_then(JsonValue::as_str)
-                        .map(str::to_owned)
-                })
-        }
+fn write_document_summary_json(out: &mut String, stored: &StoredDocument) {
+    out.push_str(r#"{"id":"#);
+    push_json_str(out, &stored.id);
+    out.push_str(r#","created_at":"#);
+    push_json_str(out, &stored.created_at);
+    out.push_str(r#","updated_at":"#);
+    push_json_str(out, &stored.updated_at);
+    out.push_str(r#","deleted_at":"#);
+    match &stored.deleted_at {
+        Some(value) => push_json_str(out, value),
+        None => out.push_str("null"),
     }
+    out.push_str(r#","deleted_by":"#);
+    match &stored.deleted_by {
+        Some(value) => push_json_str(out, value),
+        None => out.push_str("null"),
+    }
+    out.push_str(r#","properties":"#);
+    if stored.properties_valid_object {
+        out.push_str(&stored.properties);
+    } else {
+        out.push_str("{}");
+    }
+    out.push('}');
 }
 
-fn document_matches(properties: &str, filter: &BTreeMap<String, String>) -> bool {
+fn document_matches(stored: &StoredDocument, filter: &BTreeMap<String, String>) -> bool {
     if filter.is_empty() {
         return true;
     }
-    let parsed: JsonValue = serde_json::from_str(properties).unwrap_or_else(|_| json!({}));
+    let mut needs_json = false;
+    for (key, expected) in filter {
+        match key.as_str() {
+            "content_type" => {
+                if stored.content_type() != Some(expected.as_str()) {
+                    return false;
+                }
+            }
+            "folder" => {
+                if stored.folder() != Some(expected.as_str()) {
+                    return false;
+                }
+            }
+            "parent" => {
+                if stored.parent() != Some(expected.as_str()) {
+                    return false;
+                }
+            }
+            "title" => {
+                if stored.title() != Some(expected.as_str()) {
+                    return false;
+                }
+            }
+            _ => needs_json = true,
+        }
+    }
+    if !needs_json {
+        return true;
+    }
+    let parsed: JsonValue = serde_json::from_str(&stored.properties).unwrap_or_else(|_| json!({}));
     filter.iter().all(|(key, expected)| {
         parsed
             .get(key)
@@ -425,6 +743,9 @@ pub(crate) struct LocalDatabase {
     store: LocalStore,
     access_dirty: bool,
     relations_dirty: bool,
+    core_dirty: bool,
+    dirty_search_docs: HashSet<String>,
+    deleted_search_docs: HashSet<String>,
     search_index: LocalSearchIndex,
 }
 
@@ -436,13 +757,21 @@ impl LocalDatabase {
             store: LocalStore::default(),
             access_dirty: false,
             relations_dirty: false,
+            core_dirty: false,
+            dirty_search_docs: HashSet::new(),
+            deleted_search_docs: HashSet::new(),
             search_index,
         }
     }
 
     pub(crate) fn from_snapshot(snapshot: &[u8]) -> Result<Self, String> {
-        let (version, store): (u32, LocalStore) =
-            postcard::from_bytes(snapshot).map_err(|error| error.to_string())?;
+        let (db, _) = Self::from_snapshot_prefix(snapshot)?;
+        Ok(db)
+    }
+
+    pub(crate) fn from_snapshot_prefix(snapshot: &[u8]) -> Result<(Self, &[u8]), String> {
+        let ((version, store), rest): ((u32, LocalStore), &[u8]) =
+            postcard::take_from_bytes(snapshot).map_err(|error| error.to_string())?;
         if version != SNAPSHOT_VERSION {
             return Err(format!(
                 "local graphql snapshot version {version} is not supported"
@@ -452,12 +781,43 @@ impl LocalDatabase {
         if store.search_docs.is_empty() {
             search_index.mark_loaded();
         }
-        Ok(Self {
-            store,
-            access_dirty: false,
-            relations_dirty: false,
-            search_index,
-        })
+        Ok((
+            Self {
+                store,
+                access_dirty: false,
+                relations_dirty: false,
+                core_dirty: false,
+                dirty_search_docs: HashSet::new(),
+                deleted_search_docs: HashSet::new(),
+                search_index,
+            },
+            rest,
+        ))
+    }
+
+    pub(crate) fn restore_search_doc(&mut self, doc_id: &str, bytes: &[u8]) -> Result<(), String> {
+        let (version, entry): (u32, StoredSearchDoc) =
+            postcard::from_bytes(bytes).map_err(|error| error.to_string())?;
+        if version != SNAPSHOT_VERSION {
+            return Err(format!(
+                "local search doc snapshot version {version} is not supported"
+            ));
+        }
+        let canonical = canonical_document_id(doc_id);
+        if self.search_index.is_loaded() && self.search_index.is_empty() {
+            self.search_index = LocalSearchIndex::default();
+        }
+        if self.search_index.is_loaded() {
+            self.search_index.replace_doc(
+                canonical,
+                entry.title_text,
+                &entry.chunks,
+                entry.offline_available,
+            );
+        } else {
+            self.store.search_docs.insert(canonical, entry);
+        }
+        Ok(())
     }
 
     fn ensure_search_index_loaded(&mut self) {
@@ -485,6 +845,8 @@ impl LocalDatabase {
         offline_available: bool,
     ) {
         let canonical = canonical_document_id(document_id);
+        self.deleted_search_docs.remove(&canonical);
+        self.dirty_search_docs.insert(canonical.clone());
         if self.search_index.is_loaded() {
             self.search_index.replace_doc(
                 canonical,
@@ -518,6 +880,8 @@ impl LocalDatabase {
         offline_available: bool,
     ) {
         let canonical = canonical_document_id(document_id);
+        self.deleted_search_docs.remove(&canonical);
+        self.dirty_search_docs.insert(canonical.clone());
         if self.search_index.is_loaded() {
             self.search_index.patch_doc(
                 &canonical,
@@ -590,10 +954,16 @@ impl LocalDatabase {
 
     pub(crate) fn delete_document_search_index(&mut self, document_id: &str) {
         let canonical = canonical_document_id(document_id);
-        if self.search_index.is_loaded() {
+        let existed = if self.search_index.is_loaded() {
+            let had = self.search_index.contains(&canonical);
             self.search_index.remove(&canonical);
+            had
         } else {
-            self.store.search_docs.remove(&canonical);
+            self.store.search_docs.remove(&canonical).is_some()
+        };
+        if existed {
+            self.dirty_search_docs.remove(&canonical);
+            self.deleted_search_docs.insert(canonical);
         }
     }
 
@@ -606,14 +976,22 @@ impl LocalDatabase {
             .map(|id| canonical_document_id(id))
             .collect();
         let mut missing: Vec<String> = if self.search_index.is_loaded() {
-            self.search_index.set_offline_available(&available);
+            for changed_id in self.search_index.set_offline_available(&available) {
+                self.deleted_search_docs.remove(&changed_id);
+                self.dirty_search_docs.insert(changed_id);
+            }
             available
                 .into_iter()
                 .filter(|id| !self.search_index.contains(id))
                 .collect()
         } else {
             for (doc_id, entry) in &mut self.store.search_docs {
-                entry.offline_available = available.contains(doc_id);
+                let next = available.contains(doc_id);
+                if entry.offline_available != next {
+                    entry.offline_available = next;
+                    self.deleted_search_docs.remove(doc_id);
+                    self.dirty_search_docs.insert(doc_id.clone());
+                }
             }
             available
                 .into_iter()
@@ -634,34 +1012,120 @@ impl LocalDatabase {
     pub(crate) fn mark_reset_dirty(&mut self) {
         self.access_dirty = true;
         self.relations_dirty = true;
+        self.core_dirty = true;
     }
 
-    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
-        if !self.search_index.is_loaded() {
-            return postcard::to_allocvec(&(SNAPSHOT_VERSION, &self.store))
+    pub(crate) fn take_core_dirty(&mut self) -> bool {
+        let dirty = self.core_dirty;
+        self.core_dirty = false;
+        dirty
+    }
+
+    pub(crate) fn mark_core_dirty(&mut self) {
+        self.core_dirty = true;
+    }
+
+    pub(crate) fn take_dirty_search_changes(
+        &mut self,
+    ) -> Result<crate::DirtySearchChanges, String> {
+        let dirty_ids: Vec<String> = self.dirty_search_docs.drain().collect();
+        let deleted_ids: Vec<String> = self.deleted_search_docs.drain().collect();
+        let mut upserts = Vec::with_capacity(dirty_ids.len());
+        for doc_id in dirty_ids {
+            if let Some(bytes) = self.snapshot_search_doc(&doc_id)? {
+                upserts.push((doc_id, bytes));
+            }
+        }
+        Ok((upserts, deleted_ids))
+    }
+
+    fn snapshot_search_doc(&self, doc_id: &str) -> Result<Option<Vec<u8>>, String> {
+        if self.search_index.is_loaded() {
+            let Some(slot) = self.search_index.slot_of(doc_id) else {
+                return Ok(None);
+            };
+            let Some(entry) = self.search_index.entry(slot) else {
+                return Ok(None);
+            };
+            let borrowed = BorrowedSearchDoc {
+                title_text: &entry.title_text,
+                offline_available: entry.offline_available,
+                chunks: entry.chunks_iter().collect(),
+            };
+            let bytes = postcard::to_allocvec(&(SNAPSHOT_VERSION, borrowed))
+                .map_err(|error| error.to_string())?;
+            return Ok(Some(bytes));
+        }
+        let Some(entry) = self.store.search_docs.get(doc_id) else {
+            return Ok(None);
+        };
+        let bytes =
+            postcard::to_allocvec(&(SNAPSHOT_VERSION, entry)).map_err(|error| error.to_string())?;
+        Ok(Some(bytes))
+    }
+
+    fn write_store_into(
+        &self,
+        out: Vec<u8>,
+        include_search: bool,
+        include_relations: bool,
+    ) -> Result<Vec<u8>, String> {
+        if include_search && include_relations && !self.search_index.is_loaded() {
+            return postcard::to_extend(&(SNAPSHOT_VERSION, &self.store), out)
                 .map_err(|error| error.to_string());
         }
-        let search_docs: BTreeMap<&str, BorrowedSearchDoc<'_>> = self
-            .search_index
-            .doc_entries()
-            .map(|(doc_id, entry)| {
-                (
-                    doc_id,
-                    BorrowedSearchDoc {
-                        title_text: &entry.title_text,
-                        offline_available: entry.offline_available,
-                        chunks: entry.chunks_iter().collect(),
-                    },
-                )
-            })
-            .collect();
+        let empty_relations = BTreeMap::new();
+        let search_docs: BTreeMap<&str, BorrowedSearchDoc<'_>> = if include_search {
+            if self.search_index.is_loaded() {
+                self.search_index
+                    .doc_entries()
+                    .map(|(doc_id, entry)| {
+                        (
+                            doc_id,
+                            BorrowedSearchDoc {
+                                title_text: &entry.title_text,
+                                offline_available: entry.offline_available,
+                                chunks: entry.chunks_iter().collect(),
+                            },
+                        )
+                    })
+                    .collect()
+            } else {
+                self.store
+                    .search_docs
+                    .iter()
+                    .map(|(doc_id, entry)| {
+                        (
+                            doc_id.as_str(),
+                            BorrowedSearchDoc {
+                                title_text: &entry.title_text,
+                                offline_available: entry.offline_available,
+                                chunks: entry
+                                    .chunks
+                                    .iter()
+                                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                                    .collect(),
+                            },
+                        )
+                    })
+                    .collect()
+            }
+        } else {
+            BTreeMap::new()
+        };
         let view = LocalStoreRef {
             documents: &self.store.documents,
-            relations: &self.store.relations,
+            relations: if include_relations {
+                &self.store.relations
+            } else {
+                &empty_relations
+            },
             uploaded_blobs: &self.store.uploaded_blobs,
             users: &self.store.users,
             groups: &self.store.groups,
-            singleton_cache: &self.store.singleton_cache,
+            theme_catalog: &self.store.theme_catalog,
+            my_appearance: &self.store.my_appearance,
+            plugin_catalog: &self.store.plugin_catalog,
             document_automations: &self.store.document_automations,
             document_activities: &self.store.document_activities,
             user_activity_pages: &self.store.user_activity_pages,
@@ -671,16 +1135,70 @@ impl LocalDatabase {
             folder_property_schemas: &self.store.folder_property_schemas,
             search_docs,
         };
-        postcard::to_allocvec(&(SNAPSHOT_VERSION, view)).map_err(|error| error.to_string())
+        postcard::to_extend(&(SNAPSHOT_VERSION, view), out).map_err(|error| error.to_string())
     }
 
-    pub(crate) fn documents(
+    pub(crate) fn write_snapshot_into(&self, out: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.write_store_into(out, true, true)
+    }
+
+    pub(crate) fn write_workspace_snapshot_into(
+        &self,
+        out: Vec<u8>,
+        include_search: bool,
+    ) -> Result<Vec<u8>, String> {
+        self.write_store_into(out, include_search, false)
+    }
+
+    pub(crate) fn clear_relations(&mut self) {
+        self.store.relations.clear();
+    }
+
+    pub(crate) fn has_document_caches(&self) -> bool {
+        !self.store.document_automations.is_empty()
+            || !self.store.document_activities.is_empty()
+            || !self.store.user_activity_pages.is_empty()
+            || !self.store.user_document_pages.is_empty()
+            || if self.search_index.is_loaded() {
+                !self.search_index.is_empty()
+            } else {
+                !self.store.search_docs.is_empty()
+            }
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
+        self.write_snapshot_into(Vec::new())
+    }
+
+    pub(crate) fn document_metas_for_access(
+        &self,
+        is_public: bool,
+    ) -> Result<(Vec<DocumentMeta>, HashSet<DocumentId>), String> {
+        let mut metas = Vec::with_capacity(self.store.documents.len());
+        let mut trashed = HashSet::new();
+        for stored in self.store.documents.values() {
+            let id = match stored.parsed_id {
+                Some(id) => id,
+                None => DocumentId::parse(&stored.id).map_err(|error| error.to_string())?,
+            };
+            if stored.deleted_at.is_some() {
+                trashed.insert(id);
+                if is_public {
+                    continue;
+                }
+            }
+            metas.push(stored.to_document_meta(id));
+        }
+        Ok((metas, trashed))
+    }
+
+    fn collect_documents(
         &self,
         filter: &BTreeMap<String, String>,
         before: Option<&str>,
         limit: usize,
         trashed: bool,
-    ) -> DocumentPage {
+    ) -> (Vec<&StoredDocument>, Option<String>) {
         let mut documents = Vec::with_capacity(limit.min(self.store.documents.len()));
         let mut has_more = false;
         let iter = match before {
@@ -697,22 +1215,68 @@ impl LocalDatabase {
             if stored.deleted_at.is_some() != trashed {
                 continue;
             }
-            if !document_matches(&stored.properties, filter) {
+            if !document_matches(stored, filter) {
                 continue;
             }
             if documents.len() == limit {
                 has_more = true;
                 break;
             }
-            documents.push(stored.to_document());
+            documents.push(stored);
         }
         let next_cursor = has_more
             .then(|| documents.last().map(|document| document.id.clone()))
             .flatten();
+        (documents, next_cursor)
+    }
+
+    pub(crate) fn documents(
+        &self,
+        filter: &BTreeMap<String, String>,
+        before: Option<&str>,
+        limit: usize,
+        trashed: bool,
+    ) -> DocumentPage {
+        let (documents, next_cursor) = self.collect_documents(filter, before, limit, trashed);
         DocumentPage {
-            items: documents,
+            items: documents
+                .into_iter()
+                .map(StoredDocument::to_document)
+                .collect(),
             next_cursor,
         }
+    }
+
+    pub(crate) fn documents_summary_json(
+        &self,
+        filter: &BTreeMap<String, String>,
+        before: Option<&str>,
+        limit: usize,
+        trashed: bool,
+    ) -> String {
+        let (documents, next_cursor) = self.collect_documents(filter, before, limit, trashed);
+        let mut out = String::with_capacity(documents.len() * 384 + 64);
+        out.push_str(r#"{"items":["#);
+        for (idx, stored) in documents.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            write_document_summary_json(&mut out, stored);
+        }
+        out.push_str(r#"],"next_cursor":"#);
+        match next_cursor {
+            Some(cursor) => push_json_str(&mut out, &cursor),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        out
+    }
+
+    pub(crate) fn document_summary_json(&self, id: &str) -> Option<String> {
+        let stored = self.store.documents.get(id)?;
+        let mut out = String::with_capacity(stored.properties.len() + 192);
+        write_document_summary_json(&mut out, stored);
+        Some(out)
     }
 
     fn collect_doc_titles(&self) -> HashMap<DocumentId, String> {
@@ -721,28 +1285,13 @@ impl LocalDatabase {
             if stored.deleted_at.is_some() {
                 continue;
             }
-            let Ok(id) = DocumentId::parse(&stored.id) else {
+            let Some(id) = stored.parsed_id else {
                 continue;
             };
-            match fast_json_top_level_str(&stored.properties, "title") {
-                FastJsonStr::Found(title) => {
-                    let trimmed = title.trim();
-                    if !trimmed.is_empty() {
-                        doc_titles.insert(id, trimmed.to_owned());
-                    }
-                }
-                FastJsonStr::Missing => {}
-                FastJsonStr::Fallback => {
-                    let props: JsonValue =
-                        serde_json::from_str(&stored.properties).unwrap_or_else(|_| json!({}));
-                    if let Some(title) = props
-                        .get("title")
-                        .and_then(JsonValue::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    {
-                        doc_titles.insert(id, title.to_owned());
-                    }
+            if let Some(title) = stored.title() {
+                let trimmed = title.trim();
+                if !trimmed.is_empty() {
+                    doc_titles.insert(id, trimmed.to_owned());
                 }
             }
         }
@@ -792,7 +1341,7 @@ impl LocalDatabase {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn query_documents(
+    fn collect_query_documents(
         &mut self,
         folder: Option<&str>,
         filter_rules_json: Option<&str>,
@@ -803,13 +1352,12 @@ impl LocalDatabase {
         group_by: Option<&str>,
         cursor: Option<&str>,
         limit: Option<i32>,
-    ) -> Result<DocumentPage, String> {
-        struct Candidate {
-            doc: Document,
+    ) -> Result<(Vec<&StoredDocument>, Option<String>), String> {
+        struct Candidate<'a> {
+            stored: &'a StoredDocument,
             id: DocumentId,
             created_at: DateTime<Utc>,
             updated_at: DateTime<Utc>,
-            title: Option<String>,
         }
 
         let folder = folder
@@ -837,10 +1385,7 @@ impl LocalDatabase {
         if let Some(group) = &filter
             && group.rules.is_empty()
         {
-            return Ok(DocumentPage {
-                items: Vec::new(),
-                next_cursor: None,
-            });
+            return Ok((Vec::new(), None));
         }
 
         if offline_only || parsed_search.is_some() {
@@ -858,28 +1403,33 @@ impl LocalDatabase {
             };
             let _ = self.expand_local_search(parsed, &doc_titles);
             if parsed.has_unresolvable_tag() {
-                return Ok(DocumentPage {
-                    items: Vec::new(),
-                    next_cursor: None,
-                });
+                return Ok((Vec::new(), None));
             }
         }
         let indexed_candidates = parsed_search
             .as_ref()
             .map(|query| self.search_index.candidates(query, offline_only));
 
-        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut candidates: Vec<Candidate<'_>> = Vec::new();
         let mut scorer = DocumentSearchScorer::default();
         let mut body_buf = String::new();
         for stored in self.store.documents.values() {
-            if stored.deleted_at.is_some() {
+            if stored.deleted_at.is_some() || !stored.is_standalone_page {
                 continue;
             }
-            let Ok(id) = DocumentId::parse(&stored.id) else {
+            if let Some(expected_folder) = folder.as_deref()
+                && stored.folder() != Some(expected_folder)
+            {
+                continue;
+            }
+            let Some(id) = stored.parsed_id else {
                 continue;
             };
-            let canonical = id.to_string();
-            let slot = self.search_index.slot_of(&canonical);
+            let slot = if offline_only || indexed_candidates.is_some() {
+                self.search_index.slot_of(stored.canonical_id())
+            } else {
+                None
+            };
             if offline_only
                 && !slot
                     .and_then(|s| self.search_index.entry(s))
@@ -899,48 +1449,8 @@ impl LocalDatabase {
             } else {
                 None
             };
-            let props_str = stored.properties.as_str();
-            if let Some(expected_folder) = folder.as_deref()
-                && !props_str.contains(expected_folder)
-                && !props_str.contains('\\')
-            {
-                continue;
-            }
-            let pre_matched_search = if candidate_kind == Some(CandidateKind::TitleOnly)
-                && let Some(parsed) = &parsed_search
-            {
-                match fast_json_top_level_str(props_str, "title") {
-                    FastJsonStr::Found(doc_title) => {
-                        if scorer.score(parsed, doc_title, "").is_none() {
-                            continue;
-                        }
-                        true
-                    }
-                    FastJsonStr::Missing => {
-                        if scorer.score(parsed, "", "").is_none() {
-                            continue;
-                        }
-                        true
-                    }
-                    FastJsonStr::Fallback => false,
-                }
-            } else {
-                false
-            };
-            let props: JsonValue = serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
-            if !is_standalone_workspace_page(&props) {
-                continue;
-            }
-            if let Some(expected_folder) = folder.as_deref()
-                && props.get("folder").and_then(JsonValue::as_str) != Some(expected_folder)
-            {
-                continue;
-            }
-            let title = props
-                .get("title")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string);
-            if !pre_matched_search && let Some(parsed) = &parsed_search {
+            let title_str = stored.title().unwrap_or("");
+            if let Some(parsed) = &parsed_search {
                 let use_body = candidate_kind == Some(CandidateKind::Full);
                 let body: &str = if use_body {
                     if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
@@ -952,31 +1462,29 @@ impl LocalDatabase {
                 } else {
                     ""
                 };
-                if scorer
-                    .score(parsed, title.as_deref().unwrap_or(""), body)
-                    .is_none()
-                {
+                if scorer.score(parsed, title_str, body).is_none() {
                     continue;
                 }
             }
-            let created_at = parse_timestamp(&stored.created_at);
-            let updated_at = parse_timestamp(&stored.updated_at);
-            if let Some(group) = &filter
-                && !matches_collection_filter(&props, created_at, updated_at, group)
-            {
-                continue;
+            let created_at = stored.created_at_dt();
+            let updated_at = stored.updated_at_dt();
+            if let Some(group) = &filter {
+                let props: JsonValue =
+                    serde_json::from_str(&stored.properties).unwrap_or_else(|_| json!({}));
+                if !matches_collection_filter(&props, created_at, updated_at, group) {
+                    continue;
+                }
             }
             if let Some(cur) = &parsed_cursor
-                && !is_after_cursor(ordering, cur, id, created_at, updated_at, title.as_deref())
+                && !is_after_cursor(ordering, cur, id, created_at, updated_at, stored.title())
             {
                 continue;
             }
             candidates.push(Candidate {
-                doc: stored.to_document(),
+                stored,
                 id,
                 created_at,
                 updated_at,
-                title,
             });
         }
 
@@ -986,11 +1494,11 @@ impl LocalDatabase {
                 left.id,
                 left.created_at,
                 left.updated_at,
-                left.title.as_deref(),
+                left.stored.title(),
                 right.id,
                 right.created_at,
                 right.updated_at,
-                right.title.as_deref(),
+                right.stored.title(),
             )
         });
 
@@ -1004,15 +1512,45 @@ impl LocalDatabase {
                         last.id,
                         last.created_at,
                         last.updated_at,
-                        last.title.as_deref(),
+                        last.stored.title(),
                     )
                     .format()
                 })
             })
             .flatten();
 
+        Ok((
+            candidates.into_iter().map(|c| c.stored).collect(),
+            next_cursor,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn query_documents(
+        &mut self,
+        folder: Option<&str>,
+        filter_rules_json: Option<&str>,
+        search: Option<&str>,
+        offline_only: bool,
+        sort_by: Option<&str>,
+        sort_dir: Option<&str>,
+        group_by: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<i32>,
+    ) -> Result<DocumentPage, String> {
+        let (items, next_cursor) = self.collect_query_documents(
+            folder,
+            filter_rules_json,
+            search,
+            offline_only,
+            sort_by,
+            sort_dir,
+            group_by,
+            cursor,
+            limit,
+        )?;
         Ok(DocumentPage {
-            items: candidates.into_iter().map(|c| c.doc).collect(),
+            items: items.into_iter().map(StoredDocument::to_document).collect(),
             next_cursor,
         })
     }
@@ -1056,60 +1594,10 @@ impl LocalDatabase {
         let mut scorer = DocumentSearchScorer::default();
         let mut body_buf = String::new();
         for stored in self.store.documents.values() {
-            if stored.deleted_at.is_some() {
+            if stored.deleted_at.is_some() || !stored.is_standalone_page {
                 continue;
             }
-            let Ok(id) = DocumentId::parse(&stored.id) else {
-                continue;
-            };
-            let canonical = id.to_string();
-            let slot = self.search_index.slot_of(&canonical);
-            let indexed_entry = slot.and_then(|s| self.search_index.entry(s));
-            if offline_only && !indexed_entry.is_some_and(|entry| entry.offline_available) {
-                continue;
-            }
-            let kind = if let Some(slot) = slot {
-                let Some(kind) = indexed_candidates.classify(slot) else {
-                    continue;
-                };
-                kind
-            } else {
-                CandidateKind::TitleOnly
-            };
-            let props_str = stored.properties.as_str();
-            if let Some(expected_folder) = folder.as_deref()
-                && !props_str.contains(expected_folder)
-                && !props_str.contains('\\')
-            {
-                continue;
-            }
-            let pre_scored = if kind == CandidateKind::TitleOnly {
-                match fast_json_top_level_str(props_str, "title") {
-                    FastJsonStr::Found(doc_title) => {
-                        let Some(rank) = scorer.score(&parsed, doc_title, "") else {
-                            continue;
-                        };
-                        Some(rank)
-                    }
-                    FastJsonStr::Missing => {
-                        let Some(rank) = scorer.score(&parsed, "", "") else {
-                            continue;
-                        };
-                        Some(rank)
-                    }
-                    FastJsonStr::Fallback => None,
-                }
-            } else {
-                None
-            };
-            let props: JsonValue = serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
-            if !is_standalone_workspace_page(&props) {
-                continue;
-            }
-            let doc_folder = props
-                .get("folder")
-                .and_then(JsonValue::as_str)
-                .unwrap_or_default();
+            let doc_folder = stored.folder().unwrap_or_default();
             if let Some(expected_folder) = folder.as_deref() {
                 let in_scope = if include_subfolders {
                     doc_folder == expected_folder
@@ -1125,44 +1613,52 @@ impl LocalDatabase {
             } else if doc_folder.is_empty() {
                 continue;
             }
-            let title = props
-                .get("title")
-                .and_then(JsonValue::as_str)
-                .unwrap_or_default();
-            let (rank, snippet) = if let Some(rank) = pre_scored {
-                (rank, None)
-            } else {
-                let body: &str = if kind == CandidateKind::Full
-                    && let Some(entry) = indexed_entry
-                {
-                    entry.join_body_into(&mut body_buf);
-                    body_buf.as_str()
-                } else {
-                    ""
-                };
-                let Some(rank) = scorer.score(&parsed, title, body) else {
+            if stored.parsed_id.is_none() {
+                continue;
+            }
+            let slot = self.search_index.slot_of(stored.canonical_id());
+            let indexed_entry = slot.and_then(|s| self.search_index.entry(s));
+            if offline_only && !indexed_entry.is_some_and(|entry| entry.offline_available) {
+                continue;
+            }
+            let kind = if let Some(slot) = slot {
+                let Some(kind) = indexed_candidates.classify(slot) else {
                     continue;
                 };
-                let snippet = rank
-                    .matched_in_content
-                    .then(|| {
-                        if body.contains(SEARCH_DOC_MARKER_PREFIX) && doc_titles.is_none() {
-                            doc_titles = Some(self.collect_doc_titles());
-                        }
-                        let titles_ref = doc_titles.as_ref().unwrap_or(&empty_titles);
-                        extract_search_snippet_resolved(
-                            body,
-                            &parsed,
-                            DEFAULT_SNIPPET_MAX_CHARS,
-                            |uid| user_names.get(&uid).cloned(),
-                            |did| titles_ref.get(&did).cloned(),
-                        )
-                    })
-                    .flatten();
-                (rank, snippet)
+                kind
+            } else {
+                CandidateKind::TitleOnly
             };
+            let title = stored.title().unwrap_or_default();
+            let body: &str = if kind == CandidateKind::Full
+                && let Some(entry) = indexed_entry
+            {
+                entry.join_body_into(&mut body_buf);
+                body_buf.as_str()
+            } else {
+                ""
+            };
+            let Some(rank) = scorer.score(&parsed, title, body) else {
+                continue;
+            };
+            let snippet = rank
+                .matched_in_content
+                .then(|| {
+                    if body.contains(SEARCH_DOC_MARKER_PREFIX) && doc_titles.is_none() {
+                        doc_titles = Some(self.collect_doc_titles());
+                    }
+                    let titles_ref = doc_titles.as_ref().unwrap_or(&empty_titles);
+                    extract_search_snippet_resolved(
+                        body,
+                        &parsed,
+                        DEFAULT_SNIPPET_MAX_CHARS,
+                        |uid| user_names.get(&uid).cloned(),
+                        |did| titles_ref.get(&did).cloned(),
+                    )
+                })
+                .flatten();
             let doc = stored.to_document();
-            let updated_at = parse_timestamp(&doc.updated_at);
+            let updated_at = stored.updated_at_dt();
             hits.push((
                 updated_at,
                 DocumentSearchHit {
@@ -1220,6 +1716,7 @@ impl LocalDatabase {
                 position: entry.position,
             })
             .collect();
+        self.core_dirty = true;
         Ok(validated
             .into_iter()
             .map(|entry| UserFavorite {
@@ -1282,6 +1779,7 @@ impl LocalDatabase {
         self.store
             .user_view_preferences
             .insert(record.scope_key, stored);
+        self.core_dirty = true;
         Ok(out)
     }
 
@@ -1315,6 +1813,7 @@ impl LocalDatabase {
             ));
         }
         self.store.user_view_preferences = deduped;
+        self.core_dirty = true;
         Ok(())
     }
 
@@ -1373,11 +1872,8 @@ impl LocalDatabase {
             let Some(document) = self.store.documents.get(object_id) else {
                 return Ok(Vec::new());
             };
-            let properties: JsonValue =
-                serde_json::from_str(&document.properties).unwrap_or_else(|_| json!({}));
-            properties
-                .get("folder")
-                .and_then(JsonValue::as_str)
+            document
+                .folder()
                 .and_then(valid_folder_key)
                 .map_or_default(|folder| AccessControl::folder_chain(&folder))
         };
@@ -1415,41 +1911,52 @@ impl LocalDatabase {
         )
     }
 
-    fn sync_indexed_title(&mut self, canonical: &str, properties: &str) {
+    fn sync_indexed_title(&mut self, canonical: &str, title: Option<&str>) {
+        let Some(title) = title else {
+            return;
+        };
         if self.search_index.is_loaded() {
-            if !self.search_index.contains(canonical) {
-                return;
-            }
-            if let Some(title) = extract_title_property(properties) {
-                self.search_index.update_title_if_present(canonical, &title);
+            if self.search_index.update_title_if_present(canonical, title) {
+                self.deleted_search_docs.remove(canonical);
+                self.dirty_search_docs.insert(canonical.to_owned());
             }
         } else if let Some(entry) = self.store.search_docs.get_mut(canonical)
-            && let Some(title) = extract_title_property(properties)
+            && entry.title_text != title
         {
-            entry.title_text = title;
+            title.clone_into(&mut entry.title_text);
+            self.deleted_search_docs.remove(canonical);
+            self.dirty_search_docs.insert(canonical.to_owned());
         }
     }
 
     pub(crate) fn upsert_document(&mut self, document: DocumentInput) {
-        let canonical = canonical_document_id(&document.id);
         let stored = StoredDocument::from_input(document);
-        let id = stored.id.clone();
-        self.store.documents.insert(id.clone(), stored);
         let has_search = if self.search_index.is_loaded() {
             !self.search_index.is_empty()
         } else {
             !self.store.search_docs.is_empty()
         };
-        if has_search
-            && let Some(props) = self
-                .store
-                .documents
-                .get(&id)
-                .map(|doc| doc.properties.clone())
-        {
-            self.sync_indexed_title(&canonical, &props);
+        let search_title_sync = if has_search {
+            stored
+                .title()
+                .map(|title| (stored.canonical_id().to_owned(), title.to_owned()))
+        } else {
+            None
+        };
+        let id = stored.id.clone();
+        let access_changed = self
+            .store
+            .documents
+            .get(&id)
+            .is_none_or(|prev| !prev.access_meta_eq(&stored));
+        self.store.documents.insert(id, stored);
+        if let Some((canonical, title)) = search_title_sync {
+            self.sync_indexed_title(&canonical, Some(&title));
         }
-        self.access_dirty = true;
+        if access_changed {
+            self.access_dirty = true;
+        }
+        self.core_dirty = true;
     }
 
     pub(crate) fn upsert_documents(&mut self, documents: Vec<DocumentInput>) {
@@ -1467,30 +1974,32 @@ impl LocalDatabase {
         let mut title_updates: Vec<(String, String)> = Vec::new();
         self.store.documents.clear();
         for document in documents {
-            if sync_titles {
-                let canonical = canonical_document_id(&document.id);
+            let stored = StoredDocument::from_input(document);
+            if sync_titles && let Some(title) = stored.title() {
+                let canonical = stored.canonical_id();
                 let present = if self.search_index.is_loaded() {
-                    self.search_index.contains(&canonical)
+                    self.search_index.contains(canonical)
                 } else {
-                    self.store.search_docs.contains_key(&canonical)
+                    self.store.search_docs.contains_key(canonical)
                 };
                 if present {
-                    title_updates.push((canonical, document.properties.clone()));
+                    title_updates.push((canonical.to_owned(), title.to_owned()));
                 }
             }
-            let stored = StoredDocument::from_input(document);
             self.store.documents.insert(stored.id.clone(), stored);
         }
-        for (canonical, properties) in title_updates {
-            self.sync_indexed_title(&canonical, &properties);
+        for (canonical, title) in title_updates {
+            self.sync_indexed_title(&canonical, Some(&title));
         }
         self.access_dirty = true;
+        self.core_dirty = true;
     }
 
     pub(crate) fn delete_document(&mut self, id: &str) {
         self.store.documents.remove(id);
         self.delete_document_search_index(id);
         self.access_dirty = true;
+        self.core_dirty = true;
     }
 
     pub(crate) fn set_relation(
@@ -1558,6 +2067,7 @@ impl LocalDatabase {
         }
         self.access_dirty = true;
         self.relations_dirty = true;
+        self.core_dirty = true;
     }
 
     pub(crate) fn upsert_relations(&mut self, relations: Vec<RelationInput>) -> Result<(), String> {
@@ -1630,13 +2140,33 @@ impl LocalDatabase {
         self.store.relations.clear();
         self.access_dirty = true;
         self.relations_dirty = true;
+        self.core_dirty = true;
+        let mut owners: HashMap<(String, String), String> = HashMap::new();
         for (subject_id, object_type, object_id, relation_value) in prepared {
-            if relation_value == "owner" {
-                self.store.relations.retain(|(_, otype, oid), rel| {
-                    !(otype == &object_type && oid == &object_id && rel == "owner")
-                });
+            if relation_value == "owner"
+                && let Some(prev_subject) =
+                    owners.insert((object_type.clone(), object_id.clone()), subject_id.clone())
+                && prev_subject != subject_id
+            {
+                let prev_key = (prev_subject, object_type.clone(), object_id.clone());
+                if self
+                    .store
+                    .relations
+                    .get(&prev_key)
+                    .is_some_and(|rel| rel == "owner")
+                {
+                    self.store.relations.remove(&prev_key);
+                }
             }
-            self.write_relation((subject_id, object_type, object_id), &relation_value);
+            if relation_value.is_empty() {
+                self.store
+                    .relations
+                    .remove(&(subject_id, object_type, object_id));
+            } else {
+                self.store
+                    .relations
+                    .insert((subject_id, object_type, object_id), relation_value);
+            }
         }
         Ok(())
     }
@@ -1780,6 +2310,7 @@ impl LocalDatabase {
                 true
             }
         });
+        self.core_dirty = true;
         Ok(())
     }
 
@@ -1845,6 +2376,7 @@ impl LocalDatabase {
                 height,
             },
         );
+        self.core_dirty = true;
         created_copy
     }
 
@@ -1885,6 +2417,7 @@ impl LocalDatabase {
                 },
             );
         }
+        self.core_dirty = true;
     }
 
     pub(crate) fn groups(&self) -> Vec<GroupSummary> {
@@ -1915,44 +2448,38 @@ impl LocalDatabase {
         for group in groups {
             self.store.groups.insert(group.name, group.builtin);
         }
+        self.core_dirty = true;
     }
 
     pub(crate) fn theme_catalog(&self) -> ThemeCatalog {
-        let Some(raw) = self.store.singleton_cache.get(CACHE_KEY_THEME_CATALOG) else {
-            return default_theme_catalog();
-        };
-        serde_json::from_str(raw).unwrap_or_else(|_| default_theme_catalog())
+        self.store
+            .theme_catalog
+            .clone()
+            .unwrap_or_else(default_theme_catalog)
     }
 
     pub(crate) fn set_theme_catalog(
         &mut self,
         workspace_default_id: Option<String>,
         themes_json: String,
-    ) -> Result<(), String> {
-        let catalog = ThemeCatalog {
+    ) {
+        self.store.theme_catalog = Some(ThemeCatalog {
             workspace_default_id,
             themes_json,
-        };
-        let payload = serde_json::to_string(&catalog).map_err(|error| error.to_string())?;
-        self.store
-            .singleton_cache
-            .insert(CACHE_KEY_THEME_CATALOG.to_owned(), payload);
-        Ok(())
+        });
+        self.core_dirty = true;
     }
 
     pub(crate) fn my_appearance(&self) -> UserAppearance {
-        let Some(raw) = self.store.singleton_cache.get(CACHE_KEY_MY_APPEARANCE) else {
-            return default_user_appearance();
-        };
-        serde_json::from_str(raw).unwrap_or_else(|_| default_user_appearance())
+        self.store
+            .my_appearance
+            .clone()
+            .unwrap_or_else(default_user_appearance)
     }
 
-    pub(crate) fn set_my_appearance(&mut self, appearance: &UserAppearance) -> Result<(), String> {
-        let payload = serde_json::to_string(appearance).map_err(|error| error.to_string())?;
-        self.store
-            .singleton_cache
-            .insert(CACHE_KEY_MY_APPEARANCE.to_owned(), payload);
-        Ok(())
+    pub(crate) fn set_my_appearance(&mut self, appearance: &UserAppearance) {
+        self.store.my_appearance = Some(appearance.clone());
+        self.core_dirty = true;
     }
 
     pub(crate) fn clear_private_caches(
@@ -1968,10 +2495,10 @@ impl LocalDatabase {
         self.store.user_document_pages.clear();
         self.store.user_favorites.clear();
         self.store.user_view_preferences.clear();
-        self.store.singleton_cache.remove(CACHE_KEY_MY_APPEARANCE);
-        self.store.singleton_cache.remove(CACHE_KEY_PLUGIN_CATALOG);
+        self.store.my_appearance = None;
+        self.store.plugin_catalog = None;
         if clear_theme_catalog {
-            self.store.singleton_cache.remove(CACHE_KEY_THEME_CATALOG);
+            self.store.theme_catalog = None;
         }
         let keep: HashSet<String> = keep_public_document_ids
             .iter()
@@ -1981,12 +2508,25 @@ impl LocalDatabase {
             .document_automations
             .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
         if self.search_index.is_loaded() {
-            self.search_index.retain_docs(&keep);
+            for evicted in self.search_index.retain_docs(&keep) {
+                self.dirty_search_docs.remove(&evicted);
+                self.deleted_search_docs.insert(evicted);
+            }
         } else {
-            self.store
+            let evicted: Vec<String> = self
+                .store
                 .search_docs
-                .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
+                .keys()
+                .filter(|doc_id| !keep.contains(*doc_id))
+                .cloned()
+                .collect();
+            for doc_id in evicted {
+                self.store.search_docs.remove(&doc_id);
+                self.dirty_search_docs.remove(&doc_id);
+                self.deleted_search_docs.insert(doc_id);
+            }
         }
+        self.core_dirty = true;
     }
 
     pub(crate) fn update_my_appearance(
@@ -2041,32 +2581,29 @@ impl LocalDatabase {
                 return Err("Invalid custom_theme".to_string());
             }
         }
-        self.set_my_appearance(&current)?;
+        self.set_my_appearance(&current);
         Ok(current)
     }
 
     pub(crate) fn plugin_catalog(&self) -> PluginCatalog {
-        let Some(raw) = self.store.singleton_cache.get(CACHE_KEY_PLUGIN_CATALOG) else {
-            return default_plugin_catalog();
-        };
-        serde_json::from_str(raw).unwrap_or_else(|_| default_plugin_catalog())
+        self.store
+            .plugin_catalog
+            .clone()
+            .unwrap_or_else(default_plugin_catalog)
     }
 
-    pub(crate) fn set_plugin_catalog(&mut self, plugins_json: String) -> Result<(), String> {
-        let catalog = PluginCatalog { plugins_json };
-        let payload = serde_json::to_string(&catalog).map_err(|error| error.to_string())?;
-        self.store
-            .singleton_cache
-            .insert(CACHE_KEY_PLUGIN_CATALOG.to_owned(), payload);
-        Ok(())
+    pub(crate) fn set_plugin_catalog(&mut self, plugins_json: String) {
+        self.store.plugin_catalog = Some(PluginCatalog { plugins_json });
+        self.core_dirty = true;
     }
 
     pub(crate) fn document_automations(&self, document_id: &str) -> Vec<DocumentAutomationStatus> {
         let id = canonical_document_id(document_id);
-        let Some(raw) = self.store.document_automations.get(&id) else {
-            return Vec::new();
-        };
-        serde_json::from_str(raw).unwrap_or_default()
+        self.store
+            .document_automations
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_document_automations(
@@ -2077,18 +2614,18 @@ impl LocalDatabase {
         let id = canonical_document_id(document_id);
         let statuses: Vec<DocumentAutomationStatus> = serde_json::from_str(statuses_json)
             .map_err(|error| format!("Invalid automation status JSON: {error}"))?;
-        let normalized = serde_json::to_string(&statuses).map_err(|error| error.to_string())?;
-        self.store.document_automations.insert(id, normalized);
+        self.store.document_automations.insert(id, statuses);
+        self.core_dirty = true;
         Ok(())
     }
 
     pub(crate) fn document_activity(&self, document_id: &str) -> Result<DocumentActivity, String> {
         let id = canonical_document_id(document_id);
-        let Some(raw) = self.store.document_activities.get(&id) else {
-            return Err("Document activity is not cached offline.".to_string());
-        };
-        serde_json::from_str(raw)
-            .map_err(|_| "Document activity is not cached offline.".to_string())
+        self.store
+            .document_activities
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "Document activity is not cached offline.".to_string())
     }
 
     pub(crate) fn set_document_activity(
@@ -2099,8 +2636,8 @@ impl LocalDatabase {
         let id = canonical_document_id(document_id);
         let activity: DocumentActivity = serde_json::from_str(activity_json)
             .map_err(|error| format!("Invalid document activity JSON: {error}"))?;
-        let normalized = serde_json::to_string(&activity).map_err(|error| error.to_string())?;
-        self.store.document_activities.insert(id, normalized);
+        self.store.document_activities.insert(id, activity);
+        self.core_dirty = true;
         Ok(())
     }
 
@@ -2111,7 +2648,7 @@ impl LocalDatabase {
         limit: usize,
     ) -> Result<UserActivityPage, String> {
         let cursor_key = before.unwrap_or("");
-        let Some(raw) = self
+        let Some(stored) = self
             .store
             .user_activity_pages
             .get(&(user_id.to_owned(), cursor_key.to_owned()))
@@ -2122,8 +2659,7 @@ impl LocalDatabase {
                 "This profile is not cached offline.".to_string()
             });
         };
-        let mut page: UserActivityPage = serde_json::from_str(raw)
-            .map_err(|_| "This profile is not cached offline.".to_string())?;
+        let mut page = stored.clone();
         if limit > 0 && page.items.len() > limit {
             page.items.truncate(limit);
             page.next_cursor = None;
@@ -2139,7 +2675,6 @@ impl LocalDatabase {
     ) -> Result<(), String> {
         let page: UserActivityPage = serde_json::from_str(page_json)
             .map_err(|error| format!("Invalid user activity page JSON: {error}"))?;
-        let normalized = serde_json::to_string(&page).map_err(|error| error.to_string())?;
         let cursor_key = before.unwrap_or("");
         if before.is_none() {
             self.store
@@ -2148,7 +2683,8 @@ impl LocalDatabase {
         }
         self.store
             .user_activity_pages
-            .insert((user_id.to_owned(), cursor_key.to_owned()), normalized);
+            .insert((user_id.to_owned(), cursor_key.to_owned()), page);
+        self.core_dirty = true;
         Ok(())
     }
 
@@ -2159,7 +2695,7 @@ impl LocalDatabase {
         limit: usize,
     ) -> Result<DocumentPage, String> {
         let cursor_key = before.unwrap_or("");
-        let Some(raw) = self
+        let Some(stored) = self
             .store
             .user_document_pages
             .get(&(user_id.to_owned(), cursor_key.to_owned()))
@@ -2170,8 +2706,7 @@ impl LocalDatabase {
                 "This profile is not cached offline.".to_string()
             });
         };
-        let mut page: DocumentPage = serde_json::from_str(raw)
-            .map_err(|_| "This profile is not cached offline.".to_string())?;
+        let mut page = stored.clone();
         if limit > 0 && page.items.len() > limit {
             page.items.truncate(limit);
             page.next_cursor = None;
@@ -2187,7 +2722,6 @@ impl LocalDatabase {
     ) -> Result<(), String> {
         let page: DocumentPage = serde_json::from_str(page_json)
             .map_err(|error| format!("Invalid user documents page JSON: {error}"))?;
-        let normalized = serde_json::to_string(&page).map_err(|error| error.to_string())?;
         let cursor_key = before.unwrap_or("");
         if before.is_none() {
             self.store
@@ -2196,7 +2730,8 @@ impl LocalDatabase {
         }
         self.store
             .user_document_pages
-            .insert((user_id.to_owned(), cursor_key.to_owned()), normalized);
+            .insert((user_id.to_owned(), cursor_key.to_owned()), page);
+        self.core_dirty = true;
         Ok(())
     }
 
@@ -2223,12 +2758,17 @@ impl LocalDatabase {
             updates.insert("folder".to_string(), JsonValue::from(normalized));
         }
         let canonical = canonical_document_id(id);
-        let Some(existing) = self.document(&canonical) else {
+        let Some(existing) = self.store.documents.get(&canonical) else {
             return Err("Not found".to_string());
         };
         if existing.deleted_at.is_some() {
             return Err("Not found".to_string());
         }
+        let existing_id = existing.id.clone();
+        let created_at = existing.created_at.clone();
+        let updated_at = existing.updated_at.clone();
+        let deleted_at = existing.deleted_at.clone();
+        let deleted_by = existing.deleted_by.clone();
         let mut merged = match serde_json::from_str::<JsonValue>(&existing.properties) {
             Ok(JsonValue::Object(map)) => map,
             _ => serde_json::Map::new(),
@@ -2238,22 +2778,19 @@ impl LocalDatabase {
         }
         let next_properties = JsonValue::Object(merged).to_string();
         let next_input = DocumentInput {
-            id: existing.id.clone(),
-            created_at: existing.created_at.clone(),
-            updated_at: existing.updated_at.clone(),
-            deleted_at: existing.deleted_at,
-            deleted_by: existing.deleted_by,
-            properties: next_properties.clone(),
+            id: existing_id.clone(),
+            created_at,
+            updated_at,
+            deleted_at,
+            deleted_by,
+            properties: next_properties,
         };
         self.upsert_document(next_input);
-        Ok(Document::from_parts(
-            existing.id,
-            existing.created_at,
-            existing.updated_at,
-            None,
-            None,
-            next_properties,
-        ))
+        self.store
+            .documents
+            .get(&existing_id)
+            .map(StoredDocument::to_document)
+            .ok_or_else(|| "Not found".to_string())
     }
 
     pub(crate) fn add_blob_reference(
@@ -2308,7 +2845,7 @@ impl LocalDatabase {
         &mut self,
         keep_document_ids: Option<&HashSet<String>>,
         deleted_user_ids: &HashSet<String>,
-    ) -> Result<(), String> {
+    ) {
         let canonical_keep = keep_document_ids.map(|keep| {
             keep.iter()
                 .map(|id| canonical_document_id(id))
@@ -2322,11 +2859,23 @@ impl LocalDatabase {
                 .document_activities
                 .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
             if self.search_index.is_loaded() {
-                self.search_index.retain_docs(keep);
+                for evicted in self.search_index.retain_docs(keep) {
+                    self.dirty_search_docs.remove(&evicted);
+                    self.deleted_search_docs.insert(evicted);
+                }
             } else {
-                self.store
+                let evicted: Vec<String> = self
+                    .store
                     .search_docs
-                    .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
+                    .keys()
+                    .filter(|doc_id| !keep.contains(&canonical_document_id(doc_id)))
+                    .cloned()
+                    .collect();
+                for doc_id in evicted {
+                    self.store.search_docs.remove(&doc_id);
+                    self.dirty_search_docs.remove(&doc_id);
+                    self.deleted_search_docs.insert(doc_id);
+                }
             }
         }
         if !deleted_user_ids.is_empty() {
@@ -2349,54 +2898,32 @@ impl LocalDatabase {
                 .retain(|(user_id, _), _| !deleted_user_ids.contains(user_id));
             self.access_dirty = true;
             self.relations_dirty = true;
-            for payload in self.store.document_activities.values_mut() {
-                if let Ok(mut activity) = serde_json::from_str::<DocumentActivity>(payload) {
-                    let mut changed = false;
-                    for person in [
-                        &mut activity.author,
-                        &mut activity.last_editor,
-                        &mut activity.deleted_by,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        if deleted_user_ids.contains(&person.id) && person.username.is_some() {
-                            person.username = None;
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        *payload =
-                            serde_json::to_string(&activity).map_err(|error| error.to_string())?;
+            for activity in self.store.document_activities.values_mut() {
+                for person in [
+                    &mut activity.author,
+                    &mut activity.last_editor,
+                    &mut activity.deleted_by,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if deleted_user_ids.contains(&person.id) && person.username.is_some() {
+                        person.username = None;
                     }
                 }
             }
         }
         if let Some(keep) = canonical_keep.as_ref() {
-            for payload in self.store.user_activity_pages.values_mut() {
-                if let Ok(mut page) = serde_json::from_str::<UserActivityPage>(payload) {
-                    let before_len = page.items.len();
-                    page.items
-                        .retain(|entry| keep.contains(&canonical_document_id(&entry.document.id)));
-                    if page.items.len() != before_len {
-                        *payload =
-                            serde_json::to_string(&page).map_err(|error| error.to_string())?;
-                    }
-                }
+            for page in self.store.user_activity_pages.values_mut() {
+                page.items
+                    .retain(|entry| keep.contains(&canonical_document_id(&entry.document.id)));
             }
-            for payload in self.store.user_document_pages.values_mut() {
-                if let Ok(mut page) = serde_json::from_str::<DocumentPage>(payload) {
-                    let before_len = page.items.len();
-                    page.items
-                        .retain(|doc| keep.contains(&canonical_document_id(&doc.id)));
-                    if page.items.len() != before_len {
-                        *payload =
-                            serde_json::to_string(&page).map_err(|error| error.to_string())?;
-                    }
-                }
+            for page in self.store.user_document_pages.values_mut() {
+                page.items
+                    .retain(|doc| keep.contains(&canonical_document_id(&doc.id)));
             }
         }
-        Ok(())
+        self.core_dirty = true;
     }
 
     pub(crate) fn folder_property_schemas(&self) -> Vec<FolderPropertySchema> {
@@ -2455,6 +2982,7 @@ impl LocalDatabase {
         for schema in schemas {
             self.upsert_folder_property_schema(schema)?;
         }
+        self.core_dirty = true;
         Ok(())
     }
 
@@ -2479,6 +3007,290 @@ impl LocalDatabase {
                 updated_at: schema.updated_at,
             },
         );
+        self.core_dirty = true;
         Ok(())
+    }
+
+    pub(crate) fn update_document_properties_summary_json(
+        &mut self,
+        id: &str,
+        properties_json: &str,
+    ) -> Result<String, String> {
+        let updated = self.update_document_properties(id, properties_json)?;
+        let Some(stored) = self.store.documents.get(&updated.id) else {
+            return Err("Not found".to_string());
+        };
+        let mut out = String::with_capacity(stored.properties.len() + 192);
+        write_document_summary_json(&mut out, stored);
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn query_documents_summary_json(
+        &mut self,
+        folder: Option<&str>,
+        filter_rules_json: Option<&str>,
+        search: Option<&str>,
+        offline_only: bool,
+        sort_by: Option<&str>,
+        sort_dir: Option<&str>,
+        group_by: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<i32>,
+        include_snippets: bool,
+        include_subfolders: bool,
+        snippet_limit: Option<i32>,
+    ) -> Result<String, String> {
+        let (out_prefix, next_cursor) = {
+            let (items, next_cursor) = self.collect_query_documents(
+                folder,
+                filter_rules_json,
+                search,
+                offline_only,
+                sort_by,
+                sort_dir,
+                group_by,
+                cursor,
+                limit,
+            )?;
+            let mut out = String::with_capacity(items.len() * 384 + 128);
+            out.push_str(r#"{"items":["#);
+            for (idx, stored) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_document_summary_json(&mut out, stored);
+            }
+            (out, next_cursor)
+        };
+        let mut out = out_prefix;
+        let snippets = if include_snippets && let Some(query) = search.filter(|q| !q.is_empty()) {
+            let hits = self.search_documents(
+                query,
+                folder,
+                include_subfolders,
+                offline_only,
+                snippet_limit,
+            )?;
+            let mut map = BTreeMap::new();
+            for hit in hits {
+                if let Some(snippet) = hit.snippet {
+                    map.insert(hit.document.id, snippet);
+                }
+            }
+            Some(map)
+        } else {
+            None
+        };
+        out.push_str(r#"],"next_cursor":"#);
+        match next_cursor {
+            Some(c) => push_json_str(&mut out, &c),
+            None => out.push_str("null"),
+        }
+        if let Some(snippets) = snippets {
+            out.push_str(r#","snippets":"#);
+            let encoded = serde_json::to_string(&snippets).unwrap_or_else(|_| "{}".to_string());
+            out.push_str(&encoded);
+        }
+        out.push('}');
+        Ok(out)
+    }
+
+    pub(crate) fn search_documents_summary_json(
+        &mut self,
+        query: &str,
+        folder: Option<&str>,
+        include_subfolders: bool,
+        offline_only: bool,
+        limit: Option<i32>,
+        can_read: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
+        let hits = self.search_documents(query, folder, include_subfolders, offline_only, limit)?;
+        let mut out = String::with_capacity(hits.len() * 512 + 32);
+        out.push('[');
+        let mut wrote = false;
+        for hit in hits {
+            if !can_read(&hit.document.id) {
+                continue;
+            }
+            if wrote {
+                out.push(',');
+            }
+            wrote = true;
+            out.push_str(r#"{"document":"#);
+            if let Some(stored) = self.store.documents.get(&hit.document.id) {
+                write_document_summary_json(&mut out, stored);
+            } else {
+                out.push_str(r#"{"id":"#);
+                push_json_str(&mut out, &hit.document.id);
+                out.push_str(r#","created_at":"#);
+                push_json_str(&mut out, &hit.document.created_at);
+                out.push_str(r#","updated_at":"#);
+                push_json_str(&mut out, &hit.document.updated_at);
+                out.push_str(r#","deleted_at":null,"deleted_by":null,"properties":"#);
+                push_raw_json_or(&mut out, &hit.document.properties, "{}");
+                out.push('}');
+            }
+            out.push_str(r#","snippet":"#);
+            match hit.snippet {
+                Some(s) => push_json_str(&mut out, &s),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","matched_in_title":"#);
+            out.push_str(if hit.matched_in_title {
+                "true"
+            } else {
+                "false"
+            });
+            out.push_str(r#","matched_in_content":"#);
+            out.push_str(if hit.matched_in_content {
+                "true"
+            } else {
+                "false"
+            });
+            out.push_str(r#","score":"#);
+            out.push_str(&hit.score.to_string());
+            out.push('}');
+        }
+        out.push(']');
+        Ok(out)
+    }
+
+    pub(crate) fn theme_catalog_json(&self) -> String {
+        let cat = self.store.theme_catalog.as_ref();
+        let mut out = String::with_capacity(cat.map_or(64, |c| c.themes_json.len() + 64));
+        out.push_str(r#"{"workspace_default_id":"#);
+        match cat.and_then(|c| c.workspace_default_id.as_deref()) {
+            Some(id) => push_json_str(&mut out, id),
+            None => out.push_str("null"),
+        }
+        out.push_str(r#","themes":"#);
+        match cat {
+            Some(c) => push_raw_json_or(&mut out, &c.themes_json, "[]"),
+            None => out.push_str("[]"),
+        }
+        out.push('}');
+        out
+    }
+
+    pub(crate) fn my_appearance_json(&self) -> String {
+        let app = self.store.my_appearance.as_ref();
+        let mut out = String::with_capacity(256);
+        out.push_str(r#"{"theme_selection":"#);
+        let selection = match app.map(|a| a.theme_selection.as_str()) {
+            Some("installed") => "installed",
+            Some("custom") => "custom",
+            _ => "default",
+        };
+        push_json_str(&mut out, selection);
+        out.push_str(r#","theme_installation_id":"#);
+        match app.and_then(|a| a.theme_installation_id.as_deref()) {
+            Some(id) => push_json_str(&mut out, id),
+            None => out.push_str("null"),
+        }
+        out.push_str(r#","theme_options":"#);
+        match app {
+            Some(a) => push_raw_json_or(&mut out, &a.theme_options_json, "{}"),
+            None => out.push_str("{}"),
+        }
+        out.push_str(r#","custom_theme":"#);
+        match app.and_then(|a| a.custom_theme_json.as_deref()) {
+            Some(raw) => push_raw_json_or(&mut out, raw, "null"),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        out
+    }
+
+    pub(crate) fn plugin_catalog_json(&self) -> String {
+        let cat = self.store.plugin_catalog.as_ref();
+        let mut out = String::with_capacity(cat.map_or(32, |c| c.plugins_json.len() + 32));
+        out.push_str(r#"{"plugins":"#);
+        match cat {
+            Some(c) => push_raw_json_or(&mut out, &c.plugins_json, "[]"),
+            None => out.push_str("[]"),
+        }
+        out.push('}');
+        out
+    }
+
+    pub(crate) fn folder_property_schemas_json(&self) -> String {
+        let mut out = String::with_capacity(self.store.folder_property_schemas.len() * 256 + 16);
+        out.push('[');
+        for (idx, schema) in self.store.folder_property_schemas.values().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(r#"{"folder_key":"#);
+            push_json_str(&mut out, &schema.folder_key);
+            out.push_str(r#","entries":"#);
+            push_raw_json_or(&mut out, &schema.entries_json, "[]");
+            out.push_str(r#","version":"#);
+            out.push_str(&schema.version.to_string());
+            out.push_str(r#","updated_at":"#);
+            push_json_str(&mut out, &schema.updated_at);
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    pub(crate) fn document_activity_json(&self, document_id: &str) -> Option<String> {
+        let id = canonical_document_id(document_id);
+        let activity = self.store.document_activities.get(&id)?;
+        serde_json::to_string(activity).ok()
+    }
+
+    pub(crate) fn document_automations_json(&self, document_id: &str) -> String {
+        let id = canonical_document_id(document_id);
+        let Some(items) = self.store.document_automations.get(&id) else {
+            return "[]".to_string();
+        };
+        let mut out = String::with_capacity(items.len() * 256 + 16);
+        out.push('[');
+        for (idx, item) in items.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(r#"{"automation":"#);
+            push_json_str(&mut out, &item.automation);
+            out.push_str(r#","every_minutes":"#);
+            match item.every_minutes {
+                Some(v) => out.push_str(&v.to_string()),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","next_run_at":"#);
+            match item.next_run_at.as_deref() {
+                Some(v) => push_json_str(&mut out, v),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","schedule_error":"#);
+            match item.schedule_error.as_deref() {
+                Some(v) => push_json_str(&mut out, v),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","anchor_at":"#);
+            match item.anchor_at.as_deref() {
+                Some(v) => push_json_str(&mut out, v),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","last_run_at":"#);
+            match item.last_run_at.as_deref() {
+                Some(v) => push_json_str(&mut out, v),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","last_result":"#);
+            match item.last_result_json.as_deref() {
+                Some(v) => push_raw_json_or(&mut out, v, "null"),
+                None => out.push_str("null"),
+            }
+            out.push_str(r#","plugin_triggers":"#);
+            let triggers =
+                serde_json::to_string(&item.plugin_triggers).unwrap_or_else(|_| "[]".to_string());
+            out.push_str(&triggers);
+            out.push('}');
+        }
+        out.push(']');
+        out
     }
 }

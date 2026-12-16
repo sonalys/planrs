@@ -131,7 +131,7 @@ export interface ReplayHost {
   fanOutUpdate(
     documentId: string,
     update: Uint8Array,
-    cached: Promise<Uint8Array | null>,
+    cached: Promise<boolean>,
     source: HubSocket | null,
   ): void
   createInternalSocket(documentId: DocumentId): HubSocket
@@ -767,13 +767,13 @@ export class SocketReplayController {
     key: string | null,
   ): Promise<void> {
     if (key) this.noteUnacked(documentId, [{ key, update }])
-    let state: Uint8Array | null
+    let applied: boolean
     try {
-      state = await cacheDocumentUpdate(documentId, update)
+      applied = await cacheDocumentUpdate(documentId, update)
     } catch {
       return
     }
-    this.host.fanOutUpdate(documentId, update, Promise.resolve(state), null)
+    this.host.fanOutUpdate(documentId, update, Promise.resolve(applied), null)
   }
 
   receiveAnswer(message: UpdateAckMessage | UpdateRejectedMessage): void {
@@ -878,7 +878,7 @@ export class SocketReplayController {
   }
 
   private restoreStored(documentId: string, update: Uint8Array): void {
-    const cached = cacheDocumentUpdate(documentId, update).catch(() => null)
+    const cached = cacheDocumentUpdate(documentId, update).catch(() => false)
     this.host.fanOutUpdate(documentId, update, cached, null)
   }
 
