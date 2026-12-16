@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value};
-use yrs::branch::Branch;
+use yrs::branch::{Branch, BranchID};
 use yrs::types::text::YChange;
 use yrs::types::{Change, Event, PathSegment};
 use yrs::updates::decoder::Decode;
@@ -151,13 +151,19 @@ impl DirtyState {
     }
 }
 
+#[derive(Clone, Debug)]
+struct LabelBinding {
+    id: String,
+    doc_branch_id: BranchID,
+}
+
 pub struct EditorBridgeCore {
     doc: Doc,
     fragment: XmlFragmentRef,
     doc_is_utf16: bool,
     observer_key: String,
     local_origin: Vec<u8>,
-    label_id: Option<String>,
+    label_binding: Option<LabelBinding>,
     undo_manager: UndoManager,
     dirty: Arc<Mutex<DirtyState>>,
     capture_local_update: Arc<AtomicBool>,
@@ -776,20 +782,24 @@ impl EditorBridgeCore {
     }
 
     pub fn for_label(doc: Doc, label_id: &str) -> Result<Self, String> {
-        let doc_el = {
+        let doc_branch_id = {
             let txn = doc.transact();
             let label = planrs_crdt::label_element(&txn, label_id)
                 .ok_or_else(|| format!("missing label '{label_id}'"))?;
-            planrs_crdt::label_doc(&txn, &label)
-                .ok_or_else(|| format!("missing label doc '{label_id}'"))?
+            let doc_el = planrs_crdt::label_doc(&txn, &label)
+                .ok_or_else(|| format!("missing label doc '{label_id}'"))?;
+            AsRef::<Branch>::as_ref(&doc_el).id()
         };
-        let fragment = AsRef::<XmlFragmentRef>::as_ref(&doc_el).clone();
+        let labels_root = doc.get_or_insert_xml_fragment(planrs_crdt::LABELS_ROOT);
         let origin = format!("planrs-wasm-label:{label_id}").into_bytes();
         Ok(Self::from_fragment(
             doc,
-            fragment,
+            labels_root,
             origin,
-            Some(label_id.to_owned()),
+            Some(LabelBinding {
+                id: label_id.to_owned(),
+                doc_branch_id,
+            }),
             false,
         ))
     }
@@ -798,7 +808,7 @@ impl EditorBridgeCore {
         doc: Doc,
         fragment: XmlFragmentRef,
         local_origin: Vec<u8>,
-        label_id: Option<String>,
+        label_binding: Option<LabelBinding>,
         include_page_blocks: bool,
     ) -> Self {
         let doc_is_utf16 = doc.offset_kind() == OffsetKind::Utf16;
@@ -810,85 +820,115 @@ impl EditorBridgeCore {
         let suppress_dirty = Arc::new(AtomicBool::new(false));
         let dirty_cb = Arc::clone(&dirty);
         let suppress_cb = Arc::clone(&suppress_dirty);
-        fragment.observe_deep(observer_key.as_str(), move |txn, events| {
-            if suppress_cb.load(Ordering::Relaxed) {
-                return;
-            }
-            let mut state = lock_dirty(&dirty_cb);
-            if state.full_refresh {
-                return;
-            }
-            for event in events.iter() {
-                let raw_path = event.path();
-                let mut indices: Vec<u32> = Vec::with_capacity(raw_path.len());
-                let mut valid = true;
-                for seg in raw_path {
-                    match seg {
-                        PathSegment::Index(i) => indices.push(i),
-                        PathSegment::Key(_) => {
-                            valid = false;
-                            break;
-                        }
-                    }
-                }
-                if !valid {
-                    state.full_refresh = true;
+        if let Some(binding) = &label_binding {
+            let target_id = binding.id.clone();
+            let target_root = fragment.clone();
+            fragment.observe_deep(observer_key.as_str(), move |txn, events| {
+                if suppress_cb.load(Ordering::Relaxed) {
                     return;
                 }
-                if matches!(event, Event::Text(_)) {
-                    let _ = indices.pop();
+                let mut state = lock_dirty(&dirty_cb);
+                if state.full_refresh {
+                    return;
                 }
-                if indices.is_empty() {
-                    if let Event::XmlFragment(xml_ev) = event {
-                        if !state.root_splices.is_empty() {
-                            state.full_refresh = true;
-                            return;
-                        }
-                        let mut cursor = 0_u32;
-                        let mut current: Option<RootSpliceRecord> = None;
-                        for change in xml_ev.delta(txn) {
-                            match change {
-                                Change::Retain(n) => {
-                                    if let Some(rec) = current.take() {
-                                        state.root_splices.push(rec);
-                                    }
-                                    cursor = cursor.saturating_add(*n);
-                                }
-                                Change::Removed(n) => {
-                                    let rec = current.get_or_insert(RootSpliceRecord {
-                                        index: cursor,
-                                        delete: 0,
-                                        insert_len: 0,
-                                    });
-                                    rec.delete = rec.delete.saturating_add(*n);
-                                }
-                                Change::Added(items) => {
-                                    let added = u32::try_from(items.len()).unwrap_or(u32::MAX);
-                                    let rec = current.get_or_insert(RootSpliceRecord {
-                                        index: cursor,
-                                        delete: 0,
-                                        insert_len: 0,
-                                    });
-                                    rec.insert_len = rec.insert_len.saturating_add(added);
-                                    cursor = cursor.saturating_add(added);
-                                }
-                            }
-                        }
-                        if let Some(rec) = current.take() {
-                            state.root_splices.push(rec);
-                        }
-                    } else {
+                for event in events.iter() {
+                    let path = event.path();
+                    if path.len() <= 1 {
                         state.full_refresh = true;
                         return;
                     }
-                } else {
-                    if indices.len() > 2 {
-                        indices.truncate(2);
+                    if let Some(&PathSegment::Index(idx)) = path.front()
+                        && let Some(XmlOut::Element(el)) = target_root.get(txn, idx)
+                        && el.tag().as_ref() == "label"
+                        && let Some(Out::Any(Any::String(id))) = el.get_attribute(txn, "id")
+                        && id.as_ref() == target_id.as_str()
+                    {
+                        state.full_refresh = true;
+                        return;
                     }
-                    state.dirty_paths.insert(indices);
                 }
-            }
-        });
+            });
+        } else {
+            fragment.observe_deep(observer_key.as_str(), move |txn, events| {
+                if suppress_cb.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut state = lock_dirty(&dirty_cb);
+                if state.full_refresh {
+                    return;
+                }
+                for event in events.iter() {
+                    let raw_path = event.path();
+                    let mut indices: Vec<u32> = Vec::with_capacity(raw_path.len());
+                    let mut valid = true;
+                    for seg in raw_path {
+                        match seg {
+                            PathSegment::Index(i) => indices.push(i),
+                            PathSegment::Key(_) => {
+                                valid = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !valid {
+                        state.full_refresh = true;
+                        return;
+                    }
+                    if matches!(event, Event::Text(_)) {
+                        let _ = indices.pop();
+                    }
+                    if indices.is_empty() {
+                        if let Event::XmlFragment(xml_ev) = event {
+                            if !state.root_splices.is_empty() {
+                                state.full_refresh = true;
+                                return;
+                            }
+                            let mut cursor = 0_u32;
+                            let mut current: Option<RootSpliceRecord> = None;
+                            for change in xml_ev.delta(txn) {
+                                match change {
+                                    Change::Retain(n) => {
+                                        if let Some(rec) = current.take() {
+                                            state.root_splices.push(rec);
+                                        }
+                                        cursor = cursor.saturating_add(*n);
+                                    }
+                                    Change::Removed(n) => {
+                                        let rec = current.get_or_insert(RootSpliceRecord {
+                                            index: cursor,
+                                            delete: 0,
+                                            insert_len: 0,
+                                        });
+                                        rec.delete = rec.delete.saturating_add(*n);
+                                    }
+                                    Change::Added(items) => {
+                                        let added = u32::try_from(items.len()).unwrap_or(u32::MAX);
+                                        let rec = current.get_or_insert(RootSpliceRecord {
+                                            index: cursor,
+                                            delete: 0,
+                                            insert_len: 0,
+                                        });
+                                        rec.insert_len = rec.insert_len.saturating_add(added);
+                                        cursor = cursor.saturating_add(added);
+                                    }
+                                }
+                            }
+                            if let Some(rec) = current.take() {
+                                state.root_splices.push(rec);
+                            }
+                        } else {
+                            state.full_refresh = true;
+                            return;
+                        }
+                    } else {
+                        if indices.len() > 2 {
+                            indices.truncate(2);
+                        }
+                        state.dirty_paths.insert(indices);
+                    }
+                }
+            });
+        }
 
         let capture_local_update = Arc::new(AtomicBool::new(false));
         let captured_updates = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
@@ -935,13 +975,25 @@ impl EditorBridgeCore {
             doc_is_utf16,
             observer_key,
             local_origin,
-            label_id,
+            label_binding,
             undo_manager,
             dirty,
             capture_local_update,
             suppress_dirty,
             captured_updates,
         }
+    }
+
+    fn resolve_fragment<T: ReadTxn>(&self, txn: &T) -> Option<XmlFragmentRef> {
+        let Some(binding) = &self.label_binding else {
+            return Some(self.fragment.clone());
+        };
+        let label = planrs_crdt::label_element(txn, &binding.id)?;
+        let doc_el = planrs_crdt::label_doc(txn, &label)?;
+        if AsRef::<Branch>::as_ref(&doc_el).id() != binding.doc_branch_id {
+            return None;
+        }
+        Some(AsRef::<XmlFragmentRef>::as_ref(&doc_el).clone())
     }
 
     pub fn client_id(&self) -> u64 {
@@ -956,7 +1008,16 @@ impl EditorBridgeCore {
 
     pub fn to_pm_doc_json(&self) -> Result<String, String> {
         let txn = self.doc.transact();
-        let pm = read_fragment_doc(&txn, &self.fragment);
+        let pm = self.resolve_fragment(&txn).map_or_else(
+            || PmNode {
+                kind: "doc".to_owned(),
+                attrs: None,
+                content: Some(Vec::new()),
+                text: None,
+                marks: None,
+            },
+            |frag| read_fragment_doc(&txn, &frag),
+        );
         serde_json::to_string(&pm).map_err(|e| e.to_string())
     }
 
@@ -1000,7 +1061,11 @@ impl EditorBridgeCore {
         self.capture_local_update.store(true, Ordering::Relaxed);
         let result = {
             let mut txn = self.doc.transact_mut_with(origin);
-            f(&mut txn, &self.fragment, self.doc_is_utf16)
+            if let Some(frag) = self.resolve_fragment(&txn) {
+                f(&mut txn, &frag, self.doc_is_utf16)
+            } else {
+                Ok(())
+            }
         };
         self.capture_local_update.store(false, Ordering::Relaxed);
         self.suppress_dirty.store(false, Ordering::Relaxed);
@@ -1393,9 +1458,12 @@ impl EditorBridgeCore {
             return serde_json::to_string(&RemotePatch::None).map_err(|e| e.to_string());
         }
         let txn = self.doc.transact();
+        let Some(frag) = self.resolve_fragment(&txn) else {
+            return serde_json::to_string(&RemotePatch::None).map_err(|e| e.to_string());
+        };
         let patch = if taken.full_refresh {
             RemotePatch::Full {
-                doc: read_fragment_doc(&txn, &self.fragment),
+                doc: read_fragment_doc(&txn, &frag),
             }
         } else if !taken.root_splices.is_empty() {
             let mut covered_top = BTreeSet::new();
@@ -1406,7 +1474,7 @@ impl EditorBridgeCore {
                 for offset in 0..rec.insert_len {
                     let idx = rec.index.saturating_add(offset);
                     covered_top.insert(idx);
-                    if let Some(XmlOut::Element(el)) = self.fragment.get(&txn, idx) {
+                    if let Some(XmlOut::Element(el)) = frag.get(&txn, idx) {
                         nodes.push(read_element(&txn, &el));
                     } else {
                         valid = false;
@@ -1442,7 +1510,7 @@ impl EditorBridgeCore {
                     if covered_top.contains(&top) {
                         continue;
                     }
-                    if let Some(XmlOut::Element(el)) = self.fragment.get(&txn, top) {
+                    if let Some(XmlOut::Element(el)) = frag.get(&txn, top) {
                         merged.entry(top).or_insert_with(|| RootSplice {
                             index: top,
                             delete: 1,
@@ -1459,12 +1527,12 @@ impl EditorBridgeCore {
                     }
                 } else {
                     RemotePatch::Full {
-                        doc: read_fragment_doc(&txn, &self.fragment),
+                        doc: read_fragment_doc(&txn, &frag),
                     }
                 }
             } else {
                 RemotePatch::Full {
-                    doc: read_fragment_doc(&txn, &self.fragment),
+                    doc: read_fragment_doc(&txn, &frag),
                 }
             }
         } else {
@@ -1472,7 +1540,7 @@ impl EditorBridgeCore {
             let mut patches = Vec::with_capacity(paths.len());
             let mut ok = true;
             for path in paths {
-                if let Ok(el) = element_at(&txn, &self.fragment, &path) {
+                if let Ok(el) = element_at(&txn, &frag, &path) {
                     patches.push(SubtreePatch {
                         path,
                         node: read_element(&txn, &el),
@@ -1486,7 +1554,7 @@ impl EditorBridgeCore {
                 RemotePatch::Subtrees { patches }
             } else {
                 RemotePatch::Full {
-                    doc: read_fragment_doc(&txn, &self.fragment),
+                    doc: read_fragment_doc(&txn, &frag),
                 }
             }
         };
@@ -1525,33 +1593,36 @@ impl EditorBridgeCore {
 
     #[must_use]
     pub fn has_content(&self) -> bool {
-        self.fragment.len(&self.doc.transact()) > 0
+        let txn = self.doc.transact();
+        self.resolve_fragment(&txn)
+            .is_some_and(|frag| frag.len(&txn) > 0)
     }
 
     #[must_use]
     pub fn is_removed(&self) -> bool {
-        let Some(label_id) = self.label_id.as_deref() else {
+        if self.label_binding.is_none() {
             return false;
-        };
-        let txn = self.doc.transact();
-        let Some(label) = planrs_crdt::label_element(&txn, label_id) else {
-            return true;
-        };
-        let Some(doc_el) = planrs_crdt::label_doc(&txn, &label) else {
-            return true;
-        };
-        let cur_ptr: *const Branch = &raw const *AsRef::<Branch>::as_ref(&doc_el);
-        let own_ptr: *const Branch = &raw const *AsRef::<Branch>::as_ref(&self.fragment);
-        !std::ptr::eq(cur_ptr, own_ptr)
+        }
+        self.resolve_fragment(&self.doc.transact()).is_none()
     }
 
     pub fn raw_xml_tree_json(&self) -> Result<String, String> {
         let txn = self.doc.transact();
-        let tree = read_raw_fragment_children(&txn, &self.fragment);
+        let Some(frag) = self.resolve_fragment(&txn) else {
+            return Ok("[]".to_owned());
+        };
+        let tree = read_raw_fragment_children(&txn, &frag);
         serde_json::to_string(&tree).map_err(|e| e.to_string())
     }
 
     pub fn undo(&mut self) -> Result<UndoOutput, String> {
+        if self.is_removed() {
+            return Ok(UndoOutput {
+                changed: false,
+                update: Vec::new(),
+                patch_json: serde_json::to_string(&RemotePatch::None).map_err(|e| e.to_string())?,
+            });
+        }
         lock_dirty(&self.dirty).clear();
         lock_updates(&self.captured_updates).clear();
         self.capture_local_update.store(true, Ordering::Relaxed);
@@ -1567,6 +1638,13 @@ impl EditorBridgeCore {
     }
 
     pub fn redo(&mut self) -> Result<UndoOutput, String> {
+        if self.is_removed() {
+            return Ok(UndoOutput {
+                changed: false,
+                update: Vec::new(),
+                patch_json: serde_json::to_string(&RemotePatch::None).map_err(|e| e.to_string())?,
+            });
+        }
         lock_dirty(&self.dirty).clear();
         lock_updates(&self.captured_updates).clear();
         self.capture_local_update.store(true, Ordering::Relaxed);
@@ -1588,19 +1666,18 @@ impl EditorBridgeCore {
         assoc: i8,
     ) -> Result<Vec<u8>, String> {
         let txn = self.doc.transact();
-        encode_relative_in_fragment(
-            &txn,
-            &self.fragment,
-            self.doc_is_utf16,
-            path,
-            offset_utf16,
-            assoc,
-        )
+        let frag = self
+            .resolve_fragment(&txn)
+            .ok_or_else(|| "bound label removed".to_owned())?;
+        encode_relative_in_fragment(&txn, &frag, self.doc_is_utf16, path, offset_utf16, assoc)
     }
 
     pub fn decode_relative_position(&self, encoded: &[u8]) -> Result<String, String> {
         let txn = self.doc.transact();
-        decode_relative_in_fragment(&txn, &self.fragment, self.doc_is_utf16, encoded)
+        let frag = self
+            .resolve_fragment(&txn)
+            .ok_or_else(|| "bound label removed".to_owned())?;
+        decode_relative_in_fragment(&txn, &frag, self.doc_is_utf16, encoded)
     }
 
     #[cfg(test)]
@@ -1766,6 +1843,7 @@ struct LabelsChangedPayload {
 }
 
 pub struct LabelsWatcherCore {
+    _doc: Doc,
     fragment: XmlFragmentRef,
     observer_key: String,
     dirty: Arc<Mutex<LabelsDirty>>,
@@ -1811,6 +1889,7 @@ impl LabelsWatcherCore {
             }
         });
         Self {
+            _doc: doc.clone(),
             fragment,
             observer_key,
             dirty,
@@ -2749,6 +2828,53 @@ mod tests {
             restored_label["content"][0]["content"][0]["text"],
             "Buy milk today"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_removed_label_bridge_and_detached_watcher_is_safe() -> Result<(), String> {
+        let mut crdt = planrs_crdt::CrdtDocument::new();
+        crdt.enable_update_recording();
+        let ops: Vec<planrs_crdt::EditorBlockOp> = serde_json::from_value(json!([
+            { "op": "insertBlocks", "blocks": [{ "id": "cl1", "type": "checklist" }] },
+            {
+                "op": "addInside",
+                "items": [
+                    {
+                        "block": { "id": "e1", "type": "entry", "checked": false, "label": "Buy milk" },
+                        "parent": "cl1"
+                    }
+                ]
+            }
+        ]))
+        .map_err(|e| e.to_string())?;
+        crdt.apply_editor_block_ops(&ops, None)
+            .map_err(|e| e.to_string())?;
+
+        let watcher = super::LabelsWatcherCore::new(crdt.yrs_doc());
+        let mut label_bridge = EditorBridgeCore::for_label(crdt.yrs_doc().clone(), "e1")?;
+        let _ = label_bridge.edit_text(&[0, 0], 8, 0, "!", "{}", "[]")?;
+
+        let mut peer = planrs_crdt::CrdtDocument::new();
+        peer.apply_update(&crdt.encode_state())
+            .map_err(|e| e.to_string())?;
+        peer.enable_update_recording();
+        let removal: Vec<planrs_crdt::EditorBlockOp> =
+            serde_json::from_value(json!([{ "op": "removeTrees", "ids": ["e1"] }]))
+                .map_err(|e| e.to_string())?;
+        peer.apply_editor_block_ops(&removal, None)
+            .map_err(|e| e.to_string())?;
+        let update = peer.take_recorded_update().map_err(|e| e.to_string())?;
+
+        crdt.apply_update(&update).map_err(|e| e.to_string())?;
+        assert!(label_bridge.is_removed());
+        assert!(!label_bridge.has_content());
+        assert_eq!(label_bridge.raw_xml_tree_json()?, "[]");
+        assert!(!label_bridge.undo()?.changed);
+
+        drop(crdt);
+        drop(label_bridge);
+        drop(watcher);
         Ok(())
     }
 }
