@@ -98,14 +98,21 @@ impl WsSession<'_> {
                 document_id,
                 self.subscriptions,
                 force,
+                true,
             )
             .await
             .map_err(UpdateRefusal::from_error)?;
             if !can_write {
                 return Err(UpdateRefusal::of_update("Forbidden"));
             }
-            match persist_update_fenced(self.state, document_id, actor_id, update, Some(generation))
-                .await
+            match persist_update_fenced_async(
+                self.state_arc,
+                document_id,
+                actor_id,
+                update,
+                Some(generation),
+            )
+            .await
             {
                 Ok(outcome) => return Ok(outcome.event_id()),
                 Err(HandlerError::Repository(RepositoryError::PermissionGenerationChanged))
@@ -120,7 +127,7 @@ impl WsSession<'_> {
 }
 
 pub(super) async fn handle_ws_command(
-    state: &AppState,
+    state: &Arc<AppState>,
     socket: &mut WebSocket,
     session_id: &str,
     principal: &AccessPrincipal,
@@ -160,18 +167,30 @@ pub(super) async fn handle_ws_command(
             document_id,
             subscriptions,
             false,
+            false,
         )
         .await?
         .0
     {
         return Err("Forbidden".to_string().into());
     }
-    match process_ws_message(state, session_id, document_id, message, actor_id, is_write).await? {
+    match process_ws_message_inner(
+        state,
+        Some(state),
+        session_id,
+        document_id,
+        message,
+        actor_id,
+        is_write,
+    )
+    .await?
+    {
         WsReply::Direct(message) => Ok(send_ws_message(socket, &message).await?),
         WsReply::BroadcastUpdate | WsReply::NoChange => Ok(()),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn revalidate_write_access(
     state: &AppState,
     socket: &mut WebSocket,
@@ -180,8 +199,32 @@ async fn revalidate_write_access(
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     force: bool,
+    fenced: bool,
 ) -> Result<(bool, i64), HandlerError> {
     let now = Instant::now();
+    if !force
+        && fenced
+        && state
+            .dependencies
+            .access_repository
+            .enforces_write_generation_fence()
+    {
+        let writable = subscriptions
+            .values()
+            .filter(|subscription| subscription.document_id == document_id)
+            .collect::<Vec<_>>();
+        let Some(first) = writable.first() else {
+            return Ok((false, 0));
+        };
+        let sub_gen = first.permission_generation;
+        if writable.iter().any(|subscription| subscription.can_write)
+            && writable.iter().all(|subscription| {
+                subscription.permission_generation == sub_gen && !subscription.check_due(now)
+            })
+        {
+            return Ok((true, sub_gen));
+        }
+    }
     let current_generation = state
         .dependencies
         .access_repository
@@ -476,8 +519,30 @@ pub(super) async fn revalidate_document_access(
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::controller) async fn process_ws_message(
     state: &AppState,
+    session_id: &str,
+    document_id: DocumentId,
+    message: WsClientMessage,
+    actor_id: Option<UserId>,
+    can_write: bool,
+) -> Result<WsReply, HandlerError> {
+    process_ws_message_inner(
+        state,
+        None,
+        session_id,
+        document_id,
+        message,
+        actor_id,
+        can_write,
+    )
+    .await
+}
+
+async fn process_ws_message_inner(
+    state: &AppState,
+    state_arc: Option<&Arc<AppState>>,
     session_id: &str,
     document_id: DocumentId,
     message: WsClientMessage,
@@ -547,8 +612,9 @@ pub(in crate::controller) async fn process_ws_message(
         }
     };
 
-    let outcome = persist_command(
+    let outcome = persist_command_inner(
         state,
+        state_arc,
         document_id,
         actor_id.ok_or_else(|| "Authentication required".to_string())?,
         command,
@@ -567,7 +633,25 @@ pub(in crate::controller) async fn persist_update(
     actor_id: UserId,
     update: &[u8],
 ) -> Result<Persisted, HandlerError> {
-    persist_update_fenced(state, document_id, actor_id, update, None).await
+    persist_update_fenced_inner(state, None, document_id, actor_id, update, None).await
+}
+
+async fn persist_update_fenced_async(
+    state: &Arc<AppState>,
+    document_id: DocumentId,
+    actor_id: UserId,
+    update: &[u8],
+    expected_permission_generation: Option<i64>,
+) -> Result<Persisted, HandlerError> {
+    persist_update_fenced_inner(
+        state,
+        Some(state),
+        document_id,
+        actor_id,
+        update,
+        expected_permission_generation,
+    )
+    .await
 }
 
 #[tracing::instrument(
@@ -575,8 +659,9 @@ pub(in crate::controller) async fn persist_update(
     skip_all,
     fields(document_id = %document_id, actor_id = %actor_id, update_bytes = update.len())
 )]
-async fn persist_update_fenced(
+async fn persist_update_fenced_inner(
     state: &AppState,
+    state_arc: Option<&Arc<AppState>>,
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
@@ -597,13 +682,22 @@ async fn persist_update_fenced(
     if let Persisted::Stored(ref published) = persisted
         && !published.detected_notifications.is_empty()
     {
-        crate::controller::notifications::dispatch_document_notifications(
-            state,
-            document_id,
-            published.actor_id,
-            &published.detected_notifications,
-        )
-        .await;
+        if let Some(state_arc) = state_arc {
+            crate::controller::notifications::spawn_document_notifications(
+                Arc::clone(state_arc),
+                document_id,
+                published.actor_id,
+                published.detected_notifications.clone(),
+            );
+        } else {
+            crate::controller::notifications::dispatch_document_notifications(
+                state,
+                document_id,
+                published.actor_id,
+                &published.detected_notifications,
+            )
+            .await;
+        }
     }
     Ok(persisted)
 }
@@ -634,8 +728,9 @@ impl Persisted {
     skip_all,
     fields(document_id = %document_id, actor_id = %actor_id)
 )]
-async fn persist_command(
+async fn persist_command_inner(
     state: &AppState,
+    state_arc: Option<&Arc<AppState>>,
     document_id: DocumentId,
     actor_id: UserId,
     command: DocumentCommand,
@@ -650,13 +745,22 @@ async fn persist_command(
     if let Persisted::Stored(ref published) = persisted
         && !published.detected_notifications.is_empty()
     {
-        crate::controller::notifications::dispatch_document_notifications(
-            state,
-            document_id,
-            published.actor_id,
-            &published.detected_notifications,
-        )
-        .await;
+        if let Some(state_arc) = state_arc {
+            crate::controller::notifications::spawn_document_notifications(
+                Arc::clone(state_arc),
+                document_id,
+                published.actor_id,
+                published.detected_notifications.clone(),
+            );
+        } else {
+            crate::controller::notifications::dispatch_document_notifications(
+                state,
+                document_id,
+                published.actor_id,
+                &published.detected_notifications,
+            )
+            .await;
+        }
     }
     Ok(persisted)
 }

@@ -2,9 +2,11 @@ mod access;
 mod batch;
 mod copy;
 mod documents;
+mod listener;
 mod plugins;
 mod pool;
 mod rows;
+mod search_debounce;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -25,8 +27,11 @@ use uuid::Uuid;
 
 use self::{
     access::AccessCache,
-    documents::{DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
+    documents::{BlobSummaryCache, DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
+    listener::AccessListener,
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
+    search_debounce::SearchChunkDebouncer,
+    users::SessionCache,
 };
 use super::document_cache::{self, DocumentCache, Flushed};
 use crate::{
@@ -184,8 +189,12 @@ where
 pub struct PostgresRepository {
     pool: PgPool,
     lifecycle: Arc<PoolLifecycle>,
+    listener: Arc<AccessListener>,
     documents: DocumentCache<PgDocumentStore>,
     access_cache: Arc<AccessCache>,
+    session_cache: Arc<SessionCache>,
+    search_debouncer: Arc<SearchChunkDebouncer>,
+    blob_summary_cache: Arc<BlobSummaryCache>,
     pages_by_id: bool,
     history_archive_interval: Duration,
 }
@@ -235,18 +244,32 @@ impl PostgresRepository {
                         demand_shared,
                         maintainer_settings,
                     ));
+                    let access_cache = Arc::new(AccessCache::default());
+                    let session_cache = Arc::new(SessionCache::default());
+                    let search_debouncer = Arc::new(SearchChunkDebouncer::default());
+                    let blob_summary_cache = Arc::new(BlobSummaryCache::default());
+                    let listener = Arc::new(AccessListener::spawn(
+                        options,
+                        Arc::clone(&access_cache),
+                        Arc::clone(&session_cache),
+                    ));
                     return Ok(Self {
                         documents: DocumentCache::new(
                             PgDocumentStore {
                                 pool: pool.clone(),
                                 pages_by_id: PAGES_BY_ID,
                                 history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
+                                search_debouncer: Arc::clone(&search_debouncer),
                             },
                             document_cache::DEFAULT_CAPACITY,
                         ),
                         pool,
                         lifecycle,
-                        access_cache: Arc::new(AccessCache::default()),
+                        listener,
+                        access_cache,
+                        session_cache,
+                        search_debouncer,
+                        blob_summary_cache,
                         pages_by_id: PAGES_BY_ID,
                         history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                     });
@@ -267,6 +290,7 @@ impl PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
         MIGRATOR.run(&self.pool).await?;
+        self.listener.wake();
         if let Err(error) = self.backfill_document_search_index().await {
             tracing::warn!(%error, "Failed to backfill document search index");
         }
@@ -279,6 +303,8 @@ impl PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn backfill_document_search_index(&self) -> RepositoryResult<u64> {
         use crate::ports::repository::DocumentRepository as _;
+
+        self.search_debouncer.flush_all(&self.pool).await?;
 
         sqlx::query(
             "UPDATE document_search_index s \
@@ -316,20 +342,28 @@ impl PostgresRepository {
             }
             let doc_ids: Vec<DocumentId> = ids.iter().copied().map(DocumentId::from).collect();
             let loaded = self.load_documents(&doc_ids).await?;
-            let mut batch_ids = Vec::with_capacity(doc_ids.len());
-            let mut chunk_doc_ids = Vec::new();
-            let mut chunk_keys = Vec::new();
-            let mut chunk_texts = Vec::new();
-            for id in doc_ids {
-                batch_ids.push(id.as_uuid());
-                if let Some(Ok(doc)) = loaded.get(&id) {
-                    for (chunk_key, chunk_text) in doc.document().extract_search_chunks() {
-                        chunk_doc_ids.push(id.as_uuid());
-                        chunk_keys.push(chunk_key);
-                        chunk_texts.push(chunk_text);
+            let (batch_ids, chunk_doc_ids, chunk_keys, chunk_texts) =
+                tokio::task::spawn_blocking(move || {
+                    let mut batch_ids = Vec::with_capacity(doc_ids.len());
+                    let mut chunk_doc_ids = Vec::new();
+                    let mut chunk_keys = Vec::new();
+                    let mut chunk_texts = Vec::new();
+                    for id in doc_ids {
+                        batch_ids.push(id.as_uuid());
+                        if let Some(Ok(doc)) = loaded.get(&id) {
+                            for (chunk_key, chunk_text) in doc.document().extract_search_chunks() {
+                                chunk_doc_ids.push(id.as_uuid());
+                                chunk_keys.push(chunk_key);
+                                chunk_texts.push(chunk_text);
+                            }
+                        }
                     }
-                }
-            }
+                    (batch_ids, chunk_doc_ids, chunk_keys, chunk_texts)
+                })
+                .await
+                .map_err(RepositoryError::storage(
+                    "Search backfill extraction task failed",
+                ))?;
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document search backfill",
             ))?;
@@ -423,18 +457,35 @@ impl PostgresRepository {
             }
             let doc_ids: Vec<DocumentId> = ids.iter().copied().map(DocumentId::from).collect();
             let loaded = self.load_documents(&doc_ids).await?;
+            let projections = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::with_capacity(doc_ids.len());
+                for id in doc_ids {
+                    let projection = loaded
+                        .get(&id)
+                        .and_then(|res| res.as_ref().ok())
+                        .map(|doc| {
+                            let doc_id_str = id.to_string();
+                            projected_triggers(doc.document(), Some(&doc_id_str))
+                        });
+                    out.push((id, projection));
+                }
+                out
+            })
+            .await
+            .map_err(RepositoryError::storage(
+                "Trigger backfill projection task failed",
+            ))?;
+            let batch_len = projections.len();
             let now = whole_milliseconds(chrono::Utc::now());
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document trigger backfill",
             ))?;
-            for &id in &doc_ids {
-                if let Some(Ok(doc)) = loaded.get(&id) {
-                    let doc_id_str = id.to_string();
-                    let projection = projected_triggers(doc.document(), Some(&doc_id_str));
-                    documents::sync_document_triggers(&mut transaction, id, &projection, now, true)
+            for (id, projection) in &projections {
+                if let Some(projection) = projection {
+                    documents::sync_document_triggers(&mut transaction, *id, projection, now, true)
                         .await?;
                 } else {
-                    documents::mark_triggers_indexed_in_tx(&mut transaction, id, now).await?;
+                    documents::mark_triggers_indexed_in_tx(&mut transaction, *id, now).await?;
                 }
             }
             transaction
@@ -443,7 +494,7 @@ impl PostgresRepository {
                 .map_err(RepositoryError::storage(
                     "Failed to commit document trigger backfill",
                 ))?;
-            indexed = indexed.saturating_add(u64::try_from(doc_ids.len()).unwrap_or(0));
+            indexed = indexed.saturating_add(u64::try_from(batch_len).unwrap_or(0));
         }
         Ok(indexed)
     }
@@ -455,12 +506,17 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id: self.pages_by_id,
                     history_archive_interval: self.history_archive_interval,
+                    search_debouncer: Arc::clone(&self.search_debouncer),
                 },
                 capacity,
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            listener: self.listener,
             access_cache: self.access_cache,
+            session_cache: self.session_cache,
+            search_debouncer: self.search_debouncer,
+            blob_summary_cache: self.blob_summary_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -473,12 +529,17 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id,
                     history_archive_interval: self.history_archive_interval,
+                    search_debouncer: Arc::clone(&self.search_debouncer),
                 },
                 self.documents.capacity(),
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            listener: self.listener,
             access_cache: self.access_cache,
+            session_cache: self.session_cache,
+            search_debouncer: self.search_debouncer,
+            blob_summary_cache: self.blob_summary_cache,
             pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -491,12 +552,17 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id: self.pages_by_id,
                     history_archive_interval: interval,
+                    search_debouncer: Arc::clone(&self.search_debouncer),
                 },
                 self.documents.capacity(),
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            listener: self.listener,
             access_cache: self.access_cache,
+            session_cache: self.session_cache,
+            search_debouncer: self.search_debouncer,
+            blob_summary_cache: self.blob_summary_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: interval,
         }
@@ -513,7 +579,11 @@ impl PostgresRepository {
     }
     #[tracing::instrument(skip_all)]
     pub async fn flush_documents(&self) -> Flushed {
-        self.documents.flush().await
+        let flushed = self.documents.flush().await;
+        if let Err(error) = self.search_debouncer.flush_all(&self.pool).await {
+            tracing::warn!(%error, "Failed to flush debounced document search chunks");
+        }
+        flushed
     }
     pub fn spawn_document_write_back(
         &self,
@@ -531,6 +601,11 @@ impl PostgresRepository {
             .map(|row| Ok(DocumentId::from(column::<Uuid>(row, "id")?)))
             .collect::<RepositoryResult<Vec<_>>>()?;
         self.documents.discard(ids.iter().copied());
+        self.search_debouncer.drop_documents(ids.iter().copied());
+        self.blob_summary_cache.invalidate_many(ids.iter().copied());
+        if !ids.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
         Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
     }
 }

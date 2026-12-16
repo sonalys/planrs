@@ -112,33 +112,62 @@ pub(super) fn tail_update_from_row(row: &PgRow) -> RepositoryResult<TailUpdate> 
         update: column(row, "update_data")?,
     })
 }
-pub(super) fn stored_document(
+pub(super) struct RawStoredDocument {
+    pub(super) id: DocumentId,
+    pub(super) snapshot: Vec<u8>,
+    pub(super) tail: Vec<TailUpdate>,
+    pub(super) content_type: Option<String>,
+    pub(super) created_at: DateTime<Utc>,
+    pub(super) snapshot_event_id: i64,
+    pub(super) snapshot_current: bool,
+    pub(super) crdt_clients: Value,
+    pub(super) pages_by_id: bool,
+}
+
+pub(super) fn raw_stored_document(
     row: &PgRow,
     id: DocumentId,
     tail: Vec<TailUpdate>,
     pages_by_id: bool,
-) -> RepositoryResult<StoredDocument> {
-    let snapshot: Vec<u8> = column(row, "snapshot")?;
-    let newest_update_at = tail.last().map(|update| update.created_at);
-    let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = tail
+) -> RepositoryResult<RawStoredDocument> {
+    Ok(RawStoredDocument {
+        id,
+        snapshot: column(row, "snapshot")?,
+        tail,
+        content_type: column(row, "content_type")?,
+        created_at: column(row, "created_at")?,
+        snapshot_event_id: column(row, "snapshot_event_id")?,
+        snapshot_current: column(row, "state_current")?,
+        crdt_clients: column::<Json<Value>>(row, "crdt_clients")?.0,
+        pages_by_id,
+    })
+}
+
+pub(super) fn restore_stored_document(raw: RawStoredDocument) -> RepositoryResult<StoredDocument> {
+    let newest_update_at = raw.tail.last().map(|update| update.created_at);
+    let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = raw
+        .tail
         .into_iter()
         .map(|update| (update.id, update.update))
         .unzip();
-    let mut document = CrdtDocument::restore(&snapshot, &updates)
+    let mut document = CrdtDocument::restore(&raw.snapshot, &updates)
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-    let content_type = column::<Option<String>>(row, "content_type")?;
-    let is_workspace_index = content_type.as_deref() == Some("workspace-index");
+    let is_workspace_index = raw.content_type.as_deref() == Some("workspace-index");
     document
-        .declare_from_row(pages_by_id, &id.to_string(), content_type.as_deref())
+        .declare_from_row(
+            raw.pages_by_id,
+            &raw.id.to_string(),
+            raw.content_type.as_deref(),
+        )
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     Ok(StoredDocument {
         document,
-        created_at: column(row, "created_at")?,
-        snapshot_event_id: column(row, "snapshot_event_id")?,
+        created_at: raw.created_at,
+        snapshot_event_id: raw.snapshot_event_id,
         tail: events,
-        snapshot_current: column(row, "state_current")?,
+        snapshot_current: raw.snapshot_current,
         newest_update_at,
-        clients: client_owners(&column::<Json<Value>>(row, "crdt_clients")?.0),
+        clients: client_owners(&raw.crdt_clients),
         is_workspace_index,
     })
 }

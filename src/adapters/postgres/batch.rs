@@ -40,6 +40,14 @@ impl StoredBatchSource {
         }
     }
 }
+struct BehindBatchSource {
+    id: Uuid,
+    snapshot: Vec<u8>,
+    tail: Vec<Vec<u8>>,
+    properties: Value,
+    first_author: Option<UserId>,
+}
+
 async fn load_batch_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ids: &[Uuid],
@@ -88,24 +96,55 @@ async fn load_batch_sources(
     }
 
     let mut sources = HashMap::with_capacity(rows.len());
+    let mut behind_restores: Vec<BehindBatchSource> = Vec::new();
     for row in rows {
         let id: Uuid = column(&row, "id")?;
         let snapshot: Vec<u8> = column(&row, "snapshot")?;
-        let state = if column(&row, "state_current")? {
-            snapshot
+        let properties = column::<Json<Value>>(&row, "properties")?.0;
+        let first_author = optional_user_id_from_row(&row, "author_id")?;
+        if column(&row, "state_current")? {
+            sources.insert(
+                DocumentId::from(id),
+                StoredBatchSource {
+                    state: snapshot,
+                    properties,
+                    first_author,
+                },
+            );
         } else {
-            CrdtDocument::restore(&snapshot, &tails.remove(&id).unwrap_or_default())
-                .map_err(RepositoryError::corrupt("Stored document is invalid"))?
-                .encode_state()
-        };
-        sources.insert(
-            DocumentId::from(id),
-            StoredBatchSource {
-                state,
-                properties: column::<Json<Value>>(&row, "properties")?.0,
-                first_author: optional_user_id_from_row(&row, "author_id")?,
-            },
-        );
+            let tail = tails.remove(&id).unwrap_or_default();
+            behind_restores.push(BehindBatchSource {
+                id,
+                snapshot,
+                tail,
+                properties,
+                first_author,
+            });
+        }
+    }
+    if !behind_restores.is_empty() {
+        let restored = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(behind_restores.len());
+            for item in behind_restores {
+                let state = CrdtDocument::restore(&item.snapshot, &item.tail)
+                    .map_err(RepositoryError::corrupt("Stored document is invalid"))?
+                    .encode_state();
+                out.push((
+                    DocumentId::from(item.id),
+                    StoredBatchSource {
+                        state,
+                        properties: item.properties,
+                        first_author: item.first_author,
+                    },
+                ));
+            }
+            Ok::<_, RepositoryError>(out)
+        })
+        .await
+        .map_err(RepositoryError::storage("Batch source restore task failed"))??;
+        for (id, source) in restored {
+            sources.insert(id, source);
+        }
     }
     Ok(sources)
 }
@@ -336,12 +375,16 @@ pub(super) fn batch_rows(
                 .timestamptz(created_at)?;
         }
 
-        rows.search_index_ids.push(id);
-        rows.search_index_updated_at.push(updated_at);
-        for (chunk_key, chunk_text) in plan.search_chunks {
-            rows.search_chunk_doc_ids.push(id);
-            rows.search_chunk_keys.push(chunk_key);
-            rows.search_chunk_texts.push(chunk_text);
+        let is_blob = plan.properties.get("content_type").and_then(Value::as_str)
+            == Some(crate::auth::BLOB_CONTENT_TYPE);
+        if !is_blob {
+            rows.search_index_ids.push(id);
+            rows.search_index_updated_at.push(updated_at);
+            for (chunk_key, chunk_text) in plan.search_chunks {
+                rows.search_chunk_doc_ids.push(id);
+                rows.search_chunk_keys.push(chunk_key);
+                rows.search_chunk_texts.push(chunk_text);
+            }
         }
         rows.summaries.push(DocumentSummary {
             id: entry.id,
@@ -512,6 +555,14 @@ impl DocumentBatchWriter for PostgresRepository {
         let events = planned.iter().map(|plan| plan.events.len()).sum();
         let event_ids = reserve_event_ids(&mut transaction, events).await?;
         let rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
+        if !rows.search_index_ids.is_empty() {
+            sqlx::query("SELECT set_config('planrs.skip_search_title_trigger', 'on', true)")
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to configure batch search indexing",
+                ))?;
+        }
         copy_batch_rows(&mut transaction, COPY_DOCUMENTS, rows.documents)
             .await
             .map_err(|error| {
@@ -541,6 +592,7 @@ impl DocumentBatchWriter for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to update member activity summaries",
             ))?;
+        let had_relations = rows.relations.rows() > 0;
         copy_batch_rows(&mut transaction, COPY_ACCESS_RELATIONS, rows.relations)
             .await
             .map_err(RepositoryError::storage(
@@ -677,6 +729,9 @@ impl DocumentBatchWriter for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit the document batch",
             ))?;
+        if had_relations {
+            self.access_cache.note_local_access_change();
+        }
         Ok(rows.summaries)
     }
 }

@@ -296,6 +296,20 @@ pub(super) async fn upload_blob(
     if declared_length(&headers).is_some_and(|length| length > MAX_BLOB_BYTES) {
         return too_large();
     }
+    let fenced = state
+        .dependencies
+        .access_repository
+        .enforces_write_generation_fence();
+    let perm_gen_before = if fenced {
+        state
+            .dependencies
+            .access_repository
+            .permission_generation()
+            .await
+            .ok()
+    } else {
+        None
+    };
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
@@ -333,9 +347,22 @@ pub(super) async fn upload_blob(
             return internal_error();
         }
     };
-    principal.invalidate_relations();
-    if let Err(error) = require_writable(&state, &principal, document).await {
-        return service_error(error);
+    let needs_recheck = if fenced && let Some(gen_before) = perm_gen_before {
+        state
+            .dependencies
+            .access_repository
+            .permission_generation()
+            .await
+            .ok()
+            != Some(gen_before)
+    } else {
+        true
+    };
+    if needs_recheck {
+        principal.invalidate_relations();
+        if let Err(error) = require_writable(&state, &principal, document).await {
+            return service_error(error);
+        }
     }
     let stored = stored_properties(&media_type, size, &key, name.as_deref());
     if let Some(pending) = pending {
