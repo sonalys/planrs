@@ -690,4 +690,44 @@ describe('notifications store', () => {
       }
     }
   })
+
+  it('does not auto-dismiss test notifications when all workspace notifications are read', async () => {
+    connectionState.networkOnline = true
+    vi.spyOn(workspace, 'myNotifications').mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      read_cursor: null,
+    })
+    const dismissSpy = vi
+      .spyOn(pushNotifications, 'dismissDisplayedNotifications')
+      .mockResolvedValue()
+
+    await loadNotifications()
+    const matcher = dismissSpy.mock.calls[0]?.[0]
+    expect(matcher).toBeTypeOf('function')
+    expect(
+      matcher?.({
+        id: null,
+        tag: 'test:0190a000-0000-7000-8000-000000000999',
+        createdAt: '2026-12-16T22:00:00.000Z',
+        kind: 'test',
+      }),
+    ).toBe(false)
+    expect(
+      matcher?.({
+        id: null,
+        tag: 'test:legacy-no-kind',
+        createdAt: '2026-12-16T22:00:00.000Z',
+        kind: null,
+      }),
+    ).toBe(false)
+    expect(
+      matcher?.({
+        id: '0190a000-0000-7000-8000-000000000998',
+        tag: 'mention:old-1',
+        createdAt: '2026-12-16T22:00:00.000Z',
+        kind: 'mention',
+      }),
+    ).toBe(true)
+  })
 })
