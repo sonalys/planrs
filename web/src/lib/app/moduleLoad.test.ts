@@ -1,14 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts'])
 const APP_ROOT = fileURLToPath(new URL('.', import.meta.url))
 const SRC_ROOT = resolve(APP_ROOT, '../..')
-
-const STATIC_IMPORT_RE =
-  /(?:^|\n)\s*(?:import|export)\s+(?!type\s)([\s\S]*?)\s+from\s+['"]([^'"]+)['"]|(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g
 
 function toGlobKey(absPath: string): string {
   return `./${relative(APP_ROOT, absPath).replaceAll('\\', '/')}`
@@ -34,40 +32,50 @@ function resolveAppTarget(
   return null
 }
 
+function hasRuntimeImportBinding(clause: ts.ImportClause | undefined): boolean {
+  if (!clause) return true
+  if (clause.phaseModifier === ts.SyntaxKind.TypeKeyword) return false
+  if (clause.name) return true
+  const bindings = clause.namedBindings
+  if (!bindings) return false
+  if (ts.isNamespaceImport(bindings)) return true
+  return bindings.elements.some((element) => !element.isTypeOnly)
+}
+
+function hasRuntimeExportBinding(node: ts.ExportDeclaration): boolean {
+  if (node.isTypeOnly) return false
+  const clause = node.exportClause
+  if (!clause || ts.isNamespaceExport(clause)) return true
+  return clause.elements.some((element) => !element.isTypeOnly)
+}
+
 function runtimeImportsOf(
   key: string,
   knownKeys: ReadonlySet<string>,
 ): string[] {
   const absPath = resolve(APP_ROOT, key)
   const source = readFileSync(absPath, 'utf8')
+  const sf = ts.createSourceFile(absPath, source, ts.ScriptTarget.Latest, false)
   const edges = new Set<string>()
-  STATIC_IMPORT_RE.lastIndex = 0
-  let match = STATIC_IMPORT_RE.exec(source)
-  while (match !== null) {
-    const clause = match[1] ?? ''
-    const specifier = match[2] ?? match[3] ?? ''
-    let typeOnly = false
-    if (clause) {
-      const brace = clause.match(/\{([\s\S]*)\}/)
-      if (
-        brace &&
-        !clause.trim().startsWith('*') &&
-        !/^[^,{]+\s*,/.test(clause.trim())
-      ) {
-        const parts = brace[1]
-          .split(',')
-          .map((part) => part.trim())
-          .filter(Boolean)
-        if (parts.length > 0 && parts.every((part) => part.startsWith('type '))) {
-          typeOnly = true
-        }
-      }
+  for (const stmt of sf.statements) {
+    let specifier: string | null = null
+    if (
+      ts.isImportDeclaration(stmt) &&
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      hasRuntimeImportBinding(stmt.importClause)
+    ) {
+      specifier = stmt.moduleSpecifier.text
+    } else if (
+      ts.isExportDeclaration(stmt) &&
+      stmt.moduleSpecifier &&
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      hasRuntimeExportBinding(stmt)
+    ) {
+      specifier = stmt.moduleSpecifier.text
     }
-    if (!typeOnly) {
-      const target = resolveAppTarget(absPath, specifier, knownKeys)
-      if (target) edges.add(target)
-    }
-    match = STATIC_IMPORT_RE.exec(source)
+    if (!specifier) continue
+    const target = resolveAppTarget(absPath, specifier, knownKeys)
+    if (target) edges.add(target)
   }
   return [...edges].sort()
 }
@@ -122,65 +130,36 @@ function computeSccs(
   return components
 }
 
-function selectSccEntrypoints(
-  component: readonly string[],
+function isCyclicComponent(
+  comp: readonly string[],
   adj: ReadonlyMap<string, readonly string[]>,
-): string[] {
-  const memberSet = new Set(component)
-  const inDegree = new Map<string, number>()
-  const outDegree = new Map<string, number>()
-  for (const node of component) {
-    const intra = (adj.get(node) ?? []).filter((dep) => memberSet.has(dep))
-    outDegree.set(node, intra.length)
-    for (const dep of intra) {
-      inDegree.set(dep, (inDegree.get(dep) ?? 0) + 1)
-    }
-  }
-
-  const chosen = new Set<string>()
-  const byHubRank = [...component].sort(
-    (a, b) =>
-      (inDegree.get(b) ?? 0) - (inDegree.get(a) ?? 0) || a.localeCompare(b),
-  )
-  for (const node of byHubRank.slice(0, Math.min(2, byHubRank.length))) {
-    chosen.add(node)
-  }
-  const bySubsystem = new Map<string, string[]>()
-  for (const node of component) {
-    const subsystem = node.split('/')[1] ?? ''
-    const group = bySubsystem.get(subsystem) ?? []
-    group.push(node)
-    bySubsystem.set(subsystem, group)
-  }
-  for (const group of bySubsystem.values()) {
-    group.sort(
-      (a, b) =>
-        (outDegree.get(b) ?? 0) - (outDegree.get(a) ?? 0) || a.localeCompare(b),
-    )
-    const representative = group[0]
-    if (representative) chosen.add(representative)
-  }
-  return [...chosen].sort()
+): boolean {
+  if (comp.length > 1) return true
+  const single = comp[0]
+  return Boolean(single && (adj.get(single) ?? []).includes(single))
 }
 
 const allKeys = Object.keys(modules).sort()
 const knownKeys = new Set(allKeys)
-const graph = new Map(allKeys.map((key) => [key, runtimeImportsOf(key, knownKeys)]))
+const graph = new Map(
+  allKeys.map((key) => [key, runtimeImportsOf(key, knownKeys)]),
+)
 const sccs = computeSccs(allKeys, graph)
 const acyclicKeys = sccs
-  .filter((comp) => comp.length === 1 && !(graph.get(comp[0] ?? '') ?? []).includes(comp[0] ?? ''))
+  .filter((comp) => !isCyclicComponent(comp, graph))
   .flat()
   .sort()
-const cyclicSccs = sccs.filter((comp) => comp.length > 1)
-const cyclicEntrypoints = cyclicSccs.flatMap((comp) =>
-  selectSccEntrypoints(comp, graph),
-)
+const cyclicKeys = sccs
+  .filter((comp) => isCyclicComponent(comp, graph))
+  .flat()
+  .sort()
 
 describe('app modules', () => {
-  it('finds the modules and partitions runtime SCCs cleanly', () => {
+  it('finds the modules and partitions runtime SCCs via TypeScript AST', () => {
     expect(allKeys.length).toBeGreaterThan(40)
-    expect(acyclicKeys.length + cyclicSccs.reduce((n, c) => n + c.length, 0)).toBe(
-      allKeys.length,
+    expect(acyclicKeys.length + cyclicKeys.length).toBe(allKeys.length)
+    expect(graph.get('./automations/automations.svelte.ts')).toContain(
+      './automations/automationRunner.ts',
     )
   })
 
@@ -191,7 +170,7 @@ describe('app modules', () => {
     }
   }, 30_000)
 
-  it.each(cyclicEntrypoints)(
+  it.each(cyclicKeys)(
     '%s loads cleanly as a cyclic SCC entry point',
     async (path) => {
       vi.resetModules()
@@ -199,12 +178,4 @@ describe('app modules', () => {
     },
     30_000,
   )
-
-  it('resolves every remaining cyclic SCC module after entry-point checks', async () => {
-    for (const comp of cyclicSccs) {
-      for (const path of comp) {
-        await expect(modules[path]?.()).resolves.toBeDefined()
-      }
-    }
-  }, 30_000)
 })
