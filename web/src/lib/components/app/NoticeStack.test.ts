@@ -277,4 +277,32 @@ describe('NoticeStack', () => {
     expect(screen.getByTestId('update-available')).toHaveTextContent('no')
     expect(document.activeElement).toBe(title)
   })
+  it('shows a non-blocking notification prompt with Enable and Dismiss without stealing focus', async () => {
+    const onEnableNotifications = vi.fn()
+    render(NoticeStackHarness, {
+      initialNotificationPromptAvailable: true,
+      onEnableNotifications,
+    })
+    const title = screen.getByLabelText('Page title')
+    title.focus()
+    await settle()
+
+    expect(items()).toHaveLength(1)
+    expect(items()[0]).toHaveTextContent(
+      'Enable notifications for mentions, replies, and due tasks?',
+    )
+    expect(document.activeElement).toBe(title)
+    expect(screen.getByRole('status')).toHaveTextContent('Actions available.')
+
+    const enableButton = within(items()[0]).getByRole('button', {
+      name: 'Enable',
+    })
+    await fireEvent.click(enableButton)
+    expect(onEnableNotifications).toHaveBeenCalledOnce()
+
+    await fireEvent.click(dismissButtons()[0])
+    await settle()
+    expect(items()).toHaveLength(0)
+    expect(screen.getByTestId('notification-prompt')).toHaveTextContent('no')
+  })
 })

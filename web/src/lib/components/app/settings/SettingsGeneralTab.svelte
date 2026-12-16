@@ -254,23 +254,33 @@
   </section>
 {/if}
 
-{#if pwaState.canInstall}
+{#if pwaState.canInstall || (!pwaState.installed && pwaState.manualInstallPlatform)}
   <section class="card settings-card">
     <div class="settings-card-head">
       <div>
         <h3>Install app</h3>
         <p class="muted small">
-          Install planrs on this device for offline launch in its own window.
+          {#if pwaState.canInstall}
+            Install planrs on this device for offline launch in its own window.
+          {:else if pwaState.manualInstallPlatform === "firefox-android"}
+            Open Firefox's menu and choose Add app to Home screen to launch
+            planrs in its own window.
+          {:else}
+            Open Share and choose Add to Home Screen to launch planrs in its own
+            window.
+          {/if}
         </p>
       </div>
-      <button
-        type="button"
-        class="secondary small"
-        onclick={() => void promptInstall()}
-        disabled={pwaState.installing}
-      >
-        {pwaState.installing ? "Installing…" : "Install"}
-      </button>
+      {#if pwaState.canInstall}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={() => void promptInstall()}
+          disabled={pwaState.installing}
+        >
+          {pwaState.installing ? "Installing…" : "Install"}
+        </button>
+      {/if}
     </div>
   </section>
 {/if}

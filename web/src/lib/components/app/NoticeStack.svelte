@@ -11,6 +11,7 @@
     type NoticeTone,
   } from "@/lib/app/core/notices.svelte";
   import { UPDATE_NOTICE_MESSAGE } from "@/lib/app/core/appUpdate.svelte";
+  import { PUSH_PROMPT_MESSAGE } from "@/lib/app/core/pushNotifications.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import type { IconName } from "@/lib/components/common/icons";
 
@@ -19,6 +20,9 @@
     updateAvailable?: boolean;
     onUpdate?: () => void;
     onDismissUpdate?: () => void;
+    notificationPromptAvailable?: boolean;
+    onEnableNotifications?: () => void;
+    onDismissNotificationPrompt?: () => void;
   }
 
   let {
@@ -26,6 +30,9 @@
     updateAvailable = false,
     onUpdate,
     onDismissUpdate,
+    notificationPromptAvailable = false,
+    onEnableNotifications,
+    onDismissNotificationPrompt,
   }: Props = $props();
 
   type ItemTone = NoticeTone | "info";
@@ -34,6 +41,8 @@
     key: string;
     message: string;
     tone: ItemTone;
+    icon?: IconName;
+    toneLabel?: string;
     count: number;
     leaving: boolean;
 
@@ -87,6 +96,24 @@
           },
         ]
       : []),
+    ...(notificationPromptAvailable
+      ? [
+          {
+            key: "push-permission",
+            message: PUSH_PROMPT_MESSAGE,
+            tone: "info" as const,
+            icon: "bell" as const,
+            toneLabel: "Notifications",
+            count: 1,
+            leaving: false,
+            timed: false,
+            action: onEnableNotifications
+              ? { label: "Enable", onclick: onEnableNotifications }
+              : undefined,
+            dismiss: () => onDismissNotificationPrompt?.(),
+          },
+        ]
+      : []),
     ...noticesState.notices.map((notice) => ({
       key: `notice-${notice.id}`,
       message: notice.message,
@@ -100,6 +127,8 @@
 
   let updateAnnounced = false;
   let updateAnnouncementId = 0;
+  let pushPromptAnnounced = false;
+  let pushPromptAnnouncementId = 0;
 
   $effect(() => {
     if (updateAvailable && !updateAnnounced) {
@@ -109,6 +138,19 @@
       updateAnnounced = false;
       clearStatus(updateAnnouncementId);
       updateAnnouncementId = 0;
+    }
+  });
+
+  $effect(() => {
+    if (notificationPromptAvailable && !pushPromptAnnounced) {
+      pushPromptAnnounced = true;
+      pushPromptAnnouncementId = announceStatus(
+        `${PUSH_PROMPT_MESSAGE} Actions available.`,
+      );
+    } else if (!notificationPromptAvailable && pushPromptAnnounced) {
+      pushPromptAnnounced = false;
+      clearStatus(pushPromptAnnouncementId);
+      pushPromptAnnouncementId = 0;
     }
   });
 
@@ -262,10 +304,10 @@
         inert={item.leaving}
       >
         <span class="notice-icon">
-          <Icon name={TONE_ICON[item.tone]} size={16} />
+          <Icon name={item.icon ?? TONE_ICON[item.tone]} size={16} />
         </span>
         <p class="notice-message">
-          <span class="notice-tone">{TONE_LABEL[item.tone]}:</span>
+          <span class="notice-tone">{item.toneLabel ?? TONE_LABEL[item.tone]}:</span>
           {item.message}
           {#if item.count > 1}
             <span class="notice-count" aria-hidden="true">×{item.count}</span>

@@ -3,11 +3,14 @@
   "name": "planrs",
   "short_name": "planrs",
   "description": "Local-first collaborative workspace for notes, tables, canvases, and maps.",
+  "lang": "en",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f5f5f2",
-  "theme_color": "#f5f5f2",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/icon-192.png",

@@ -357,6 +357,44 @@ export function resolveThemeColor(
   return resolveColor(tokens, defaults, name, 0)
 }
 
+export function resolveOpaqueThemeColorHex(
+  tokens: Record<string, string>,
+  scheme: ThemeScheme,
+  preferredKeys: readonly string[],
+  backdropKeys: readonly string[],
+  fallbackHex: string,
+): string {
+  const defaults =
+    scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
+  let candidate: Rgba | null = null
+  for (const key of preferredKeys) {
+    if (!(key in tokens)) continue
+    const resolved = resolveColor(tokens, defaults, key, 0)
+    if (resolved) {
+      candidate = resolved
+      break
+    }
+  }
+  if (!candidate) return fallbackHex
+  if (candidate.a >= 0.999) return rgbaToHex(candidate)
+
+  const fallbackRgba: Rgba =
+    parseRgba(fallbackHex) ??
+    (scheme === 'dark'
+      ? { r: 37 / 255, g: 37 / 255, b: 37 / 255, a: 1 }
+      : { r: 1, g: 1, b: 1, a: 1 })
+  let backdrop: Rgba = fallbackRgba
+  for (const key of backdropKeys) {
+    const resolved = resolveColor(tokens, defaults, key, 0)
+    if (resolved) {
+      backdrop =
+        resolved.a >= 0.999 ? resolved : compositeOver(resolved, fallbackRgba)
+      break
+    }
+  }
+  return rgbaToHex(compositeOver(candidate, backdrop))
+}
+
 export function resolveStaticColorMixTokens(
   tokens: Record<string, string>,
   scheme: ThemeScheme,

@@ -2,6 +2,7 @@ import {
   contrastRatio,
   parseRgba,
   pickReadableForeground,
+  resolveOpaqueThemeColorHex,
   type Rgba,
 } from './contrast'
 import {
@@ -16,13 +17,16 @@ import {
 export interface CompiledTheme {
   css: string
   themeColor: string
+  shellThemeColor: string
   effectiveScheme: ThemeScheme
   rootTokens: Record<string, string>
   canvasTokens: Record<string, string>
 }
 
-export const DEFAULT_LIGHT_THEME_COLOR = '#f5f5f2'
-export const DEFAULT_DARK_THEME_COLOR = '#171717'
+export const DEFAULT_LIGHT_THEME_COLOR = '#ffffff'
+export const DEFAULT_DARK_THEME_COLOR = '#252525'
+export const DEFAULT_LIGHT_SHELL_THEME_COLOR = '#f5f5f2'
+export const DEFAULT_DARK_SHELL_THEME_COLOR = '#171717'
 const LIGHT_CONSTRAINING_BG: Rgba = {
   r: 245 / 255,
   g: 245 / 255,
@@ -143,6 +147,7 @@ export function resolveThemeTokens(
   rootTokens: Record<string, string>
   canvasTokens: Record<string, string>
   themeColor: string
+  shellThemeColor: string
 } {
   const merged: Record<string, string> = {}
 
@@ -234,19 +239,45 @@ export function resolveThemeTokens(
     }
   }
 
-  const candidateColor =
-    rootTokens['--topbar-bg-opaque'] ??
-    rootTokens['--bg'] ??
-    rootTokens['--page'] ??
-    null
-  const themeColor =
-    candidateColor && /^#[0-9a-f]{3,8}$|^rgba?\(/i.test(candidateColor)
-      ? candidateColor
-      : scheme === 'dark'
-        ? DEFAULT_DARK_THEME_COLOR
-        : DEFAULT_LIGHT_THEME_COLOR
+  const defaultWorkspaceHex =
+    scheme === 'dark' ? DEFAULT_DARK_THEME_COLOR : DEFAULT_LIGHT_THEME_COLOR
+  const defaultShellHex =
+    scheme === 'dark'
+      ? DEFAULT_DARK_SHELL_THEME_COLOR
+      : DEFAULT_LIGHT_SHELL_THEME_COLOR
+  const workspaceKeys = optionsOnly
+    ? [
+        '--topbar-bg-opaque',
+        '--topbar-bg',
+        '--page',
+        '--main-bg-opaque',
+        '--main-bg',
+      ]
+    : [
+        '--topbar-bg-opaque',
+        '--topbar-bg',
+        '--page',
+        '--main-bg-opaque',
+        '--main-bg',
+        '--shell-bg',
+        '--bg',
+      ]
+  const themeColor = resolveOpaqueThemeColorHex(
+    rootTokens,
+    scheme,
+    workspaceKeys,
+    ['--main-bg-opaque', '--page', '--shell-bg', '--bg'],
+    defaultWorkspaceHex,
+  )
+  const shellThemeColor = resolveOpaqueThemeColorHex(
+    rootTokens,
+    scheme,
+    ['--shell-bg', '--bg'],
+    ['--bg'],
+    defaultShellHex,
+  )
 
-  return { rootTokens, canvasTokens, themeColor }
+  return { rootTokens, canvasTokens, themeColor, shellThemeColor }
 }
 
 export function compileThemeCss(
@@ -258,12 +289,8 @@ export function compileThemeCss(
   const effectiveScheme = resolveEffectiveScheme(manifest, userResolvedScheme)
   const optionsOnly =
     compileOptions.optionsOnly ?? manifest.id === 'builtin.default'
-  const { rootTokens, canvasTokens, themeColor } = resolveThemeTokens(
-    manifest,
-    effectiveScheme,
-    optionValues,
-    optionsOnly,
-  )
+  const { rootTokens, canvasTokens, themeColor, shellThemeColor } =
+    resolveThemeTokens(manifest, effectiveScheme, optionValues, optionsOnly)
 
   const formatCssValue = (key: string, value: string): string => {
     if (key === '--shell-bg-image' && value !== 'none') {
@@ -337,6 +364,7 @@ export function compileThemeCss(
   return {
     css,
     themeColor,
+    shellThemeColor,
     effectiveScheme,
     rootTokens,
     canvasTokens,

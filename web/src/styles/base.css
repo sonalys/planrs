@@ -103,13 +103,14 @@ body.image-drop-previewing .prosemirror-dropcursor-inline {
 html,
 body {
   height: 100%;
+  background: var(--shell-bg);
+  overscroll-behavior: none;
 }
 
 body {
   margin: 0;
   font: var(--text-body) / 1.5 var(--sans);
   color: var(--text);
-  background: var(--shell-bg);
 }
 
 h1,

@@ -10,27 +10,63 @@ interface PwaNavigator {
   clearAppBadge?: () => Promise<void>
 }
 
+export type ManualInstallPlatform = 'firefox-android' | 'ios' | null
+
 class PwaState {
   installed = $state(false)
   canInstall = $state(false)
   installing = $state(false)
   storagePersisted = $state<boolean | null>(null)
+  manualInstallPlatform = $state<ManualInstallPlatform>(null)
 }
 
 export const pwaState = new PwaState()
 
-const STANDALONE_QUERY = '(display-mode: standalone)'
+const STANDALONE_QUERIES = [
+  '(display-mode: standalone)',
+  '(display-mode: minimal-ui)',
+  '(display-mode: fullscreen)',
+] as const
 
 let deferredPrompt: BeforeInstallPromptEvent | null = null
 let persistenceRequested = false
+let persistenceRequestedByGesture = false
 let lastAppliedBadgeCount: number | null = null
+
+function isFirefoxBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  return /Firefox\/|FxiOS\//i.test(ua)
+}
+
+function detectManualInstallPlatform(): ManualInstallPlatform {
+  if (typeof navigator === 'undefined') return null
+  const ua = navigator.userAgent || ''
+  if (/Android/i.test(ua) && /Firefox\//i.test(ua)) {
+    return 'firefox-android'
+  }
+  const isClassicIos = /iPhone|iPad|iPod/i.test(ua)
+  const isIpadOs =
+    navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1
+  if (isClassicIos || isIpadOs) {
+    return 'ios'
+  }
+  return null
+}
+
+function syncManualInstallHint(): void {
+  pwaState.manualInstallPlatform =
+    pwaState.installed || pwaState.canInstall
+      ? null
+      : detectManualInstallPlatform()
+}
 
 function isStandaloneDisplay(): boolean {
   if (typeof window === 'undefined') return false
   const nav = navigator as PwaNavigator
   if (nav.standalone === true) return true
   if (typeof window.matchMedia === 'function') {
-    return window.matchMedia(STANDALONE_QUERY).matches
+    return STANDALONE_QUERIES.some((query) => window.matchMedia(query).matches)
   }
   return false
 }
@@ -43,11 +79,12 @@ export function startPwaWatcher(): () => void {
     deferredPrompt = null
     pwaState.canInstall = false
   }
+  syncManualInstallHint()
 
-  const mediaQuery =
+  const mediaQueries =
     typeof window.matchMedia === 'function'
-      ? window.matchMedia(STANDALONE_QUERY)
-      : null
+      ? STANDALONE_QUERIES.map((query) => window.matchMedia(query))
+      : []
 
   const onDisplayModeChange = (event: MediaQueryListEvent) => {
     const standalone = event.matches || isStandaloneDisplay()
@@ -56,6 +93,7 @@ export function startPwaWatcher(): () => void {
       deferredPrompt = null
       pwaState.canInstall = false
     }
+    syncManualInstallHint()
   }
 
   const onBeforeInstallPrompt = (event: Event) => {
@@ -65,10 +103,12 @@ export function startPwaWatcher(): () => void {
     if (isStandaloneDisplay()) {
       deferredPrompt = null
       pwaState.canInstall = false
+      syncManualInstallHint()
       return
     }
     deferredPrompt = installEvent
     pwaState.canInstall = true
+    syncManualInstallHint()
   }
 
   const onAppInstalled = () => {
@@ -76,14 +116,19 @@ export function startPwaWatcher(): () => void {
     pwaState.canInstall = false
     pwaState.installing = false
     pwaState.installed = true
+    syncManualInstallHint()
   }
 
-  mediaQuery?.addEventListener('change', onDisplayModeChange)
+  for (const mq of mediaQueries) {
+    mq.addEventListener('change', onDisplayModeChange)
+  }
   window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt)
   window.addEventListener('appinstalled', onAppInstalled)
 
   return () => {
-    mediaQuery?.removeEventListener('change', onDisplayModeChange)
+    for (const mq of mediaQueries) {
+      mq.removeEventListener('change', onDisplayModeChange)
+    }
     window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt)
     window.removeEventListener('appinstalled', onAppInstalled)
   }
@@ -103,8 +148,10 @@ export async function promptInstall(): Promise<
     pwaState.canInstall = false
     if (choice.outcome === 'accepted') {
       pwaState.installed = true
+      syncManualInstallHint()
       return 'accepted'
     }
+    syncManualInstallHint()
     return 'dismissed'
   } catch {
     deferredPrompt = null
@@ -128,15 +175,22 @@ export async function refreshStoragePersistence(): Promise<boolean | null> {
   }
 }
 
-export async function requestPersistentStorage(): Promise<boolean | null> {
+export async function requestPersistentStorage(options?: {
+  userGesture?: boolean
+}): Promise<boolean | null> {
   if (typeof navigator === 'undefined') return null
   const storage = navigator.storage
   if (!storage) return null
   const already = await refreshStoragePersistence()
   if (already === true) return true
-  if (persistenceRequested) return pwaState.storagePersisted
+  const userGesture = options?.userGesture === true
+  if (!userGesture && isFirefoxBrowser()) return already
+  if (userGesture ? persistenceRequestedByGesture : persistenceRequested) {
+    return pwaState.storagePersisted
+  }
   if (typeof storage.persist !== 'function') return already
   persistenceRequested = true
+  if (userGesture) persistenceRequestedByGesture = true
   try {
     const granted = await storage.persist()
     pwaState.storagePersisted = granted
@@ -170,9 +224,11 @@ export function syncAppBadge(unreadCount: number): void {
 export function resetPwaStateForTests(): void {
   deferredPrompt = null
   persistenceRequested = false
+  persistenceRequestedByGesture = false
   lastAppliedBadgeCount = null
   pwaState.installed = false
   pwaState.canInstall = false
   pwaState.installing = false
   pwaState.storagePersisted = null
+  pwaState.manualInstallPlatform = null
 }

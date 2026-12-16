@@ -1,4 +1,9 @@
 @media (max-width: 860px) {
+  html:has(.app-shell:not(.auth-mode):not(.booting-shell)),
+  body:has(.app-shell:not(.auth-mode):not(.booting-shell)) {
+    background: var(--main-bg-opaque);
+  }
+
   .app-shell,
   .app-shell.toc-open {
     --toc-width: 0px;
@@ -10,6 +15,38 @@
     --topbar-margin: 0px;
     --topbar-radius: 0px;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell:not(.auth-mode):not(.booting-shell) {
+    padding-top: 0;
+  }
+
+  .app-shell:not(.auth-mode):not(.booting-shell) > .topbar {
+    height: calc(44px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .app-shell:not(.auth-mode):not(.booting-shell) > .main {
+    padding-top: calc(
+      44px + var(--topbar-margin) + env(safe-area-inset-top, 0px)
+    );
+    scroll-padding-top: calc(
+      52px + var(--topbar-margin) + env(safe-area-inset-top, 0px)
+    );
+  }
+
+  .app-shell:not(.auth-mode):not(.booting-shell) > .main-scrollbar-proxy {
+    margin-top: calc(
+      var(--shell-padding) +
+      min(1px, var(--shell-padding)) +
+      var(--topbar-margin) +
+      44px +
+      env(safe-area-inset-top, 0px)
+    );
+  }
+
+  .page-reorder-bar {
+    top: calc(52px + env(safe-area-inset-top, 0px));
   }
 
   .app-shell > .main-backdrop,
@@ -47,21 +84,12 @@
     visibility: visible;
   }
 
-  .workspace-brand {
-    padding-right: 38px;
-  }
-
   .sidebar-resizer {
     display: none;
   }
 
-  .icon-button.mobile-sidebar-toggle,
-  .sidebar-mobile-close {
+  .icon-button.mobile-sidebar-toggle {
     display: grid;
-  }
-
-  .sidebar-mobile-close {
-    top: calc(10px + env(safe-area-inset-top, 0px));
   }
 
   .page-list-menu {
@@ -128,7 +156,7 @@
 
   .topbar {
     gap: 8px;
-    padding: 0 8px;
+    padding-inline: 8px;
   }
 
   .topbar-search-label,
@@ -161,7 +189,7 @@
 @media (pointer: coarse) {
   .topbar {
     gap: 4px;
-    padding: 0 max(6px, calc(var(--main-radius) / 2));
+    padding-inline: max(6px, calc(var(--main-radius) / 2));
     border-bottom: 0;
   }
 
@@ -192,13 +220,6 @@
     height: 40px;
   }
 
-  .sidebar-mobile-close {
-    top: calc(4px + env(safe-area-inset-top, 0px));
-    right: 4px;
-    width: 44px;
-    height: 44px;
-  }
-
   .folder-view-emoji::after,
   .page-title-emoji-trigger::after {
     content: "";
@@ -213,7 +234,7 @@
 
 @media (max-width: 560px) and (pointer: coarse) {
   .topbar {
-    padding: 0 4px;
+    padding-inline: 4px;
   }
 
   .topbar-search-trigger {

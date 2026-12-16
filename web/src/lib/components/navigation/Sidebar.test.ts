@@ -594,6 +594,7 @@ describe('Sidebar keyboard', () => {
 
     await userEvent.keyboard('{Control>}[[{/Control}')
     await waitFor(() => expect(sidebar).toHaveClass('mobile-open'))
+    expect(container.querySelector('.sidebar-mobile-close')).toBeNull()
     expect(document.activeElement).toBe(
       screen.getByRole('button', { name: 'Beta' }),
     )

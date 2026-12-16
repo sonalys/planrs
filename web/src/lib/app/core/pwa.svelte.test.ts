@@ -25,6 +25,10 @@ const originalStandalone = Object.getOwnPropertyDescriptor(
   navigator,
   'standalone',
 )
+const originalUserAgent = Object.getOwnPropertyDescriptor(
+  navigator,
+  'userAgent',
+)
 
 function mockMatchMedia(matches: boolean) {
   const listeners = new Set<(event: MediaQueryListEvent) => void>()
@@ -81,6 +85,11 @@ afterEach(() => {
     Object.defineProperty(navigator, 'standalone', originalStandalone)
   } else {
     Reflect.deleteProperty(navigator, 'standalone')
+  }
+  if (originalUserAgent) {
+    Object.defineProperty(navigator, 'userAgent', originalUserAgent)
+  } else {
+    Reflect.deleteProperty(navigator, 'userAgent')
   }
   resetPwaStateForTests()
 })
@@ -181,5 +190,35 @@ describe('pwa helpers', () => {
 
     syncAppBadge(0)
     expect(clearAppBadge).toHaveBeenCalledTimes(2)
+  })
+
+  it('detects Firefox Android manual install guidance and gates persistent storage on user gesture', async () => {
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value:
+        'Mozilla/5.0 (Android 15; Mobile; rv:136.0) Gecko/136.0 Firefox/136.0',
+    })
+    const mm = mockMatchMedia(false)
+    stopWatcher = startPwaWatcher()
+    expect(pwaState.installed).toBe(false)
+    expect(pwaState.manualInstallPlatform).toBe('firefox-android')
+
+    const persisted = vi.fn(async () => false)
+    const persist = vi.fn(async () => true)
+    Object.defineProperty(navigator, 'storage', {
+      configurable: true,
+      value: { persisted, persist },
+    })
+
+    expect(await requestPersistentStorage()).toBe(false)
+    expect(persist).not.toHaveBeenCalled()
+
+    expect(await requestPersistentStorage({ userGesture: true })).toBe(true)
+    expect(persist).toHaveBeenCalledOnce()
+    expect(pwaState.storagePersisted).toBe(true)
+
+    mm.emit(true)
+    expect(pwaState.installed).toBe(true)
+    expect(pwaState.manualInstallPlatform).toBeNull()
   })
 })

@@ -641,8 +641,13 @@ self.addEventListener('notificationclick', (event) => {
             typeof client.url === 'string' &&
             new URL(client.url).origin === self.location.origin
           ) {
+            let focused = true
             if (typeof client.focus === 'function') {
-              await client.focus()
+              try {
+                await client.focus()
+              } catch {
+                focused = false
+              }
             }
             if (typeof client.postMessage === 'function') {
               client.postMessage({
@@ -652,7 +657,7 @@ self.addEventListener('notificationclick', (event) => {
                 tag: notificationTag,
               })
             }
-            return
+            if (focused) return
           }
         }
         if (typeof self.clients.openWindow === 'function') {
@@ -904,20 +909,37 @@ function urlBase64ToUint8Array(base64String) {
 self.addEventListener('pushsubscriptionchange', (event) => {
   event.waitUntil(
     (async () => {
-      const vapidKey = await readPushMeta(VAPID_KEY)
-      if (
-        typeof vapidKey !== 'string' ||
-        !vapidKey ||
-        typeof self.registration?.pushManager?.subscribe !== 'function'
-      ) {
-        return
-      }
       try {
-        const nextSub = await self.registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidKey),
-        })
-        const json = nextSub.toJSON()
+        let nextSub = event.newSubscription ?? null
+        if (!nextSub) {
+          const vapidKey = await readPushMeta(VAPID_KEY)
+          if (
+            typeof vapidKey !== 'string' ||
+            !vapidKey ||
+            typeof self.registration?.pushManager?.subscribe !== 'function'
+          ) {
+            return
+          }
+          nextSub = await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(vapidKey),
+          })
+        }
+        const json =
+          typeof nextSub?.toJSON === 'function' ? nextSub.toJSON() : null
+        const oldEndpoint = event.oldSubscription?.endpoint
+        if (
+          typeof oldEndpoint === 'string' &&
+          oldEndpoint &&
+          oldEndpoint !== json?.endpoint
+        ) {
+          await fetch('/api/push/subscriptions', {
+            method: 'DELETE',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ endpoint: oldEndpoint }),
+          }).catch(() => {})
+        }
         if (json?.endpoint && json.keys?.p256dh && json.keys?.auth) {
           await fetch('/api/push/subscriptions', {
             method: 'POST',

@@ -582,12 +582,42 @@ mod tests {
         VerifyPublicKey::new(&ECDSA_P256_SHA256_FIXED, &pub_bytes)
             .verify(signing_input.as_bytes(), &sig)
             .unwrap();
+
+        let mozilla_endpoint =
+            Url::parse("https://updates.push.services.mozilla.com/wpush/v2/firefox-sub").unwrap();
+        let mozilla_header = build_vapid_authorization(
+            &vapid,
+            DEFAULT_VAPID_SUBJECT,
+            &mozilla_endpoint,
+            1_700_000_000,
+        )
+        .unwrap();
+        let mozilla_jwt = mozilla_header
+            .strip_prefix("vapid t=")
+            .unwrap()
+            .split_once(", k=")
+            .unwrap()
+            .0;
+        let mozilla_claims: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(mozilla_jwt.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            mozilla_claims["aud"],
+            "https://updates.push.services.mozilla.com"
+        );
     }
 
     #[test]
     fn rejects_non_https_and_private_push_endpoints() {
         assert!(validate_push_endpoint("https://fcm.googleapis.com/fcm/send/abc").is_ok());
         assert!(validate_push_endpoint("https://web.push.apple.com/abc").is_ok());
+        assert!(
+            validate_push_endpoint("https://updates.push.services.mozilla.com/wpush/v2/abc")
+                .is_ok()
+        );
         for bad in [
             "http://fcm.googleapis.com/fcm/send/abc",
             "https://localhost/push",
