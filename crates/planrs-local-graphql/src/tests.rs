@@ -2398,3 +2398,128 @@ fn search_trigram_threshold_avoids_union_false_positives_on_multi_token_queries(
         Some(search_index::CandidateKind::Full)
     );
 }
+
+#[test]
+fn search_fuzzy_and_marker_queries_preserve_full_recall_and_precision() {
+    let mut gql = LocalGraphql::new();
+    let alice = planrs_api::UserId::parse("0194b1a0-0000-7000-8000-00000000aa01").unwrap();
+    let alice_id = alice.to_string();
+    let alice_marker = planrs_api::format_user_search_marker(alice);
+    {
+        let mut db = gql.database.lock().unwrap();
+        db.replace_users(vec![DirectoryUserInput {
+            id: alice_id,
+            username: "alice".to_string(),
+            groups: vec!["member".to_string()],
+            first_name: Some("Alice".to_string()),
+            last_name: Some("Ng".to_string()),
+            avatar_url: None,
+        }]);
+        db.replace_groups(vec![GroupSummaryInput {
+            name: "member".to_string(),
+            builtin: true,
+        }]);
+    }
+
+    let alpha_id = "0194b1a0-0000-7000-8000-000000000001";
+    let beta_id = "0194b1a0-0000-7000-8000-000000000002";
+    let gamma_id = "0194b1a0-0000-7000-8000-000000000003";
+    gql.execute(
+        "mutation($docs: [DocumentInput!]!) { replaceDocuments(documents: $docs) }",
+        &json!({
+            "docs": [
+                {
+                    "id": alpha_id,
+                    "createdAt": "2026-12-01T00:00:00Z",
+                    "updatedAt": "2026-12-01T00:00:00Z",
+                    "deletedAt": null,
+                    "properties": json!({ "content_type": "page", "folder": "root", "title": "Alpha" }).to_string()
+                },
+                {
+                    "id": beta_id,
+                    "createdAt": "2026-12-01T00:00:01Z",
+                    "updatedAt": "2026-12-01T00:00:01Z",
+                    "deletedAt": null,
+                    "properties": json!({ "content_type": "page", "folder": "root", "title": "Beta" }).to_string()
+                }
+            ]
+        })
+        .to_string(),
+        None,
+    );
+
+    let search_titles = |gql: &mut LocalGraphql, q: &str| -> Vec<String> {
+        let res: serde_json::Value = serde_json::from_str(&gql.execute(
+            "query($q: String!) { searchDocuments(query: $q) { document { title } } }",
+            &json!({ "q": q }).to_string(),
+            None,
+        ))
+        .unwrap();
+        res["data"]["searchDocuments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["document"]["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let cases: [(&str, &str, &str, &[&str]); 6] = [
+        ("baler", "table", "tbale", &["Beta", "Alpha"]),
+        ("waxless", "table", "taxle", &["Beta", "Alpha"]),
+        ("suncoat", "sync", "sunc", &["Alpha", "Beta"]),
+        ("cat", "cot", "cat", &["Alpha", "Beta"]),
+        ("sync baler", "sync table", "sync tbale", &["Beta", "Alpha"]),
+        (
+            "balers",
+            &format!("table {alice_marker}"),
+            "tbale @alice",
+            &["Beta"],
+        ),
+    ];
+
+    for (alpha_body, beta_body, query, expected) in cases {
+        gql.replace_document_search_chunks(
+            alpha_id,
+            "Alpha",
+            &BTreeMap::from([("body".to_string(), alpha_body.to_string())]),
+            true,
+        )
+        .unwrap();
+        gql.replace_document_search_chunks(
+            beta_id,
+            "Beta",
+            &BTreeMap::from([("body".to_string(), beta_body.to_string())]),
+            true,
+        )
+        .unwrap();
+        let got = search_titles(&mut gql, query);
+        let expected_vec: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(got, expected_vec, "query={query}");
+    }
+
+    gql.upsert_document(DocumentInput {
+        id: gamma_id.to_string(),
+        created_at: "2026-12-01T00:00:02Z".to_string(),
+        updated_at: "2026-12-01T00:00:02Z".to_string(),
+        deleted_at: None,
+        deleted_by: None,
+        properties: json!({
+            "content_type": "page",
+            "folder": "root",
+            "title": "Sync Eng"
+        })
+        .to_string(),
+    })
+    .unwrap();
+    gql.replace_document_search_chunks(
+        gamma_id,
+        "Sync Eng",
+        &BTreeMap::from([("body".to_string(), "notes".to_string())]),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        search_titles(&mut gql, "syg notes"),
+        vec!["Sync Eng".to_string()]
+    );
+}

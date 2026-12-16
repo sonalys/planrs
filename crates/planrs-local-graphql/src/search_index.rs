@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use planrs_api::ParsedSearchQuery;
-use planrs_api::search::{extract_packed_trigrams, pack_trigram, push_packed_trigrams};
+use planrs_api::search::{
+    WordTokenMatcher, collect_normalized_search_words, extract_packed_trigrams,
+};
 
 #[derive(Default)]
 struct FxHasher {
@@ -51,28 +53,71 @@ impl Hasher for FxHasher {
 }
 
 type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
-type PostingPair<'a> = (Option<&'a [u32]>, Option<&'a [u32]>);
 
-struct HitScratch {
-    scores: Vec<u8>,
-    touched: Vec<u32>,
+struct VocabEntry {
+    word: String,
+    trigrams: Vec<u64>,
+    title_docs: Vec<u32>,
+    body_docs: Vec<u32>,
 }
 
-impl HitScratch {
-    fn new(len: usize) -> Self {
+struct QueryScratch {
+    word_stamp: Vec<u32>,
+    title_stamp: Vec<u32>,
+    epoch: u32,
+    matcher: WordTokenMatcher,
+}
+
+impl QueryScratch {
+    fn new(vocab_len: usize, docs_len: usize) -> Self {
         Self {
-            scores: vec![0u8; len],
-            touched: Vec::new(),
+            word_stamp: vec![0u32; vocab_len],
+            title_stamp: vec![0u32; docs_len],
+            epoch: 0,
+            matcher: WordTokenMatcher::default(),
         }
+    }
+
+    fn next_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.word_stamp.fill(0);
+            self.title_stamp.fill(0);
+            self.epoch = 1;
+        }
+    }
+
+    fn mark_word(&mut self, wid: u32) -> bool {
+        let Some(cell) = self.word_stamp.get_mut(wid as usize) else {
+            return false;
+        };
+        if *cell == self.epoch {
+            return false;
+        }
+        *cell = self.epoch;
+        true
+    }
+
+    fn mark_title(&mut self, slot: u32) -> bool {
+        let Some(cell) = self.title_stamp.get_mut(slot as usize) else {
+            return false;
+        };
+        if *cell == self.epoch {
+            return false;
+        }
+        *cell = self.epoch;
+        true
     }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct IndexedSearchEntry {
     pub(crate) title_text: String,
+    title_lower: String,
     pub(crate) offline_available: bool,
-    title_trigrams: Vec<u64>,
-    body_trigrams: Vec<u64>,
+    title_words: Vec<u32>,
+    body_words: Vec<u32>,
+    markers: Vec<String>,
     chunks: BTreeMap<String, String>,
 }
 
@@ -105,6 +150,7 @@ pub(crate) enum CandidateKind {
 
 pub(crate) struct SearchCandidates {
     all_docs: bool,
+    all_title_fallback: bool,
     full: HashSet<u32>,
     title_only: HashSet<u32>,
 }
@@ -113,7 +159,7 @@ impl SearchCandidates {
     pub(crate) fn classify(&self, slot: u32) -> Option<CandidateKind> {
         if self.all_docs || self.full.contains(&slot) {
             Some(CandidateKind::Full)
-        } else if self.title_only.contains(&slot) {
+        } else if self.all_title_fallback || self.title_only.contains(&slot) {
             Some(CandidateKind::TitleOnly)
         } else {
             None
@@ -126,8 +172,11 @@ pub(crate) struct LocalSearchIndex {
     id_to_slot: HashMap<String, u32>,
     entries: Vec<Option<IndexedSearchEntry>>,
     free_slots: Vec<u32>,
-    title_postings: FxMap<u64, Vec<u32>>,
-    body_postings: FxMap<u64, Vec<u32>>,
+    word_to_id: FxMap<String, u32>,
+    vocab: Vec<Option<VocabEntry>>,
+    free_words: Vec<u32>,
+    trigram_to_words: FxMap<u64, Vec<u32>>,
+    marker_postings: FxMap<String, Vec<u32>>,
     loaded: bool,
 }
 
@@ -186,6 +235,135 @@ impl LocalSearchIndex {
         }
     }
 
+    fn intern_word(&mut self, word: String) -> u32 {
+        if let Some(&wid) = self.word_to_id.get(&word) {
+            return wid;
+        }
+        let wid = if let Some(wid) = self.free_words.pop() {
+            wid
+        } else {
+            let wid = u32::try_from(self.vocab.len()).unwrap_or(u32::MAX);
+            self.vocab.push(None);
+            wid
+        };
+        let trigrams = extract_packed_trigrams(&word);
+        for &tri in &trigrams {
+            insert_posting(&mut self.trigram_to_words, tri, wid);
+        }
+        self.word_to_id.insert(word.clone(), wid);
+        self.vocab[wid as usize] = Some(VocabEntry {
+            word,
+            trigrams,
+            title_docs: Vec::new(),
+            body_docs: Vec::new(),
+        });
+        wid
+    }
+
+    fn attach_word_doc(&mut self, wid: u32, slot: u32, is_title: bool) {
+        if let Some(entry) = self.vocab.get_mut(wid as usize).and_then(Option::as_mut) {
+            let docs = if is_title {
+                &mut entry.title_docs
+            } else {
+                &mut entry.body_docs
+            };
+            insert_sorted(docs, slot);
+        }
+    }
+
+    fn detach_word_doc(&mut self, wid: u32, slot: u32, is_title: bool) {
+        let should_evict =
+            if let Some(entry) = self.vocab.get_mut(wid as usize).and_then(Option::as_mut) {
+                let docs = if is_title {
+                    &mut entry.title_docs
+                } else {
+                    &mut entry.body_docs
+                };
+                remove_sorted(docs, slot);
+                entry.title_docs.is_empty() && entry.body_docs.is_empty()
+            } else {
+                false
+            };
+        if should_evict && let Some(removed) = self.vocab[wid as usize].take() {
+            self.word_to_id.remove(&removed.word);
+            for tri in removed.trigrams {
+                remove_posting(&mut self.trigram_to_words, tri, wid);
+            }
+            self.free_words.push(wid);
+        }
+    }
+
+    fn intern_sorted_words(&mut self, raw_words: Vec<String>) -> Vec<u32> {
+        let mut raw = raw_words;
+        raw.sort_unstable();
+        raw.dedup();
+        let mut ids = Vec::with_capacity(raw.len());
+        for word in raw {
+            ids.push(self.intern_word(word));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn diff_word_postings(&mut self, prev: &[u32], next: &[u32], slot: u32, is_title: bool) {
+        let mut i = 0usize;
+        let mut j = 0usize;
+        while i < prev.len() && j < next.len() {
+            match prev[i].cmp(&next[j]) {
+                std::cmp::Ordering::Less => {
+                    self.detach_word_doc(prev[i], slot, is_title);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    self.attach_word_doc(next[j], slot, is_title);
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        while i < prev.len() {
+            self.detach_word_doc(prev[i], slot, is_title);
+            i += 1;
+        }
+        while j < next.len() {
+            self.attach_word_doc(next[j], slot, is_title);
+            j += 1;
+        }
+    }
+
+    fn diff_marker_postings(&mut self, prev: &[String], next: &[String], slot: u32) {
+        let mut i = 0usize;
+        let mut j = 0usize;
+        while i < prev.len() && j < next.len() {
+            match prev[i].cmp(&next[j]) {
+                std::cmp::Ordering::Less => {
+                    remove_marker_posting(&mut self.marker_postings, &prev[i], slot);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    insert_marker_posting(&mut self.marker_postings, &next[j], slot);
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        while i < prev.len() {
+            remove_marker_posting(&mut self.marker_postings, &prev[i], slot);
+            i += 1;
+        }
+        while j < next.len() {
+            insert_marker_posting(&mut self.marker_postings, &next[j], slot);
+            j += 1;
+        }
+    }
+
     pub(crate) fn replace_doc(
         &mut self,
         doc_id: String,
@@ -195,29 +373,37 @@ impl LocalSearchIndex {
     ) {
         self.remove(&doc_id);
         let slot = self.allocate_slot(doc_id);
-        let title_trigrams = extract_packed_trigrams(&title_text);
-        for &tri in &title_trigrams {
-            insert_posting(&mut self.title_postings, tri, slot);
+        let (title_lower, title_raw_words) = extract_title_words(&title_text);
+        let title_words = self.intern_sorted_words(title_raw_words);
+        for &wid in &title_words {
+            self.attach_word_doc(wid, slot, true);
         }
         let mut stored_chunks = BTreeMap::new();
-        let mut body_trigrams = Vec::new();
+        let mut body_raw_words = Vec::new();
+        let mut markers = Vec::new();
         for (chunk_key, chunk_text) in chunks {
             if chunk_text.is_empty() {
                 continue;
             }
-            push_packed_trigrams(chunk_text, &mut body_trigrams);
+            collect_normalized_search_words(chunk_text, &mut body_raw_words, &mut markers);
             stored_chunks.insert(chunk_key.clone(), chunk_text.clone());
         }
-        body_trigrams.sort_unstable();
-        body_trigrams.dedup();
-        for &tri in &body_trigrams {
-            insert_posting(&mut self.body_postings, tri, slot);
+        let body_words = self.intern_sorted_words(body_raw_words);
+        for &wid in &body_words {
+            self.attach_word_doc(wid, slot, false);
+        }
+        markers.sort_unstable();
+        markers.dedup();
+        for marker in &markers {
+            insert_marker_posting(&mut self.marker_postings, marker, slot);
         }
         self.entries[slot as usize] = Some(IndexedSearchEntry {
             title_text,
+            title_lower,
             offline_available,
-            title_trigrams,
-            body_trigrams,
+            title_words,
+            body_words,
+            markers,
             chunks: stored_chunks,
         });
     }
@@ -246,19 +432,14 @@ impl LocalSearchIndex {
             return;
         };
 
-        let mut old_title: Option<Vec<u64>> = None;
-        let mut new_title: Option<Vec<u64>> = None;
-        let mut old_body: Option<Vec<u64>> = None;
-        let mut new_body: Option<Vec<u64>> = None;
+        let mut next_title_raw: Option<(String, Vec<String>)> = None;
+        let mut next_body_raw: Option<(Vec<String>, Vec<String>)> = None;
 
         if let Some(entry) = self.entries[slot as usize].as_mut() {
             entry.offline_available = offline_available;
             if entry.title_text != title_text {
                 title_text.clone_into(&mut entry.title_text);
-                let next_title = extract_packed_trigrams(title_text);
-                let prev_title = std::mem::replace(&mut entry.title_trigrams, next_title.clone());
-                old_title = Some(prev_title);
-                new_title = Some(next_title);
+                next_title_raw = Some(extract_title_words(title_text));
             }
             let mut chunks_changed = false;
             for key in deletes {
@@ -284,23 +465,40 @@ impl LocalSearchIndex {
                 chunks_changed = true;
             }
             if chunks_changed {
-                let mut next_body = Vec::new();
+                let mut words = Vec::new();
+                let mut markers = Vec::new();
                 for chunk_text in entry.chunks.values() {
-                    push_packed_trigrams(chunk_text, &mut next_body);
+                    collect_normalized_search_words(chunk_text, &mut words, &mut markers);
                 }
-                next_body.sort_unstable();
-                next_body.dedup();
-                let prev_body = std::mem::replace(&mut entry.body_trigrams, next_body.clone());
-                old_body = Some(prev_body);
-                new_body = Some(next_body);
+                markers.sort_unstable();
+                markers.dedup();
+                next_body_raw = Some((words, markers));
             }
         }
 
-        if let (Some(prev), Some(next)) = (old_title, new_title) {
-            diff_postings(&mut self.title_postings, &prev, &next, slot);
+        if let Some((title_lower, title_raw)) = next_title_raw {
+            let next_title = self.intern_sorted_words(title_raw);
+            let prev_title = if let Some(entry) = self.entries[slot as usize].as_mut() {
+                entry.title_lower = title_lower;
+                std::mem::replace(&mut entry.title_words, next_title.clone())
+            } else {
+                Vec::new()
+            };
+            self.diff_word_postings(&prev_title, &next_title, slot, true);
         }
-        if let (Some(prev), Some(next)) = (old_body, new_body) {
-            diff_postings(&mut self.body_postings, &prev, &next, slot);
+
+        if let Some((body_raw, next_markers)) = next_body_raw {
+            let next_body = self.intern_sorted_words(body_raw);
+            let (prev_body, prev_markers) =
+                if let Some(entry) = self.entries[slot as usize].as_mut() {
+                    let prev_body = std::mem::replace(&mut entry.body_words, next_body.clone());
+                    let prev_markers = std::mem::replace(&mut entry.markers, next_markers.clone());
+                    (prev_body, prev_markers)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+            self.diff_word_postings(&prev_body, &next_body, slot, false);
+            self.diff_marker_postings(&prev_markers, &next_markers, slot);
         }
     }
 
@@ -312,11 +510,14 @@ impl LocalSearchIndex {
             self.free_slots.push(slot);
             return;
         };
-        for tri in existing.title_trigrams {
-            remove_posting(&mut self.title_postings, tri, slot);
+        for wid in existing.title_words {
+            self.detach_word_doc(wid, slot, true);
         }
-        for tri in existing.body_trigrams {
-            remove_posting(&mut self.body_postings, tri, slot);
+        for wid in existing.body_words {
+            self.detach_word_doc(wid, slot, false);
+        }
+        for marker in existing.markers {
+            remove_marker_posting(&mut self.marker_postings, &marker, slot);
         }
         self.free_slots.push(slot);
     }
@@ -325,16 +526,22 @@ impl LocalSearchIndex {
         let Some(slot) = self.slot_of(doc_id) else {
             return;
         };
-        let Some(existing) = self.entries[slot as usize].as_mut() else {
-            return;
-        };
-        if existing.title_text == title_text {
+        let needs_update = self.entries[slot as usize]
+            .as_ref()
+            .is_some_and(|existing| existing.title_text != title_text);
+        if !needs_update {
             return;
         }
-        title_text.clone_into(&mut existing.title_text);
-        let next = extract_packed_trigrams(title_text);
-        let prev = std::mem::replace(&mut existing.title_trigrams, next.clone());
-        diff_postings(&mut self.title_postings, &prev, &next, slot);
+        let (title_lower, title_raw) = extract_title_words(title_text);
+        let next = self.intern_sorted_words(title_raw);
+        let prev = if let Some(existing) = self.entries[slot as usize].as_mut() {
+            title_text.clone_into(&mut existing.title_text);
+            existing.title_lower = title_lower;
+            std::mem::replace(&mut existing.title_words, next.clone())
+        } else {
+            return;
+        };
+        self.diff_word_postings(&prev, &next, slot, true);
     }
 
     pub(crate) fn set_offline_available(&mut self, available: &HashSet<String>) {
@@ -352,74 +559,19 @@ impl LocalSearchIndex {
                 .is_some_and(|entry| entry.offline_available)
     }
 
-    fn marker_hits(&self, marker: &str, offline_only: bool) -> HashSet<u32> {
-        let payload = marker
-            .split(|ch: char| !ch.is_alphanumeric())
-            .filter(|part| !part.is_empty())
-            .max_by_key(|part| part.len())
-            .unwrap_or(marker);
-        let trigrams = extract_packed_trigrams(payload);
-        let mut lists: Vec<PostingPair<'_>> = Vec::with_capacity(trigrams.len());
-        for tri in &trigrams {
-            let body = self.body_postings.get(tri).map(Vec::as_slice);
-            let title = self.title_postings.get(tri).map(Vec::as_slice);
-            if body.is_none() && title.is_none() {
-                return HashSet::new();
-            }
-            lists.push((body, title));
-        }
-        if lists.is_empty() {
-            return HashSet::new();
-        }
-        lists.sort_unstable_by_key(|(b, t)| b.map_or(0, <[u32]>::len) + t.map_or(0, <[u32]>::len));
-        let mut hits = HashSet::new();
-        let (first_body, first_title) = lists[0];
-        for &slot in first_body
-            .into_iter()
-            .flatten()
-            .chain(first_title.into_iter().flatten())
-        {
-            if !self.slot_offline_ok(slot, offline_only) {
-                continue;
-            }
-            if lists[1..].iter().all(|(body, title)| {
-                body.is_some_and(|list| list.binary_search(&slot).is_ok())
-                    || title.is_some_and(|list| list.binary_search(&slot).is_ok())
-            }) {
-                hits.insert(slot);
-            }
-        }
-        hits
-    }
-
-    fn collect_weighted_hits(
+    fn collect_marker_hits(
         &self,
-        postings: &FxMap<u64, Vec<u32>>,
-        weighted: &[(u64, u8)],
-        min_weight: u8,
+        marker: &str,
         offline_only: bool,
-        scratch: &mut HitScratch,
+        any_body_hits: &mut HashSet<u32>,
         out: &mut HashSet<u32>,
     ) {
-        scratch.touched.clear();
-        for &(tri, weight) in weighted {
-            if let Some(list) = postings.get(&tri) {
-                for &slot in list {
-                    let idx = slot as usize;
-                    if let Some(cell) = scratch.scores.get_mut(idx) {
-                        if *cell == 0 {
-                            scratch.touched.push(slot);
-                        }
-                        *cell = cell.saturating_add(weight);
-                    }
+        if let Some(docs) = self.marker_postings.get(marker) {
+            for &slot in docs {
+                if self.slot_offline_ok(slot, offline_only) {
+                    any_body_hits.insert(slot);
+                    out.insert(slot);
                 }
-            }
-        }
-        for &slot in &scratch.touched {
-            let score = scratch.scores[slot as usize];
-            scratch.scores[slot as usize] = 0;
-            if score >= min_weight && self.slot_offline_ok(slot, offline_only) {
-                out.insert(slot);
             }
         }
     }
@@ -427,108 +579,58 @@ impl LocalSearchIndex {
     fn token_candidates(
         &self,
         token: &str,
+        all_tris: &[u64],
         alts: &[String],
-        mode: TokenMatchMode,
         offline_only: bool,
-        scratch: &mut HitScratch,
+        scratch: &mut QueryScratch,
         any_body_hits: &mut HashSet<u32>,
     ) -> HashSet<u32> {
-        let chars: Vec<char> = token.chars().collect();
-        let char_len = chars.len();
-        let all_tris = extract_packed_trigrams(token);
+        let is_alnum = token.chars().all(char::is_alphanumeric);
+        scratch.next_epoch();
         let mut token_hits: HashSet<u32> = HashSet::new();
 
-        match mode {
-            TokenMatchMode::Strict => {
-                let weighted: Vec<(u64, u8)> = all_tris
-                    .iter()
-                    .filter_map(|&tri| {
-                        let w = trigram_weight(tri);
-                        (w > 0).then_some((tri, w))
-                    })
-                    .collect();
-                let min_weight = if char_len <= 3 { 2 } else { 3 };
-                self.collect_weighted_hits(
-                    &self.title_postings,
-                    &weighted,
-                    min_weight,
-                    offline_only,
-                    scratch,
-                    &mut token_hits,
-                );
-                let mut body_hits = HashSet::new();
-                self.collect_weighted_hits(
-                    &self.body_postings,
-                    &weighted,
-                    min_weight,
-                    offline_only,
-                    scratch,
-                    &mut body_hits,
-                );
-                if char_len == 4 {
-                    for swapped in
-                        adjacent_transpositions_4([chars[0], chars[1], chars[2], chars[3]])
-                    {
-                        let swap_weighted = weighted_trigrams_4(swapped);
-                        self.collect_weighted_hits(
-                            &self.title_postings,
-                            &swap_weighted,
-                            4,
-                            offline_only,
-                            scratch,
-                            &mut token_hits,
-                        );
-                        self.collect_weighted_hits(
-                            &self.body_postings,
-                            &swap_weighted,
-                            4,
-                            offline_only,
-                            scratch,
-                            &mut body_hits,
-                        );
+        for &tri in all_tris {
+            let Some(word_ids) = self.trigram_to_words.get(&tri) else {
+                continue;
+            };
+            for &wid in word_ids {
+                if !scratch.mark_word(wid) {
+                    continue;
+                }
+                let Some(entry) = self.vocab.get(wid as usize).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if !is_alnum || scratch.matcher.matches_word(token, &entry.word) {
+                    for &slot in &entry.body_docs {
+                        if self.slot_offline_ok(slot, offline_only) {
+                            any_body_hits.insert(slot);
+                            token_hits.insert(slot);
+                        }
                     }
-                }
-                for slot in body_hits {
-                    any_body_hits.insert(slot);
-                    token_hits.insert(slot);
-                }
-            }
-            TokenMatchMode::Relaxed => {
-                let selective: Vec<(u64, u8)> = all_tris
-                    .iter()
-                    .filter_map(|&tri| {
-                        let w = trigram_weight(tri);
-                        (w > 0 || char_len < 5).then_some((tri, 1))
-                    })
-                    .collect();
-                self.collect_weighted_hits(
-                    &self.title_postings,
-                    &selective,
-                    1,
-                    offline_only,
-                    scratch,
-                    &mut token_hits,
-                );
-                let mut body_hits = HashSet::new();
-                self.collect_weighted_hits(
-                    &self.body_postings,
-                    &selective,
-                    1,
-                    offline_only,
-                    scratch,
-                    &mut body_hits,
-                );
-                for slot in body_hits {
-                    any_body_hits.insert(slot);
-                    token_hits.insert(slot);
+                    for &slot in &entry.title_docs {
+                        if self.slot_offline_ok(slot, offline_only) {
+                            token_hits.insert(slot);
+                        }
+                    }
+                } else if !entry.title_docs.is_empty() {
+                    for &slot in &entry.title_docs {
+                        if scratch.mark_title(slot)
+                            && self.slot_offline_ok(slot, offline_only)
+                            && self.entry(slot).is_some_and(|doc| {
+                                scratch
+                                    .matcher
+                                    .matches_title_subsequence(token, &doc.title_lower)
+                            })
+                        {
+                            token_hits.insert(slot);
+                        }
+                    }
                 }
             }
         }
 
         for marker in alts {
-            let hits = self.marker_hits(marker, offline_only);
-            any_body_hits.extend(hits.iter().copied());
-            token_hits.extend(hits);
+            self.collect_marker_hits(marker, offline_only, any_body_hits, &mut token_hits);
         }
         token_hits
     }
@@ -541,109 +643,49 @@ impl LocalSearchIndex {
         if query.is_empty_search() || query.has_unresolvable_tag() {
             return SearchCandidates {
                 all_docs: false,
+                all_title_fallback: false,
                 full: HashSet::new(),
                 title_only: HashSet::new(),
             };
         }
 
         let mut any_short_token = false;
-        let mut long_tokens: Vec<(usize, &str)> = Vec::new();
+        let mut scratch = QueryScratch::new(self.vocab.len(), self.entries.len());
+        let mut any_body_hits: HashSet<u32> = HashSet::new();
+        let mut intersection: Option<HashSet<u32>> = None;
+
         for (idx, token) in query.tokens.iter().enumerate() {
             if token.chars().count() < 3 {
                 any_short_token = true;
-            } else {
-                long_tokens.push((idx, token.as_str()));
+                continue;
             }
-        }
-
-        let mut scratch = HitScratch::new(self.entries.len());
-        let mut any_body_hits: HashSet<u32> = HashSet::new();
-
-        let mut strict_sets: Vec<HashSet<u32>> = Vec::with_capacity(long_tokens.len());
-        let mut intersection: Option<HashSet<u32>> = None;
-        for &(idx, token) in &long_tokens {
+            let all_tris = extract_packed_trigrams(token);
+            let is_alnum = token.chars().all(char::is_alphanumeric);
+            if !is_alnum && all_tris.is_empty() {
+                any_short_token = true;
+                continue;
+            }
             let alts = query
                 .token_marker_alts
                 .get(idx)
                 .map_or(&[][..], Vec::as_slice);
             let hits = self.token_candidates(
                 token,
+                &all_tris,
                 alts,
-                TokenMatchMode::Strict,
                 offline_only,
                 &mut scratch,
                 &mut any_body_hits,
             );
             intersection = Some(match intersection {
-                None => hits.clone(),
+                None => hits,
                 Some(mut prev) => {
                     prev.retain(|slot| hits.contains(slot));
                     prev
                 }
             });
-            strict_sets.push(hits);
-        }
-
-        if !long_tokens.is_empty() && intersection.as_ref().is_some_and(HashSet::is_empty) {
-            let mut relaxed_intersection: Option<HashSet<u32>> = None;
-            for (pos, &(idx, token)) in long_tokens.iter().enumerate() {
-                let hits = if !strict_sets[pos].is_empty() && long_tokens.len() > 1 {
-                    strict_sets[pos].clone()
-                } else {
-                    let alts = query
-                        .token_marker_alts
-                        .get(idx)
-                        .map_or(&[][..], Vec::as_slice);
-                    self.token_candidates(
-                        token,
-                        alts,
-                        TokenMatchMode::Relaxed,
-                        offline_only,
-                        &mut scratch,
-                        &mut any_body_hits,
-                    )
-                };
-                relaxed_intersection = Some(match relaxed_intersection {
-                    None => hits,
-                    Some(mut prev) => {
-                        prev.retain(|slot| hits.contains(slot));
-                        prev
-                    }
-                });
-                if relaxed_intersection.as_ref().is_some_and(HashSet::is_empty) {
-                    break;
-                }
-            }
-            if relaxed_intersection.as_ref().is_some_and(HashSet::is_empty) && long_tokens.len() > 1
-            {
-                let mut all_relaxed: Option<HashSet<u32>> = None;
-                for &(idx, token) in &long_tokens {
-                    let alts = query
-                        .token_marker_alts
-                        .get(idx)
-                        .map_or(&[][..], Vec::as_slice);
-                    let hits = self.token_candidates(
-                        token,
-                        alts,
-                        TokenMatchMode::Relaxed,
-                        offline_only,
-                        &mut scratch,
-                        &mut any_body_hits,
-                    );
-                    all_relaxed = Some(match all_relaxed {
-                        None => hits,
-                        Some(mut prev) => {
-                            prev.retain(|slot| hits.contains(slot));
-                            prev
-                        }
-                    });
-                    if all_relaxed.as_ref().is_some_and(HashSet::is_empty) {
-                        break;
-                    }
-                }
-                intersection = all_relaxed;
-            } else {
-                intersection = relaxed_intersection;
+            if intersection.as_ref().is_some_and(HashSet::is_empty) {
+                break;
             }
         }
 
@@ -651,9 +693,12 @@ impl LocalSearchIndex {
             for group in &query.marker_groups {
                 let mut group_hits: HashSet<u32> = HashSet::new();
                 for marker in group {
-                    let hits = self.marker_hits(marker, offline_only);
-                    any_body_hits.extend(hits.iter().copied());
-                    group_hits.extend(hits);
+                    self.collect_marker_hits(
+                        marker,
+                        offline_only,
+                        &mut any_body_hits,
+                        &mut group_hits,
+                    );
                 }
                 intersection = Some(match intersection {
                     None => group_hits,
@@ -671,6 +716,7 @@ impl LocalSearchIndex {
         let Some(matched) = intersection else {
             return SearchCandidates {
                 all_docs: true,
+                all_title_fallback: false,
                 full: HashSet::new(),
                 title_only: HashSet::new(),
             };
@@ -685,120 +731,83 @@ impl LocalSearchIndex {
                 title_only.insert(slot);
             }
         }
-
-        if query.tokens.len() == 1
+        let all_title_fallback = query.tokens.len() == 1
             && query.marker_groups.is_empty()
             && query.tags.is_empty()
-            && query.tokens[0].chars().count() >= 3
-        {
-            for (idx, entry) in self.entries.iter().enumerate() {
-                if let Some(entry) = entry
-                    && (!offline_only || entry.offline_available)
-                {
-                    let slot = u32::try_from(idx).unwrap_or(u32::MAX);
-                    if !full.contains(&slot) {
-                        title_only.insert(slot);
-                    }
-                }
-            }
-        }
-
+            && query.tokens[0].chars().count() >= 3;
         SearchCandidates {
             all_docs: false,
+            all_title_fallback,
             full,
             title_only,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum TokenMatchMode {
-    Strict,
-    Relaxed,
-}
-
-#[inline]
-const fn trigram_weight(packed: u64) -> u8 {
-    let a = ((packed >> 42) & 0x1f_ffff) as u32;
-    let b = ((packed >> 21) & 0x1f_ffff) as u32;
-    let c = (packed & 0x1f_ffff) as u32;
-    let space = ' ' as u32;
-    if a == space && b == space {
-        0
-    } else if a == space || c == space {
-        1
-    } else {
-        2
-    }
-}
-
-#[inline]
-const fn adjacent_transpositions_4(c: [char; 4]) -> [[char; 4]; 3] {
-    [
-        [c[1], c[0], c[2], c[3]],
-        [c[0], c[2], c[1], c[3]],
-        [c[0], c[1], c[3], c[2]],
-    ]
-}
-
-#[inline]
-fn weighted_trigrams_4(c: [char; 4]) -> [(u64, u8); 4] {
-    [
-        (pack_trigram(' ', c[0], c[1]), 1),
-        (pack_trigram(c[0], c[1], c[2]), 2),
-        (pack_trigram(c[1], c[2], c[3]), 2),
-        (pack_trigram(c[2], c[3], ' '), 1),
-    ]
-}
-
-fn insert_posting(postings: &mut FxMap<u64, Vec<u32>>, trigram: u64, slot: u32) {
-    let list = postings.entry(trigram).or_default();
-    if list.last().is_none_or(|&last| last < slot) {
-        list.push(slot);
-    } else if let Err(pos) = list.binary_search(&slot) {
-        list.insert(pos, slot);
-    }
-}
-
-fn remove_posting(postings: &mut FxMap<u64, Vec<u32>>, trigram: u64, slot: u32) {
-    let empty = if let Some(list) = postings.get_mut(&trigram) {
-        if let Ok(pos) = list.binary_search(&slot) {
-            list.remove(pos);
+fn extract_title_words(title: &str) -> (String, Vec<String>) {
+    let lower = title.trim().to_lowercase();
+    let mut words = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in lower.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            words.push(lower[s..idx].to_owned());
         }
+    }
+    if let Some(s) = start {
+        words.push(lower[s..].to_owned());
+    }
+    (lower, words)
+}
+
+fn insert_sorted(list: &mut Vec<u32>, value: u32) {
+    if let Err(pos) = list.binary_search(&value) {
+        list.insert(pos, value);
+    }
+}
+
+fn remove_sorted(list: &mut Vec<u32>, value: u32) {
+    if let Ok(pos) = list.binary_search(&value) {
+        list.remove(pos);
+    }
+}
+
+fn insert_posting(postings: &mut FxMap<u64, Vec<u32>>, tri: u64, id: u32) {
+    let list = postings.entry(tri).or_default();
+    insert_sorted(list, id);
+}
+
+fn remove_posting(postings: &mut FxMap<u64, Vec<u32>>, tri: u64, id: u32) {
+    let remove_key = if let Some(list) = postings.get_mut(&tri) {
+        remove_sorted(list, id);
         list.is_empty()
     } else {
         false
     };
-    if empty {
-        postings.remove(&trigram);
+    if remove_key {
+        postings.remove(&tri);
     }
 }
 
-fn diff_postings(postings: &mut FxMap<u64, Vec<u32>>, old: &[u64], new: &[u64], slot: u32) {
-    let mut i = 0usize;
-    let mut j = 0usize;
-    while i < old.len() && j < new.len() {
-        match old[i].cmp(&new[j]) {
-            std::cmp::Ordering::Less => {
-                remove_posting(postings, old[i], slot);
-                i += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                insert_posting(postings, new[j], slot);
-                j += 1;
-            }
-            std::cmp::Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-        }
+fn insert_marker_posting(postings: &mut FxMap<String, Vec<u32>>, marker: &str, slot: u32) {
+    if let Some(list) = postings.get_mut(marker) {
+        insert_sorted(list, slot);
+    } else {
+        postings.insert(marker.to_owned(), vec![slot]);
     }
-    while i < old.len() {
-        remove_posting(postings, old[i], slot);
-        i += 1;
-    }
-    while j < new.len() {
-        insert_posting(postings, new[j], slot);
-        j += 1;
+}
+
+fn remove_marker_posting(postings: &mut FxMap<String, Vec<u32>>, marker: &str, slot: u32) {
+    let remove_key = if let Some(list) = postings.get_mut(marker) {
+        remove_sorted(list, slot);
+        list.is_empty()
+    } else {
+        false
+    };
+    if remove_key {
+        postings.remove(marker);
     }
 }

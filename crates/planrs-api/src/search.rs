@@ -1077,6 +1077,155 @@ fn strip_search_markers_into(text: &str, out: &mut String) {
     out.push_str(rest);
 }
 
+pub fn collect_normalized_search_words(
+    text: &str,
+    words: &mut Vec<String>,
+    markers: &mut Vec<String>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let mut lower = String::new();
+    to_lowercase_into(text, &mut lower);
+    if lower.contains("[[") {
+        let mut rest = lower.as_str();
+        while let Some((start, end, _)) = next_search_marker(rest) {
+            push_alnum_words(&rest[..start], words);
+            markers.push(rest[start..end].to_owned());
+            rest = &rest[end..];
+        }
+        push_alnum_words(rest, words);
+    } else {
+        push_alnum_words(&lower, words);
+    }
+}
+
+fn push_alnum_words(text: &str, out: &mut Vec<String>) {
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            out.push(text[s..idx].to_owned());
+        }
+    }
+    if let Some(s) = start {
+        out.push(text[s..].to_owned());
+    }
+}
+
+#[derive(Default)]
+pub struct WordTokenMatcher {
+    token_chars: Vec<char>,
+    word_chars: Vec<char>,
+    title_chars: Vec<char>,
+    dl: DlScratch,
+}
+
+impl WordTokenMatcher {
+    #[must_use]
+    pub fn matches_word(&mut self, token: &str, word: &str) -> bool {
+        if word.is_empty() || token.is_empty() {
+            return false;
+        }
+        if word == token || word.starts_with(token) || word.contains(token) {
+            return true;
+        }
+        let token_is_ascii = token.is_ascii();
+        if token_is_ascii && word.is_ascii() {
+            let tb = token.as_bytes();
+            let wb = word.as_bytes();
+            let max_dist = max_edit_distance(tb.len());
+            if max_dist == 0 || wb.len() < 3 {
+                return false;
+            }
+            let token_mask = ascii_char_mask(tb);
+            if damerau_levenshtein_bounded_ascii(tb, token_mask, wb, max_dist, &mut self.dl)
+                .is_some()
+            {
+                return true;
+            }
+            if tb.len() >= 4 && wb.len() > tb.len() {
+                let prefix_end = (tb.len() + 1).min(wb.len());
+                if damerau_levenshtein_bounded_ascii(
+                    tb,
+                    token_mask,
+                    &wb[..tb.len()],
+                    1,
+                    &mut self.dl,
+                )
+                .is_some()
+                    || damerau_levenshtein_bounded_ascii(
+                        tb,
+                        token_mask,
+                        &wb[..prefix_end],
+                        1,
+                        &mut self.dl,
+                    )
+                    .is_some()
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        self.token_chars.clear();
+        self.token_chars.extend(token.chars());
+        self.word_chars.clear();
+        self.word_chars.extend(word.chars());
+        let max_dist = max_edit_distance(self.token_chars.len());
+        if max_dist == 0 || self.word_chars.len() < 3 {
+            return false;
+        }
+        if damerau_levenshtein_bounded_slice(
+            &self.token_chars,
+            &self.word_chars,
+            max_dist,
+            &mut self.dl,
+        )
+        .is_some()
+        {
+            return true;
+        }
+        if self.token_chars.len() >= 4 && self.word_chars.len() > self.token_chars.len() {
+            let prefix_end = (self.token_chars.len() + 1).min(self.word_chars.len());
+            if damerau_levenshtein_bounded_slice(
+                &self.token_chars,
+                &self.word_chars[..self.token_chars.len()],
+                1,
+                &mut self.dl,
+            )
+            .is_some()
+                || damerau_levenshtein_bounded_slice(
+                    &self.token_chars,
+                    &self.word_chars[..prefix_end],
+                    1,
+                    &mut self.dl,
+                )
+                .is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[must_use]
+    pub fn matches_title_subsequence(&mut self, token: &str, title_lower: &str) -> bool {
+        if token.is_ascii() && title_lower.is_ascii() {
+            return subsequence_title_score_ascii(token.as_bytes(), title_lower.as_bytes())
+                .is_some();
+        }
+        self.token_chars.clear();
+        self.token_chars.extend(token.chars());
+        self.title_chars.clear();
+        self.title_chars.extend(title_lower.chars());
+        subsequence_title_score(&self.token_chars, &self.title_chars).is_some()
+    }
+}
+
 #[derive(Default)]
 pub struct DocumentSearchScorer {
     title_lower: String,
