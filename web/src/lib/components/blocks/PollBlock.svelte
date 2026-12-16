@@ -107,7 +107,7 @@
 
   let now = $state(Date.now());
   let editing = $state(false);
-  let showVoters = $state(false);
+  let expandedVoterOptions = $state<Record<string, boolean>>({});
   let draftQuestion = $state("");
   let draftMultiple = $state(false);
   let draftDeadline = $state("");
@@ -1027,7 +1027,10 @@
           {@const voted = Boolean(
             currentUserId && option.voters.includes(currentUserId),
           )}
-          {@const visibleVoters = option.voters.slice(0, MAX_INLINE_AVATARS)}
+          {@const votersExpanded = Boolean(expandedVoterOptions[option.id])}
+          {@const visibleVoters = votersExpanded
+            ? option.voters
+            : option.voters.slice(0, MAX_INLINE_AVATARS)}
           {@const overflowVoters = option.voters.length - visibleVoters.length}
           <div class="poll-option" data-voted={voted ? "true" : undefined}>
             <label for={inputId} class="poll-option-label">
@@ -1094,7 +1097,12 @@
                     type="button"
                     class="poll-voter-overflow"
                     aria-label={`Show all ${option.voters.length} voters for ${option.label || "option"}`}
-                    onclick={() => (showVoters = true)}
+                    onclick={() => {
+                      expandedVoterOptions = {
+                        ...expandedVoterOptions,
+                        [option.id]: true,
+                      };
+                    }}
                   >
                     +{overflowVoters}
                   </button>
@@ -1110,20 +1118,8 @@
   <footer class="poll-footer">
     <span class="poll-summary">{summaryText}</span>
 
-    <div class="poll-footer-actions">
-      {#if totals.totalVotes > 0}
-        <button
-          type="button"
-          class="poll-footer-btn"
-          aria-expanded={showVoters}
-          aria-controls={`${uid}-voters`}
-          onclick={() => (showVoters = !showVoters)}
-        >
-          Voters
-        </button>
-      {/if}
-
-      {#if canWrite && !isEditing && !deadlineInfo?.expired}
+    {#if canWrite && !isEditing && !deadlineInfo?.expired}
+      <div class="poll-footer-actions">
         <button
           type="button"
           class="poll-footer-btn"
@@ -1131,50 +1127,7 @@
         >
           {config.closed ? "Reopen poll" : "Close poll"}
         </button>
-      {/if}
-    </div>
+      </div>
+    {/if}
   </footer>
-
-  {#if showVoters && totals.totalVotes > 0}
-    <div id={`${uid}-voters`} class="poll-voters-panel">
-      {#each options as option (option.id)}
-        {#if option.voters.length > 0}
-          <div class="poll-voters-group">
-            <div class="poll-voters-group-header">
-              <span class="poll-voters-option-name">
-                {option.label || "Untitled option"}
-              </span>
-              <span class="poll-voters-option-count">
-                {option.voters.length}
-              </span>
-            </div>
-            <div class="poll-voters-list">
-              {#each option.voters as voterId (voterId)}
-                {@const person = voterInfo(voterId)}
-                <span class="poll-voter-entry">
-                  <span class="poll-voter-chip-avatar" aria-hidden="true">
-                    <MemberAvatar
-                      name={person.name}
-                      avatarUrl={person.avatarUrl}
-                    />
-                  </span>
-                  {#if onOpenUser}
-                    <button
-                      type="button"
-                      class="poll-voter-link"
-                      onclick={() => onOpenUser(person.id)}
-                    >
-                      <span class="poll-voter-name">{person.name}</span>
-                    </button>
-                  {:else}
-                    <span class="poll-voter-name">{person.name}</span>
-                  {/if}
-                </span>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      {/each}
-    </div>
-  {/if}
 </article>
