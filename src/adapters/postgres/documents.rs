@@ -153,9 +153,8 @@ impl<'a> SearchPlan<'a> {
     }
 }
 
-fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
+fn push_search_candidate_cte_body(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
     let total = plan.trgm_tokens.len() + plan.trgm_marker_groups.len();
-    qb.push("WITH ");
     let mut index = 0usize;
     for entry in &plan.trgm_tokens {
         if index > 0 {
@@ -171,7 +170,7 @@ fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &Searc
         let like_pattern = escape_like_pattern(entry.token);
         qb.push("SELECT document_id FROM document_search_index WHERE title_lower LIKE ")
             .push_bind(like_pattern.clone())
-            .push(" ESCAPE '\\' UNION SELECT document_id FROM document_search_index WHERE ")
+            .push(" ESCAPE '\\' OR ")
             .push_bind(entry.token.to_string())
             .push(" OPERATOR(public.<%) title_lower UNION SELECT document_id FROM document_search_chunks WHERE chunk_text_lower LIKE ")
             .push_bind(like_pattern)
@@ -218,7 +217,125 @@ fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &Searc
         }
         qb.push(")");
     }
+}
+
+fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
+    qb.push("WITH ");
+    push_search_candidate_cte_body(qb, plan);
     qb.push(" ");
+}
+
+fn push_search_doc_filters(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    query: &RepoDocumentSearchQuery,
+    search_plan: &SearchPlan<'_>,
+) {
+    qb.push(
+        "WHERE d.deleted_at IS NULL \
+           AND d.properties->>'content_type' = 'page' \
+           AND NULLIF(d.properties->>'parent', '') IS NULL",
+    );
+    if let Some(folder) = &query.folder {
+        if query.include_subfolders {
+            let prefix = escape_like_prefix_folder(folder);
+            qb.push(" AND (d.properties->>'folder' = ")
+                .push_bind(folder.clone())
+                .push(" OR d.properties->>'folder' LIKE ")
+                .push_bind(prefix)
+                .push(" ESCAPE '\\')");
+        } else {
+            qb.push(" AND d.properties->>'folder' = ")
+                .push_bind(folder.clone());
+        }
+    } else {
+        qb.push(" AND NULLIF(d.properties->>'folder', '') IS NOT NULL");
+    }
+    if !query.exclude_ids.is_empty() {
+        let excluded: Vec<Uuid> = query.exclude_ids.iter().map(DocumentId::as_uuid).collect();
+        qb.push(" AND NOT (d.id = ANY(")
+            .push_bind(excluded)
+            .push("))");
+    }
+    if search_plan.has_short_predicates() {
+        push_short_search_predicates(qb, search_plan);
+    }
+}
+
+fn push_search_chunk_rank_expr(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    normalized: &str,
+    all_tag_markers: &[&str],
+    column_expr: &str,
+) {
+    if all_tag_markers.is_empty() {
+        qb.push("public.word_similarity(")
+            .push_bind(normalized.to_string())
+            .push(", ")
+            .push(column_expr)
+            .push(")");
+    } else {
+        qb.push("(CASE WHEN ");
+        for (idx, marker) in all_tag_markers.iter().enumerate() {
+            if idx > 0 {
+                qb.push(" OR ");
+            }
+            qb.push(column_expr)
+                .push(" LIKE ")
+                .push_bind(escape_like_pattern(marker))
+                .push(" ESCAPE '\\'");
+        }
+        qb.push(" THEN 1.0 ELSE 0.0 END + public.word_similarity(")
+            .push_bind(normalized.to_string())
+            .push(", ")
+            .push(column_expr)
+            .push("))");
+    }
+}
+
+fn push_search_chunk_match_predicates(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    tokens: &[String],
+    all_tag_markers: &[&str],
+    all_alt_markers: &[&str],
+    column_expr: &str,
+) {
+    let mut clause_count = 0usize;
+    for token in tokens {
+        if clause_count > 0 {
+            qb.push(" OR ");
+        }
+        clause_count += 1;
+        let like_pattern = escape_like_pattern(token);
+        if token.chars().count() >= 3 {
+            qb.push("(")
+                .push(column_expr)
+                .push(" LIKE ")
+                .push_bind(like_pattern)
+                .push(" ESCAPE '\\' OR ")
+                .push_bind(token.clone())
+                .push(" OPERATOR(public.<%) ")
+                .push(column_expr)
+                .push(")");
+        } else {
+            qb.push(column_expr)
+                .push(" LIKE ")
+                .push_bind(like_pattern)
+                .push(" ESCAPE '\\'");
+        }
+    }
+    for marker in all_tag_markers.iter().chain(all_alt_markers.iter()) {
+        if clause_count > 0 {
+            qb.push(" OR ");
+        }
+        clause_count += 1;
+        qb.push(column_expr)
+            .push(" LIKE ")
+            .push_bind(escape_like_pattern(marker))
+            .push(" ESCAPE '\\'");
+    }
+    if clause_count == 0 {
+        qb.push("false");
+    }
 }
 
 fn push_short_search_predicates(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
@@ -2827,118 +2944,185 @@ impl DocumentRepository for PostgresRepository {
             .flat_map(|alts| alts.iter().map(String::as_str))
             .collect();
 
+        let full_like = escape_like_pattern(&query.query.normalized);
+        let single_pass_trgm = search_plan.trgm_tokens.len() == 1
+            && search_plan.trgm_marker_groups.is_empty()
+            && search_plan.short_tokens.is_empty()
+            && search_plan.short_marker_groups.is_empty()
+            && all_tag_markers.is_empty()
+            && all_alt_markers.is_empty();
+
         let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
-        if search_plan.has_cte() {
-            push_search_candidate_cte(&mut qb, &search_plan);
-        }
-        qb.push(
-            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
-                    s.title_text, COALESCE(mc.body_text, '') AS body_text FROM ",
-        );
-        if search_plan.has_cte() {
-            qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
+        if single_pass_trgm {
+            let token = search_plan.trgm_tokens[0].token;
+            let token_like = escape_like_pattern(token);
+            let exact_word_like = (token == query.query.normalized
+                && !token.is_empty()
+                && token.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| format!("% {token} %"));
+            qb.push(
+                "WITH title_hits AS ( \
+                     SELECT document_id FROM document_search_index \
+                     WHERE title_lower LIKE ",
+            )
+            .push_bind(token_like.clone())
+            .push(" ESCAPE '\\' OR ")
+            .push_bind(token.to_string())
+            .push(
+                " OPERATOR(public.<%) title_lower \
+                 ), \
+                 chunk_hits AS ( \
+                     SELECT document_id, MAX(",
+            );
+            if let Some(ref word_like) = exact_word_like {
+                qb.push("CASE WHEN (' ' || chunk_text_lower || ' ') LIKE ")
+                    .push_bind(word_like.clone())
+                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", chunk_text_lower) END");
+            } else {
+                qb.push("public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", chunk_text_lower)");
+            }
+            qb.push(
+                ") AS max_chunk_rank \
+                     FROM document_search_chunks \
+                     WHERE chunk_text_lower LIKE ",
+            )
+            .push_bind(token_like)
+            .push(" ESCAPE '\\' OR ")
+            .push_bind(token.to_string())
+            .push(
+                " OPERATOR(public.<%) chunk_text_lower \
+                     GROUP BY document_id \
+                 ), \
+                 matched_docs AS ( \
+                     SELECT COALESCE(t.document_id, c.document_id) AS document_id, \
+                            COALESCE(c.max_chunk_rank, 0.0::real) AS max_chunk_rank \
+                     FROM title_hits t \
+                     FULL OUTER JOIN chunk_hits c ON c.document_id = t.document_id \
+                 ), \
+                 ranked_docs AS ( \
+                     SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                            s.title_text, \
+                            (CASE WHEN s.title_lower LIKE ",
+            )
+            .push_bind(full_like)
+            .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + ");
+            if let Some(ref word_like) = exact_word_like {
+                qb.push("CASE WHEN (' ' || s.title_lower || ' ') LIKE ")
+                    .push_bind(word_like.clone())
+                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", s.title_lower) END");
+            } else {
+                qb.push("public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", s.title_lower)");
+            }
+            qb.push(
+                " * 3.0 + m.max_chunk_rank) AS score \
+                     FROM matched_docs m \
+                     JOIN documents d ON d.id = m.document_id \
+                     JOIN document_search_index s ON s.document_id = d.id ",
+            );
+            push_search_doc_filters(&mut qb, query, &search_plan);
+            qb.push(" ORDER BY score DESC, d.updated_at DESC, d.id DESC LIMIT ")
+                .push_bind(query.limit)
+                .push(") ");
         } else {
-            qb.push("documents d ");
+            qb.push("WITH ");
+            if search_plan.has_cte() {
+                push_search_candidate_cte_body(&mut qb, &search_plan);
+                qb.push(", ");
+            }
+            qb.push(
+                "filtered_docs AS ( \
+                     SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                            s.title_text, s.title_lower FROM ",
+            );
+            if search_plan.has_cte() {
+                qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
+            } else {
+                qb.push("documents d ");
+            }
+            qb.push("JOIN document_search_index s ON s.document_id = d.id ");
+            push_search_doc_filters(&mut qb, query, &search_plan);
+            qb.push(
+                "), \
+                 ranked_chunks AS ( \
+                     SELECT c.document_id, MAX(",
+            );
+            push_search_chunk_rank_expr(
+                &mut qb,
+                &query.query.normalized,
+                &all_tag_markers,
+                "c.chunk_text_lower",
+            );
+            qb.push(
+                ") AS max_chunk_rank \
+                     FROM filtered_docs f \
+                     JOIN document_search_chunks c ON c.document_id = f.id \
+                     WHERE (",
+            );
+            push_search_chunk_match_predicates(
+                &mut qb,
+                &query.query.tokens,
+                &all_tag_markers,
+                &all_alt_markers,
+                "c.chunk_text_lower",
+            );
+            qb.push(
+                ") GROUP BY c.document_id \
+                 ), \
+                 ranked_docs AS ( \
+                     SELECT f.id, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.properties, \
+                            f.title_text, \
+                            (CASE WHEN f.title_lower LIKE ",
+            )
+            .push_bind(full_like)
+            .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + public.word_similarity(")
+            .push_bind(query.query.normalized.clone())
+            .push(
+                ", f.title_lower) * 3.0 + COALESCE(rc.max_chunk_rank, 0.0)) AS score \
+                     FROM filtered_docs f \
+                     LEFT JOIN ranked_chunks rc ON rc.document_id = f.id \
+                     ORDER BY score DESC, f.updated_at DESC, f.id DESC LIMIT ",
+            )
+            .push_bind(query.limit)
+            .push(") ");
         }
+
         qb.push(
-            "JOIN document_search_index s ON s.document_id = d.id \
+            "SELECT r.id, r.created_at, r.updated_at, r.deleted_at, r.deleted_by, r.properties, \
+                    r.title_text, COALESCE(mc.body_text, '') AS body_text \
+             FROM ranked_docs r \
              LEFT JOIN LATERAL ( \
-                 SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text, \
-                        MAX(sub.chunk_rank) AS max_chunk_rank \
+                 SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
                  FROM ( \
                      SELECT c.chunk_key, c.chunk_text, ",
         );
-        if all_tag_markers.is_empty() {
-            qb.push("public.word_similarity(")
-                .push_bind(query.query.normalized.clone())
-                .push(", c.chunk_text_lower) AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (");
-        } else {
-            qb.push("(CASE WHEN ");
-            for (idx, marker) in all_tag_markers.iter().enumerate() {
-                if idx > 0 {
-                    qb.push(" OR ");
-                }
-                qb.push("c.chunk_text_lower LIKE ")
-                    .push_bind(escape_like_pattern(marker))
-                    .push(" ESCAPE '\\'");
-            }
-            qb.push(" THEN 1.0 ELSE 0.0 END + public.word_similarity(");
-            qb.push_bind(query.query.normalized.clone())
-                .push(", c.chunk_text_lower)) AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (");
-        }
-        let mut clause_count = 0usize;
-        for token in &query.query.tokens {
-            if clause_count > 0 {
-                qb.push(" OR ");
-            }
-            clause_count += 1;
-            let like_pattern = escape_like_pattern(token);
-            if token.chars().count() >= 3 {
-                qb.push("(c.chunk_text_lower LIKE ")
-                    .push_bind(like_pattern)
-                    .push(" ESCAPE '\\' OR ")
-                    .push_bind(token.clone())
-                    .push(" OPERATOR(public.<%) c.chunk_text_lower)");
-            } else {
-                qb.push("c.chunk_text_lower LIKE ")
-                    .push_bind(like_pattern)
-                    .push(" ESCAPE '\\'");
-            }
-        }
-        for marker in all_tag_markers.iter().chain(all_alt_markers.iter()) {
-            if clause_count > 0 {
-                qb.push(" OR ");
-            }
-            clause_count += 1;
-            qb.push("c.chunk_text_lower LIKE ")
-                .push_bind(escape_like_pattern(marker))
-                .push(" ESCAPE '\\'");
-        }
-        if clause_count == 0 {
-            qb.push("false");
-        }
+        push_search_chunk_rank_expr(
+            &mut qb,
+            &query.query.normalized,
+            &all_tag_markers,
+            "c.chunk_text_lower",
+        );
+        qb.push(" AS chunk_rank FROM document_search_chunks c WHERE c.document_id = r.id AND (");
+        push_search_chunk_match_predicates(
+            &mut qb,
+            &query.query.tokens,
+            &all_tag_markers,
+            &all_alt_markers,
+            "c.chunk_text_lower",
+        );
         qb.push(
             ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
                  ) AS sub \
              ) AS mc ON true \
-             WHERE d.deleted_at IS NULL \
-               AND d.properties->>'content_type' = 'page' \
-               AND NULLIF(d.properties->>'parent', '') IS NULL",
+             ORDER BY r.score DESC, r.updated_at DESC, r.id DESC",
         );
-
-        if let Some(folder) = &query.folder {
-            if query.include_subfolders {
-                let prefix = escape_like_prefix_folder(folder);
-                qb.push(" AND (d.properties->>'folder' = ")
-                    .push_bind(folder)
-                    .push(" OR d.properties->>'folder' LIKE ")
-                    .push_bind(prefix)
-                    .push(" ESCAPE '\\')");
-            } else {
-                qb.push(" AND d.properties->>'folder' = ").push_bind(folder);
-            }
-        } else {
-            qb.push(" AND NULLIF(d.properties->>'folder', '') IS NOT NULL");
-        }
-
-        if !query.exclude_ids.is_empty() {
-            let excluded: Vec<Uuid> = query.exclude_ids.iter().map(DocumentId::as_uuid).collect();
-            qb.push(" AND NOT (d.id = ANY(")
-                .push_bind(excluded)
-                .push("))");
-        }
-
-        if search_plan.has_short_predicates() {
-            push_short_search_predicates(&mut qb, &search_plan);
-        }
-
-        let full_like = escape_like_pattern(&query.query.normalized);
-        qb.push(" ORDER BY (CASE WHEN s.title_lower LIKE ")
-            .push_bind(full_like)
-            .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + public.word_similarity(")
-            .push_bind(query.query.normalized.clone())
-            .push(", s.title_lower) * 3.0 + COALESCE(mc.max_chunk_rank, 0.0)) DESC, d.updated_at DESC, d.id DESC LIMIT ")
-            .push_bind(query.limit);
 
         let rows = qb
             .build()
