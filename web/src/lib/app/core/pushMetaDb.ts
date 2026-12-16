@@ -1,0 +1,186 @@
+const PUSH_META_DB = 'planrs-push-meta'
+const PUSH_META_STORE = 'kv'
+const SCHEDULE_KEY = 'recurring-schedule'
+const NOTIFIED_TAGS_KEY = 'notified-tags'
+const PENDING_READS_KEY = 'pending-read-refs'
+const LAST_SYNC_KEY = 'last-verify-sync-at'
+const VAPID_KEY = 'vapid-public-key'
+const MAX_NOTIFIED_TAGS = 200
+const NOTIFIED_TAG_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+export interface ScheduledRecurringTask {
+  docId: string
+  taskId: string
+  title: string
+  dueAtMs: number
+  occurrenceKey: string
+  dedupKey: string
+  url: string
+}
+
+export interface StoredRecurringSchedule {
+  userId: string
+  updatedAt: number
+  items: ScheduledRecurringTask[]
+}
+
+export interface PendingNotificationReadRef {
+  id: string | null
+  dedupKey: string | null
+}
+
+function openPushMetaDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(PUSH_META_DB, 1)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        if (!db.objectStoreNames.contains(PUSH_META_STORE)) {
+          db.createObjectStore(PUSH_META_STORE)
+        }
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+async function readKey<T>(key: string): Promise<T | null> {
+  const db = await openPushMetaDb()
+  if (!db) return null
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PUSH_META_STORE, 'readonly')
+      const req = tx.objectStore(PUSH_META_STORE).get(key)
+      req.onsuccess = () => resolve((req.result as T | undefined) ?? null)
+      req.onerror = () => resolve(null)
+      tx.oncomplete = () => db.close()
+      tx.onabort = () => db.close()
+    } catch {
+      db.close()
+      resolve(null)
+    }
+  })
+}
+
+async function writeKey(key: string, value: unknown): Promise<void> {
+  const db = await openPushMetaDb()
+  if (!db) return
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PUSH_META_STORE, 'readwrite')
+      const store = tx.objectStore(PUSH_META_STORE)
+      if (value === null || value === undefined) {
+        store.delete(key)
+      } else {
+        store.put(value, key)
+      }
+      tx.oncomplete = () => {
+        db.close()
+        resolve()
+      }
+      tx.onerror = () => {
+        db.close()
+        resolve()
+      }
+      tx.onabort = () => {
+        db.close()
+        resolve()
+      }
+    } catch {
+      db.close()
+      resolve()
+    }
+  })
+}
+
+function pruneTags(
+  raw: Record<string, number> | null,
+  nowMs: number,
+): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!raw || typeof raw !== 'object') return out
+  const entries = Object.entries(raw)
+    .filter(
+      ([k, ts]) =>
+        typeof k === 'string' &&
+        typeof ts === 'number' &&
+        nowMs - ts <= NOTIFIED_TAG_TTL_MS,
+    )
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_NOTIFIED_TAGS)
+  for (const [k, ts] of entries) {
+    out[k] = ts
+  }
+  return out
+}
+
+export function readRecurringSchedule(): Promise<StoredRecurringSchedule | null> {
+  return readKey<StoredRecurringSchedule>(SCHEDULE_KEY)
+}
+
+export function writeRecurringSchedule(
+  schedule: StoredRecurringSchedule | null,
+): Promise<void> {
+  return writeKey(SCHEDULE_KEY, schedule)
+}
+
+export async function readNotifiedTags(
+  nowMs = Date.now(),
+): Promise<Record<string, number>> {
+  const raw = await readKey<Record<string, number>>(NOTIFIED_TAGS_KEY)
+  return pruneTags(raw, nowMs)
+}
+
+export async function markTagNotified(
+  tag: string,
+  nowMs = Date.now(),
+): Promise<void> {
+  if (!tag) return
+  const existing = await readNotifiedTags(nowMs)
+  existing[tag] = nowMs
+  await writeKey(NOTIFIED_TAGS_KEY, pruneTags(existing, nowMs))
+}
+
+export function writeVapidPublicKey(key: string | null): Promise<void> {
+  return writeKey(VAPID_KEY, key)
+}
+
+export async function readPendingNotificationReads(): Promise<
+  PendingNotificationReadRef[]
+> {
+  const raw = await readKey<unknown>(PENDING_READS_KEY)
+  if (!Array.isArray(raw)) return []
+  const out: PendingNotificationReadRef[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as { id?: unknown; dedupKey?: unknown }
+    const id =
+      typeof rec.id === 'string' && rec.id.trim() !== '' ? rec.id.trim() : null
+    const dedupKey =
+      typeof rec.dedupKey === 'string' && rec.dedupKey.trim() !== ''
+        ? rec.dedupKey.trim()
+        : null
+    if (id || dedupKey) out.push({ id, dedupKey })
+  }
+  return out
+}
+
+export function writePendingNotificationReads(
+  refs: readonly PendingNotificationReadRef[],
+): Promise<void> {
+  return writeKey(PENDING_READS_KEY, refs.length > 0 ? [...refs] : null)
+}
+
+export async function clearPushMetaDb(): Promise<void> {
+  await Promise.all([
+    writeKey(SCHEDULE_KEY, null),
+    writeKey(NOTIFIED_TAGS_KEY, null),
+    writeKey(PENDING_READS_KEY, null),
+    writeKey(LAST_SYNC_KEY, null),
+    writeKey(VAPID_KEY, null),
+  ])
+}

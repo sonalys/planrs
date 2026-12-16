@@ -5,7 +5,8 @@ use serde_json::{Map, Value, json};
 use crate::dsl::Type;
 use crate::model::recurring_due_payload_type;
 use crate::recurring::{
-    evaluate_recurring_task, format_recurring_history, parse_recurring_task_block,
+    RecurringTaskEvaluation, RecurringTaskRecord, evaluate_recurring_task,
+    format_recurring_history, parse_recurring_task_block,
 };
 use crate::triggers::descriptor::{
     BlockTriggerDescriptor, SubscriptionScope, TriggerKindDescriptor,
@@ -168,7 +169,7 @@ fn recurring_triggers() -> Vec<TriggerKindDescriptor> {
 fn parse_task_from_view(
     block: &BlockRecord,
     doc: &DocumentTriggerView,
-) -> Option<(String, crate::recurring::RecurringTaskRecord)> {
+) -> Option<(String, RecurringTaskRecord)> {
     let parent_id = block.parent_id.as_deref()?;
     let parent = doc.block(parent_id)?;
     if parent.block_type != "recurring" {
@@ -244,6 +245,32 @@ impl TriggerProvider for RecurringContainerTriggerProvider {
     }
 }
 
+fn recurring_due_notification_spec(
+    block_id: &str,
+    task: &RecurringTaskRecord,
+    eval: &RecurringTaskEvaluation,
+) -> Option<TriggerNotificationSpec> {
+    let recipient_user_ids = if let Some(assignee) = eval.assignee.as_ref() {
+        vec![assignee.clone()]
+    } else if task.rotation_mode == "unassigned" {
+        Vec::new()
+    } else {
+        return None;
+    };
+    Some(TriggerNotificationSpec {
+        title: format!("Task due: {}", task.title),
+        body: if eval.due_at.is_empty() {
+            format!("{} is now due.", task.title)
+        } else {
+            format!("{} is due at {}.", task.title, eval.due_at)
+        },
+        recipient_user_ids,
+        urgency: Some("high".to_owned()),
+        tag: Some(format!("recurring:{block_id}")),
+        sound: None,
+    })
+}
+
 impl TriggerProvider for RecurringTaskTriggerProvider {
     fn block_type(&self) -> &'static str {
         "recurring_task"
@@ -290,21 +317,7 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         let recurrence = TriggerRecurrence::StateGated;
         let missed_policy = MissedFirePolicy::SuppressPastOnLearn;
         let locality = ExecutionLocality::ServerOnly;
-        let notification = eval
-            .assignee
-            .as_ref()
-            .map(|assignee| TriggerNotificationSpec {
-                title: format!("Task due: {}", task.title),
-                body: if eval.due_at.is_empty() {
-                    format!("{} is now due.", task.title)
-                } else {
-                    format!("{} is due at {}.", task.title, eval.due_at)
-                },
-                recipient_user_ids: vec![assignee.clone()],
-                urgency: Some("normal".to_owned()),
-                tag: Some(format!("recurring:{}", block.id)),
-                sound: None,
-            });
+        let notification = recurring_due_notification_spec(&block.id, &task, &eval);
         let spec_hash = compute_spec_hash(
             &owner,
             RECURRING_TASK_DUE_KIND,
@@ -351,21 +364,7 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         {
             return None;
         }
-        let notification = eval
-            .assignee
-            .as_ref()
-            .map(|assignee| TriggerNotificationSpec {
-                title: format!("Task due: {}", task.title),
-                body: if eval.due_at.is_empty() {
-                    format!("{} is now due.", task.title)
-                } else {
-                    format!("{} is due at {}.", task.title, eval.due_at)
-                },
-                recipient_user_ids: vec![assignee.clone()],
-                urgency: Some("normal".to_owned()),
-                tag: Some(format!("recurring:{}", block.id)),
-                sound: None,
-            });
+        let notification = recurring_due_notification_spec(&block.id, &task, &eval);
         Some(FiredTriggerPayload {
             trigger_kind: RECURRING_TASK_DUE_KIND.to_owned(),
             owner_kind: TriggerOwnerKind::Block,

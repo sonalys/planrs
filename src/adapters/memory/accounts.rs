@@ -14,10 +14,10 @@ use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
         GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
-        NewUserNotification, NotificationReadCursor, OnboardingRepository, RepositoryError,
-        RepositoryResult, SessionRepository, SubjectId, User, UserFavoriteRecord, UserId,
-        UserNotificationRecord, UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord,
-        normalize_groups,
+        NewUserNotification, NotificationReadCursor, OnboardingRepository, PushSubscriptionInput,
+        PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository, SubjectId,
+        User, UserFavoriteRecord, UserId, UserNotificationRecord, UserProfile, UserRepository,
+        UserSummary, UserViewPreferenceRecord, VapidKeyRecord, normalize_groups,
     },
 };
 
@@ -33,6 +33,8 @@ pub struct InMemoryUserRepository {
     view_preferences: std::sync::Mutex<HashMap<UserId, BTreeMap<String, UserViewPreferenceRecord>>>,
     notifications: std::sync::Mutex<HashMap<UserId, Vec<StoredNotificationEntry>>>,
     notification_cursors: std::sync::Mutex<HashMap<UserId, StoredNotificationCursor>>,
+    vapid_key: std::sync::Mutex<Option<VapidKeyRecord>>,
+    push_subscriptions: std::sync::Mutex<Vec<PushSubscriptionRecord>>,
     pub(super) relations: RelationStore,
     pub(super) permission_generation: Arc<AtomicI64>,
 }
@@ -48,6 +50,8 @@ impl InMemoryUserRepository {
             view_preferences: std::sync::Mutex::new(HashMap::new()),
             notifications: std::sync::Mutex::new(HashMap::new()),
             notification_cursors: std::sync::Mutex::new(HashMap::new()),
+            vapid_key: std::sync::Mutex::new(None),
+            push_subscriptions: std::sync::Mutex::new(Vec::new()),
             relations: RelationStore::default(),
             permission_generation: Arc::new(AtomicI64::new(1)),
         }
@@ -507,6 +511,115 @@ impl UserRepository for InMemoryUserRepository {
             record.read_at = Some(Utc::now().to_rfc3339());
         }
         Ok(Some(record.clone()))
+    }
+
+    async fn mark_user_notification_read_by_dedup_key(
+        &self,
+        user_id: UserId,
+        dedup_key: &str,
+    ) -> RepositoryResult<Option<UserNotificationRecord>> {
+        let mut guard = self.notifications.lock().unwrap();
+        let Some(bucket) = guard.get_mut(&user_id) else {
+            return Ok(None);
+        };
+        let Some((_, _, record)) = bucket
+            .iter_mut()
+            .find(|(_, _, rec)| rec.dedup_key.as_deref() == Some(dedup_key))
+        else {
+            return Ok(None);
+        };
+        if record.read_at.is_none() {
+            record.read_at = Some(Utc::now().to_rfc3339());
+        }
+        Ok(Some(record.clone()))
+    }
+
+    async fn get_vapid_key(&self) -> RepositoryResult<Option<VapidKeyRecord>> {
+        Ok(self.vapid_key.lock().unwrap().clone())
+    }
+
+    async fn insert_vapid_key_if_absent(
+        &self,
+        key: &VapidKeyRecord,
+    ) -> RepositoryResult<VapidKeyRecord> {
+        let mut guard = self.vapid_key.lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(key.clone());
+        Ok(key.clone())
+    }
+
+    async fn upsert_push_subscription(&self, sub: &PushSubscriptionInput) -> RepositoryResult<()> {
+        const MAX_SUBS_PER_USER: usize = 20;
+        let mut guard = self.push_subscriptions.lock().unwrap();
+        let now = Utc::now();
+        if let Some(existing) = guard.iter_mut().find(|item| item.endpoint == sub.endpoint) {
+            existing.user_id = sub.user_id;
+            existing.p256dh = sub.p256dh.clone();
+            existing.auth = sub.auth.clone();
+            existing.user_agent = sub.user_agent.clone();
+            existing.updated_at = now;
+        } else {
+            guard.push(PushSubscriptionRecord {
+                id: uuid::Uuid::now_v7(),
+                user_id: sub.user_id,
+                endpoint: sub.endpoint.clone(),
+                p256dh: sub.p256dh.clone(),
+                auth: sub.auth.clone(),
+                user_agent: sub.user_agent.clone(),
+                updated_at: now,
+            });
+        }
+        let mut user_indices: Vec<usize> = guard
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| (item.user_id == sub.user_id).then_some(idx))
+            .collect();
+        if user_indices.len() > MAX_SUBS_PER_USER {
+            user_indices.sort_by_key(|&idx| guard[idx].updated_at);
+            let remove_count = user_indices.len() - MAX_SUBS_PER_USER;
+            let drop_set: HashSet<usize> = user_indices.into_iter().take(remove_count).collect();
+            let mut idx = 0usize;
+            guard.retain(|_| {
+                let keep = !drop_set.contains(&idx);
+                idx += 1;
+                keep
+            });
+        }
+        Ok(())
+    }
+
+    async fn delete_push_subscription(
+        &self,
+        user_id: UserId,
+        endpoint: &str,
+    ) -> RepositoryResult<bool> {
+        let mut guard = self.push_subscriptions.lock().unwrap();
+        let before = guard.len();
+        guard.retain(|item| !(item.user_id == user_id && item.endpoint == endpoint));
+        Ok(guard.len() < before)
+    }
+
+    async fn delete_push_subscription_by_endpoint(&self, endpoint: &str) -> RepositoryResult<bool> {
+        let mut guard = self.push_subscriptions.lock().unwrap();
+        let before = guard.len();
+        guard.retain(|item| item.endpoint != endpoint);
+        Ok(guard.len() < before)
+    }
+
+    async fn list_user_push_subscriptions(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<PushSubscriptionRecord>> {
+        let guard = self.push_subscriptions.lock().unwrap();
+        let mut items: Vec<PushSubscriptionRecord> = guard
+            .iter()
+            .filter(|item| item.user_id == user_id)
+            .cloned()
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+        Ok(items)
     }
 }
 

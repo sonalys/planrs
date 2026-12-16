@@ -46,6 +46,32 @@ pub enum GroupDeletion {
     InUse,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VapidKeyRecord {
+    pub private_key_pkcs8: Vec<u8>,
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSubscriptionInput {
+    pub user_id: UserId,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub user_agent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSubscriptionRecord {
+    pub id: uuid::Uuid,
+    pub user_id: UserId,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub user_agent: String,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[async_trait::async_trait]
 pub trait UserRepository: Sync + Send {
     async fn create_user(&self, user: &User) -> RepositoryResult<()>;
@@ -114,6 +140,27 @@ pub trait UserRepository: Sync + Send {
         user_id: UserId,
         notification_id: uuid::Uuid,
     ) -> RepositoryResult<Option<UserNotificationRecord>>;
+    async fn mark_user_notification_read_by_dedup_key(
+        &self,
+        user_id: UserId,
+        dedup_key: &str,
+    ) -> RepositoryResult<Option<UserNotificationRecord>>;
+    async fn get_vapid_key(&self) -> RepositoryResult<Option<VapidKeyRecord>>;
+    async fn insert_vapid_key_if_absent(
+        &self,
+        key: &VapidKeyRecord,
+    ) -> RepositoryResult<VapidKeyRecord>;
+    async fn upsert_push_subscription(&self, sub: &PushSubscriptionInput) -> RepositoryResult<()>;
+    async fn delete_push_subscription(
+        &self,
+        user_id: UserId,
+        endpoint: &str,
+    ) -> RepositoryResult<bool>;
+    async fn delete_push_subscription_by_endpoint(&self, endpoint: &str) -> RepositoryResult<bool>;
+    async fn list_user_push_subscriptions(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<PushSubscriptionRecord>>;
 }
 
 #[async_trait::async_trait]

@@ -124,8 +124,9 @@ use crate::{
     ports::repository::{
         DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
         NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
-        OnboardingRepository, RepositoryError, RepositoryResult, SessionRepository, User, UserId,
-        UserNotificationRecord, UserProfile, UserRepository, UserSummary, normalize_groups,
+        OnboardingRepository, PushSubscriptionInput, PushSubscriptionRecord, RepositoryError,
+        RepositoryResult, SessionRepository, User, UserId, UserNotificationRecord, UserProfile,
+        UserRepository, UserSummary, VapidKeyRecord, normalize_groups,
     },
 };
 macro_rules! user_columns {
@@ -1039,6 +1040,192 @@ impl UserRepository for PostgresRepository {
             "Failed to mark notification as read",
         ))?;
         row.as_ref().map(notification_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn mark_user_notification_read_by_dedup_key(
+        &self,
+        user_id: UserId,
+        dedup_key: &str,
+    ) -> RepositoryResult<Option<UserNotificationRecord>> {
+        let row = sqlx::query(
+            "UPDATE user_notifications \
+             SET read_at = COALESCE(read_at, now()) \
+             WHERE user_id = $1 AND dedup_key = $2 \
+             RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at",
+        )
+        .bind(user_id.as_uuid())
+        .bind(dedup_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to mark notification as read",
+        ))?;
+        row.as_ref().map(notification_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_vapid_key(&self) -> RepositoryResult<Option<VapidKeyRecord>> {
+        let row = sqlx::query(
+            "SELECT private_key_pkcs8, public_key \
+             FROM push_vapid_keys \
+             WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to load VAPID key"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(VapidKeyRecord {
+            private_key_pkcs8: column(&row, "private_key_pkcs8")?,
+            public_key: column(&row, "public_key")?,
+        }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn insert_vapid_key_if_absent(
+        &self,
+        key: &VapidKeyRecord,
+    ) -> RepositoryResult<VapidKeyRecord> {
+        sqlx::query(
+            "INSERT INTO push_vapid_keys (id, private_key_pkcs8, public_key) \
+             VALUES (1, $1, $2) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&key.private_key_pkcs8)
+        .bind(&key.public_key)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to store VAPID key"))?;
+        let row = sqlx::query(
+            "SELECT private_key_pkcs8, public_key \
+             FROM push_vapid_keys \
+             WHERE id = 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to load stored VAPID key"))?;
+        Ok(VapidKeyRecord {
+            private_key_pkcs8: column(&row, "private_key_pkcs8")?,
+            public_key: column(&row, "public_key")?,
+        })
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn upsert_push_subscription(&self, sub: &PushSubscriptionInput) -> RepositoryResult<()> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start push subscription transaction",
+        ))?;
+        sqlx::query(
+            "INSERT INTO user_push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (endpoint) DO UPDATE SET \
+                 user_id = EXCLUDED.user_id, \
+                 p256dh = EXCLUDED.p256dh, \
+                 auth = EXCLUDED.auth, \
+                 user_agent = EXCLUDED.user_agent, \
+                 updated_at = now()",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(sub.user_id.as_uuid())
+        .bind(&sub.endpoint)
+        .bind(&sub.p256dh)
+        .bind(&sub.auth)
+        .bind(&sub.user_agent)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to store push subscription",
+        ))?;
+        sqlx::query(
+            "DELETE FROM user_push_subscriptions \
+             WHERE user_id = $1 \
+               AND id NOT IN ( \
+                   SELECT id FROM user_push_subscriptions \
+                   WHERE user_id = $1 \
+                   ORDER BY updated_at DESC, id DESC \
+                   LIMIT 20 \
+               )",
+        )
+        .bind(sub.user_id.as_uuid())
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to prune excess push subscriptions",
+        ))?;
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit push subscription",
+            ))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_push_subscription(
+        &self,
+        user_id: UserId,
+        endpoint: &str,
+    ) -> RepositoryResult<bool> {
+        let deleted = sqlx::query(
+            "DELETE FROM user_push_subscriptions \
+             WHERE user_id = $1 AND endpoint = $2",
+        )
+        .bind(user_id.as_uuid())
+        .bind(endpoint)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to delete push subscription",
+        ))?;
+        Ok(deleted.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_push_subscription_by_endpoint(&self, endpoint: &str) -> RepositoryResult<bool> {
+        let deleted = sqlx::query(
+            "DELETE FROM user_push_subscriptions \
+             WHERE endpoint = $1",
+        )
+        .bind(endpoint)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to remove expired push subscription",
+        ))?;
+        Ok(deleted.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_user_push_subscriptions(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<PushSubscriptionRecord>> {
+        let rows = sqlx::query(
+            "SELECT id, user_id, endpoint, p256dh, auth, user_agent, updated_at \
+             FROM user_push_subscriptions \
+             WHERE user_id = $1 \
+             ORDER BY updated_at DESC, id DESC",
+        )
+        .bind(user_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load push subscriptions",
+        ))?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PushSubscriptionRecord {
+                    id: column(&row, "id")?,
+                    user_id: UserId::from(column::<uuid::Uuid>(&row, "user_id")?),
+                    endpoint: column(&row, "endpoint")?,
+                    p256dh: column(&row, "p256dh")?,
+                    auth: column(&row, "auth")?,
+                    user_agent: column(&row, "user_agent")?,
+                    updated_at: column(&row, "updated_at")?,
+                })
+            })
+            .collect()
     }
 }
 

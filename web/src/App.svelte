@@ -93,6 +93,10 @@
   } from '@/lib/app/core/offline.svelte'
   import { syncAppBadge } from '@/lib/app/core/pwa.svelte'
   import {
+    enablePushNotifications,
+    pushState,
+  } from '@/lib/app/core/pushNotifications.svelte'
+  import {
     isUnreadNotification,
     loadMoreNotifications,
     loadNotifications,
@@ -682,6 +686,12 @@
           onMarkAllRead={() => void markAllNotificationsRead()}
           onRefresh={() => void loadNotifications()}
           onLoadMore={() => void loadMoreNotifications()}
+          mobileAlertsAvailable={pushState.supported &&
+            pushState.serverEnabled !== false &&
+            !pushState.subscribed &&
+            pushState.permission !== 'denied'}
+          mobileAlertsBusy={pushState.busy}
+          onEnableMobileAlerts={() => void enablePushNotifications()}
         />
       {:else if lazyNotificationsView.failed}
         <LazyRouteFallback

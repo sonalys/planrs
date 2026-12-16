@@ -7,8 +7,9 @@ pub use self::access::{AccessRepository, DeleteRelationOutcome};
 pub use self::accounts::{
     GroupDeletion, GroupSummary, Invitation, InvitationRepository, NewUserNotification,
     NotificationAction, NotificationKind, NotificationReadCursor, OnboardingRepository,
-    SessionRepository, User, UserFavoriteRecord, UserNotificationRecord, UserProfile,
-    UserRepository, UserSummary, UserViewPreferenceRecord, is_builtin_group, normalize_groups,
+    PushSubscriptionInput, PushSubscriptionRecord, SessionRepository, User, UserFavoriteRecord,
+    UserNotificationRecord, UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord,
+    VapidKeyRecord, is_builtin_group, normalize_groups,
 };
 pub use self::batch::{
     DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,

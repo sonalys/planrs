@@ -8,4 +8,5 @@ pub(crate) mod property_schemas;
 pub(crate) mod seed;
 pub mod themes;
 pub(crate) mod validation;
+pub mod web_push;
 pub(crate) mod workspace;

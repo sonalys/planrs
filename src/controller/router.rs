@@ -7,6 +7,10 @@ use super::graphql::execute_graphql_http;
 use super::hub::Topics;
 use super::invitations::{accept_invitation, get_invitation};
 use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
+use super::push::{
+    mark_push_notification_read, push_config, subscribe_push, unsubscribe_push,
+    verify_due_recurring,
+};
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
 use super::ws_session::websocket;
@@ -107,6 +111,13 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/invitations/code/{code}/accept", post(accept_invitation))
         .route("/blobs", post(upload_blob))
         .route("/blobs/{id}", get(download_blob))
+        .route("/push/config", get(push_config))
+        .route(
+            "/push/subscriptions",
+            post(subscribe_push).delete(unsubscribe_push),
+        )
+        .route("/push/verify-due", post(verify_due_recurring))
+        .route("/push/read", post(mark_push_notification_read))
         .route("/graphql", post(execute_graphql_http))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -168,10 +179,24 @@ pub(crate) struct AppState {
     pub(super) notifications: Topics<UserId, super::events::NotificationEvent>,
     pub(super) automation_runs: super::automations::AutomationRunCoordinator,
     pub(crate) cursor_key: planrs_plugins::SecretKey,
+    pub(crate) web_push: Arc<crate::services::web_push::WebPushRuntime>,
 }
 
 impl AppState {
     pub(super) fn new(dependencies: Dependencies) -> Self {
+        let web_push = match crate::services::web_push::WebPushRuntime::from_env() {
+            Ok(runtime) => Arc::new(runtime),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "Disabling web push notifications due to invalid configuration"
+                );
+                Arc::new(crate::services::web_push::WebPushRuntime::with_transport(
+                    Arc::new(DisabledPushTransport),
+                    false,
+                ))
+            }
+        };
         Self {
             dependencies,
             updates: Topics::new(256),
@@ -181,6 +206,31 @@ impl AppState {
             notifications: Topics::new(128),
             automation_runs: super::automations::AutomationRunCoordinator::default(),
             cursor_key: planrs_plugins::SecretKey::generate(),
+            web_push,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_web_push(
+        dependencies: Dependencies,
+        web_push: Arc<crate::services::web_push::WebPushRuntime>,
+    ) -> Self {
+        Self {
+            web_push,
+            ..Self::new(dependencies)
+        }
+    }
+}
+
+struct DisabledPushTransport;
+
+#[async_trait::async_trait]
+impl crate::services::web_push::WebPushTransport for DisabledPushTransport {
+    async fn send(
+        &self,
+        _request: crate::services::web_push::PushRequest,
+    ) -> Result<crate::services::web_push::PushDeliveryOutcome, crate::services::web_push::PushError>
+    {
+        Ok(crate::services::web_push::PushDeliveryOutcome::Failed)
     }
 }

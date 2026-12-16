@@ -12,6 +12,7 @@ mod link_previews;
 pub(crate) mod notifications;
 mod oidc;
 mod plugins;
+pub(crate) mod push;
 pub mod router;
 mod session;
 mod setup;

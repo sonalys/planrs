@@ -952,3 +952,472 @@ async fn all_alias_notifies_member_group_including_admin() {
         json!("bob mentioned @member in All Hands")
     );
 }
+
+#[tokio::test]
+async fn web_push_subscribes_delivers_encrypted_notifications_and_prunes_gone_endpoints() {
+    use crate::controller::push::drain_pending_pushes;
+    use crate::controller::router::{AppState, Dependencies, app_with_state};
+    use crate::services::web_push::{
+        PushDeliveryOutcome, PushError, PushRequest, WebPushRuntime, WebPushTransport,
+    };
+    use axum::{body::to_bytes, http::StatusCode};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ring::{
+        agreement::{ECDH_P256, EphemeralPrivateKey},
+        rand::{SecureRandom as _, SystemRandom},
+    };
+    use std::sync::Mutex;
+
+    struct RecordingPushTransport {
+        requests: Mutex<Vec<PushRequest>>,
+        outcome: Mutex<PushDeliveryOutcome>,
+    }
+
+    #[async_trait::async_trait]
+    impl WebPushTransport for RecordingPushTransport {
+        async fn send(&self, request: PushRequest) -> Result<PushDeliveryOutcome, PushError> {
+            self.requests.lock().unwrap().push(request);
+            Ok(*self.outcome.lock().unwrap())
+        }
+    }
+
+    let transport = Arc::new(RecordingPushTransport {
+        requests: Mutex::new(Vec::new()),
+        outcome: Mutex::new(PushDeliveryOutcome::Delivered),
+    });
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let state = Arc::new(AppState::with_web_push(
+        Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: sessions.clone(),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: detached_batch_writer(),
+            oidc: None,
+            blob_store: test_blob_store(),
+            link_previews: None,
+            plugins: None,
+            themes: None,
+            pool_demand: None,
+        },
+        Arc::new(WebPushRuntime::with_transport(transport.clone(), true)),
+    ));
+    let app = app_with_state(state.clone());
+
+    let alice = User::new("alice".to_string(), "hash".to_string()).with_groups(["member"]);
+    users.create_user(&alice).await.unwrap();
+    sessions
+        .create_session(&hash_session_token("alice-tok"), alice.id, "hash")
+        .await
+        .unwrap();
+
+    let unauth_cfg = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .uri("/api/push/config")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth_cfg.status(), StatusCode::UNAUTHORIZED);
+
+    let cfg_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .uri("/api/push/config")
+            .header("cookie", "session=alice-tok")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cfg_res.status(), StatusCode::OK);
+    let cfg_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(cfg_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(cfg_json["enabled"], json!(true));
+    assert!(cfg_json["vapid_public_key"].as_str().unwrap().len() >= 80);
+
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+    let ua_pub_b64 = URL_SAFE_NO_PAD.encode(ua_private.compute_public_key().unwrap().as_ref());
+    let mut auth_bytes = [0u8; 16];
+    rng.fill(&mut auth_bytes).unwrap();
+    let auth_b64 = URL_SAFE_NO_PAD.encode(auth_bytes);
+
+    let bad_sub = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/subscriptions")
+            .header("cookie", "session=alice-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "endpoint": "https://127.0.0.1/internal",
+                    "p256dh": ua_pub_b64,
+                    "auth": auth_b64,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_sub.status(), StatusCode::BAD_REQUEST);
+
+    let sub_endpoint = "https://fcm.googleapis.com/fcm/send/alice-device-1";
+    let ok_sub = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/subscriptions")
+            .header("cookie", "session=alice-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "endpoint": sub_endpoint,
+                    "p256dh": ua_pub_b64,
+                    "auth": auth_b64,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_sub.status(), StatusCode::NO_CONTENT);
+
+    let doc = documents
+        .create_document(&json!({ "name": "Ops", "folder": PROJECTS_FOLDER }))
+        .await
+        .unwrap();
+    access
+        .set_relation(
+            &SubjectId::user(alice.id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let fire_at = Utc.with_ymd_and_hms(2026, 12, 16, 9, 0, 0).unwrap();
+    let unassigned_claimed = ClaimedTrigger {
+        document_id: doc.id,
+        owner_kind: TriggerOwnerKind::Block,
+        owner_id: "0190a000-0000-7000-8000-000000000801".to_string(),
+        trigger_kind: "recurring.task_due".to_string(),
+        slot_key: String::new(),
+        parent_block_id: Some("rec-1".to_string()),
+        fire_at,
+        occurrence_key: Some("count:1@1797411600000".to_string()),
+        dependencies: Vec::new(),
+        notification: Some(TriggerNotificationSpec {
+            title: "Task due: Check backups".to_string(),
+            body: "Check backups is due.".to_string(),
+            recipient_user_ids: Vec::new(),
+            urgency: Some("high".to_string()),
+            tag: Some("recurring:0190a000-0000-7000-8000-000000000801".to_string()),
+            sound: None,
+        }),
+        automations: Vec::new(),
+    };
+    dispatch_trigger_notification(&state, &unassigned_claimed).await;
+    drain_pending_pushes(&state).await;
+
+    let sent = transport.requests.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].endpoint, sub_endpoint);
+    assert!(sent[0].authorization.starts_with("vapid t="));
+    assert_eq!(sent[0].urgency, "high");
+    assert!(sent[0].body.len() > 86);
+
+    let dedup_key = format!(
+        "recurring:{}:Task due: Check backups:count:1@1797411600000",
+        doc.id
+    );
+    let mark_read = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/read")
+            .header("cookie", "session=alice-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "dedup_key": dedup_key }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mark_read.status(), StatusCode::NO_CONTENT);
+
+    let stored = users
+        .list_user_notifications(alice.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].read_at.is_some());
+
+    *transport.outcome.lock().unwrap() = PushDeliveryOutcome::Gone;
+    let second_claimed = ClaimedTrigger {
+        occurrence_key: Some("count:2@1797498000000".to_string()),
+        ..unassigned_claimed
+    };
+    dispatch_trigger_notification(&state, &second_claimed).await;
+    drain_pending_pushes(&state).await;
+    assert!(
+        users
+            .list_user_push_subscriptions(alice.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn verify_due_recurring_confirms_due_tasks_and_suppresses_completed_ones() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let doc = server
+        .document(json!({ "name": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut crdt = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let initial_sv = crdt.state_vector();
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let task_id = "0190a000-0000-7000-8000-000000000901";
+    crdt.add_blocks(&[
+        crate::crdt::NewBlock {
+            block: json!({ "id": "rec-block-1", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": task_id,
+                "type": "recurring_task",
+                "title": "Water plants",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-block-1".to_string()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&initial_sv))
+        .await
+        .unwrap();
+
+    let app = app_with_state(server.state.clone());
+    let req_body = json!({
+        "candidates": [
+            { "document_id": doc.id.to_string(), "task_id": task_id }
+        ]
+    })
+    .to_string();
+
+    let alice_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(req_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(alice_res.status(), StatusCode::OK);
+    let alice_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(alice_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(alice_json["results"][0]["due"], json!(true));
+    assert_eq!(
+        alice_json["results"][0]["title"],
+        json!("Task due: Water plants")
+    );
+
+    let bob_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={bob_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(req_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_res.status(), StatusCode::OK);
+    let bob_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(bob_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(bob_json["results"][0]["due"], json!(false));
+
+    let sv2 = crdt.state_vector();
+    crdt.add_blocks(&[crate::crdt::NewBlock {
+        block: json!({
+            "id": "0190a000-0000-7000-8000-000000000902",
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": alice_id.to_string(),
+            "completedAt": Utc::now().to_rfc3339(),
+        }),
+        parent: Some(task_id.to_string()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv2))
+        .await
+        .unwrap();
+
+    let after_complete = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(req_body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_complete.status(), StatusCode::OK);
+    let after_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(after_complete.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after_json["results"][0]["due"], json!(false));
+    assert!(
+        after_json["results"][0]["next_due_at_ms"].as_i64().unwrap()
+            > Utc::now().timestamp_millis()
+    );
+
+    let mention_app = app_with_state(server.state.clone());
+    crate::controller::notifications::dispatch_document_notifications(
+        &server.state,
+        doc.id,
+        bob_id,
+        &[crate::crdt::DetectedDocumentNotification::Mention {
+            recipient_id: alice_id.to_string(),
+            block_id: Some("0190a000-0000-7000-8000-000000000950".to_string()),
+            property: None,
+            excerpt: "Please review this".to_string(),
+            dedup_key: "mention:doc-tag-1".to_string(),
+        }],
+    )
+    .await;
+
+    let tag_check = tower::ServiceExt::oneshot(
+        mention_app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "candidates": [] }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tag_check.status(), StatusCode::OK);
+    let tag_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(tag_check.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let unread = tag_json["unread_notifications"].as_array().unwrap();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0]["kind"], json!("mention"));
+    assert_eq!(unread[0]["tag"], json!("mention:doc-tag-1"));
+    let mention_id = unread[0]["id"].as_str().unwrap().to_string();
+
+    let mark_mention = tower::ServiceExt::oneshot(
+        mention_app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/read")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "id": mention_id }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mark_mention.status(), StatusCode::NO_CONTENT);
+
+    let after_read_check = tower::ServiceExt::oneshot(
+        mention_app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "candidates": [] }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let after_read_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(after_read_check.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        after_read_json["unread_notifications"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

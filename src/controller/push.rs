@@ -1,0 +1,860 @@
+#[cfg(test)]
+use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use axum::{
+    Extension, Json,
+    extract::State,
+    http::{HeaderMap, StatusCode, header::USER_AGENT},
+    response::IntoResponse,
+};
+use chrono::{DateTime, Utc};
+use planrs_automation::recurring::{evaluate_recurring_task, parse_recurring_task_block};
+use serde::{Deserialize, Serialize};
+use tracing::Instrument as _;
+use uuid::Uuid;
+
+use super::access::{AccessPrincipal, document_with_access, document_writers_for_summary};
+use super::error::{HandlerError, client_message};
+use super::events::{NotificationEvent, publish_notification_event};
+use super::router::AppState;
+use super::session::AuthenticatedUser;
+use crate::{
+    ports::repository::{
+        DocumentId, NotificationAction, NotificationKind, PushSubscriptionInput, SubjectId, UserId,
+        UserNotificationRecord, UserRepository, VapidKeyRecord,
+    },
+    services::web_push::{
+        MAX_PUSH_PLAINTEXT_BYTES, PushDeliveryOutcome, PushError, PushMessage, PushTarget,
+        VapidKeyMaterial, WebPushRuntime, build_push_request, decode_subscription_keys,
+        generate_vapid_key, validate_push_endpoint,
+    },
+};
+
+const MAX_CONCURRENT_PUSH_DELIVERIES: usize = 8;
+const MAX_PENDING_PUSH_DELIVERIES: usize = 1024;
+const MAX_VERIFY_CANDIDATES: usize = 64;
+const MAX_USER_AGENT_BYTES: usize = 256;
+const PUSH_TTL_SECS: u32 = 86_400;
+#[cfg(test)]
+const PUSH_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+static TOTAL_IN_FLIGHT_PUSHES: AtomicUsize = AtomicUsize::new(0);
+
+struct PushTracker {
+    in_flight: AtomicUsize,
+    semaphore: Arc<tokio::sync::Semaphore>,
+    drained: tokio::sync::Notify,
+}
+
+impl PushTracker {
+    fn new() -> Self {
+        Self {
+            in_flight: AtomicUsize::new(0),
+            semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PUSH_DELIVERIES)),
+            drained: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+fn push_trackers() -> &'static Mutex<HashMap<usize, Arc<PushTracker>>> {
+    static TRACKERS: OnceLock<Mutex<HashMap<usize, Arc<PushTracker>>>> = OnceLock::new();
+    TRACKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn runtime_key(runtime: &Arc<WebPushRuntime>) -> usize {
+    Arc::as_ptr(runtime) as usize
+}
+
+struct PushInFlightGuard {
+    key: usize,
+    tracker: Arc<PushTracker>,
+}
+
+impl Drop for PushInFlightGuard {
+    fn drop(&mut self) {
+        if self.tracker.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.tracker.drained.notify_waiters();
+            let mut map = push_trackers()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if map.get(&self.key).is_some_and(|existing| {
+                Arc::ptr_eq(existing, &self.tracker)
+                    && existing.in_flight.load(Ordering::Acquire) == 0
+            }) {
+                map.remove(&self.key);
+            }
+        }
+        TOTAL_IN_FLIGHT_PUSHES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn internal_error(error: impl Into<HandlerError>) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, client_message(error))
+}
+
+pub(crate) async fn ensure_vapid_key(
+    users: &dyn UserRepository,
+    runtime: &WebPushRuntime,
+) -> Result<VapidKeyMaterial, HandlerError> {
+    if let Some(env_key) = runtime.env_vapid_key.as_ref() {
+        return Ok(env_key.clone());
+    }
+    let key = runtime
+        .cached_vapid()
+        .get_or_try_init(|| async {
+            if let Some(existing) = users.get_vapid_key().await? {
+                return Ok::<VapidKeyMaterial, HandlerError>(VapidKeyMaterial {
+                    private_key_pkcs8: existing.private_key_pkcs8,
+                    public_key: existing.public_key,
+                });
+            }
+            let generated = generate_vapid_key().map_err(|error| {
+                HandlerError::Message(format!("Failed to generate VAPID key: {error}"))
+            })?;
+            let stored = users
+                .insert_vapid_key_if_absent(&VapidKeyRecord {
+                    private_key_pkcs8: generated.private_key_pkcs8,
+                    public_key: generated.public_key,
+                })
+                .await?;
+            Ok(VapidKeyMaterial {
+                private_key_pkcs8: stored.private_key_pkcs8,
+                public_key: stored.public_key,
+            })
+        })
+        .await?;
+    Ok(key.clone())
+}
+
+#[derive(Serialize)]
+pub(super) struct PushConfigResponse {
+    enabled: bool,
+    vapid_public_key: Option<String>,
+}
+
+#[tracing::instrument(name = "http.push_config", skip_all)]
+pub(super) async fn push_config(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+) -> Result<Json<PushConfigResponse>, (StatusCode, String)> {
+    if user.is_none() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    }
+    if !state.web_push.enabled {
+        return Ok(Json(PushConfigResponse {
+            enabled: false,
+            vapid_public_key: None,
+        }));
+    }
+    let key = ensure_vapid_key(
+        state.dependencies.user_repository.as_ref(),
+        state.web_push.as_ref(),
+    )
+    .await
+    .map_err(internal_error)?;
+    Ok(Json(PushConfigResponse {
+        enabled: true,
+        vapid_public_key: Some(key.public_key),
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SubscribePushRequest {
+    endpoint: String,
+    p256dh: String,
+    auth: String,
+}
+
+#[tracing::instrument(name = "http.push_subscribe", skip_all)]
+pub(super) async fn subscribe_push(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    headers: HeaderMap,
+    Json(payload): Json<SubscribePushRequest>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    if !state.web_push.enabled {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Web push notifications are disabled on this server".to_owned(),
+        ));
+    }
+    let endpoint = validate_push_endpoint(&payload.endpoint).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "Invalid push endpoint URL".to_owned(),
+        )
+    })?;
+    decode_subscription_keys(&payload.p256dh, &payload.auth).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "Invalid push subscription keys".to_owned(),
+        )
+    })?;
+    let user_agent = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map_or_else(String::new, |raw| {
+            let trimmed = raw.trim();
+            if trimmed.len() <= MAX_USER_AGENT_BYTES {
+                trimmed.to_owned()
+            } else {
+                trimmed
+                    .char_indices()
+                    .take_while(|(idx, ch)| idx + ch.len_utf8() <= MAX_USER_AGENT_BYTES)
+                    .map(|(_, ch)| ch)
+                    .collect()
+            }
+        });
+    state
+        .dependencies
+        .user_repository
+        .upsert_push_subscription(&PushSubscriptionInput {
+            user_id: user.user_id,
+            endpoint: endpoint.to_string(),
+            p256dh: payload.p256dh.trim().to_owned(),
+            auth: payload.auth.trim().to_owned(),
+            user_agent,
+        })
+        .await
+        .map_err(internal_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(super) struct UnsubscribePushRequest {
+    endpoint: String,
+}
+
+#[tracing::instrument(name = "http.push_unsubscribe", skip_all)]
+pub(super) async fn unsubscribe_push(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<UnsubscribePushRequest>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    let endpoint = payload.endpoint.trim();
+    if endpoint.is_empty() || endpoint.len() > 2048 {
+        return Err((StatusCode::BAD_REQUEST, "Invalid push endpoint".to_owned()));
+    }
+    state
+        .dependencies
+        .user_repository
+        .delete_push_subscription(user.user_id, endpoint)
+        .await
+        .map_err(internal_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(super) struct MarkPushReadRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    dedup_key: Option<String>,
+}
+
+#[tracing::instrument(name = "http.push_mark_read", skip_all)]
+pub(super) async fn mark_push_notification_read(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<MarkPushReadRequest>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    let updated = if let Some(raw_id) = payload.id.as_deref().map(str::trim)
+        && let Ok(uuid) = Uuid::parse_str(raw_id)
+    {
+        state
+            .dependencies
+            .user_repository
+            .mark_user_notification_read(user.user_id, uuid)
+            .await
+            .map_err(internal_error)?
+    } else if let Some(dedup_key) = payload
+        .dedup_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 512)
+    {
+        state
+            .dependencies
+            .user_repository
+            .mark_user_notification_read_by_dedup_key(user.user_id, dedup_key)
+            .await
+            .map_err(internal_error)?
+    } else {
+        None
+    };
+    if let Some(record) = updated {
+        publish_notification_event(
+            &state,
+            user.user_id,
+            NotificationEvent::Created(Box::new(record)),
+        );
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(super) struct VerifyDueRequest {
+    candidates: Vec<VerifyDueCandidate>,
+}
+
+#[derive(Deserialize)]
+struct VerifyDueCandidate {
+    document_id: String,
+    task_id: String,
+    #[serde(default)]
+    occurrence_key: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct VerifyDueResponse {
+    checked_at_ms: i64,
+    results: Vec<VerifyDueResult>,
+    unread_notifications: Vec<UnreadPushNotification>,
+}
+
+#[derive(Serialize)]
+struct UnreadPushNotification {
+    id: String,
+    kind: String,
+    title: String,
+    body: String,
+    tag: String,
+    url: String,
+    document_id: Option<String>,
+    block_id: Option<String>,
+    created_at: String,
+}
+
+#[derive(Serialize)]
+struct VerifyDueResult {
+    document_id: String,
+    task_id: String,
+    due: bool,
+    occurrence_key: Option<String>,
+    next_due_at_ms: Option<i64>,
+    dedup_key: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    url: String,
+}
+
+#[tracing::instrument(name = "http.push_verify_due", skip_all)]
+pub(super) async fn verify_due_recurring(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<VerifyDueRequest>,
+) -> Result<Json<VerifyDueResponse>, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    let now = Utc::now();
+    let now_ms = now.timestamp_millis();
+    let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
+    let user_id_str = user.user_id.to_string();
+
+    let read_cursor = state
+        .dependencies
+        .user_repository
+        .get_notification_read_cursor(user.user_id)
+        .await
+        .map_err(internal_error)?;
+    let read_cursor_ms = read_cursor
+        .as_ref()
+        .and_then(|cursor| DateTime::parse_from_rfc3339(&cursor.read_at).ok())
+        .map(|at| at.timestamp_millis());
+    let read_cursor_id = read_cursor
+        .as_ref()
+        .and_then(|cursor| cursor.notification_id.as_deref());
+
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut normalized: Vec<(DocumentId, String, String)> = Vec::new();
+    for candidate in payload.candidates.into_iter().take(MAX_VERIFY_CANDIDATES) {
+        let task_id = candidate.task_id.trim().to_owned();
+        if task_id.is_empty() {
+            continue;
+        }
+        let Ok(doc_id) = DocumentId::parse(candidate.document_id.trim()) else {
+            continue;
+        };
+        let doc_str = doc_id.to_string();
+        if !seen_pairs.insert((doc_str.clone(), task_id.clone())) {
+            continue;
+        }
+        let _ = candidate.occurrence_key;
+        normalized.push((doc_id, doc_str, task_id));
+    }
+
+    let mut doc_ids: Vec<DocumentId> = Vec::new();
+    let mut seen_docs: HashSet<DocumentId> = HashSet::new();
+    for (doc_id, _, _) in &normalized {
+        if seen_docs.insert(*doc_id) {
+            doc_ids.push(*doc_id);
+        }
+    }
+
+    let mut snapshots: HashMap<DocumentId, (crate::crdt::CrdtSnapshot, Vec<String>, bool)> =
+        HashMap::new();
+    for doc_id in doc_ids {
+        let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
+            .await
+            .map_err(internal_error)?
+        else {
+            continue;
+        };
+        if !access.can_read() || summary.deleted_at.is_some() {
+            continue;
+        }
+        let Some(loaded) = state
+            .dependencies
+            .document_repository
+            .load_document(doc_id)
+            .await
+            .map_err(internal_error)?
+        else {
+            continue;
+        };
+        let Ok(snapshot) = loaded.document().snapshot() else {
+            continue;
+        };
+        let writers = document_writers_for_summary(&state, &summary)
+            .await
+            .map_err(internal_error)?;
+        let user_can_write = writers.contains(&user.user_id);
+        let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
+        snapshots.insert(doc_id, (snapshot, writer_ids, user_can_write));
+    }
+
+    let mut results = Vec::with_capacity(normalized.len());
+    for (doc_id, doc_str, task_id) in normalized {
+        let url = format_redirect_url(&doc_str, Some(&task_id));
+        let Some((snapshot, writer_ids, user_can_write)) = snapshots.get(&doc_id) else {
+            results.push(VerifyDueResult {
+                document_id: doc_str,
+                task_id,
+                due: false,
+                occurrence_key: None,
+                next_due_at_ms: None,
+                dedup_key: None,
+                title: None,
+                body: None,
+                url,
+            });
+            continue;
+        };
+        let evaluated = find_and_evaluate_task(snapshot, &task_id, now_ms, writer_ids);
+        let Some((task_rotation_mode, eval)) = evaluated else {
+            results.push(VerifyDueResult {
+                document_id: doc_str,
+                task_id,
+                due: false,
+                occurrence_key: None,
+                next_due_at_ms: None,
+                dedup_key: None,
+                title: None,
+                body: None,
+                url,
+            });
+            continue;
+        };
+        let eligible = match eval.assignee.as_deref() {
+            Some(assignee) => assignee == user_id_str,
+            None => task_rotation_mode == "unassigned" && *user_can_write,
+        };
+        let due_ms = eval.trigger_due_at_ms;
+        let already_acknowledged = read_cursor_ms
+            .is_some_and(|cursor_ms| due_ms.is_some_and(|task_due| task_due <= cursor_ms));
+        let due = eligible
+            && !already_acknowledged
+            && matches!(eval.status, "due" | "overdue")
+            && due_ms.is_some_and(|ms| ms <= now_ms);
+        let occurrence_key = due_ms.map(|ms| format!("count:{}@{ms}", eval.next_count));
+        let title = format!("Task due: {}", eval.title);
+        let body = if eval.due_at.is_empty() {
+            format!("{} is now due.", eval.title)
+        } else {
+            format!("{} is due at {}.", eval.title, eval.due_at)
+        };
+        let dedup_key = occurrence_key
+            .as_deref()
+            .map(|occ| format!("recurring:{doc_str}:{title}:{occ}"));
+        results.push(VerifyDueResult {
+            document_id: doc_str,
+            task_id,
+            due,
+            occurrence_key,
+            next_due_at_ms: due_ms,
+            dedup_key,
+            title: Some(title),
+            body: Some(body),
+            url,
+        });
+    }
+
+    let recent = state
+        .dependencies
+        .user_repository
+        .list_user_notifications(user.user_id, None, 15)
+        .await
+        .map_err(internal_error)?;
+    let mut unread_notifications = Vec::new();
+    for record in recent {
+        if record.read_at.is_some() {
+            continue;
+        }
+        if let Some(cursor_ms) = read_cursor_ms
+            && let Ok(created) = DateTime::parse_from_rfc3339(&record.created_at)
+        {
+            let created_ms = created.timestamp_millis();
+            if created_ms < cursor_ms {
+                continue;
+            }
+            if created_ms == cursor_ms && read_cursor_id.is_none_or(|cid| record.id.as_str() <= cid)
+            {
+                continue;
+            }
+        }
+        let block_id = match &record.action {
+            NotificationAction::Redirect { block_id, .. } => block_id.clone(),
+        };
+        let tag = record
+            .dedup_key
+            .clone()
+            .unwrap_or_else(|| record.id.clone());
+        unread_notifications.push(UnreadPushNotification {
+            id: record.id.clone(),
+            kind: record.kind.as_str().to_owned(),
+            title: truncate_utf8(&record.title, 200),
+            body: truncate_utf8(&record.body, 600),
+            tag: truncate_utf8(&tag, 256),
+            url: notification_target_url(&record.action),
+            document_id: record.document_id.map(|id| id.to_string()),
+            block_id,
+            created_at: record.created_at,
+        });
+    }
+
+    Ok(Json(VerifyDueResponse {
+        checked_at_ms: now_ms,
+        results,
+        unread_notifications,
+    }))
+}
+
+fn find_and_evaluate_task(
+    snapshot: &crate::crdt::CrdtSnapshot,
+    task_id: &str,
+    now_ms: i64,
+    writer_ids: &[String],
+) -> Option<(
+    String,
+    planrs_automation::recurring::RecurringTaskEvaluation,
+)> {
+    for block in &snapshot.blocks {
+        if block.get("type").and_then(serde_json::Value::as_str) != Some("recurring") {
+            continue;
+        }
+        let Some(parent_id) = block.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(children) = snapshot.inside.get(parent_id) else {
+            continue;
+        };
+        for child in children {
+            if child.get("type").and_then(serde_json::Value::as_str) != Some("recurring_task") {
+                continue;
+            }
+            if child.get("id").and_then(serde_json::Value::as_str) != Some(task_id) {
+                continue;
+            }
+            let completions = snapshot.inside.get(task_id).map_or(&[][..], Vec::as_slice);
+            let task = parse_recurring_task_block(child, parent_id, completions)?;
+            let eval = evaluate_recurring_task(&task, now_ms, Some(writer_ids));
+            return Some((task.rotation_mode, eval));
+        }
+    }
+    None
+}
+
+fn format_redirect_url(document_id: &str, block_id: Option<&str>) -> String {
+    if let Some(block) = block_id.filter(|id| Uuid::parse_str(id).is_ok()) {
+        format!("/#/p/{document_id}/b/{block}")
+    } else {
+        format!("/#/p/{document_id}")
+    }
+}
+
+pub(crate) fn notification_target_url(action: &NotificationAction) -> String {
+    match action {
+        NotificationAction::Redirect {
+            document_id,
+            block_id,
+            ..
+        } if !document_id.trim().is_empty() => {
+            format_redirect_url(document_id.trim(), block_id.as_deref())
+        }
+        NotificationAction::Redirect { .. } => "/#/notifications".to_owned(),
+    }
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut out: String = input
+        .char_indices()
+        .take_while(|(idx, ch)| idx + ch.len_utf8() <= max_bytes.saturating_sub(1))
+        .map(|(_, ch)| ch)
+        .collect();
+    out.push('…');
+    out
+}
+
+fn push_urgency(kind: NotificationKind) -> &'static str {
+    match kind {
+        NotificationKind::Mention
+        | NotificationKind::CommentReply
+        | NotificationKind::RecurringTaskDue => "high",
+        NotificationKind::Automation => "normal",
+    }
+}
+
+fn build_push_payload(record: &UserNotificationRecord) -> Vec<u8> {
+    let url = notification_target_url(&record.action);
+    let block_id = match &record.action {
+        NotificationAction::Redirect { block_id, .. } => block_id.clone(),
+    };
+    let tag = record
+        .dedup_key
+        .clone()
+        .unwrap_or_else(|| record.id.clone());
+    let payload = serde_json::json!({
+        "id": record.id,
+        "kind": record.kind.as_str(),
+        "title": truncate_utf8(&record.title, 200),
+        "body": truncate_utf8(&record.body, 600),
+        "tag": truncate_utf8(&tag, 256),
+        "url": url,
+        "document_id": record.document_id.map(|id| id.to_string()),
+        "block_id": block_id,
+        "created_at": record.created_at,
+    });
+    let bytes = payload.to_string().into_bytes();
+    if bytes.len() <= MAX_PUSH_PLAINTEXT_BYTES {
+        bytes
+    } else {
+        serde_json::json!({
+            "id": record.id,
+            "kind": record.kind.as_str(),
+            "title": truncate_utf8(&record.title, 120),
+            "body": "",
+            "tag": truncate_utf8(&tag, 128),
+            "url": "/#/notifications",
+        })
+        .to_string()
+        .into_bytes()
+    }
+}
+
+pub(crate) fn spawn_web_push_deliveries(state: &AppState, records: Vec<UserNotificationRecord>) {
+    if records.is_empty() || !state.web_push.enabled {
+        return;
+    }
+    let key = runtime_key(&state.web_push);
+    let tracker = {
+        let mut map = push_trackers()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let tracker = Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(PushTracker::new())),
+        );
+        let reserved = tracker
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < MAX_PENDING_PUSH_DELIVERIES).then_some(current + 1)
+            })
+            .is_ok();
+        if !reserved {
+            tracing::warn!("Dropped web push delivery batch due to pending queue limit");
+            return;
+        }
+        TOTAL_IN_FLIGHT_PUSHES.fetch_add(1, Ordering::AcqRel);
+        tracker
+    };
+    let guard = PushInFlightGuard {
+        key,
+        tracker: Arc::clone(&tracker),
+    };
+    let users = Arc::clone(&state.dependencies.user_repository);
+    let runtime = Arc::clone(&state.web_push);
+    tokio::spawn(
+        async move {
+            let _guard = guard;
+            let Ok(_permit) = tracker.semaphore.clone().acquire_owned().await else {
+                return;
+            };
+            deliver_web_pushes(users.as_ref(), runtime.as_ref(), &records).await;
+        }
+        .in_current_span(),
+    );
+}
+
+#[cfg(test)]
+pub(crate) async fn drain_pending_pushes(state: &AppState) {
+    if TOTAL_IN_FLIGHT_PUSHES.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let key = runtime_key(&state.web_push);
+    let tracker = {
+        let map = push_trackers()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(&key).cloned()
+    };
+    let Some(tracker) = tracker else {
+        return;
+    };
+    let deadline = tokio::time::Instant::now() + PUSH_DRAIN_TIMEOUT;
+    loop {
+        if tracker.in_flight.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let notified = tracker.drained.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if tracker.in_flight.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return;
+        };
+        if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn deliver_web_pushes(
+    users: &dyn UserRepository,
+    runtime: &WebPushRuntime,
+    records: &[UserNotificationRecord],
+) {
+    let mut by_user: HashMap<UserId, Vec<&UserNotificationRecord>> = HashMap::new();
+    for record in records {
+        by_user.entry(record.user_id).or_default().push(record);
+    }
+
+    let mut vapid_key: Option<VapidKeyMaterial> = None;
+
+    for (user_id, user_records) in by_user {
+        let subs = match users.list_user_push_subscriptions(user_id).await {
+            Ok(subs) if !subs.is_empty() => subs,
+            Ok(_) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    user_id = %user_id,
+                    error = &error as &dyn std::error::Error,
+                    "Failed to list user push subscriptions"
+                );
+                continue;
+            }
+        };
+        let key = if let Some(existing) = vapid_key.as_ref() {
+            existing
+        } else {
+            match ensure_vapid_key(users, runtime).await {
+                Ok(loaded) => vapid_key.insert(loaded),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        "Failed to load VAPID key for web push delivery"
+                    );
+                    return;
+                }
+            }
+        };
+
+        for record in user_records {
+            let payload = build_push_payload(record);
+            let urgency = push_urgency(record.kind);
+            let tag_str = record
+                .dedup_key
+                .as_deref()
+                .map_or_else(|| record.id.clone(), str::to_owned);
+            let message = PushMessage {
+                plaintext: &payload,
+                ttl_secs: PUSH_TTL_SECS,
+                urgency,
+                tag: Some(&tag_str),
+            };
+            for sub in &subs {
+                let target = PushTarget {
+                    endpoint: &sub.endpoint,
+                    p256dh: &sub.p256dh,
+                    auth: &sub.auth,
+                };
+                let request = match build_push_request(key, &runtime.subject, &target, &message) {
+                    Ok(req) => req,
+                    Err(PushError::InvalidEndpoint | PushError::InvalidKeys) => {
+                        let _ = users
+                            .delete_push_subscription_by_endpoint(&sub.endpoint)
+                            .await;
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "Failed to build web push payload"
+                        );
+                        continue;
+                    }
+                };
+                match runtime.transport.send(request).await {
+                    Ok(PushDeliveryOutcome::Gone) => {
+                        let _ = users
+                            .delete_push_subscription_by_endpoint(&sub.endpoint)
+                            .await;
+                    }
+                    Ok(PushDeliveryOutcome::Delivered | PushDeliveryOutcome::Failed) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "Failed to deliver web push notification"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

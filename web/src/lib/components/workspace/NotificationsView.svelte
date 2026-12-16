@@ -21,6 +21,9 @@
     onMarkAllRead: () => void
     onRefresh: () => void
     onLoadMore: () => void
+    mobileAlertsAvailable?: boolean
+    mobileAlertsBusy?: boolean
+    onEnableMobileAlerts?: () => void
   }
 
   let {
@@ -37,6 +40,9 @@
     onMarkAllRead,
     onRefresh,
     onLoadMore,
+    mobileAlertsAvailable = false,
+    mobileAlertsBusy = false,
+    onEnableMobileAlerts,
   }: Props = $props()
 
   const FILTER_OPTIONS: ReadonlyArray<{
@@ -116,6 +122,17 @@
         <Icon name="offline" size={13} />
         Sync pending
       </span>
+    {/if}
+    {#if mobileAlertsAvailable && onEnableMobileAlerts}
+      <button
+        type="button"
+        class="secondary small button-with-icon"
+        disabled={mobileAlertsBusy}
+        onclick={onEnableMobileAlerts}
+      >
+        <Icon name="bell" size={13} />
+        {mobileAlertsBusy ? 'Enabling…' : 'Enable mobile alerts'}
+      </button>
     {/if}
     <button
       type="button"

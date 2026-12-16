@@ -14,6 +14,21 @@ const SHELL = [
   '/apple-touch-icon.png',
 ]
 const ASSET_MANIFEST = '/sw-assets.json'
+const PUSH_META_DB = 'planrs-push-meta'
+const PUSH_META_STORE = 'kv'
+const SCHEDULE_KEY = 'recurring-schedule'
+const NOTIFIED_TAGS_KEY = 'notified-tags'
+const PENDING_READS_KEY = 'pending-read-refs'
+const LAST_SYNC_KEY = 'last-verify-sync-at'
+const VAPID_KEY = 'vapid-public-key'
+const PERIODIC_SYNC_TAG = 'planrs-recurring-check'
+const VERIFY_DUE_URL = '/api/push/verify-due'
+const MARK_READ_URL = '/api/push/read'
+const VERIFY_TIMEOUT_MS = 5000
+const MIN_PERIODIC_REFRESH_MS = 3 * 60 * 60 * 1000
+const MAX_VERIFY_CANDIDATES = 64
+const MAX_NOTIFIED_TAGS = 200
+const NOTIFIED_TAG_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const PRECACHE_CONCURRENCY = 6
 const PRECACHE_ATTEMPTS = 2
 const MATCH_OPTIONS = { ignoreVary: true }
@@ -238,6 +253,8 @@ self.addEventListener('message', (event) => {
     event.waitUntil(self.skipWaiting())
   } else if (event.data?.type === 'ENSURE_CACHED') {
     event.waitUntil(ensureCurrentBuildCached())
+  } else if (event.data?.type === 'CHECK_DUE_RECURRING') {
+    event.waitUntil(checkDueRecurringTasks())
   }
 })
 
@@ -328,6 +345,592 @@ self.addEventListener('fetch', (event) => {
         return cacheFirst(cache, request)
       }
       return networkFirst(cache, request)
+    })(),
+  )
+})
+
+function openPushMetaDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(PUSH_META_DB, 1)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        if (!db.objectStoreNames.contains(PUSH_META_STORE)) {
+          db.createObjectStore(PUSH_META_STORE)
+        }
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+async function readPushMeta(key) {
+  const db = await openPushMetaDb()
+  if (!db) return null
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PUSH_META_STORE, 'readonly')
+      const req = tx.objectStore(PUSH_META_STORE).get(key)
+      req.onsuccess = () => resolve(req.result ?? null)
+      req.onerror = () => resolve(null)
+      tx.oncomplete = () => db.close()
+      tx.onabort = () => db.close()
+    } catch {
+      db.close()
+      resolve(null)
+    }
+  })
+}
+
+async function writePushMeta(key, value) {
+  const db = await openPushMetaDb()
+  if (!db) return
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PUSH_META_STORE, 'readwrite')
+      const store = tx.objectStore(PUSH_META_STORE)
+      if (value === null || value === undefined) {
+        store.delete(key)
+      } else {
+        store.put(value, key)
+      }
+      tx.oncomplete = () => {
+        db.close()
+        resolve()
+      }
+      tx.onerror = () => {
+        db.close()
+        resolve()
+      }
+      tx.onabort = () => {
+        db.close()
+        resolve()
+      }
+    } catch {
+      db.close()
+      resolve()
+    }
+  })
+}
+
+function pruneNotifiedTags(raw, nowMs) {
+  const map = {}
+  if (!raw || typeof raw !== 'object') return map
+  const entries = Object.entries(raw)
+    .filter(
+      ([k, ts]) =>
+        typeof k === 'string' &&
+        typeof ts === 'number' &&
+        nowMs - ts <= NOTIFIED_TAG_TTL_MS,
+    )
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_NOTIFIED_TAGS)
+  for (const [k, ts] of entries) {
+    map[k] = ts
+  }
+  return map
+}
+
+async function markTagsNotified(tags, nowMs = Date.now()) {
+  if (!Array.isArray(tags) || tags.length === 0) return
+  const existing = pruneNotifiedTags(await readPushMeta(NOTIFIED_TAGS_KEY), nowMs)
+  for (const tag of tags) {
+    if (typeof tag === 'string' && tag.length > 0) {
+      existing[tag] = nowMs
+    }
+  }
+  await writePushMeta(NOTIFIED_TAGS_KEY, pruneNotifiedTags(existing, nowMs))
+}
+
+function sanitizeNotificationUrl(raw) {
+  if (typeof raw !== 'string') return '/#/notifications'
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed
+  }
+  return '/#/notifications'
+}
+
+function parsePushPayload(data) {
+  if (!data) {
+    return {
+      id: null,
+      kind: 'automation',
+      title: 'planrs',
+      body: 'You have a new notification.',
+      tag: `planrs:${Date.now()}`,
+      url: '/#/notifications',
+      document_id: null,
+      block_id: null,
+    }
+  }
+  try {
+    const parsed = data.json()
+    if (parsed && typeof parsed === 'object') {
+      const title =
+        typeof parsed.title === 'string' && parsed.title.trim() !== ''
+          ? parsed.title.trim()
+          : 'planrs'
+      const body = typeof parsed.body === 'string' ? parsed.body : ''
+      const tag =
+        typeof parsed.tag === 'string' && parsed.tag.trim() !== ''
+          ? parsed.tag.trim()
+          : typeof parsed.id === 'string' && parsed.id.trim() !== ''
+            ? parsed.id.trim()
+            : `planrs:${Date.now()}`
+      return {
+        id: typeof parsed.id === 'string' ? parsed.id : null,
+        kind: typeof parsed.kind === 'string' ? parsed.kind : 'automation',
+        title,
+        body,
+        tag,
+        url: sanitizeNotificationUrl(parsed.url),
+        document_id:
+          typeof parsed.document_id === 'string' ? parsed.document_id : null,
+        block_id: typeof parsed.block_id === 'string' ? parsed.block_id : null,
+      }
+    }
+  } catch {}
+  try {
+    const text = data.text()
+    if (typeof text === 'string' && text.trim() !== '') {
+      return {
+        id: null,
+        kind: 'automation',
+        title: 'planrs',
+        body: text.trim(),
+        tag: `planrs:${Date.now()}`,
+        url: '/#/notifications',
+        document_id: null,
+        block_id: null,
+      }
+    }
+  } catch {}
+  return {
+    id: null,
+    kind: 'automation',
+    title: 'planrs',
+    body: 'You have a new notification.',
+    tag: `planrs:${Date.now()}`,
+    url: '/#/notifications',
+    document_id: null,
+    block_id: null,
+  }
+}
+
+async function hasVisibleFocusedClient() {
+  if (!self.clients || typeof self.clients.matchAll !== 'function') {
+    return { focused: false, clients: [] }
+  }
+  const list = await self.clients.matchAll({
+    type: 'window',
+    includeUncontrolled: true,
+  })
+  const focused = list.some(
+    (client) => client.focused === true && client.visibilityState === 'visible',
+  )
+  return { focused, clients: list }
+}
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      const payload = parsePushPayload(event.data)
+      await markTagsNotified([payload.tag])
+      const { focused, clients } = await hasVisibleFocusedClient()
+      for (const client of clients) {
+        if (typeof client.postMessage === 'function') {
+          client.postMessage({ type: 'PUSH_RECEIVED', notification: payload })
+        }
+      }
+      if (focused) return
+      if (typeof self.registration?.showNotification === 'function') {
+        await self.registration.showNotification(payload.title, {
+          body: payload.body,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          tag: payload.tag,
+          renotify: false,
+          data: {
+            url: payload.url,
+            id: payload.id,
+            tag: payload.tag,
+            kind: payload.kind,
+            document_id: payload.document_id,
+            block_id: payload.block_id,
+          },
+        })
+      }
+    })(),
+  )
+})
+
+async function recordPendingNotificationRead(id, dedupKey) {
+  if (!id && !dedupKey) return
+  const existing = await readPushMeta(PENDING_READS_KEY)
+  const list = Array.isArray(existing) ? existing.slice(0, 99) : []
+  const duplicate = list.some(
+    (entry) =>
+      entry &&
+      (entry.id ?? null) === (id ?? null) &&
+      (entry.dedupKey ?? null) === (dedupKey ?? null),
+  )
+  if (!duplicate) {
+    list.push({ id: id ?? null, dedupKey: dedupKey ?? null })
+    await writePushMeta(PENDING_READS_KEY, list)
+  }
+}
+
+async function markNotificationReadOnServer(id, dedupKey) {
+  if (!id && !dedupKey) return false
+  try {
+    const response = await fetchWithTimeout(
+      MARK_READ_URL,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: id ?? null,
+          dedup_key: dedupKey ?? null,
+        }),
+      },
+      VERIFY_TIMEOUT_MS,
+    )
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification?.close?.()
+  const targetUrl = sanitizeNotificationUrl(event.notification?.data?.url)
+  const notificationId =
+    typeof event.notification?.data?.id === 'string' &&
+    event.notification.data.id.trim() !== ''
+      ? event.notification.data.id.trim()
+      : null
+  const notificationTag =
+    typeof event.notification?.data?.tag === 'string' &&
+    event.notification.data.tag.trim() !== ''
+      ? event.notification.data.tag.trim()
+      : typeof event.notification?.tag === 'string' &&
+          event.notification.tag.trim() !== ''
+        ? event.notification.tag.trim()
+        : null
+  event.waitUntil(
+    (async () => {
+      await recordPendingNotificationRead(notificationId, notificationTag)
+      const serverMark = markNotificationReadOnServer(
+        notificationId,
+        notificationTag,
+      )
+      const navigate = (async () => {
+        if (!self.clients || typeof self.clients.matchAll !== 'function') return
+        const list = await self.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        })
+        for (const client of list) {
+          if (
+            typeof client.url === 'string' &&
+            new URL(client.url).origin === self.location.origin
+          ) {
+            if (typeof client.focus === 'function') {
+              await client.focus()
+            }
+            if (typeof client.postMessage === 'function') {
+              client.postMessage({
+                type: 'OPEN_NOTIFICATION',
+                url: targetUrl,
+                id: notificationId,
+                tag: notificationTag,
+              })
+            }
+            return
+          }
+        }
+        if (typeof self.clients.openWindow === 'function') {
+          await self.clients.openWindow(targetUrl)
+        }
+      })()
+      await Promise.allSettled([serverMark, navigate])
+    })(),
+  )
+})
+
+async function fetchWithTimeout(url, init, timeoutMs) {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init)
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function checkDueRecurringTasks(nowMs = Date.now()) {
+  const schedule = await readPushMeta(SCHEDULE_KEY)
+  const validItems = Array.isArray(schedule?.items)
+    ? schedule.items.filter(
+        (item) =>
+          item &&
+          typeof item.docId === 'string' &&
+          typeof item.taskId === 'string' &&
+          typeof item.dueAtMs === 'number' &&
+          typeof item.dedupKey === 'string',
+      )
+    : []
+
+  const notified = pruneNotifiedTags(
+    await readPushMeta(NOTIFIED_TAGS_KEY),
+    nowMs,
+  )
+  const dueCandidates = validItems.filter(
+    (item) => item.dueAtMs <= nowMs && !notified[item.dedupKey],
+  )
+  const browserOffline =
+    typeof self.navigator !== 'undefined' && self.navigator.onLine === false
+  const storedLastSync = await readPushMeta(LAST_SYNC_KEY)
+  const lastSyncMs =
+    typeof storedLastSync === 'number'
+      ? storedLastSync
+      : typeof schedule?.updatedAt === 'number'
+        ? schedule.updatedAt
+        : 0
+  const refreshDue =
+    !browserOffline && nowMs - lastSyncMs >= MIN_PERIODIC_REFRESH_MS
+
+  if (dueCandidates.length === 0 && !refreshDue) return
+
+  let verifiedResults = null
+  let unreadServerItems = null
+  if (!browserOffline) {
+    const ordered = [...validItems]
+      .sort((left, right) => left.dueAtMs - right.dueAtMs)
+      .slice(0, MAX_VERIFY_CANDIDATES)
+    try {
+      const response = await fetchWithTimeout(
+        VERIFY_DUE_URL,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            candidates: ordered.map((item) => ({
+              document_id: item.docId,
+              task_id: item.taskId,
+              occurrence_key: item.occurrenceKey ?? null,
+            })),
+          }),
+        },
+        VERIFY_TIMEOUT_MS,
+      )
+      if (response.status === 401 || response.status === 403) {
+        await writePushMeta(SCHEDULE_KEY, null)
+        await writePushMeta(LAST_SYNC_KEY, null)
+        return
+      }
+      if (response.ok) {
+        const json = await response.json()
+        if (json && Array.isArray(json.results)) {
+          verifiedResults = json.results
+        }
+        if (json && Array.isArray(json.unread_notifications)) {
+          unreadServerItems = json.unread_notifications
+        }
+        await writePushMeta(LAST_SYNC_KEY, nowMs)
+      }
+    } catch {}
+  }
+
+  const toNotify = []
+  const seenNotifyTags = new Set()
+  if (verifiedResults !== null) {
+    const resultByKey = new Map()
+    for (const entry of verifiedResults) {
+      if (entry && typeof entry.document_id === 'string' && typeof entry.task_id === 'string') {
+        resultByKey.set(`${entry.document_id}:${entry.task_id}`, entry)
+      }
+    }
+    const updatedItems = []
+    for (const item of validItems) {
+      const key = `${item.docId}:${item.taskId}`
+      const verified = resultByKey.get(key)
+      if (!verified) {
+        updatedItems.push(item)
+        continue
+      }
+      if (verified.due === true) {
+        const tag =
+          typeof verified.dedup_key === 'string' && verified.dedup_key
+            ? verified.dedup_key
+            : item.dedupKey
+        if (!notified[tag] && !seenNotifyTags.has(tag)) {
+          seenNotifyTags.add(tag)
+          toNotify.push({
+            id: null,
+            kind: 'recurring_task_due',
+            title:
+              typeof verified.title === 'string' && verified.title
+                ? verified.title
+                : `Task due: ${item.title || 'Recurring task'}`,
+            body:
+              typeof verified.body === 'string' && verified.body
+                ? verified.body
+                : `${item.title || 'Recurring task'} is due.`,
+            tag,
+            url: sanitizeNotificationUrl(verified.url ?? item.url),
+            document_id: item.docId,
+            block_id: item.taskId,
+          })
+        }
+        updatedItems.push({
+          ...item,
+          dueAtMs:
+            typeof verified.next_due_at_ms === 'number'
+              ? verified.next_due_at_ms
+              : item.dueAtMs,
+          occurrenceKey: verified.occurrence_key ?? item.occurrenceKey,
+          dedupKey: tag,
+        })
+      } else if (typeof verified.next_due_at_ms === 'number') {
+        updatedItems.push({
+          ...item,
+          dueAtMs: verified.next_due_at_ms,
+          occurrenceKey: verified.occurrence_key ?? item.occurrenceKey,
+          dedupKey: verified.dedup_key ?? item.dedupKey,
+        })
+      }
+    }
+    if (schedule && validItems.length > 0) {
+      await writePushMeta(SCHEDULE_KEY, {
+        ...schedule,
+        updatedAt: nowMs,
+        items: updatedItems,
+      })
+    }
+    if (Array.isArray(unreadServerItems)) {
+      for (const entry of unreadServerItems) {
+        if (!entry || typeof entry.title !== 'string') continue
+        const tag =
+          typeof entry.tag === 'string' && entry.tag
+            ? entry.tag
+            : typeof entry.id === 'string'
+              ? entry.id
+              : ''
+        if (!tag || notified[tag] || seenNotifyTags.has(tag)) continue
+        seenNotifyTags.add(tag)
+        toNotify.push({
+          id: typeof entry.id === 'string' ? entry.id : null,
+          kind: typeof entry.kind === 'string' ? entry.kind : 'automation',
+          title: entry.title,
+          body: typeof entry.body === 'string' ? entry.body : '',
+          tag,
+          url: sanitizeNotificationUrl(entry.url),
+          document_id:
+            typeof entry.document_id === 'string' ? entry.document_id : null,
+          block_id: typeof entry.block_id === 'string' ? entry.block_id : null,
+        })
+      }
+    }
+  } else {
+    for (const item of dueCandidates) {
+      if (seenNotifyTags.has(item.dedupKey)) continue
+      seenNotifyTags.add(item.dedupKey)
+      toNotify.push({
+        id: null,
+        kind: 'recurring_task_due',
+        title: `Task due: ${item.title || 'Recurring task'}`,
+        body: `${item.title || 'Recurring task'} is due.`,
+        tag: item.dedupKey,
+        url: sanitizeNotificationUrl(item.url),
+        document_id: item.docId,
+        block_id: item.taskId,
+      })
+    }
+  }
+
+  if (toNotify.length === 0) return
+  const tags = []
+  for (const item of toNotify) {
+    tags.push(item.tag)
+    if (typeof self.registration?.showNotification === 'function') {
+      await self.registration.showNotification(item.title, {
+        body: item.body,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag: item.tag,
+        renotify: false,
+        data: {
+          url: item.url,
+          id: item.id,
+          tag: item.tag,
+          kind: item.kind,
+          document_id: item.document_id,
+          block_id: item.block_id,
+        },
+      })
+    }
+  }
+  await markTagsNotified(tags, nowMs)
+}
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === PERIODIC_SYNC_TAG) {
+    event.waitUntil(checkDueRecurringTasks())
+  }
+})
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replaceAll('-', '+').replaceAll('_', '/')
+  const raw = atob(base64)
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i)
+  }
+  return bytes
+}
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      const vapidKey = await readPushMeta(VAPID_KEY)
+      if (
+        typeof vapidKey !== 'string' ||
+        !vapidKey ||
+        typeof self.registration?.pushManager?.subscribe !== 'function'
+      ) {
+        return
+      }
+      try {
+        const nextSub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        })
+        const json = nextSub.toJSON()
+        if (json?.endpoint && json.keys?.p256dh && json.keys?.auth) {
+          await fetch('/api/push/subscriptions', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: json.endpoint,
+              p256dh: json.keys.p256dh,
+              auth: json.keys.auth,
+            }),
+          })
+        }
+      } catch {}
     })(),
   )
 })
