@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
@@ -16,34 +16,85 @@ import {
 import {
   buildOfflineAssetManifest,
   isPrecompressibleAsset,
+  REQUIRED_SHELL_FILES,
+  SW_VERSION_PLACEHOLDER,
   stampServiceWorkerVersion,
 } from './src/lib/api/swAssets.ts'
 
+function walkRelativeFiles(rootDir: string, currentDir: string): string[] {
+  const results: string[] = []
+  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+    const fullPath = join(currentDir, entry.name)
+    if (entry.isDirectory()) {
+      results.push(...walkRelativeFiles(rootDir, fullPath))
+    } else if (entry.isFile()) {
+      results.push(relative(rootDir, fullPath).replaceAll('\\', '/'))
+    }
+  }
+  return results
+}
+
 function offlineAssetManifest(buildVersion: string): Plugin {
   let outDir = 'dist'
+  let emittedKeys: string[] = []
   return {
     name: 'planrs-offline-assets',
     apply: 'build',
     configResolved(config) {
-      outDir = config.build.outDir
+      outDir = resolve(config.root, config.build.outDir)
     },
     generateBundle(_options, bundle) {
-      const manifest = buildOfflineAssetManifest(
-        Object.keys(bundle),
-        buildVersion,
-      )
-      this.emitFile({
-        type: 'asset',
-        fileName: 'sw-assets.json',
-        source: JSON.stringify(manifest),
-      })
+      emittedKeys = Object.keys(bundle)
     },
     closeBundle() {
+      const candidateFiles = new Set<string>()
+      const assetsDir = join(outDir, 'assets')
+      if (existsSync(assetsDir)) {
+        for (const rel of walkRelativeFiles(outDir, assetsDir)) {
+          candidateFiles.add(rel)
+        }
+      }
+      for (const key of emittedKeys) {
+        const cleaned = key.replaceAll('\\', '/').replace(/^\/+/, '')
+        if (existsSync(join(outDir, cleaned))) {
+          candidateFiles.add(cleaned)
+        }
+      }
+
+      const manifest = buildOfflineAssetManifest(candidateFiles, buildVersion)
+      if (manifest.assets.length === 0) {
+        throw new Error(
+          `Offline asset manifest for build ${buildVersion} contains no assets`,
+        )
+      }
+      for (const assetUrl of [...manifest.assets, ...manifest.optionalAssets]) {
+        const diskPath = join(outDir, assetUrl.replace(/^\/+/, ''))
+        if (!existsSync(diskPath)) {
+          throw new Error(
+            `Offline asset manifest references missing file: ${assetUrl}`,
+          )
+        }
+      }
+      for (const required of REQUIRED_SHELL_FILES) {
+        if (!existsSync(join(outDir, required))) {
+          throw new Error(
+            `Build output is missing required shell file: ${required}`,
+          )
+        }
+      }
+
+      writeFileSync(join(outDir, 'sw-assets.json'), JSON.stringify(manifest))
+
       const swPath = join(outDir, 'sw.js')
-      try {
-        const source = readFileSync(swPath, 'utf8')
-        writeFileSync(swPath, stampServiceWorkerVersion(source, buildVersion))
-      } catch {}
+      const source = readFileSync(swPath, 'utf8')
+      const stamped = stampServiceWorkerVersion(source, buildVersion)
+      if (
+        !stamped.includes(buildVersion) ||
+        stamped.includes(SW_VERSION_PLACEHOLDER)
+      ) {
+        throw new Error(`Failed to stamp service worker version ${buildVersion}`)
+      }
+      writeFileSync(swPath, stamped)
     },
     transformIndexHtml(html) {
       return html.replace(
@@ -60,7 +111,7 @@ function precompressAssets(): Plugin {
     name: 'planrs-precompress-assets',
     apply: 'build',
     configResolved(config) {
-      outDir = config.build.outDir
+      outDir = resolve(config.root, config.build.outDir)
     },
     closeBundle() {
       const walk = (directory: string): void => {

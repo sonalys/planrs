@@ -239,44 +239,206 @@ function describePushError(error: unknown, fallback: string): string {
   return fallback
 }
 
+interface ActiveRegistrationResult {
+  registration: RegistrationWithPeriodicSync | null
+  error: string | null
+}
+
+function isDevServerMode(): boolean {
+  return Boolean(import.meta.env.DEV) && import.meta.env.MODE !== 'test'
+}
+
+function nudgeWaitingWorker(
+  registration: ServiceWorkerRegistration | undefined | null,
+): void {
+  if (
+    registration?.waiting &&
+    !registration.active &&
+    typeof registration.waiting.postMessage === 'function'
+  ) {
+    try {
+      registration.waiting.postMessage({ type: 'SKIP_WAITING' })
+    } catch {}
+  }
+}
+
+async function waitForPendingWorker(
+  registration: ServiceWorkerRegistration | undefined | null,
+  timeoutMs: number,
+): Promise<ActiveRegistrationResult> {
+  const pending = registration?.installing ?? registration?.waiting ?? null
+  if (pending?.state === 'redundant') {
+    return {
+      registration: null,
+      error:
+        'Service worker installation failed. Reload and check your connection.',
+    }
+  }
+  nudgeWaitingWorker(registration)
+
+  return new Promise<ActiveRegistrationResult>((resolveResult) => {
+    let settled = false
+    const finish = (result: ActiveRegistrationResult) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (pending && typeof pending.removeEventListener === 'function') {
+        pending.removeEventListener('statechange', onStateChange)
+      }
+      resolveResult(result)
+    }
+
+    const onStateChange = () => {
+      if (!pending) return
+      if (pending.state === 'installed') {
+        nudgeWaitingWorker(registration)
+        if (
+          !registration?.active &&
+          typeof pending.postMessage === 'function'
+        ) {
+          try {
+            pending.postMessage({ type: 'SKIP_WAITING' })
+          } catch {}
+        }
+      } else if (pending.state === 'activated') {
+        if (isActiveRegistration(registration)) {
+          finish({ registration, error: null })
+        } else {
+          void navigator.serviceWorker
+            .getRegistration()
+            .then((rechecked) => {
+              if (isActiveRegistration(rechecked)) {
+                finish({ registration: rechecked, error: null })
+              }
+            })
+            .catch(() => {})
+        }
+      } else if (pending.state === 'redundant') {
+        if (isActiveRegistration(registration)) {
+          finish({ registration, error: null })
+          return
+        }
+        finish({
+          registration: null,
+          error:
+            'Service worker installation failed. Reload and check your connection.',
+        })
+      }
+    }
+
+    if (pending && typeof pending.addEventListener === 'function') {
+      pending.addEventListener('statechange', onStateChange)
+    }
+
+    if (navigator.serviceWorker.ready) {
+      void navigator.serviceWorker.ready
+        .then((ready) => {
+          if (isActiveRegistration(ready)) {
+            finish({ registration: ready, error: null })
+          }
+        })
+        .catch((error) => {
+          finish({
+            registration: null,
+            error: describePushError(
+              error,
+              'Service worker failed to become ready.',
+            ),
+          })
+        })
+    }
+
+    const timer = setTimeout(() => {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((rechecked) => {
+          if (isActiveRegistration(rechecked)) {
+            finish({ registration: rechecked, error: null })
+          } else {
+            finish({ registration: null, error: null })
+          }
+        })
+        .catch(() => finish({ registration: null, error: null }))
+    }, timeoutMs)
+  })
+}
+
+async function resolveActiveRegistration(options?: {
+  ensureRegistered?: boolean
+  timeoutMs?: number
+}): Promise<ActiveRegistrationResult> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return {
+      registration: null,
+      error: 'Service workers are not available in this browser.',
+    }
+  }
+  try {
+    let registration = await navigator.serviceWorker.getRegistration()
+    if (isActiveRegistration(registration)) {
+      return { registration, error: null }
+    }
+    const hasPendingWorker = Boolean(
+      registration?.installing || registration?.waiting,
+    )
+    if (!hasPendingWorker && options?.ensureRegistered) {
+      if (isDevServerMode()) {
+        return {
+          registration: null,
+          error:
+            'Service worker is disabled in development mode. Use a production build for push notifications.',
+        }
+      }
+      if (typeof navigator.serviceWorker.register === 'function') {
+        try {
+          registration = await navigator.serviceWorker.register('/sw.js', {
+            scope: '/',
+            updateViaCache: 'none',
+          })
+        } catch (error) {
+          return {
+            registration: null,
+            error: describePushError(
+              error,
+              'Could not register the service worker.',
+            ),
+          }
+        }
+        if (isActiveRegistration(registration)) {
+          return { registration, error: null }
+        }
+      }
+    }
+    const activeInstall = Boolean(
+      registration?.installing || registration?.waiting,
+    )
+    const timeoutMs = options?.timeoutMs ?? (activeInstall ? 25_000 : 4_000)
+    const waited = await waitForPendingWorker(registration, timeoutMs)
+    if (waited.registration || waited.error) {
+      return waited
+    }
+    const rechecked = await navigator.serviceWorker.getRegistration()
+    if (isActiveRegistration(rechecked)) {
+      return { registration: rechecked, error: null }
+    }
+  } catch (error) {
+    return {
+      registration: null,
+      error: describePushError(
+        error,
+        'Could not check the service worker status.',
+      ),
+    }
+  }
+  return { registration: null, error: null }
+}
+
 async function getActiveRegistration(options?: {
   ensureRegistered?: boolean
   timeoutMs?: number
 }): Promise<RegistrationWithPeriodicSync | null> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
-    return null
-  }
-  try {
-    const existing = await navigator.serviceWorker.getRegistration()
-    if (isActiveRegistration(existing)) {
-      return existing
-    }
-    if (
-      !existing &&
-      options?.ensureRegistered &&
-      !import.meta.env.DEV &&
-      typeof navigator.serviceWorker.register === 'function'
-    ) {
-      await navigator.serviceWorker
-        .register('/sw.js', { scope: '/', updateViaCache: 'none' })
-        .catch(() => undefined)
-    }
-    if (navigator.serviceWorker.ready) {
-      const timeoutMs = options?.timeoutMs ?? 4_000
-      const ready = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-      ])
-      if (isActiveRegistration(ready)) {
-        return ready
-      }
-    }
-    const rechecked = await navigator.serviceWorker.getRegistration()
-    if (isActiveRegistration(rechecked)) {
-      return rechecked
-    }
-  } catch {}
-  return null
+  const { registration } = await resolveActiveRegistration(options)
+  return registration
 }
 
 async function ensurePushSubscription(
@@ -504,12 +666,13 @@ export async function enablePushNotifications(): Promise<boolean> {
       return false
     }
     await writeVapidPublicKey(config.vapid_public_key)
-    const registration = await getActiveRegistration({
+    const { registration, error: swError } = await resolveActiveRegistration({
       ensureRegistered: true,
-      timeoutMs: 10_000,
+      timeoutMs: 25_000,
     })
     if (!registration?.pushManager) {
       pushState.error =
+        swError ||
         'Service worker is not ready yet. Reload once and try again.'
       return false
     }
@@ -572,11 +735,17 @@ export async function sendTestPushNotification(): Promise<boolean> {
   pushState.error = ''
   pushState.notice = ''
   try {
-    const registration = await getActiveRegistration({
+    const { registration, error: swError } = await resolveActiveRegistration({
       ensureRegistered: true,
-      timeoutMs: 10_000,
+      timeoutMs: 25_000,
     })
-    const sub = registration?.pushManager?.getSubscription
+    if (!registration?.pushManager) {
+      pushState.error =
+        swError ||
+        'Service worker is not ready yet. Reload once and try again.'
+      return false
+    }
+    const sub = registration.pushManager.getSubscription
       ? await registration.pushManager.getSubscription()
       : null
     if (!sub) {

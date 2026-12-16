@@ -176,10 +176,12 @@ function bootServiceWorker(options: {
 }
 
 describe('swAssets build helpers', () => {
-  it('excludes .br/.gz sidecars, sw-assets.json, and separates emoji data-*.json into optionalAssets', () => {
+  it('excludes .br/.gz sidecars, sw.js, sw-assets.json, and separates emoji data-*.json into optionalAssets', () => {
     const manifest = buildOfflineAssetManifest(
       [
         'index.html',
+        'sw.js',
+        '/sw.js',
         'sw-assets.json',
         'assets/App-123.js',
         'assets/App-123.js.br',

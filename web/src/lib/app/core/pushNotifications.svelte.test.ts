@@ -506,4 +506,150 @@ describe('pushNotifications', () => {
     expect(await sendTestPushNotification()).toBe(false)
     expect(pushState.error).toContain('HTTP 401')
   })
+
+  it('surfaces service worker registration errors, fails fast on redundant installs, and nudges waiting workers', async () => {
+    const vapidKey = 'B'.repeat(87)
+    const mockConfigFetch = () => {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/push/config') {
+          return new Response(
+            JSON.stringify({ enabled: true, vapid_public_key: vapidKey }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (url === '/api/push/subscriptions') {
+          return new Response(null, { status: 204 })
+        }
+        return new Response(null, { status: 404 })
+      }) as unknown as typeof fetch
+    }
+
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      value: Object.assign(vi.fn(), {
+        permission: 'granted' as NotificationPermission,
+        requestPermission: vi.fn(async () => 'granted' as NotificationPermission),
+      }),
+    })
+    Object.defineProperty(window, 'PushManager', {
+      configurable: true,
+      value: function PushManager() {},
+    })
+
+    mockConfigFetch()
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn(async () => undefined),
+        register: vi.fn(async () => {
+          throw new DOMException('The operation is insecure.', 'SecurityError')
+        }),
+        ready: new Promise(() => {}),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    })
+    expect(await enablePushNotifications()).toBe(false)
+    expect(pushState.error).toContain('SecurityError')
+    expect(pushState.error).toContain('insecure')
+
+    const stateListeners = new Set<() => void>()
+    const failingWorker = {
+      state: 'installing',
+      addEventListener: vi.fn((type: string, cb: () => void) => {
+        if (type === 'statechange') stateListeners.add(cb)
+      }),
+      removeEventListener: vi.fn((type: string, cb: () => void) => {
+        if (type === 'statechange') stateListeners.delete(cb)
+      }),
+    }
+    const failingReg = {
+      active: null,
+      waiting: null,
+      installing: failingWorker,
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe: vi.fn(),
+      },
+    }
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn(async () => failingReg),
+        register: vi.fn(async () => failingReg),
+        ready: new Promise(() => {}),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    })
+    const enablePromise = enablePushNotifications()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    failingWorker.state = 'redundant'
+    for (const cb of stateListeners) cb()
+    expect(await enablePromise).toBe(false)
+    expect(pushState.error).toContain('Service worker installation failed')
+
+    const postMessage = vi.fn()
+    const waitingListeners = new Set<() => void>()
+    const waitingWorker = {
+      state: 'installed',
+      postMessage,
+      addEventListener: vi.fn((type: string, cb: () => void) => {
+        if (type === 'statechange') waitingListeners.add(cb)
+      }),
+      removeEventListener: vi.fn((type: string, cb: () => void) => {
+        if (type === 'statechange') waitingListeners.delete(cb)
+      }),
+    }
+    const subscribe = vi.fn(
+      async () =>
+        ({
+          endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/ok',
+          toJSON: () => ({
+            endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/ok',
+            keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) },
+          }),
+          getKey: () => null,
+          unsubscribe: vi.fn(async () => true),
+        }) as unknown as PushSubscription,
+    )
+    const waitingReg: {
+      active: unknown
+      waiting: unknown
+      installing: unknown
+      pushManager: {
+        getSubscription: ReturnType<typeof vi.fn>
+        subscribe: ReturnType<typeof vi.fn>
+      }
+    } = {
+      active: null,
+      waiting: waitingWorker,
+      installing: null,
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe,
+      },
+    }
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn(async () => waitingReg),
+        register: vi.fn(async () => waitingReg),
+        ready: new Promise(() => {}),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    })
+    const recoverPromise = enablePushNotifications()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
+    waitingReg.active = waitingWorker
+    waitingReg.waiting = null
+    waitingWorker.state = 'activated'
+    for (const cb of waitingListeners) cb()
+    expect(await recoverPromise).toBe(true)
+    expect(pushState.subscribed).toBe(true)
+    expect(subscribe).toHaveBeenCalledOnce()
+  })
 })
