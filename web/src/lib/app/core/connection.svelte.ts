@@ -147,6 +147,8 @@ export const workspace = new WorkspaceClient({
     coreLifecycle.onViewPreferenceSynced(saved),
   onNotificationCursorSynced: (cursor) =>
     coreLifecycle.onNotificationCursorSynced(cursor),
+  onNotificationSynced: (notification) =>
+    coreLifecycle.onNotificationSynced(notification),
   onTrashRejected: (_id, action, error) => {
     if (/not found/i.test(errorText(error))) return
     showError(
@@ -260,7 +262,8 @@ export async function countUnsentChanges({
     workspace.pendingAppearance() +
     workspace.pendingFavorites() +
     workspace.pendingViewPreferences() +
-    workspace.pendingNotificationCursor()
+    workspace.pendingNotificationCursor() +
+    workspace.pendingNotificationReads()
   )
 }
 
@@ -417,6 +420,7 @@ export function handleBrowserOnline(): void {
     await refreshAccessRelations(true)
     await coreLifecycle.refreshPropertySchemas()
     await flushWorkspaceQueues(false)
+    void coreLifecycle.refreshNotifications()
     await coreLifecycle.resolvePageTree(true)
     await cleanupExcludedOfflinePages()
     await warmOfflineCache()

@@ -161,6 +161,7 @@ import {
   trashState,
 } from '@/lib/app/workspace/trash.svelte'
 import {
+  applySyncedNotification,
   applySyncedNotificationCursor,
   clearNotificationsState,
   closeNotifications,
@@ -171,6 +172,7 @@ import {
   openMobileNotificationTarget,
   openNotifications,
   stopOfflineNotificationScanner,
+  syncNotificationsFromStorage,
 } from '@/lib/app/workspace/notifications.svelte'
 import {
   applySyncedFavorites,
@@ -227,6 +229,9 @@ export function registerAppLifecycle(): () => void {
     onViewPreferenceSynced: (pref) => applySyncedViewPreference(pref),
     onNotificationCursorSynced: (cursor) =>
       applySyncedNotificationCursor(cursor),
+    onNotificationSynced: (notification) =>
+      applySyncedNotification(notification),
+    refreshNotifications: () => loadNotifications(),
 
     loadWorkspace: () => loadWorkspace(),
     loadPublicWorkspace: () => loadPublicWorkspace(),
@@ -406,6 +411,14 @@ export function startApp() {
   const resizeListener = () => handleWindowResize()
   const internalDragListener = (event: DragEvent) => suppressInternalDrag(event)
   const storageListener = (event: StorageEvent) => {
+    if (
+      event.key === 'planrs:offline:notificationReadCursor' ||
+      event.key === 'planrs:offline:notificationReadIds' ||
+      event.key === 'planrs:offline:notificationsCache'
+    ) {
+      syncNotificationsFromStorage()
+      return
+    }
     if (event.key !== 'planrs:offline:session') return
     try {
       const next = event.newValue
@@ -463,10 +476,11 @@ export function startApp() {
     if (opened) {
       if ((reconnected || !replayAllowed()) && authState.session) {
         void confirmAccountAfterReconnect().then((confirmed) => {
-          if (confirmed && reconnected) {
+          if (!confirmed) return
+          if (reconnected) {
             void warmUserBlobCatalog()
-            void flushPendingMobileNotificationReads()
           }
+          void flushWorkspaceQueues(false).then(() => loadNotifications())
         })
       }
       void replayDevicePendingUpdates()

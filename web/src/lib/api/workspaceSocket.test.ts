@@ -2485,4 +2485,73 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     expect(syncedFavs).toHaveLength(1)
     expect(syncedPrefs).toHaveLength(1)
   })
+
+  it('queues offline individual notification reads and flushes them before fetching notifications', async () => {
+    let online = false
+    let canReplay = false
+    const synced: unknown[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      canReplay: () => canReplay,
+      onNotificationSynced: (item) => synced.push(item),
+    })
+
+    const notifId = '0190a000-0000-7000-8000-000000000501'
+    await client.markMyNotificationRead(notifId)
+    expect(client.pendingNotificationReads()).toBe(1)
+
+    online = true
+    vi.mocked(graphqlRequest).mockClear()
+    expect(await client.flushNotificationReads()).toBe(false)
+    expect(graphqlRequest).not.toHaveBeenCalled()
+
+    canReplay = true
+    vi.mocked(graphqlRequest)
+      .mockResolvedValueOnce({
+        markMyNotificationRead: {
+          id: notifId,
+          kind: 'mention',
+          title: 'Alice mentioned you',
+          body: 'Check this',
+          actorId: null,
+          documentId: '0190a000-0000-7000-8000-000000000020',
+          actionJson: JSON.stringify({
+            kind: 'redirect',
+            document_id: '0190a000-0000-7000-8000-000000000020',
+          }),
+          dedupKey: null,
+          createdAt: '2026-12-15T12:00:00.000Z',
+          readAt: '2026-12-15T12:05:00.000Z',
+        },
+      })
+      .mockResolvedValueOnce({
+        myNotifications: {
+          items: [
+            {
+              id: notifId,
+              kind: 'mention',
+              title: 'Alice mentioned you',
+              body: 'Check this',
+              actorId: null,
+              documentId: '0190a000-0000-7000-8000-000000000020',
+              actionJson: JSON.stringify({
+                kind: 'redirect',
+                document_id: '0190a000-0000-7000-8000-000000000020',
+              }),
+              dedupKey: null,
+              createdAt: '2026-12-15T12:00:00.000Z',
+              readAt: '2026-12-15T12:05:00.000Z',
+            },
+          ],
+          nextCursor: null,
+          readCursor: null,
+        },
+      })
+
+    const page = await client.myNotifications(null, 30)
+    expect(client.pendingNotificationReads()).toBe(0)
+    expect(synced).toHaveLength(1)
+    expect(page.items[0]?.read_at).toBe('2026-12-15T12:05:00.000Z')
+    expect(graphqlRequest).toHaveBeenCalledTimes(2)
+  })
 })

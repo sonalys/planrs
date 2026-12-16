@@ -42,7 +42,9 @@
 
   let triggerEl = $state<HTMLButtonElement | null>(null)
 
-  const visibleItems = $derived(items.slice(0, MAX_POPOVER_ITEMS))
+  const visibleItems = $derived(
+    items.filter((item) => isUnread(item)).slice(0, MAX_POPOVER_ITEMS),
+  )
   const badgeText = $derived(unreadCount > 99 ? '99+' : String(unreadCount))
   const triggerLabel = $derived(
     unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications',
@@ -108,7 +110,9 @@
           </p>
         {:else if visibleItems.length === 0}
           <p class="notification-popover-empty muted small">
-            No notifications yet.
+            {items.length === 0
+              ? 'No notifications yet.'
+              : 'No unread notifications.'}
           </p>
         {:else}
           <ul class="notification-card-list" role="list">

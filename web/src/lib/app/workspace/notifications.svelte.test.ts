@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  cacheNotificationCursor,
+  cacheServerNotifications,
+  readQueuedNotificationReads,
+} from '@/lib/api/offline'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
-import { clearPushMetaDb } from '@/lib/app/core/pushMetaDb'
+import {
+  clearPushMetaDb,
+  readPendingNotificationReads,
+} from '@/lib/app/core/pushMetaDb'
 import * as pushNotifications from '@/lib/app/core/pushNotifications.svelte'
 import * as routing from '@/lib/app/core/routing.svelte'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
@@ -10,14 +18,19 @@ import {
   clearNotificationsState,
   collectDueRecurringNotificationsFromSnapshot,
   collectScheduledRecurringTasksFromSnapshot,
+  flushPendingMobileNotificationReads,
   handleLiveNotificationEvent,
   isUnreadNotification,
+  loadNotifications,
   markAllNotificationsRead,
+  markNotificationRead,
   markNotificationReadByPushRef,
   notificationsState,
   openMobileNotificationTarget,
   performNotificationAction,
   recordOfflineAutomationNotifications,
+  syncNotificationsFromStorage,
+  toggleNotificationsPopover,
 } from './notifications.svelte'
 
 const ALICE_ID = userId('0190a000-0000-7000-8000-000000000010')
@@ -366,5 +379,157 @@ describe('notifications store', () => {
       title: 'Weekly sync',
       dueAtMs: Date.parse('2026-12-15T10:30:00.000Z'),
     })
+  })
+
+  it('queues offline server notification reads, syncs offline recurring dedup reads, and refreshes on bell open', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = false
+
+    const serverNotifId = '0190a000-0000-7000-8000-000000000401'
+    handleLiveNotificationEvent({
+      notification: {
+        id: serverNotifId,
+        kind: 'mention',
+        title: 'Offline read test',
+        body: 'Needs sync',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        created_at: '2026-12-15T12:00:00.000Z',
+      },
+    })
+
+    await markNotificationRead(notificationsState.items[0])
+    expect(readQueuedNotificationReads()).toEqual([serverNotifId])
+    expect(notificationsState.cursorSyncPending).toBe(true)
+    expect(notificationsState.unreadCount).toBe(0)
+
+    const recurringDedup = `recurring:${DOC_ID}:Task due: Backup:count:1@1797325200000`
+    notificationsState.offlineItems = [
+      {
+        id: 'offline:recurring:test-1',
+        kind: 'recurring_task_due',
+        source: 'offline',
+        title: 'Task due: Backup',
+        body: 'Backup is due.',
+        actor_id: null,
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        dedup_key: recurringDedup,
+        created_at: '2026-12-15T12:05:00.000Z',
+      },
+    ]
+
+    await markNotificationRead(notificationsState.offlineItems[0])
+    expect(await readPendingNotificationReads()).toEqual([
+      { id: null, dedupKey: recurringDedup },
+    ])
+
+    connectionState.networkOnline = true
+    const pushReadSpy = vi
+      .spyOn(pushNotifications, 'markPushNotificationReadOnServer')
+      .mockResolvedValue(true)
+    await flushPendingMobileNotificationReads()
+    expect(pushReadSpy).toHaveBeenCalledWith(null, recurringDedup)
+    expect(await readPendingNotificationReads()).toEqual([])
+
+    notificationsState.loaded = true
+    const loadSpy = vi.spyOn(workspace, 'myNotifications').mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      read_cursor: null,
+    })
+    toggleNotificationsPopover()
+    await vi.waitFor(() => {
+      expect(loadSpy).toHaveBeenCalledTimes(1)
+    })
+    await clearPushMetaDb()
+  })
+
+  it('preserves live read markers across an in-flight loadNotifications and syncs read state from storage', async () => {
+    connectionState.networkOnline = true
+    const notifId = '0190a000-0000-7000-8000-000000000402'
+    const baseItem = {
+      id: notifId,
+      kind: 'mention' as const,
+      source: 'server' as const,
+      title: 'Race test',
+      body: 'Body',
+      actor_id: null,
+      document_id: DOC_ID,
+      action: { kind: 'redirect' as const, document_id: DOC_ID },
+      dedup_key: 'mention:race-1',
+      created_at: '2026-12-15T12:00:00.000Z',
+    }
+    const dismissSpy = vi
+      .spyOn(pushNotifications, 'dismissDisplayedNotifications')
+      .mockResolvedValue()
+
+    const pendingFetch: {
+      resolve:
+        | ((value: {
+            items: (typeof baseItem)[]
+            next_cursor: null
+            read_cursor: null
+          }) => void)
+        | null
+    } = { resolve: null }
+    vi.spyOn(workspace, 'myNotifications').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pendingFetch.resolve = resolve
+        }),
+    )
+
+    const loadPromise = loadNotifications()
+    await vi.waitFor(() => {
+      expect(pendingFetch.resolve).toBeTypeOf('function')
+    })
+    handleLiveNotificationEvent({
+      notification: {
+        ...baseItem,
+        read_at: '2026-12-15T12:01:00.000Z',
+      },
+    })
+    expect(notificationsState.unreadCount).toBe(0)
+    expect(dismissSpy).toHaveBeenCalled()
+
+    pendingFetch.resolve?.({
+      items: [baseItem],
+      next_cursor: null,
+      read_cursor: null,
+    })
+    await loadPromise
+
+    expect(notificationsState.unreadCount).toBe(0)
+    expect(notificationsState.serverItems[0]?.read_at).toBe(
+      '2026-12-15T12:01:00.000Z',
+    )
+
+    const secondId = '0190a000-0000-7000-8000-000000000403'
+    handleLiveNotificationEvent({
+      notification: {
+        ...baseItem,
+        id: secondId,
+        dedup_key: 'mention:storage-2',
+        created_at: '2026-12-15T12:10:00.000Z',
+      },
+    })
+    expect(notificationsState.unreadCount).toBe(1)
+
+    cacheServerNotifications([
+      {
+        ...baseItem,
+        id: secondId,
+        dedup_key: 'mention:storage-2',
+        created_at: '2026-12-15T12:10:00.000Z',
+        read_at: '2026-12-15T12:11:00.000Z',
+      },
+    ])
+    cacheNotificationCursor({
+      read_at: '2026-12-15T12:10:00.000Z',
+      notification_id: null,
+    })
+    syncNotificationsFromStorage()
+    expect(notificationsState.unreadCount).toBe(0)
   })
 })
