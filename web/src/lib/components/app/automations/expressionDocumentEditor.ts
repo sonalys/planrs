@@ -1,5 +1,6 @@
-import { Editor, Extension } from '@tiptap/core'
+import { baseKeymap } from '@tiptap/pm/commands'
 import { closeHistory, history, redo, undo } from '@tiptap/pm/history'
+import { keymap } from '@tiptap/pm/keymap'
 import {
   Fragment,
   type Node as ProseMirrorNode,
@@ -14,6 +15,7 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import {
   checkExpressionDoc,
   completeExpressionDoc,
@@ -33,8 +35,9 @@ import type {
 } from '@/lib/models/automations/automations'
 import {
   blockOf,
+  createExpressionNodeViews,
+  createExpressionSchema,
   type ExpressionNames,
-  expressionExtensions,
 } from '@/lib/models/automations/expressionSchema'
 
 export interface ExpressionDocumentEditorOptions {
@@ -475,80 +478,75 @@ export function createExpressionDocumentEditor(
     decorations: diagnosticDecorations(state.doc, findings.diagnostics),
   })
 
-  const ExpressionChecking = Extension.create({
-    name: 'expressionChecking',
-    priority: 1000,
-    addKeyboardShortcuts() {
-      const newline = (): boolean => {
-        const { state, view } = this.editor
-        view.dispatch(state.tr.insertText('\n').scrollIntoView())
-        return true
-      }
-      return {
-        Enter: newline,
-        'Shift-Enter': newline,
-        'Mod-z': () => undo(this.editor.state, this.editor.view.dispatch),
-        'Mod-y': () => redo(this.editor.state, this.editor.view.dispatch),
-        'Shift-Mod-z': () => redo(this.editor.state, this.editor.view.dispatch),
-      }
-    },
-    addProseMirrorPlugins() {
-      return [
-        history(),
-        new Plugin<CheckState>({
-          key: checkKey,
-          state: {
-            init: (_config, state) =>
-              findingsOf(state, runCheck(state.doc, options.context())),
-            apply: (tr, previous, _old, next) => {
-              if (tr.getMeta(canonicalKey)) {
-                const findings = previous.findings.check
-                  ? {
-                      ...previous.findings,
-                      check: { ...previous.findings.check, canonical: null },
-                    }
-                  : previous.findings
-                return findingsOf(next, findings)
-              }
-              const recheck = tr.getMeta(recheckKey) as
-                | 'check'
-                | 'draw'
-                | undefined
-              if (!tr.docChanged && !recheck) {
-                return {
-                  findings: previous.findings,
-                  decorations: previous.decorations.map(tr.mapping, tr.doc),
+  const newlineCommand = (
+    state: EditorState,
+    dispatch?: (tr: Transaction) => void,
+  ): boolean => {
+    dispatch?.(state.tr.insertText('\n').scrollIntoView())
+    return true
+  }
+
+  const expressionPlugins = [
+    history(),
+    keymap({
+      Enter: newlineCommand,
+      'Shift-Enter': newlineCommand,
+      'Mod-z': undo,
+      'Mod-y': redo,
+      'Shift-Mod-z': redo,
+    }),
+    keymap(baseKeymap),
+    new Plugin<CheckState>({
+      key: checkKey,
+      state: {
+        init: (_config, state) =>
+          findingsOf(state, runCheck(state.doc, options.context())),
+        apply: (tr, previous, _old, next) => {
+          if (tr.getMeta(canonicalKey)) {
+            const findings = previous.findings.check
+              ? {
+                  ...previous.findings,
+                  check: { ...previous.findings.check, canonical: null },
                 }
-              }
-              const findings =
-                recheck === 'draw'
-                  ? previous.findings
-                  : runCheck(next.doc, options.context())
-              if (composing && recheck !== 'draw') {
-                return {
-                  findings,
-                  decorations: previous.decorations.map(tr.mapping, tr.doc),
-                }
-              }
-              if (findings.check?.canonical)
-                return { findings, decorations: DecorationSet.empty }
-              return findingsOf(next, findings)
-            },
-          },
-          appendTransaction: (_transactions, _old, state) => {
-            const canonical =
-              checkKey.getState(state)?.findings.check?.canonical
-            if (!canonical || composing) return null
-            return replaceWithCanonical(state, canonical)
-          },
-          props: {
-            decorations: (state) => checkKey.getState(state)?.decorations,
-            attributes: rootAttributes,
-          },
-        }),
-      ]
-    },
-  })
+              : previous.findings
+            return findingsOf(next, findings)
+          }
+          const recheck = tr.getMeta(recheckKey) as
+            | 'check'
+            | 'draw'
+            | undefined
+          if (!tr.docChanged && !recheck) {
+            return {
+              findings: previous.findings,
+              decorations: previous.decorations.map(tr.mapping, tr.doc),
+            }
+          }
+          const findings =
+            recheck === 'draw'
+              ? previous.findings
+              : runCheck(next.doc, options.context())
+          if (composing && recheck !== 'draw') {
+            return {
+              findings,
+              decorations: previous.decorations.map(tr.mapping, tr.doc),
+            }
+          }
+          if (findings.check?.canonical)
+            return { findings, decorations: DecorationSet.empty }
+          return findingsOf(next, findings)
+        },
+      },
+      appendTransaction: (_transactions, _old, state) => {
+        const canonical = checkKey.getState(state)?.findings.check?.canonical
+        if (!canonical || composing) return null
+        return replaceWithCanonical(state, canonical)
+      },
+      props: {
+        decorations: (state) => checkKey.getState(state)?.decorations,
+        attributes: rootAttributes,
+      },
+    }),
+  ]
 
   function replaceWithCanonical(
     state: EditorState,
@@ -595,15 +593,13 @@ export function createExpressionDocumentEditor(
     }
   }
 
+  const schemaOptions = { names: options.names, drawn, block }
   const editor: Editor = new Editor({
     element: options.element,
-    extensions: [
-      ...expressionExtensions({ names: options.names, drawn, block }),
-      ExpressionChecking,
-    ],
+    schema: createExpressionSchema(schemaOptions),
+    plugins: expressionPlugins,
+    nodeViews: createExpressionNodeViews(schemaOptions),
     content: options.doc,
-    enableInputRules: false,
-    enablePasteRules: false,
     editorProps: {
       handleTextInput: (view: EditorView, from, to, text) => {
         if (composing || view.composing) return false

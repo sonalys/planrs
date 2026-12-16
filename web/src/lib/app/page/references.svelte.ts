@@ -1,4 +1,4 @@
-import type { JSONContent } from '@tiptap/core'
+import type { JSONContent } from '@/lib/editor/pmTypes'
 import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'

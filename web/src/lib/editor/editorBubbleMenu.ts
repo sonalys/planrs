@@ -1,7 +1,7 @@
-import type { Editor } from '@tiptap/core'
-import { BubbleMenuPlugin } from '@tiptap/extension-bubble-menu'
 import type { EditorState } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
+import { createBubbleMenuPlugin } from './pmBubbleMenu'
+import type { PmEditor } from './pmEditor'
 import {
   inlineTextSelection,
   ownsDOMPosition,
@@ -17,7 +17,7 @@ import { selectionLineBounds } from './richTextSelection'
 const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
 
 export interface EditorBubbleMenuHost {
-  getEditor: () => Editor | null
+  getEditor: () => PmEditor | null
   getToolbarElement: () => HTMLDivElement | null
   isLocked: () => boolean
   isCompactOrInline: () => boolean
@@ -386,7 +386,7 @@ export function createEditorBubbleMenuController(
     const initialFlip = true
     bubbleFlipAllowed = initialFlip
     current.registerPlugin(
-      BubbleMenuPlugin({
+      createBubbleMenuPlugin({
         editor: current,
         element,
         pluginKey: BUBBLE_MENU_KEY,

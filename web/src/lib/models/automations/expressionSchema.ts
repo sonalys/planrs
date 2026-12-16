@@ -1,13 +1,9 @@
 import {
-  type AnyExtension,
-  Node,
-  type NodeViewRendererProps,
-} from '@tiptap/core'
-import Document from '@tiptap/extension-document'
-import Paragraph from '@tiptap/extension-paragraph'
-import Text from '@tiptap/extension-text'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { UserMentionNode } from '@/lib/editor/userMentionNode'
+  type Node as ProseMirrorNode,
+  type NodeSpec,
+  Schema,
+} from '@tiptap/pm/model'
+import type { NodeViewConstructor } from '@tiptap/pm/view'
 
 const VALUE_ATTRS = [
   'block',
@@ -84,21 +80,29 @@ export function atomLabel(
   }
 }
 
-function dataAttributes(names: readonly string[]) {
+function attrSpecs(names: readonly string[]) {
+  return Object.fromEntries(names.map((name) => [name, { default: null }]))
+}
+
+function readDataAttrs(
+  element: HTMLElement,
+  names: readonly string[],
+): Record<string, string | null> {
   return Object.fromEntries(
-    names.map((name) => [
-      name,
-      {
-        default: null,
-        parseHTML: (element: HTMLElement) =>
-          element.getAttribute(`data-${name}`),
-        renderHTML: (attributes: Record<string, unknown>) => {
-          const value = attributes[name]
-          return typeof value === 'string' ? { [`data-${name}`]: value } : {}
-        },
-      },
-    ]),
+    names.map((name) => [name, element.getAttribute(`data-${name}`)]),
   )
+}
+
+function renderDataAttrs(
+  attrs: NodeAttrs,
+  names: readonly string[],
+): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const name of names) {
+    const value = attrs[name]
+    if (typeof value === 'string') result[`data-${name}`] = value
+  }
+  return result
 }
 
 export type ExpressionBlock = 'paragraph' | 'template'
@@ -117,20 +121,115 @@ export interface ExpressionSchemaOptions {
   block?: ExpressionBlock
 }
 
-export function expressionExtensions(
+export function createExpressionSchema(
   options: ExpressionSchemaOptions,
-): AnyExtension[] {
+): Schema {
+  const atomSpec = (
+    type: AtomName,
+    attributes: readonly string[],
+    extraClass?: string,
+  ): NodeSpec => ({
+    inline: true,
+    group: 'inline',
+    atom: true,
+    selectable: true,
+    draggable: false,
+    attrs: attrSpecs(attributes),
+    parseDOM: [
+      {
+        tag: `span[data-expression="${type}"]`,
+        getAttrs: (node) =>
+          node instanceof HTMLElement ? readDataAttrs(node, attributes) : false,
+      },
+    ],
+    toDOM(node) {
+      return [
+        'span',
+        {
+          ...renderDataAttrs(node.attrs, attributes),
+          'data-expression': type,
+          ...(extraClass ? { class: extraClass } : {}),
+        },
+        atomLabel(type, node.attrs, options.names()),
+      ]
+    },
+    leafText(node) {
+      return atomLabel(type, node.attrs, options.names())
+    },
+  })
+
+  return new Schema({
+    nodes: {
+      doc: { content: options.block ?? 'paragraph | template' },
+      paragraph: {
+        group: 'block',
+        content: CODE_CONTENT,
+        marks: '',
+        whitespace: 'pre',
+        parseDOM: [{ tag: 'p' }],
+        toDOM() {
+          return ['p', 0]
+        },
+      },
+      template: {
+        group: 'block',
+        content: TEMPLATE_CONTENT,
+        marks: '',
+        whitespace: 'pre',
+        parseDOM: [{ tag: 'div[data-expression="template"]' }],
+        toDOM() {
+          return [
+            'div',
+            { 'data-expression': 'template', class: 'expression-template' },
+            0,
+          ]
+        },
+      },
+      code: {
+        inline: true,
+        atom: true,
+        selectable: true,
+        draggable: false,
+        content: CODE_CONTENT,
+        marks: '',
+        whitespace: 'pre',
+        parseDOM: [{ tag: 'span[data-expression="code"]' }],
+        toDOM() {
+          return [
+            'span',
+            {
+              'data-expression': 'code',
+              class: 'expression-code',
+              contenteditable: 'false',
+            },
+            0,
+          ]
+        },
+      },
+      text: { group: 'inline' },
+      value: atomSpec('value', VALUE_ATTRS),
+      column: atomSpec('column', ID_ATTRS),
+      user: atomSpec('user', ID_ATTRS, 'user-mention'),
+      plugin: atomSpec('plugin', ID_ATTRS),
+      item: atomSpec('item', ITEM_ATTRS),
+    },
+  })
+}
+
+export function createExpressionNodeViews(
+  options: ExpressionSchemaOptions,
+): Record<string, NodeViewConstructor> {
   const drawn = options.drawn ?? new Set<() => void>()
 
   const chipView =
-    (type: AtomName) =>
-    ({ node }: NodeViewRendererProps) => {
+    (type: AtomName): NodeViewConstructor =>
+    (node) => {
       const dom = document.createElement('span')
       dom.className =
         type === 'user' ? 'user-mention' : `expression-chip expression-${type}`
       dom.contentEditable = 'false'
       dom.dataset.expression = type
-      let current: ProseMirrorNode = node as ProseMirrorNode
+      let current: ProseMirrorNode = node
       const draw = (): void => {
         const currentNames = options.names()
         dom.textContent = atomLabel(type, current.attrs, currentNames)
@@ -158,85 +257,11 @@ export function expressionExtensions(
       }
     }
 
-  const atom = (
-    type: Exclude<AtomName, 'user'>,
-    attributes: readonly string[],
-  ) =>
-    Node.create({
-      name: type,
-      inline: true,
-      group: 'inline',
-      atom: true,
-      selectable: true,
-      draggable: false,
-      addAttributes: () => dataAttributes(attributes),
-      parseHTML: () => [{ tag: `span[data-expression="${type}"]` }],
-      renderHTML: ({ HTMLAttributes, node }) => [
-        'span',
-        { ...HTMLAttributes, 'data-expression': type },
-        atomLabel(type, node.attrs, options.names()),
-      ],
-      renderText: ({ node }) => atomLabel(type, node.attrs, options.names()),
-      addNodeView: () => chipView(type),
-    })
-  const User = UserMentionNode.extend({
-    name: 'user',
-    addAttributes: () => dataAttributes(ID_ATTRS),
-    parseHTML: () => [{ tag: 'span[data-expression="user"]' }],
-    renderHTML: ({ HTMLAttributes, node }) => [
-      'span',
-      { ...HTMLAttributes, 'data-expression': 'user', class: 'user-mention' },
-      atomLabel('user', node.attrs, options.names()),
-    ],
-    renderText: ({ node }) => atomLabel('user', node.attrs, options.names()),
-    addNodeView: () => chipView('user'),
-  })
-
-  const Code = Node.create({
-    name: 'code',
-    inline: true,
-    atom: true,
-    selectable: true,
-    draggable: false,
-    content: CODE_CONTENT,
-    marks: '',
-    whitespace: 'pre',
-    parseHTML: () => [{ tag: 'span[data-expression="code"]' }],
-    renderHTML: () => [
-      'span',
-      {
-        'data-expression': 'code',
-        class: 'expression-code',
-        contenteditable: 'false',
-      },
-      0,
-    ],
-  })
-
-  const Template = Node.create({
-    name: 'template',
-    group: 'block',
-    content: TEMPLATE_CONTENT,
-    marks: '',
-    whitespace: 'pre',
-    parseHTML: () => [{ tag: 'div[data-expression="template"]' }],
-    renderHTML: () => [
-      'div',
-      { 'data-expression': 'template', class: 'expression-template' },
-      0,
-    ],
-  })
-
-  return [
-    Document.extend({ content: options.block ?? 'paragraph | template' }),
-    Paragraph.extend({ content: CODE_CONTENT, marks: '', whitespace: 'pre' }),
-    Template,
-    Code,
-    Text,
-    atom('value', VALUE_ATTRS),
-    atom('column', ID_ATTRS),
-    User,
-    atom('plugin', ID_ATTRS),
-    atom('item', ITEM_ATTRS),
-  ]
+  return {
+    value: chipView('value'),
+    column: chipView('column'),
+    user: chipView('user'),
+    plugin: chipView('plugin'),
+    item: chipView('item'),
+  }
 }

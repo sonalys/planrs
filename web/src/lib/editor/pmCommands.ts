@@ -1,0 +1,551 @@
+import { lift, setBlockType, toggleMark, wrapIn } from '@tiptap/pm/commands'
+import {
+  Fragment,
+  type MarkType,
+  type Node as ProseMirrorNode,
+  type NodeType,
+  type Schema,
+  Slice,
+} from '@tiptap/pm/model'
+import { liftListItem, sinkListItem, wrapInList } from '@tiptap/pm/schema-list'
+import {
+  type Command,
+  type EditorState,
+  NodeSelection,
+  Selection,
+  TextSelection,
+  type Transaction,
+} from '@tiptap/pm/state'
+import { HEADING_LEVELS, storedColor } from './formatConstraints'
+import { codeLanguage, parseHtmlWithSchema } from './pmSchema'
+import { getMarkRange, type JSONContent } from './pmTypes'
+import {
+  ALIGN_ATTR,
+  BOLD_MARK,
+  BREAK_NODE,
+  BULLET_LIST_NODE,
+  CODE_BLOCK_NODE,
+  CODE_LANG_ATTR,
+  CODE_MARK,
+  COLOR_MARK,
+  COLOR_VALUE_ATTR,
+  HEADING_LEVEL_ATTR,
+  HEADING_NODE,
+  ITALIC_MARK,
+  LINK_MARK,
+  LIST_ITEM_NODE,
+  ORDERED_LIST_NODE,
+  PARAGRAPH_NODE,
+  QUOTE_NODE,
+  RULE_NODE,
+  STRIKE_MARK,
+  UNDERLINE_MARK,
+} from './storedNames'
+import { storedTextAlign, type TextAlignChoice } from './textAlign'
+
+export function isMarkActive(
+  state: EditorState,
+  markType: MarkType,
+  attrs?: Record<string, unknown>,
+): boolean {
+  const { from, $from, to, empty } = state.selection
+  const matches = (mark: { type: MarkType; attrs: Record<string, unknown> }) => {
+    if (mark.type !== markType) return false
+    if (!attrs) return true
+    return Object.entries(attrs).every(([k, v]) => mark.attrs[k] === v)
+  }
+  if (empty) {
+    const marks = state.storedMarks ?? $from.marks()
+    return marks.some(matches)
+  }
+  let found = false
+  state.doc.nodesBetween(from, to, (node) => {
+    if (found) return false
+    if (node.isInline && node.marks.some(matches)) {
+      found = true
+      return false
+    }
+    return true
+  })
+  return found
+}
+
+export function isNodeActive(
+  state: EditorState,
+  nodeType: NodeType,
+  attrs?: Record<string, unknown>,
+): boolean {
+  const matches = (node: ProseMirrorNode): boolean => {
+    if (node.type !== nodeType) return false
+    if (!attrs) return true
+    return Object.entries(attrs).every(([k, v]) => node.attrs[k] === v)
+  }
+  const { selection } = state
+  if (selection instanceof NodeSelection) {
+    return matches(selection.node)
+  }
+  const { $from, $to } = selection
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if (matches($from.node(depth))) return true
+  }
+  if ($from.pos !== $to.pos) {
+    let allMatch = false
+    let sawBlock = false
+    state.doc.nodesBetween($from.pos, $to.pos, (node) => {
+      if (node.type === nodeType) {
+        sawBlock = true
+        if (matches(node)) allMatch = true
+        return false
+      }
+      return true
+    })
+    if (sawBlock) return allMatch
+  }
+  return false
+}
+
+export function getActiveAttributes(
+  state: EditorState,
+  name: string,
+): Record<string, unknown> {
+  const markType = state.schema.marks[name]
+  if (markType) {
+    const { from, $from, to, empty } = state.selection
+    if (empty) {
+      const mark = (state.storedMarks ?? $from.marks()).find(
+        (m) => m.type === markType,
+      )
+      return mark ? { ...mark.attrs } : {}
+    }
+    let found: Record<string, unknown> | null = null
+    state.doc.nodesBetween(from, to, (node) => {
+      if (found) return false
+      const mark = node.marks.find((m) => m.type === markType)
+      if (mark) {
+        found = { ...mark.attrs }
+        return false
+      }
+      return true
+    })
+    return found ?? {}
+  }
+  const nodeType = state.schema.nodes[name]
+  if (nodeType) {
+    const { selection } = state
+    if (selection instanceof NodeSelection && selection.node.type === nodeType) {
+      return { ...selection.node.attrs }
+    }
+    const { $from } = selection
+    for (let depth = $from.depth; depth > 0; depth -= 1) {
+      const node = $from.node(depth)
+      if (node.type === nodeType) return { ...node.attrs }
+    }
+  }
+  return {}
+}
+
+export function setMarkCommand(
+  markName: string,
+  attrs?: Record<string, unknown>,
+): Command {
+  return (state, dispatch) => {
+    const type = state.schema.marks[markName]
+    if (!type) return false
+    const { empty, ranges } = state.selection
+    const mark = type.create(attrs)
+    if (dispatch) {
+      const tr = state.tr
+      if (empty) {
+        tr.addStoredMark(mark)
+      } else {
+        for (const range of ranges) {
+          tr.addMark(range.$from.pos, range.$to.pos, mark)
+        }
+      }
+      dispatch(tr)
+    }
+    return true
+  }
+}
+
+export function unsetMarkCommand(
+  markName: string,
+  extendEmptyMarkRange = false,
+): Command {
+  return (state, dispatch) => {
+    const type = state.schema.marks[markName]
+    if (!type) return false
+    const { empty, $from, ranges } = state.selection
+    if (dispatch) {
+      const tr = state.tr
+      if (empty) {
+        if (extendEmptyMarkRange) {
+          const range = getMarkRange($from, type)
+          if (range) {
+            tr.removeMark(range.from, range.to, type)
+          }
+        }
+        tr.removeStoredMark(type)
+      } else {
+        for (const range of ranges) {
+          tr.removeMark(range.$from.pos, range.$to.pos, type)
+        }
+      }
+      dispatch(tr)
+    }
+    return true
+  }
+}
+
+export function toggleMarkCommand(
+  markName: string,
+  attrs?: Record<string, unknown>,
+): Command {
+  return (state, dispatch) => {
+    const type = state.schema.marks[markName]
+    if (!type) return false
+    return toggleMark(type, attrs)(state, dispatch)
+  }
+}
+
+function setTextblockPreservingAlign(
+  nodeType: NodeType,
+  attrs: Record<string, unknown>,
+): Command {
+  return (state, dispatch) => {
+    const { $from, $to } = state.selection
+    let canApply = false
+    state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (!node.isTextblock) return true
+      const $pos = state.doc.resolve(pos)
+      if ($pos.parent.canReplaceWith($pos.index(), $pos.index() + 1, nodeType)) {
+        canApply = true
+      }
+      return false
+    })
+    if (!canApply) return setBlockType(nodeType, attrs)(state, dispatch)
+    if (dispatch) {
+      const tr = state.tr
+      const preserveAlign =
+        ALIGN_ATTR in (nodeType.spec.attrs ?? {}) && !(ALIGN_ATTR in attrs)
+      state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+        if (!node.isTextblock) return true
+        const nextAttrs: Record<string, unknown> = { ...attrs }
+        if (preserveAlign && ALIGN_ATTR in node.attrs) {
+          nextAttrs[ALIGN_ATTR] = node.attrs[ALIGN_ATTR]
+        }
+        try {
+          tr.setBlockType(pos, pos + node.nodeSize, nodeType, nextAttrs)
+        } catch {}
+        return false
+      })
+      if (tr.docChanged) dispatch(tr)
+    }
+    return true
+  }
+}
+
+export function setParagraphCommand(): Command {
+  return (state, dispatch) => {
+    const type = state.schema.nodes[PARAGRAPH_NODE]
+    if (!type) return false
+    return setTextblockPreservingAlign(type, {})(state, dispatch)
+  }
+}
+
+export function setHeadingCommand(level: number): Command {
+  return (state, dispatch) => {
+    const type = state.schema.nodes[HEADING_NODE]
+    if (!type || !(HEADING_LEVELS as readonly number[]).includes(level)) {
+      return false
+    }
+    return setTextblockPreservingAlign(type, {
+      [HEADING_LEVEL_ATTR]: level,
+    })(state, dispatch)
+  }
+}
+
+export function toggleHeadingCommand(level: number): Command {
+  return (state, dispatch) => {
+    const type = state.schema.nodes[HEADING_NODE]
+    if (!type || !(HEADING_LEVELS as readonly number[]).includes(level)) {
+      return false
+    }
+    if (isNodeActive(state, type, { [HEADING_LEVEL_ATTR]: level })) {
+      return setParagraphCommand()(state, dispatch)
+    }
+    return setHeadingCommand(level)(state, dispatch)
+  }
+}
+
+export function toggleListCommand(
+  listName: typeof BULLET_LIST_NODE | typeof ORDERED_LIST_NODE,
+): Command {
+  return (state, dispatch) => {
+    const listType = state.schema.nodes[listName]
+    const itemType = state.schema.nodes[LIST_ITEM_NODE]
+    if (!listType || !itemType) return false
+    const otherName =
+      listName === BULLET_LIST_NODE ? ORDERED_LIST_NODE : BULLET_LIST_NODE
+    const otherType = state.schema.nodes[otherName]
+
+    const { $from } = state.selection
+    for (let depth = $from.depth; depth > 0; depth -= 1) {
+      const ancestor = $from.node(depth)
+      if (ancestor.type === listType) {
+        return liftListItem(itemType)(state, dispatch)
+      }
+      if (otherType && ancestor.type === otherType) {
+        if (dispatch) {
+          const pos = $from.before(depth)
+          dispatch(state.tr.setNodeMarkup(pos, listType))
+        }
+        return true
+      }
+    }
+    return wrapInList(listType)(state, dispatch)
+  }
+}
+
+export function toggleBlockquoteCommand(): Command {
+  return (state, dispatch) => {
+    const quoteType = state.schema.nodes[QUOTE_NODE]
+    if (!quoteType) return false
+    if (isNodeActive(state, quoteType)) {
+      return lift(state, dispatch)
+    }
+    return wrapIn(quoteType)(state, dispatch)
+  }
+}
+
+export function setCodeBlockCommand(language?: string | null): Command {
+  return (state, dispatch) => {
+    const type = state.schema.nodes[CODE_BLOCK_NODE]
+    if (!type) return false
+    return setBlockType(type, {
+      [CODE_LANG_ATTR]: codeLanguage(language),
+    })(state, dispatch)
+  }
+}
+
+export function toggleCodeBlockCommand(language?: string | null): Command {
+  return (state, dispatch) => {
+    const type = state.schema.nodes[CODE_BLOCK_NODE]
+    const pType = state.schema.nodes[PARAGRAPH_NODE]
+    if (!type || !pType) return false
+    if (isNodeActive(state, type)) {
+      return setBlockType(pType)(state, dispatch)
+    }
+    return setCodeBlockCommand(language)(state, dispatch)
+  }
+}
+
+export function setHorizontalRuleCommand(): Command {
+  return (state, dispatch) => {
+    const hrType = state.schema.nodes[RULE_NODE]
+    const pType = state.schema.nodes[PARAGRAPH_NODE]
+    if (!hrType) return false
+    if (dispatch) {
+      const tr = state.tr
+      const { $from } = tr.selection
+      const hr = hrType.create()
+      tr.replaceSelectionWith(hr)
+      const afterPos = tr.selection.to
+      const $after = tr.doc.resolve(Math.min(afterPos, tr.doc.content.size))
+      if (pType && !$after.nodeAfter) {
+        const insertAt = Math.min($after.after(Math.min($after.depth, 1)), tr.doc.content.size)
+        if ($from.depth >= 1) {
+          const parentDepth = $after.depth
+          const target = parentDepth > 0 ? $after.end(parentDepth) : tr.doc.content.size
+          try {
+            tr.insert(target, pType.create())
+            tr.setSelection(TextSelection.near(tr.doc.resolve(target + 1)))
+          } catch {}
+        } else {
+          try {
+            tr.insert(insertAt, pType.create())
+            tr.setSelection(TextSelection.near(tr.doc.resolve(insertAt + 1)))
+          } catch {}
+        }
+      }
+      dispatch(tr.scrollIntoView())
+    }
+    return true
+  }
+}
+
+export function setHardBreakCommand(): Command {
+  return (state, dispatch) => {
+    const brType = state.schema.nodes[BREAK_NODE]
+    if (!brType) return false
+    const { $from } = state.selection
+    if ($from.parent.type.spec.code) return false
+    if (!$from.parent.type.validContent(Fragment.from(brType.create()))) {
+      return false
+    }
+    if (dispatch) {
+      dispatch(state.tr.replaceSelectionWith(brType.create()).scrollIntoView())
+    }
+    return true
+  }
+}
+
+export function setColorCommand(color: string): Command {
+  return (state, dispatch) => {
+    const value = storedColor(color)
+    if (value === null) return false
+    return setMarkCommand(COLOR_MARK, { [COLOR_VALUE_ATTR]: value })(
+      state,
+      dispatch,
+    )
+  }
+}
+
+export function unsetColorCommand(): Command {
+  return unsetMarkCommand(COLOR_MARK)
+}
+
+export function setLinkCommand(attrs: {
+  href: string
+  title?: string | null
+}): Command {
+  return setMarkCommand(LINK_MARK, {
+    href: attrs.href,
+    title: attrs.title ?? null,
+  })
+}
+
+export function unsetLinkCommand(): Command {
+  return unsetMarkCommand(LINK_MARK, true)
+}
+
+export function setTextAlignCommand(align: TextAlignChoice): Command {
+  return (state, dispatch) => {
+    const value = align === 'left' ? null : storedTextAlign(align)
+    let touched = false
+    const tr = state.tr
+    for (const range of state.selection.ranges) {
+      state.doc.nodesBetween(range.$from.pos, range.$to.pos, (node, pos) => {
+        if (
+          node.type.name !== PARAGRAPH_NODE &&
+          node.type.name !== HEADING_NODE
+        ) {
+          return true
+        }
+        touched = true
+        if (dispatch && storedTextAlign(node.attrs[ALIGN_ATTR]) !== value) {
+          tr.setNodeMarkup(pos, undefined, {
+            ...node.attrs,
+            [ALIGN_ATTR]: value,
+          })
+        }
+        return false
+      })
+    }
+    if (touched && dispatch) dispatch(tr)
+    return touched
+  }
+}
+
+export function parseContentToDoc(
+  schema: Schema,
+  content: string | JSONContent | ProseMirrorNode,
+): ProseMirrorNode {
+  if (typeof content === 'string') {
+    const trimmed = content.trim()
+    if (trimmed === '') {
+      const pType = schema.nodes[PARAGRAPH_NODE]
+      return schema.topNodeType.createAndFill(
+        null,
+        pType ? pType.create() : undefined,
+      ) as ProseMirrorNode
+    }
+    return parseHtmlWithSchema(content, schema)
+  }
+  if ('type' in content && typeof content.type !== 'string') {
+    return content as ProseMirrorNode
+  }
+  return schema.nodeFromJSON(content)
+}
+
+export function parseContentToSlice(
+  schema: Schema,
+  content: string | JSONContent | readonly JSONContent[],
+): Slice {
+  if (typeof content === 'string') {
+    if (!content.includes('<')) {
+      return new Slice(Fragment.from(schema.text(content)), 0, 0)
+    }
+    const parsed = parseHtmlWithSchema(content, schema)
+    const isSinglePara =
+      parsed.childCount === 1 &&
+      parsed.firstChild?.type.name === PARAGRAPH_NODE &&
+      !/^\s*<(?:p|h[1-6]|ul|ol|blockquote|pre|hr|section|div)[\s>]/i.test(
+        content,
+      )
+    if (isSinglePara && parsed.firstChild) {
+      return new Slice(parsed.firstChild.content, 0, 0)
+    }
+    return new Slice(parsed.content, 0, 0)
+  }
+  if (Array.isArray(content)) {
+    const nodes = content.map((item) => schema.nodeFromJSON(item))
+    return new Slice(Fragment.from(nodes), 0, 0)
+  }
+  const single = content as JSONContent
+  if (single.type === 'doc') {
+    const doc = schema.nodeFromJSON(single)
+    return new Slice(doc.content, 0, 0)
+  }
+  const node = schema.nodeFromJSON(single)
+  return new Slice(Fragment.from(node), 0, 0)
+}
+
+export function applySetSelection(
+  tr: Transaction,
+  position: number | { from: number; to: number },
+): void {
+  const max = tr.doc.content.size
+  if (typeof position === 'number') {
+    const pos = Math.max(0, Math.min(position, max))
+    tr.setSelection(TextSelection.near(tr.doc.resolve(pos)))
+  } else {
+    const from = Math.max(0, Math.min(position.from, max))
+    const to = Math.max(0, Math.min(position.to, max))
+    tr.setSelection(
+      TextSelection.between(tr.doc.resolve(from), tr.doc.resolve(to)),
+    )
+  }
+}
+
+export function applySelectAll(tr: Transaction): void {
+  tr.setSelection(
+    TextSelection.between(
+      Selection.atStart(tr.doc).$from,
+      Selection.atEnd(tr.doc).$to,
+    ),
+  )
+}
+
+export function applySinkListItem(): Command {
+  return (state, dispatch) => {
+    const itemType = state.schema.nodes[LIST_ITEM_NODE]
+    return itemType ? sinkListItem(itemType)(state, dispatch) : false
+  }
+}
+
+export function applyLiftListItem(): Command {
+  return (state, dispatch) => {
+    const itemType = state.schema.nodes[LIST_ITEM_NODE]
+    return itemType ? liftListItem(itemType)(state, dispatch) : false
+  }
+}
+
+export const MARK_TOGGLE_COMMANDS = {
+  toggleBold: () => toggleMarkCommand(BOLD_MARK),
+  setBold: () => setMarkCommand(BOLD_MARK),
+  toggleItalic: () => toggleMarkCommand(ITALIC_MARK),
+  toggleUnderline: () => toggleMarkCommand(UNDERLINE_MARK),
+  toggleStrike: () => toggleMarkCommand(STRIKE_MARK),
+  toggleCode: () => toggleMarkCommand(CODE_MARK),
+}

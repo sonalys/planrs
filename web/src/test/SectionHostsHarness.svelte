@@ -1,7 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+  import type { EditorView } from "@tiptap/pm/view";
   import type { PageSectionHostContext } from "@/lib/components/page/pageSectionHostContext";
-  import { SectionWidgetNode } from "@/lib/editor/virtualSections";
+  import { createPageSectionWidgetNodeView } from "@/lib/editor/virtualSections";
 
   interface Props {
     revision: number;
@@ -17,9 +19,6 @@
     if (next.second !== undefined) second = next.second;
   }
 
-  type NodeViewFactory = (props: { node: { attrs: { id: string } } }) => {
-    dom: HTMLElement;
-  };
   $effect(() => {
     void revision;
     untrack(() => {
@@ -27,17 +26,19 @@
         widget,
         draft,
       };
-      const extension = SectionWidgetNode.configure({ context });
-      const factory = (
-        extension.config.addNodeView as unknown as (
-          this: unknown,
-        ) => NodeViewFactory
-      ).call({ options: extension.options });
+      const factory = createPageSectionWidgetNodeView(context);
       for (const id of ["first", "second"]) {
         if (host.querySelector(`[data-section-widget-frame="${id}"]`)) {
           continue;
         }
-        host.append(factory({ node: { attrs: { id } } }).dom);
+        const view = factory(
+          { attrs: { id } } as unknown as ProseMirrorNode,
+          {} as EditorView,
+          () => 0,
+          [],
+          {} as never,
+        );
+        host.append(view.dom);
       }
     });
   });

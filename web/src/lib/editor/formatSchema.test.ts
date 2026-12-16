@@ -1,14 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { Editor, getSchema, type JSONContent } from '@tiptap/core'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
+  createEditorPlugins,
+  createEditorSchema,
   type EditorSchemaOptions,
-  editorSchemaExtensions,
 } from './editorSchema'
 import { strictAttributes } from './formatConstraints'
 import { refuseFormatMisfitsForTests } from './formatWriteCheck'
+import { PmEditor as Editor } from './pmEditor'
+import type { JSONContent } from './pmTypes'
 import {
   type RawXmlNode,
   rawXmlTreeFromJson,
@@ -23,7 +25,7 @@ import {
   ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
 } from './storedNames'
-import { createYrsCollaborationExtension } from './yrsEditorBinding'
+import { createYrsCollaborationPlugins } from './yrsEditorBinding'
 
 const names = JSON.parse(
   readFileSync(resolve('../fixtures/rich-text/v1/names.json'), 'utf8'),
@@ -35,7 +37,7 @@ const VARIANTS: Record<string, EditorSchemaOptions> = {
   text: { flow: false, heading: false },
 }
 
-const pageSchema = getSchema(editorSchemaExtensions({ heading: true }))
+const pageSchema = createEditorSchema({ heading: true })
 
 function stored(content: unknown[]): {
   doc: WasmCrdtDocument
@@ -55,7 +57,7 @@ beforeAll(() => initWasm())
 describe('the editor schema (DR-0068 5d-2)', () => {
   it('names only what the format lists, its marks in the format order', () => {
     for (const [variant, options] of Object.entries(VARIANTS)) {
-      const schema = getSchema(editorSchemaExtensions(options))
+      const schema = createEditorSchema(options)
       for (const node of Object.keys(schema.nodes)) {
         if (node === 'doc' || node === 'text') continue
         expect(names.elements[node], `${variant}: ${node}`).toBeDefined()
@@ -66,7 +68,7 @@ describe('the editor schema (DR-0068 5d-2)', () => {
 
   it('writes no mark under a `--<hash>` key: every mark excludes itself', () => {
     for (const options of Object.values(VARIANTS)) {
-      const schema = getSchema(editorSchemaExtensions(options))
+      const schema = createEditorSchema(options)
       for (const type of Object.values(schema.marks)) {
         expect(type.excludes(type), type.name).toBe(true)
       }
@@ -161,8 +163,10 @@ describe('the write check (DR-0068 5d-2)', () => {
   })
 
   function editor(): Editor {
+    const schema = createEditorSchema({ heading: true })
     return new Editor({
-      extensions: editorSchemaExtensions({ heading: true }),
+      schema,
+      plugins: createEditorPlugins(schema),
       content: '<p>text</p>',
     })
   }
@@ -183,11 +187,13 @@ describe('the write check (DR-0068 5d-2)', () => {
   function bound(): { editor: Editor; doc: WasmCrdtDocument } {
     const doc = new WasmCrdtDocument()
     const bridge = doc.createEditorBridge('text:value', false)
+    const schema = createEditorSchema({ heading: true })
     const current = new Editor({
       element: document.body.appendChild(document.createElement('div')),
-      extensions: [
-        ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-        createYrsCollaborationExtension({
+      schema,
+      plugins: [
+        ...createEditorPlugins(schema, { undoRedo: false }),
+        ...createYrsCollaborationPlugins({
           doc,
           bridge,
           ownsBridge: true,

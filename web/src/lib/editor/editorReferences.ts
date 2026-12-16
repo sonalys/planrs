@@ -1,6 +1,6 @@
-import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { type EditorState, NodeSelection } from '@tiptap/pm/state'
+import type { NodeViewConstructor } from '@tiptap/pm/view'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import type { ReferenceDocumentOption } from '@/lib/models/page/referencePicker'
 import {
@@ -15,8 +15,8 @@ import {
   isSelfOrMemberGroupMention,
   type MentionUser,
 } from '@/lib/models/workspace/users'
-import { DocumentReferenceNode, UserMentionNode } from './editorSchema'
 import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from './offlinePlaceholder'
+import type { PmEditor as Editor } from './pmEditor'
 import {
   MENTION_NODE,
   MENTION_USER_ATTR,
@@ -111,12 +111,10 @@ export function selectionCoversOnlyAtom(
   )
 }
 
-export function createDocumentReferenceExtension(
+export function createDocumentReferenceNodeView(
   host: DocumentReferenceExtensionHost,
-) {
-  return DocumentReferenceNode.extend({
-    addNodeView() {
-      return ({ node, getPos }) => {
+): NodeViewConstructor {
+  return (node, _view, getPos) => {
         const dom = document.createElement('span')
         dom.className = 'document-reference'
         const label = document.createElement('span')
@@ -418,14 +416,12 @@ export function createDocumentReferenceExtension(
           },
         }
       }
-    },
-  })
 }
 
-export function createUserMentionExtension(host: UserMentionExtensionHost) {
-  return UserMentionNode.extend({
-    addNodeView() {
-      return ({ node }) => {
+export function createUserMentionNodeView(
+  host: UserMentionExtensionHost,
+): NodeViewConstructor {
+  return (node) => {
         const dom = document.createElement('span')
         dom.className = 'user-mention'
         dom.contentEditable = 'false'
@@ -468,8 +464,6 @@ export function createUserMentionExtension(host: UserMentionExtensionHost) {
           },
         }
       }
-    },
-  })
 }
 
 function docHasNodeType(doc: ProseMirrorNode, nodeTypeName: string): boolean {

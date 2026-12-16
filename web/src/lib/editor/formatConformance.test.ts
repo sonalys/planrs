@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { Editor, type JSONContent } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -14,9 +13,11 @@ import {
   applyRemoteCrdtUpdate,
   onCrdtLocalUpdate,
 } from '@/lib/collab/crdtBus'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorPlugins, createEditorSchema } from './editorSchema'
+import { PmEditor as Editor } from './pmEditor'
+import type { JSONContent } from './pmTypes'
 import { type RawXmlNode, rawXmlTreeFromJson } from './schemaFit'
-import { createYrsCollaborationExtension } from './yrsEditorBinding'
+import { createYrsCollaborationPlugins } from './yrsEditorBinding'
 
 const DIR = resolve('../fixtures/rich-text/v1')
 
@@ -152,11 +153,13 @@ function bound(doc: WasmCrdtDocument): {
   bridge: WasmEditorBridge
 } {
   const bridge = doc.createEditorBridge('text:value', false)
+  const schema = createEditorSchema({ heading: true })
   const editor = new Editor({
     element: document.body.appendChild(document.createElement('div')),
-    extensions: [
-      ...editorSchemaExtensions({ heading: true, undoRedo: false }),
-      createYrsCollaborationExtension({
+    schema,
+    plugins: [
+      ...createEditorPlugins(schema, { undoRedo: false }),
+      ...createYrsCollaborationPlugins({
         doc,
         bridge,
         ownsBridge: true,

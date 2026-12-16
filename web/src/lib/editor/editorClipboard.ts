@@ -1,4 +1,4 @@
-import type { Editor } from '@tiptap/core'
+import type { PmEditor as Editor } from './pmEditor'
 import {
   DOMSerializer,
   type Node as ProseMirrorNode,
@@ -29,7 +29,7 @@ import {
   sanitizeChecklistEntries,
   sanitizePageBlocks,
 } from './clipboardHtml'
-import { flowContentExtensions } from './editorCollaboration'
+import { flowContentSchema } from './editorCollaboration'
 import {
   type FlowSyncController,
   flowSectionValueEmpty,
@@ -629,7 +629,7 @@ export function createEditorClipboardController(
     if (!section) return false
     host.clearCommandUndo()
     onpastepage(
-      sanitizePageBlocks(pageBlocks, flowContentExtensions()),
+      sanitizePageBlocks(pageBlocks, flowContentSchema()),
       {
         sectionId,
         empty: section.type !== 'widget' && flowSectionValueEmpty(section),
@@ -1020,7 +1020,7 @@ export function createEditorClipboardController(
         ? (sectionIdAt(view.state.doc, view.state.selection.from) ?? undefined)
         : undefined
       onpastechecklist(
-        sanitizeChecklistEntries(checklistEntries, flowContentExtensions()),
+        sanitizeChecklistEntries(checklistEntries, flowContentSchema()),
         sectionId,
       )
       return true

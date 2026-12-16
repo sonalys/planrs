@@ -1,4 +1,3 @@
-import { getSchema } from '@tiptap/core'
 import { DOMParser, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState, type Plugin, TextSelection } from '@tiptap/pm/state'
 import { sliceAt } from './richTextClipboard'
@@ -6,7 +5,7 @@ import { yrsEditorSyncPluginKey } from './yrsEditorBinding'
 import { describe, expect, it } from 'vitest'
 import {
   type FlowSectionInput,
-  FlowSectionNode,
+  createFlowSectionGuardPlugin,
   deleteTextAcrossSections,
   pageRangeSections,
   sliceWithinSection,
@@ -18,17 +17,15 @@ import {
   serializeFlowSections,
   widgetKind,
 } from './virtualSections'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorSchema } from './editorSchema'
 
-const contentExtensions = editorSchemaExtensions({ heading: true })
-const schema = getSchema(
-  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
-)
+const contentSchema = createEditorSchema({ heading: true })
+const schema = createEditorSchema({ flow: true, sectionWidgets: true })
 
 function documentFrom(sections: FlowSectionInput[]): ProseMirrorNode {
   return ProseMirrorNode.fromJSON(
     schema,
-    flowDocumentJSON(sections, contentExtensions),
+    flowDocumentJSON(sections, contentSchema),
   )
 }
 
@@ -231,13 +228,7 @@ describe('opaque section widgets', () => {
     ).toEqual({ id: 'u3', kind: 'future' })
   })
   it('lets a remote Yjs structure change through the section guard', () => {
-    const plugin = (
-      FlowSectionNode.config.addProseMirrorPlugins as unknown as (
-        this: unknown,
-      ) => Plugin[]
-    )
-      .call({ options: { context: {} } })
-      .find((entry) => entry.spec.filterTransaction)
+    const plugin = createFlowSectionGuardPlugin(true)
     expect(plugin).toBeDefined()
     const state = EditorState.create({ schema, doc })
     const local = state.tr.delete(0, state.doc.firstChild?.nodeSize ?? 0)
@@ -271,13 +262,7 @@ describe('replaceAcrossSections', () => {
   }
 
   function guard(): Plugin | undefined {
-    return (
-      FlowSectionNode.config.addProseMirrorPlugins as unknown as (
-        this: unknown,
-      ) => Plugin[]
-    )
-      .call({ options: { context: {} } })
-      .find((entry) => entry.spec.filterTransaction)
+    return createFlowSectionGuardPlugin(true)
   }
 
   function values(node: ProseMirrorNode): string[] {
@@ -389,13 +374,7 @@ describe('deleteTextAcrossSections', () => {
   }
 
   function guard(): Plugin | undefined {
-    return (
-      FlowSectionNode.config.addProseMirrorPlugins as unknown as (
-        this: unknown,
-      ) => Plugin[]
-    )
-      .call({ options: { context: {} } })
-      .find((entry) => entry.spec.filterTransaction)
+    return createFlowSectionGuardPlugin(true)
   }
   it('trims the end sections and reports the covered text and widgets', () => {
     const state = EditorState.create({ schema, doc })

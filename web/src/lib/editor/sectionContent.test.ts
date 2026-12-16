@@ -1,14 +1,13 @@
-import { getSchema } from '@tiptap/core'
 import { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import type { SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorSchema } from './editorSchema'
 import { sectionContentFromCrdt } from './sectionContent'
 
-const viewSchema = getSchema(editorSchemaExtensions())
+const viewSchema = createEditorSchema()
 
 const pageText = {
   type: 'doc',

@@ -1,12 +1,10 @@
-import { Editor, Extension } from '@tiptap/core'
-import Document from '@tiptap/extension-document'
-import Paragraph from '@tiptap/extension-paragraph'
-import Text from '@tiptap/extension-text'
+import { baseKeymap } from '@tiptap/pm/commands'
 import { history, redo, undo } from '@tiptap/pm/history'
+import { keymap } from '@tiptap/pm/keymap'
 import {
   Fragment,
   type Node as ProseMirrorNode,
-  type Schema,
+  Schema,
   Slice,
 } from '@tiptap/pm/model'
 import {
@@ -15,9 +13,14 @@ import {
   PluginKey,
   TextSelection,
 } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import {
+  Decoration,
+  DecorationSet,
+  type NodeViewConstructor,
+} from '@tiptap/pm/view'
+import { PmEditor as Editor } from '@/lib/editor/pmEditor'
+import { userMentionNodeSpec } from '@/lib/editor/pmSchema'
 import { MENTION_NODE, MENTION_USER_ATTR } from '@/lib/editor/storedNames'
-import { UserMentionNode } from '@/lib/editor/userMentionNode'
 import type { Diagnostic } from '@/lib/models/automations/automations'
 import {
   type ExpressionNodeJson,
@@ -143,95 +146,107 @@ export function createExpressionEditor(
   let pendingDiagnostics: readonly Diagnostic[] | null = null
   let compositionTimer: ReturnType<typeof setTimeout> | null = null
 
-  const ExpressionDocument = Document.extend({ content: 'paragraph' })
-  const ExpressionParagraph = Paragraph.extend({ whitespace: 'pre', marks: '' })
-  const ExpressionUserMention = UserMentionNode.extend({
-    renderText({ node }) {
-      return userCall(String(node.attrs[MENTION_USER_ATTR] ?? ''))
-    },
-    parseHTML() {
-      return [
-        {
-          tag: '[data-user-id]',
-          getAttrs: (element: HTMLElement) =>
-            isUserIdText(element.getAttribute('data-user-id') ?? '')
-              ? null
-              : false,
+  const baseMentionSpec = userMentionNodeSpec()
+  const expressionSchema = new Schema({
+    nodes: {
+      doc: { content: 'paragraph' },
+      paragraph: {
+        group: 'block',
+        content: 'inline*',
+        marks: '',
+        whitespace: 'pre',
+        parseDOM: [{ tag: 'p' }],
+        toDOM() {
+          return ['p', 0]
         },
-      ]
-    },
-    addNodeView() {
-      return ({ node }) => {
-        const dom = document.createElement('span')
-        dom.className = 'user-mention'
-        dom.contentEditable = 'false'
-        let current = node
-        const draw = (): void => {
-          const user = current.attrs[MENTION_USER_ATTR]
-          const id = typeof user === 'string' ? user : ''
-          const username = users.find((user) => user.id === id)?.username
-          dom.textContent = username ? `@${username}` : '@unknown user'
-          dom.dataset.userId = id
-        }
-        draw()
-        mentions.add(draw)
-        return {
-          dom,
-          update: (next) => {
-            if (next.type !== current.type) return false
-            current = next
-            draw()
-            return true
+      },
+      text: { group: 'inline' },
+      [MENTION_NODE]: {
+        ...baseMentionSpec,
+        leafText(node) {
+          return userCall(String(node.attrs[MENTION_USER_ATTR] ?? ''))
+        },
+        parseDOM: [
+          {
+            tag: '[data-user-id]',
+            getAttrs: (node) => {
+              if (!(node instanceof HTMLElement)) return false
+              const id = node.getAttribute('data-user-id') ?? ''
+              return isUserIdText(id)
+                ? { [MENTION_USER_ATTR]: id, label: '' }
+                : false
+            },
           },
-          destroy: () => {
-            mentions.delete(draw)
-          },
-          ignoreMutation: () => true,
-        }
-      }
+        ],
+      },
     },
   })
 
-  const ExpressionBehaviour = Extension.create({
-    name: 'expressionBehaviour',
-    priority: 1000,
-    addKeyboardShortcuts() {
-      const newline = (): boolean => {
-        const { state, view } = this.editor
-        view.dispatch(state.tr.insertText('\n').scrollIntoView())
+  const mentionNodeView: NodeViewConstructor = (node) => {
+    const dom = document.createElement('span')
+    dom.className = 'user-mention'
+    dom.contentEditable = 'false'
+    let current = node
+    const draw = (): void => {
+      const user = current.attrs[MENTION_USER_ATTR]
+      const id = typeof user === 'string' ? user : ''
+      const username = users.find((user) => user.id === id)?.username
+      dom.textContent = username ? `@${username}` : '@unknown user'
+      dom.dataset.userId = id
+    }
+    draw()
+    mentions.add(draw)
+    return {
+      dom,
+      update: (next) => {
+        if (next.type !== current.type) return false
+        current = next
+        draw()
         return true
-      }
-      return {
-        Enter: newline,
-        'Shift-Enter': newline,
-        'Mod-z': () => undo(this.editor.state, this.editor.view.dispatch),
-        'Mod-y': () => redo(this.editor.state, this.editor.view.dispatch),
-        'Shift-Mod-z': () => redo(this.editor.state, this.editor.view.dispatch),
-      }
-    },
-    addProseMirrorPlugins() {
-      return [
-        history(),
-        new Plugin<DecorationSet>({
-          key: diagnosticsKey,
-          state: {
-            init: () => DecorationSet.empty,
-            apply: (tr, set) =>
-              (tr.getMeta(diagnosticsKey) as DecorationSet | undefined) ??
-              set.map(tr.mapping, tr.doc),
-          },
-          props: {
-            decorations: (state: EditorState) => diagnosticsKey.getState(state),
-            attributes: (state: EditorState): Record<string, string> =>
-              state.doc.textContent === '' &&
-              state.doc.firstChild?.childCount === 0
-                ? { class: 'expression-text is-empty' }
-                : { class: 'expression-text' },
-          },
-        }),
-      ]
-    },
-  })
+      },
+      destroy: () => {
+        mentions.delete(draw)
+      },
+      ignoreMutation: () => true,
+    }
+  }
+
+  const newlineCommand = (
+    state: EditorState,
+    dispatch?: (tr: EditorState['tr']) => void,
+  ): boolean => {
+    dispatch?.(state.tr.insertText('\n').scrollIntoView())
+    return true
+  }
+
+  const expressionPlugins = [
+    history(),
+    keymap({
+      Enter: newlineCommand,
+      'Shift-Enter': newlineCommand,
+      'Mod-z': undo,
+      'Mod-y': redo,
+      'Shift-Mod-z': redo,
+    }),
+    keymap(baseKeymap),
+    new Plugin<DecorationSet>({
+      key: diagnosticsKey,
+      state: {
+        init: () => DecorationSet.empty,
+        apply: (tr, set) =>
+          (tr.getMeta(diagnosticsKey) as DecorationSet | undefined) ??
+          set.map(tr.mapping, tr.doc),
+      },
+      props: {
+        decorations: (state: EditorState) => diagnosticsKey.getState(state),
+        attributes: (state: EditorState): Record<string, string> =>
+          state.doc.textContent === '' &&
+          state.doc.firstChild?.childCount === 0
+            ? { class: 'expression-text is-empty' }
+            : { class: 'expression-text' },
+      },
+    }),
+  ]
 
   const applyDiagnostics = (diagnostics: readonly Diagnostic[]): void => {
     const { state, view } = editor
@@ -244,16 +259,10 @@ export function createExpressionEditor(
 
   const editor: Editor = new Editor({
     element: options.element,
-    extensions: [
-      ExpressionDocument,
-      ExpressionParagraph,
-      Text,
-      ExpressionUserMention,
-      ExpressionBehaviour,
-    ],
+    schema: expressionSchema,
+    plugins: expressionPlugins,
+    nodeViews: { [MENTION_NODE]: mentionNodeView },
     content: expressionDocument(options.value),
-    enableInputRules: false,
-    enablePasteRules: false,
     editorProps: {
       handleDOMEvents: {
         keydown: (_view, event) => {

@@ -1,15 +1,14 @@
-import { getSchema } from '@tiptap/core'
 import type { Slice } from '@tiptap/pm/model'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { describe, expect, it } from 'vitest'
-import { editorSchemaExtensions } from './editorSchema'
+import { createEditorSchema } from './editorSchema'
 import {
   clipboardTextFromSlice,
   mentionifySlice,
   parsePlanrsClipboard,
   serializePlanrsClipboard,
 } from './richTextClipboard'
-const schema = getSchema(editorSchemaExtensions())
+const schema = createEditorSchema()
 
 function paragraph(...children: ProseMirrorNode[]) {
   return schema.node('p', null, children)

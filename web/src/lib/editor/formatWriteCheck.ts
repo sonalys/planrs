@@ -1,4 +1,3 @@
-import { Extension } from '@tiptap/core'
 import { isWasmChangeOrigin } from './yrsEditorBinding'
 import type {
   Attrs,
@@ -165,47 +164,43 @@ export function refuseFormatMisfitsForTests(on: boolean): void {
 
 const MISFIT = 'The editor wrote what the rich-text format does not hold'
 
-export const formatWriteCheck = Extension.create({
-  name: 'formatWriteCheck',
-  addProseMirrorPlugins() {
-    return [
-      new Plugin({
-        key: formatWriteCheckKey,
-        filterTransaction: (transaction) => {
-          if (!refuseMisfits) return true
-          if (!transaction.docChanged || isWasmChangeOrigin(transaction))
-            return true
-          const misfit = blocksMisfit(
-            changedBlocksForTransactions([transaction], transaction.doc),
+export function createFormatWriteCheckPlugin(): Plugin {
+  return new Plugin({
+    key: formatWriteCheckKey,
+    filterTransaction: (transaction) => {
+      if (!refuseMisfits) return true
+      if (!transaction.docChanged || isWasmChangeOrigin(transaction)) {
+        return true
+      }
+      const misfit = blocksMisfit(
+        changedBlocksForTransactions([transaction], transaction.doc),
+      )
+      if (misfit !== null) throw new Error(`${MISFIT}: ${misfit}`)
+      return true
+    },
+    appendTransaction: (transactions, _before, after) => {
+      if (refuseMisfits) return null
+      if (
+        !transactions.some((transaction) => transaction.docChanged) ||
+        transactions.some((transaction) => isWasmChangeOrigin(transaction))
+      ) {
+        return null
+      }
+      const blocks = changedBlocksForTransactions(transactions, after.doc)
+      const misfit = blocksMisfit(blocks)
+      if (misfit === null) return null
+      const repair = repairTransaction(after, blocks)
+      const left = repair
+        ? blocksMisfit(
+            changedBlocksForTransactions([...transactions, repair], repair.doc),
           )
-          if (misfit !== null) throw new Error(`${MISFIT}: ${misfit}`)
-          return true
-        },
-        appendTransaction: (transactions, _before, after) => {
-          if (refuseMisfits) return null
-          if (
-            !transactions.some((transaction) => transaction.docChanged) ||
-            transactions.some((transaction) => isWasmChangeOrigin(transaction))
-          ) {
-            return null
-          }
-          const blocks = changedBlocksForTransactions(transactions, after.doc)
-          const misfit = blocksMisfit(blocks)
-          if (misfit === null) return null
-          const repair = repairTransaction(after, blocks)
-          const left = repair
-            ? blocksMisfit(
-                changedBlocksForTransactions([...transactions, repair], repair.doc),
-              )
-            : misfit
-          console.error(
-            left === null
-              ? `${MISFIT}, repaired: ${misfit}`
-              : `${MISFIT}, not repaired: ${left}`,
-          )
-          return repair
-        },
-      }),
-    ]
-  },
-})
+        : misfit
+      console.error(
+        left === null
+          ? `${MISFIT}, repaired: ${misfit}`
+          : `${MISFIT}, not repaired: ${left}`,
+      )
+      return repair
+    },
+  })
+}

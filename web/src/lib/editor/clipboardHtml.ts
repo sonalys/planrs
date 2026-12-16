@@ -1,15 +1,18 @@
-import type { Extensions } from '@tiptap/core'
-import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import {
+  DOMSerializer,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from '@tiptap/pm/model'
+import { linkHref } from '@/lib/models/page/link'
 import type { ChecklistClipboardEntry } from './checklistClipboard'
-import { parseHtmlWithSchema, schemaForExtensions } from './editorSchema'
+import { parseHtmlWithSchema } from './editorSchema'
 import type { PageClipboardBlock } from './pageClipboard'
 import { inertHtml } from './richText'
-import { linkHref } from '@/lib/models/page/link'
 
-function parse(html: string, extensions: Extensions): ProseMirrorNode | null {
+function parse(html: string, schema: Schema): ProseMirrorNode | null {
   if (html.trim() === '') return null
   try {
-    return parseHtmlWithSchema(html, schemaForExtensions(extensions))
+    return parseHtmlWithSchema(html, schema)
   } catch {
     return null
   }
@@ -23,19 +26,13 @@ function serialize(node: ProseMirrorNode): string {
   return host.innerHTML
 }
 
-export function sanitizeRichTextHtml(
-  html: string,
-  extensions: Extensions,
-): string {
-  const doc = parse(html, extensions)
+export function sanitizeRichTextHtml(html: string, schema: Schema): string {
+  const doc = parse(html, schema)
   return doc ? serialize(doc) : ''
 }
 
-export function sanitizeInlineHtml(
-  html: string,
-  extensions: Extensions,
-): string {
-  const doc = parse(html, extensions)
+export function sanitizeInlineHtml(html: string, schema: Schema): string {
+  const doc = parse(html, schema)
   if (!doc) return ''
   const lines: string[] = []
   doc.descendants((node) => {
@@ -59,12 +56,12 @@ function escapeText(text: string): string {
 
 export function sanitizeChecklistEntries(
   entries: readonly ChecklistClipboardEntry[],
-  extensions: Extensions,
+  schema: Schema,
 ): ChecklistClipboardEntry[] {
   return entries.map((entry) => {
     const html = sanitizeInlineHtml(
       entry.html.trim() !== '' ? entry.html : escapeText(entry.text),
-      extensions,
+      schema,
     )
     return { ...entry, html, text: plainText(html) }
   })
@@ -72,19 +69,19 @@ export function sanitizeChecklistEntries(
 
 export function sanitizePageBlocks(
   blocks: readonly PageClipboardBlock[],
-  extensions: Extensions,
+  schema: Schema,
 ): PageClipboardBlock[] {
   return blocks.map((block) => {
     if (block.type === 'text') {
       return {
         type: 'text',
-        html: sanitizeRichTextHtml(block.html, extensions),
+        html: sanitizeRichTextHtml(block.html, schema),
       }
     }
     if (block.type === 'checklist') {
       return {
         type: 'checklist',
-        entries: sanitizeChecklistEntries(block.entries, extensions),
+        entries: sanitizeChecklistEntries(block.entries, schema),
       }
     }
     return block

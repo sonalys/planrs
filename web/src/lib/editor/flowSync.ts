@@ -1,4 +1,4 @@
-import type { Editor } from '@tiptap/core'
+import type { PmEditor as Editor } from './pmEditor'
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
   type EditorState,
@@ -32,7 +32,7 @@ import {
 } from './caretColumn'
 import {
   type CollaborationConfig,
-  flowContentExtensions,
+  flowContentSchema,
 } from './editorCollaboration'
 import { caretInsertPlace } from './imageDropPreview'
 import { isPlainEnter, isRichTextEmpty } from './richText'
@@ -409,11 +409,7 @@ function holdsMeaningfulContent(
 
 export function editorIsYBound(editor: Editor | null): boolean {
   if (!editor) return false
-  return (
-    editor.extensionManager.extensions.some(
-      (extension) => extension.name === 'collaboration',
-    ) || !!yrsEditorSyncPluginKey.getState(editor.state)
-  )
+  return Boolean(yrsEditorSyncPluginKey.getState(editor.state))
 }
 
 function sameFlowSections(
@@ -937,7 +933,7 @@ export function createFlowSyncController(
     editor
       .chain()
       .setMeta('addToHistory', false)
-      .setContent(flowDocumentJSON(sections, flowContentExtensions()), {
+      .setContent(flowDocumentJSON(sections, flowContentSchema()), {
         emitUpdate: false,
       })
       .run()
@@ -951,7 +947,7 @@ export function createFlowSyncController(
     if (!editor) return
     const { state, view } = editor
     const next = state.schema.nodeFromJSON(
-      flowDocumentJSON(sections, flowContentExtensions()),
+      flowDocumentJSON(sections, flowContentSchema()),
     )
     const currentById = new Map<string, ProseMirrorNode>()
     const yBound = editorIsYBound(editor)
@@ -1336,7 +1332,7 @@ export function createFlowSyncController(
       }
     }
     const added = schema.nodeFromJSON(
-      flowDocumentJSON(sections, flowContentExtensions()),
+      flowDocumentJSON(sections, flowContentSchema()),
     ).content
     const tailId = place === 'split' ? newSectionId() : null
     page.bridge.stopCapturing()

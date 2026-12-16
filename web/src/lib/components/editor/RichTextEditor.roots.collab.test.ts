@@ -1,7 +1,4 @@
-import { Editor, Mark } from '@tiptap/core'
-import Document from '@tiptap/extension-document'
-import Paragraph from '@tiptap/extension-paragraph'
-import Text from '@tiptap/extension-text'
+import { Schema } from '@tiptap/pm/model'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -19,9 +16,10 @@ import {
   registerFlowUndoBridge,
 } from '@/lib/collab/crdtBus'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+import { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
 import {
-  createYrsCollaborationExtension,
+  createYrsCollaborationPlugins,
   yrsEditorSyncPluginKey,
 } from '@/lib/editor/yrsEditorBinding'
 import RichTextEditor from './RichTextEditor.svelte'
@@ -96,9 +94,21 @@ describe('RichTextEditor rich-text roots', () => {
 describe('labels in text:labels with the WASM bridge binding', () => {
   beforeAll(() => initWasm())
 
-  const P = Paragraph.extend({ name: 'p' })
-  const PageDocument = Document.extend({ content: 'p+' })
-  const B = Mark.create({ name: 'b', renderHTML: () => ['b', 0] })
+  const minimalSchema = new Schema({
+    nodes: {
+      doc: { content: 'p+' },
+      p: {
+        group: 'block',
+        content: 'inline*',
+        parseDOM: [{ tag: 'p' }],
+        toDOM: () => ['p', 0],
+      },
+      text: { group: 'inline' },
+    },
+    marks: {
+      b: { parseDOM: [{ tag: 'b' }, { tag: 'strong' }], toDOM: () => ['b', 0] },
+    },
+  })
 
   const editors: Editor[] = []
   const cleanups: Array<() => void> = []
@@ -119,17 +129,12 @@ describe('labels in text:labels with the WASM bridge binding', () => {
     cleanups.push(unregister)
     const editor = new Editor({
       element: document.body.appendChild(document.createElement('div')),
-      extensions: [
-        PageDocument,
-        P,
-        Text,
-        B,
-        createYrsCollaborationExtension({
-          doc,
-          bridge,
-          ownsBridge: true,
-        }),
-      ],
+      schema: minimalSchema,
+      plugins: createYrsCollaborationPlugins({
+        doc,
+        bridge,
+        ownsBridge: true,
+      }),
     })
     editors.push(editor)
     return { editor, bridge }
@@ -142,18 +147,13 @@ describe('labels in text:labels with the WASM bridge binding', () => {
     const bridge = doc.createLabelBridge(labelId)
     const editor = new Editor({
       element: document.body.appendChild(document.createElement('div')),
-      extensions: [
-        PageDocument,
-        P,
-        Text,
-        B,
-        createYrsCollaborationExtension({
-          doc,
-          bridge,
-          ownsBridge: true,
-          labelId,
-        }),
-      ],
+      schema: minimalSchema,
+      plugins: createYrsCollaborationPlugins({
+        doc,
+        bridge,
+        ownsBridge: true,
+        labelId,
+      }),
     })
     editors.push(editor)
     return { editor, bridge }

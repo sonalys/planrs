@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { getSchema } from '@tiptap/core'
 import { Node } from '@tiptap/pm/model'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -17,7 +16,7 @@ import {
   richTextToPm,
   serializeRichText,
 } from './wasm'
-import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
+import { createEditorSchema } from '@/lib/editor/editorSchema'
 import { strictAttributes } from '@/lib/editor/formatConstraints'
 
 const DIR = resolve('../fixtures/rich-text/v1')
@@ -82,7 +81,7 @@ function spelled(name: string, json: string): string {
   return read.xml
 }
 
-const editorSchema = getSchema(editorSchemaExtensions({ heading: true }))
+const editorSchema = createEditorSchema({ heading: true })
 
 type Names = ReturnType<typeof richTextNames>
 

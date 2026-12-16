@@ -1,7 +1,5 @@
-import { Extension } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorState } from '@tiptap/pm/state'
-import { nonEmptyString } from './formatConstraints'
 import { ALIGN_ATTR, HEADING_NODE, PARAGRAPH_NODE } from './storedNames'
 
 export type TextAlignChoice = 'left' | 'center' | 'right'
@@ -47,70 +45,3 @@ export function selectionTextAlign(state: EditorState): TextAlignChoice {
   })
   return found ?? 'left'
 }
-
-declare module '@tiptap/core' {
-  interface Commands<ReturnType> {
-    textAlign: {
-      setTextAlign: (align: TextAlignChoice) => ReturnType
-    }
-  }
-}
-
-export const TextAlign = Extension.create({
-  name: 'textAlign',
-
-  addGlobalAttributes() {
-    return [
-      {
-        types: [...ALIGNED_TYPES],
-        attributes: {
-          [ALIGN_ATTR]: {
-            default: null,
-            parseHTML: (element: HTMLElement) =>
-              storedTextAlign(element.style.textAlign),
-            renderHTML: (attributes: Record<string, unknown>) => {
-              const align = storedTextAlign(attributes[ALIGN_ATTR])
-              return align ? { style: `text-align: ${align}` } : {}
-            },
-            validate: nonEmptyString(ALIGN_ATTR, {
-              nullable: true,
-              oneOf: ['center', 'right'],
-            }),
-          },
-        },
-      },
-    ]
-  },
-
-  addCommands() {
-    return {
-      setTextAlign:
-        (align) =>
-        ({ state, tr, dispatch }) => {
-          const value = align === 'left' ? null : storedTextAlign(align)
-          let touched = false
-          for (const range of state.selection.ranges) {
-            state.doc.nodesBetween(
-              range.$from.pos,
-              range.$to.pos,
-              (node, pos) => {
-                if (!alignedNode(node)) return true
-                touched = true
-                if (
-                  dispatch &&
-                  storedTextAlign(node.attrs[ALIGN_ATTR]) !== value
-                ) {
-                  tr.setNodeMarkup(pos, undefined, {
-                    ...node.attrs,
-                    [ALIGN_ATTR]: value,
-                  })
-                }
-                return false
-              },
-            )
-          }
-          return touched
-        },
-    }
-  },
-})
