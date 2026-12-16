@@ -563,3 +563,73 @@ fn dirty_gated_incremental_snapshot_matches_full_snapshot_across_mutations() {
     doc.set_property("owner", &json!({ "$user": u3 })).unwrap();
     assert_step(&doc, &mut cached, &mut seen_inc, &mut seen_full, true);
 }
+
+#[test]
+fn deleting_root_comment_updates_seen_keys_for_orphaned_replies() {
+    let mut doc = CrdtDocument::new();
+    let alice = "00000000-0000-0000-0000-000000000001";
+    let bob = "00000000-0000-0000-0000-000000000002";
+    let carol = "00000000-0000-0000-0000-000000000003";
+    doc.add_block(&json!({ "id": "cs1", "type": "comments" }), None, None)
+        .unwrap();
+    add_comment(
+        &mut doc,
+        "cs1",
+        "c1",
+        alice,
+        "<p>Root</p>",
+        "2026-06-01T10:00:00Z",
+        None,
+    );
+    add_comment(
+        &mut doc,
+        "cs1",
+        "c2",
+        bob,
+        "<p>First reply</p>",
+        "2026-06-01T10:01:00Z",
+        Some("c1"),
+    );
+    add_comment(
+        &mut doc,
+        "cs1",
+        "c3",
+        carol,
+        "<p>Second reply</p>",
+        "2026-06-01T10:02:00Z",
+        Some("c1"),
+    );
+
+    let s0 = doc.notification_snapshot();
+    let mut seen_inc = HashSet::new();
+    s0.seed_seen_keys("doc-r", &mut seen_inc);
+    let mut seen_full = seen_inc.clone();
+
+    doc.remove_block("c1").unwrap();
+    let s1 = doc.notification_snapshot();
+    let d1_inc = diff_notification_snapshots_incremental(&s0, &s1, "doc-r", &mut seen_inc);
+    let d1_full = diff_notification_snapshots_with_seen(&s0, &s1, "doc-r", &mut seen_full);
+    assert_eq!(d1_inc, d1_full);
+    assert!(d1_inc.is_empty());
+
+    doc.remove_block("c2").unwrap();
+    let s2 = doc.notification_snapshot();
+    let d2_inc = diff_notification_snapshots_incremental(&s1, &s2, "doc-r", &mut seen_inc);
+    let d2_full = diff_notification_snapshots_with_seen(&s1, &s2, "doc-r", &mut seen_full);
+    assert_eq!(d2_inc, d2_full);
+
+    add_comment(
+        &mut doc,
+        "cs1",
+        "c2",
+        bob,
+        "<p>First reply</p>",
+        "2026-06-01T10:01:00Z",
+        Some("c1"),
+    );
+    let s3 = doc.notification_snapshot();
+    let d3_inc = diff_notification_snapshots_incremental(&s2, &s3, "doc-r", &mut seen_inc);
+    let d3_full = diff_notification_snapshots_with_seen(&s2, &s3, "doc-r", &mut seen_full);
+    assert_eq!(d3_inc, d3_full);
+    assert!(d3_inc.is_empty());
+}

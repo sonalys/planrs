@@ -632,7 +632,10 @@ fn spell_value(value: &Value) -> String {
     }
 }
 fn write_attrs<S: XmlSink>(out: &mut S, element: &Element) {
-    if element.attrs.is_empty() {
+    if element.attrs.is_empty()
+        && vocab::spec(&element.name)
+            .is_none_or(|spec| spec.attrs.iter().all(|attr| attr.default.is_none()))
+    {
         return;
     }
     let mut spelled: BTreeMap<&str, (String, String)> = BTreeMap::new();
@@ -896,5 +899,34 @@ fn write_nodes<S: XmlSink>(out: &mut S, nodes: &[Node], blocks: bool) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::{Attrs, Marks, Run, Text};
+
+    #[test]
+    fn serialize_emits_default_attrs_when_attrs_map_is_empty() {
+        let heading = vec![Node::element(
+            "h",
+            Attrs::new(),
+            vec![Node::Text(Text {
+                runs: vec![Run {
+                    text: "Hi".to_owned(),
+                    marks: Marks::new(),
+                }],
+            })],
+        )];
+        assert_eq!(
+            serialize(&heading),
+            r#"<rich-text v="1"><h level="1">Hi</h></rich-text>"#
+        );
+        let list = vec![Node::element("ol", Attrs::new(), Vec::new())];
+        assert_eq!(
+            serialize(&list),
+            r#"<rich-text v="1"><ol start="1"/></rich-text>"#
+        );
     }
 }

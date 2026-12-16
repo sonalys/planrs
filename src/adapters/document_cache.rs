@@ -1286,15 +1286,16 @@ impl<S: DocumentStore> DocumentCache<S> {
                 tail: &entry.tail,
                 newest_update_at: entry.newest_update_at,
             })
-            .await?;
-        match wrote {
+            .await;
+        let notifications_dirty = entry.document.take_notifications_dirty().any_dirty();
+        if notifications_dirty || wrote.is_err() {
+            entry.notification_snapshot = None;
+        }
+        match wrote? {
             WroteBack::Stored {
                 event_id,
                 state_bytes,
             } => {
-                if entry.document.take_notifications_dirty().any_dirty() {
-                    entry.notification_snapshot = None;
-                }
                 entry.state_bytes = Some(state_bytes);
                 entry.snapshot_event_id = event_id;
                 entry.last_event_id = entry.last_event_id.max(event_id);
@@ -1495,6 +1496,7 @@ mod section_cache_tests {
         state: Mutex<Vec<u8>>,
         created_at: DateTime<Utc>,
         next_event: Mutex<i64>,
+        fail_write_back_with_update: Mutex<Option<Vec<u8>>>,
     }
 
     impl OneDocStore {
@@ -1503,6 +1505,7 @@ mod section_cache_tests {
                 state: Mutex::new(document.encode_state()),
                 created_at: Utc::now(),
                 next_event: Mutex::new(0),
+                fail_write_back_with_update: Mutex::new(None),
             }
         }
     }
@@ -1535,6 +1538,12 @@ mod section_cache_tests {
         }
 
         async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
+            if let Some(remote_update) = self.fail_write_back_with_update.lock().unwrap().take() {
+                write.document.merge_stored_update(&remote_update).unwrap();
+                return Err(RepositoryError::storage("simulated write_back error")(
+                    "boom",
+                ));
+            }
             let bytes = write.document.encode_state();
             let len = bytes.len();
             *self.state.lock().unwrap() = bytes;
@@ -1607,5 +1616,42 @@ mod section_cache_tests {
         let restored = cache.load(id).await.unwrap().unwrap();
         assert_eq!(restored.get_section("summary").unwrap(), Some(json!("v1")));
         assert!(!restored.has_rebuilt_document());
+    }
+
+    #[tokio::test]
+    async fn failing_write_back_invalidates_cached_notification_snapshot() {
+        let mut initial = CrdtDocument::new();
+        initial.set_property("title", &json!("Alpha")).unwrap();
+        let id = DocumentId::new();
+        let store = OneDocStore::new(&initial);
+
+        let mut peer = CrdtDocument::restore(&initial.encode_state(), &[]).unwrap();
+        let sv = peer.state_vector();
+        peer.set_property("owner", &json!({ "$user": "u-remote" }))
+            .unwrap();
+        let remote_update = peer.encode_rest(&sv).unwrap();
+        *store.fail_write_back_with_update.lock().unwrap() = Some(remote_update);
+
+        let actor = UserId::new();
+        let cache = DocumentCache::new(store, 4);
+        let mut local = CrdtDocument::restore(&initial.encode_state(), &[]).unwrap();
+        let sv2 = local.state_vector();
+        local.set_property("title", &json!("Beta")).unwrap();
+        let local_update = local.encode_rest(&sv2).unwrap();
+        cache.append_update(id, actor, &local_update).await.unwrap();
+
+        let flushed = cache.flush().await;
+        assert_eq!(flushed.failed, 1);
+
+        let sv3 = local.state_vector();
+        local.set_property("title", &json!("Gamma")).unwrap();
+        let follow_up = local.encode_rest(&sv3).unwrap();
+        let outcome = cache
+            .append_update(id, actor, &follow_up)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = outcome.stored().unwrap();
+        assert!(stored.detected_notifications.is_empty());
     }
 }

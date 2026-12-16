@@ -409,7 +409,9 @@ impl WorkspaceCore {
         let mut lru_clock = 0u64;
         for (id, state) in snapshot.documents.into_iter().take(MAX_CACHED_DOCUMENTS) {
             let row = row_properties(graphql.document(&id).ok().flatten().as_ref());
-            let mut document = CrdtDocument::rebuild(&state);
+            let Ok(mut document) = CrdtDocument::restore(&state, &[]) else {
+                return false;
+            };
             if document
                 .declare_from_row(
                     self.pages_by_id,

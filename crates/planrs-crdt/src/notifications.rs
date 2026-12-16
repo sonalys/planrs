@@ -1102,6 +1102,15 @@ fn diff_into_seen<S: std::hash::BuildHasher>(
             }
         }
     }
+    for (comment_id, comment) in &before.comments {
+        if after.comments.get(comment_id) != Some(comment) {
+            if let Some(root_id) = comment.reply_to.as_deref() {
+                touched_roots.insert(root_id);
+            } else {
+                touched_roots.insert(comment_id.as_str());
+            }
+        }
+    }
 
     if !touched_roots.is_empty() {
         let by_root = thread_participants(&after.comments);

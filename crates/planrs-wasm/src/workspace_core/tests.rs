@@ -1062,3 +1062,27 @@ fn workspace_core_bounds_in_memory_crdt_lru_and_omits_crdts_from_snapshot() {
     );
     assert!(found.contains("Doc 0"), "{found}");
 }
+
+#[test]
+fn workspace_core_restore_rejects_corrupt_crdt_bytes() {
+    let mut core = WorkspaceCore::new();
+    let doc_id = DocumentId::new();
+    core.import_workspace(
+        &serde_json::to_string(&[document(doc_id, "page")]).unwrap(),
+        "[]",
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+    let valid_snapshot = core.snapshot().unwrap();
+    let payload = valid_snapshot.strip_prefix(CORE_SNAPSHOT_MAGIC).unwrap();
+    let mut parsed: CoreSnapshot = postcard::from_bytes(payload).unwrap();
+    parsed
+        .documents
+        .push((doc_id.to_string(), vec![0xff, 0xfe, 0xfd, 0x01, 0x02]));
+    let mut tampered = CORE_SNAPSHOT_MAGIC.to_vec();
+    tampered.extend_from_slice(&postcard::to_allocvec(&parsed).unwrap());
+
+    let mut restored = WorkspaceCore::new();
+    assert!(!restored.restore(&tampered));
+}
