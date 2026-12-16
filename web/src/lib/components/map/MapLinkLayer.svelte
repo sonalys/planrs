@@ -1,11 +1,15 @@
 <script lang="ts">
   import type { MapObjectId } from "@/lib/models/ids";
   import {
+    isPointInMapViewport,
+    MAP_LINK_OVERSCAN_PX,
     type MapColor,
     type MapLinkArrow,
     type MapLinkObject,
     type MapLinkStrokeStyle,
+    type MapViewportSize,
     mapColorCss,
+    segmentIntersectsMapViewport,
   } from "@/lib/models/map/map";
 
   export interface ScreenPoint {
@@ -16,6 +20,7 @@
   interface Props {
     links: readonly MapLinkObject[];
     pinPoints: ReadonlyMap<MapObjectId, ScreenPoint>;
+    viewportSize?: MapViewportSize;
     selectedIds: readonly MapObjectId[];
     canWrite: boolean;
     pendingLink?: {
@@ -32,6 +37,7 @@
   let {
     links,
     pinPoints,
+    viewportSize = { width: 0, height: 0 },
     selectedIds,
     canWrite,
     pendingLink = null,
@@ -50,6 +56,7 @@
     endArrowPoints: string | null;
     startArrowPoints: string | null;
     selected: boolean;
+    showLabel: boolean;
   }
 
   function dashArray(style: MapLinkStrokeStyle): string | undefined {
@@ -85,12 +92,27 @@
   }
 
   const projectedLinks = $derived.by((): ProjectedLink[] => {
+    if (links.length === 0 || pinPoints.size === 0) return [];
     const selectedSet = new Set<string>(selectedIds);
     const result: ProjectedLink[] = [];
     for (const link of links) {
       const start = pinPoints.get(link.start);
       const end = pinPoints.get(link.end);
       if (!start || !end) continue;
+      const selected = selectedSet.has(link.id);
+      if (
+        !selected &&
+        !segmentIntersectsMapViewport(
+          start,
+          end,
+          viewportSize,
+          MAP_LINK_OVERSCAN_PX,
+        )
+      ) {
+        continue;
+      }
+      const midX = (start.x + end.x) / 2;
+      const midY = (start.y + end.y) / 2;
       const endArrowPoints =
         link.arrow === "end" || link.arrow === "both"
           ? arrowPolygon(start.x, start.y, end.x, end.y, 10)
@@ -99,17 +121,26 @@
         link.arrow === "both"
           ? arrowPolygon(end.x, end.y, start.x, start.y, 10)
           : null;
+      const showLabel =
+        Boolean(link.name) &&
+        (selected ||
+          isPointInMapViewport(
+            { x: midX, y: midY },
+            viewportSize,
+            MAP_LINK_OVERSCAN_PX,
+          ));
       result.push({
         link,
         x1: start.x,
         y1: start.y,
         x2: end.x,
         y2: end.y,
-        midX: (start.x + end.x) / 2,
-        midY: (start.y + end.y) / 2,
+        midX,
+        midY,
         endArrowPoints,
         startArrowPoints,
-        selected: selectedSet.has(link.id),
+        selected,
+        showLabel,
       });
     }
     return result;
@@ -235,7 +266,7 @@
 
 <div class="map-link-labels">
   {#each projectedLinks as item (item.link.id)}
-    {#if item.link.name}
+    {#if item.showLabel}
       <button
         type="button"
         class="map-link-label"

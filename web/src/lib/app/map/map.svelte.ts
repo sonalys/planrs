@@ -37,6 +37,7 @@ import {
   type DocumentId,
   type MapObjectId,
   newMapObjectId,
+  tryMapObjectId,
 } from '@/lib/models/ids'
 import {
   isMapObjectBlock,
@@ -48,9 +49,11 @@ import {
   MAP_PIN_DEFAULTS,
   type MapChange,
   type MapLinkInit,
+  type MapLinkObject,
   type MapLinkTarget,
   type MapObject,
   type MapPinInit,
+  type MapPinObject,
   type MapStyle,
   mapObjectRefStoredValue,
   mapPropertyLink,
@@ -61,7 +64,8 @@ import {
   readMapObjectRef,
   readMapStyle,
   remappedMapLinkEnds,
-  resolveMapObjects,
+  resolveMapLink,
+  resolveMapPin,
 } from '@/lib/models/map/map'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
@@ -165,13 +169,204 @@ function linkTargetFor(
     : undefined
 }
 
+interface ResolvedMapLinkDep {
+  docId: DocumentId
+  property: string
+  hasTarget: boolean
+  value: unknown
+  writable: boolean
+  redacted: boolean
+  offline: boolean
+}
+
+interface CachedMapObject {
+  raw: CoreBlock
+  canWrite: boolean
+  pageId: DocumentId | null
+  deps: ResolvedMapLinkDep[]
+  object: MapObject
+}
+
+interface CachedMapList {
+  byId: Map<string, CachedMapObject>
+  list: MapObject[]
+}
+
+const resolvedMapCache = new Map<string, CachedMapList>()
+
+export function clearMapObjectCache(sectionId: string): void {
+  resolvedMapCache.delete(sectionId)
+}
+
+function readMapBlockKind(block: CoreBlock): unknown {
+  const raw = block.kind
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>
+    if (typeof record.type === 'string' && 'value' in record) {
+      return record.value
+    }
+  }
+  return raw
+}
+
+function linkDepMatches(
+  dep: ResolvedMapLinkDep,
+  pageCanWrite: boolean,
+): boolean {
+  const target = linkTargetFor(dep.docId, pageCanWrite)
+  const hasTarget = target !== undefined
+  const redacted = Boolean(target?.redacted)
+  const offline = Boolean(target?.offline)
+  const writable = Boolean(target?.writable)
+  const value = target?.properties[dep.property]
+  return (
+    hasTarget === dep.hasTarget &&
+    redacted === dep.redacted &&
+    offline === dep.offline &&
+    writable === dep.writable &&
+    sameValue(value, dep.value)
+  )
+}
+
+function snapshotLinkDeps(
+  object: MapObject,
+  pageCanWrite: boolean,
+): ResolvedMapLinkDep[] {
+  const deps: ResolvedMapLinkDep[] = []
+  for (const link of Object.values(object.links)) {
+    if (!link) continue
+    const target = linkTargetFor(link.$ref, pageCanWrite)
+    deps.push({
+      docId: link.$ref,
+      property: link.property,
+      hasTarget: target !== undefined,
+      value: target?.properties[link.property],
+      writable: Boolean(target?.writable),
+      redacted: Boolean(target?.redacted),
+      offline: Boolean(target?.offline),
+    })
+  }
+  return deps
+}
+
 export function mapObjects(
   section: PageSectionEntry,
   canWrite = accessState.pageCanWrite,
 ): MapObject[] {
-  return resolveMapObjects(mapBlocks(section.id), canWrite, (docId) =>
-    linkTargetFor(docId, canWrite),
-  )
+  const currentPageId = routingState.selectedId
+  const blocks = mapBlocks(section.id)
+  const previous = resolvedMapCache.get(section.id)
+  const pinBlocks: Array<{ id: MapObjectId; block: CoreBlock }> = []
+  const linkBlocks: Array<{ id: MapObjectId; block: CoreBlock }> = []
+
+  for (const block of blocks) {
+    const id = tryMapObjectId(block.id)
+    if (!id) continue
+    const kind = readMapBlockKind(block)
+    if (kind === 'link') {
+      linkBlocks.push({ id, block })
+    } else if (kind === 'pin' || block.coordinates !== undefined) {
+      pinBlocks.push({ id, block })
+    }
+  }
+
+  const nextById = new Map<string, CachedMapObject>()
+  const pins: MapPinObject[] = []
+  const pinIds = new Set<MapObjectId>()
+  let unchanged = previous !== undefined
+
+  for (let index = 0; index < pinBlocks.length; index += 1) {
+    const item = pinBlocks[index]
+    if (!item) continue
+    const cached = previous?.byId.get(item.id)
+    let reused: CachedMapObject | null = null
+    if (
+      cached &&
+      cached.object.kind === 'pin' &&
+      cached.canWrite === canWrite &&
+      cached.pageId === currentPageId &&
+      sameValue(cached.raw, item.block) &&
+      cached.deps.every((dep) => linkDepMatches(dep, canWrite))
+    ) {
+      reused = cached
+    }
+    if (reused) {
+      nextById.set(item.id, reused)
+      pins.push(reused.object as MapPinObject)
+      pinIds.add(item.id)
+      if (unchanged && previous?.list[index] !== reused.object) {
+        unchanged = false
+      }
+      continue
+    }
+    unchanged = false
+    const object = resolveMapPin(item.id, item.block, canWrite, (docId) =>
+      linkTargetFor(docId, canWrite),
+    )
+    const entry: CachedMapObject = {
+      raw: item.block,
+      canWrite,
+      pageId: currentPageId,
+      deps: snapshotLinkDeps(object, canWrite),
+      object,
+    }
+    nextById.set(item.id, entry)
+    pins.push(object)
+    pinIds.add(item.id)
+  }
+
+  const links: MapLinkObject[] = []
+  for (const item of linkBlocks) {
+    const cached = previous?.byId.get(item.id)
+    let reused: CachedMapObject | null = null
+    if (
+      cached &&
+      cached.object.kind === 'link' &&
+      cached.canWrite === canWrite &&
+      cached.pageId === currentPageId &&
+      pinIds.has(cached.object.start) &&
+      pinIds.has(cached.object.end) &&
+      sameValue(cached.raw, item.block) &&
+      cached.deps.every((dep) => linkDepMatches(dep, canWrite))
+    ) {
+      reused = cached
+    }
+    if (reused) {
+      const resultIndex = pins.length + links.length
+      nextById.set(item.id, reused)
+      links.push(reused.object as MapLinkObject)
+      if (unchanged && previous?.list[resultIndex] !== reused.object) {
+        unchanged = false
+      }
+      continue
+    }
+    const object = resolveMapLink(
+      item.id,
+      item.block,
+      pinIds,
+      canWrite,
+      (docId) => linkTargetFor(docId, canWrite),
+    )
+    if (!object) continue
+    unchanged = false
+    const entry: CachedMapObject = {
+      raw: item.block,
+      canWrite,
+      pageId: currentPageId,
+      deps: snapshotLinkDeps(object, canWrite),
+      object,
+    }
+    nextById.set(item.id, entry)
+    links.push(object)
+  }
+
+  const total = pins.length + links.length
+  if (unchanged && previous && previous.list.length === total) {
+    return previous.list
+  }
+  const result: MapObject[] = [...pins, ...links]
+  resolvedMapCache.set(section.id, { byId: nextById, list: result })
+  return result
 }
 
 export function mapClipboardConfig(sectionId: string): MapClipboardConfig {
@@ -502,8 +697,24 @@ export async function applyMapChanges(
     extUndo.set(id, { ...(extUndo.get(id) ?? {}), [path]: old })
   }
 
+  let openObjectIndex: Map<
+    string,
+    { sectionId: string; block: CoreBlock }
+  > | null = null
+  if (changes.length > 1) {
+    openObjectIndex = new Map()
+    for (const section of pageSectionsState.pageSections) {
+      if (section.type !== 'map') continue
+      for (const block of mapBlocks(section.id)) {
+        openObjectIndex.set(block.id, { sectionId: section.id, block })
+      }
+    }
+  }
+
   for (const change of changes) {
-    const found = findOpenMapObject(change.id)
+    const found = openObjectIndex
+      ? (openObjectIndex.get(change.id) ?? null)
+      : findOpenMapObject(change.id)
     if (!found) continue
     const own = found.block
 

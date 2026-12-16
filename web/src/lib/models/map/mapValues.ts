@@ -110,14 +110,23 @@ export function remappedMapLinkEnds(
 }
 
 const PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u
+const GRAPHEME_SEGMENTER =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
 
 function firstGrapheme(text: string): { grapheme: string; single: boolean } {
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    const segments = [...segmenter.segment(text)]
+  if (GRAPHEME_SEGMENTER) {
+    let first = ''
+    let count = 0
+    for (const part of GRAPHEME_SEGMENTER.segment(text)) {
+      if (count === 0) first = part.segment
+      count += 1
+      if (count > 1) break
+    }
     return {
-      grapheme: segments[0]?.segment ?? '',
-      single: segments.length === 1,
+      grapheme: first,
+      single: count === 1,
     }
   }
   const chars = Array.from(text)
@@ -388,7 +397,7 @@ export function readMapStyle(raw: unknown): MapStyle {
   }
 }
 
-function resolvePin(
+export function resolveMapPin(
   id: MapObjectId,
   fields: Record<string, unknown>,
   writable: boolean,
@@ -516,7 +525,7 @@ function resolvePin(
   }
 }
 
-function resolveLink(
+export function resolveMapLink(
   id: MapObjectId,
   fields: Record<string, unknown>,
   pinIds: ReadonlySet<MapObjectId>,
@@ -610,13 +619,13 @@ export function resolveMapObjects(
   }
 
   const pins: MapPinObject[] = pinBlocks.map(({ id, block }) =>
-    resolvePin(id, block, writable, target),
+    resolveMapPin(id, block, writable, target),
   )
   const pinIds = new Set<MapObjectId>(pins.map((pin) => pin.id))
 
   const links: MapLinkObject[] = []
   for (const { id, block } of linkBlocks) {
-    const resolved = resolveLink(id, block, pinIds, writable, target)
+    const resolved = resolveMapLink(id, block, pinIds, writable, target)
     if (resolved) links.push(resolved)
   }
 

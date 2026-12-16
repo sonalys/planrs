@@ -102,6 +102,7 @@ const {
   createMapLink,
   createMapPin,
   duplicateMapObjects,
+  forgetMapState,
   mapBlocks,
   mapClipboardConfig,
   mapDocumentIds,
@@ -509,5 +510,44 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     ])
     expect(mapObjects(page.section)).toHaveLength(countBefore)
     expect(history.steps).toHaveLength(historyBefore)
+  })
+
+  it('caches resolved mapObjects references across unchanged reads and invalidates on block, linked property, or forgetMapState changes', async () => {
+    const extId = newDocumentId()
+    tableDataState.tableDocValues = {
+      [extId]: { place_name: { type: 'string', value: 'Station' } },
+    }
+    const page = openMapPage()
+    const pinId = (await createMapPin(page.sectionId, {
+      coordinates: { lat: 52.37, lng: 4.89 },
+      name: 'Central',
+    })) as MapObjectId
+    page.crdt.setBlockFields(
+      pinId,
+      JSON.stringify({
+        name: mapPropertyLinkValue({ $ref: extId, property: 'place_name' }),
+      }),
+    )
+    refreshSnapshot()
+
+    const first = mapObjects(page.section)
+    const second = mapObjects(page.section)
+    expect(second).toBe(first)
+    expect(second[0]).toBe(first[0])
+
+    tableDataState.tableDocValues = {
+      [extId]: { place_name: { type: 'string', value: 'Central Station' } },
+    }
+    const afterLinkedUpdate = mapObjects(page.section)
+    expect(afterLinkedUpdate).not.toBe(first)
+    expect(afterLinkedUpdate[0]?.name).toBe('Central Station')
+
+    const cachedAgain = mapObjects(page.section)
+    expect(cachedAgain).toBe(afterLinkedUpdate)
+
+    forgetMapState(page.sectionId)
+    const afterForget = mapObjects(page.section)
+    expect(afterForget).not.toBe(afterLinkedUpdate)
+    expect(afterForget[0]?.name).toBe('Central Station')
   })
 })

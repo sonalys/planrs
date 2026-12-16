@@ -225,6 +225,7 @@
   inline-size: 100%;
   block-size: 100%;
   overflow: visible;
+  contain: layout style;
   pointer-events: none;
 }
 
@@ -275,6 +276,7 @@
   inset: 0;
   z-index: 4;
   overflow: hidden;
+  contain: layout style paint;
   pointer-events: none;
 }
 
@@ -347,6 +349,7 @@
   inline-size: 38px;
   block-size: 47px;
   margin-block-end: -5px;
+  contain: layout style;
   transform-origin: 50% 89%;
 }
 

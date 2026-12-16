@@ -195,9 +195,13 @@ export function readMapThemeFromElement(
   element: Element | null,
   darkTheme: boolean,
 ): ResolvedMapTheme {
+  const computed =
+    element && typeof getComputedStyle === 'function'
+      ? getComputedStyle(element)
+      : null
   const read = (prop: string): string | null => {
-    if (!element || typeof getComputedStyle !== 'function') return null
-    const raw = getComputedStyle(element).getPropertyValue(prop).trim()
+    if (!computed) return null
+    const raw = computed.getPropertyValue(prop).trim()
     return raw === '' ? null : raw
   }
   const readColor = (prop: string): string | null =>
