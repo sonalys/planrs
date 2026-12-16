@@ -113,6 +113,7 @@ impl CrdtDocument {
         self.commenters_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
         self.page_blocks_changed.store(false, Ordering::Relaxed);
+        lock(&self.notifications_dirty).clear();
         self.traces_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
@@ -209,6 +210,10 @@ impl CrdtDocument {
     #[cfg(feature = "server")]
     pub fn take_page_blocks_changed(&self) -> bool {
         self.page_blocks_changed.swap(false, Ordering::Relaxed)
+    }
+    #[cfg(feature = "server")]
+    pub fn take_notifications_dirty(&self) -> crate::NotificationDirty {
+        std::mem::take(&mut *lock(&self.notifications_dirty))
     }
     pub fn take_properties_changed(&self) -> bool {
         self.properties_changed.swap(false, Ordering::Relaxed)
@@ -320,6 +325,7 @@ impl CrdtDocument {
         self.commenters_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
         self.page_blocks_changed.store(false, Ordering::Relaxed);
+        lock(&self.notifications_dirty).clear();
         self.traces_changed.store(false, Ordering::Relaxed);
         let before_shape = self.shape_snapshot_arc()?;
         self.structure_changed.store(false, Ordering::Relaxed);

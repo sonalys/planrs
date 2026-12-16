@@ -3,6 +3,7 @@ mod blocks;
 mod canvas;
 mod core;
 mod labels;
+mod notifications;
 mod sync;
 mod tables;
 mod traces;

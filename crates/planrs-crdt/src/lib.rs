@@ -42,6 +42,8 @@ pub use notifications::{
     CommentSnapshot, DetectedDocumentNotification, MentionTarget, NotificationSnapshot,
     diff_notification_snapshots, diff_notification_snapshots_with_seen,
 };
+#[cfg(feature = "server")]
+pub use notifications::{NotificationDirty, diff_notification_snapshots_incremental};
 pub use property_ids::{
     PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
     created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
@@ -181,6 +183,8 @@ pub struct CrdtDocument {
     automations_changed: Arc<AtomicBool>,
     #[cfg(feature = "server")]
     page_blocks_changed: Arc<AtomicBool>,
+    #[cfg(feature = "server")]
+    notifications_dirty: Arc<Mutex<NotificationDirty>>,
     automation_traces: MapRef,
     traces_changed: Arc<AtomicBool>,
     tracked: Arc<Mutex<Tracked>>,
@@ -295,6 +299,164 @@ impl CrdtDocument {
             let observed_fields = page_blocks_changed.clone();
             fields.observe_deep("fields_changed", move |_txn, _events| {
                 observed_fields.store(true, Ordering::Relaxed);
+            });
+        }
+        #[cfg(feature = "server")]
+        let notifications_dirty = Arc::new(Mutex::new(NotificationDirty::default()));
+        #[cfg(feature = "server")]
+        {
+            fn block_type_of_out(out: &yrs::Out) -> Result<&str, ()> {
+                match out {
+                    yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
+                        Some(Any::String(kind)) => Ok(kind.as_ref()),
+                        _ => Ok(""),
+                    },
+                    _ => Err(()),
+                }
+            }
+            fn out_has_user(out: &yrs::Out) -> bool {
+                !matches!(out, yrs::Out::Any(any) if !notifications::any_has_user(any))
+            }
+            fn has_comment_blocks(blocks: &MapRef, txn: &yrs::TransactionMut<'_>) -> bool {
+                yrs::Map::iter(blocks, txn).any(|(_, stored)| {
+                    matches!(
+                        CrdtDocument::stored_block_type(&stored),
+                        "comments" | "comment"
+                    )
+                })
+            }
+
+            let observed = notifications_dirty.clone();
+            doc.get_or_insert_xml_fragment(BODY_ROOT).observe_deep(
+                "notifications_body",
+                move |_txn, _events| {
+                    lock(&observed).mark(NotificationDirty::BODY);
+                },
+            );
+
+            let observed = notifications_dirty.clone();
+            doc.get_or_insert_xml_fragment(LABELS_ROOT).observe_deep(
+                "notifications_labels",
+                move |_txn, _events| {
+                    lock(&observed).mark(NotificationDirty::LABELS);
+                },
+            );
+
+            for (root, key) in [
+                (&properties, "notifications_properties"),
+                (&property_names, "notifications_property_names"),
+            ] {
+                let observed = notifications_dirty.clone();
+                root.observe_deep(key, move |_txn, _events| {
+                    lock(&observed).mark(NotificationDirty::PROPERTIES);
+                });
+            }
+
+            let observed = notifications_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            page_blocks.observe_deep("notifications_page_blocks", move |txn, events| {
+                let mut dirty = lock(&observed);
+                let mut check_comments = false;
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        dirty.mark(NotificationDirty::COMMENTS | NotificationDirty::FIELDS_ALL);
+                        return;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark(NotificationDirty::COMMENTS | NotificationDirty::FIELDS_ALL);
+                        return;
+                    }
+                    for change in ev.keys(txn).values() {
+                        let (old_type, new_type) = match change {
+                            yrs::types::EntryChange::Inserted(new) => {
+                                (None, Some(block_type_of_out(new)))
+                            }
+                            yrs::types::EntryChange::Updated(old, new) => {
+                                (Some(block_type_of_out(old)), Some(block_type_of_out(new)))
+                            }
+                            yrs::types::EntryChange::Removed(old) => {
+                                (Some(block_type_of_out(old)), None)
+                            }
+                        };
+                        let is_comment = |kind: Option<Result<&str, ()>>| {
+                            matches!(kind, Some(Ok("comment" | "comments") | Err(())))
+                        };
+                        if is_comment(old_type) || is_comment(new_type) {
+                            dirty.mark(NotificationDirty::COMMENTS);
+                        }
+                        if old_type != new_type {
+                            dirty.mark(NotificationDirty::FIELDS_ALL);
+                            check_comments = true;
+                        }
+                    }
+                }
+                if check_comments && has_comment_blocks(&blocks_ref, txn) {
+                    dirty.mark(NotificationDirty::COMMENTS);
+                }
+            });
+
+            let observed = notifications_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            page_block_order.observe_deep("notifications_order", move |txn, _events| {
+                if has_comment_blocks(&blocks_ref, txn) {
+                    lock(&observed).mark(NotificationDirty::COMMENTS);
+                }
+            });
+
+            let observed = notifications_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            block_parents.observe_deep("notifications_parents", move |txn, _events| {
+                if has_comment_blocks(&blocks_ref, txn) {
+                    lock(&observed).mark(NotificationDirty::COMMENTS);
+                }
+            });
+
+            let observed = notifications_dirty.clone();
+            let blocks_ref = page_blocks.clone();
+            fields.observe_deep("notifications_fields", move |txn, events| {
+                let mut dirty = lock(&observed);
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        dirty.mark(NotificationDirty::COMMENTS | NotificationDirty::FIELDS_ALL);
+                        return;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark(NotificationDirty::COMMENTS | NotificationDirty::FIELDS_ALL);
+                        return;
+                    }
+                    for (key, change) in ev.keys(txn) {
+                        let Some((block_id, field_name)) = split_field_key(key) else {
+                            continue;
+                        };
+                        if let Some(stored) = yrs::Map::get(&blocks_ref, txn, block_id) {
+                            match Self::stored_block_type(&stored) {
+                                "comment" => {
+                                    if matches!(
+                                        field_name,
+                                        "author" | "body" | "createdAt" | "replyTo"
+                                    ) {
+                                        dirty.mark(NotificationDirty::COMMENTS);
+                                    }
+                                    continue;
+                                }
+                                "recurring_task" => continue,
+                                _ => {}
+                            }
+                        }
+                        let touches_user = match change {
+                            yrs::types::EntryChange::Inserted(new) => out_has_user(new),
+                            yrs::types::EntryChange::Updated(old, new) => {
+                                out_has_user(old) || out_has_user(new)
+                            }
+                            yrs::types::EntryChange::Removed(old) => out_has_user(old),
+                        };
+                        if touches_user {
+                            dirty.mark(NotificationDirty::FIELDS_ALL);
+                        } else {
+                            dirty.mark_field_block(block_id);
+                        }
+                    }
+                }
             });
         }
         let automation_traces = doc.get_or_insert_map(AUTOMATION_TRACES_ROOT);
@@ -791,6 +953,8 @@ impl CrdtDocument {
             automations_changed,
             #[cfg(feature = "server")]
             page_blocks_changed,
+            #[cfg(feature = "server")]
+            notifications_dirty,
             automation_traces,
             traces_changed,
             tracked,
@@ -967,6 +1131,8 @@ impl CrdtDocument {
         drop(target_txn);
         lock(&self.search_dirty).mark_full();
         lock(&self.triggers_dirty).mark_blocks();
+        #[cfg(feature = "server")]
+        lock(&self.notifications_dirty).mark_all();
         self.validate()?;
         Ok(())
     }

@@ -124,6 +124,7 @@ struct Entry {
     clients: ClientOwners,
     state_bytes: Option<usize>,
     is_workspace_index: bool,
+    notification_snapshot: Option<crate::crdt::NotificationSnapshot>,
     seen_notification_keys: HashSet<String>,
 }
 
@@ -145,6 +146,7 @@ impl From<StoredDocument> for Entry {
             state_bytes: None,
             clients: stored.clients,
             is_workspace_index: stored.is_workspace_index,
+            notification_snapshot: None,
             seen_notification_keys: HashSet::new(),
         }
     }
@@ -264,6 +266,42 @@ fn finalize_entry_size(entry: &mut Entry, applied: &Applied, limit: usize) -> Re
     entry.encoded = encoded_now.map(Into::into);
     Ok(())
 }
+fn prepare_notifications(entry: &mut Entry, id: DocumentId) {
+    if !entry.is_workspace_index && entry.notification_snapshot.is_none() {
+        let snap = entry.document.notification_snapshot();
+        snap.seed_seen_keys(&id.to_string(), &mut entry.seen_notification_keys);
+        entry.notification_snapshot = Some(snap);
+    }
+}
+
+fn finish_notifications(
+    entry: &mut Entry,
+    id: DocumentId,
+) -> Vec<crate::crdt::DetectedDocumentNotification> {
+    if entry.is_workspace_index {
+        return Vec::new();
+    }
+    let dirty = entry.document.take_notifications_dirty();
+    let Some(before) = entry.notification_snapshot.as_ref() else {
+        return Vec::new();
+    };
+    if !dirty.affects(before) {
+        return Vec::new();
+    }
+    let mut after = before.clone();
+    entry
+        .document
+        .refresh_notification_snapshot(&mut after, &dirty);
+    let detected = crate::crdt::diff_notification_snapshots_incremental(
+        before,
+        &after,
+        &id.to_string(),
+        &mut entry.seen_notification_keys,
+    );
+    entry.notification_snapshot = Some(after);
+    detected
+}
+
 fn apply_client_update_on_entry(
     id: DocumentId,
     mut entry: Entry,
@@ -298,8 +336,7 @@ fn apply_client_update_on_entry(
     let before_index_folders = entry
         .is_workspace_index
         .then(|| index_folder_snapshot(&entry.document));
-    let before_notifications =
-        (!entry.is_workspace_index).then(|| entry.document.notification_snapshot());
+    prepare_notifications(&mut entry, id);
     let applied = match apply_checked(&mut entry.document, decoded) {
         Ok(Some(applied)) => applied,
         Ok(None) => return (Some(entry), Ok(None)),
@@ -312,15 +349,7 @@ fn apply_client_update_on_entry(
         let after_folders = index_folder_snapshot(&entry.document);
         applied.moved_index_folders = diff_moved_index_folders(&before_folders, &after_folders);
     }
-    if let Some(before) = before_notifications {
-        let after = entry.document.notification_snapshot();
-        applied.detected_notifications = crate::crdt::diff_notification_snapshots_with_seen(
-            &before,
-            &after,
-            &id.to_string(),
-            &mut entry.seen_notification_keys,
-        );
-    }
+    applied.detected_notifications = finish_notifications(&mut entry, id);
     if let Err(error) = finalize_entry_size(&mut entry, &applied, limit) {
         return (None, Err(error));
     }
@@ -839,9 +868,10 @@ impl<S: DocumentStore> DocumentCache<S> {
             let before_index_folders = entry
                 .is_workspace_index
                 .then(|| index_folder_snapshot(&entry.document));
-            let before_notifications = (!entry.is_workspace_index
-                && matches!(change, Change::Command(_)))
-            .then(|| entry.document.notification_snapshot());
+            let detect_notifications = matches!(change, Change::Command(_));
+            if detect_notifications {
+                prepare_notifications(&mut entry, id);
+            }
             let made = match change {
                 Change::Update(_) => unreachable!(),
                 Change::Command(command) => edit(&mut entry.document, command)?,
@@ -870,15 +900,10 @@ impl<S: DocumentStore> DocumentCache<S> {
                         applied.moved_index_folders =
                             diff_moved_index_folders(&before_folders, &after_folders);
                     }
-                    if let Some(before) = before_notifications {
-                        let after = entry.document.notification_snapshot();
-                        applied.detected_notifications =
-                            crate::crdt::diff_notification_snapshots_with_seen(
-                                &before,
-                                &after,
-                                &id.to_string(),
-                                &mut entry.seen_notification_keys,
-                            );
+                    if detect_notifications {
+                        applied.detected_notifications = finish_notifications(&mut entry, id);
+                    } else if entry.document.take_notifications_dirty().any_dirty() {
+                        entry.notification_snapshot = None;
                     }
                     finalize_entry_size(&mut entry, &applied, self.inner.max_state_bytes)?;
                     (entry, *applied)
@@ -949,6 +974,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         };
         entry.encoded = None;
         entry.state_bytes = None;
+        let _ = entry.document.take_notifications_dirty();
         let wrote = self
             .inner
             .store
@@ -966,6 +992,9 @@ impl<S: DocumentStore> DocumentCache<S> {
                 event_id,
                 state_bytes,
             } => {
+                if entry.document.take_notifications_dirty().any_dirty() {
+                    entry.notification_snapshot = None;
+                }
                 entry.state_bytes = Some(state_bytes);
                 entry.snapshot_event_id = event_id;
                 entry.last_event_id = entry.last_event_id.max(event_id);
