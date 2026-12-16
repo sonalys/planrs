@@ -25,6 +25,7 @@ import {
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
 vi.mock('./workspaceCore', () => ({
+  applyWorkspaceCoreLiveUpdate: vi.fn(async () => {}),
   applyWorkspaceCoreUpdate: vi.fn(async () => {}),
   ensureOfflineSearchIndexHydrated: vi.fn(async () => {}),
   readOwnedCachedBlob: vi.fn(async () => null),

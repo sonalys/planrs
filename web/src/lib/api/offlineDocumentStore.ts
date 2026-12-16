@@ -66,6 +66,7 @@ import {
   WasmCrdtDocument,
   WasmYrsDoc,
   initWasm,
+  isWasmLoaded,
   normalizeSnapshot,
 } from './wasm'
 
@@ -173,6 +174,7 @@ let stateCacheBytes = 0
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const flushingStateCounts = new Map<string, number>()
 const liveCrdtCache = new Map<string, WasmCrdtDocument>()
+const dirtyLiveState = new Set<string>()
 
 function reserveFlush(id: string): void {
   flushingStateCounts.set(id, (flushingStateCounts.get(id) ?? 0) + 1)
@@ -184,10 +186,21 @@ function releaseFlush(id: string): void {
   else flushingStateCounts.set(id, next)
 }
 
+function materializeLiveState(id: string): Uint8Array | null {
+  if (!dirtyLiveState.has(id)) return stateCache.get(id) ?? null
+  const doc = liveCrdtCache.get(id)
+  dirtyLiveState.delete(id)
+  if (!doc) return stateCache.get(id) ?? null
+  const state = doc.encodeState()
+  setStateCacheEntry(id, state)
+  return state
+}
+
 function freeLiveCrdt(id: string): void {
   const doc = liveCrdtCache.get(id)
   if (!doc) return
   liveCrdtCache.delete(id)
+  dirtyLiveState.delete(id)
   try {
     doc.free()
   } catch {}
@@ -200,6 +213,7 @@ function clearAllLiveCrdts(): void {
     } catch {}
   }
   liveCrdtCache.clear()
+  dirtyLiveState.clear()
 }
 
 function getLiveCrdt(id: string): WasmCrdtDocument | null {
@@ -214,6 +228,7 @@ function setLiveCrdt(id: string, doc: WasmCrdtDocument): void {
   const existing = liveCrdtCache.get(id)
   if (existing && existing !== doc) {
     liveCrdtCache.delete(id)
+    dirtyLiveState.delete(id)
     try {
       existing.free()
     } catch {}
@@ -224,6 +239,7 @@ function setLiveCrdt(id: string, doc: WasmCrdtDocument): void {
   while (liveCrdtCache.size > MAX_LIVE_CRDT_DOCS) {
     const oldestKey = liveCrdtCache.keys().next().value
     if (oldestKey === undefined) break
+    if (dirtyLiveState.has(oldestKey)) materializeLiveState(oldestKey)
     freeLiveCrdt(oldestKey)
   }
 }
@@ -251,6 +267,7 @@ function evictStateCacheIfNeeded(keepId?: string): void {
     }
     if (
       candidate === keepId ||
+      dirtyLiveState.has(candidate) ||
       stateWriteTimers.has(candidate) ||
       flushingStateCounts.has(candidate)
     ) {
@@ -276,6 +293,10 @@ function setStateCacheEntry(id: string, state: Uint8Array): void {
 }
 
 async function loadState(id: string): Promise<Uint8Array | null> {
+  if (dirtyLiveState.has(id)) {
+    const materialized = materializeLiveState(id)
+    if (materialized) return materialized
+  }
   const cached = getStateCacheEntry(id)
   if (cached) return cached
   const stored = await readStateRaw(id)
@@ -284,6 +305,7 @@ async function loadState(id: string): Promise<Uint8Array | null> {
 }
 
 function dropStateMemory(id: string): void {
+  dirtyLiveState.delete(id)
   deleteStateCacheEntry(id)
   freeLiveCrdt(id)
   deleteMentionsCache(id)
@@ -295,12 +317,7 @@ function dropStateMemory(id: string): void {
   }
 }
 
-function publishState(
-  id: string,
-  state: Uint8Array,
-  members: readonly string[] | null,
-  commenters: readonly string[] | null,
-): void {
+function scheduleStateFlushTimer(id: string): void {
   const existing = stateWriteTimers.get(id)
   if (existing) clearTimeout(existing)
   stateWriteTimers.set(
@@ -311,9 +328,30 @@ function publishState(
       void flushState(id, true)
     }, STATE_WRITE_DELAY),
   )
+}
+
+function publishState(
+  id: string,
+  state: Uint8Array,
+  members: readonly string[] | null,
+  commenters: readonly string[] | null,
+): void {
+  scheduleStateFlushTimer(id)
+  dirtyLiveState.delete(id)
   setStateCacheEntry(id, state)
   updateMentionsCache(id, members)
   updateCommentersCache(id, commenters)
+}
+
+function publishDirtyState(
+  id: string,
+  members: readonly string[] | null | undefined,
+  commenters: readonly string[] | null | undefined,
+): void {
+  scheduleStateFlushTimer(id)
+  dirtyLiveState.add(id)
+  if (members !== undefined) updateMentionsCache(id, members)
+  if (commenters !== undefined) updateCommentersCache(id, commenters)
 }
 
 async function writeUnlessMarked(
@@ -355,7 +393,9 @@ async function flushState(id: string, reserved = false): Promise<void> {
   try {
     if (areDeviceWritesStopped()) return
     await withLock(id, async () => {
-      const state = stateCache.get(id)
+      const state = dirtyLiveState.has(id)
+        ? materializeLiveState(id)
+        : stateCache.get(id)
       if (!state) return
       const tagged = peekMentionsCache(id)
       const commented = peekCommentersCache(id)
@@ -535,6 +575,8 @@ async function applyToLiveCrdt(
       document.free()
       throw error
     }
+    document.takeMentionsChanged()
+    document.takeCommentersChanged()
     setLiveCrdt(id, document)
   } else {
     try {
@@ -545,6 +587,8 @@ async function applyToLiveCrdt(
       freeLiveCrdt(id)
       throw error
     }
+    document.takeMentionsChanged()
+    document.takeCommentersChanged()
   }
   const searchMeta = includeSearchChunks
     ? extractSearchMeta(document)
@@ -555,6 +599,80 @@ async function applyToLiveCrdt(
     commenters: commentersOf(document),
     title: searchMeta.title,
     searchChunks: searchMeta.chunks,
+  }
+}
+
+async function applyIncrementalUpdateToLiveCrdt(
+  id: string,
+  update: Uint8Array,
+): Promise<{
+  members: string[] | null | undefined
+  commenters: string[] | null | undefined
+}> {
+  if (!isWasmLoaded()) await initWasm()
+  let document = getLiveCrdt(id)
+  if (!document) {
+    const resolvedBase = await loadState(id)
+    document = getLiveCrdt(id)
+    if (!document) {
+      document = new WasmCrdtDocument()
+      try {
+        if (resolvedBase && resolvedBase.length > 0) {
+          document.loadSnapshot(resolvedBase)
+        }
+        document.takeMentionsChanged()
+        document.takeCommentersChanged()
+        if (update.length > 0) document.applyUpdate(update)
+      } catch (error) {
+        document.free()
+        throw error
+      }
+      setLiveCrdt(id, document)
+    } else if (update.length > 0) {
+      try {
+        document.applyUpdate(update)
+      } catch (error) {
+        freeLiveCrdt(id)
+        throw error
+      }
+    }
+  } else if (update.length > 0) {
+    try {
+      document.applyUpdate(update)
+    } catch (error) {
+      freeLiveCrdt(id)
+      throw error
+    }
+  }
+  const mentionsDirty = document.takeMentionsChanged()
+  const commentersDirty = document.takeCommentersChanged()
+  return {
+    members: mentionsDirty ? membersOf(document) : undefined,
+    commenters: commentersDirty ? commentersOf(document) : undefined,
+  }
+}
+
+export function readLiveDocumentSearchPayload(id: string): {
+  title: string
+  chunksJson: string
+} | null {
+  const doc = liveCrdtCache.get(id)
+  if (!doc || typeof doc.extractSearchChunksJson !== 'function') return null
+  try {
+    let title = ''
+    try {
+      const propsJson = doc.readsPropertiesById()
+        ? doc.projectPropertiesByName()
+        : null
+      if (propsJson) {
+        const props = JSON.parse(propsJson) as Record<string, unknown>
+        if (typeof props.title === 'string') title = props.title
+      }
+    } catch {}
+    const chunksJson = doc.extractSearchChunksJson()
+    return { title, chunksJson }
+  } catch {
+    return null
   }
 }
 
@@ -599,7 +717,7 @@ export interface CachedInitial {
 }
 
 async function rollbackMarker(id: string): Promise<string | null> {
-  if (stateCache.has(id)) return null
+  if (stateCache.has(id) || dirtyLiveState.has(id)) return null
   const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
   return record?.rolledBackFrom ?? null
 }
@@ -790,17 +908,15 @@ export function rebuildDocumentState(
 export function cacheDocumentUpdate(
   id: string,
   update: Uint8Array,
-): Promise<Uint8Array | null> {
+): Promise<boolean> {
   return withLock(id, async () => {
-    if ((await rollbackMarker(id)) !== null) return null
-    const { state, members, commenters } = await applyToLiveCrdt(
+    if ((await rollbackMarker(id)) !== null) return false
+    const { members, commenters } = await applyIncrementalUpdateToLiveCrdt(
       id,
-      null,
-      [update],
-      false,
+      update,
     )
-    publishState(id, state, members, commenters)
-    return state
+    publishDirtyState(id, members, commenters)
+    return true
   })
 }
 
@@ -815,17 +931,17 @@ export function cacheLocalUpdate(
   key: string,
   update: Uint8Array,
   requires?: readonly string[],
-): Promise<Uint8Array | null> {
+): Promise<boolean> {
   if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
   const write = withLock(id, async () => {
     const marked = (await rollbackMarker(id)) !== null
-    const merged = marked
-      ? null
-      : await applyToLiveCrdt(id, null, [update], false)
-    if (merged) {
-      publishState(id, merged.state, merged.members, merged.commenters)
+    if (!marked) {
+      const { members, commenters } = await applyIncrementalUpdateToLiveCrdt(
+        id,
+        update,
+      )
+      publishDirtyState(id, members, commenters)
     }
-    const state = merged?.state ?? null
     const pending: PendingUpdate = {
       key,
       id,
@@ -834,7 +950,7 @@ export function cacheLocalUpdate(
       ...(requires && requires.length > 0 ? { requires: [...requires] } : {}),
     }
     await putRecord(PENDING, pending)
-    return state
+    return !marked
   })
   pendingWrites.add(write)
   const settle = () => {
@@ -1114,6 +1230,7 @@ export async function readOfflineDocumentUsage(): Promise<
 
 export async function listCachedDocumentIds(): Promise<string[]> {
   const ids = new Set<string>(stateCache.keys())
+  for (const id of dirtyLiveState) ids.add(id)
   if (typeof indexedDB === 'undefined') return [...ids]
   try {
     const db = await openDatabase()

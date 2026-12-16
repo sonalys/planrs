@@ -8,6 +8,7 @@ import { type DocumentId, documentId } from '@/lib/models/ids'
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
 vi.mock('./workspaceCore', () => ({
+  applyWorkspaceCoreLiveUpdate: vi.fn(async () => {}),
   applyWorkspaceCoreUpdate: vi.fn(async () => {}),
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),

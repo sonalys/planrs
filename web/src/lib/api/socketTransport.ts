@@ -2,7 +2,11 @@ import { tryDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { AccessRelation, Snapshot } from '@/lib/models/types'
 import { releaseUnloadGuard } from '@/lib/utils/unloadGuard'
 import { CHUNK_SIZE, ChunkAssembler, chunkFrames } from './chunks'
-import { isUnsyncedDocument, snapshotFromState } from './offline'
+import {
+  isUnsyncedDocument,
+  readCachedState,
+  snapshotFromState,
+} from './offline'
 import { reportSessionEnded } from './sessionEnd'
 import { openHubWebSocket, type HubWebSocket } from './sharedWebSocket'
 import {
@@ -29,7 +33,10 @@ import {
   type ServerMessage,
   type SubscriptionMode,
 } from './wire'
-import { applyWorkspaceCoreUpdate } from './workspaceCore'
+import {
+  applyWorkspaceCoreLiveUpdate,
+  applyWorkspaceCoreUpdate,
+} from './workspaceCore'
 import { YrsReplicaDoc } from './yrsReplica'
 
 const RECONNECT_BASE_MS = 1_000
@@ -139,7 +146,7 @@ class DocumentHub {
   >()
   private readonly coreIndexStates = new Map<
     string,
-    { id: DocumentId; state: Uint8Array }
+    { id: DocumentId; state: Uint8Array | null }
   >()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
@@ -463,6 +470,22 @@ class DocumentHub {
     return this.replayController.discardUpdatesRequiring(id, message)
   }
 
+  private flushCoreIndex(pending: {
+    id: DocumentId
+    state: Uint8Array | null
+  }): void {
+    if (pending.state !== null) {
+      void applyWorkspaceCoreUpdate(pending.id, pending.state, true)
+      return
+    }
+    const replica = this.replica.get(pending.id)
+    if (replica) {
+      void applyWorkspaceCoreLiveUpdate(pending.id, () => replica.encodeState())
+      return
+    }
+    void applyWorkspaceCoreLiveUpdate(pending.id)
+  }
+
   private cancelCoreIndex(documentId: string, flush: boolean): void {
     const timer = this.coreIndexTimers.get(documentId)
     if (timer) {
@@ -472,20 +495,20 @@ class DocumentHub {
     const pending = this.coreIndexStates.get(documentId)
     this.coreIndexStates.delete(documentId)
     if (flush && pending) {
-      void applyWorkspaceCoreUpdate(pending.id, pending.state, true)
+      this.flushCoreIndex(pending)
     }
   }
 
   private scheduleCoreIndex(
     documentId: string,
-    state: Uint8Array,
+    state: Uint8Array | null,
     fullState: boolean,
   ): void {
     const id = tryDocumentId(documentId)
     if (!id) return
     const existing = this.coreIndexTimers.get(documentId)
     if (existing) clearTimeout(existing)
-    if (!fullState) {
+    if (!fullState && state !== null) {
       this.coreIndexTimers.delete(documentId)
       this.coreIndexStates.delete(documentId)
       void applyWorkspaceCoreUpdate(id, state, false)
@@ -497,7 +520,7 @@ class DocumentHub {
       const pending = this.coreIndexStates.get(documentId)
       this.coreIndexStates.delete(documentId)
       if (!pending) return
-      void applyWorkspaceCoreUpdate(pending.id, pending.state, true)
+      this.flushCoreIndex(pending)
     }, 350)
     this.coreIndexTimers.set(documentId, timer)
   }
@@ -513,7 +536,7 @@ class DocumentHub {
     source: HubSocket,
     documentId: string,
     update: Uint8Array,
-    cached: Promise<Uint8Array | null>,
+    cached: Promise<boolean>,
   ): void {
     this.fanOutUpdate(documentId, update, cached, source)
   }
@@ -525,7 +548,7 @@ class DocumentHub {
   private fanOutUpdate(
     documentId: string,
     update: Uint8Array,
-    cached: Promise<Uint8Array | null>,
+    cached: Promise<boolean>,
     source: HubSocket | null,
   ): void {
     const replica = this.replica.get(documentId)
@@ -540,17 +563,19 @@ class DocumentHub {
     }
 
     if (replica && this.hasLiveReplica(documentId)) {
-      void cached.then((state) => {
-        if (state) this.scheduleCoreIndex(documentId, state, true)
+      void cached.then((applied) => {
+        if (applied) this.scheduleCoreIndex(documentId, null, true)
       })
       this.projectSections(documentId)
       return
     }
     const epoch = (this.localSectionEpoch.get(documentId) ?? 0) + 1
     this.localSectionEpoch.set(documentId, epoch)
-    void cached.then((state) => {
+    void cached.then(async (applied) => {
+      if (!applied) return
+      this.scheduleCoreIndex(documentId, null, true)
+      const state = await readCachedState(documentId).catch(() => null)
       if (!state) return
-      this.scheduleCoreIndex(documentId, state, true)
       if (
         !this.replica.has(documentId) &&
         this.groups.ofDocument(documentId).size > 0
@@ -1076,7 +1101,7 @@ class DocumentHub {
     if (!isState) {
       const replica = this.replica.get(documentId)
       if (replica) {
-        this.scheduleCoreIndex(documentId, replica.encodeState(), true)
+        this.scheduleCoreIndex(documentId, null, true)
       } else {
         this.scheduleCoreIndex(documentId, update, false)
       }

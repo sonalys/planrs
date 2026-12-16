@@ -4,6 +4,7 @@ import {
   clampOfflineDocumentLimit,
   effectiveOfflineDocumentIds,
   forgetSyncedDocument,
+  jsonStorageKey,
   listCachedDocumentIds,
   normalizeOfflinePagePolicy,
   type OfflineDocumentUsage,
@@ -207,6 +208,84 @@ function addAncestorIds(id: DocumentId, keep: Set<DocumentId>): void {
   }
 }
 
+const OFFLINE_ACCESS_STORAGE_KEY = jsonStorageKey('offlineAccess')
+let lastPersistedOfflineAccess: OfflineAccessSnapshot | null = null
+
+function sameStringArray(
+  left: readonly string[] | null | undefined,
+  right: readonly string[] | null | undefined,
+): boolean {
+  if (left === right) return true
+  if (!left || !right || left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function sameAccessRelationList(
+  left: readonly AccessRelation[],
+  right: readonly AccessRelation[],
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]
+    const b = right[i]
+    if (
+      !a ||
+      !b ||
+      a.subject_id !== b.subject_id ||
+      a.object_type !== b.object_type ||
+      a.object_id !== b.object_id ||
+      a.relation !== b.relation
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameDocumentMetaList(
+  left: readonly DocumentMetaJson[],
+  right: readonly DocumentMetaJson[],
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]
+    const b = right[i]
+    if (
+      !a ||
+      !b ||
+      a.id !== b.id ||
+      a.content_type !== b.content_type ||
+      a.folder !== b.folder ||
+      a.parent !== b.parent ||
+      !sameStringArray(a.referrers, b.referrers)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameOfflineAccessPayload(
+  existing: OfflineAccessSnapshot | null,
+  subject: string,
+  groups: readonly string[] | null,
+  relations: readonly AccessRelation[],
+  metas: readonly DocumentMetaJson[],
+): boolean {
+  if (!existing) return false
+  return (
+    existing.userId === subject &&
+    sameStringArray(existing.groups, groups) &&
+    sameAccessRelationList(existing.relations, relations) &&
+    sameDocumentMetaList(existing.documents, metas)
+  )
+}
+
 export function persistOfflineAccess(
   relations: AccessRelation[] = accessState.accessRelations,
 ): void {
@@ -240,22 +319,29 @@ export function persistOfflineAccess(
     : authState.publicMode
       ? null
       : [MEMBER_GROUP]
-  const existing = readJson<OfflineAccessSnapshot | null>('offlineAccess', null)
-  const payloadSignature = JSON.stringify({
-    userId: subject,
-    groups: resolvedGroups,
-    relations,
-    documents: metas,
-  })
-  const existingSignature = existing
-    ? JSON.stringify({
-        userId: existing.userId,
-        groups: existing.groups,
-        relations: existing.relations,
-        documents: existing.documents,
-      })
-    : ''
-  if (payloadSignature !== existingSignature) {
+  let hasStored = false
+  try {
+    hasStored =
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(OFFLINE_ACCESS_STORAGE_KEY) !== null
+  } catch {}
+  if (!hasStored) {
+    lastPersistedOfflineAccess = null
+  }
+  let existing = lastPersistedOfflineAccess
+  if (!existing && hasStored) {
+    existing = readJson<OfflineAccessSnapshot | null>('offlineAccess', null)
+    lastPersistedOfflineAccess = existing
+  }
+  if (
+    !sameOfflineAccessPayload(
+      existing,
+      subject,
+      resolvedGroups,
+      relations,
+      metas,
+    )
+  ) {
     const snapshot: OfflineAccessSnapshot = {
       userId: subject,
       groups: resolvedGroups,
@@ -264,6 +350,7 @@ export function persistOfflineAccess(
       savedAt: Date.now(),
     }
     cacheJson('offlineAccess', snapshot)
+    lastPersistedOfflineAccess = snapshot
   }
   offlineState.offlineAccessMetas = metas
 }

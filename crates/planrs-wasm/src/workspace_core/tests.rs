@@ -1,5 +1,5 @@
 use super::*;
-use planrs_api::{SubjectId, UserId};
+use planrs_api::{DocumentSummary as ApiDocumentSummary, SubjectId};
 use serde_json::json;
 
 const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
@@ -238,8 +238,7 @@ fn a_property_removed_leaves_the_row() {
         json!({ "title": "Plan", "content_type": "page", "folder": ROOT_FOLDER })
     );
     let update = edit(&mut crdt, |crdt| {
-        crdt.define_shape("page".into(), std::collections::BTreeMap::new())
-            .unwrap();
+        crdt.define_shape("page".into(), BTreeMap::new()).unwrap();
     });
     core.graphql
         .upsert_document(DocumentInput {
@@ -324,8 +323,7 @@ fn an_import_makes_the_next_update_rebuild_the_row() {
     .unwrap();
     assert_eq!(row(&core, page)["Gone"], json!("x"));
     let update = edit(&mut crdt, |crdt| {
-        crdt.define_shape("page".into(), std::collections::BTreeMap::new())
-            .unwrap();
+        crdt.define_shape("page".into(), BTreeMap::new()).unwrap();
     });
     core.apply_update(&page.to_string(), &update).unwrap();
     let rebuilt = json!({
@@ -628,8 +626,10 @@ fn offline_set_filter_follows_up_to_max_ancestors_hops() {
     }
 
     let leaf = ids[26];
-    let kept = filter_documents(&docs, &[leaf.to_string()], false);
-    let kept_ids: HashSet<DocumentId> = kept.iter().map(|doc| doc.id).collect();
+    let raw_docs: Vec<RawDocumentImport> =
+        serde_json::from_str(&serde_json::to_string(&docs).unwrap()).unwrap();
+    let kept = filter_document_indices(&raw_docs, &[leaf.to_string()], false);
+    let kept_ids: HashSet<DocumentId> = kept.iter().map(|&idx| raw_docs[idx].id).collect();
     assert_eq!(kept_ids.len(), MAX_ANCESTORS + 1);
     for &id in &ids[1..] {
         assert!(kept_ids.contains(&id), "missing ancestor {id}");
@@ -873,8 +873,8 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
     let mut bad_snap = snap;
     assert!(bad_snap.starts_with(CORE_SNAPSHOT_MAGIC));
     let version_offset = CORE_SNAPSHOT_MAGIC.len();
-    assert_eq!(bad_snap[version_offset], 6);
-    bad_snap[version_offset] = 5;
+    assert_eq!(bad_snap[version_offset], 7);
+    bad_snap[version_offset] = 6;
     let mut restored = WorkspaceCore::new();
     assert!(!restored.restore(&bad_snap));
 }
@@ -1076,13 +1076,240 @@ fn workspace_core_restore_rejects_corrupt_crdt_bytes() {
     .unwrap();
     let valid_snapshot = core.snapshot().unwrap();
     let payload = valid_snapshot.strip_prefix(CORE_SNAPSHOT_MAGIC).unwrap();
-    let mut parsed: CoreSnapshot = postcard::from_bytes(payload).unwrap();
+    let (mut parsed, rest): (CoreSnapshotHeader, &[u8]) =
+        postcard::take_from_bytes(payload).unwrap();
     parsed
         .documents
         .push((doc_id.to_string(), vec![0xff, 0xfe, 0xfd, 0x01, 0x02]));
     let mut tampered = CORE_SNAPSHOT_MAGIC.to_vec();
     tampered.extend_from_slice(&postcard::to_allocvec(&parsed).unwrap());
+    tampered.extend_from_slice(rest);
 
     let mut restored = WorkspaceCore::new();
     assert!(!restored.restore(&tampered));
+}
+
+fn unpack_search_deltas(packed: &[u8]) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    if packed.len() < 8 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut offset = 0usize;
+    let read_u32 = |buf: &[u8], pos: &mut usize| -> usize {
+        let v = u32::from_le_bytes(buf[*pos..*pos + 4].try_into().unwrap()) as usize;
+        *pos += 4;
+        v
+    };
+    let upsert_count = read_u32(packed, &mut offset);
+    let mut upserts = Vec::with_capacity(upsert_count);
+    for _ in 0..upsert_count {
+        let id_len = read_u32(packed, &mut offset);
+        let id = std::str::from_utf8(&packed[offset..offset + id_len])
+            .unwrap()
+            .to_owned();
+        offset += id_len;
+        let bytes_len = read_u32(packed, &mut offset);
+        let bytes = packed[offset..offset + bytes_len].to_vec();
+        offset += bytes_len;
+        upserts.push((id, bytes));
+    }
+    let delete_count = read_u32(packed, &mut offset);
+    let mut deletes = Vec::with_capacity(delete_count);
+    for _ in 0..delete_count {
+        let id_len = read_u32(packed, &mut offset);
+        let id = std::str::from_utf8(&packed[offset..offset + id_len])
+            .unwrap()
+            .to_owned();
+        offset += id_len;
+        deletes.push(id);
+    }
+    (upserts, deletes)
+}
+
+#[test]
+fn workspace_core_split_snapshot_core_lazy_relations_and_fast_methods() {
+    let mut core = WorkspaceCore::new();
+    let doc_a = DocumentId::new();
+    let doc_b = DocumentId::new();
+    let user = UserId::new();
+    let documents = vec![document(doc_a, "page"), document(doc_b, "page")];
+    let relations = vec![
+        ApiAccessRelation {
+            subject_id: SubjectId::user(user),
+            object_type: "folder".to_string(),
+            object_id: ROOT_FOLDER.into(),
+            relation: "editor".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: SubjectId::user(user),
+            object_type: "document".to_string(),
+            object_id: doc_a.to_string().into(),
+            relation: "owner".to_string(),
+        },
+    ];
+    core.import_workspace(
+        &serde_json::to_string(&documents).unwrap(),
+        &serde_json::to_string(&relations).unwrap(),
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+
+    core.replace_document_search_chunks_fast(
+        &doc_a.to_string(),
+        "Alpha Spec",
+        &json!({ "b1": "distributed postcard snapshot benchmark" }).to_string(),
+        true,
+    )
+    .unwrap();
+    core.replace_document_search_chunks_fast(
+        &doc_b.to_string(),
+        "Beta Spec",
+        &json!({ "b1": "incremental search delta verification" }).to_string(),
+        true,
+    )
+    .unwrap();
+
+    assert!(core.take_core_dirty());
+    assert!(!core.take_core_dirty());
+    let core_bytes = core.snapshot_core().unwrap();
+    let packed = core.take_dirty_search_changes_packed().unwrap();
+    let (upserts, deletes) = unpack_search_deltas(&packed);
+    assert_eq!(upserts.len(), 2);
+    assert!(deletes.is_empty());
+    assert!(core.take_dirty_search_changes_packed().unwrap().is_empty());
+
+    let mut restored = WorkspaceCore::new();
+    assert!(restored.restore(&core_bytes));
+    for (id, bytes) in &upserts {
+        assert!(restored.restore_search_doc(id, bytes));
+    }
+
+    let search_json = restored
+        .search_documents_fast("postcard", None, true, true, Some(10))
+        .unwrap();
+    let hits: Value = serde_json::from_str(&search_json).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["document"]["id"], doc_a.to_string());
+
+    let rels_graphql: Value = serde_json::from_str(&restored.execute(
+        "{ relations { subjectId objectType objectId relation } }",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(
+        rels_graphql["data"]["relations"].as_array().unwrap().len(),
+        2
+    );
+    assert!(restored.can_write(&doc_a.to_string()));
+    assert!(restored.can_read(&doc_b.to_string()));
+
+    let updated_json = restored
+        .update_document_properties_fast(
+            &doc_a.to_string(),
+            &json!({
+                "content_type": "page",
+                "folder": ROOT_FOLDER,
+                "title": "Renamed \"Quoted\" Title"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let updated: Value = serde_json::from_str(&updated_json).unwrap();
+    assert_eq!(updated["properties"]["title"], "Renamed \"Quoted\" Title");
+    let (title_upserts, title_deletes) =
+        unpack_search_deltas(&restored.take_dirty_search_changes_packed().unwrap());
+    assert_eq!(title_upserts.len(), 1);
+    assert_eq!(title_upserts[0].0, doc_a.to_string());
+    assert!(title_deletes.is_empty());
+
+    let _ = restored
+        .update_document_properties_fast(
+            &doc_b.to_string(),
+            &json!({
+                "content_type": "page",
+                "folder": "0190a000-0000-7000-8000-000000009999",
+                "title": "Moved Out"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(!restored.can_read(&doc_b.to_string()));
+
+    let listed: Value =
+        serde_json::from_str(&restored.documents_fast("{}", None, 10, false).unwrap()).unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
+    let single: Value =
+        serde_json::from_str(&restored.document_fast(&doc_a.to_string()).unwrap().unwrap())
+            .unwrap();
+    assert_eq!(single["id"], doc_a.to_string());
+    let queried: Value = serde_json::from_str(
+        &restored
+            .query_documents_fast(
+                Some(ROOT_FOLDER),
+                None,
+                None,
+                false,
+                Some("updated_at"),
+                Some("desc"),
+                None,
+                None,
+                Some(10),
+                false,
+                false,
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(queried["items"].as_array().unwrap().len(), 1);
+    assert_eq!(queried["items"][0]["id"], doc_a.to_string());
+
+    let pref: Value = serde_json::from_str(
+        &restored
+            .set_my_view_preference_fast(
+                format!("folder:{ROOT_FOLDER}"),
+                "table".to_string(),
+                "updated_at".to_string(),
+                "desc".to_string(),
+                "none".to_string(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pref["view_mode"], "table");
+
+    let favs: Value = serde_json::from_str(
+        &restored
+            .set_my_favorites_fast(
+                &json!([{ "targetType": "document", "targetId": doc_a.to_string() }]).to_string(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(favs.as_array().unwrap().len(), 1);
+    assert!(restored.theme_catalog_fast().is_ok());
+    assert!(restored.my_appearance_fast().is_ok());
+    assert!(restored.plugin_catalog_fast().is_ok());
+    assert!(restored.folder_property_schemas_fast().is_ok());
+    assert!(
+        restored
+            .document_activity_fast(&doc_a.to_string())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        restored
+            .document_automations_fast(&doc_a.to_string())
+            .unwrap(),
+        "[]"
+    );
+
+    restored.execute(
+        &format!("mutation {{ deleteDocumentSearchIndex(documentId: \"{doc_b}\") }}"),
+        "",
+    );
+    let (after_del_upserts, after_del_deletes) =
+        unpack_search_deltas(&restored.take_dirty_search_changes_packed().unwrap());
+    assert!(after_del_upserts.is_empty());
+    assert_eq!(after_del_deletes, vec![doc_b.to_string()]);
 }

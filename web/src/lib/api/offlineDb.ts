@@ -326,6 +326,17 @@ export function newUpdateKey(): string {
 }
 
 const WORKSPACE_CORE_KEY = 'snapshot'
+const WORKSPACE_CORE_SEARCH_PREFIX = 'search:'
+
+export interface WorkspaceCoreSearchRecord {
+  id: string
+  bytes: Uint8Array
+}
+
+export interface WorkspaceCoreStoredRecords {
+  core: Uint8Array | null
+  searchDocs: WorkspaceCoreSearchRecord[]
+}
 
 export async function readWorkspaceCoreSnapshot(): Promise<Uint8Array | null> {
   const record = await readRecord<{ id: string; snapshot: Uint8Array }>(
@@ -343,6 +354,81 @@ export function writeWorkspaceCoreSnapshot(
     snapshot,
     updatedAt: Date.now(),
   })
+}
+
+export function readWorkspaceCoreRecords(): Promise<WorkspaceCoreStoredRecords> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<WorkspaceCoreStoredRecords>((resolve, reject) => {
+        const transaction = db.transaction(WORKSPACE_CORE, 'readonly')
+        const request = transaction.objectStore(WORKSPACE_CORE).getAll()
+        request.onsuccess = () => {
+          const rows = request.result as Array<{
+            id: string
+            snapshot: Uint8Array
+          }>
+          let core: Uint8Array | null = null
+          const searchDocs: WorkspaceCoreSearchRecord[] = []
+          for (const row of rows) {
+            if (row.id === WORKSPACE_CORE_KEY) {
+              core = row.snapshot
+            } else if (row.id.startsWith(WORKSPACE_CORE_SEARCH_PREFIX)) {
+              searchDocs.push({
+                id: row.id.slice(WORKSPACE_CORE_SEARCH_PREFIX.length),
+                bytes: row.snapshot,
+              })
+            }
+          }
+          resolve({ core, searchDocs })
+        }
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline read failed'))
+      }),
+  )
+}
+
+export function persistWorkspaceCoreDelta(
+  coreSnapshot: Uint8Array | null,
+  searchUpserts: readonly WorkspaceCoreSearchRecord[],
+  searchDeletes: readonly string[],
+): Promise<void> {
+  if (
+    coreSnapshot === null &&
+    searchUpserts.length === 0 &&
+    searchDeletes.length === 0
+  ) {
+    return Promise.resolve()
+  }
+  return openDatabase().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(WORKSPACE_CORE, 'readwrite')
+        const store = transaction.objectStore(WORKSPACE_CORE)
+        const now = Date.now()
+        if (coreSnapshot !== null) {
+          store.put({
+            id: WORKSPACE_CORE_KEY,
+            snapshot: coreSnapshot,
+            updatedAt: now,
+          })
+        }
+        for (const entry of searchUpserts) {
+          store.put({
+            id: `${WORKSPACE_CORE_SEARCH_PREFIX}${entry.id}`,
+            snapshot: entry.bytes,
+            updatedAt: now,
+          })
+        }
+        for (const docId of searchDeletes) {
+          store.delete(`${WORKSPACE_CORE_SEARCH_PREFIX}${docId}`)
+        }
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () =>
+          reject(transaction.error ?? new Error('Offline write failed'))
+        transaction.onabort = () =>
+          reject(transaction.error ?? new Error('Offline write aborted'))
+      }),
+  )
 }
 
 export function isNetworkError(error: unknown): boolean {

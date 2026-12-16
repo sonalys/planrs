@@ -119,20 +119,20 @@ export class DocumentSocket implements HubSocket {
     const key = newUpdateKey()
     trackLocalKey(key, this.documentId)
     const requires = options.requires?.filter((id) => id !== this.documentId)
-    const cached: Promise<Uint8Array | null> = cacheLocalUpdate(
+    const cached: Promise<boolean> = cacheLocalUpdate(
       this.documentId,
       key,
       update,
       requires,
-    ).catch(() => null)
+    ).catch(() => false)
     hub.noteUnacked(this.documentId, [{ key, update }])
     hub.localUpdate(this, this.documentId, update, cached)
     const sent = hub.sendUpdate(this, this.documentId, update, key)
     if (sent === 'refused') return key
     if (sent !== 'sent') {
       if (sent === 'offline') this.handlers.onStatus?.('offline')
-      void cached.then((state) => {
-        if (state) hub.broadcastToPeers(this.documentId, update, key)
+      void cached.then((applied) => {
+        if (applied) hub.broadcastToPeers(this.documentId, update, key)
       })
     }
     return key

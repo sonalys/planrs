@@ -48,6 +48,7 @@ import {
   cacheDocumentInitial,
   cacheJson,
   isUnsyncedDocument,
+  jsonStorageKey,
   listQueuedBlobUploads,
   cacheNotificationCursor,
   queueAppearancePatch,
@@ -293,8 +294,41 @@ function matchesFilter(
 
 export const TRASH_CACHE_KEY = 'trashDocuments'
 
+const DOCUMENTS_STORAGE_KEY = jsonStorageKey('documents')
+const SESSION_STORAGE_KEY = jsonStorageKey('session')
+const OFFLINE_ACCESS_STORAGE_KEY = jsonStorageKey('offlineAccess')
+const ACCESS_RELATIONS_STORAGE_KEY = jsonStorageKey('accessRelations')
+
+let cachedDocsRaw: string | null = null
+let cachedDocsValue: DocumentSummary[] | null = null
+let cachedRelsSessionRaw: string | null = null
+let cachedRelsOfflineAccessRaw: string | null = null
+let cachedRelsAccessRaw: string | null = null
+let cachedRelsValue: AccessRelation[] | null = null
+
 function cachedDocuments(): DocumentSummary[] {
-  return readJsonArray<DocumentSummary>('documents')
+  try {
+    const raw = localStorage.getItem(DOCUMENTS_STORAGE_KEY)
+    if (raw === null) {
+      cachedDocsRaw = null
+      cachedDocsValue = null
+      return []
+    }
+    if (raw === cachedDocsRaw && cachedDocsValue !== null) {
+      return cachedDocsValue
+    }
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) {
+      cachedDocsRaw = null
+      cachedDocsValue = null
+      return []
+    }
+    cachedDocsRaw = raw
+    cachedDocsValue = parsed as DocumentSummary[]
+    return cachedDocsValue
+  } catch {
+    return []
+  }
 }
 
 function rememberLocalDocument(
@@ -376,21 +410,133 @@ function setLocalTrashState(
   return changed
 }
 
+const BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const BASE64_ENCODE_BYTES = new Uint8Array(64)
+const BASE64_DECODE = new Uint8Array(128).fill(255)
+for (let index = 0; index < BASE64_ALPHABET.length; index += 1) {
+  const code = BASE64_ALPHABET.charCodeAt(index)
+  BASE64_ENCODE_BYTES[index] = code
+  BASE64_DECODE[code] = index
+}
+const ASCII_DECODER = new TextDecoder('ascii')
+
+type NativeBase64Uint8Array = Uint8Array & { toBase64?: () => string }
+type NativeBase64Constructor = Uint8ArrayConstructor & {
+  fromBase64?: (input: string) => Uint8Array
+}
+
 export function toBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  const native = bytes as NativeBase64Uint8Array
+  if (typeof native.toBase64 === 'function') {
+    return native.toBase64()
   }
-  return btoa(binary)
+  const len = bytes.length
+  if (len === 0) return ''
+  const limit = len - (len % 3)
+  const out = new Uint8Array((((len + 2) / 3) | 0) * 4)
+  let outIndex = 0
+  for (let i = 0; i < limit; i += 3) {
+    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2]
+    out[outIndex] = BASE64_ENCODE_BYTES[(n >>> 18) & 63]
+    out[outIndex + 1] = BASE64_ENCODE_BYTES[(n >>> 12) & 63]
+    out[outIndex + 2] = BASE64_ENCODE_BYTES[(n >>> 6) & 63]
+    out[outIndex + 3] = BASE64_ENCODE_BYTES[n & 63]
+    outIndex += 4
+  }
+  const rem = len - limit
+  if (rem === 1) {
+    const n = bytes[limit] << 16
+    out[outIndex] = BASE64_ENCODE_BYTES[(n >>> 18) & 63]
+    out[outIndex + 1] = BASE64_ENCODE_BYTES[(n >>> 12) & 63]
+    out[outIndex + 2] = 61
+    out[outIndex + 3] = 61
+  } else if (rem === 2) {
+    const n = (bytes[limit] << 16) | (bytes[limit + 1] << 8)
+    out[outIndex] = BASE64_ENCODE_BYTES[(n >>> 18) & 63]
+    out[outIndex + 1] = BASE64_ENCODE_BYTES[(n >>> 12) & 63]
+    out[outIndex + 2] = BASE64_ENCODE_BYTES[(n >>> 6) & 63]
+    out[outIndex + 3] = 61
+  }
+  return ASCII_DECODER.decode(out)
+}
+
+function fromBase64Slow(value: string, outLen: number): Uint8Array {
+  const out = new Uint8Array(outLen)
+  let outIndex = 0
+  let buffer = 0
+  let bits = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code === 61) break
+    const sextet = code < 128 ? BASE64_DECODE[code] : 255
+    if (sextet === 255) continue
+    buffer = (buffer << 6) | sextet
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      out[outIndex] = (buffer >>> bits) & 0xff
+      outIndex += 1
+    }
+  }
+  return outIndex === outLen ? out : out.subarray(0, outIndex)
 }
 
 export function fromBase64(value: string): Uint8Array {
-  const binary = atob(value)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index)
+  const ctor = Uint8Array as NativeBase64Constructor
+  if (typeof ctor.fromBase64 === 'function') {
+    return ctor.fromBase64(value)
   }
-  return bytes
+  const len = value.length
+  if (len === 0) return new Uint8Array(0)
+  let padding = 0
+  if (value.charCodeAt(len - 1) === 61) padding += 1
+  if (len > 1 && value.charCodeAt(len - 2) === 61) padding += 1
+  const outLen = ((len * 3) >>> 2) - padding
+  if ((len & 3) !== 0) {
+    return fromBase64Slow(value, outLen)
+  }
+  const out = new Uint8Array(outLen)
+  const mainEnd = padding > 0 ? len - 4 : len
+  let outIndex = 0
+  for (let i = 0; i < mainEnd; i += 4) {
+    const c0 = value.charCodeAt(i)
+    const c1 = value.charCodeAt(i + 1)
+    const c2 = value.charCodeAt(i + 2)
+    const c3 = value.charCodeAt(i + 3)
+    if ((c0 | c1 | c2 | c3) >= 128) return fromBase64Slow(value, outLen)
+    const v0 = BASE64_DECODE[c0]
+    const v1 = BASE64_DECODE[c1]
+    const v2 = BASE64_DECODE[c2]
+    const v3 = BASE64_DECODE[c3]
+    if ((v0 | v1 | v2 | v3) >= 64) return fromBase64Slow(value, outLen)
+    const n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+    out[outIndex] = (n >>> 16) & 0xff
+    out[outIndex + 1] = (n >>> 8) & 0xff
+    out[outIndex + 2] = n & 0xff
+    outIndex += 3
+  }
+  if (padding > 0 && mainEnd >= 0) {
+    const c0 = value.charCodeAt(mainEnd)
+    const c1 = value.charCodeAt(mainEnd + 1)
+    if ((c0 | c1) >= 128) return fromBase64Slow(value, outLen)
+    const v0 = BASE64_DECODE[c0]
+    const v1 = BASE64_DECODE[c1]
+    if ((v0 | v1) >= 64) return fromBase64Slow(value, outLen)
+    if (padding === 2) {
+      out[outIndex] = ((v0 << 2) | (v1 >>> 4)) & 0xff
+      outIndex += 1
+    } else {
+      const c2 = value.charCodeAt(mainEnd + 2)
+      if (c2 >= 128) return fromBase64Slow(value, outLen)
+      const v2 = BASE64_DECODE[c2]
+      if (v2 >= 64) return fromBase64Slow(value, outLen)
+      out[outIndex] = ((v0 << 2) | (v1 >>> 4)) & 0xff
+      out[outIndex + 1] = (((v1 & 15) << 4) | (v2 >>> 2)) & 0xff
+      outIndex += 2
+    }
+  }
+  return outIndex === outLen ? out : out.subarray(0, outIndex)
 }
 
 const STRUCTURAL_PROPERTIES = new Set(['content_type', 'folder', 'parent'])
@@ -445,20 +591,49 @@ function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
 }
 
 function cachedRelations(): AccessRelation[] {
-  const session = readJson<{ user_id?: string } | null>('session', null)
-  const snapshot = readJson<{
-    userId?: string
-    relations?: AccessRelation[]
-  } | null>('offlineAccess', null)
-  if (
-    Array.isArray(snapshot?.relations) &&
-    (session
-      ? snapshot.userId === session.user_id || snapshot.userId === '*'
-      : snapshot.userId === '*')
-  ) {
-    return snapshot.relations
+  try {
+    const sessionRaw = localStorage.getItem(SESSION_STORAGE_KEY)
+    const offlineAccessRaw = localStorage.getItem(OFFLINE_ACCESS_STORAGE_KEY)
+    const accessRaw = localStorage.getItem(ACCESS_RELATIONS_STORAGE_KEY)
+    if (
+      cachedRelsValue !== null &&
+      sessionRaw === cachedRelsSessionRaw &&
+      offlineAccessRaw === cachedRelsOfflineAccessRaw &&
+      accessRaw === cachedRelsAccessRaw
+    ) {
+      return cachedRelsValue
+    }
+    const session = sessionRaw
+      ? (JSON.parse(sessionRaw) as { user_id?: string } | null)
+      : null
+    const snapshot = offlineAccessRaw
+      ? (JSON.parse(offlineAccessRaw) as {
+          userId?: string
+          relations?: AccessRelation[]
+        } | null)
+      : null
+    let result: AccessRelation[]
+    if (
+      Array.isArray(snapshot?.relations) &&
+      (session
+        ? snapshot.userId === session.user_id || snapshot.userId === '*'
+        : snapshot.userId === '*')
+    ) {
+      result = snapshot.relations
+    } else if (session && accessRaw) {
+      const parsed = JSON.parse(accessRaw) as unknown
+      result = Array.isArray(parsed) ? (parsed as AccessRelation[]) : []
+    } else {
+      result = []
+    }
+    cachedRelsSessionRaw = sessionRaw
+    cachedRelsOfflineAccessRaw = offlineAccessRaw
+    cachedRelsAccessRaw = accessRaw
+    cachedRelsValue = result
+    return result
+  } catch {
+    return []
   }
-  return session ? readJsonArray<AccessRelation>('accessRelations') : []
 }
 
 function documentTimeCursorParts(
@@ -491,7 +666,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     trashed = false,
   ): Promise<Page<DocumentSummary>> {
     const allDocuments = cachedDocuments()
-    const cached = offlineDocuments(allDocuments)
     try {
       await seedWorkspaceCore(allDocuments, cachedRelations())
       return await workspaceCoreDocuments(
@@ -501,6 +675,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
         trashed,
       )
     } catch {
+      const cached = offlineDocuments(allDocuments)
       const properties = compactFilter(filter)
       let documents: DocumentSummary[]
       if (trashed) {
@@ -845,7 +1020,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       }
       return local
     } catch {
-      return relations
+      return [...relations]
     }
   }
 

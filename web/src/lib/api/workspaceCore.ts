@@ -1,14 +1,15 @@
 import {
+  jsonStorageKey,
   listCachedDocumentIds,
   onDeviceDataClear,
   onOfflineSearchIndexChange,
+  persistWorkspaceCoreDelta,
   readCachedBlob,
   readCachedState,
   readJson,
   readJsonArray,
   readOfflineDocumentIds,
-  readWorkspaceCoreSnapshot,
-  writeWorkspaceCoreSnapshot,
+  readWorkspaceCoreRecords,
   unsyncedDocumentIds,
 } from './offline'
 import {
@@ -25,7 +26,6 @@ import type {
   PluginCatalog,
 } from '@/lib/models/automations/automations'
 import type {
-  CatalogTheme,
   ThemeCatalog,
   ThemeManifest,
   ThemeOptionValues,
@@ -68,6 +68,7 @@ import type { UpdateAppearancePayload } from './themes'
 import {
   mergeDocumentStateForIndex,
   readLiveDocumentPropertiesJson,
+  readLiveDocumentSearchPayload,
 } from './offlineDocumentStore'
 import { WorkspaceCore, initWasm } from './wasm'
 
@@ -83,14 +84,6 @@ interface LocalDocument {
 interface LocalDocumentPage {
   items: LocalDocument[]
   nextCursor: string | null
-}
-
-interface LocalDocumentSearchHit {
-  document: LocalDocument
-  snippet: string | null
-  matchedInTitle: boolean
-  matchedInContent: boolean
-  score: number
 }
 
 interface LocalRelation {
@@ -124,9 +117,31 @@ export interface LocalUploadedBlobMeta {
 let corePromise: Promise<WorkspaceCore> | null = null
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let seededSignature = ''
+let lastSeedDocsRef: DocumentSummary[] | null = null
+let lastSeedRelsRef: AccessRelation[] | null = null
+let lastSeedTrashRaw = ''
+let lastSeedGroupsJson = ''
+let lastSeedOfflineSig = ''
 let seedPromise: Promise<void> | null = null
 let searchListenerInstalled = false
 const lastIndexedPropertiesJson = new Map<string, string>()
+const TRASH_STORAGE_KEY = jsonStorageKey('trashDocuments')
+const SESSION_STORAGE_KEY = jsonStorageKey('session')
+const OFFLINE_ACCESS_STORAGE_KEY = jsonStorageKey('offlineAccess')
+const OFFLINE_DOCUMENTS_STORAGE_KEY = jsonStorageKey('offlineDocuments')
+const OFFLINE_RECENT_STORAGE_KEY = jsonStorageKey('offlineRecent')
+const OFFLINE_POLICIES_STORAGE_KEY = jsonStorageKey('offlinePolicies')
+let cachedGroupsSessionRaw: string | null = null
+let cachedGroupsOfflineAccessRaw: string | null = null
+let cachedGroupsJson = ''
+let cachedGroupsValue: string[] | null = null
+let hasCachedGroups = false
+let cachedOfflineDocsRaw: string | null = null
+let cachedOfflineRecentRaw: string | null = null
+let cachedOfflinePoliciesRaw: string | null = null
+let cachedConfiguredOfflineSet: DocumentId[] | null = null
+let hasCachedOfflineSet = false
+const UTF8_DECODER = new TextDecoder()
 
 const BLOB_ROW_KEYS = new Set([
   'blob_size',
@@ -140,7 +155,56 @@ function resetWorkspaceCore(): void {
   persistTimer = null
   corePromise = null
   seededSignature = ''
+  lastSeedDocsRef = null
+  lastSeedRelsRef = null
+  lastSeedTrashRaw = ''
+  lastSeedGroupsJson = ''
+  lastSeedOfflineSig = ''
+  cachedGroupsSessionRaw = null
+  cachedGroupsOfflineAccessRaw = null
+  cachedGroupsJson = ''
+  cachedGroupsValue = null
+  hasCachedGroups = false
+  cachedOfflineDocsRaw = null
+  cachedOfflineRecentRaw = null
+  cachedOfflinePoliciesRaw = null
+  cachedConfiguredOfflineSet = null
+  hasCachedOfflineSet = false
   lastIndexedPropertiesJson.clear()
+}
+
+function unpackDirtySearchChanges(packed: Uint8Array): {
+  upserts: Array<{ id: string; bytes: Uint8Array }>
+  deletes: string[]
+} {
+  if (packed.byteLength < 8) return { upserts: [], deletes: [] }
+  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
+  let offset = 0
+  const upsertCount = view.getUint32(offset, true)
+  offset += 4
+  const upserts: Array<{ id: string; bytes: Uint8Array }> = []
+  for (let i = 0; i < upsertCount; i += 1) {
+    const idLen = view.getUint32(offset, true)
+    offset += 4
+    const id = UTF8_DECODER.decode(packed.subarray(offset, offset + idLen))
+    offset += idLen
+    const bytesLen = view.getUint32(offset, true)
+    offset += 4
+    const bytes = packed.slice(offset, offset + bytesLen)
+    offset += bytesLen
+    upserts.push({ id, bytes })
+  }
+  const deleteCount = view.getUint32(offset, true)
+  offset += 4
+  const deletes: string[] = []
+  for (let i = 0; i < deleteCount; i += 1) {
+    const idLen = view.getUint32(offset, true)
+    offset += 4
+    const id = UTF8_DECODER.decode(packed.subarray(offset, offset + idLen))
+    offset += idLen
+    deletes.push(id)
+  }
+  return { upserts, deletes }
 }
 
 async function loadCore(): Promise<WorkspaceCore> {
@@ -167,9 +231,11 @@ async function loadCore(): Promise<WorkspaceCore> {
     corePromise = (async () => {
       await initWasm()
       const core = new WorkspaceCore()
-      const snapshot = await readWorkspaceCoreSnapshot()
-      if (snapshot && snapshot.length > 0) {
-        core.restore(snapshot)
+      const records = await readWorkspaceCoreRecords()
+      if (records.core && records.core.length > 0 && core.restore(records.core)) {
+        for (const entry of records.searchDocs) {
+          core.restoreSearchDoc(entry.id, entry.bytes)
+        }
       }
       return core
     })()
@@ -181,9 +247,13 @@ function schedulePersist(core: WorkspaceCore): void {
   if (persistTimer) clearTimeout(persistTimer)
   persistTimer = setTimeout(() => {
     persistTimer = null
-    const snapshot = core.snapshot()
-    if (snapshot.length > 0) {
-      void writeWorkspaceCoreSnapshot(snapshot).catch(() => undefined)
+    const coreBytes = core.takeCoreDirty() ? core.snapshotCore() : null
+    const packedSearch = core.takeDirtySearchChangesPacked()
+    const { upserts, deletes } = unpackDirtySearchChanges(packedSearch)
+    if (coreBytes !== null || upserts.length > 0 || deletes.length > 0) {
+      void persistWorkspaceCoreDelta(coreBytes, upserts, deletes).catch(
+        () => undefined,
+      )
     }
   }, 250)
 }
@@ -217,38 +287,142 @@ function fromLocalDocument(document: LocalDocument): DocumentSummary {
   }
 }
 
-function relationKey(relation: AccessRelation): string {
-  return `${relation.subject_id}|${relation.object_type}|${relation.object_id}|${relation.relation}`
+function fnv1aUpdate(hash: number, str: string): number {
+  let h = hash
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return h
 }
 
-function resolveCoreGroups(
-  explicitGroups?: readonly string[] | null,
-): string[] | null {
-  if (explicitGroups !== undefined) {
-    return explicitGroups === null ? null : sortGroups(explicitGroups)
+function hashDocumentsUnordered(documents: readonly DocumentSummary[]): string {
+  let xorA = 0
+  let sumA = 0
+  let xorB = 0
+  let sumB = 0
+  for (let i = 0; i < documents.length; i += 1) {
+    const doc = documents[i]
+    let h1 = 0x811c9dc5
+    h1 = fnv1aUpdate(h1, doc.id)
+    h1 = Math.imul(h1 ^ 0x3a, 0x01000193)
+    h1 = fnv1aUpdate(h1, doc.updated_at)
+    h1 = Math.imul(h1 ^ 0x3a, 0x01000193)
+    if (doc.deleted_at) h1 = fnv1aUpdate(h1, doc.deleted_at)
+    const h2 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b)
+    xorA ^= h1
+    sumA = (sumA + (h1 >>> 0)) >>> 0
+    xorB ^= h2
+    sumB = (sumB + (h2 >>> 0)) >>> 0
   }
+  return `${documents.length}:${xorA >>> 0}:${sumA}:${xorB >>> 0}:${sumB}`
+}
+
+function hashRelationsUnordered(relations: readonly AccessRelation[]): string {
+  let xorA = 0
+  let sumA = 0
+  let xorB = 0
+  let sumB = 0
+  for (let i = 0; i < relations.length; i += 1) {
+    const rel = relations[i]
+    let h1 = 0x811c9dc5
+    h1 = fnv1aUpdate(h1, rel.subject_id)
+    h1 = Math.imul(h1 ^ 0x7c, 0x01000193)
+    h1 = fnv1aUpdate(h1, rel.object_type)
+    h1 = Math.imul(h1 ^ 0x7c, 0x01000193)
+    h1 = fnv1aUpdate(h1, rel.object_id)
+    h1 = Math.imul(h1 ^ 0x7c, 0x01000193)
+    h1 = fnv1aUpdate(h1, rel.relation)
+    const h2 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b)
+    xorA ^= h1
+    sumA = (sumA + (h1 >>> 0)) >>> 0
+    xorB ^= h2
+    sumB = (sumB + (h2 >>> 0)) >>> 0
+  }
+  return `${relations.length}:${xorA >>> 0}:${sumA}:${xorB >>> 0}:${sumB}`
+}
+
+function resolveCoreGroupsJson(
+  explicitGroups?: readonly string[] | null,
+): string {
+  if (explicitGroups !== undefined) {
+    return JSON.stringify(
+      explicitGroups === null ? null : sortGroups(explicitGroups),
+    )
+  }
+  let sessionRaw: string | null = null
+  let offlineAccessRaw: string | null = null
+  try {
+    if (typeof localStorage !== 'undefined') {
+      sessionRaw = localStorage.getItem(SESSION_STORAGE_KEY)
+      offlineAccessRaw = localStorage.getItem(OFFLINE_ACCESS_STORAGE_KEY)
+    }
+  } catch {}
+  if (
+    hasCachedGroups &&
+    sessionRaw === cachedGroupsSessionRaw &&
+    offlineAccessRaw === cachedGroupsOfflineAccessRaw
+  ) {
+    return cachedGroupsJson
+  }
+  let resolved: string[] | null = null
   const session = readJson<{ user_id?: string; groups?: string[] } | null>(
     'session',
     null,
   )
-  if (!session) {
-    return null
+  if (session) {
+    const offlineAccess = readJson<{
+      userId?: string
+      groups?: string[] | null
+    } | null>('offlineAccess', null)
+    if (
+      offlineAccess &&
+      Array.isArray(offlineAccess.groups) &&
+      offlineAccess.groups.length > 0 &&
+      (!session.user_id || offlineAccess.userId === session.user_id)
+    ) {
+      resolved = sortGroups(offlineAccess.groups)
+    } else {
+      resolved =
+        Array.isArray(session.groups) && session.groups.length > 0
+          ? sortGroups(session.groups)
+          : [MEMBER_GROUP]
+    }
   }
-  const offlineAccess = readJson<{
-    userId?: string
-    groups?: string[] | null
-  } | null>('offlineAccess', null)
+  cachedGroupsSessionRaw = sessionRaw
+  cachedGroupsOfflineAccessRaw = offlineAccessRaw
+  cachedGroupsValue = resolved
+  cachedGroupsJson = JSON.stringify(cachedGroupsValue)
+  hasCachedGroups = true
+  return cachedGroupsJson
+}
+
+function readConfiguredOfflineSetCached(): DocumentId[] | null {
+  let docsRaw: string | null = null
+  let recentRaw: string | null = null
+  let policiesRaw: string | null = null
+  try {
+    if (typeof localStorage !== 'undefined') {
+      docsRaw = localStorage.getItem(OFFLINE_DOCUMENTS_STORAGE_KEY)
+      recentRaw = localStorage.getItem(OFFLINE_RECENT_STORAGE_KEY)
+      policiesRaw = localStorage.getItem(OFFLINE_POLICIES_STORAGE_KEY)
+    }
+  } catch {}
   if (
-    offlineAccess &&
-    Array.isArray(offlineAccess.groups) &&
-    offlineAccess.groups.length > 0 &&
-    (!session.user_id || offlineAccess.userId === session.user_id)
+    hasCachedOfflineSet &&
+    docsRaw === cachedOfflineDocsRaw &&
+    recentRaw === cachedOfflineRecentRaw &&
+    policiesRaw === cachedOfflinePoliciesRaw
   ) {
-    return sortGroups(offlineAccess.groups)
+    return cachedConfiguredOfflineSet
   }
-  return Array.isArray(session.groups) && session.groups.length > 0
-    ? sortGroups(session.groups)
-    : [MEMBER_GROUP]
+  const configured = readOfflineDocumentIds()
+  cachedOfflineDocsRaw = docsRaw
+  cachedOfflineRecentRaw = recentRaw
+  cachedOfflinePoliciesRaw = policiesRaw
+  cachedConfiguredOfflineSet = configured
+  hasCachedOfflineSet = true
+  return configured
 }
 
 export async function seedWorkspaceCore(
@@ -257,14 +431,13 @@ export async function seedWorkspaceCore(
   force = false,
   explicitGroups?: readonly string[] | null,
 ): Promise<void> {
-  const seenIds = new Set<string>(documents.map((document) => document.id))
-  const cachedTrash = readJsonArray<DocumentSummary>('trashDocuments').filter(
-    (document) => !seenIds.has(document.id),
-  )
-  const mergedDocuments =
-    cachedTrash.length > 0 ? [...documents, ...cachedTrash] : documents
-
-  const configuredOfflineSet = readOfflineDocumentIds()
+  let trashRaw = ''
+  try {
+    if (typeof localStorage !== 'undefined') {
+      trashRaw = localStorage.getItem(TRASH_STORAGE_KEY) ?? ''
+    }
+  } catch {}
+  const configuredOfflineSet = readConfiguredOfflineSetCached()
   const storedOfflineSet =
     configuredOfflineSet === null
       ? null
@@ -275,18 +448,43 @@ export async function seedWorkspaceCore(
       : storedOfflineSet.length > 0
         ? storedOfflineSet
         : ['00000000-0000-0000-0000-000000000000']
-  const groups = resolveCoreGroups(explicitGroups)
-  const groupsJson = JSON.stringify(groups)
-  const offlineSignature = offlineSet.toSorted().join(',')
-  const documentFingerprint = mergedDocuments
-    .map(
-      (document) =>
-        `${document.id}:${document.updated_at}:${document.deleted_at ?? ''}`,
+  const groupsJson = resolveCoreGroupsJson(explicitGroups)
+  const offlineSignature =
+    offlineSet.length <= 1
+      ? (offlineSet[0] ?? '')
+      : offlineSet.toSorted().join(',')
+  if (
+    !force &&
+    seededSignature !== '' &&
+    documents === lastSeedDocsRef &&
+    relations === lastSeedRelsRef &&
+    trashRaw === lastSeedTrashRaw &&
+    groupsJson === lastSeedGroupsJson &&
+    offlineSignature === lastSeedOfflineSig
+  ) {
+    return
+  }
+
+  let mergedDocuments = documents
+  if (trashRaw !== '' && trashRaw !== '[]') {
+    const seenIds = new Set<string>(documents.map((document) => document.id))
+    const cachedTrash = readJsonArray<DocumentSummary>('trashDocuments').filter(
+      (document) => !seenIds.has(document.id),
     )
-    .toSorted()
-    .join(',')
-  const signature = `${groupsJson}:${documentFingerprint}:${relations.map(relationKey).toSorted().join(',')}:${offlineSignature}`
-  if (!force && signature === seededSignature) return
+    if (cachedTrash.length > 0) {
+      mergedDocuments = [...documents, ...cachedTrash]
+    }
+  }
+
+  const signature = `${groupsJson}:${hashDocumentsUnordered(mergedDocuments)}:${hashRelationsUnordered(relations)}:${offlineSignature}`
+  if (!force && signature === seededSignature) {
+    lastSeedDocsRef = documents
+    lastSeedRelsRef = relations
+    lastSeedTrashRaw = trashRaw
+    lastSeedGroupsJson = groupsJson
+    lastSeedOfflineSig = offlineSignature
+    return
+  }
   if (seedPromise) await seedPromise
   if (!force && signature === seededSignature) return
 
@@ -299,6 +497,11 @@ export async function seedWorkspaceCore(
       JSON.stringify(offlineSet),
     )
     seededSignature = signature
+    lastSeedDocsRef = documents
+    lastSeedRelsRef = relations
+    lastSeedTrashRaw = trashRaw
+    lastSeedGroupsJson = groupsJson
+    lastSeedOfflineSig = offlineSignature
     schedulePersist(core)
   })()
   try {
@@ -335,22 +538,20 @@ function syncLivePropertiesToCore(
     return
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
-  const lookup = JSON.parse(
-    core.execute(
-      'query DocumentProperties($id: String!) { document(id: $id) { properties } }',
-      JSON.stringify({ id: documentId }),
-    ),
-  ) as WorkspaceCoreResult<{ document: { properties: string } | null }>
-  const rawExisting = lookup.data?.document?.properties
-  if (!rawExisting) {
+  const rawDoc = core.documentFast(documentId)
+  if (!rawDoc) {
     lastIndexedPropertiesJson.set(documentId, propsJson)
     return
   }
   let existingProps: Record<string, unknown> = {}
   try {
-    const decoded = JSON.parse(rawExisting) as unknown
-    if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
-      existingProps = decoded as Record<string, unknown>
+    const doc = JSON.parse(rawDoc) as { properties?: unknown }
+    if (
+      doc.properties &&
+      typeof doc.properties === 'object' &&
+      !Array.isArray(doc.properties)
+    ) {
+      existingProps = doc.properties as Record<string, unknown>
     }
   } catch {}
   const isBlob = existingProps.content_type === 'blob'
@@ -367,12 +568,7 @@ function syncLivePropertiesToCore(
   }
   lastIndexedPropertiesJson.set(documentId, propsJson)
   if (sameValue(existingProps, merged)) return
-  core.execute(
-    `mutation UpdateDocumentProperties($id: String!, $propertiesJson: String!) {
-      updateDocumentProperties(id: $id, propertiesJson: $propertiesJson) { id }
-    }`,
-    JSON.stringify({ id: documentId, propertiesJson: JSON.stringify(merged) }),
-  )
+  core.updateDocumentPropertiesFast(documentId, JSON.stringify(merged))
 }
 
 export async function applyWorkspaceCoreUpdate(
@@ -389,68 +585,63 @@ export async function applyWorkspaceCoreUpdate(
   schedulePersist(core)
 }
 
+export async function applyWorkspaceCoreLiveUpdate(
+  documentId: DocumentId,
+  fallbackEncode?: () => Uint8Array,
+): Promise<void> {
+  const live = readLiveDocumentSearchPayload(documentId)
+  if (live) {
+    const core = await loadCore()
+    syncLivePropertiesToCore(core, documentId)
+    let title = live.title
+    if (title === '') {
+      const rawDoc = core.documentFast(documentId)
+      if (rawDoc) {
+        try {
+          const parsed = JSON.parse(rawDoc) as {
+            properties?: Record<string, unknown>
+          }
+          if (typeof parsed.properties?.title === 'string') {
+            title = parsed.properties.title
+          }
+        } catch {}
+      }
+    }
+    core.replaceDocumentSearchChunksFast(
+      documentId,
+      title,
+      live.chunksJson,
+      true,
+    )
+    schedulePersist(core)
+    return
+  }
+  const state =
+    fallbackEncode?.() ?? (await readCachedState(documentId).catch(() => null))
+  if (!state) return
+  await applyWorkspaceCoreUpdate(documentId, state, true)
+}
+
 export async function workspaceCoreDocuments(
   filter: Record<string, string>,
   before: DocumentId | null,
   limit: number,
   trashed = false,
 ): Promise<Page<DocumentSummary>> {
-  const result = await executeWorkspaceCore<{
-    documents: LocalDocumentPage
-  }>(
-    `query Documents(
-      $filterJson: String
-      $before: String
-      $limit: Int
-      $trashed: Boolean
-    ) {
-      documents(
-        filterJson: $filterJson
-        before: $before
-        limit: $limit
-        trashed: $trashed
-      ) {
-        items {
-          id
-          createdAt
-          updatedAt
-          deletedAt
-          deletedBy
-          properties
-        }
-        nextCursor
-      }
-    }`,
-    { filterJson: JSON.stringify(filter), before, limit, trashed },
-  )
-  throwIfErrors(result)
-  const page = result.data?.documents
-  if (!page) throw new Error('The workspace core returned no document page.')
-  return {
-    items: page.items.map(fromLocalDocument),
-    next_cursor: page.nextCursor,
-  }
+  const core = await loadCore()
+  const filterJson =
+    Object.keys(filter).length === 0 ? '{}' : JSON.stringify(filter)
+  return JSON.parse(
+    core.documentsFast(filterJson, before ?? undefined, limit, trashed),
+  ) as Page<DocumentSummary>
 }
 
 export async function workspaceCoreDocument(
   id: DocumentId,
 ): Promise<DocumentSummary | null> {
-  const result = await executeWorkspaceCore<{ document: LocalDocument | null }>(
-    `query Document($id: String!) {
-      document(id: $id) {
-        id
-        createdAt
-        updatedAt
-        deletedAt
-        deletedBy
-        properties
-      }
-    }`,
-    { id },
-  )
-  throwIfErrors(result)
-  const document = result.data?.document
-  return document ? fromLocalDocument(document) : null
+  const core = await loadCore()
+  const raw = core.documentFast(id)
+  return raw ? (JSON.parse(raw) as DocumentSummary) : null
 }
 
 export async function workspaceCoreRelations(
@@ -721,45 +912,11 @@ interface LocalGroupSummary {
   builtin: boolean
 }
 
-interface LocalThemeCatalog {
-  workspaceDefaultId: string | null
-  themesJson: string
-}
-
 interface LocalUserAppearance {
   themeSelection: string
   themeInstallationId: string | null
   themeOptionsJson: string
   customThemeJson: string | null
-}
-
-interface LocalPluginCatalog {
-  pluginsJson: string
-}
-
-interface LocalDocumentAutomationStatus {
-  automation: string
-  everyMinutes: number | null
-  nextRunAt: string | null
-  scheduleError: string | null
-  anchorAt: string | null
-  lastRunAt: string | null
-  lastResultJson: string | null
-  pluginTriggers: string[]
-}
-
-interface LocalActivityPerson {
-  id: string
-  username: string | null
-}
-
-interface LocalDocumentActivity {
-  author: LocalActivityPerson | null
-  authorAt: string | null
-  lastEditor: LocalActivityPerson | null
-  lastEditorAt: string | null
-  deletedBy: LocalActivityPerson | null
-  deletedAt: string | null
 }
 
 interface LocalUserActivityPage {
@@ -811,35 +968,6 @@ function parseLocalUserAppearance(raw: LocalUserAppearance): UserAppearance {
     theme_options: options,
     custom_theme: customTheme,
   }
-}
-
-function parseLocalAutomationStatus(
-  raw: LocalDocumentAutomationStatus,
-): AutomationServerStatus {
-  let lastResult: unknown = null
-  if (raw.lastResultJson) {
-    try {
-      lastResult = JSON.parse(raw.lastResultJson)
-    } catch {
-      lastResult = null
-    }
-  }
-  return {
-    automation: raw.automation,
-    every_minutes: raw.everyMinutes,
-    next_run_at: raw.nextRunAt,
-    schedule_error: raw.scheduleError,
-    anchor_at: raw.anchorAt,
-    last_run_at: raw.lastRunAt,
-    last_result: lastResult,
-    plugin_triggers: raw.pluginTriggers,
-  }
-}
-
-function parseLocalActivityPerson(
-  person: LocalActivityPerson | null,
-): { id: UserId; username: string | null } | null {
-  return person ? { id: userId(person.id), username: person.username } : null
 }
 
 function toCoreDocumentJson(
@@ -931,27 +1059,8 @@ export async function workspaceCoreReplaceGroups(
 }
 
 export async function workspaceCoreThemeCatalog(): Promise<ThemeCatalog> {
-  const result = await executeWorkspaceCore<{
-    themeCatalog: LocalThemeCatalog
-  }>(
-    `query ThemeCatalog {
-      themeCatalog { workspaceDefaultId themesJson }
-    }`,
-  )
-  throwIfErrors(result)
-  const raw = result.data?.themeCatalog
-  if (!raw) return { workspace_default_id: null, themes: [] }
-  let themes: CatalogTheme[] = []
-  try {
-    const parsed = JSON.parse(raw.themesJson)
-    if (Array.isArray(parsed)) themes = parsed as CatalogTheme[]
-  } catch {
-    themes = []
-  }
-  return {
-    workspace_default_id: raw.workspaceDefaultId,
-    themes,
-  }
+  const core = await loadCore()
+  return JSON.parse(core.themeCatalogFast()) as ThemeCatalog
 }
 
 export async function workspaceCoreSetThemeCatalog(
@@ -974,29 +1083,8 @@ export async function workspaceCoreSetThemeCatalog(
 }
 
 export async function workspaceCoreMyAppearance(): Promise<UserAppearance> {
-  const result = await executeWorkspaceCore<{
-    myAppearance: LocalUserAppearance
-  }>(
-    `query MyAppearance {
-      myAppearance {
-        themeSelection
-        themeInstallationId
-        themeOptionsJson
-        customThemeJson
-      }
-    }`,
-  )
-  throwIfErrors(result)
-  const raw = result.data?.myAppearance
-  if (!raw) {
-    return {
-      theme_selection: 'default',
-      theme_installation_id: null,
-      theme_options: {},
-      custom_theme: null,
-    }
-  }
-  return parseLocalUserAppearance(raw)
+  const core = await loadCore()
+  return JSON.parse(core.myAppearanceFast()) as UserAppearance
 }
 
 export async function workspaceCoreSetMyAppearance(
@@ -1054,18 +1142,8 @@ export async function workspaceCoreUpdateMyAppearance(
 }
 
 export async function workspaceCorePluginCatalog(): Promise<PluginCatalog> {
-  const result = await executeWorkspaceCore<{
-    pluginCatalog: LocalPluginCatalog
-  }>(`query PluginCatalog { pluginCatalog { pluginsJson } }`)
-  throwIfErrors(result)
-  const raw = result.data?.pluginCatalog
-  if (!raw) return { plugins: [] }
-  try {
-    const parsed = JSON.parse(raw.pluginsJson)
-    return { plugins: Array.isArray(parsed) ? parsed : [] }
-  } catch {
-    return { plugins: [] }
-  }
+  const core = await loadCore()
+  return JSON.parse(core.pluginCatalogFast()) as PluginCatalog
 }
 
 export async function workspaceCoreSetPluginCatalog(
@@ -1084,27 +1162,10 @@ export async function workspaceCoreSetPluginCatalog(
 export async function workspaceCoreDocumentAutomations(
   id: DocumentId,
 ): Promise<AutomationServerStatus[]> {
-  const result = await executeWorkspaceCore<{
-    documentAutomations: LocalDocumentAutomationStatus[]
-  }>(
-    `query DocumentAutomations($id: String!) {
-      documentAutomations(id: $id) {
-        automation
-        everyMinutes
-        nextRunAt
-        scheduleError
-        anchorAt
-        lastRunAt
-        lastResultJson
-        pluginTriggers
-      }
-    }`,
-    { id },
-  )
-  throwIfErrors(result)
-  return (result.data?.documentAutomations ?? []).map(
-    parseLocalAutomationStatus,
-  )
+  const core = await loadCore()
+  return JSON.parse(
+    core.documentAutomationsFast(id),
+  ) as AutomationServerStatus[]
 }
 
 export async function workspaceCoreSetDocumentAutomations(
@@ -1139,32 +1200,9 @@ export async function workspaceCoreSetDocumentAutomations(
 export async function workspaceCoreDocumentActivity(
   id: DocumentId,
 ): Promise<DocumentActivity | null> {
-  const result = await executeWorkspaceCore<{
-    documentActivity: LocalDocumentActivity
-  }>(
-    `query DocumentActivity($id: String!) {
-      documentActivity(id: $id) {
-        author { id username }
-        authorAt
-        lastEditor { id username }
-        lastEditorAt
-        deletedBy { id username }
-        deletedAt
-      }
-    }`,
-    { id },
-  )
-  if (result.errors && result.errors.length > 0) return null
-  const raw = result.data?.documentActivity
-  if (!raw) return null
-  return {
-    author: parseLocalActivityPerson(raw.author),
-    author_at: raw.authorAt,
-    last_editor: parseLocalActivityPerson(raw.lastEditor),
-    last_editor_at: raw.lastEditorAt,
-    deleted_by: parseLocalActivityPerson(raw.deletedBy),
-    deleted_at: raw.deletedAt,
-  }
+  const core = await loadCore()
+  const raw = core.documentActivityFast(id)
+  return raw ? (JSON.parse(raw) as DocumentActivity) : null
 }
 
 export async function workspaceCoreSetDocumentActivity(
@@ -1315,22 +1353,13 @@ export async function workspaceCoreUpdateDocumentProperties(
   id: DocumentId,
   properties: Record<string, unknown>,
 ): Promise<DocumentSummary> {
-  const result = await executeWorkspaceCore<{
-    updateDocumentProperties: LocalDocument
-  }>(
-    `mutation UpdateDocumentProperties($id: String!, $propertiesJson: String!) {
-      updateDocumentProperties(id: $id, propertiesJson: $propertiesJson) {
-        ${LOCAL_DOCUMENT_FIELDS}
-      }
-    }`,
-    { id, propertiesJson: JSON.stringify(properties) },
-    true,
-  )
-  throwIfErrors(result)
-  const doc = result.data?.updateDocumentProperties
-  if (!doc) throw new Error('The workspace core returned no updated document.')
+  const core = await loadCore()
+  const updated = JSON.parse(
+    core.updateDocumentPropertiesFast(id, JSON.stringify(properties)),
+  ) as DocumentSummary
+  schedulePersist(core)
   lastIndexedPropertiesJson.delete(id)
-  return fromLocalDocument(doc)
+  return updated
 }
 
 export async function workspaceCoreAddBlobReference(
@@ -1424,34 +1453,14 @@ async function workspaceCoreReplaceDocumentSearchChunks(
       }
     }
   }
-  const chunkInputs = Object.entries(chunks)
-    .filter(([, text]) => text.length > 0)
-    .map(([chunkKey, chunkText]) => ({ chunkKey, chunkText }))
-  const result = await executeWorkspaceCore<{
-    replaceDocumentSearchChunks: boolean
-  }>(
-    `mutation ReplaceDocumentSearchChunks(
-      $documentId: String!
-      $titleText: String!
-      $chunks: [SearchChunkInput!]!
-      $offlineAvailable: Boolean
-    ) {
-      replaceDocumentSearchChunks(
-        documentId: $documentId
-        titleText: $titleText
-        chunks: $chunks
-        offlineAvailable: $offlineAvailable
-      )
-    }`,
-    {
-      documentId: id,
-      titleText: resolvedTitle,
-      chunks: chunkInputs,
-      offlineAvailable,
-    },
-    true,
+  const core = await loadCore()
+  core.replaceDocumentSearchChunksFast(
+    id,
+    resolvedTitle,
+    JSON.stringify(chunks),
+    offlineAvailable,
   )
-  throwIfErrors(result)
+  schedulePersist(core)
 }
 
 async function workspaceCoreDeleteDocumentSearchIndex(
@@ -1473,16 +1482,9 @@ export async function ensureOfflineSearchIndexHydrated(): Promise<void> {
   const core = await loadCore()
   const cachedIds = await listCachedDocumentIds()
   const available = [...new Set([...cachedIds, ...unsyncedDocumentIds()])]
-  const result = JSON.parse(
-    core.execute(
-      `mutation SyncOfflineAvailableDocuments($documentIds: [String!]!) {
-        syncOfflineAvailableDocuments(documentIds: $documentIds)
-      }`,
-      JSON.stringify({ documentIds: available }),
-    ),
-  ) as WorkspaceCoreResult<{ syncOfflineAvailableDocuments: string[] }>
-  throwIfErrors(result)
-  const missing = result.data?.syncOfflineAvailableDocuments ?? []
+  const missing = JSON.parse(
+    core.syncOfflineAvailableDocumentsFast(JSON.stringify(available)),
+  ) as string[]
   if (missing.length === 0) return
   let indexedAny = false
   for (const id of missing) {
@@ -1496,145 +1498,32 @@ export async function ensureOfflineSearchIndexHydrated(): Promise<void> {
   if (indexedAny) schedulePersist(core)
 }
 
-function fromLocalSearchHit(hit: LocalDocumentSearchHit): DocumentSearchHit {
-  return {
-    document: fromLocalDocument(hit.document),
-    snippet: hit.snippet ?? null,
-    matched_in_title: hit.matchedInTitle,
-    matched_in_content: hit.matchedInContent,
-    score: hit.score,
-  }
-}
-
 export async function workspaceCoreQueryDocuments(
   options: DocumentQueryOptions,
   offlineOnly = false,
 ): Promise<DocumentQueryPage> {
+  const core = await loadCore()
   const trimmedSearch = options.search?.trim() ?? ''
   const includeSnippets = trimmedSearch !== '' && !options.cursor
-  if (includeSnippets) {
-    const result = await executeWorkspaceCore<{
-      queryDocuments: LocalDocumentPage
-      searchDocuments: LocalDocumentSearchHit[]
-    }>(
-      `query QueryDocumentsWithSnippets(
-        $folder: String
-        $filterRulesJson: String
-        $search: String
-        $searchQuery: String!
-        $includeSubfolders: Boolean
-        $offlineOnly: Boolean
-        $sortBy: String
-        $sortDir: String
-        $groupBy: String
-        $cursor: String
-        $limit: Int
-        $snippetLimit: Int
-      ) {
-        queryDocuments(
-          folder: $folder
-          filterRulesJson: $filterRulesJson
-          search: $search
-          offlineOnly: $offlineOnly
-          sortBy: $sortBy
-          sortDir: $sortDir
-          groupBy: $groupBy
-          cursor: $cursor
-          limit: $limit
-        ) {
-          items { ${LOCAL_DOCUMENT_FIELDS} }
-          nextCursor
-        }
-        searchDocuments(
-          query: $searchQuery
-          folder: $folder
-          includeSubfolders: $includeSubfolders
-          offlineOnly: $offlineOnly
-          limit: $snippetLimit
-        ) {
-          document { id }
-          snippet
-          matchedInTitle
-          matchedInContent
-          score
-        }
-      }`,
-      {
-        folder: options.folder ?? null,
-        filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
-        search: trimmedSearch,
-        searchQuery: trimmedSearch,
-        includeSubfolders: options.folder == null,
-        offlineOnly,
-        sortBy: options.sortBy ?? null,
-        sortDir: options.sortDir ?? null,
-        groupBy: options.groupBy ?? null,
-        cursor: options.cursor ?? null,
-        limit: options.limit ?? null,
-        snippetLimit: Math.min(50, Math.max(1, options.limit ?? 50)),
-      },
-    )
-    throwIfErrors(result)
-    const page = result.data?.queryDocuments
-    const snippets: Record<string, string> = {}
-    for (const hit of result.data?.searchDocuments ?? []) {
-      if (hit.snippet && hit.document?.id) {
-        snippets[hit.document.id] = hit.snippet
-      }
-    }
-    return {
-      items: (page?.items ?? []).map(fromLocalDocument),
-      next_cursor: page?.nextCursor ?? null,
-      snippets,
-    }
-  }
-  const result = await executeWorkspaceCore<{
-    queryDocuments: LocalDocumentPage
-  }>(
-    `query QueryDocuments(
-      $folder: String
-      $filterRulesJson: String
-      $search: String
-      $offlineOnly: Boolean
-      $sortBy: String
-      $sortDir: String
-      $groupBy: String
-      $cursor: String
-      $limit: Int
-    ) {
-      queryDocuments(
-        folder: $folder
-        filterRulesJson: $filterRulesJson
-        search: $search
-        offlineOnly: $offlineOnly
-        sortBy: $sortBy
-        sortDir: $sortDir
-        groupBy: $groupBy
-        cursor: $cursor
-        limit: $limit
-      ) {
-        items { ${LOCAL_DOCUMENT_FIELDS} }
-        nextCursor
-      }
-    }`,
-    {
-      folder: options.folder ?? null,
-      filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
-      search: trimmedSearch || null,
+  const snippetLimit = includeSnippets
+    ? Math.min(50, Math.max(1, options.limit ?? 50))
+    : undefined
+  return JSON.parse(
+    core.queryDocumentsFast(
+      options.folder ?? undefined,
+      options.filter ? JSON.stringify(options.filter) : undefined,
+      trimmedSearch || undefined,
       offlineOnly,
-      sortBy: options.sortBy ?? null,
-      sortDir: options.sortDir ?? null,
-      groupBy: options.groupBy ?? null,
-      cursor: options.cursor ?? null,
-      limit: options.limit ?? null,
-    },
-  )
-  throwIfErrors(result)
-  const page = result.data?.queryDocuments
-  return {
-    items: (page?.items ?? []).map(fromLocalDocument),
-    next_cursor: page?.nextCursor ?? null,
-  }
+      options.sortBy ?? undefined,
+      options.sortDir ?? undefined,
+      options.groupBy ?? undefined,
+      options.cursor ?? undefined,
+      options.limit ?? undefined,
+      includeSnippets,
+      options.folder == null,
+      snippetLimit,
+    ),
+  ) as DocumentQueryPage
 }
 
 export async function workspaceCoreSearchDocuments(
@@ -1644,42 +1533,15 @@ export async function workspaceCoreSearchDocuments(
   const trimmed = options.query.trim()
   if (trimmed === '') return []
   const core = await loadCore()
-  const result = JSON.parse(
-    core.execute(
-      `query SearchDocuments(
-        $query: String!
-        $folder: String
-        $includeSubfolders: Boolean
-        $offlineOnly: Boolean
-        $limit: Int
-      ) {
-        searchDocuments(
-          query: $query
-          folder: $folder
-          includeSubfolders: $includeSubfolders
-          offlineOnly: $offlineOnly
-          limit: $limit
-        ) {
-          document { ${LOCAL_DOCUMENT_FIELDS} }
-          snippet
-          matchedInTitle
-          matchedInContent
-          score
-        }
-      }`,
-      JSON.stringify({
-        query: trimmed,
-        folder: options.folder ?? null,
-        includeSubfolders: options.includeSubfolders ?? true,
-        offlineOnly,
-        limit: options.limit ?? 30,
-      }),
+  return JSON.parse(
+    core.searchDocumentsFast(
+      trimmed,
+      options.folder ?? undefined,
+      options.includeSubfolders ?? true,
+      offlineOnly,
+      options.limit ?? 30,
     ),
-  ) as WorkspaceCoreResult<{ searchDocuments: LocalDocumentSearchHit[] }>
-  throwIfErrors(result)
-  return (result.data?.searchDocuments ?? [])
-    .filter((hit) => core.canRead(hit.document.id))
-    .map(fromLocalSearchHit)
+  ) as DocumentSearchHit[]
 }
 
 export async function workspaceCoreMyFavorites(): Promise<UserFavorite[]> {
@@ -1693,22 +1555,19 @@ export async function workspaceCoreMyFavorites(): Promise<UserFavorite[]> {
 export async function workspaceCoreSetMyFavorites(
   items: readonly UserFavoriteInput[],
 ): Promise<UserFavorite[]> {
-  const result = await executeWorkspaceCore<{
-    setMyFavorites: LocalUserFavorite[]
-  }>(
-    `mutation SetMyFavorites($items: [UserFavoriteInput!]!) {
-      setMyFavorites(items: $items) { targetType targetId position }
-    }`,
-    {
-      items: items.map((item) => ({
-        targetType: item.target_type,
-        targetId: item.target_id,
-      })),
-    },
-    true,
-  )
-  throwIfErrors(result)
-  return (result.data?.setMyFavorites ?? []).map(fromLocalFavorite)
+  const core = await loadCore()
+  const saved = JSON.parse(
+    core.setMyFavoritesFast(
+      JSON.stringify(
+        items.map((item) => ({
+          targetType: item.target_type,
+          targetId: item.target_id,
+        })),
+      ),
+    ),
+  ) as UserFavorite[]
+  schedulePersist(core)
+  return saved
 }
 
 export async function workspaceCoreMyViewPreferences(): Promise<
@@ -1728,35 +1587,18 @@ export async function workspaceCoreMyViewPreferences(): Promise<
 export async function workspaceCoreSetMyViewPreference(
   input: UserViewPreference,
 ): Promise<UserViewPreference> {
-  const result = await executeWorkspaceCore<{
-    setMyViewPreference: LocalUserViewPreference
-  }>(
-    `mutation SetMyViewPreference($input: UserViewPreferenceInput!) {
-      setMyViewPreference(input: $input) {
-        scopeKey
-        viewMode
-        sortBy
-        sortDir
-        groupBy
-      }
-    }`,
-    {
-      input: {
-        scopeKey: input.scope_key,
-        viewMode: input.view_mode,
-        sortBy: input.sort_by,
-        sortDir: input.sort_dir,
-        groupBy: input.group_by,
-      },
-    },
-    true,
-  )
-  throwIfErrors(result)
-  const saved = result.data?.setMyViewPreference
-  if (!saved) {
-    throw new Error('The workspace core returned no view preference.')
-  }
-  return fromLocalViewPreference(saved)
+  const core = await loadCore()
+  const saved = JSON.parse(
+    core.setMyViewPreferenceFast(
+      input.scope_key,
+      input.view_mode,
+      input.sort_by,
+      input.sort_dir,
+      input.group_by,
+    ),
+  ) as UserViewPreference
+  schedulePersist(core)
+  return saved
 }
 
 export async function workspaceCoreReplaceMyViewPreferences(
@@ -1782,13 +1624,6 @@ export async function workspaceCoreReplaceMyViewPreferences(
   throwIfErrors(result)
 }
 
-interface LocalFolderPropertySchema {
-  folderKey: string
-  entriesJson: string
-  version: string
-  updatedAt: string
-}
-
 interface LocalResolvedFolderPropertySchema {
   folderKey: string
   version: string
@@ -1804,18 +1639,6 @@ function parseJsonArray<T>(raw: string): T[] {
     return Array.isArray(parsed) ? (parsed as T[]) : []
   } catch {
     return []
-  }
-}
-
-function fromLocalFolderPropertySchema(
-  raw: LocalFolderPropertySchema,
-): FolderPropertySchemaRecord {
-  const parsedVersion = Number(raw.version)
-  return {
-    folder_key: raw.folderKey,
-    entries: parseJsonArray<PropertySchemaEntry>(raw.entriesJson),
-    version: Number.isFinite(parsedVersion) ? parsedVersion : 0,
-    updated_at: raw.updatedAt,
   }
 }
 
@@ -1841,22 +1664,10 @@ function fromLocalResolvedFolderPropertySchema(
 export async function workspaceCoreFolderPropertySchemas(): Promise<
   FolderPropertySchemaRecord[]
 > {
-  const result = await executeWorkspaceCore<{
-    folderPropertySchemas: LocalFolderPropertySchema[]
-  }>(
-    `query FolderPropertySchemas {
-      folderPropertySchemas {
-        folderKey
-        entriesJson
-        version
-        updatedAt
-      }
-    }`,
-  )
-  throwIfErrors(result)
-  return (result.data?.folderPropertySchemas ?? []).map(
-    fromLocalFolderPropertySchema,
-  )
+  const core = await loadCore()
+  return JSON.parse(
+    core.folderPropertySchemasFast(),
+  ) as FolderPropertySchemaRecord[]
 }
 
 export async function workspaceCoreFolderPropertySchema(

@@ -29,9 +29,12 @@ export interface PendingNotificationReadRef {
   dedupKey: string | null
 }
 
+let cachedPushMetaDb: Promise<IDBDatabase | null> | null = null
+
 function openPushMetaDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
-  return new Promise((resolve) => {
+  if (cachedPushMetaDb) return cachedPushMetaDb
+  const opened = new Promise<IDBDatabase | null>((resolve) => {
     try {
       const request = indexedDB.open(PUSH_META_DB, 1)
       request.onupgradeneeded = () => {
@@ -40,12 +43,28 @@ function openPushMetaDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(PUSH_META_STORE)
         }
       }
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => resolve(null)
+      request.onsuccess = () => {
+        const db = request.result
+        db.onversionchange = () => {
+          db.close()
+          if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        }
+        db.onclose = () => {
+          if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        }
+        resolve(db)
+      }
+      request.onerror = () => {
+        if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        resolve(null)
+      }
     } catch {
+      if (cachedPushMetaDb === opened) cachedPushMetaDb = null
       resolve(null)
     }
   })
+  cachedPushMetaDb = opened
+  return opened
 }
 
 async function readKey<T>(key: string): Promise<T | null> {
@@ -57,10 +76,8 @@ async function readKey<T>(key: string): Promise<T | null> {
       const req = tx.objectStore(PUSH_META_STORE).get(key)
       req.onsuccess = () => resolve((req.result as T | undefined) ?? null)
       req.onerror = () => resolve(null)
-      tx.oncomplete = () => db.close()
-      tx.onabort = () => db.close()
     } catch {
-      db.close()
+      cachedPushMetaDb = null
       resolve(null)
     }
   })
@@ -78,20 +95,11 @@ async function writeKey(key: string, value: unknown): Promise<void> {
       } else {
         store.put(value, key)
       }
-      tx.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-      tx.onerror = () => {
-        db.close()
-        resolve()
-      }
-      tx.onabort = () => {
-        db.close()
-        resolve()
-      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
     } catch {
-      db.close()
+      cachedPushMetaDb = null
       resolve()
     }
   })

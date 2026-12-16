@@ -386,9 +386,7 @@ impl Mutation {
         themes_json: String,
     ) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database
-            .set_theme_catalog(workspace_default_id, themes_json)
-            .map_err(field_error)?;
+        database.set_theme_catalog(workspace_default_id, themes_json);
         Ok(true)
     }
 
@@ -400,14 +398,12 @@ impl Mutation {
         custom_theme_json: Option<String>,
     ) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database
-            .set_my_appearance(&UserAppearance {
-                theme_selection,
-                theme_installation_id,
-                theme_options_json,
-                custom_theme_json,
-            })
-            .map_err(field_error)?;
+        database.set_my_appearance(&UserAppearance {
+            theme_selection,
+            theme_installation_id,
+            theme_options_json,
+            custom_theme_json,
+        });
         Ok(true)
     }
 
@@ -447,9 +443,7 @@ impl Mutation {
 
     fn set_plugin_catalog(context: &Context, plugins_json: String) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database
-            .set_plugin_catalog(plugins_json)
-            .map_err(field_error)?;
+        database.set_plugin_catalog(plugins_json);
         Ok(true)
     }
 
@@ -514,9 +508,7 @@ impl Mutation {
             .into_iter()
             .collect::<HashSet<_>>();
         let mut database = lock_database(context)?;
-        database
-            .prune_caches(keep.as_ref(), &deleted)
-            .map_err(field_error)?;
+        database.prune_caches(keep.as_ref(), &deleted);
         Ok(true)
     }
 

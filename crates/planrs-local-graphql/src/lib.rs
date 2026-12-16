@@ -4,10 +4,12 @@ mod search_index;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use juniper::{GraphQLInputObject, GraphQLObject};
+use planrs_api::DocumentId;
+use planrs_auth::DocumentMeta;
 use serde::{Deserialize, Serialize};
 
 use db::LocalDatabase;
@@ -22,7 +24,9 @@ pub use planrs_api::graphql::{
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 6;
+pub(crate) const SNAPSHOT_VERSION: u32 = 7;
+
+pub type DirtySearchChanges = (Vec<(String, Vec<u8>)>, Vec<String>);
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,9 +121,75 @@ impl LocalGraphql {
         })
     }
 
+    pub fn restore_prefix(snapshot: &[u8]) -> Result<(Self, &[u8]), String> {
+        let (db, rest) = LocalDatabase::from_snapshot_prefix(snapshot)?;
+        Ok((
+            Self {
+                database: Arc::new(Mutex::new(db)),
+            },
+            rest,
+        ))
+    }
+
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
         let database = self.database.lock().map_err(|_| "database is poisoned")?;
         database.snapshot()
+    }
+
+    pub fn write_snapshot_into(&self, out: Vec<u8>) -> Result<Vec<u8>, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.write_snapshot_into(out)
+    }
+
+    pub fn write_workspace_snapshot_into(
+        &self,
+        out: Vec<u8>,
+        include_search: bool,
+    ) -> Result<Vec<u8>, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.write_workspace_snapshot_into(out, include_search)
+    }
+
+    pub fn clear_relations(&self) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.clear_relations();
+        Ok(())
+    }
+
+    pub fn has_document_caches(&self) -> bool {
+        self.database
+            .lock()
+            .is_ok_and(|database| database.has_document_caches())
+    }
+
+    pub fn restore_search_doc(&self, doc_id: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.restore_search_doc(doc_id, bytes)
+    }
+
+    pub fn take_core_dirty(&self) -> bool {
+        self.database
+            .lock()
+            .is_ok_and(|mut database| database.take_core_dirty())
+    }
+
+    pub fn mark_core_dirty(&self) {
+        if let Ok(mut database) = self.database.lock() {
+            database.mark_core_dirty();
+        }
+    }
+
+    pub fn take_dirty_search_changes(&self) -> Result<DirtySearchChanges, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.take_dirty_search_changes()
+    }
+
+    pub fn document_metas_for_access(
+        &self,
+        is_public: bool,
+    ) -> Result<(Vec<DocumentMeta>, HashSet<DocumentId>), String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.document_metas_for_access(is_public)
     }
 
     pub fn execute(
@@ -172,19 +242,17 @@ impl LocalGraphql {
     pub fn clear_private_caches(
         &self,
         clear_theme_catalog: bool,
-        keep_public_document_ids: &std::collections::HashSet<String>,
+        keep_public_document_ids: &HashSet<String>,
     ) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
         database.clear_private_caches(clear_theme_catalog, keep_public_document_ids);
         Ok(())
     }
 
-    pub fn prune_document_caches(
-        &self,
-        keep_document_ids: &std::collections::HashSet<String>,
-    ) -> Result<(), String> {
+    pub fn prune_document_caches(&self, keep_document_ids: &HashSet<String>) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.prune_caches(Some(keep_document_ids), &std::collections::HashSet::new())
+        database.prune_caches(Some(keep_document_ids), &HashSet::new());
+        Ok(())
     }
 
     pub fn replace_document_search_chunks(
@@ -230,6 +298,130 @@ impl LocalGraphql {
     ) -> Result<Vec<String>, String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
         Ok(database.sync_offline_available_documents(document_ids))
+    }
+
+    pub fn documents_summary_json(
+        &self,
+        filter: &BTreeMap<String, String>,
+        before: Option<&str>,
+        limit: usize,
+        trashed: bool,
+    ) -> Result<String, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.documents_summary_json(filter, before, limit, trashed))
+    }
+
+    pub fn document_summary_json(&self, id: &str) -> Result<Option<String>, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.document_summary_json(id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_documents_summary_json(
+        &self,
+        folder: Option<&str>,
+        filter_rules_json: Option<&str>,
+        search: Option<&str>,
+        offline_only: bool,
+        sort_by: Option<&str>,
+        sort_dir: Option<&str>,
+        group_by: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<i32>,
+        include_snippets: bool,
+        include_subfolders: bool,
+        snippet_limit: Option<i32>,
+    ) -> Result<String, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.query_documents_summary_json(
+            folder,
+            filter_rules_json,
+            search,
+            offline_only,
+            sort_by,
+            sort_dir,
+            group_by,
+            cursor,
+            limit,
+            include_snippets,
+            include_subfolders,
+            snippet_limit,
+        )
+    }
+
+    pub fn search_documents_summary_json(
+        &self,
+        query: &str,
+        folder: Option<&str>,
+        include_subfolders: bool,
+        offline_only: bool,
+        limit: Option<i32>,
+        can_read: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.search_documents_summary_json(
+            query,
+            folder,
+            include_subfolders,
+            offline_only,
+            limit,
+            can_read,
+        )
+    }
+
+    pub fn update_document_properties_summary_json(
+        &self,
+        id: &str,
+        properties_json: &str,
+    ) -> Result<String, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.update_document_properties_summary_json(id, properties_json)
+    }
+
+    pub fn theme_catalog_json(&self) -> Result<String, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.theme_catalog_json())
+    }
+
+    pub fn my_appearance_json(&self) -> Result<String, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.my_appearance_json())
+    }
+
+    pub fn plugin_catalog_json(&self) -> Result<String, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.plugin_catalog_json())
+    }
+
+    pub fn folder_property_schemas_json(&self) -> Result<String, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.folder_property_schemas_json())
+    }
+
+    pub fn document_activity_json(&self, id: &str) -> Result<Option<String>, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.document_activity_json(id))
+    }
+
+    pub fn document_automations_json(&self, id: &str) -> Result<String, String> {
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.document_automations_json(id))
+    }
+
+    pub fn set_my_view_preference(
+        &self,
+        input: &UserViewPreferenceInput,
+    ) -> Result<UserViewPreference, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.set_my_view_preference(input)
+    }
+
+    pub fn set_my_favorites(
+        &self,
+        items: Vec<UserFavoriteInput>,
+    ) -> Result<Vec<UserFavorite>, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.set_my_favorites(items)
     }
 }
 

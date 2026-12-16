@@ -107,6 +107,27 @@ uuid_id! {
 uuid_id! {
     InvitationId
 }
+fn is_canonical_lowercase_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36
+        || bytes[8] != b'-'
+        || bytes[13] != b'-'
+        || bytes[18] != b'-'
+        || bytes[23] != b'-'
+    {
+        return false;
+    }
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            continue;
+        }
+        if !matches!(byte, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubjectId(String);
 
@@ -146,7 +167,32 @@ impl SubjectId {
             }
             return Err(format!("invalid subject group: {group}"));
         }
+        if is_canonical_lowercase_uuid(value) {
+            return Ok(Self(value.to_owned()));
+        }
         UserId::parse(value)
+            .map(Self::user)
+            .map_err(|error| format!("invalid subject id: {error}"))
+    }
+
+    fn parse_owned(value: String) -> Result<Self, String> {
+        if value == Self::PUBLIC || value == Self::INHERIT {
+            return Ok(Self(value));
+        }
+        if let Some(group) = value.strip_prefix(Self::GROUP_PREFIX) {
+            if !group.is_empty()
+                && group.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'
+                })
+            {
+                return Ok(Self(value));
+            }
+            return Err(format!("invalid subject group: {group}"));
+        }
+        if is_canonical_lowercase_uuid(&value) {
+            return Ok(Self(value));
+        }
+        UserId::parse(&value)
             .map(Self::user)
             .map_err(|error| format!("invalid subject id: {error}"))
     }
@@ -210,8 +256,25 @@ impl<'de> Deserialize<'de> for SubjectId {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = String::deserialize(deserializer)?;
-        Self::parse(&value).map_err(serde::de::Error::custom)
+        struct SubjectIdVisitor;
+
+        impl serde::de::Visitor<'_> for SubjectIdVisitor {
+            type Value = SubjectId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a subject id string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                SubjectId::parse(value).map_err(serde::de::Error::custom)
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                SubjectId::parse_owned(value).map_err(serde::de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_str(SubjectIdVisitor)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -301,5 +364,28 @@ mod tests {
         assert!(SubjectId::parse("group:Auditor").is_err());
         assert!(SubjectId::parse("group:auditor/admin").is_err());
         assert!(SubjectId::parse("role:member").is_err());
+    }
+
+    #[test]
+    fn user_subjects_parse_canonical_and_non_canonical_uuids() {
+        let uid = UserId::new();
+        let canonical = uid.to_string();
+        let upper = canonical.to_uppercase();
+        let compact = canonical.replace('-', "");
+
+        assert_eq!(SubjectId::parse(&canonical).unwrap().as_str(), canonical);
+        assert_eq!(SubjectId::parse(&upper).unwrap().as_str(), canonical);
+        assert_eq!(SubjectId::parse(&compact).unwrap().as_str(), canonical);
+        assert!(SubjectId::parse("0190a000-0000-7000-8000-00000000000g").is_err());
+        assert!(SubjectId::parse("0190a000-0000-7000-8000-00000000000").is_err());
+
+        let from_json: SubjectId = serde_json::from_str(&format!("\"{upper}\"")).unwrap();
+        assert_eq!(from_json.as_str(), canonical);
+        let from_json_canon: SubjectId = serde_json::from_str(&format!("\"{canonical}\"")).unwrap();
+        assert_eq!(from_json_canon.as_str(), canonical);
+        let public_json: SubjectId = serde_json::from_str("\"*\"").unwrap();
+        assert!(public_json.is_public());
+        let group_json: SubjectId = serde_json::from_str("\"group:ops\"").unwrap();
+        assert_eq!(group_json.group_name(), Some("ops"));
     }
 }

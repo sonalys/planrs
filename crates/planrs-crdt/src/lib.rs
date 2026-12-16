@@ -174,10 +174,8 @@ pub struct CrdtDocument {
     #[cfg(feature = "server")]
     references_changed: Arc<AtomicBool>,
     mentions: MapRef,
-    #[cfg(feature = "server")]
     mentions_changed: Arc<AtomicBool>,
     commenters: MapRef,
-    #[cfg(feature = "server")]
     commenters_changed: Arc<AtomicBool>,
     automations: MapRef,
     #[cfg(feature = "server")]
@@ -256,9 +254,7 @@ impl CrdtDocument {
             });
         }
         let mentions = doc.get_or_insert_map(MENTIONS_ROOT);
-        #[cfg(feature = "server")]
         let mentions_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(feature = "server")]
         {
             let observed_mentions = mentions_changed.clone();
             mentions.observe_deep("mentions_changed", move |_txn, _events| {
@@ -266,9 +262,7 @@ impl CrdtDocument {
             });
         }
         let commenters = doc.get_or_insert_map(COMMENTERS_ROOT);
-        #[cfg(feature = "server")]
         let commenters_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(feature = "server")]
         {
             let observed_commenters = commenters_changed.clone();
             commenters.observe_deep("commenters_changed", move |_txn, _events| {
@@ -948,10 +942,8 @@ impl CrdtDocument {
             #[cfg(feature = "server")]
             references_changed,
             mentions,
-            #[cfg(feature = "server")]
             mentions_changed,
             commenters,
-            #[cfg(feature = "server")]
             commenters_changed,
             automations,
             #[cfg(feature = "server")]
