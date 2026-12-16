@@ -859,46 +859,58 @@ impl UserRepository for PostgresRepository {
         if notifications.is_empty() {
             return Ok(Vec::new());
         }
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        let mut inserted = Vec::with_capacity(notifications.len());
+        let len = notifications.len();
+        let mut ids = Vec::with_capacity(len);
+        let mut user_ids = Vec::with_capacity(len);
+        let mut kinds = Vec::with_capacity(len);
+        let mut titles = Vec::with_capacity(len);
+        let mut bodies = Vec::with_capacity(len);
+        let mut actor_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
+        let mut document_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
+        let mut action_jsons: Vec<serde_json::Value> = Vec::with_capacity(len);
+        let mut dedup_keys: Vec<Option<&str>> = Vec::with_capacity(len);
+        let mut created_ats = Vec::with_capacity(len);
+        let now = Utc::now();
         for item in notifications {
-            let id = uuid::Uuid::now_v7();
-            let created_at = item.created_at.unwrap_or_else(Utc::now);
-            let action_json =
-                serde_json::to_value(&item.action).map_err(RepositoryError::corrupt(CONTEXT))?;
-            let row = sqlx::query(
-                "INSERT INTO user_notifications \
-                     (id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-                 ON CONFLICT (user_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING \
-                 RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at",
-            )
-            .bind(id)
-            .bind(item.user_id.as_uuid())
-            .bind(item.kind.as_str())
-            .bind(&item.title)
-            .bind(&item.body)
-            .bind(item.actor_id.map(|id| id.as_uuid()))
-            .bind(item.document_id.map(|id| id.as_uuid()))
-            .bind(action_json)
-            .bind(item.dedup_key.as_deref())
-            .bind(created_at)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-            if let Some(row) = row {
-                inserted.push(notification_from_row(&row)?);
-            }
+            ids.push(uuid::Uuid::now_v7());
+            user_ids.push(item.user_id.as_uuid());
+            kinds.push(item.kind.as_str());
+            titles.push(item.title.as_str());
+            bodies.push(item.body.as_str());
+            actor_ids.push(item.actor_id.map(|id| id.as_uuid()));
+            document_ids.push(item.document_id.map(|id| id.as_uuid()));
+            action_jsons.push(
+                serde_json::to_value(&item.action).map_err(RepositoryError::corrupt(CONTEXT))?,
+            );
+            dedup_keys.push(item.dedup_key.as_deref());
+            created_ats.push(item.created_at.unwrap_or(now));
         }
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(inserted)
+        let rows = sqlx::query(
+            "INSERT INTO user_notifications \
+                 (id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at) \
+             SELECT entry.id, entry.user_id, entry.kind, entry.title, entry.body, \
+                    entry.actor_id, entry.document_id, entry.action_json, entry.dedup_key, entry.created_at \
+             FROM unnest( \
+                 $1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[], \
+                 $6::uuid[], $7::uuid[], $8::jsonb[], $9::text[], $10::timestamptz[] \
+             ) AS entry(id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at) \
+             ON CONFLICT (user_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING \
+             RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at",
+        )
+        .bind(&ids)
+        .bind(&user_ids)
+        .bind(&kinds)
+        .bind(&titles)
+        .bind(&bodies)
+        .bind(&actor_ids)
+        .bind(&document_ids)
+        .bind(&action_jsons)
+        .bind(&dedup_keys)
+        .bind(&created_ats)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        rows.iter().map(notification_from_row).collect()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

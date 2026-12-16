@@ -363,6 +363,7 @@ async fn run_websocket_session(
                         let mut session = WsSession {
                             session_id,
                             state: &state,
+                            state_arc: &state,
                             principal: &principal,
                             actor_id,
                             events_tx: &events_tx,
@@ -389,6 +390,7 @@ async fn run_websocket_session(
                 let mut session = WsSession {
                     session_id,
                     state: &state,
+                    state_arc: &state,
                     principal: &principal,
                     actor_id,
                     events_tx: &events_tx,
@@ -424,6 +426,7 @@ async fn run_websocket_session(
 struct WsSession<'a> {
     session_id: &'a str,
     state: &'a AppState,
+    state_arc: &'a Arc<AppState>,
     principal: &'a AccessPrincipal,
     actor_id: Option<UserId>,
     events_tx: &'a tokio::sync::mpsc::Sender<HubEvent>,
@@ -614,7 +617,7 @@ impl WsSession<'_> {
             command => {
                 let command_document_id = command.document_id();
                 if let Err(error) = handle_ws_command(
-                    self.state,
+                    self.state_arc,
                     socket,
                     self.session_id,
                     self.principal,

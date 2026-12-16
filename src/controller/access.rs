@@ -1089,6 +1089,132 @@ pub(crate) async fn document_access_by_id(
 }
 
 #[tracing::instrument(
+    name = "access.filter_readable_users",
+    skip_all,
+    fields(document_id = %summary.id, candidates = users.len())
+)]
+pub(super) async fn filter_readable_users_for_document(
+    state: &AppState,
+    summary: &DocumentSummary,
+    users: &[crate::ports::repository::UserSummary],
+) -> RepositoryResult<HashSet<crate::ports::repository::UserId>> {
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
+    let prefetch_principal =
+        AccessPrincipal::authenticated(SubjectId::user(users[0].id), Vec::new());
+    let known = KnownDocuments::prefetch(
+        state,
+        &prefetch_principal,
+        std::slice::from_ref(summary),
+        std::slice::from_ref(&meta),
+    )
+    .await?;
+    let chain = known.chain(meta.clone());
+    let doc_ids: Vec<String> = chain.iter().map(|doc| doc.id.to_string()).collect();
+    let mut folder_keys = Vec::new();
+    let mut seen_folders = HashSet::new();
+    for doc in &chain {
+        if let Some(folder) = doc
+            .folder
+            .as_deref()
+            .and_then(crate::auth::valid_folder_key)
+        {
+            for segment in AccessControl::folder_chain(&folder) {
+                if seen_folders.insert(segment.clone()) {
+                    folder_keys.push(segment);
+                }
+            }
+        }
+    }
+    let (doc_relations, folder_relations, system_relations) = tokio::try_join!(
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("document", &doc_ids),
+        async {
+            if folder_keys.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .dependencies
+                    .access_repository
+                    .list_object_relations_for("folder", &folder_keys)
+                    .await
+            }
+        },
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations("system", crate::auth::WORKSPACE_SYSTEM),
+    )?;
+    let all_relations: Vec<crate::auth::AccessRelation> = doc_relations
+        .into_iter()
+        .chain(folder_relations)
+        .chain(system_relations)
+        .collect();
+    let mut shared_relations: Vec<&crate::auth::AccessRelation> = Vec::new();
+    let mut by_user: HashMap<crate::ports::repository::UserId, Vec<&crate::auth::AccessRelation>> =
+        HashMap::new();
+    for relation in &all_relations {
+        if relation.subject_id.is_inherit() || relation.subject_id.is_group() {
+            shared_relations.push(relation);
+        } else if let Some(uid) = relation.subject_id.user_id() {
+            by_user.entry(uid).or_default().push(relation);
+        }
+    }
+    let mut group_can_read: HashMap<Vec<String>, bool> = HashMap::new();
+    let mut readable = HashSet::with_capacity(users.len());
+    for user in users {
+        let user_principal = Principal::authenticated(user.groups.clone());
+        let can_read = if let Some(direct_rels) = by_user.get(&user.id) {
+            let mut user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            user_relations.extend(direct_rels.iter().copied().cloned());
+            let control =
+                AccessControl::for_principal(user_principal, user_relations, chain.clone());
+            control.document_access(&meta).can_read()
+        } else if let Some(&cached) = group_can_read.get(user_principal.groups()) {
+            cached
+        } else {
+            let groups_key = user_principal.groups().to_vec();
+            let user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            let control =
+                AccessControl::for_principal(user_principal, user_relations, chain.clone());
+            let allowed = control.document_access(&meta).can_read();
+            group_can_read.insert(groups_key, allowed);
+            allowed
+        };
+        if can_read {
+            readable.insert(user.id);
+        }
+    }
+    Ok(readable)
+}
+
+#[tracing::instrument(
     name = "access.document_writers",
     skip_all,
     fields(document_id = %document_id)

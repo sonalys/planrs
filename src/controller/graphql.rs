@@ -902,6 +902,7 @@ impl GraphqlQuery {
                 GraphqlErrorCode::Forbidden,
             ));
         };
+        super::notifications::drain_pending_notifications(&context.state).await;
         let mut cursor = match before.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 Some(planrs_api::parse_notification_page_cursor(raw).map_err(graphql_message)?)

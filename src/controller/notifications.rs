@@ -1,17 +1,157 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
-use super::access::{AccessPrincipal, document_access_by_id};
+use super::access::filter_readable_users_for_document;
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
 use crate::{
     crdt::DetectedDocumentNotification,
     ports::repository::{
-        ClaimedTrigger, DocumentId, NewUserNotification, NotificationAction, NotificationKind,
-        SubjectId, User, UserId,
+        ClaimedTrigger, DocumentId, DocumentSummary, NewUserNotification, NotificationAction,
+        NotificationKind, UserId, UserSummary,
     },
 };
 
-fn display_name_for_user(user: &User) -> String {
+const MAX_CONCURRENT_NOTIFICATION_DISPATCHES: usize = 8;
+const MAX_PENDING_NOTIFICATION_DISPATCHES: usize = 1024;
+const PENDING_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+static TOTAL_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+struct NotificationTracker {
+    in_flight: AtomicUsize,
+    semaphore: Arc<tokio::sync::Semaphore>,
+    drained: tokio::sync::Notify,
+}
+
+impl NotificationTracker {
+    fn new() -> Self {
+        Self {
+            in_flight: AtomicUsize::new(0),
+            semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_NOTIFICATION_DISPATCHES,
+            )),
+            drained: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+fn trackers() -> &'static Mutex<HashMap<usize, Arc<NotificationTracker>>> {
+    static TRACKERS: OnceLock<Mutex<HashMap<usize, Arc<NotificationTracker>>>> = OnceLock::new();
+    TRACKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn state_key(state: &AppState) -> usize {
+    Arc::as_ptr(&state.dependencies.user_repository).cast::<()>() as usize
+}
+
+struct InFlightGuard {
+    key: usize,
+    tracker: Arc<NotificationTracker>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        TOTAL_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        if self.tracker.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.tracker.drained.notify_waiters();
+            let mut map = trackers().lock().unwrap_or_else(PoisonError::into_inner);
+            if map.get(&self.key).is_some_and(|existing| {
+                Arc::ptr_eq(existing, &self.tracker)
+                    && existing.in_flight.load(Ordering::Acquire) == 0
+            }) {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+pub(crate) fn spawn_document_notifications(
+    state: Arc<AppState>,
+    document_id: DocumentId,
+    actor_id: UserId,
+    detected: Vec<DetectedDocumentNotification>,
+) {
+    if detected.is_empty() {
+        return;
+    }
+    let key = state_key(&state);
+    let tracker = {
+        let mut map = trackers().lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(NotificationTracker::new())),
+        )
+    };
+    let reserved = tracker
+        .in_flight
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            (current < MAX_PENDING_NOTIFICATION_DISPATCHES).then_some(current + 1)
+        })
+        .is_ok();
+    if !reserved {
+        tracing::warn!(
+            document_id = %document_id,
+            "Dropped document notification dispatch due to pending queue limit"
+        );
+        return;
+    }
+    TOTAL_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+    let guard = InFlightGuard {
+        key,
+        tracker: Arc::clone(&tracker),
+    };
+    tokio::spawn(async move {
+        let _guard = guard;
+        let Ok(_permit) = tracker.semaphore.clone().acquire_owned().await else {
+            return;
+        };
+        dispatch_document_notifications(&state, document_id, actor_id, &detected).await;
+    });
+}
+
+pub(super) async fn drain_pending_notifications(state: &AppState) {
+    if TOTAL_IN_FLIGHT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let key = state_key(state);
+    let tracker = {
+        let map = trackers().lock().unwrap_or_else(PoisonError::into_inner);
+        map.get(&key).cloned()
+    };
+    let Some(tracker) = tracker else {
+        return;
+    };
+    let deadline = tokio::time::Instant::now() + PENDING_DRAIN_TIMEOUT;
+    loop {
+        if tracker.in_flight.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let notified = tracker.drained.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if tracker.in_flight.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return;
+        };
+        if remaining.is_zero() {
+            return;
+        }
+        if tokio::time::timeout(remaining, notified).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn display_name_for_summary(user: &UserSummary) -> String {
     let first = user.profile.first_name.as_deref().unwrap_or("").trim();
     let last = user.profile.last_name.as_deref().unwrap_or("").trim();
     let full = format!("{first} {last}").trim().to_string();
@@ -22,24 +162,16 @@ fn display_name_for_user(user: &User) -> String {
     }
 }
 
-async fn document_title(state: &AppState, document_id: DocumentId) -> String {
-    match state
-        .dependencies
-        .document_repository
-        .get_document_summary(document_id)
-        .await
-    {
-        Ok(Some(summary)) => summary
-            .properties
-            .get("title")
-            .or_else(|| summary.properties.get("name"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .unwrap_or("Untitled")
-            .to_string(),
-        _ => "Untitled".to_string(),
-    }
+fn document_title_from_summary(summary: &DocumentSummary) -> String {
+    summary
+        .properties
+        .get("title")
+        .or_else(|| summary.properties.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Untitled")
+        .to_string()
 }
 
 async fn resolve_mention_placeholders(
@@ -83,34 +215,70 @@ async fn resolve_mention_placeholders(
     out
 }
 
+async fn load_user_summaries(
+    state: &AppState,
+    needed_ids: &[UserId],
+) -> HashMap<UserId, UserSummary> {
+    let mut unique = Vec::with_capacity(needed_ids.len());
+    let mut seen = HashSet::with_capacity(needed_ids.len());
+    for &id in needed_ids {
+        if seen.insert(id) {
+            unique.push(id);
+        }
+    }
+    if unique.is_empty() {
+        return HashMap::new();
+    }
+    if unique.len() > 2 {
+        return state
+            .dependencies
+            .user_repository
+            .list_users()
+            .await
+            .map(|users| users.into_iter().map(|user| (user.id, user)).collect())
+            .unwrap_or_default();
+    }
+    let mut map = HashMap::with_capacity(unique.len());
+    for id in unique {
+        if let Ok(Some(user)) = state.dependencies.user_repository.get_user_by_id(id).await {
+            map.insert(user.id, user.summary());
+        }
+    }
+    map
+}
+
 async fn filter_readable_recipients(
     state: &AppState,
     document_id: DocumentId,
     candidate_ids: impl IntoIterator<Item = UserId>,
 ) -> HashSet<UserId> {
-    let mut readable = HashSet::new();
-    let mut checked = HashSet::new();
+    let mut unique_ids = Vec::new();
+    let mut seen = HashSet::new();
     for recipient_id in candidate_ids {
-        if !checked.insert(recipient_id) {
-            continue;
-        }
-        let Ok(Some(user)) = state
-            .dependencies
-            .user_repository
-            .get_user_by_id(recipient_id)
-            .await
-        else {
-            continue;
-        };
-        let principal =
-            AccessPrincipal::authenticated(SubjectId::user(user.id), user.groups.clone());
-        if let Ok(Some(access)) = document_access_by_id(state, &principal, document_id).await
-            && access.can_read()
-        {
-            readable.insert(recipient_id);
+        if seen.insert(recipient_id) {
+            unique_ids.push(recipient_id);
         }
     }
-    readable
+    if unique_ids.is_empty() {
+        return HashSet::new();
+    }
+    let (summary, users_by_id) = tokio::join!(
+        state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id),
+        load_user_summaries(state, &unique_ids),
+    );
+    let Ok(Some(summary)) = summary else {
+        return HashSet::new();
+    };
+    let candidate_users: Vec<UserSummary> = unique_ids
+        .into_iter()
+        .filter_map(|id| users_by_id.get(&id).cloned())
+        .collect();
+    filter_readable_users_for_document(state, &summary, &candidate_users)
+        .await
+        .unwrap_or_default()
 }
 
 async fn persist_and_broadcast(state: &AppState, entries: &[NewUserNotification]) {
@@ -162,6 +330,11 @@ fn per_user_mention_dedup_key(raw_dedup_key: &str, raw_recipient: &str, uid: Use
     )
 }
 
+#[tracing::instrument(
+    name = "notifications.dispatch_document",
+    skip_all,
+    fields(document_id = %document_id, actor_id = %actor_id, detected = detected.len())
+)]
 pub(crate) async fn dispatch_document_notifications(
     state: &AppState,
     document_id: DocumentId,
@@ -179,34 +352,62 @@ pub(crate) async fn dispatch_document_notifications(
         )
     });
     let mut group_members: HashMap<String, Vec<UserId>> = HashMap::new();
-    if has_group_mentions && let Ok(users) = state.dependencies.user_repository.list_users().await {
-        for user in users {
-            group_members
-                .entry(crate::auth::MEMBER_GROUP.to_string())
-                .or_default()
-                .push(user.id);
-            for group in user.groups {
-                let bucket = group_members.entry(group).or_default();
-                if !bucket.contains(&user.id) {
-                    bucket.push(user.id);
+    let (doc_summary, mut users_by_id) = if has_group_mentions {
+        let (summary_res, users_res) = tokio::join!(
+            state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id),
+            state.dependencies.user_repository.list_users(),
+        );
+        let Ok(Some(summary)) = summary_res else {
+            return;
+        };
+        let mut by_id = HashMap::new();
+        if let Ok(users) = users_res {
+            by_id.reserve(users.len());
+            for user in users {
+                group_members
+                    .entry(crate::auth::MEMBER_GROUP.to_string())
+                    .or_default()
+                    .push(user.id);
+                for group in &user.groups {
+                    let bucket = group_members.entry(group.clone()).or_default();
+                    if !bucket.contains(&user.id) {
+                        bucket.push(user.id);
+                    }
                 }
+                by_id.insert(user.id, user);
             }
         }
-    }
+        (summary, by_id)
+    } else {
+        let Ok(Some(summary)) = state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await
+        else {
+            return;
+        };
+        (summary, HashMap::new())
+    };
     let mut candidate_ids = Vec::new();
+    let mut seen_candidates = HashSet::new();
     for item in detected {
         match item {
             DetectedDocumentNotification::Mention { recipient_id, .. } => {
                 if let Some(group_name) = group_mention_name(recipient_id) {
                     if let Some(members) = group_members.get(resolve_group(group_name)) {
                         for &uid in members {
-                            if uid != actor_id {
+                            if uid != actor_id && seen_candidates.insert(uid) {
                                 candidate_ids.push(uid);
                             }
                         }
                     }
                 } else if let Ok(parsed) = UserId::parse(recipient_id)
                     && parsed != actor_id
+                    && seen_candidates.insert(parsed)
                 {
                     candidate_ids.push(parsed);
                 }
@@ -214,6 +415,7 @@ pub(crate) async fn dispatch_document_notifications(
             DetectedDocumentNotification::CommentReply { recipient_id, .. } => {
                 if let Ok(parsed) = UserId::parse(recipient_id)
                     && parsed != actor_id
+                    && seen_candidates.insert(parsed)
                 {
                     candidate_ids.push(parsed);
                 }
@@ -223,25 +425,43 @@ pub(crate) async fn dispatch_document_notifications(
     if candidate_ids.is_empty() {
         return;
     }
-    let readable = filter_readable_recipients(state, document_id, candidate_ids).await;
+    if !has_group_mentions {
+        let mut needed = Vec::with_capacity(candidate_ids.len() + 1);
+        needed.extend_from_slice(&candidate_ids);
+        needed.push(actor_id);
+        users_by_id = load_user_summaries(state, &needed).await;
+    }
+    let candidate_users: Vec<UserSummary> = candidate_ids
+        .iter()
+        .filter_map(|id| users_by_id.get(id).cloned())
+        .collect();
+    let readable = filter_readable_users_for_document(state, &doc_summary, &candidate_users)
+        .await
+        .unwrap_or_default();
     if readable.is_empty() {
         return;
     }
-    let actor_name = match state
-        .dependencies
-        .user_repository
-        .get_user_by_id(actor_id)
-        .await
-    {
-        Ok(Some(user)) => display_name_for_user(&user),
-        _ => "Someone".to_string(),
+    let actor_name = match users_by_id.get(&actor_id) {
+        Some(user) => display_name_for_summary(user),
+        None => match state
+            .dependencies
+            .user_repository
+            .get_user_by_id(actor_id)
+            .await
+        {
+            Ok(Some(user)) => display_name_for_summary(&user.summary()),
+            _ => "Someone".to_string(),
+        },
     };
-    let doc_title = document_title(state, document_id).await;
+    let doc_title = document_title_from_summary(&doc_summary);
     let doc_id_str = document_id.to_string();
     let mut entries = Vec::with_capacity(detected.len());
     let mut seen_dedup = HashSet::new();
     let mut replied_in_batch: HashSet<(UserId, String)> = HashSet::new();
-    let mut mention_cache = HashMap::new();
+    let mut mention_cache: HashMap<UserId, String> = users_by_id
+        .iter()
+        .map(|(&id, user)| (id, user.username.clone()))
+        .collect();
     for item in detected {
         if let DetectedDocumentNotification::CommentReply {
             recipient_id,
