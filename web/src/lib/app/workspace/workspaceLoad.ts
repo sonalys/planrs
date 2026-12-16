@@ -82,6 +82,34 @@ import {
 
 let danglingWorkspaceCleanupStarted = false
 
+function scheduleBackgroundBootTask(task: () => void, delayMs = 1_500): void {
+  const run = () => {
+    const scheduler = (
+      globalThis as {
+        scheduler?: {
+          postTask?: (
+            callback: () => void,
+            options?: { priority?: 'background' | 'user-visible' | 'user-blocking' },
+          ) => Promise<unknown>
+        }
+      }
+    ).scheduler
+    if (scheduler && typeof scheduler.postTask === 'function') {
+      void scheduler.postTask(task, { priority: 'background' }).catch(() => {})
+      return
+    }
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestIdleCallback === 'function'
+    ) {
+      window.requestIdleCallback(() => task(), { timeout: 3_000 })
+      return
+    }
+    setTimeout(task, 0)
+  }
+  setTimeout(run, delayMs)
+}
+
 export async function refreshWorkspace(): Promise<void> {
   await resolvePageTree(true)
 }
@@ -148,10 +176,12 @@ export async function loadWorkspace(): Promise<void> {
     await connectIndex(documentId(indexInfo.id))
     if (authState.session) void loadTrash()
     else clearTrashState()
-    void cleanupDanglingWorkspaceData()
-    void cleanupExcludedOfflinePages()
-    void warmOfflineCache()
-    if (authState.session) void warmUserBlobCatalog()
+    scheduleBackgroundBootTask(() => {
+      void cleanupDanglingWorkspaceData()
+      void cleanupExcludedOfflinePages()
+      void warmOfflineCache()
+      if (authState.session) void warmUserBlobCatalog()
+    })
   } catch (error) {
     if (error instanceof WorkspaceIndexMissingError) {
       workspaceIndexState.indexMissing = true

@@ -128,6 +128,7 @@
   import {
     discardOtherAccountChanges,
     endedSignInNotice,
+    isSignedOutMarked,
     requestSignOut,
     sessionState,
     signOutKeepingDeviceData,
@@ -430,12 +431,19 @@
   $effect(trackPagePropertyReferences)
   onMount(watchClipboardPaste)
   onMount(startApp)
+  const reserveShellDuringBoot = $derived(
+    authState.booting &&
+      !authState.setupRequired &&
+      authState.invitationCode === null &&
+      !isSignedOutMarked(),
+  )
 </script>
 
 <WindowEvents />
 <div
   class="app-shell"
-  class:auth-mode={authState.authMode}
+  class:auth-mode={authState.authMode && !reserveShellDuringBoot}
+  class:booting-shell={reserveShellDuringBoot}
   class:sidebar-resizing={layoutState.sidebarResizing}
   class:sidebar-open={layoutState.mobileSidebarOpen}
   class:toc-open={layoutState.tocAvailable && layoutState.tocOpen}

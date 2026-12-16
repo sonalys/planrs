@@ -196,6 +196,22 @@
   background: var(--shell-bg);
 }
 
+.app-shell.booting-shell .sidebar,
+.app-shell.booting-shell .sidebar-resizer,
+.app-shell.booting-shell .sidebar-backdrop,
+.app-shell.booting-shell .main-scrollbar-proxy,
+.app-shell.booting-shell .topbar {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.toc-toggle-slot {
+  display: inline-block;
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+
 .app-shell.sidebar-resizing {
   cursor: col-resize;
   user-select: none;

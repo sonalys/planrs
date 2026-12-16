@@ -229,20 +229,38 @@ export function persistOfflineAccess(
   const sessionGroups = authState.session
     ? sortGroups(authState.session.groups ?? [])
     : null
-  const snapshot: OfflineAccessSnapshot = {
+  const resolvedGroups = authState.session
+    ? sessionGroups && sessionGroups.length > 0
+      ? sessionGroups
+      : [MEMBER_GROUP]
+    : authState.publicMode
+      ? null
+      : [MEMBER_GROUP]
+  const existing = readJson<OfflineAccessSnapshot | null>('offlineAccess', null)
+  const payloadSignature = JSON.stringify({
     userId: subject,
-    groups: authState.session
-      ? sessionGroups && sessionGroups.length > 0
-        ? sessionGroups
-        : [MEMBER_GROUP]
-      : authState.publicMode
-        ? null
-        : [MEMBER_GROUP],
+    groups: resolvedGroups,
     relations,
     documents: metas,
-    savedAt: Date.now(),
+  })
+  const existingSignature = existing
+    ? JSON.stringify({
+        userId: existing.userId,
+        groups: existing.groups,
+        relations: existing.relations,
+        documents: existing.documents,
+      })
+    : ''
+  if (payloadSignature !== existingSignature) {
+    const snapshot: OfflineAccessSnapshot = {
+      userId: subject,
+      groups: resolvedGroups,
+      relations,
+      documents: metas,
+      savedAt: Date.now(),
+    }
+    cacheJson('offlineAccess', snapshot)
   }
-  cacheJson('offlineAccess', snapshot)
   offlineState.offlineAccessMetas = metas
 }
 

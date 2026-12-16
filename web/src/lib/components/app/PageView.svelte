@@ -142,6 +142,8 @@
     >
       <Icon name="list" />
     </button>
+  {:else}
+    <span class="toc-toggle-slot" aria-hidden="true"></span>
   {/if}
 {/snippet}
 
