@@ -470,4 +470,70 @@ describe('PageSections flow run', () => {
     })
     expect(document.querySelectorAll('.heading-level-menu')).toHaveLength(0)
   })
+  it('places the caret at the end of a heading when clicking the right side of a flow heading on first focus', async () => {
+    const { container } = render(PageSectionsHarness, {
+      sections: [heading, textB],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+    })
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('flow editor missing')
+      return element
+    })
+    const headingSection = editor.querySelector<HTMLElement>(
+      `[data-section-id="${heading.id}"]`,
+    )
+    const headingText = headingSection?.querySelector('h2')?.firstChild
+    const levelMenu = headingSection?.querySelector<HTMLElement>(
+      '.heading-level-menu',
+    )
+    if (!headingSection || !(headingText instanceof Text) || !levelMenu) {
+      throw new Error('heading elements missing')
+    }
+    expect(document.activeElement).not.toBe(editor)
+
+    const menuRect = levelMenu.getBoundingClientRect()
+    const clickX = menuRect.left + menuRect.width / 2
+    const clickY = menuRect.top + 4
+    levelMenu.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: clickX,
+        clientY: clickY,
+      }),
+    )
+    levelMenu.dispatchEvent(
+      new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: clickX,
+        clientY: clickY,
+      }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: clickX,
+        clientY: clickY,
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    const expectedEnd = editor.editor.view.posAtDOM(
+      headingText,
+      headingText.data.length,
+    )
+    expect(editor.editor.state.selection.from).toBe(expectedEnd)
+    expect(editor.editor.state.selection.to).toBe(expectedEnd)
+  })
 })

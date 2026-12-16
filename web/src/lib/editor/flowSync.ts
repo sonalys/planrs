@@ -583,6 +583,48 @@ export function adoptNativeSelection(view: EditorView): void {
   )
 }
 
+export function adoptFocusSelection(
+  view: EditorView,
+  pointerPlacing = false,
+): void {
+  if (view.isDestroyed || !view.editable) return
+  const domSelection = view.dom.ownerDocument.getSelection()
+  if (!domSelection || domSelection.rangeCount === 0) return
+  const { anchorNode, focusNode } = domSelection
+  if (!anchorNode || !focusNode) return
+  if (
+    !ownsDOMPosition(anchorNode, view.dom) ||
+    !ownsDOMPosition(focusNode, view.dom)
+  ) {
+    return
+  }
+  let selection: Selection
+  try {
+    const { doc } = view.state
+    selection = TextSelection.between(
+      doc.resolve(view.posAtDOM(anchorNode, domSelection.anchorOffset)),
+      doc.resolve(view.posAtDOM(focusNode, domSelection.focusOffset)),
+    )
+  } catch {
+    return
+  }
+  if (view.state.selection.eq(selection)) return
+  const input = (view as EditorView & { input?: { lastTouch?: number } }).input
+  const recentTouch =
+    typeof input?.lastTouch === 'number' && Date.now() - input.lastTouch < 500
+  if (
+    !pointerPlacing &&
+    !recentTouch &&
+    selection.empty &&
+    selection.eq(Selection.near(view.state.doc.resolve(0), 1))
+  ) {
+    return
+  }
+  view.dispatch(
+    view.state.tr.setSelection(selection).setMeta('addToHistory', false),
+  )
+}
+
 export function selectFlowCaretAtPoint(
   view: EditorView,
   event: MouseEvent,

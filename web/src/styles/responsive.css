@@ -122,7 +122,7 @@
 
   .topbar {
     gap: 8px;
-    padding: 0 12px;
+    padding: 0 8px;
   }
 
   .topbar-search-label,
@@ -132,8 +132,13 @@
 
   .topbar-search-trigger {
     justify-content: center;
+    inline-size: 28px;
+    block-size: 28px;
     min-inline-size: 28px;
+    min-block-size: 28px;
     padding: 0;
+    border: 0;
+    background: transparent;
   }
 
   .page {
@@ -152,6 +157,10 @@
     gap: 4px;
     padding: 0 max(6px, calc(var(--main-radius) / 2));
     border-bottom: 0;
+  }
+
+  .topbar-left {
+    gap: 2px;
   }
 
   .topbar-actions {
@@ -177,11 +186,6 @@
     height: 40px;
   }
 
-  .topbar .icon-button.mobile-sidebar-toggle {
-    width: 44px;
-    height: 44px;
-  }
-
   .sidebar-mobile-close {
     top: 4px;
     right: 4px;
@@ -198,6 +202,19 @@
     width: max(100%, 44px);
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
+  }
+}
+
+@media (max-width: 560px) and (pointer: coarse) {
+  .topbar {
+    padding: 0 4px;
+  }
+
+  .topbar-search-trigger {
+    inline-size: 40px;
+    block-size: 44px;
+    min-inline-size: 40px;
+    min-block-size: 44px;
   }
 }
 

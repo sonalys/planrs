@@ -1,6 +1,9 @@
+import { render } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import { clearThemePreview, setThemePreview } from '@/lib/app/core/theme.svelte'
+import Topbar from '@/lib/components/navigation/Topbar.svelte'
 import type { ThemeManifest } from '@/lib/models/theme/schema'
 import { bindMainScrollbarProxy } from './mainScrollbarSync'
 
@@ -245,6 +248,100 @@ describe('app shell', () => {
       })
     } finally {
       handle.destroy()
+    }
+  })
+  it('renders mobile topbar sidebar and search buttons borderless and aligned with page content', async () => {
+    await page.viewport(390, 844)
+    const shell = document.createElement('div')
+    shell.className = 'app-shell'
+    document.body.append(shell)
+    const tocSnippet = createRawSnippet(() => ({
+      render: () =>
+        '<button type="button" class="icon-button borderless toc-toggle" aria-label="Open contents"><svg viewBox="0 0 24 24" width="15" height="15"><path d="M8 6h13M8 12h13M8 18h13"/></svg></button>',
+    }))
+    const mounted = render(Topbar, {
+      target: shell,
+      props: {
+        mobileSidebarOpen: false,
+        breadcrumbItems: [
+          { id: 'ws', label: 'Workspace' },
+          { id: 'p1', label: 'Welcome to planrs' },
+        ],
+        onmobiletoggle: () => {},
+        onopenbreadcrumbpage: () => {},
+        onopensearch: () => {},
+        actions: tocSnippet,
+      },
+    })
+    const main = document.createElement('main')
+    main.className = 'main'
+    main.innerHTML =
+      '<div class="page-shell"><article class="page"><h2>Heading</h2></article></div>'
+    shell.append(main)
+    try {
+      const topbar = shell.querySelector<HTMLElement>('.topbar')
+      const menu = shell.querySelector<HTMLElement>('.mobile-sidebar-toggle')
+      const menuSvg = menu?.querySelector('svg')
+      const search = shell.querySelector<HTMLElement>('.topbar-search-trigger')
+      const searchLabel = shell.querySelector<HTMLElement>(
+        '.topbar-search-label',
+      )
+      const toc = shell.querySelector<HTMLElement>('.toc-toggle')
+      const heading = shell.querySelector<HTMLElement>('article.page h2')
+      if (
+        !topbar ||
+        !menu ||
+        !menuSvg ||
+        !search ||
+        !searchLabel ||
+        !toc ||
+        !heading
+      ) {
+        throw new Error('topbar elements missing')
+      }
+
+      const menuStyle = getComputedStyle(menu)
+      const searchStyle = getComputedStyle(search)
+      expect(menuStyle.borderTopWidth).toBe('0px')
+      expect(menuStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      expect(searchStyle.borderTopWidth).toBe('0px')
+      expect(searchStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      expect(getComputedStyle(searchLabel).display).toBe('none')
+
+      const barRect = topbar.getBoundingClientRect()
+      const menuRect = menu.getBoundingClientRect()
+      const menuSvgRect = menuSvg.getBoundingClientRect()
+      const searchRect = search.getBoundingClientRect()
+      const tocRect = toc.getBoundingClientRect()
+      const headingRect = heading.getBoundingClientRect()
+
+      expect(menuRect.width).toBeCloseTo(tocRect.width, 0)
+      expect(menuRect.height).toBeCloseTo(tocRect.height, 0)
+      expect(searchRect.width).toBeCloseTo(tocRect.width, 0)
+      expect(searchRect.height).toBeCloseTo(tocRect.height, 0)
+
+      const menuCenterY = (menuRect.top + menuRect.bottom) / 2
+      const searchCenterY = (searchRect.top + searchRect.bottom) / 2
+      const tocCenterY = (tocRect.top + tocRect.bottom) / 2
+      expect(menuCenterY).toBeCloseTo(tocCenterY, 0)
+      expect(searchCenterY).toBeCloseTo(tocCenterY, 0)
+
+      expect(menuRect.left - barRect.left).toBeCloseTo(
+        barRect.right - tocRect.right,
+        0,
+      )
+      expect(Math.abs(menuSvgRect.left - headingRect.left)).toBeLessThanOrEqual(
+        2.5,
+      )
+
+      await page.viewport(1280, 800)
+      await vi.waitFor(() => {
+        expect(getComputedStyle(menu).display).toBe('none')
+        expect(getComputedStyle(search).borderTopWidth).toBe('1px')
+        expect(getComputedStyle(searchLabel).display).not.toBe('none')
+      })
+    } finally {
+      mounted.unmount()
     }
   })
 })

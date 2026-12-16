@@ -47,8 +47,10 @@ describe('Topbar', () => {
 
   it('toggles the mobile sidebar', async () => {
     const handlers = setup()
+    const button = screen.getByRole('button', { name: 'Open sidebar' })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }))
+    expect(button).toHaveClass('borderless')
+    await fireEvent.click(button)
 
     expect(handlers.onmobiletoggle).toHaveBeenCalledOnce()
   })
