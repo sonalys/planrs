@@ -431,6 +431,7 @@ function setColorSchemeMeta(content: 'light' | 'dark' | null): void {
 
 describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () => {
   beforeEach(() => {
+    localStorage.clear()
     mapMocks.maps.length = 0
     mapMocks.markers.length = 0
     mapMocks.throwOnConstruct = false
@@ -439,6 +440,7 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
   afterEach(() => {
     cleanup()
+    localStorage.clear()
     setColorSchemeMeta(null)
   })
   it('renders framelessly without a card top bar, fits bounds to all pins, and switches light/dark OpenFreeMap styles', async () => {
@@ -1642,5 +1644,90 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     expect(readerCardSvg.getAttribute('width')).toBe('16')
     expect(readerCardSvg.getAttribute('height')).toBe('16')
+  })
+
+  it('omits the floating empty-pin banner and remembers the last local viewport when a map has no pins', async () => {
+    const first = render(MapBlock, {
+      props: {
+        sectionId: 'map-empty-a',
+        objects: [],
+        canWrite: true,
+        networkOnline: true,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    expect(first.container.querySelector('.map-hint')).toBeNull()
+    expect(first.container.textContent).not.toContain('Pick the Pin tool')
+
+    const mapA = must(mapMocks.maps[0], 'first empty map')
+    mapA.emit('dragstart')
+    mapA.center = { lat: 52.3702, lng: 4.8952 }
+    mapA.zoom = 11.5
+    mapA.emit('moveend')
+
+    first.unmount()
+    mapMocks.maps.length = 0
+
+    const reopenedA = render(MapBlock, {
+      props: {
+        sectionId: 'map-empty-a',
+        objects: [],
+        canWrite: false,
+        networkOnline: true,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    expect(reopenedA.container.querySelector('.map-hint')).toBeNull()
+    const restoredA = must(mapMocks.maps[0], 'reopened empty map A')
+    expect(restoredA.center).toEqual({ lat: 52.3702, lng: 4.8952 })
+    expect(restoredA.zoom).toBe(11.5)
+    reopenedA.unmount()
+    mapMocks.maps.length = 0
+
+    const emptyB = render(MapBlock, {
+      props: {
+        sectionId: 'map-empty-b',
+        objects: [],
+        canWrite: true,
+        networkOnline: true,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    const mapB = must(mapMocks.maps[0], 'new empty map B')
+    expect(mapB.center).toEqual({ lat: 52.3702, lng: 4.8952 })
+    expect(mapB.zoom).toBe(11.5)
+
+    mapB.emit('dragstart')
+    mapB.center = { lat: 35.6762, lng: 139.6503 }
+    mapB.zoom = 9.25
+    mapB.emit('moveend')
+    emptyB.unmount()
+    mapMocks.maps.length = 0
+
+    const reopenedAAgain = render(MapBlock, {
+      props: {
+        sectionId: 'map-empty-a',
+        objects: [],
+        canWrite: true,
+        networkOnline: true,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    expect(mapMocks.maps[0]?.center).toEqual({ lat: 52.3702, lng: 4.8952 })
+    expect(mapMocks.maps[0]?.zoom).toBe(11.5)
+    reopenedAAgain.unmount()
+    mapMocks.maps.length = 0
+
+    const pinned = render(MapBlock, {
+      props: {
+        sectionId: 'map-with-pins',
+        objects: [PIN_AMS, PIN_RTM],
+        canWrite: true,
+        networkOnline: true,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    expect(mapMocks.maps[0]?.fitBounds).toHaveBeenCalled()
+    pinned.unmount()
   })
 })
