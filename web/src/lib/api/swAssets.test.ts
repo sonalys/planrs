@@ -681,6 +681,35 @@ describe('public/sw.js lifecycle and cache pruning', () => {
       dedup_key: 'recurring:doc-1:Task due: Water plants:count:1@1000',
     })
 
+    await clickSw.dispatch('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        title: 'Task due: Water plants',
+        body: 'Water plants is due.',
+        tag: 'recurring:doc-1:Task due: Water plants:count:2@2000',
+        data: {
+          id: null,
+          tag: 'recurring:doc-1:Task due: Water plants:count:2@2000',
+          kind: 'recurring_task_due',
+          document_id: 'doc-1',
+          block_id: 'task-1',
+          created_at: '2026-12-16T10:00:00.000Z',
+          url: '/#/p/doc-1/b/task-1',
+        },
+      },
+    })
+    expect(readCalls).toHaveLength(2)
+    expect(JSON.parse(readCalls[1].body)).toEqual({
+      id: null,
+      dedup_key: 'recurring:doc-1:Task due: Water plants:count:2@2000',
+      kind: 'recurring_task_due',
+      title: 'Task due: Water plants',
+      body: 'Water plants is due.',
+      document_id: 'doc-1',
+      block_id: 'task-1',
+      created_at: '2026-12-16T10:00:00.000Z',
+    })
+
     const focusedSw = bootServiceWorker({
       version: 'v5',
       activeWorker: true,

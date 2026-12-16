@@ -1857,3 +1857,282 @@ async fn web_push_test_endpoint_delivers_prunes_gone_and_reports_rejections() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn push_read_persists_untracked_due_recurring_notification_and_syncs_across_devices() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (bob_id, _bob_token) = server.session("bob", "member").await;
+
+    let doc = server
+        .document(json!({ "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::group("member"),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    let private_doc = server
+        .document(json!({ "title": "Secret", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &private_doc.id.to_string(),
+            "owner",
+        )
+        .await;
+
+    let mut crdt = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let initial_sv = crdt.state_vector();
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let task_id = "0190a000-0000-7000-8000-000000000991";
+    crdt.add_blocks(&[
+        crate::crdt::NewBlock {
+            block: json!({ "id": "rec-untracked-1", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": task_id,
+                "type": "recurring_task",
+                "title": "Water plants",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-untracked-1".to_string()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&initial_sv))
+        .await
+        .unwrap();
+
+    let mut device_a = server.connect(&alice_token).await;
+    consume_initial_access(&mut device_a).await;
+    let mut device_b = server.connect(&alice_token).await;
+    consume_initial_access(&mut device_b).await;
+
+    let app = app_with_state(server.state.clone());
+    let verify_body = json!({
+        "candidates": [
+            { "document_id": doc.id.to_string(), "task_id": task_id }
+        ]
+    })
+    .to_string();
+    let due_before = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(verify_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let due_before_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(due_before.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(due_before_json["results"][0]["due"], json!(true));
+    let recurring_dedup = due_before_json["results"][0]["dedup_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let recurring_title = due_before_json["results"][0]["title"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let recurring_body = due_before_json["results"][0]["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let forbidden_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/read")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "id": null,
+                    "dedup_key": "recurring:forbidden:Task due: Secret:count:1@1000",
+                    "kind": "recurring_task_due",
+                    "title": "Task due: Secret",
+                    "body": "Secret is due.",
+                    "document_id": private_doc.id.to_string(),
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(forbidden_res.status(), StatusCode::NO_CONTENT);
+    assert!(
+        server
+            .state
+            .dependencies
+            .user_repository
+            .list_user_notifications(alice_id, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let push_read = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/read")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "id": null,
+                    "dedup_key": recurring_dedup,
+                    "kind": "recurring_task_due",
+                    "title": recurring_title,
+                    "body": recurring_body,
+                    "document_id": doc.id.to_string(),
+                    "block_id": task_id,
+                    "created_at": created_at,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(push_read.status(), StatusCode::NO_CONTENT);
+
+    let rec_read_a = next_text_of_type(&mut device_a, "notifications_changed").await;
+    let rec_read_b = next_text_of_type(&mut device_b, "notifications_changed").await;
+    assert_eq!(
+        rec_read_a["notification"]["dedup_key"],
+        json!(recurring_dedup)
+    );
+    assert!(rec_read_a["notification"]["read_at"].is_string());
+    assert_eq!(
+        rec_read_b["notification"]["dedup_key"],
+        json!(recurring_dedup)
+    );
+    assert!(rec_read_b["notification"]["read_at"].is_string());
+
+    let listed = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        "query { myNotifications(limit: 30) { items { id kind dedupKey readAt } } }".to_string(),
+    )
+    .await;
+    let items = listed["data"]["myNotifications"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["dedupKey"], json!(recurring_dedup));
+    assert!(items[0]["readAt"].is_string());
+
+    let due_after = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(verify_body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let due_after_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(due_after.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(due_after_json["results"][0]["due"], json!(false));
+
+    crate::controller::notifications::dispatch_document_notifications(
+        &server.state,
+        doc.id,
+        bob_id,
+        &[crate::crdt::DetectedDocumentNotification::Mention {
+            recipient_id: alice_id.to_string(),
+            block_id: Some("0190a000-0000-7000-8000-000000000992".to_string()),
+            property: None,
+            excerpt: "HTTP GraphQL read check".to_string(),
+            dedup_key: "mention:http-gql-read-1".to_string(),
+        }],
+    )
+    .await;
+    let mention_a = next_text_of_type(&mut device_a, "notifications_changed").await;
+    let _mention_b = next_text_of_type(&mut device_b, "notifications_changed").await;
+    let mention_id = mention_a["notification"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let gql_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "query": "mutation MarkMyNotificationRead($id: String!) { markMyNotificationRead(id: $id) { id kind title body actorId documentId actionJson dedupKey createdAt readAt } }",
+                    "variables": { "id": mention_id },
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gql_res.status(), StatusCode::OK);
+    let gql_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(gql_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(
+        gql_json["errors"].as_array().is_none_or(Vec::is_empty),
+        "unexpected errors: {gql_json}"
+    );
+    assert_eq!(
+        gql_json["data"]["markMyNotificationRead"]["id"],
+        json!(mention_id)
+    );
+    assert!(gql_json["data"]["markMyNotificationRead"]["readAt"].is_string());
+
+    let mention_read_a = next_text_of_type(&mut device_a, "notifications_changed").await;
+    let mention_read_b = next_text_of_type(&mut device_b, "notifications_changed").await;
+    assert_eq!(mention_read_a["notification"]["id"], json!(mention_id));
+    assert!(mention_read_a["notification"]["read_at"].is_string());
+    assert_eq!(mention_read_b["notification"]["id"], json!(mention_id));
+    assert!(mention_read_b["notification"]["read_at"].is_string());
+}

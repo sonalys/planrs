@@ -593,24 +593,65 @@ self.addEventListener('push', (event) => {
   )
 })
 
-async function recordPendingNotificationRead(id, dedupKey) {
+function extractNotificationReadFallback(notification) {
+  const data = notification?.data && typeof notification.data === 'object' ? notification.data : null
+  const readStr = (value) =>
+    typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+  const kind = readStr(data?.kind)
+  const title = readStr(notification?.title)
+  const body = readStr(notification?.body)
+  const documentId = readStr(data?.document_id)
+  const blockId = readStr(data?.block_id)
+  const createdAt = readStr(data?.created_at)
+  if (!kind && !title && !body && !documentId && !blockId && !createdAt) {
+    return null
+  }
+  return {
+    ...(kind ? { kind } : {}),
+    ...(title ? { title } : {}),
+    ...(body ? { body } : {}),
+    ...(documentId ? { documentId } : {}),
+    ...(blockId ? { blockId } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  }
+}
+
+async function recordPendingNotificationRead(id, dedupKey, meta) {
   if (!id && !dedupKey) return
   const existing = await readPushMeta(PENDING_READS_KEY)
   const list = Array.isArray(existing) ? existing.slice(0, 99) : []
-  const duplicate = list.some(
+  const entryIndex = list.findIndex(
     (entry) =>
       entry &&
       (entry.id ?? null) === (id ?? null) &&
       (entry.dedupKey ?? null) === (dedupKey ?? null),
   )
-  if (!duplicate) {
-    list.push({ id: id ?? null, dedupKey: dedupKey ?? null })
+  const nextEntry = {
+    id: id ?? null,
+    dedupKey: dedupKey ?? null,
+    ...(meta ?? {}),
+  }
+  if (entryIndex === -1) {
+    list.push(nextEntry)
+    await writePushMeta(PENDING_READS_KEY, list)
+  } else if (meta) {
+    list[entryIndex] = { ...list[entryIndex], ...nextEntry }
     await writePushMeta(PENDING_READS_KEY, list)
   }
 }
 
-async function markNotificationReadOnServer(id, dedupKey) {
+async function markNotificationReadOnServer(id, dedupKey, meta) {
   if (!id && !dedupKey) return false
+  const payload = {
+    id: id ?? null,
+    dedup_key: dedupKey ?? null,
+  }
+  if (meta?.kind) payload.kind = meta.kind
+  if (meta?.title) payload.title = meta.title
+  if (meta?.body) payload.body = meta.body
+  if (meta?.documentId) payload.document_id = meta.documentId
+  if (meta?.blockId) payload.block_id = meta.blockId
+  if (meta?.createdAt) payload.created_at = meta.createdAt
   try {
     const response = await fetchWithTimeout(
       MARK_READ_URL,
@@ -618,10 +659,7 @@ async function markNotificationReadOnServer(id, dedupKey) {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: id ?? null,
-          dedup_key: dedupKey ?? null,
-        }),
+        body: JSON.stringify(payload),
       },
       VERIFY_TIMEOUT_MS,
     )
@@ -647,12 +685,18 @@ self.addEventListener('notificationclick', (event) => {
           event.notification.tag.trim() !== ''
         ? event.notification.tag.trim()
         : null
+  const fallbackMeta = extractNotificationReadFallback(event.notification)
   event.waitUntil(
     (async () => {
-      await recordPendingNotificationRead(notificationId, notificationTag)
+      await recordPendingNotificationRead(
+        notificationId,
+        notificationTag,
+        fallbackMeta,
+      )
       const serverMark = markNotificationReadOnServer(
         notificationId,
         notificationTag,
+        fallbackMeta,
       )
       const navigate = (async () => {
         if (!self.clients || typeof self.clients.matchAll !== 'function') return
@@ -820,6 +864,11 @@ async function checkDueRecurringTasks(nowMs = Date.now()) {
             url: sanitizeNotificationUrl(verified.url ?? item.url),
             document_id: item.docId,
             block_id: item.taskId,
+            created_at: new Date(
+              typeof verified.next_due_at_ms === 'number'
+                ? verified.next_due_at_ms
+                : item.dueAtMs,
+            ).toISOString(),
           })
         }
         updatedItems.push({
@@ -868,6 +917,8 @@ async function checkDueRecurringTasks(nowMs = Date.now()) {
           document_id:
             typeof entry.document_id === 'string' ? entry.document_id : null,
           block_id: typeof entry.block_id === 'string' ? entry.block_id : null,
+          created_at:
+            typeof entry.created_at === 'string' ? entry.created_at : null,
         })
       }
     }
@@ -884,6 +935,7 @@ async function checkDueRecurringTasks(nowMs = Date.now()) {
         url: sanitizeNotificationUrl(item.url),
         document_id: item.docId,
         block_id: item.taskId,
+        created_at: new Date(item.dueAtMs).toISOString(),
       })
     }
   }
@@ -906,6 +958,7 @@ async function checkDueRecurringTasks(nowMs = Date.now()) {
           kind: item.kind,
           document_id: item.document_id,
           block_id: item.block_id,
+          created_at: item.created_at ?? null,
         },
       })
     }

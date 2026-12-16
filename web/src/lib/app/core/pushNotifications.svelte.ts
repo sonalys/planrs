@@ -1,6 +1,7 @@
 import {
   clearPushMetaDb,
   markTagNotified,
+  type PushReadFallbackMeta,
   readNotifiedTags,
   readRecurringSchedule,
   writeVapidPublicKey,
@@ -77,6 +78,7 @@ export interface MobileNotificationInput {
   kind?: string
   documentId?: string | null
   blockId?: string | null
+  createdAt?: string | null
 }
 
 class PushNotificationsState {
@@ -873,6 +875,7 @@ export async function verifyDueRecurringTasks(
 export async function markPushNotificationReadOnServer(
   id: string | null,
   dedupKey: string | null,
+  meta?: PushReadFallbackMeta | null,
 ): Promise<boolean> {
   if (!id && !dedupKey) return true
   const controller =
@@ -880,15 +883,22 @@ export async function markPushNotificationReadOnServer(
   const timer = controller
     ? setTimeout(() => controller.abort(), VERIFY_DUE_TIMEOUT_MS)
     : null
+  const payload: Record<string, string | null> = {
+    id: id ?? null,
+    dedup_key: dedupKey ?? null,
+  }
+  if (meta?.kind?.trim()) payload.kind = meta.kind.trim()
+  if (meta?.title?.trim()) payload.title = meta.title.trim()
+  if (meta?.body?.trim()) payload.body = meta.body.trim()
+  if (meta?.documentId?.trim()) payload.document_id = meta.documentId.trim()
+  if (meta?.blockId?.trim()) payload.block_id = meta.blockId.trim()
+  if (meta?.createdAt?.trim()) payload.created_at = meta.createdAt.trim()
   try {
     const response = await fetch('/api/push/read', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: id ?? null,
-        dedup_key: dedupKey ?? null,
-      }),
+      body: JSON.stringify(payload),
       signal: controller?.signal,
     })
     return response.ok
@@ -930,6 +940,7 @@ export async function showMobileNotification(
           kind: input.kind ?? 'automation',
           document_id: input.documentId ?? null,
           block_id: input.blockId ?? null,
+          created_at: input.createdAt ?? null,
         },
       })
     } else {
