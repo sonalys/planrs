@@ -1047,6 +1047,75 @@ describe('RichTextEditor', () => {
       outside.remove()
     }
   })
+  it('unregisters the compact bubble menu cleanly across repeated focus cycles without leaving duplicate toolbars', async () => {
+    const primary = render(RichTextEditor, {
+      value: '<p>Page body</p>',
+      ariaLabel: 'Page body',
+      onchange: vi.fn(),
+    })
+    const compact = render(RichTextEditor, {
+      value: '<p>Comment draft</p>',
+      ariaLabel: 'Comment draft',
+      compact: true,
+      singleLine: true,
+      onchange: vi.fn(),
+    })
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    document.body.appendChild(outside)
+    try {
+      const editor = await screen.findByRole('textbox', {
+        name: 'Comment draft',
+      })
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        await userEvent.click(editor)
+        editor.dispatchEvent(new Event('planrs-select-all', { bubbles: true }))
+        await waitFor(() => {
+          const visible = [
+            ...document.body.querySelectorAll<HTMLElement>(
+              ':scope > .rich-text-toolbar',
+            ),
+          ].filter((el) => el.style.visibility === 'visible')
+          expect(visible).toHaveLength(1)
+        })
+        outside.focus()
+        await waitFor(() => {
+          const visible = [
+            ...document.body.querySelectorAll<HTMLElement>(
+              ':scope > .rich-text-toolbar',
+            ),
+          ].filter((el) => el.style.visibility === 'visible')
+          expect(visible).toHaveLength(0)
+        })
+      }
+
+      await userEvent.click(editor)
+      editor.dispatchEvent(new Event('planrs-select-all', { bubbles: true }))
+      const bold = await waitFor(() => {
+        const visible = [
+          ...document.body.querySelectorAll<HTMLElement>(
+            ':scope > .rich-text-toolbar',
+          ),
+        ].filter((el) => el.style.visibility === 'visible')
+        expect(visible).toHaveLength(1)
+        const button = visible[0]?.querySelector<HTMLButtonElement>(
+          'button[aria-label="Bold"]',
+        )
+        if (!button) throw new Error('bold button missing')
+        return button
+      })
+      await userEvent.click(bold)
+      await waitFor(() => {
+        expect(editor.querySelector('strong')?.textContent).toBe(
+          'Comment draft',
+        )
+      })
+    } finally {
+      outside.remove()
+      compact.unmount()
+      primary.unmount()
+    }
+  })
   it('omits floating toolbar Undo and Redo controls while history is empty and shows them once editable history exists', async () => {
     const { editor } = await setup({ value: '<p>Hello world</p>' })
     const toolbar = document.querySelector<HTMLElement>('.rich-text-toolbar')

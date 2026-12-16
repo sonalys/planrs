@@ -1,9 +1,11 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
+import { initWasm } from '@/lib/api/wasm'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { CommentEntryState } from '@/lib/models/page/comments'
-import type { UserDirectoryEntry } from '@/lib/models/types'
+import type { PageSectionEntry, UserDirectoryEntry } from '@/lib/models/types'
+import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import CommentsBlock from './CommentsBlock.svelte'
 
 const ALICE_ID = userId('0190a000-0000-7000-8000-0000000000a1')
@@ -597,6 +599,203 @@ describe('CommentsBlock browser UX and #references', () => {
       expect(onNavigate).toHaveBeenCalledWith(-1, 'line')
     } finally {
       flowEditor.remove()
+    }
+  })
+
+  it('applies Bold from the floating toolbar after blurring and re-selecting the whole comment draft inside PageSections', async () => {
+    await initWasm()
+    const prevPaddingTop = document.body.style.paddingTop
+    document.body.style.paddingTop = '120px'
+
+    const framePoint = (x: number, y: number): { x: number; y: number } => {
+      const frame = window.frameElement?.getBoundingClientRect()
+      const scale =
+        frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+      return {
+        x: Math.round((frame?.left ?? 0) + x * scale),
+        y: Math.round((frame?.top ?? 0) + y * scale),
+      }
+    }
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const cdpClickAt = async (x: number, y: number) => {
+      const pt = framePoint(x, y)
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...pt,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        ...pt,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        ...pt,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      })
+    }
+    const drag = async (
+      from: { x: number; y: number },
+      to: { x: number; y: number },
+      steps: number,
+    ) => {
+      const p1 = framePoint(from.x, from.y)
+      const p2 = framePoint(to.x, to.y)
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...p1,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        ...p1,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      })
+      for (let i = 1; i <= steps; i += 1) {
+        await session.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: Math.round(p1.x + ((p2.x - p1.x) * i) / steps),
+          y: Math.round(p1.y + ((p2.y - p1.y) * i) / steps),
+          button: 'left',
+          buttons: 1,
+        })
+      }
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        ...p2,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      })
+    }
+
+    const visibleToolbars = () =>
+      [
+        ...document.body.querySelectorAll<HTMLElement>(
+          ':scope > .rich-text-toolbar',
+        ),
+      ].filter((el) => getComputedStyle(el).visibility !== 'hidden')
+
+    const clickVisibleBold = async (label: string) => {
+      const boldBtn = await waitFor(
+        () => {
+          const toolbars = visibleToolbars()
+          if (toolbars.length !== 1) {
+            throw new Error(
+              `[${label}] expected 1 visible toolbar, got ${toolbars.length}`,
+            )
+          }
+          const btn = toolbars[0]?.querySelector<HTMLButtonElement>(
+            'button[aria-label="Bold"]',
+          )
+          if (!btn) throw new Error(`[${label}] Bold button missing`)
+          return btn
+        },
+        { timeout: 2000 },
+      )
+      const rect = boldBtn.getBoundingClientRect()
+      await cdpClickAt(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    }
+
+    const sections: PageSectionEntry[] = [
+      { id: newSectionId(), type: 'text', value: '<p>Page intro</p>' },
+      { id: newSectionId(), type: 'comments', comments: {} },
+      { id: newSectionId(), type: 'text', value: '<p>Page outro</p>' },
+    ]
+    const view = render(PageSectionsHarness, {
+      props: {
+        sections,
+        newSectionAfterKey: null,
+        pageCanWrite: true,
+        commentsFor: () => [],
+        onAddComment: vi.fn(),
+        networkOnline: true,
+      },
+    })
+
+    const outsideBtn = document.createElement('button')
+    outsideBtn.type = 'button'
+    outsideBtn.textContent = 'Outside'
+    document.body.appendChild(outsideBtn)
+
+    try {
+      const composer = await waitFor(
+        () => {
+          const el = view.container.querySelector<HTMLElement>(
+            '.comments-composer .ProseMirror',
+          )
+          if (!el) throw new Error('composer missing')
+          return el
+        },
+        { timeout: 5000 },
+      )
+
+      const blurComposer = async () => {
+        await userEvent.click(outsideBtn)
+        window.getSelection()?.removeAllRanges()
+        await waitFor(() => expect(visibleToolbars()).toHaveLength(0))
+      }
+
+      await userEvent.click(composer)
+      await userEvent.keyboard('Hello bold world')
+      await waitFor(() =>
+        expect(composer.innerHTML).toBe('<p>Hello bold world</p>'),
+      )
+
+      await blurComposer()
+
+      await userEvent.click(composer)
+      await userEvent.keyboard('{Control>}a{/Control}')
+      await clickVisibleBold('ctrl-a')
+      await waitFor(() =>
+        expect(composer.querySelector('strong')?.textContent).toBe(
+          'Hello bold world',
+        ),
+      )
+
+      await blurComposer()
+
+      const paragraph = composer.querySelector('p')
+      const inputBox = composer.closest<HTMLElement>('.comments-rich-input')
+      if (!paragraph || !inputBox) throw new Error('comment draft box missing')
+      const textRange = document.createRange()
+      textRange.selectNodeContents(paragraph)
+      const textRect = textRange.getBoundingClientRect()
+      const boxRect = inputBox.getBoundingClientRect()
+
+      await drag(
+        { x: textRect.right + 10, y: textRect.top + textRect.height / 2 },
+        { x: boxRect.left - 10, y: textRect.top + textRect.height / 2 },
+        6,
+      )
+      await clickVisibleBold('rtl-pad')
+      await waitFor(() => expect(composer.querySelector('strong')).toBeNull())
+
+      await blurComposer()
+
+      const pRect = paragraph.getBoundingClientRect()
+      await drag(
+        { x: textRect.left + 2, y: textRect.top + textRect.height / 2 },
+        { x: pRect.right + 40, y: pRect.bottom + 80 },
+        1,
+      )
+      await clickVisibleBold('fast-ltr')
+      await waitFor(() =>
+        expect(composer.querySelector('strong')?.textContent).toBe(
+          'Hello bold world',
+        ),
+      )
+    } finally {
+      outsideBtn.remove()
+      view.unmount()
+      document.body.style.paddingTop = prevPaddingTop
     }
   })
 })

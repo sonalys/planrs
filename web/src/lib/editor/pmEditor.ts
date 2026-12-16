@@ -403,11 +403,18 @@ export class PmEditor {
     if (this.destroyed) return
     const targetKey =
       typeof key === 'string'
-        ? `${key}$`
+        ? null
         : (key as unknown as { key?: string }).key
+    const prefix = typeof key === 'string' ? `${key}$` : null
     const plugins = this.view.state.plugins.filter((plugin) => {
       const pluginKey = (plugin as unknown as { key?: string }).key
-      return pluginKey !== targetKey && pluginKey !== key
+      if (prefix !== null) {
+        return (
+          pluginKey !== key &&
+          !(typeof pluginKey === 'string' && pluginKey.startsWith(prefix))
+        )
+      }
+      return pluginKey !== targetKey
     })
     const next = this.view.state.reconfigure({ plugins })
     this.view.updateState(next)

@@ -1518,12 +1518,20 @@
         }
         if (!isLocked()) {
           const related = event?.relatedTarget;
-          if (related instanceof Node && ownsElement(related)) {
+          if (
+            related instanceof Node &&
+            (ownsElement(related) || Boolean(toolbarElement?.contains(related)))
+          ) {
             return;
           }
           queueMicrotask(() => {
             const active = document.activeElement;
-            if (active instanceof Node && ownsElement(active)) return;
+            if (
+              active instanceof Node &&
+              (ownsElement(active) || Boolean(toolbarElement?.contains(active)))
+            ) {
+              return;
+            }
             pickers.closeAllPickers();
           });
           bubbleMenu.scheduleToolbarRelease();

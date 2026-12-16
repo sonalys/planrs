@@ -1,4 +1,4 @@
-import type { EditorState } from '@tiptap/pm/state'
+import { type EditorState, PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { createBubbleMenuPlugin } from './pmBubbleMenu'
 import type { PmEditor } from './pmEditor'
@@ -14,7 +14,7 @@ import {
 } from './richTextBubbleMenus'
 import { selectionLineBounds } from './richTextSelection'
 
-const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
+const BUBBLE_MENU_KEY = new PluginKey('richTextBubbleMenu')
 
 export interface EditorBubbleMenuHost {
   getEditor: () => PmEditor | null
@@ -142,12 +142,13 @@ export function createEditorBubbleMenuController(
     const { state, view } = editor
     const positions = rangePositions(view, range)
     if (!positions) return
-    const selection = inlineTextSelection(
-      state.doc,
-      positions.from,
-      positions.to,
-    )
-    if (!selection) return
+    const selection =
+      inlineTextSelection(state.doc, positions.from, positions.to) ??
+      TextSelection.between(
+        state.doc.resolve(positions.from),
+        state.doc.resolve(positions.to),
+      )
+    if (selection.empty) return
     view.dispatch(state.tr.setSelection(selection))
   }
 
@@ -171,7 +172,12 @@ export function createEditorBubbleMenuController(
     if (crossEditorRange && editor) {
       if (crossEditorRange.toString().trim() === '') return false
       const positions = rangePositions(editor.view, crossEditorRange)
-      return positions !== null
+      if (!positions) return false
+      return (
+        editor.state.doc
+          .textBetween(positions.from, positions.to, ' ', '\ufffc')
+          .trim() !== ''
+      )
     }
     const selectedText = state.selection.empty
       ? ''
@@ -278,6 +284,7 @@ export function createEditorBubbleMenuController(
     const target = event.target as HTMLElement | null
     if (!target || typeof target.nodeType !== 'number') return
     if (!ownsDOMPosition(target, editor.view.dom)) return
+    outsidePointerDown = false
     bubblePointerDown = true
     bubbleShiftDown = event.shiftKey
     host.activateToolbarSync()
@@ -468,6 +475,7 @@ export function createEditorBubbleMenuController(
     )
     window.addEventListener('blur', handleBubbleWindowBlur)
     return () => {
+      outsidePointerDown = false
       bubblePluginAttached = false
       bubbleMenuVisible = false
       pendingBubbleShow = null
