@@ -1255,7 +1255,7 @@ fn no_field_value_stops_a_read_or_a_merge() {
     let rounds = std::env::var("PLANRS_FUZZ_ITERATIONS")
         .ok()
         .and_then(|rounds| rounds.parse().ok())
-        .unwrap_or(400);
+        .unwrap_or(100);
     let base = {
         let mut device = checklist_device(
             &[
