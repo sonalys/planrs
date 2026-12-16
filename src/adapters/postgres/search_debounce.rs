@@ -323,6 +323,7 @@ impl SearchChunkDebouncer {
         Ok(())
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub(super) async fn flush_all(self: &Arc<Self>, pool: &PgPool) -> RepositoryResult<()> {
         if self.state.load(Ordering::Acquire) == 0 {
             return Ok(());

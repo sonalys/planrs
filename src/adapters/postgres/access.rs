@@ -8,7 +8,10 @@ use std::{
 
 use sqlx::postgres::PgRow;
 
-use super::{PostgresRepository, column, rows::access_relation_from_row};
+use super::{
+    PostgresRepository, column, commit_transaction, rollback_transaction,
+    rows::access_relation_from_row,
+};
 use crate::ports::repository::{
     AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryError,
     RepositoryResult, SubjectId, UserId,
@@ -904,8 +907,7 @@ impl AccessRepository for PostgresRepository {
         .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to set the new owner"))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to commit owner transfer"))?;
         self.access_cache.note_local_access_change();
@@ -974,8 +976,7 @@ impl AccessRepository for PostgresRepository {
                 DeleteRelationOutcome::Deleted
             }
         };
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit access relation deletion",
@@ -1070,8 +1071,7 @@ impl AccessRepository for PostgresRepository {
             .iter()
             .any(|relation| relation == "owner")
         {
-            transaction
-                .rollback()
+            rollback_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to roll back protected owner relation update",
@@ -1169,8 +1169,7 @@ impl AccessRepository for PostgresRepository {
         };
 
         if upserted_count != expected_upserts {
-            transaction
-                .rollback()
+            rollback_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to roll back protected owner relation update",
@@ -1190,8 +1189,7 @@ impl AccessRepository for PostgresRepository {
             deleted_keys.push((subject_id, object_type, object_id));
         }
 
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit batched access relation changes",

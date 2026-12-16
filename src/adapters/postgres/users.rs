@@ -114,8 +114,8 @@ impl SessionCache {
 }
 
 use super::{
-    PostgresRepository, another_administrator_remains, column, ensure_admin_group_grant,
-    lock_administrators, refuse_last_administrator,
+    PostgresRepository, another_administrator_remains, column, commit_transaction,
+    ensure_admin_group_grant, lock_administrators, refuse_last_administrator, rollback_transaction,
     rows::{invitation_from_row, user_from_row, user_summary_from_row},
     user_write_error,
 };
@@ -266,8 +266,7 @@ impl UserRepository for PostgresRepository {
                 .await
                 .map_err(RepositoryError::storage(CONTEXT))?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         if name == ADMIN_GROUP {
@@ -303,8 +302,7 @@ impl UserRepository for PostgresRepository {
         insert_user(&mut transaction, user)
             .await
             .map_err(user_write_error(CONTEXT))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         if !user.groups.is_empty() {
@@ -429,8 +427,7 @@ impl UserRepository for PostgresRepository {
                 .map_err(user_write_error(CONTEXT))?;
             }
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         if updated > 0 {
@@ -479,8 +476,7 @@ impl UserRepository for PostgresRepository {
         .await
         .map(|result| result.rows_affected() > 0)
         .map_err(RepositoryError::storage(CONTEXT))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         if deleted {
@@ -570,8 +566,7 @@ impl UserRepository for PostgresRepository {
                 .await
                 .map_err(RepositoryError::storage(CONTEXT))?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         self.access_cache.note_local_access_change();
@@ -640,8 +635,7 @@ impl UserRepository for PostgresRepository {
             ));
         }
         insert_identity(&mut transaction, id, issuer, subject).await?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))
     }
@@ -663,8 +657,7 @@ impl UserRepository for PostgresRepository {
             .await
             .map_err(user_write_error(CONTEXT))?;
         insert_identity(&mut transaction, user.id, issuer, subject).await?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         if !user.groups.is_empty() {
@@ -740,8 +733,7 @@ impl UserRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         Ok(favorites.to_vec())
@@ -843,8 +835,7 @@ impl UserRepository for PostgresRepository {
         .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         Ok(preference.clone())
@@ -1100,8 +1091,7 @@ impl PostgresRepository {
                 "Failed to check onboarding status",
             ))?;
         if exists {
-            transaction
-                .rollback()
+            rollback_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage("Failed to roll back onboarding"))?;
             return Ok(false);
@@ -1112,8 +1102,7 @@ impl PostgresRepository {
         if let Some((issuer, subject)) = identity {
             insert_identity(&mut transaction, user.id, issuer, subject).await?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to commit onboarding"))?;
         if !user.groups.is_empty() {
@@ -1171,8 +1160,7 @@ impl InvitationRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let mut invitation = invitation_from_row(&row)?;
@@ -1308,8 +1296,7 @@ impl SessionRepository for PostgresRepository {
                 .rows_affected()
                 > 0;
         if !changed {
-            transaction
-                .rollback()
+            rollback_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(CONTEXT))?;
             return Ok(false);
@@ -1331,8 +1318,7 @@ impl SessionRepository for PostgresRepository {
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         self.session_cache.invalidate_user(user_id);

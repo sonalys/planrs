@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::{postgres::PgRow, types::Json};
 use uuid::Uuid;
 
-use super::{PostgresRepository, column};
+use super::{PostgresRepository, column, commit_transaction};
 use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     themes::{
@@ -301,7 +301,7 @@ impl ThemeRepository for PostgresRepository {
         .fetch_one(&mut *tx)
         .await
         .map_err(RepositoryError::storage("Failed to install theme"))?;
-        tx.commit()
+        commit_transaction(tx)
             .await
             .map_err(RepositoryError::storage("Failed to commit theme install"))?;
         installation_from_row(&row)
@@ -382,7 +382,7 @@ impl ThemeRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to update theme installation",
         ))?;
-        tx.commit()
+        commit_transaction(tx)
             .await
             .map_err(RepositoryError::storage("Failed to commit theme update"))?;
         Ok(Some(installation_from_row(&row)?))
@@ -431,7 +431,7 @@ impl ThemeRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to upgrade theme installation",
         ))?;
-        tx.commit()
+        commit_transaction(tx)
             .await
             .map_err(RepositoryError::storage("Failed to commit theme upgrade"))?;
         row.as_ref().map(installation_from_row).transpose()

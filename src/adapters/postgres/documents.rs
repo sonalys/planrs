@@ -23,7 +23,7 @@ use sqlx::{PgPool, QueryBuilder, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use super::{
-    PostgresRepository, allow_long_statements, column, document_insert_error,
+    PostgresRepository, allow_long_statements, column, commit_transaction, document_insert_error,
     rows::{
         RawStoredDocument, TailUpdate, client_owners_json, document_summary_from_row,
         every_minutes_from_row, optional_user_id_from_row, raw_stored_document,
@@ -2038,10 +2038,7 @@ impl DocumentStore for PgDocumentStore {
         } else {
             load_updates_after(&mut *transaction, id, column(&row, "snapshot_event_id")?).await?
         };
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
+        drop(transaction);
         let raw = raw_stored_document(&row, id, tail, self.pages_by_id)?;
         let stored = if raw.snapshot.len() >= BLOCKING_RESTORE_MIN_BYTES || !raw.tail.is_empty() {
             tokio::task::spawn_blocking(move || restore_stored_document(raw))
@@ -2108,10 +2105,7 @@ impl DocumentStore for PgDocumentStore {
                     .push(tail_update_from_row(row)?);
             }
         }
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
+        drop(transaction);
         let mut raws: Vec<RawStoredDocument> = Vec::with_capacity(rows.len());
         let mut total_bytes: usize = 0;
         let mut any_tail = false;
@@ -2301,8 +2295,7 @@ impl DocumentStore for PgDocumentStore {
                         .await?;
                     }
                 }
-                transaction
-                    .commit()
+                commit_transaction(transaction)
                     .await
                     .map_err(RepositoryError::storage(
                         "Failed to commit document update transaction",
@@ -2413,8 +2406,7 @@ impl DocumentStore for PgDocumentStore {
                     .await
                     .map_err(RepositoryError::storage(CONTEXT))?;
             }
-            transaction
-                .commit()
+            commit_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(CONTEXT))?;
             return Ok(WroteBack::Moved);
@@ -2532,8 +2524,7 @@ impl DocumentStore for PgDocumentStore {
         } else if let Some(chunks) = pending_guard.chunks() {
             SearchChunkDebouncer::flush_chunks_in_tx(&mut transaction, write.id, chunks).await?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         pending_guard.disarm();
@@ -2592,8 +2583,7 @@ impl DocumentRepository for PostgresRepository {
             )
             .await?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit document creation",
@@ -2820,8 +2810,7 @@ impl DocumentRepository for PostgresRepository {
             .await?;
         }
 
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit the document clone",
@@ -3091,10 +3080,7 @@ impl DocumentRepository for PostgresRepository {
                 .fetch_all(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage("Failed to query documents"))?;
-            transaction
-                .commit()
-                .await
-                .map_err(RepositoryError::storage("Failed to query documents"))?;
+            drop(transaction);
             rows
         } else {
             qb.build()
@@ -3318,10 +3304,7 @@ impl DocumentRepository for PostgresRepository {
             .fetch_all(&mut *transaction)
             .await
             .map_err(RepositoryError::storage("Failed to search documents"))?;
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage("Failed to search documents"))?;
+        drop(transaction);
 
         rows.into_iter()
             .map(|row| {
@@ -3694,8 +3677,7 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to purge expired snapshot histories",
         ))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit snapshot history purge",
@@ -3929,8 +3911,7 @@ impl DocumentRepository for PostgresRepository {
                 summary.updated_at,
             )
             .await?;
-            transaction
-                .commit()
+            commit_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to commit document property update",
@@ -3992,8 +3973,7 @@ impl DocumentRepository for PostgresRepository {
             }
             refresh_dependent_triggers_for_map(&mut transaction, &trashed_sources).await?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit document deletion",
@@ -4156,8 +4136,7 @@ impl DocumentRepository for PostgresRepository {
                 ))?;
             }
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit document restore",
@@ -4257,8 +4236,7 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to compact document updates",
         ))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit update compaction",
@@ -4297,8 +4275,7 @@ impl DocumentRepository for PostgresRepository {
         .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to purge trash"))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to commit trash purge"))?;
         self.discard_purged(&purged)
@@ -4504,8 +4481,7 @@ impl DocumentRepository for PostgresRepository {
         .await
         .map_err(RepositoryError::storage("Failed to lock candidate blob documents"))?;
         if candidates.is_empty() {
-            transaction
-                .commit()
+            commit_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to commit the blob document purge",
@@ -4567,8 +4543,7 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to remove gone referrers from blob documents",
         ))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit the blob document purge",
@@ -4659,8 +4634,7 @@ impl DocumentRepository for PostgresRepository {
         .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to claim due automations"))?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to claim due automations"))?;
         Ok(due)
@@ -4902,8 +4876,7 @@ impl DocumentRepository for PostgresRepository {
             });
         }
 
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit claimed triggers",
@@ -5370,8 +5343,7 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to update descendant folder property schema",
             ))?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit folder property schema update",

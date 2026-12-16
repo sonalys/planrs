@@ -13,6 +13,7 @@ mod themes;
 mod users;
 
 use std::{
+    future::Future,
     str::FromStr,
     sync::Arc,
     time::{Duration, Instant},
@@ -23,6 +24,7 @@ use sqlx::{
     migrate::Migrator,
     postgres::{PgConnectOptions, PgPoolOptions, PgRow},
 };
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use self::{
@@ -141,11 +143,29 @@ async fn ensure_admin_group_grant(
     .await
     .map(|_| ())
 }
+async fn run_uncancellable<F, T>(future: F, label: &'static str) -> Result<T, sqlx::Error>
+where
+    F: Future<Output = Result<T, sqlx::Error>> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::spawn(future.in_current_span())
+        .await
+        .map_err(|error| sqlx::Error::Protocol(format!("{label} task failed: {error}")))?
+}
+async fn commit_transaction(
+    transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
+    run_uncancellable(transaction.commit(), "Transaction commit").await
+}
+async fn rollback_transaction(
+    transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
+    run_uncancellable(transaction.rollback(), "Transaction rollback").await
+}
 async fn refuse_last_administrator<T>(
-    transaction: sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: sqlx::Transaction<'static, sqlx::Postgres>,
 ) -> RepositoryResult<T> {
-    transaction
-        .rollback()
+    rollback_transaction(transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to roll back a refused change",
@@ -403,8 +423,7 @@ impl PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to mark backfilled document search index",
             ))?;
-            transaction
-                .commit()
+            commit_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to commit document search backfill",
@@ -488,8 +507,7 @@ impl PostgresRepository {
                     documents::mark_triggers_indexed_in_tx(&mut transaction, *id, now).await?;
                 }
             }
-            transaction
-                .commit()
+            commit_transaction(transaction)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to commit document trigger backfill",

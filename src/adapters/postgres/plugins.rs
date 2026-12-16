@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::{Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
-use super::{PostgresRepository, column};
+use super::{PostgresRepository, column, commit_transaction};
 use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     plugins::{
@@ -347,8 +347,7 @@ impl PluginRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage("Failed to keep a plugin secret"))?;
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to install a plugin"))
     }
@@ -414,8 +413,7 @@ impl PluginRepository for PostgresRepository {
                 "Failed to load a plugin installation",
             ))?;
         let saved = installation_from_row(&row)?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to change a plugin installation",
@@ -490,8 +488,7 @@ impl PluginRepository for PostgresRepository {
                 "Failed to load a plugin installation",
             ))?;
         let saved = installation_from_row(&row)?;
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to upgrade a plugin installation",
@@ -920,8 +917,7 @@ impl PluginRepository for PostgresRepository {
         if !change.set.is_empty() && u64::try_from(used).unwrap_or(u64::MAX) > quota {
             return Err(RepositoryError::PluginStorageFull);
         }
-        transaction
-            .commit()
+        commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to write a plugin's store"))
     }
