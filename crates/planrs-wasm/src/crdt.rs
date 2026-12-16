@@ -258,6 +258,29 @@ impl WasmCrdtDocument {
         self.local_changes.properties.clear();
         Ok(())
     }
+
+    #[wasm_bindgen(js_name = hasBodyContent)]
+    #[must_use]
+    pub fn has_body_content(&self) -> bool {
+        crate::editor_bridge::has_body_content(self.document.yrs_doc())
+    }
+
+    #[wasm_bindgen(js_name = bodySectionContent)]
+    pub fn body_section_content(&self, section_id: &str) -> Result<String, JsValue> {
+        crate::editor_bridge::read_body_section_content_json(self.document.yrs_doc(), section_id)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = createEditorBridge)]
+    pub fn create_editor_bridge(
+        &self,
+        root_name: &str,
+    ) -> Result<crate::editor_bridge::wasm::WasmEditorBridge, JsValue> {
+        Ok(crate::editor_bridge::wasm::WasmEditorBridge::from_doc(
+            self.document.yrs_doc().clone(),
+            root_name,
+        ))
+    }
     #[wasm_bindgen(js_name = readsPropertiesById)]
     #[must_use]
     pub fn reads_properties_by_id(&self) -> bool {

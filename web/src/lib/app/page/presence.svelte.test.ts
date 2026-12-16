@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Awareness } from 'y-protocols/awareness'
+import { Awareness } from '@/lib/collab/collabAwareness'
 import * as Y from 'yjs'
 import {
   FLOW_POINTER_FIELD,

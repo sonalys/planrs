@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Awareness } from 'y-protocols/awareness'
+import { Awareness } from '@/lib/collab/collabAwareness'
 import * as Y from 'yjs'
 import {
   SELECTION_FIELD,

@@ -6,7 +6,7 @@ import {
   applyAwarenessUpdate,
   Awareness,
   encodeAwarenessUpdate,
-} from 'y-protocols/awareness'
+} from '@/lib/collab/collabAwareness'
 import * as Y from 'yjs'
 import {
   CANVAS_SELECTION_FIELD,

@@ -1,14 +1,14 @@
 import type { JSONContent } from '@tiptap/core'
-import * as Y from 'yjs'
 import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
-import { errorText, parseSnapshot, type WasmCrdtDocument } from '@/lib/api/wasm'
-import { shownBlocksInside } from '@/lib/collab/blocksInside'
-import { shownPageBlocks } from '@/lib/collab/pageBlocks'
-import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+import {
+  errorText,
+  parseSnapshot,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
-import { sectionContent } from '@/lib/editor/sectionContent'
+import { sectionContentFromCrdt } from '@/lib/editor/sectionContent'
 import { REF_DOC_ATTR, REF_NODE } from '@/lib/editor/storedNames'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import { parsePollConfig } from '@/lib/models/page/poll'
@@ -209,24 +209,24 @@ interface ModernSectionEntry {
   offlineUnavailable: boolean
 }
 
-function modernPageSectionsFromDoc(
-  yDoc: Y.Doc,
+function modernPageSectionsFromCrdt(
+  crdt: WasmCrdtDocument,
   fallbackBlocks: readonly PageSectionEntry[] = [],
   mode: PlainTextMode = 'preview',
 ): ModernSectionEntry[] {
   try {
-    const shown = shownPageBlocks(yDoc).flatMap((entry) => {
+    const snapshot = parseSnapshot(crdt)
+    const shown = (snapshot.blocks ?? []).flatMap((entry) => {
       const block = normalizePageBlock(entry)
       return block ? [block] : []
     })
     const blocks = shown.length > 0 ? shown : fallbackBlocks
     if (blocks.length === 0) return []
-    const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    const inside = shownBlocksInside(yDoc)
+    const inside = snapshot.inside ?? {}
     const result: ModernSectionEntry[] = []
     for (const block of blocks) {
       if (block.type === 'recurring') {
-        const tasks = inside.get(block.id) ?? []
+        const tasks = inside[block.id] ?? []
         for (const task of tasks) {
           if (task.type !== 'recurring_task') continue
           const title = typeof task.title === 'string' ? task.title.trim() : ''
@@ -241,7 +241,7 @@ function modernPageSectionsFromDoc(
         continue
       }
       if (block.type !== 'text' && block.type !== 'heading') continue
-      const content = sectionContent(body, block.id, blocks)
+      const content = sectionContentFromCrdt(crdt, block.id, blocks)
       if (!content) continue
       const extracted: PlainTextResult =
         content.kind === 'heading'
@@ -269,16 +269,16 @@ function modernPageSections(
   fallbackBlocks: readonly PageSectionEntry[] = [],
   mode: PlainTextMode = 'preview',
 ): Array<{ key: string; label: string; value: string }> {
-  const yDoc = new Y.Doc()
+  const crdt = new WasmCrdtDocument()
   try {
-    Y.applyUpdate(yDoc, state)
-    return modernPageSectionsFromDoc(yDoc, fallbackBlocks, mode).map(
+    crdt.mergeTrustedUpdate(state)
+    return modernPageSectionsFromCrdt(crdt, fallbackBlocks, mode).map(
       ({ key, label, value }) => ({ key, label, value }),
     )
   } catch {
     return []
   } finally {
-    yDoc.destroy()
+    if (typeof crdt.free === 'function') crdt.free()
   }
 }
 
@@ -322,26 +322,20 @@ let pollBlockReferences = $derived.by((): PageReference[] => {
   return refs
 })
 
-function readLegacySectionFromState(
-  id: DocumentId,
-  state: Uint8Array,
+function readLegacySectionFromCrdt(
+  crdt: WasmCrdtDocument,
   section: string,
 ): { found: boolean; raw?: unknown; unknownShaped?: boolean } {
   try {
-    const copy = loadedCopy(state, id)
-    try {
-      const snapshot = parseSnapshot(copy)
-      if (
-        Object.hasOwn(snapshot.sections, section) &&
-        snapshot.sections[section] !== undefined
-      ) {
-        return { found: true, raw: snapshot.sections[section] }
-      }
-      if (snapshot.shape && !Object.hasOwn(snapshot.shape.sections, section)) {
-        return { found: false, unknownShaped: true }
-      }
-    } finally {
-      if (typeof copy.free === 'function') copy.free()
+    const snapshot = parseSnapshot(crdt)
+    if (
+      Object.hasOwn(snapshot.sections, section) &&
+      snapshot.sections[section] !== undefined
+    ) {
+      return { found: true, raw: snapshot.sections[section] }
+    }
+    if (snapshot.shape && !Object.hasOwn(snapshot.shape.sections, section)) {
+      return { found: false, unknownShaped: true }
     }
   } catch {}
   return { found: false }
@@ -358,22 +352,24 @@ function readSectionFromState(
   unknownShaped?: boolean
   offlineUnavailable?: boolean
 } {
-  const yDoc = new Y.Doc()
   try {
-    Y.applyUpdate(yDoc, state)
-    const match = modernPageSectionsFromDoc(yDoc, [], 'stored').find(
-      (item) => item.key === section,
-    )
-    if (match) {
-      return match.offlineUnavailable
-        ? { found: true, offlineUnavailable: true }
-        : { found: true, plain: match.value }
+    const copy = loadedCopy(state, id)
+    try {
+      const match = modernPageSectionsFromCrdt(copy, [], 'stored').find(
+        (item) => item.key === section,
+      )
+      if (match) {
+        return match.offlineUnavailable
+          ? { found: true, offlineUnavailable: true }
+          : { found: true, plain: match.value }
+      }
+      return readLegacySectionFromCrdt(copy, section)
+    } finally {
+      if (typeof copy.free === 'function') copy.free()
     }
   } catch {
-  } finally {
-    yDoc.destroy()
+    return { found: false }
   }
-  return readLegacySectionFromState(id, state, section)
 }
 
 export async function resolveReferenceValue(
@@ -660,10 +656,11 @@ function ensureReferenceSubscription(
     tryUuid(reference.section) !== null
   ) {
     const targetSection = reference.section
-    let yDoc: Y.Doc | null = new Y.Doc()
+    let crdt: WasmCrdtDocument | null = new WasmCrdtDocument()
+    crdt.declarePage(reference.id)
     const syncBodySection = () => {
-      if (!yDoc) return
-      const match = modernPageSectionsFromDoc(yDoc, [], 'stored').find(
+      if (!crdt) return
+      const match = modernPageSectionsFromCrdt(crdt, [], 'stored').find(
         (item) => item.key === targetSection,
       )
       if (match) {
@@ -675,17 +672,12 @@ function ensureReferenceSubscription(
         refreshReferenceGraph()
         return
       }
-      if (yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)).length > 0) {
+      if (crdt.hasBodyContent()) {
         referenceRawValues.delete(key)
         refreshReferenceGraph()
         return
       }
-      const state = Y.encodeStateAsUpdate(yDoc)
-      const resolved = readLegacySectionFromState(
-        reference.id,
-        state,
-        targetSection,
-      )
+      const resolved = readLegacySectionFromCrdt(crdt, targetSection)
       if (!resolved.found) {
         referenceRawValues.delete(key)
       } else {
@@ -699,24 +691,25 @@ function ensureReferenceSubscription(
       {
         canWrite: () => false,
         onInitial(bytes) {
-          if (!yDoc) return
+          if (!crdt) return
           try {
-            Y.applyUpdate(yDoc, bytes)
+            crdt.mergeTrustedUpdate(bytes)
             syncBodySection()
           } catch {}
         },
         onUpdate(bytes) {
-          if (!yDoc) return
+          if (!crdt) return
           try {
-            Y.applyUpdate(yDoc, bytes)
+            crdt.mergeTrustedUpdate(bytes)
             syncBodySection()
           } catch {}
         },
         onReset(bytes) {
-          yDoc?.destroy()
-          yDoc = new Y.Doc()
+          if (crdt && typeof crdt.free === 'function') crdt.free()
+          crdt = new WasmCrdtDocument()
+          crdt.declarePage(reference.id)
           try {
-            Y.applyUpdate(yDoc, bytes)
+            crdt.mergeTrustedUpdate(bytes)
             syncBodySection()
           } catch {}
         },
@@ -727,8 +720,8 @@ function ensureReferenceSubscription(
     )
     referenceValueSockets.set(key, socket)
     referenceDocCleanups.set(key, () => {
-      yDoc?.destroy()
-      yDoc = null
+      if (crdt && typeof crdt.free === 'function') crdt.free()
+      crdt = null
     })
     socket.connect()
     return

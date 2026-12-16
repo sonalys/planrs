@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ComponentProps } from "svelte";
   import { onDestroy } from "svelte";
-  import { Awareness } from "y-protocols/awareness";
+  import { Awareness } from "@/lib/collab/collabAwareness";
   import * as Y from "yjs";
   import { shownBlocksInside } from "@/lib/collab/blocksInside";
   import {

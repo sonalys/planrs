@@ -2,7 +2,7 @@ import {
   applyAwarenessUpdate,
   Awareness,
   encodeAwarenessUpdate,
-} from 'y-protocols/awareness'
+} from '@/lib/collab/collabAwareness'
 import * as Y from 'yjs'
 import { addsNothing, type DocumentSocket } from '@/lib/api/socket'
 import { errorText, mergeUpdatesWasm } from '@/lib/api/wasm'
