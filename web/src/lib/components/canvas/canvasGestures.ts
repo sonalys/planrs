@@ -231,6 +231,7 @@ export interface CanvasGestureContext {
   showFeedback: (message: string) => void
   onChange: (changes: CanvasChange[]) => void
   onHeight: (height: number) => void
+  checkDragConflict?: (ids: readonly CanvasObjectId[]) => string | null
   getOnPointer: () => ((point: Point | null) => void) | undefined
   getOnPasteFiles: () => ((files: File[], at: Point) => void) | undefined
 }
@@ -247,6 +248,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   let surfaceRect: DOMRect | null = null
   let pendingMove: PointerMoveSample | null = null
   let moveFrameId: number | null = null
+  let capturedPointerId: number | null = null
 
   let middleButtonAt = Number.NEGATIVE_INFINITY
 
@@ -435,11 +437,93 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     pendingMove = null
   }
 
+  function releaseCapturedPointer(): void {
+    if (capturedPointerId === null) return
+    const pointerId = capturedPointerId
+    capturedPointerId = null
+    const surface = ctx.getSurface()
+    if (surface?.hasPointerCapture?.(pointerId)) {
+      try {
+        surface.releasePointerCapture(pointerId)
+      } catch {}
+    }
+  }
+
   function cancelActiveGesture(): void {
     clearPendingMove()
+    if (holdTimer) clearTimeout(holdTimer)
+    holdTimer = null
+    releaseCapturedPointer()
     ctx.setGesture(null)
+    ctx.setHover(null)
     ctx.setDrafts({})
     ctx.setHeightDraft(null)
+  }
+
+  function reconcileObjects(liveIds: ReadonlySet<string>): void {
+    const active = ctx.getGesture()
+    if (!active) {
+      const drafts = ctx.getDrafts()
+      const keys = Object.keys(drafts)
+      if (keys.some((id) => !liveIds.has(id))) {
+        const next: Record<string, Draft> = {}
+        for (const [id, draft] of Object.entries(drafts)) {
+          if (liveIds.has(id)) next[id] = draft
+        }
+        ctx.setDrafts(next)
+      }
+      return
+    }
+    if (active.kind === 'arrow') {
+      if (!liveIds.has(active.from)) cancelActiveGesture()
+      return
+    }
+    if (active.kind === 'end') {
+      if (!liveIds.has(active.id) || !liveIds.has(active.fixed)) {
+        cancelActiveGesture()
+      }
+      return
+    }
+    if (active.kind === 'point') {
+      if (!liveIds.has(active.id)) cancelActiveGesture()
+      return
+    }
+    if (active.kind === 'move') {
+      const origins = active.origins.filter((entry) => liveIds.has(entry.id))
+      const arrows = active.arrows.filter((entry) => liveIds.has(entry.id))
+      if (origins.length === 0 && arrows.length === 0) {
+        cancelActiveGesture()
+        return
+      }
+      if (
+        origins.length !== active.origins.length ||
+        arrows.length !== active.arrows.length
+      ) {
+        active.origins = origins
+        active.arrows = arrows
+        const next: Record<string, Draft> = {}
+        for (const [id, draft] of Object.entries(ctx.getDrafts())) {
+          if (liveIds.has(id)) next[id] = draft
+        }
+        ctx.setDrafts(next)
+      }
+      return
+    }
+    if (active.kind === 'resize') {
+      const origins = active.origins.filter((entry) => liveIds.has(entry.id))
+      if (origins.length === 0) {
+        cancelActiveGesture()
+        return
+      }
+      if (origins.length !== active.origins.length) {
+        active.origins = origins
+        const next: Record<string, Draft> = {}
+        for (const [id, draft] of Object.entries(ctx.getDrafts())) {
+          if (liveIds.has(id)) next[id] = draft
+        }
+        ctx.setDrafts(next)
+      }
+    }
   }
 
   function leavePointer(): void {
@@ -573,6 +657,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       ) {
         return
       }
+      if (!active.moved && active.kind === 'end') {
+        const blocker = ctx.checkDragConflict?.([active.id]) ?? null
+        if (blocker) {
+          cancelActiveGesture()
+          ctx.showFeedback(`${blocker} is dragging this`)
+          return
+        }
+      }
       active.moved = true
       active.current = point
       active.target = attachAt(
@@ -588,6 +680,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
           DRAG_THRESHOLD
       ) {
         return
+      }
+      if (!active.moved) {
+        const blocker = ctx.checkDragConflict?.([active.id]) ?? null
+        if (blocker) {
+          cancelActiveGesture()
+          ctx.showFeedback(`${blocker} is dragging this`)
+          return
+        }
       }
       active.moved = true
       if (holdTimer) clearTimeout(holdTimer)
@@ -640,6 +740,18 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         Math.hypot(dx, dy) * viewport.zoom < DRAG_THRESHOLD
       ) {
         return
+      }
+      if (!active.moved) {
+        const dragIds = [
+          ...active.origins.map((entry) => entry.id),
+          ...active.arrows.map((entry) => entry.id),
+        ]
+        const blocker = ctx.checkDragConflict?.(dragIds) ?? null
+        if (blocker) {
+          cancelActiveGesture()
+          ctx.showFeedback(`${blocker} is dragging this`)
+          return
+        }
       }
       active.moved = true
       if (holdTimer) clearTimeout(holdTimer)
@@ -702,10 +814,13 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   }
 
   function commitDrafts(): void {
-    const changes = Object.entries(ctx.getDrafts()).map(([id, values]) => ({
-      id: id as CanvasObjectId,
-      values,
-    }))
+    const liveIds = new Set<string>(ctx.getShown().map((object) => object.id))
+    const changes = Object.entries(ctx.getDrafts())
+      .filter(([id]) => liveIds.has(id))
+      .map(([id, values]) => ({
+        id: id as CanvasObjectId,
+        values,
+      }))
     if (changes.length > 0) ctx.onChange(changes)
     ctx.setDrafts({})
   }
@@ -772,6 +887,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       }, 550)
     }
     const capture = () => {
+      capturedPointerId = event.pointerId
       try {
         ctx.getSurface()?.setPointerCapture(event.pointerId)
       } catch {}
@@ -876,20 +992,27 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const selectionBounds = ctx.getSelectionBounds()
     const handle = target?.closest<HTMLElement>('[data-canvas-handle]')
     if (handle && canWrite && selectionBounds) {
+      const origins = ctx.getSelectedShapes().map((object) => ({
+        id: object.id,
+        block: object.shape === 'block',
+        scale: object.scale,
+        x: object.x,
+        y: object.y,
+        width: object.width,
+        height: object.height,
+      }))
+      const blocker =
+        ctx.checkDragConflict?.(origins.map((entry) => entry.id)) ?? null
+      if (blocker) {
+        ctx.showFeedback(`${blocker} is dragging this`)
+        return
+      }
       ctx.setGesture({
         kind: 'resize',
         handle: handle.dataset.canvasHandle as CanvasHandle,
         start: point,
         bounds: selectionBounds,
-        origins: ctx.getSelectedShapes().map((object) => ({
-          id: object.id,
-          block: object.shape === 'block',
-          scale: object.scale,
-          x: object.x,
-          y: object.y,
-          width: object.width,
-          height: object.height,
-        })),
+        origins,
       })
       capture()
       return
@@ -974,6 +1097,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     holdTimer = null
     if (!active || active.kind === 'height') return
     ctx.setGesture(null)
+    capturedPointerId = null
     const surface = ctx.getSurface()
     if (surface?.hasPointerCapture?.(event.pointerId)) {
       surface.releasePointerCapture(event.pointerId)
@@ -981,6 +1105,10 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (active.kind === 'pinch') return
     if (active.kind === 'arrow') {
       if (!active.moved) return
+      const from = ctx
+        .getShown()
+        .find((object) => object.id === active.from && object.shape !== 'arrow')
+      if (!from) return
       const to = attachAt(canvasPoint(event), active.from)
       if (!to) {
         ctx.showFeedback('Drop on another shape to connect')
@@ -1003,9 +1131,13 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     if (active.kind === 'end') {
       if (!active.moved) return
+      const shown = ctx.getShown()
+      const arrow = shown.find((object) => object.id === active.id)
+      const fixedExists = shown.some(
+        (object) => object.id === active.fixed && object.shape !== 'arrow',
+      )
+      if (!arrow || !fixedExists) return
       const to = attachAt(canvasPoint(event), active.fixed)
-      const arrow = ctx.getShown().find((object) => object.id === active.id)
-      if (!arrow) return
       if (!to) {
         ctx.showFeedback('Drop on a shape to attach arrow')
         return
@@ -1044,6 +1176,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
+    releaseCapturedPointer()
     ctx.setGesture(null)
     ctx.setHover(null)
     ctx.setDrafts({})
@@ -1198,6 +1331,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     clearPendingMove,
     flushPointerMove,
     cancelActiveGesture,
+    reconcileObjects,
     commitDrafts,
     isRecentMiddleClick,
     handleAuxClick,

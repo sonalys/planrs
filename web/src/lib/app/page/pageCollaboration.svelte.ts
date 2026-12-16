@@ -12,13 +12,17 @@ import {
 import {
   type AwarenessUser,
   awarenessChangePlan,
+  CANVAS_DRAG_FIELD,
   CANVAS_SELECTION_FIELD,
   CANVAS_VIEW_FIELD,
+  type CanvasDragOwner,
+  type CanvasDragPayload,
   CELL_FOCUS_FIELD,
   collectAwarenessPresence,
   MAX_CANVAS_SELECTION,
   POINTER_FIELD,
 } from '@/lib/collab/awareness'
+import { uuidv7 } from '@/lib/models/ids'
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
 import { onCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import { UpdateBatcher } from '@/lib/collab/updateBatcher'
@@ -47,6 +51,7 @@ import {
 } from './presence'
 
 let collabUser = $state<AwarenessUser | null>(null)
+let fallbackDragOwnerId: string | null = null
 let unsubLocalUpdates: (() => void) | null = null
 
 const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
@@ -154,6 +159,8 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     pageDocumentState.remoteCanvasSelections = presence.canvasSelections
   if (!sameValue(pageDocumentState.remoteCanvasViews, presence.canvasViews))
     pageDocumentState.remoteCanvasViews = presence.canvasViews
+  if (!sameValue(pageDocumentState.remoteCanvasDrags, presence.canvasDrags))
+    pageDocumentState.remoteCanvasDrags = presence.canvasDrags
   if (!sameValue(pageDocumentState.remoteFlowPointers, presence.flowPointers))
     pageDocumentState.remoteFlowPointers = presence.flowPointers
   if (
@@ -212,6 +219,38 @@ export function reportCanvasView(
     return
   }
   awareness.setLocalStateField(CANVAS_VIEW_FIELD, { block, ...view })
+}
+
+export function localCanvasDragOwner(): CanvasDragOwner {
+  if (!fallbackDragOwnerId) fallbackDragOwnerId = uuidv7()
+  const ownerId = (authState.session?.user_id ?? fallbackDragOwnerId).toLowerCase()
+  return {
+    ownerId,
+    clientId: pageDocumentState.collabAwareness?.clientID ?? 0,
+  }
+}
+
+export function reportCanvasDrag(
+  block: string,
+  drag: CanvasDragPayload | null,
+): void {
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  if (drag === null) {
+    const current = awareness.getLocalState()?.[CANVAS_DRAG_FIELD] as
+      | { block?: unknown }
+      | null
+      | undefined
+    if (current?.block !== block) return
+    awareness.setLocalStateField(CANVAS_DRAG_FIELD, null)
+    return
+  }
+  awareness.setLocalStateField(CANVAS_DRAG_FIELD, {
+    block,
+    ids: drag.ids.slice(0, MAX_CANVAS_SELECTION),
+    ownerId: drag.ownerId,
+    ping: drag.ping,
+  })
 }
 
 export function refreshCollaborationIdentity(): void {
@@ -304,6 +343,7 @@ export function destroyCollaboration(): void {
   pageDocumentState.remotePointers = {}
   pageDocumentState.remoteCanvasSelections = {}
   pageDocumentState.remoteCanvasViews = {}
+  pageDocumentState.remoteCanvasDrags = {}
   pageDocumentState.remoteFlowPointers = {}
   pageDocumentState.remoteFlowSelections = {}
   pageDocumentState.remoteFlowViews = {}

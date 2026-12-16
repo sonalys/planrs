@@ -8,11 +8,17 @@
 <script lang="ts">
   import "@/styles/canvas.css";
   import { onDestroy, type Snippet, tick, untrack } from "svelte";
-  import type {
-    AwarenessCanvasSelection,
-    AwarenessCanvasView,
-    AwarenessPointer,
-    AwarenessPresence,
+  import {
+    type AwarenessCanvasDrag,
+    type AwarenessCanvasSelection,
+    type AwarenessCanvasView,
+    type AwarenessPointer,
+    type AwarenessPresence,
+    CANVAS_DRAG_PING_MS,
+    CANVAS_DRAG_TTL_MS,
+    type CanvasDragOwner,
+    type CanvasDragPayload,
+    findWinningConflictingDrag,
   } from "@/lib/collab/awareness";
   import HistoryControls from "@/lib/components/common/HistoryControls.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
@@ -66,7 +72,7 @@
     type CanvasLinkConfig,
     canvasBlockBarHeight,
   } from "@/lib/models/canvas/canvasBlock";
-  import type { CanvasObjectId, UserId } from "@/lib/models/ids";
+  import { type CanvasObjectId, type UserId, uuidv7 } from "@/lib/models/ids";
   import { propertyEntry } from "@/lib/models/page/properties";
   import CanvasArrowLayer from "./CanvasArrowLayer.svelte";
   import CanvasObjectLayer, {
@@ -105,6 +111,12 @@
     pointers?: AwarenessPointer[];
 
     selections?: AwarenessCanvasSelection[];
+
+    drags?: AwarenessCanvasDrag[];
+
+    selfDragOwner?: CanvasDragOwner;
+
+    ondrag?: (drag: CanvasDragPayload | null) => void;
 
     people?: AwarenessPresence[];
 
@@ -186,6 +198,9 @@
     loading = false,
     pointers = [],
     selections = [],
+    drags = [],
+    selfDragOwner,
+    ondrag,
     people = [],
     views = [],
     onview,
@@ -270,6 +285,78 @@
   let following = $state<string | null>(null);
   let coarse = $state(false);
   const barHeight = $derived(canvasBlockBarHeight(coarse));
+  const fallbackSelfDragOwner: CanvasDragOwner = {
+    ownerId: uuidv7(),
+    clientId: 0,
+  };
+  const activeDragOwner = $derived(selfDragOwner ?? fallbackSelfDragOwner);
+  const remoteDragRecords = new Map<
+    number,
+    { ping: number; idsKey: string; seenAt: number }
+  >();
+  let activeRemoteDrags = $state.raw<AwarenessCanvasDrag[]>([]);
+  let dragExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  let dragClockTick = $state(0);
+  let localDragPing = 0;
+  let publishedLocalDrag = false;
+
+  function refreshActiveRemoteDrags(
+    incoming: readonly AwarenessCanvasDrag[],
+  ): void {
+    if (dragExpiryTimer !== null) {
+      clearTimeout(dragExpiryTimer);
+      dragExpiryTimer = null;
+    }
+    const now = Date.now();
+    const liveClientIds = new Set<number>();
+    const fresh: AwarenessCanvasDrag[] = [];
+    let earliestExpiry = Number.POSITIVE_INFINITY;
+    for (const drag of incoming) {
+      liveClientIds.add(drag.clientId);
+      const idsKey = drag.ids.join(",");
+      const prev = remoteDragRecords.get(drag.clientId);
+      const seenAt =
+        prev && prev.ping === drag.ping && prev.idsKey === idsKey
+          ? prev.seenAt
+          : now;
+      if (
+        !prev ||
+        prev.seenAt !== seenAt ||
+        prev.ping !== drag.ping ||
+        prev.idsKey !== idsKey
+      ) {
+        remoteDragRecords.set(drag.clientId, {
+          ping: drag.ping,
+          idsKey,
+          seenAt,
+        });
+      }
+      const expiresAt = seenAt + CANVAS_DRAG_TTL_MS;
+      if (now < expiresAt) {
+        fresh.push(drag);
+        if (expiresAt < earliestExpiry) earliestExpiry = expiresAt;
+      }
+    }
+    for (const clientId of [...remoteDragRecords.keys()]) {
+      if (!liveClientIds.has(clientId)) {
+        remoteDragRecords.delete(clientId);
+      }
+    }
+    activeRemoteDrags = fresh;
+    if (!destroyed && Number.isFinite(earliestExpiry)) {
+      const delay = Math.max(1, earliestExpiry - now);
+      dragExpiryTimer = setTimeout(() => {
+        dragExpiryTimer = null;
+        if (!destroyed) dragClockTick += 1;
+      }, delay);
+    }
+  }
+
+  $effect.pre(() => {
+    void dragClockTick;
+    const incoming = drags;
+    untrack(() => refreshActiveRemoteDrags(incoming));
+  });
 
   $effect(() => {
     const query = window.matchMedia?.("(pointer: coarse)");
@@ -431,7 +518,7 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    if (destroyed || loading || selectRequest?.reveal) return;
+    if (destroyed || loading || selectRequest?.reveal || gesture !== null) return;
     if (viewSize.width <= 0 || viewSize.width > 640 || viewSize.height <= 0) {
       return;
     }
@@ -722,10 +809,94 @@
   const editedArrow = $derived(
     canWrite && single?.shape === "arrow" ? single : null,
   );
+  const objectIdSet = $derived(
+    new Set<string>(objects.map((object) => object.id)),
+  );
+  let prevObjectIds: ReadonlySet<string> | null = null;
+  $effect(() => {
+    const live = objectIdSet;
+    untrack(() => {
+      const prev = prevObjectIds;
+      prevObjectIds = live;
+      if (!prev) return;
+      let removedAny = false;
+      for (const id of prev) {
+        if (!live.has(id)) {
+          removedAny = true;
+          break;
+        }
+      }
+      if (!removedAny) return;
+      const nextSelection = selection.filter(
+        (id) => live.has(id) || !prev.has(id),
+      );
+      if (nextSelection.length !== selection.length) {
+        selection = nextSelection;
+      }
+      if (editing && prev.has(editing.id) && !live.has(editing.id)) {
+        editing = null;
+      }
+      if (editingValue && prev.has(editingValue) && !live.has(editingValue)) {
+        editingValue = null;
+      }
+      if (
+        focusedEmbedId &&
+        prev.has(focusedEmbedId) &&
+        !live.has(focusedEmbedId)
+      ) {
+        focusedEmbedId = null;
+      }
+      gestures.reconcileObjects(live);
+    });
+  });
+
   const surfaceHidden = $derived(!expanded && surfaceVisibility === "hidden");
   const surfaceOnScreen = $derived(expanded || surfaceVisibility === "visible");
+  const localDragIds = $derived.by<CanvasObjectId[]>(() => {
+    if (!gesture) return [];
+    if (gesture.kind === "move") {
+      if (!gesture.moved) return [];
+      return [
+        ...gesture.origins.map((entry) => entry.id),
+        ...gesture.arrows.map((entry) => entry.id),
+      ];
+    }
+    if (gesture.kind === "resize") {
+      return gesture.origins.map((entry) => entry.id);
+    }
+    if (gesture.kind === "point" || gesture.kind === "end") {
+      return gesture.moved ? [gesture.id] : [];
+    }
+    return [];
+  });
+  const draggingSelfIds = $derived<ReadonlySet<string>>(
+    localDragIds.length === 0 ? EMPTY_IDS : new Set<string>(localDragIds),
+  );
+  const draggingRemoteIds = $derived.by<ReadonlySet<string>>(() => {
+    if (activeRemoteDrags.length === 0) return EMPTY_IDS;
+    const ids = new Set<string>();
+    for (const drag of activeRemoteDrags) {
+      for (const id of drag.ids) {
+        if (!draggingSelfIds.has(id)) ids.add(id);
+      }
+    }
+    return ids.size === 0 ? EMPTY_IDS : ids;
+  });
   const pinnedIds = $derived.by<ReadonlySet<string>>(() => {
-    if (!editing && !focusedEmbedId && !pendingFocusId && !editedArrow) {
+    const hasGestureTargets =
+      gesture !== null &&
+      (gesture.kind === "move" ||
+        gesture.kind === "resize" ||
+        gesture.kind === "arrow" ||
+        gesture.kind === "end" ||
+        gesture.kind === "point");
+    if (
+      !editing &&
+      !focusedEmbedId &&
+      !pendingFocusId &&
+      !editedArrow &&
+      !hasGestureTargets
+    ) {
       return EMPTY_IDS;
     }
     const ids = new Set<string>();
@@ -733,6 +904,21 @@
     if (focusedEmbedId) ids.add(focusedEmbedId);
     if (pendingFocusId) ids.add(pendingFocusId);
     if (editedArrow) ids.add(editedArrow.id);
+    if (gesture) {
+      if (gesture.kind === "move") {
+        for (const entry of gesture.origins) ids.add(entry.id);
+        for (const entry of gesture.arrows) ids.add(entry.id);
+      } else if (gesture.kind === "resize") {
+        for (const entry of gesture.origins) ids.add(entry.id);
+      } else if (gesture.kind === "arrow") {
+        ids.add(gesture.from);
+      } else if (gesture.kind === "end") {
+        ids.add(gesture.id);
+        ids.add(gesture.fixed);
+      } else if (gesture.kind === "point") {
+        ids.add(gesture.id);
+      }
+    }
     return ids;
   });
   let cachedCullRect: Rect | null = null;
@@ -833,6 +1019,45 @@
     reportedSelection = key;
     untrack(() => onselection?.(ids));
   });
+  $effect(() => {
+    if (localDragIds.length === 0 || activeRemoteDrags.length === 0) return;
+    const winner = findWinningConflictingDrag(
+      activeDragOwner,
+      draggingSelfIds,
+      activeRemoteDrags,
+    );
+    if (!winner) return;
+    untrack(() => {
+      gestures.cancelActiveGesture();
+      showFeedback(`${winner.name} is dragging this`);
+    });
+  });
+  $effect(() => {
+    const ids = localDragIds;
+    const owner = activeDragOwner;
+    const report = ondrag;
+    if (ids.length === 0) {
+      if (publishedLocalDrag) {
+        publishedLocalDrag = false;
+        untrack(() => report?.(null));
+      }
+      return;
+    }
+    publishedLocalDrag = true;
+    const payloadIds = [...ids];
+    const sendPing = () => {
+      if (destroyed) return;
+      localDragPing += 1;
+      report?.({
+        ids: payloadIds,
+        ownerId: owner.ownerId,
+        ping: localDragPing,
+      });
+    };
+    untrack(sendPing);
+    const interval = setInterval(sendPing, CANVAS_DRAG_PING_MS);
+    return () => clearInterval(interval);
+  });
 
   const gestures = createCanvasGestureController({
     isDestroyed: () => destroyed,
@@ -895,6 +1120,14 @@
     showFeedback,
     onChange: (changes) => onchange(changes),
     onHeight: (next) => onheight(next),
+    checkDragConflict: (ids) => {
+      const winner = findWinningConflictingDrag(
+        activeDragOwner,
+        new Set<string>(ids),
+        activeRemoteDrags,
+      );
+      return winner ? winner.name : null;
+    },
     getOnPointer: () => onpointer,
     getOnPasteFiles: () => onpastefiles,
   });
@@ -989,6 +1222,14 @@
     clearPointerInsideRoot();
     if (focusOutTimer !== null) clearTimeout(focusOutTimer);
     if (feedbackTimer) clearTimeout(feedbackTimer);
+    if (dragExpiryTimer !== null) {
+      clearTimeout(dragExpiryTimer);
+      dragExpiryTimer = null;
+    }
+    if (publishedLocalDrag) {
+      publishedLocalDrag = false;
+      ondrag?.(null);
+    }
     keyboard.flushNudge();
     if (reportedSelection !== "") onselection?.([]);
     if (viewTimer) clearTimeout(viewTimer);
@@ -1731,6 +1972,8 @@
           {inViewportIds}
           {selection}
           {selections}
+          {draggingSelfIds}
+          {draggingRemoteIds}
           hiddenArrowId={gesture?.kind === "end" && gesture.moved
             ? gesture.id
             : null}
