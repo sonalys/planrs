@@ -42,6 +42,10 @@ import { requestConfirm } from './dialogs.svelte'
 import { documentsState, documentSummary, pageTitle } from './documents.svelte'
 import { coreLifecycle } from './lifecycle'
 import { showNotice } from './notices.svelte'
+import {
+  refreshStoragePersistence,
+  requestPersistentStorage,
+} from './pwa.svelte'
 import { routingState } from './routing.svelte'
 import { replayAllowed } from './session.svelte'
 
@@ -437,6 +441,7 @@ export function setOfflinePolicy(pageId: string, value: string): void {
 
   persistOfflineSet()
   persistOfflineAccess()
+  if (policy === 'pinned') void requestPersistentStorage()
   void trimOfflineRotation()
   if (policy !== 'excluded') {
     if (connectionState.networkOnline) {
@@ -701,6 +706,7 @@ export async function loadOfflineStorage(): Promise<void> {
         quota: estimate.quota ?? 0,
       }
     }
+    await refreshStoragePersistence()
   } catch (error) {
     offlineState.offlineStorageError = errorText(error)
   } finally {

@@ -1,7 +1,7 @@
 .page {
   width: min(760px, 100%);
   margin: 0 auto;
-  padding: 58px 48px 140px;
+  padding: 58px 48px calc(140px + env(safe-area-inset-bottom, 0px));
 }
 
 .page-selection-bridge {
@@ -19,13 +19,14 @@
 .page-shell {
   width: 100%;
   min-height: calc(
-    100vh -
+    100dvh -
     44px -
     2 *
     var(--shell-padding) -
     2 *
     min(1px, var(--shell-padding)) -
-    var(--topbar-margin)
+    var(--topbar-margin) -
+    env(safe-area-inset-top, 0px)
   );
   padding-right: 0;
   transition: padding-right 160ms ease;

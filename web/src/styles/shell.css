@@ -7,7 +7,9 @@
       --toc-width
     );
   grid-template-rows: minmax(0, 1fr);
-  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+    env(safe-area-inset-left, 0px);
   overflow: hidden;
   background: var(--shell-bg);
 }
@@ -82,7 +84,7 @@
     var(--shell-gap);
   padding-top: calc(44px + var(--topbar-margin));
   scroll-padding-top: calc(52px + var(--topbar-margin));
-  scroll-padding-bottom: 16px;
+  scroll-padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
 .app-shell:has(> .main-backdrop) > .main {
@@ -112,6 +114,7 @@
   grid-column: 1;
   margin: 0;
   padding-top: 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   scroll-padding-top: 0;
   scroll-padding-bottom: 0;
   border: 0;

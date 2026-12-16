@@ -3,15 +3,41 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="application-name" content="planrs" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="planrs" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="theme-color" content="#f5f5f2" />
     <meta name="color-scheme" content="light dark" />
     <script>
       try {
+        const setThemeColor = (color) => {
+          let tc = document.querySelector('meta[name="theme-color"]')
+          if (!tc) {
+            tc = document.createElement('meta')
+            tc.name = 'theme-color'
+            document.head.append(tc)
+          }
+          tc.content = color
+        }
         const scheme = localStorage.getItem('color-scheme')
         if (scheme === 'light' || scheme === 'dark') {
           const meta = document.querySelector('meta[name="color-scheme"]')
           if (meta) meta.content = scheme
         }
+        const systemScheme = window.matchMedia?.('(prefers-color-scheme: dark)')
+          .matches
+          ? 'dark'
+          : 'light'
+        let appliedThemeColor = false
         const bootRaw = localStorage.getItem('planrs:theme-boot')
         if (bootRaw && bootRaw.length <= 16384) {
           const boot = JSON.parse(bootRaw)
@@ -26,35 +52,30 @@
             }
             const resolved =
               locked ??
-              (scheme === 'light' || scheme === 'dark'
-                ? scheme
-                : window.matchMedia &&
-                    window.matchMedia('(prefers-color-scheme: dark)').matches
-                  ? 'dark'
-                  : 'light')
+              (scheme === 'light' || scheme === 'dark' ? scheme : systemScheme)
             const variant = boot[resolved] ?? boot.light ?? boot.dark
             if (variant && typeof variant.css === 'string' && variant.css) {
               const style = document.createElement('style')
               style.id = 'planrs-theme-boot'
               style.textContent = variant.css.startsWith('@layer tokens, theme;')
                 ? variant.css
-                : '@layer tokens, theme;\n' + variant.css
+                : `@layer tokens, theme;\n${variant.css}`
               document.head.append(style)
               if (typeof variant.themeColor === 'string') {
-                let tc = document.querySelector('meta[name="theme-color"]')
-                if (!tc) {
-                  tc = document.createElement('meta')
-                  tc.name = 'theme-color'
-                  document.head.append(tc)
-                }
-                tc.content = variant.themeColor
+                setThemeColor(variant.themeColor)
+                appliedThemeColor = true
               }
             }
           }
         }
+        if (!appliedThemeColor) {
+          const resolved =
+            scheme === 'light' || scheme === 'dark' ? scheme : systemScheme
+          setThemeColor(resolved === 'dark' ? '#171717' : '#f5f5f2')
+        }
       } catch {}
     </script>
-    <title>planrs playground</title>
+    <title>planrs</title>
   </head>
   <body>
     <div id="app"></div>

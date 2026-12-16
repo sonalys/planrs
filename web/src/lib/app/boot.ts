@@ -69,6 +69,10 @@ import {
   persistOfflineSet,
 } from '@/lib/app/core/offline.svelte'
 import {
+  requestPersistentStorage,
+  startPwaWatcher,
+} from '@/lib/app/core/pwa.svelte'
+import {
   closeBlobPicker,
   warmUserBlobCatalog,
 } from '@/lib/app/page/blobPicker.svelte'
@@ -430,6 +434,7 @@ export function startApp() {
     handleLiveNotificationEvent,
   )
   const stopUpdateWatcher = startAppUpdateWatcher()
+  const stopPwaWatcher = startPwaWatcher()
   let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
     const opened =
@@ -560,6 +565,7 @@ export function startApp() {
         if (check !== 'proceed') return
       }
       authState.session = fresh ?? cachedSession
+      void requestPersistentStorage()
       if (fresh) {
         connectionState.networkOnline = true
         cacheJson('session', fresh)
@@ -599,6 +605,7 @@ export function startApp() {
         return
       }
       authState.session = fresh
+      void requestPersistentStorage()
       connectionState.networkOnline = true
       cacheJson('session', authState.session)
       updateLocalAuthIdentity()
@@ -632,6 +639,7 @@ export function startApp() {
   })
   return () => {
     stopUpdateWatcher()
+    stopPwaWatcher()
     setSessionEndedHandler(null)
     setClipboardWarningHandler(null)
     unwatchSignOut()

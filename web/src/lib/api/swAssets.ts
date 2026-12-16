@@ -3,7 +3,7 @@ export const PRECOMPRESS_MIN_BYTES = 1024
 
 const PRECACHE_EXTENSION =
   /\.(m?js|css|wasm|json|svg|png|jpe?g|gif|webp|woff2?)$/
-const PRECOMPRESS_EXTENSION = /\.(m?js|css|wasm|json|svg|html)$/
+const PRECOMPRESS_EXTENSION = /\.(m?js|css|wasm|json|webmanifest|svg|html)$/
 const OPTIONAL_DATA_ASSET = /(^|\/)data-[^/]+\.json$/
 
 export interface OfflineAssetManifest {
