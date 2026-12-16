@@ -193,10 +193,10 @@ async fn run_listener(
                             session_cache.invalidate_all();
                         }
                     }
-                    SESSION_INVALIDATION_CHANNEL => {
-                        if matches_schema_marker(notification.payload(), &schema) {
-                            session_cache.invalidate_all();
-                        }
+                    SESSION_INVALIDATION_CHANNEL
+                        if matches_schema_marker(notification.payload(), &schema) =>
+                    {
+                        session_cache.invalidate_all();
                     }
                     _ => {}
                 },

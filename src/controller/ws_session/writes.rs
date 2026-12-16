@@ -519,6 +519,7 @@ pub(super) async fn revalidate_document_access(
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::controller) async fn process_ws_message(
     state: &AppState,
     session_id: &str,

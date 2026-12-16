@@ -1030,18 +1030,15 @@ impl AccessRepository for PostgresRepository {
             all_subjects.push(change.subject_id.as_str());
             all_types.push(change.object_type.as_str());
             all_objects.push(change.object_id.as_str());
-            match change.relation.as_deref() {
-                Some(relation) => {
-                    ins_subjects.push(change.subject_id.as_str());
-                    ins_types.push(change.object_type.as_str());
-                    ins_objects.push(change.object_id.as_str());
-                    ins_relations.push(relation);
-                }
-                None => {
-                    del_subjects.push(change.subject_id.as_str());
-                    del_types.push(change.object_type.as_str());
-                    del_objects.push(change.object_id.as_str());
-                }
+            if let Some(relation) = change.relation.as_deref() {
+                ins_subjects.push(change.subject_id.as_str());
+                ins_types.push(change.object_type.as_str());
+                ins_objects.push(change.object_id.as_str());
+                ins_relations.push(relation);
+            } else {
+                del_subjects.push(change.subject_id.as_str());
+                del_types.push(change.object_type.as_str());
+                del_objects.push(change.object_id.as_str());
             }
         }
 

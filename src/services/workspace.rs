@@ -636,18 +636,45 @@ impl ServerWorkspaceBackend<'_> {
         let mut seen_documents = HashSet::new();
 
         for change in normalized {
-            match change.relation {
-                Some(relation) => {
-                    tracing::info!(
-                        target: "audit",
-                        event = "access.relation_set",
-                        actor_id = %self.principal.subject_id,
-                        subject_id = %change.subject_id,
-                        object_type = %change.object_type,
-                        object_id = %change.object_id,
-                        relation = %relation,
-                        "Set access relation"
-                    );
+            if let Some(relation) = change.relation {
+                tracing::info!(
+                    target: "audit",
+                    event = "access.relation_set",
+                    actor_id = %self.principal.subject_id,
+                    subject_id = %change.subject_id,
+                    object_type = %change.object_type,
+                    object_id = %change.object_id,
+                    relation = %relation,
+                    "Set access relation"
+                );
+                if change.subject_id.is_inherit() {
+                    inheritance_changed = true;
+                    if change.object_type == "document"
+                        && let Ok(doc_id) = DocumentId::parse(&change.object_id)
+                        && seen_documents.insert(doc_id)
+                    {
+                        affected_documents.push(doc_id);
+                    }
+                } else if seen_subjects.insert(change.subject_id.clone()) {
+                    affected_subjects.push(change.subject_id);
+                }
+            } else {
+                let relation_existed = deleted_set.contains(&(
+                    change.subject_id.clone(),
+                    change.object_type.clone(),
+                    change.object_id.clone(),
+                ));
+                tracing::info!(
+                    target: "audit",
+                    event = "access.relation_deleted",
+                    actor_id = %self.principal.subject_id,
+                    subject_id = %change.subject_id,
+                    object_type = %change.object_type,
+                    object_id = %change.object_id,
+                    relation_existed,
+                    "Deleted access relation"
+                );
+                if relation_existed {
                     if change.subject_id.is_inherit() {
                         inheritance_changed = true;
                         if change.object_type == "document"
@@ -658,36 +685,6 @@ impl ServerWorkspaceBackend<'_> {
                         }
                     } else if seen_subjects.insert(change.subject_id.clone()) {
                         affected_subjects.push(change.subject_id);
-                    }
-                }
-                None => {
-                    let relation_existed = deleted_set.contains(&(
-                        change.subject_id.clone(),
-                        change.object_type.clone(),
-                        change.object_id.clone(),
-                    ));
-                    tracing::info!(
-                        target: "audit",
-                        event = "access.relation_deleted",
-                        actor_id = %self.principal.subject_id,
-                        subject_id = %change.subject_id,
-                        object_type = %change.object_type,
-                        object_id = %change.object_id,
-                        relation_existed,
-                        "Deleted access relation"
-                    );
-                    if relation_existed {
-                        if change.subject_id.is_inherit() {
-                            inheritance_changed = true;
-                            if change.object_type == "document"
-                                && let Ok(doc_id) = DocumentId::parse(&change.object_id)
-                                && seen_documents.insert(doc_id)
-                            {
-                                affected_documents.push(doc_id);
-                            }
-                        } else if seen_subjects.insert(change.subject_id.clone()) {
-                            affected_subjects.push(change.subject_id);
-                        }
                     }
                 }
             }

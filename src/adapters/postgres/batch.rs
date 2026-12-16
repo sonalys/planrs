@@ -40,6 +40,14 @@ impl StoredBatchSource {
         }
     }
 }
+struct BehindBatchSource {
+    id: Uuid,
+    snapshot: Vec<u8>,
+    tail: Vec<Vec<u8>>,
+    properties: Value,
+    first_author: Option<UserId>,
+}
+
 async fn load_batch_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ids: &[Uuid],
@@ -88,7 +96,7 @@ async fn load_batch_sources(
     }
 
     let mut sources = HashMap::with_capacity(rows.len());
-    let mut behind_restores: Vec<(Uuid, Vec<u8>, Vec<Vec<u8>>, Value, Option<UserId>)> = Vec::new();
+    let mut behind_restores: Vec<BehindBatchSource> = Vec::new();
     for row in rows {
         let id: Uuid = column(&row, "id")?;
         let snapshot: Vec<u8> = column(&row, "snapshot")?;
@@ -105,22 +113,28 @@ async fn load_batch_sources(
             );
         } else {
             let tail = tails.remove(&id).unwrap_or_default();
-            behind_restores.push((id, snapshot, tail, properties, first_author));
+            behind_restores.push(BehindBatchSource {
+                id,
+                snapshot,
+                tail,
+                properties,
+                first_author,
+            });
         }
     }
     if !behind_restores.is_empty() {
         let restored = tokio::task::spawn_blocking(move || {
             let mut out = Vec::with_capacity(behind_restores.len());
-            for (id, snapshot, tail, properties, first_author) in behind_restores {
-                let state = CrdtDocument::restore(&snapshot, &tail)
+            for item in behind_restores {
+                let state = CrdtDocument::restore(&item.snapshot, &item.tail)
                     .map_err(RepositoryError::corrupt("Stored document is invalid"))?
                     .encode_state();
                 out.push((
-                    DocumentId::from(id),
+                    DocumentId::from(item.id),
                     StoredBatchSource {
                         state,
-                        properties,
-                        first_author,
+                        properties: item.properties,
+                        first_author: item.first_author,
                     },
                 ));
             }

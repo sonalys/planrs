@@ -235,8 +235,7 @@ async fn load_user_summaries(
             .user_repository
             .list_users()
             .await
-            .map(|users| users.into_iter().map(|user| (user.id, user)).collect())
-            .unwrap_or_default();
+            .map_or_default(|users| users.into_iter().map(|user| (user.id, user)).collect());
     }
     let mut map = HashMap::with_capacity(unique.len());
     for id in unique {
