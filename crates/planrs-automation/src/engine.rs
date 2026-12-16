@@ -37,9 +37,18 @@ const DISABLED_SYMBOLS: [&str; 9] = [
     "is_def_fn",
 ];
 
+const AST_CACHE_MAX: usize = 512;
+
+struct AstCacheEntry {
+    expression: String,
+    scope_names: Vec<String>,
+    ast: AST,
+}
+
 thread_local! {
     static OLDS: RefCell<Vec<Dynamic>> = const { RefCell::new(Vec::new()) };
     static ENGINE: Engine = build_engine();
+    static AST_CACHE: RefCell<HashMap<u64, AstCacheEntry>> = RefCell::new(HashMap::new());
     static BUDGET: Cell<u64> = const { Cell::new(u64::MAX) };
     static LEFT: Cell<u64> = const { Cell::new(MAX_OPERATIONS) };
     static USER_NAMES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
@@ -469,7 +478,7 @@ pub(crate) struct Bindings {
 impl Bindings {
     pub(crate) fn names<'a>(handles: impl IntoIterator<Item = &'a str>) -> Self {
         let mut scope = Scope::new();
-        for name in handles.into_iter().chain([NOW, TODAY, TRIGGER, OLD, TIME]) {
+        for name in handles.into_iter().chain([OLD, NOW, TODAY, TRIGGER, TIME]) {
             scope.push_constant_dynamic(name.to_owned(), Dynamic::UNIT);
         }
         Self {
@@ -600,10 +609,70 @@ pub(crate) fn dynamic_preview(dynamic: &Dynamic) -> Value {
     }
     Value::String(dynamic.to_string())
 }
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn ast_cache_hash(expression: &str, scope: &Scope<'static>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    hash = hash_bytes(hash, expression.as_bytes());
+    hash = hash_bytes(hash, &[0xff]);
+    for (name, _, _) in scope.iter_raw() {
+        hash = hash_bytes(hash, name.as_bytes());
+        hash = hash_bytes(hash, &[0xfe]);
+    }
+    hash
+}
+
+fn scope_matches(names: &[String], scope: &Scope<'static>) -> bool {
+    names.len() == scope.len()
+        && names
+            .iter()
+            .zip(scope.iter_raw())
+            .all(|(expected, (actual, _, _))| expected == actual)
+}
+
+fn compile_cached(bindings: &Bindings, expression: &str) -> Result<AST, rhai::ParseError> {
+    let hash = ast_cache_hash(expression, &bindings.scope);
+    if let Some(ast) = AST_CACHE.with_borrow(|cache| {
+        cache
+            .get(&hash)
+            .filter(|entry| {
+                entry.expression == expression && scope_matches(&entry.scope_names, &bindings.scope)
+            })
+            .map(|entry| entry.ast.clone())
+    }) {
+        return Ok(ast);
+    }
+    let ast =
+        ENGINE.with(|engine| engine.compile_expression_with_scope(&bindings.scope, expression))?;
+    let scope_names = bindings
+        .scope
+        .iter_raw()
+        .map(|(name, _, _)| name.to_owned())
+        .collect();
+    AST_CACHE.with_borrow_mut(|cache| {
+        if cache.len() >= AST_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(
+            hash,
+            AstCacheEntry {
+                expression: expression.to_owned(),
+                scope_names,
+                ast: ast.clone(),
+            },
+        );
+    });
+    Ok(ast)
+}
+
 pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, String> {
-    ENGINE
-        .with(|engine| engine.compile_expression_with_scope(&bindings.scope, expression))
-        .map_err(|error| error.to_string())
+    compile_cached(bindings, expression).map_err(|error| error.to_string())
 }
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
     crate::dsl::from_script(&evaluate_value(bindings, ast)?)
@@ -667,12 +736,10 @@ fn place_of(position: rhai::Position) -> Option<(usize, usize)> {
     Some((position.line()?, position.position()?))
 }
 pub(crate) fn compile_placed(bindings: &Bindings, expression: &str) -> Result<AST, Placed> {
-    ENGINE
-        .with(|engine| engine.compile_expression_with_scope(&bindings.scope, expression))
-        .map_err(|error| Placed {
-            message: without_places(&error.err_type().to_string()),
-            at: place_of(error.position()),
-        })
+    compile_cached(bindings, expression).map_err(|error| Placed {
+        message: without_places(&error.err_type().to_string()),
+        at: place_of(error.position()),
+    })
 }
 pub(crate) fn evaluate_placed(bindings: &mut Bindings, ast: &AST) -> Result<Value, Placed> {
     let value = evaluate_value_placed(bindings, ast)?;

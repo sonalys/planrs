@@ -169,7 +169,31 @@ fn reference(entity: &str) -> Result<char, Malformed> {
         }
     })
 }
-pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
+pub(crate) trait XmlSink {
+    fn push_str(&mut self, text: &str);
+    fn push(&mut self, c: char);
+    fn exceeded(&self) -> bool {
+        false
+    }
+}
+
+impl XmlSink for String {
+    fn push_str(&mut self, text: &str) {
+        Self::push_str(self, text);
+    }
+    fn push(&mut self, c: char) {
+        Self::push(self, c);
+    }
+}
+
+pub(crate) fn escape_into<S: XmlSink>(out: &mut S, text: &str, attribute: bool) {
+    let plain = text
+        .bytes()
+        .all(|byte| (0x20..=0x7E).contains(&byte) && !matches!(byte, b'&' | b'<' | b'>' | b'"'));
+    if plain {
+        out.push_str(text);
+        return;
+    }
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -184,7 +208,7 @@ pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
         }
     }
 }
-pub(crate) fn write_attr(out: &mut String, spelled_name: &str, text: &str) {
+pub(crate) fn write_attr<S: XmlSink>(out: &mut S, spelled_name: &str, text: &str) {
     out.push(' ');
     out.push_str(spelled_name);
     out.push_str("=\"");

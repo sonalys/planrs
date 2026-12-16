@@ -5,7 +5,10 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use planrs_automation::{Answers, AutomationTrace, DocumentTriggerProjection};
+use planrs_automation::{
+    Answers, AutomationTrace, DocumentTriggerProjection, TriggerOwnerKind,
+    plugins::{PluginAnswers, PluginCatalog},
+};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
@@ -112,6 +115,12 @@ enum WrittenBack {
     Dropped,
 }
 
+enum SectionsCache {
+    Stale,
+    Ready(Arc<HashMap<String, Value>>),
+    Uncacheable,
+}
+
 struct Entry {
     document: CrdtDocument,
     created_at: DateTime<Utc>,
@@ -121,10 +130,18 @@ struct Entry {
     dirty: bool,
     newest_update_at: Option<DateTime<Utc>>,
     encoded: Option<Arc<[u8]>>,
+    cached_sections: SectionsCache,
     clients: ClientOwners,
     state_bytes: Option<usize>,
     is_workspace_index: bool,
+    notification_snapshot: Option<crate::crdt::NotificationSnapshot>,
     seen_notification_keys: HashSet<String>,
+}
+
+impl Entry {
+    fn is_loaded_copy_ready(&self) -> bool {
+        self.encoded.is_some() && !matches!(self.cached_sections, SectionsCache::Stale)
+    }
 }
 
 impl From<StoredDocument> for Entry {
@@ -142,9 +159,11 @@ impl From<StoredDocument> for Entry {
             dirty: !stored.snapshot_current,
             newest_update_at: stored.newest_update_at,
             encoded: None,
+            cached_sections: SectionsCache::Stale,
             state_bytes: None,
             clients: stored.clients,
             is_workspace_index: stored.is_workspace_index,
+            notification_snapshot: None,
             seen_notification_keys: HashSet::new(),
         }
     }
@@ -232,6 +251,143 @@ enum Change<'a> {
         trace: &'a AutomationTrace,
     },
 }
+enum OwnedTrigger {
+    Schedule,
+    BlockScheduled {
+        owner_kind: TriggerOwnerKind,
+        owner_id: String,
+        trigger_kind: String,
+        slot_key: String,
+        expected_occurrence_key: Option<String>,
+        writers: Option<Vec<String>>,
+        external_properties: Option<BTreeMap<String, Map<String, Value>>>,
+    },
+    Plugin {
+        installation_id: String,
+        trigger: String,
+        inputs_json: String,
+        payload: Value,
+    },
+}
+
+impl OwnedTrigger {
+    fn from_borrowed(trigger: AutomationTrigger<'_>) -> Self {
+        match trigger {
+            AutomationTrigger::Schedule => Self::Schedule,
+            AutomationTrigger::Trigger(RepoTriggerInvocation::BlockScheduled {
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                expected_occurrence_key,
+                writers,
+                external_properties,
+            }) => Self::BlockScheduled {
+                owner_kind,
+                owner_id: owner_id.to_owned(),
+                trigger_kind: trigger_kind.to_owned(),
+                slot_key: slot_key.to_owned(),
+                expected_occurrence_key: expected_occurrence_key.map(str::to_owned),
+                writers: writers.map(ToOwned::to_owned),
+                external_properties: external_properties.cloned(),
+            },
+            AutomationTrigger::Trigger(RepoTriggerInvocation::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            }) => Self::Plugin {
+                installation_id: installation_id.to_owned(),
+                trigger: trigger.to_owned(),
+                inputs_json: inputs_json.to_owned(),
+                payload: payload.clone(),
+            },
+        }
+    }
+
+    fn as_borrowed(&self) -> AutomationTrigger<'_> {
+        match self {
+            Self::Schedule => AutomationTrigger::Schedule,
+            Self::BlockScheduled {
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                expected_occurrence_key,
+                writers,
+                external_properties,
+            } => AutomationTrigger::Trigger(RepoTriggerInvocation::BlockScheduled {
+                owner_kind: *owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                expected_occurrence_key: expected_occurrence_key.as_deref(),
+                writers: writers.as_deref(),
+                external_properties: external_properties.as_ref(),
+            }),
+            Self::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            } => AutomationTrigger::Trigger(RepoTriggerInvocation::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            }),
+        }
+    }
+}
+
+enum OwnedChange {
+    Command(DocumentCommand),
+    Automation {
+        id: String,
+        trigger: OwnedTrigger,
+        now: i64,
+        catalog: PluginCatalog,
+        answers: PluginAnswers,
+    },
+    RecordAutomationTrace {
+        automation_id: String,
+        trace: AutomationTrace,
+    },
+}
+
+impl OwnedChange {
+    fn from_local(change: Change<'_>) -> Self {
+        match change {
+            Change::Update(_) => unreachable!(),
+            Change::Command(command) => Self::Command(command.clone()),
+            Change::Automation {
+                id,
+                trigger,
+                now,
+                plugins,
+            } => Self::Automation {
+                id: id.to_owned(),
+                trigger: OwnedTrigger::from_borrowed(trigger),
+                now,
+                catalog: plugins.catalog.clone(),
+                answers: plugins.answers.clone(),
+            },
+            Change::RecordAutomationTrace {
+                automation_id,
+                trace,
+            } => Self::RecordAutomationTrace {
+                automation_id: automation_id.to_owned(),
+                trace: trace.clone(),
+            },
+        }
+    }
+}
+
+enum LocalChangeOutcome {
+    Changed(Box<Applied>, Option<AutomationRun>),
+    Unchanged(Option<AutomationRun>),
+}
+
 type AppendOutcome = (UpdateOutcome, Option<AutomationRun>);
 type AppliedClientUpdate = (Applied, Vec<(u64, Option<UserId>)>);
 enum Made {
@@ -264,6 +420,42 @@ fn finalize_entry_size(entry: &mut Entry, applied: &Applied, limit: usize) -> Re
     entry.encoded = encoded_now.map(Into::into);
     Ok(())
 }
+fn prepare_notifications(entry: &mut Entry, id: DocumentId) {
+    if !entry.is_workspace_index && entry.notification_snapshot.is_none() {
+        let snap = entry.document.notification_snapshot();
+        snap.seed_seen_keys(&id.to_string(), &mut entry.seen_notification_keys);
+        entry.notification_snapshot = Some(snap);
+    }
+}
+
+fn finish_notifications(
+    entry: &mut Entry,
+    id: DocumentId,
+) -> Vec<crate::crdt::DetectedDocumentNotification> {
+    if entry.is_workspace_index {
+        return Vec::new();
+    }
+    let dirty = entry.document.take_notifications_dirty();
+    let Some(before) = entry.notification_snapshot.as_ref() else {
+        return Vec::new();
+    };
+    if !dirty.affects(before) {
+        return Vec::new();
+    }
+    let mut after = before.clone();
+    entry
+        .document
+        .refresh_notification_snapshot(&mut after, &dirty);
+    let detected = crate::crdt::diff_notification_snapshots_incremental(
+        before,
+        &after,
+        &id.to_string(),
+        &mut entry.seen_notification_keys,
+    );
+    entry.notification_snapshot = Some(after);
+    detected
+}
+
 fn apply_client_update_on_entry(
     id: DocumentId,
     mut entry: Entry,
@@ -298,8 +490,7 @@ fn apply_client_update_on_entry(
     let before_index_folders = entry
         .is_workspace_index
         .then(|| index_folder_snapshot(&entry.document));
-    let before_notifications =
-        (!entry.is_workspace_index).then(|| entry.document.notification_snapshot());
+    prepare_notifications(&mut entry, id);
     let applied = match apply_checked(&mut entry.document, decoded) {
         Ok(Some(applied)) => applied,
         Ok(None) => return (Some(entry), Ok(None)),
@@ -312,19 +503,100 @@ fn apply_client_update_on_entry(
         let after_folders = index_folder_snapshot(&entry.document);
         applied.moved_index_folders = diff_moved_index_folders(&before_folders, &after_folders);
     }
-    if let Some(before) = before_notifications {
-        let after = entry.document.notification_snapshot();
-        applied.detected_notifications = crate::crdt::diff_notification_snapshots_with_seen(
-            &before,
-            &after,
-            &id.to_string(),
-            &mut entry.seen_notification_keys,
-        );
+    applied.detected_notifications = finish_notifications(&mut entry, id);
+    if !applied.section_changes.is_empty() || applied.properties.is_some() {
+        entry.cached_sections = SectionsCache::Stale;
     }
     if let Err(error) = finalize_entry_size(&mut entry, &applied, limit) {
         return (None, Err(error));
     }
     (Some(entry), Ok(Some((applied, claims))))
+}
+
+fn apply_local_change_on_entry(
+    id: DocumentId,
+    mut entry: Entry,
+    change: &OwnedChange,
+    actor_id: UserId,
+    limit: usize,
+) -> (Option<Entry>, RepositoryResult<LocalChangeOutcome>) {
+    let before_index_folders = entry
+        .is_workspace_index
+        .then(|| index_folder_snapshot(&entry.document));
+    let detect_notifications = matches!(change, OwnedChange::Command(_));
+    let force_section_invalidation = matches!(
+        change,
+        OwnedChange::Command(
+            DocumentCommand::RestoreSnapshot { .. }
+                | DocumentCommand::ReconcilePropertySchema { .. }
+        )
+    );
+    if detect_notifications {
+        prepare_notifications(&mut entry, id);
+    }
+    let mut run = None;
+    let made = match change {
+        OwnedChange::Command(command) => edit(&mut entry.document, command),
+        OwnedChange::Automation {
+            id: automation_id,
+            trigger,
+            now,
+            catalog,
+            answers,
+        } => {
+            let plugins = Answers { catalog, answers };
+            match run_automation(
+                &mut entry.document,
+                automation_id,
+                trigger.as_borrowed(),
+                actor_id,
+                *now,
+                plugins,
+            ) {
+                Ok((made, ran)) => {
+                    run = ran;
+                    Ok(made)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        OwnedChange::RecordAutomationTrace {
+            automation_id,
+            trace,
+        } => record_automation_trace(&mut entry.document, automation_id, trace),
+    };
+    let made = match made {
+        Ok(made) => made,
+        Err(error) => return (None, Err(error)),
+    };
+    match made {
+        Made::Changed(mut applied) => {
+            if let Some(before_folders) = before_index_folders
+                && applied.page_blocks_changed
+            {
+                let after_folders = index_folder_snapshot(&entry.document);
+                applied.moved_index_folders =
+                    diff_moved_index_folders(&before_folders, &after_folders);
+            }
+            if detect_notifications {
+                applied.detected_notifications = finish_notifications(&mut entry, id);
+            } else if entry.document.take_notifications_dirty().any_dirty() {
+                entry.notification_snapshot = None;
+            }
+            if force_section_invalidation
+                || !applied.section_changes.is_empty()
+                || applied.properties.is_some()
+            {
+                entry.cached_sections = SectionsCache::Stale;
+            }
+            if let Err(error) = finalize_entry_size(&mut entry, &applied, limit) {
+                return (None, Err(error));
+            }
+            (Some(entry), Ok(LocalChangeOutcome::Changed(applied, run)))
+        }
+        Made::Unchanged => (Some(entry), Ok(LocalChangeOutcome::Unchanged(run))),
+        Made::Refused(error) => (Some(entry), Err(error)),
+    }
 }
 fn apply_checked(
     document: &mut CrdtDocument,
@@ -482,6 +754,23 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         page_blocks_changed,
     })
 }
+fn ensure_sections(entry: &mut Entry) -> Option<Arc<HashMap<String, Value>>> {
+    match &entry.cached_sections {
+        SectionsCache::Ready(sections) => Some(sections.clone()),
+        SectionsCache::Uncacheable => None,
+        SectionsCache::Stale => {
+            if let Ok(sections) = entry.document.snapshot_sections() {
+                let shared = Arc::new(sections);
+                entry.cached_sections = SectionsCache::Ready(shared.clone());
+                Some(shared)
+            } else {
+                entry.cached_sections = SectionsCache::Uncacheable;
+                None
+            }
+        }
+    }
+}
+
 fn loaded_for(entry: &mut Entry, known: Option<&yrs::StateVector>) -> LoadedDocument {
     match known.and_then(|known| entry.document.encode_rest(known)) {
         Some(rest) => LoadedDocument::since(rest, entry.last_event_id),
@@ -495,7 +784,13 @@ fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
         .get_or_insert_with(|| entry.document.encode_state().into())
         .clone();
     entry.state_bytes.get_or_insert(state.len());
-    LoadedDocument::new(state, entry.last_event_id, entry.document.declared_page())
+    let sections = ensure_sections(entry);
+    LoadedDocument::new_with_sections(
+        state,
+        entry.last_event_id,
+        entry.document.declared_page(),
+        sections,
+    )
 }
 
 impl<S: DocumentStore> DocumentCache<S> {
@@ -567,7 +862,20 @@ impl<S: DocumentStore> DocumentCache<S> {
             let Some(entry) = self.fill(&mut guard, id).await? else {
                 return Ok(None);
             };
-            Ok(Some(loaded_copy(entry)))
+            if entry.is_loaded_copy_ready() {
+                return Ok(Some(loaded_copy(entry)));
+            }
+            let Some(mut entry) = guard.take() else {
+                return Ok(None);
+            };
+            let (entry, loaded) = tokio::task::spawn_blocking(move || {
+                let loaded = loaded_copy(&mut entry);
+                (entry, loaded)
+            })
+            .await
+            .map_err(RepositoryError::storage("Document encoding task failed"))?;
+            *guard = Some(entry);
+            Ok(Some(loaded))
         }
         .await;
         self.finish(id, slot);
@@ -602,12 +910,37 @@ impl<S: DocumentStore> DocumentCache<S> {
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut loaded = HashMap::with_capacity(slots.len());
         let mut missing = Vec::new();
+        let mut cached_guards = Vec::new();
+        let mut cached_work = Vec::new();
         for (id, slot) in slots {
             let mut guard = slot.entry.lock().await;
             if let Some(entry) = guard.as_mut() {
-                loaded.insert(*id, Ok(loaded_for(entry, known.get(id))));
+                let sv = known.get(id);
+                if sv.is_none() && entry.is_loaded_copy_ready() {
+                    loaded.insert(*id, Ok(loaded_copy(entry)));
+                } else if let Some(entry) = guard.take() {
+                    cached_guards.push((*id, guard));
+                    cached_work.push((entry, sv.cloned()));
+                }
             } else {
                 missing.push((*id, guard));
+            }
+        }
+        if !cached_work.is_empty() {
+            let encoded = tokio::task::spawn_blocking(move || {
+                cached_work
+                    .into_iter()
+                    .map(|(mut entry, sv)| {
+                        let doc = loaded_for(&mut entry, sv.as_ref());
+                        (entry, doc)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(RepositoryError::storage("Document encoding task failed"))?;
+            for ((id, mut guard), (entry, doc)) in cached_guards.into_iter().zip(encoded) {
+                *guard = Some(entry);
+                loaded.insert(id, Ok(doc));
             }
         }
         if missing.is_empty() {
@@ -615,16 +948,35 @@ impl<S: DocumentStore> DocumentCache<S> {
         }
         let ids: Vec<DocumentId> = missing.iter().map(|(id, _)| *id).collect();
         let mut stored = self.inner.store.load_many(&ids).await?;
-        for (id, mut guard) in missing {
+        let mut loaded_guards = Vec::new();
+        let mut loaded_work = Vec::new();
+        for (id, guard) in missing {
             match stored.remove(&id) {
                 Some(Ok(document)) => {
-                    let entry = guard.insert(Entry::from(document));
-                    loaded.insert(id, Ok(loaded_for(entry, known.get(&id))));
+                    loaded_guards.push((id, guard));
+                    loaded_work.push((Entry::from(document), known.get(&id).cloned()));
                 }
                 Some(Err(error)) => {
                     loaded.insert(id, Err(error));
                 }
                 None => {}
+            }
+        }
+        if !loaded_work.is_empty() {
+            let encoded = tokio::task::spawn_blocking(move || {
+                loaded_work
+                    .into_iter()
+                    .map(|(mut entry, sv)| {
+                        let doc = loaded_for(&mut entry, sv.as_ref());
+                        (entry, doc)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(RepositoryError::storage("Document encoding task failed"))?;
+            for ((id, mut guard), (entry, doc)) in loaded_guards.into_iter().zip(encoded) {
+                *guard = Some(entry);
+                loaded.insert(id, Ok(doc));
             }
         }
         Ok(loaded)
@@ -833,63 +1185,35 @@ impl<S: DocumentStore> DocumentCache<S> {
                     return Ok(Err(Appended::Stale));
                 }
             }
-            let Some(mut entry) = guard.take() else {
+            let Some(entry) = guard.take() else {
                 return Ok(Ok(None));
             };
-            let before_index_folders = entry
-                .is_workspace_index
-                .then(|| index_folder_snapshot(&entry.document));
-            let before_notifications = (!entry.is_workspace_index
-                && matches!(change, Change::Command(_)))
-            .then(|| entry.document.notification_snapshot());
-            let made = match change {
-                Change::Update(_) => unreachable!(),
-                Change::Command(command) => edit(&mut entry.document, command)?,
-                Change::Automation {
-                    id,
-                    trigger,
-                    now,
-                    plugins,
-                } => {
-                    let (made, ran) =
-                        run_automation(&mut entry.document, id, trigger, actor_id, now, plugins)?;
+            let owned = OwnedChange::from_local(change);
+            let limit = self.inner.max_state_bytes;
+            let (restored, outcome) = tokio::task::spawn_blocking(move || {
+                apply_local_change_on_entry(id, entry, &owned, actor_id, limit)
+            })
+            .await
+            .map_err(RepositoryError::storage("Document update task failed"))?;
+            match outcome {
+                Ok(LocalChangeOutcome::Changed(applied, ran)) => {
+                    let Some(entry) = restored else {
+                        return Err(RepositoryError::storage(
+                            "Document entry disappeared after update",
+                        )("missing entry"));
+                    };
                     run = ran;
-                    made
-                }
-                Change::RecordAutomationTrace {
-                    automation_id,
-                    trace,
-                } => record_automation_trace(&mut entry.document, automation_id, trace)?,
-            };
-            match made {
-                Made::Changed(mut applied) => {
-                    if let Some(before_folders) = before_index_folders
-                        && applied.page_blocks_changed
-                    {
-                        let after_folders = index_folder_snapshot(&entry.document);
-                        applied.moved_index_folders =
-                            diff_moved_index_folders(&before_folders, &after_folders);
-                    }
-                    if let Some(before) = before_notifications {
-                        let after = entry.document.notification_snapshot();
-                        applied.detected_notifications =
-                            crate::crdt::diff_notification_snapshots_with_seen(
-                                &before,
-                                &after,
-                                &id.to_string(),
-                                &mut entry.seen_notification_keys,
-                            );
-                    }
-                    finalize_entry_size(&mut entry, &applied, self.inner.max_state_bytes)?;
                     (entry, *applied)
                 }
-                Made::Unchanged => {
-                    let last_event_id = entry.last_event_id;
-                    *guard = Some(entry);
-                    return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, run))));
+                Ok(LocalChangeOutcome::Unchanged(ran)) => {
+                    let last_event_id = restored.as_ref().map_or(0, |entry| entry.last_event_id);
+                    *guard = restored;
+                    return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, ran))));
                 }
-                Made::Refused(error) => {
-                    *guard = Some(entry);
+                Err(error) => {
+                    if let Some(entry) = restored {
+                        *guard = Some(entry);
+                    }
                     return Err(error);
                 }
             }
@@ -948,7 +1272,9 @@ impl<S: DocumentStore> DocumentCache<S> {
             return Ok(WrittenBack::Clean);
         };
         entry.encoded = None;
+        entry.cached_sections = SectionsCache::Stale;
         entry.state_bytes = None;
+        let _ = entry.document.take_notifications_dirty();
         let wrote = self
             .inner
             .store
@@ -960,8 +1286,12 @@ impl<S: DocumentStore> DocumentCache<S> {
                 tail: &entry.tail,
                 newest_update_at: entry.newest_update_at,
             })
-            .await?;
-        match wrote {
+            .await;
+        let notifications_dirty = entry.document.take_notifications_dirty().any_dirty();
+        if notifications_dirty || wrote.is_err() {
+            entry.notification_snapshot = None;
+        }
+        match wrote? {
             WroteBack::Stored {
                 event_id,
                 state_bytes,
@@ -1152,3 +1482,176 @@ impl<S: DocumentStore> DocumentCache<S> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod section_cache_tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::crdt::{SectionType, SetSection};
+
+    struct OneDocStore {
+        state: Mutex<Vec<u8>>,
+        created_at: DateTime<Utc>,
+        next_event: Mutex<i64>,
+        fail_write_back_with_update: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl OneDocStore {
+        fn new(document: &CrdtDocument) -> Self {
+            Self {
+                state: Mutex::new(document.encode_state()),
+                created_at: Utc::now(),
+                next_event: Mutex::new(0),
+                fail_write_back_with_update: Mutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentStore for OneDocStore {
+        async fn load(&self, _id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
+            let state = self.state.lock().unwrap().clone();
+            let event_id = *self.next_event.lock().unwrap();
+            let document = CrdtDocument::restore(&state, &[]).unwrap();
+            Ok(Some(StoredDocument {
+                document,
+                created_at: self.created_at,
+                snapshot_event_id: event_id,
+                tail: Vec::new(),
+                snapshot_current: true,
+                newest_update_at: None,
+                clients: HashMap::new(),
+                is_workspace_index: false,
+            }))
+        }
+
+        async fn append(&self, _append: Append<'_>) -> RepositoryResult<Appended> {
+            let mut next = self.next_event.lock().unwrap();
+            *next += 1;
+            Ok(Appended::Stored {
+                event_id: *next,
+                created_at: Utc::now(),
+            })
+        }
+
+        async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
+            if let Some(remote_update) = self.fail_write_back_with_update.lock().unwrap().take() {
+                write.document.merge_stored_update(&remote_update).unwrap();
+                return Err(RepositoryError::storage("simulated write_back error")(
+                    "boom",
+                ));
+            }
+            let bytes = write.document.encode_state();
+            let len = bytes.len();
+            *self.state.lock().unwrap() = bytes;
+            let event_id = write
+                .tail
+                .last()
+                .copied()
+                .unwrap_or(write.snapshot_event_id);
+            Ok(WroteBack::Stored {
+                event_id,
+                state_bytes: len,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn document_cache_serves_cached_sections_without_rebuild_and_invalidates_on_change() {
+        let mut initial = CrdtDocument::new();
+        initial.set_property("title", &json!("Alpha")).unwrap();
+        initial
+            .define_shape(
+                "note".to_string(),
+                BTreeMap::from([("summary".to_string(), SectionType::String)]),
+            )
+            .unwrap();
+        initial
+            .set_section(&SetSection {
+                section: "summary".to_string(),
+                value: json!("v1"),
+            })
+            .unwrap();
+        let snapshot_v1 = initial.encode_state();
+        let id = DocumentId::new();
+        let cache = DocumentCache::new(OneDocStore::new(&initial), 4);
+
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        assert_eq!(loaded.get_section("summary").unwrap(), Some(json!("v1")));
+        assert_eq!(
+            loaded.get_section("properties").unwrap(),
+            Some(json!({"title": "Alpha"}))
+        );
+        assert!(!loaded.has_rebuilt_document());
+
+        cache
+            .apply_command(
+                id,
+                UserId::new(),
+                &DocumentCommand::SetSection(SetSection {
+                    section: "summary".to_string(),
+                    value: json!("v2"),
+                }),
+            )
+            .await
+            .unwrap();
+        let batch = cache.load_many(&[id]).await.unwrap();
+        let updated = batch.get(&id).unwrap().as_ref().unwrap();
+        assert_eq!(updated.get_section("summary").unwrap(), Some(json!("v2")));
+        assert!(!updated.has_rebuilt_document());
+
+        cache
+            .apply_command(
+                id,
+                UserId::new(),
+                &DocumentCommand::RestoreSnapshot {
+                    snapshot: snapshot_v1,
+                },
+            )
+            .await
+            .unwrap();
+        let restored = cache.load(id).await.unwrap().unwrap();
+        assert_eq!(restored.get_section("summary").unwrap(), Some(json!("v1")));
+        assert!(!restored.has_rebuilt_document());
+    }
+
+    #[tokio::test]
+    async fn failing_write_back_invalidates_cached_notification_snapshot() {
+        let mut initial = CrdtDocument::new();
+        initial.set_property("title", &json!("Alpha")).unwrap();
+        let id = DocumentId::new();
+        let store = OneDocStore::new(&initial);
+
+        let mut peer = CrdtDocument::restore(&initial.encode_state(), &[]).unwrap();
+        let sv = peer.state_vector();
+        peer.set_property("owner", &json!({ "$user": "u-remote" }))
+            .unwrap();
+        let remote_update = peer.encode_rest(&sv).unwrap();
+        *store.fail_write_back_with_update.lock().unwrap() = Some(remote_update);
+
+        let actor = UserId::new();
+        let cache = DocumentCache::new(store, 4);
+        let mut local = CrdtDocument::restore(&initial.encode_state(), &[]).unwrap();
+        let sv2 = local.state_vector();
+        local.set_property("title", &json!("Beta")).unwrap();
+        let local_update = local.encode_rest(&sv2).unwrap();
+        cache.append_update(id, actor, &local_update).await.unwrap();
+
+        let flushed = cache.flush().await;
+        assert_eq!(flushed.failed, 1);
+
+        let sv3 = local.state_vector();
+        local.set_property("title", &json!("Gamma")).unwrap();
+        let follow_up = local.encode_rest(&sv3).unwrap();
+        let outcome = cache
+            .append_update(id, actor, &follow_up)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = outcome.stored().unwrap();
+        assert!(stored.detected_notifications.is_empty());
+    }
+}

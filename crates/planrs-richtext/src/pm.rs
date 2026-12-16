@@ -3,9 +3,12 @@ use serde_json::{Map, Value};
 use crate::Limits;
 use crate::canonical::conform;
 use crate::json::{self, JsonError};
-use crate::tree::{Attrs, Element, Marks, Node, Run, Text};
+use crate::tree::{Attrs, Element, Marks, Node, Run, Text, depth};
 use crate::vocab::{self, MARK_ORDER};
-use crate::xml::{Parsed, TooLarge, parse, serialize};
+use crate::xml::{
+    MARK_COPY_FACTOR, mark_cost_of, normalize_element_attrs, normalize_marks,
+    serialized_len_exceeds, without_forbidden,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmError {
     Malformed,
@@ -92,15 +95,39 @@ pub fn from_pm_json(doc: &Value, limits: Limits) -> Result<Vec<Node>, PmError> {
         return Err(PmError::Malformed);
     }
     let nodes = content(object, 0, limits.max_depth)?;
-    let xml = serialize(&nodes);
-    if xml.len() > limits.max_bytes {
+    let budget = limits.max_bytes.saturating_mul(MARK_COPY_FACTOR);
+    if mark_copy_exceeds(&nodes, budget) || serialized_len_exceeds(&nodes, limits.max_bytes) {
         return Err(PmError::TooLarge);
     }
-    match parse(&xml, limits) {
-        Ok(Parsed::RichText(nodes)) => Ok(nodes),
-        Ok(Parsed::Literal(_)) => Err(PmError::TooDeep),
-        Err(TooLarge) => Err(PmError::TooLarge),
+    if depth(&conform(&nodes)) > limits.max_depth {
+        return Err(PmError::TooDeep);
     }
+    Ok(nodes)
+}
+
+fn mark_copy_exceeds(nodes: &[Node], budget: usize) -> bool {
+    let mut copied = 0usize;
+    let mut stack = vec![nodes];
+    while let Some(slice) = stack.pop() {
+        for node in slice {
+            match node {
+                Node::Text(text) => {
+                    for run in &text.runs {
+                        copied = copied.saturating_add(mark_cost_of(&run.marks));
+                        if copied > budget {
+                            return true;
+                        }
+                    }
+                }
+                Node::Element(element) => {
+                    if !element.children.is_empty() {
+                        stack.push(&element.children);
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec<Node>, PmError> {
@@ -110,8 +137,12 @@ fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec
             let mut nodes: Vec<Node> = Vec::with_capacity(items.len());
             for item in items {
                 match node(item, depth + 1, most)? {
+                    Read::Empty => {}
                     Read::Run(run) => match nodes.last_mut() {
-                        Some(Node::Text(text)) => text.runs.push(run),
+                        Some(Node::Text(text)) => match text.runs.last_mut() {
+                            Some(last) if last.marks == run.marks => last.text.push_str(&run.text),
+                            _ => text.runs.push(run),
+                        },
                         _ => nodes.push(Node::Text(Text { runs: vec![run] })),
                     },
                     Read::Element(element) => nodes.push(element),
@@ -123,6 +154,7 @@ fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec
     }
 }
 enum Read {
+    Empty,
     Run(Run),
     Element(Node),
 }
@@ -163,12 +195,16 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
             }
             Some(_) => return Err(PmError::Malformed),
         }
+        let clean = without_forbidden(text);
+        if clean.is_empty() {
+            return Ok(Read::Empty);
+        }
         return Ok(Read::Run(Run {
-            text: text.to_owned(),
-            marks,
+            text: clean,
+            marks: normalize_marks(marks),
         }));
     }
-    let attrs: Attrs = match object.get("attrs") {
+    let raw_attrs: Attrs = match object.get("attrs") {
         None | Some(Value::Null) => Attrs::new(),
         Some(Value::Object(attrs)) => attrs
             .iter()
@@ -179,6 +215,7 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
             .collect(),
         Some(_) => return Err(PmError::Malformed),
     };
+    let attrs = normalize_element_attrs(kind, raw_attrs);
     Ok(Read::Element(Node::Element(Element {
         name: kind.to_owned(),
         attrs,

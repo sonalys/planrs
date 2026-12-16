@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use planrs_richtext::expression::{
-    Expression, ItemField, Part as TemplatePart, Piece, ValueAt, ValueNode,
+    Expression, ItemField, Of, Part as TemplatePart, Piece, ValueAt, ValueNode,
 };
 use serde_json::{Value, json};
 
@@ -76,6 +76,207 @@ fn lists_of<'a>(
     let was = before.get(name).map_or(now, Vec::as_slice);
     (now, was)
 }
+#[derive(Clone, Copy, Default)]
+struct ScopeMask(u8);
+
+impl ScopeMask {
+    const WHOLE: u8 = 1 << 0;
+    const OLD: u8 = 1 << 1;
+    const ADDED: u8 = 1 << 2;
+    const REMOVED: u8 = 1 << 3;
+    const EDITED: u8 = 1 << 4;
+
+    const fn bit(part: ScopePart) -> u8 {
+        match part {
+            ScopePart::Whole => Self::WHOLE,
+            ScopePart::Old => Self::OLD,
+            ScopePart::Added => Self::ADDED,
+            ScopePart::Removed => Self::REMOVED,
+            ScopePart::Edited => Self::EDITED,
+        }
+    }
+
+    const fn insert(&mut self, part: ScopePart) {
+        self.0 |= Self::bit(part);
+    }
+
+    const fn contains(self, part: ScopePart) -> bool {
+        (self.0 & Self::bit(part)) != 0
+    }
+
+    const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    const fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+fn scan_pieces_for_scope(pieces: &[Piece], target: &str, mask: &mut ScopeMask) {
+    let mut has_old = false;
+    let mut has_added = false;
+    let mut has_removed = false;
+    let mut has_edited = false;
+    let mut saw_bare_target = false;
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => {
+                if text.contains("old") {
+                    has_old = true;
+                }
+                if text.contains("added") {
+                    has_added = true;
+                }
+                if text.contains("removed") {
+                    has_removed = true;
+                }
+                if text.contains("edited") {
+                    has_edited = true;
+                }
+                if text.contains(target) {
+                    saw_bare_target = true;
+                }
+            }
+            Piece::Value(node) if value_name(node) == target => match node.of {
+                None => saw_bare_target = true,
+                Some(Of::Old) => mask.insert(ScopePart::Old),
+                Some(Of::Added) => mask.insert(ScopePart::Added),
+                Some(Of::Removed) => mask.insert(ScopePart::Removed),
+                Some(Of::Edited) => mask.insert(ScopePart::Edited),
+            },
+            _ => {}
+        }
+    }
+    if saw_bare_target {
+        mask.insert(ScopePart::Whole);
+        if has_old {
+            mask.insert(ScopePart::Old);
+        }
+        if has_added {
+            mask.insert(ScopePart::Added);
+        }
+        if has_removed {
+            mask.insert(ScopePart::Removed);
+        }
+        if has_edited {
+            mask.insert(ScopePart::Edited);
+        }
+    }
+}
+
+fn scan_expr_for_scope(expr: &Expression, target: &str, mask: &mut ScopeMask) {
+    match expr {
+        Expression::Code(pieces) => scan_pieces_for_scope(pieces, target, mask),
+        Expression::Template(parts) => {
+            for part in parts {
+                match part {
+                    TemplatePart::Value(node) if value_name(node) == target => match node.of {
+                        None => mask.insert(ScopePart::Whole),
+                        Some(Of::Old) => mask.insert(ScopePart::Old),
+                        Some(Of::Added) => mask.insert(ScopePart::Added),
+                        Some(Of::Removed) => mask.insert(ScopePart::Removed),
+                        Some(Of::Edited) => mask.insert(ScopePart::Edited),
+                    },
+                    TemplatePart::Code(pieces) => scan_pieces_for_scope(pieces, target, mask),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn scan_condition_for_scope(condition: &ConditionExpr, target: &str, mask: &mut ScopeMask) {
+    match condition {
+        ConditionExpr::Expr { expr, .. } => scan_expr_for_scope(expr, target, mask),
+        ConditionExpr::And { items, .. } | ConditionExpr::Or { items, .. } => {
+            for item in items {
+                scan_condition_for_scope(item, target, mask);
+            }
+        }
+        ConditionExpr::Not { item, .. } => scan_condition_for_scope(item, target, mask),
+    }
+}
+
+fn scan_actions_for_scope<'a>(
+    actions: &'a [RuleAction],
+    functions: &'a [RuleFunction],
+    target: &str,
+    seen_fns: &mut HashSet<&'a str>,
+    mask: &mut ScopeMask,
+) {
+    for action in actions {
+        match action {
+            RuleAction::Set { value, .. }
+            | RuleAction::Append { value, .. }
+            | RuleAction::Call { value, .. }
+            | RuleAction::Let { value, .. } => scan_expr_for_scope(value, target, mask),
+            RuleAction::ForEach { list, then, .. } => {
+                scan_expr_for_scope(list, target, mask);
+                scan_actions_for_scope(then, functions, target, seen_fns, mask);
+            }
+            RuleAction::If {
+                condition,
+                then,
+                else_then,
+                ..
+            } => {
+                scan_condition_for_scope(condition, target, mask);
+                scan_actions_for_scope(then, functions, target, seen_fns, mask);
+                scan_actions_for_scope(else_then, functions, target, seen_fns, mask);
+            }
+            RuleAction::Invoke { function, .. } => {
+                if seen_fns.insert(function.as_str())
+                    && let Some(found) = functions.iter().find(|item| item.name == *function)
+                {
+                    scan_actions_for_scope(&found.then, functions, target, seen_fns, mask);
+                }
+            }
+            RuleAction::Notify {
+                title,
+                body,
+                recipient,
+                action_label,
+                link,
+                ..
+            } => {
+                scan_expr_for_scope(title, target, mask);
+                if let Some(expr) = body {
+                    scan_expr_for_scope(expr, target, mask);
+                }
+                if let Some(expr) = recipient {
+                    scan_expr_for_scope(expr, target, mask);
+                }
+                if let Some(expr) = action_label {
+                    scan_expr_for_scope(expr, target, mask);
+                }
+                if let Some(NotificationLink::Expression(expr)) = link {
+                    scan_expr_for_scope(expr, target, mask);
+                }
+            }
+        }
+    }
+}
+
+fn needed_parts_in_conditions(conditions: &[ConditionExpr], target: &str) -> ScopeMask {
+    let mut mask = ScopeMask::default();
+    for condition in conditions {
+        scan_condition_for_scope(condition, target, &mut mask);
+    }
+    mask
+}
+
+fn needed_parts_in_actions(
+    actions: &[RuleAction],
+    functions: &[RuleFunction],
+    target: &str,
+) -> ScopeMask {
+    let mut mask = ScopeMask::default();
+    let mut seen_fns = HashSet::new();
+    scan_actions_for_scope(actions, functions, target, &mut seen_fns, &mut mask);
+    mask
+}
+
 fn items(
     values: &Values<'_>,
     lists: (&Members, &Members),
@@ -84,44 +285,91 @@ fn items(
     scoped: bool,
 ) -> Vec<(BTreeMap<String, Slot>, Item)> {
     let (now, was) = lists_of(lists, name);
-    let held =
-        |member: &BTreeMap<String, Slot>, among: &[BTreeMap<String, Slot>]| among.contains(member);
-    let pick = |members: &[BTreeMap<String, Slot>],
-                keep: &dyn Fn(&BTreeMap<String, Slot>) -> bool,
-                read: &dyn Fn(&BTreeMap<String, Slot>) -> Item| {
-        members
-            .iter()
-            .filter(|member| keep(member))
-            .map(|member| (member.clone(), read(member)))
-            .collect::<Vec<_>>()
-    };
+    let same_members = std::ptr::eq(now, was);
     let plain = |now: Value| Item { now, was: None };
-    let carrying = |member: &BTreeMap<String, Slot>| Item {
-        now: values.member(member, false),
-        was: held(member, was).then(|| values.member(member, true)),
-    };
     match part {
-        ScopePart::Whole => pick(now, &|_| true, &|member| {
-            if scoped {
-                carrying(member)
-            } else {
-                plain(values.member(member, false))
+        ScopePart::Whole => {
+            if !scoped {
+                return now
+                    .iter()
+                    .map(|member| (member.clone(), plain(values.member(member, false))))
+                    .collect();
             }
-        }),
-        ScopePart::Old => pick(was, &|_| true, &|member| plain(values.member(member, true))),
-        ScopePart::Added => pick(now, &|member| !held(member, was), &|member| {
-            plain(values.member(member, false))
-        }),
-        ScopePart::Removed => pick(was, &|member| !held(member, now), &|member| {
-            plain(values.member(member, true))
-        }),
-        ScopePart::Edited => pick(
-            now,
-            &|member| {
-                held(member, was) && values.member(member, false) != values.member(member, true)
-            },
-            &carrying,
-        ),
+            if same_members {
+                return now
+                    .iter()
+                    .map(|member| {
+                        (
+                            member.clone(),
+                            Item {
+                                now: values.member(member, false),
+                                was: Some(values.member(member, true)),
+                            },
+                        )
+                    })
+                    .collect();
+            }
+            let was_set: HashSet<&BTreeMap<String, Slot>> = was.iter().collect();
+            now.iter()
+                .map(|member| {
+                    (
+                        member.clone(),
+                        Item {
+                            now: values.member(member, false),
+                            was: was_set
+                                .contains(member)
+                                .then(|| values.member(member, true)),
+                        },
+                    )
+                })
+                .collect()
+        }
+        ScopePart::Old => was
+            .iter()
+            .map(|member| (member.clone(), plain(values.member(member, true))))
+            .collect(),
+        ScopePart::Added => {
+            if same_members {
+                return Vec::new();
+            }
+            let was_set: HashSet<&BTreeMap<String, Slot>> = was.iter().collect();
+            now.iter()
+                .filter(|member| !was_set.contains(*member))
+                .map(|member| (member.clone(), plain(values.member(member, false))))
+                .collect()
+        }
+        ScopePart::Removed => {
+            if same_members {
+                return Vec::new();
+            }
+            let now_set: HashSet<&BTreeMap<String, Slot>> = now.iter().collect();
+            was.iter()
+                .filter(|member| !now_set.contains(*member))
+                .map(|member| (member.clone(), plain(values.member(member, true))))
+                .collect()
+        }
+        ScopePart::Edited => {
+            let was_set: Option<HashSet<&BTreeMap<String, Slot>>> =
+                (!same_members).then(|| was.iter().collect());
+            let mut out = Vec::new();
+            for member in now {
+                if was_set.as_ref().is_some_and(|set| !set.contains(member)) {
+                    continue;
+                }
+                let now_val = values.member(member, false);
+                let was_val = values.member(member, true);
+                if now_val != was_val {
+                    out.push((
+                        member.clone(),
+                        Item {
+                            now: now_val,
+                            was: Some(was_val),
+                        },
+                    ));
+                }
+            }
+            out
+        }
     }
 }
 fn part_name(part: ScopePart, value: &str) -> String {
@@ -143,8 +391,12 @@ fn change_values(
     lists: (&Members, &Members),
     name: &str,
     handle: &Handle,
+    mask: ScopeMask,
 ) -> Vec<(String, Held)> {
     let mut out = Vec::new();
+    if mask.is_empty() {
+        return out;
+    }
     if matches!(handle, Handle::List { .. }) {
         for part in [
             ScopePart::Whole,
@@ -153,6 +405,9 @@ fn change_values(
             ScopePart::Removed,
             ScopePart::Edited,
         ] {
+            if !mask.contains(part) {
+                continue;
+            }
             let held = items(values, lists, name, part, true)
                 .into_iter()
                 .map(|(_, item)| item)
@@ -161,28 +416,48 @@ fn change_values(
         }
         return out;
     }
-    let now = variable(values, lists, name, handle, false);
+    let need_old = mask.contains(ScopePart::Old);
+    let need_added = mask.contains(ScopePart::Added);
+    let need_removed = mask.contains(ScopePart::Removed);
+    if !need_old && !need_added && !need_removed {
+        return out;
+    }
     let old = variable(values, lists, name, handle, true);
-    let (added, removed) = match (&old, &now) {
-        (Value::Object(was), Value::Object(is)) => {
-            let only = |a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>| {
-                Value::Object(
-                    a.iter()
-                        .filter(|(key, _)| !b.contains_key(*key))
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
+    if need_added || need_removed {
+        let now = variable(values, lists, name, handle, false);
+        let (added, removed) = match (&old, &now) {
+            (Value::Object(was), Value::Object(is)) => {
+                let only = |a: &serde_json::Map<String, Value>,
+                            b: &serde_json::Map<String, Value>| {
+                    Value::Object(
+                        a.iter()
+                            .filter(|(key, _)| !b.contains_key(*key))
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect(),
+                    )
+                };
+                (
+                    need_added.then(|| only(is, was)),
+                    need_removed.then(|| only(was, is)),
                 )
-            };
-            (only(is, was), only(was, is))
+            }
+            _ => (
+                need_added.then(|| Value::Array(gained(&items_of(&old), &items_of(&now)))),
+                need_removed.then(|| Value::Array(gained(&items_of(&now), &items_of(&old)))),
+            ),
+        };
+        if need_old {
+            out.push((part_name(ScopePart::Old, name), Held::Value(old)));
         }
-        _ => (
-            Value::Array(gained(&items_of(&old), &items_of(&now))),
-            Value::Array(gained(&items_of(&now), &items_of(&old))),
-        ),
-    };
-    out.push((part_name(ScopePart::Old, name), Held::Value(old)));
-    out.push((part_name(ScopePart::Added, name), Held::Value(added)));
-    out.push((part_name(ScopePart::Removed, name), Held::Value(removed)));
+        if let Some(added) = added {
+            out.push((part_name(ScopePart::Added, name), Held::Value(added)));
+        }
+        if let Some(removed) = removed {
+            out.push((part_name(ScopePart::Removed, name), Held::Value(removed)));
+        }
+    } else {
+        out.push((part_name(ScopePart::Old, name), Held::Value(old)));
+    }
     out
 }
 pub(super) struct RunDoc {
@@ -785,7 +1060,7 @@ fn record_doc_reads_in(
         let mut pending = Vec::new();
         for vn in &nodes {
             let base = value_name(vn);
-            let of = vn.of.map(planrs_richtext::expression::Of::name);
+            let of = vn.of.map(Of::name);
             let var_name = match of {
                 Some(part) => change_name(part, &base),
                 None => base.clone(),
@@ -2647,19 +2922,21 @@ fn scope_of(automation: &Automation, rule: &Rule, env: &Env, catalog: &PluginCat
         .map_or_else(ScopeRule::default, |header| header.rule_with(plugins))
     })
 }
-fn bind_rule_scope_env(
+fn bind_scope_parts(
     inputs: &RuleInputs<'_>,
     index: usize,
     scope: &ScopeRule,
+    mask: ScopeMask,
     bindings: &mut Bindings,
-    base: &Env,
-) -> Result<Env, Failure> {
-    let mut env = base.clone();
+) -> Result<(), Failure> {
+    if mask.is_empty() {
+        return Ok(());
+    }
     if let Some(value) = &scope.scope
         && let Some(handle) = inputs.automation.context.get(value)
     {
-        for (name, held) in change_values(&inputs.values, inputs.lists, value, handle) {
-            let ty = handle.ty();
+        let ty = handle.ty();
+        for (name, held) in change_values(&inputs.values, inputs.lists, value, handle, mask) {
             match held {
                 Held::Value(held) => bindings.bind_value(&name, &held, &ty),
                 Held::Items(items) => bindings
@@ -2669,10 +2946,29 @@ fn bind_rule_scope_env(
             .map_err(|error| Failure {
                 problems: vec![Problem::in_rule(index, Part::Header, error)],
             })?;
-            env.insert(name, ty);
         }
     }
-    Ok(env)
+    Ok(())
+}
+
+fn bind_rule_scope_env(
+    inputs: &RuleInputs<'_>,
+    index: usize,
+    rule: &Rule,
+    scope: &ScopeRule,
+    bindings: &mut Bindings,
+    base: &Env,
+) -> Result<(Env, ScopeMask), Failure> {
+    let mut env = base.clone();
+    insert_change_env_names(&mut env, inputs.automation, scope);
+    let cond_mask = scope
+        .scope
+        .as_deref()
+        .map_or_else(ScopeMask::default, |value| {
+            needed_parts_in_conditions(&rule.conditions, value)
+        });
+    bind_scope_parts(inputs, index, scope, cond_mask, bindings)?;
+    Ok((env, cond_mask))
 }
 #[expect(
     clippy::too_many_arguments,
@@ -2690,7 +2986,7 @@ fn record_rule_triggers(
     bindings: &mut Bindings,
     base: &Env,
     collector: &mut TraceCollector<'_>,
-) -> Result<Env, Failure> {
+) -> Result<(Env, ScopeMask), Failure> {
     let automation = inputs.automation;
     let emit = |collector: &mut TraceCollector<'_>,
                 start: crate::trace::StepStart,
@@ -2746,7 +3042,7 @@ fn record_rule_triggers(
     if rule.on.is_none() {
         let start = collector.begin_step();
         let meta = rule.trigger_nodes.first();
-        let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+        let env = match bind_rule_scope_env(inputs, index, rule, scope, bindings, base) {
             Ok(env) => env,
             Err(failure) => {
                 emit_err(collector, start, meta, "Formula".to_owned(), &failure);
@@ -2787,7 +3083,7 @@ fn record_rule_triggers(
                         .flatten()
                 })
                 .or_else(|| rule.trigger_nodes.first());
-            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+            let env = match bind_rule_scope_env(inputs, index, rule, scope, bindings, base) {
                 Ok(env) => env,
                 Err(failure) => {
                     emit_err(
@@ -2854,7 +3150,7 @@ fn record_rule_triggers(
                 );
             }
             let start = collector.begin_step();
-            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+            let env = match bind_rule_scope_env(inputs, index, rule, scope, bindings, base) {
                 Ok(env) => env,
                 Err(failure) => {
                     emit_err(collector, start, matching_meta, fallback, &failure);
@@ -2890,7 +3186,7 @@ fn record_rule_triggers(
                 })
                 .or_else(|| rule.trigger_nodes.first());
             let step_label = scheduled_trigger_step_label(&fired_trigger.trigger_kind);
-            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+            let env = match bind_rule_scope_env(inputs, index, rule, scope, bindings, base) {
                 Ok(env) => env,
                 Err(failure) => {
                     emit_err(collector, start, matching_meta, step_label, &failure);
@@ -2921,7 +3217,7 @@ fn record_rule_triggers(
         }
         _ => {
             let mut first_start = Some(collector.begin_step());
-            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+            let env = match bind_rule_scope_env(inputs, index, rule, scope, bindings, base) {
                 Ok(env) => env,
                 Err(failure) => {
                     let step_start = first_start.take().unwrap_or_else(|| collector.begin_step());
@@ -3119,7 +3415,7 @@ fn run_rule(
     let automation = inputs.automation;
     let rule = &automation.rules[index];
     collector.clear_recorded_reads();
-    let mut env = record_rule_triggers(
+    let (mut env, bound_mask) = record_rule_triggers(
         inputs, index, rule, scope, fired, now, snapshot, bindings, base, collector,
     )?;
     combined.trigger_block_id = fired_block_id(fired).or_else(|| {
@@ -3150,6 +3446,11 @@ fn run_rule(
                 notifications: Vec::new(),
             });
         }
+    }
+    if let Some(value) = scope.scope.as_deref() {
+        let action_mask = needed_parts_in_actions(&rule.then, &automation.functions, value)
+            .difference(bound_mask);
+        bind_scope_parts(inputs, index, scope, action_mask, bindings)?;
     }
     let mut touched = BTreeSet::new();
     let entry_start = combined.appended_entry_count();

@@ -531,43 +531,121 @@ pub fn expand_search_query_tags(
 }
 
 #[must_use]
-pub fn extract_trigram_keys(text: &str) -> Vec<[char; 3]> {
-    let mut set = BTreeSet::new();
-    let mut chars = Vec::new();
-    let flush = |chars: &mut Vec<char>, set: &mut BTreeSet<[char; 3]>| {
-        if chars.len() <= 2 {
-            chars.clear();
-            return;
+pub const fn pack_trigram(a: char, b: char, c: char) -> u64 {
+    ((a as u64) << 42) | ((b as u64) << 21) | (c as u64)
+}
+
+#[inline]
+const fn pack_ascii_trigram(a: u8, b: u8, c: u8) -> u64 {
+    ((a as u64) << 42) | ((b as u64) << 21) | (c as u64)
+}
+
+#[must_use]
+pub const fn unpack_trigram(packed: u64) -> [char; 3] {
+    let a = ((packed >> 42) & 0x1f_ffff) as u32;
+    let b = ((packed >> 21) & 0x1f_ffff) as u32;
+    let c = (packed & 0x1f_ffff) as u32;
+    [
+        match char::from_u32(a) {
+            Some(ch) => ch,
+            None => ' ',
+        },
+        match char::from_u32(b) {
+            Some(ch) => ch,
+            None => ' ',
+        },
+        match char::from_u32(c) {
+            Some(ch) => ch,
+            None => ' ',
+        },
+    ]
+}
+
+pub fn push_packed_trigrams(text: &str, out: &mut Vec<u64>) {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        out.reserve(bytes.len());
+        let mut p0 = b' ';
+        let mut p1 = b' ';
+        let mut in_word = false;
+        for &byte in bytes {
+            if byte.is_ascii_alphanumeric() {
+                let lower = byte.to_ascii_lowercase();
+                if !in_word {
+                    p0 = b' ';
+                    p1 = b' ';
+                    in_word = true;
+                }
+                out.push(pack_ascii_trigram(p0, p1, lower));
+                p0 = p1;
+                p1 = lower;
+            } else if in_word {
+                out.push(pack_ascii_trigram(p0, p1, b' '));
+                in_word = false;
+            }
         }
-        chars.push(' ');
-        for window in chars.windows(3) {
-            set.insert([window[0], window[1], window[2]]);
+        if in_word {
+            out.push(pack_ascii_trigram(p0, p1, b' '));
         }
-        chars.clear();
-    };
+        return;
+    }
+    let mut p0 = ' ';
+    let mut p1 = ' ';
+    let mut in_word = false;
     for ch in text.chars() {
         if ch.is_alphanumeric() {
-            if chars.is_empty() {
-                chars.push(' ');
-                chars.push(' ');
-            }
             if ch.is_ascii() {
-                chars.push(ch.to_ascii_lowercase());
+                let lower = ch.to_ascii_lowercase();
+                if !in_word {
+                    p0 = ' ';
+                    p1 = ' ';
+                    in_word = true;
+                }
+                out.push(pack_trigram(p0, p1, lower));
+                p0 = p1;
+                p1 = lower;
             } else {
                 for lower in ch.to_lowercase() {
                     if lower.is_alphanumeric() {
-                        chars.push(lower);
-                    } else {
-                        flush(&mut chars, &mut set);
+                        if !in_word {
+                            p0 = ' ';
+                            p1 = ' ';
+                            in_word = true;
+                        }
+                        out.push(pack_trigram(p0, p1, lower));
+                        p0 = p1;
+                        p1 = lower;
+                    } else if in_word {
+                        out.push(pack_trigram(p0, p1, ' '));
+                        in_word = false;
                     }
                 }
             }
-        } else if !chars.is_empty() {
-            flush(&mut chars, &mut set);
+        } else if in_word {
+            out.push(pack_trigram(p0, p1, ' '));
+            in_word = false;
         }
     }
-    flush(&mut chars, &mut set);
-    set.into_iter().collect()
+    if in_word {
+        out.push(pack_trigram(p0, p1, ' '));
+    }
+}
+
+#[must_use]
+pub fn extract_packed_trigrams(text: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    push_packed_trigrams(text, &mut out);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[must_use]
+pub fn extract_trigram_keys(text: &str) -> Vec<[char; 3]> {
+    extract_packed_trigrams(text)
+        .into_iter()
+        .map(unpack_trigram)
+        .collect()
 }
 
 #[must_use]
@@ -997,6 +1075,155 @@ fn strip_search_markers_into(text: &str, out: &mut String) {
         rest = &rest[end..];
     }
     out.push_str(rest);
+}
+
+pub fn collect_normalized_search_words(
+    text: &str,
+    words: &mut Vec<String>,
+    markers: &mut Vec<String>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let mut lower = String::new();
+    to_lowercase_into(text, &mut lower);
+    if lower.contains("[[") {
+        let mut rest = lower.as_str();
+        while let Some((start, end, _)) = next_search_marker(rest) {
+            push_alnum_words(&rest[..start], words);
+            markers.push(rest[start..end].to_owned());
+            rest = &rest[end..];
+        }
+        push_alnum_words(rest, words);
+    } else {
+        push_alnum_words(&lower, words);
+    }
+}
+
+fn push_alnum_words(text: &str, out: &mut Vec<String>) {
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            out.push(text[s..idx].to_owned());
+        }
+    }
+    if let Some(s) = start {
+        out.push(text[s..].to_owned());
+    }
+}
+
+#[derive(Default)]
+pub struct WordTokenMatcher {
+    token_chars: Vec<char>,
+    word_chars: Vec<char>,
+    title_chars: Vec<char>,
+    dl: DlScratch,
+}
+
+impl WordTokenMatcher {
+    #[must_use]
+    pub fn matches_word(&mut self, token: &str, word: &str) -> bool {
+        if word.is_empty() || token.is_empty() {
+            return false;
+        }
+        if word == token || word.starts_with(token) || word.contains(token) {
+            return true;
+        }
+        let token_is_ascii = token.is_ascii();
+        if token_is_ascii && word.is_ascii() {
+            let tb = token.as_bytes();
+            let wb = word.as_bytes();
+            let max_dist = max_edit_distance(tb.len());
+            if max_dist == 0 || wb.len() < 3 {
+                return false;
+            }
+            let token_mask = ascii_char_mask(tb);
+            if damerau_levenshtein_bounded_ascii(tb, token_mask, wb, max_dist, &mut self.dl)
+                .is_some()
+            {
+                return true;
+            }
+            if tb.len() >= 4 && wb.len() > tb.len() {
+                let prefix_end = (tb.len() + 1).min(wb.len());
+                if damerau_levenshtein_bounded_ascii(
+                    tb,
+                    token_mask,
+                    &wb[..tb.len()],
+                    1,
+                    &mut self.dl,
+                )
+                .is_some()
+                    || damerau_levenshtein_bounded_ascii(
+                        tb,
+                        token_mask,
+                        &wb[..prefix_end],
+                        1,
+                        &mut self.dl,
+                    )
+                    .is_some()
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        self.token_chars.clear();
+        self.token_chars.extend(token.chars());
+        self.word_chars.clear();
+        self.word_chars.extend(word.chars());
+        let max_dist = max_edit_distance(self.token_chars.len());
+        if max_dist == 0 || self.word_chars.len() < 3 {
+            return false;
+        }
+        if damerau_levenshtein_bounded_slice(
+            &self.token_chars,
+            &self.word_chars,
+            max_dist,
+            &mut self.dl,
+        )
+        .is_some()
+        {
+            return true;
+        }
+        if self.token_chars.len() >= 4 && self.word_chars.len() > self.token_chars.len() {
+            let prefix_end = (self.token_chars.len() + 1).min(self.word_chars.len());
+            if damerau_levenshtein_bounded_slice(
+                &self.token_chars,
+                &self.word_chars[..self.token_chars.len()],
+                1,
+                &mut self.dl,
+            )
+            .is_some()
+                || damerau_levenshtein_bounded_slice(
+                    &self.token_chars,
+                    &self.word_chars[..prefix_end],
+                    1,
+                    &mut self.dl,
+                )
+                .is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[must_use]
+    pub fn matches_title_subsequence(&mut self, token: &str, title_lower: &str) -> bool {
+        if token.is_ascii() && title_lower.is_ascii() {
+            return subsequence_title_score_ascii(token.as_bytes(), title_lower.as_bytes())
+                .is_some();
+        }
+        self.token_chars.clear();
+        self.token_chars.extend(token.chars());
+        self.title_chars.clear();
+        self.title_chars.extend(title_lower.chars());
+        subsequence_title_score(&self.token_chars, &self.title_chars).is_some()
+    }
 }
 
 #[derive(Default)]

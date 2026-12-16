@@ -590,7 +590,7 @@ fn subscription_frames(
             frames_with_update(head, document_id, loaded.state())
         }
         WsSubscriptionMode::Sections { sections } => {
-            for change in initial_section_values(loaded.document(), sections)? {
+            for change in initial_section_values_from_loaded(loaded, sections)? {
                 head.message(&section_event(document_id, loaded.last_event_id, change))?;
             }
             Ok(vec![head.finish()])
@@ -703,7 +703,7 @@ async fn resync(
             frames_with_update(head, document_id, loaded.state())?
         }
         WsSubscriptionMode::Sections { sections } => {
-            for change in initial_section_values(loaded.document(), &sections)? {
+            for change in initial_section_values_from_loaded(&loaded, &sections)? {
                 head.message(&section_event(document_id, loaded.last_event_id, change))?;
             }
             if head.is_empty() {
@@ -771,6 +771,7 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::controller) fn initial_section_values(
     document: &CrdtDocument,
     sections: &[String],
@@ -784,6 +785,26 @@ pub(in crate::controller) fn initial_section_values(
         values.push(DocumentSectionChange {
             section: section.clone(),
             value: document
+                .get_section(section)
+                .map_err(|error| error.to_string())?,
+        });
+    }
+    Ok(values)
+}
+
+fn initial_section_values_from_loaded(
+    loaded: &LoadedDocument,
+    sections: &[String],
+) -> Result<Vec<DocumentSectionChange>, String> {
+    let mut seen = HashSet::new();
+    let mut values = Vec::with_capacity(sections.len());
+    for section in sections {
+        if !seen.insert(section.clone()) {
+            continue;
+        }
+        values.push(DocumentSectionChange {
+            section: section.clone(),
+            value: loaded
                 .get_section(section)
                 .map_err(|error| error.to_string())?,
         });

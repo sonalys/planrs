@@ -1,7 +1,10 @@
 FROM rust:1.100-bookworm AS builder
 
 WORKDIR /app
-RUN rustup target add wasm32-unknown-unknown \
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends binaryen \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 COPY Cargo.toml Cargo.lock ./
 COPY crates/authz/Cargo.toml ./crates/authz/Cargo.toml
@@ -56,16 +59,14 @@ RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-u
         --remove-name-section --remove-producers-section \
         target/wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm \
         --out-dir /wasm \
-    && if command -v wasm-opt >/dev/null 2>&1; then \
-        wasm-opt -Oz \
-            --enable-bulk-memory \
-            --enable-sign-ext \
-            --enable-nontrapping-float-to-int \
-            --enable-reference-types \
-            --enable-multivalue \
-            /wasm/planrs_bg.wasm -o /wasm/planrs_bg.opt.wasm \
-        && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm; \
-    fi
+    && wasm-opt -Oz \
+        --enable-bulk-memory \
+        --enable-sign-ext \
+        --enable-nontrapping-float-to-int \
+        --enable-reference-types \
+        --enable-multivalue \
+        /wasm/planrs_bg.wasm -o /wasm/planrs_bg.opt.wasm \
+    && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm
 FROM oven/bun:1 AS web
 
 WORKDIR /web

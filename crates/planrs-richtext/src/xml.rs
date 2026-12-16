@@ -9,7 +9,7 @@ use crate::cost::value_size;
 use crate::number::{javascript_number_text, javascript_numbers};
 use crate::tree::{Element, Marks, Node, Run, Text, depth};
 use crate::vocab;
-use crate::xml_layer::{Cursor, Malformed, StartTag, decode, escape_into, write_attr};
+use crate::xml_layer::{Cursor, Malformed, StartTag, XmlSink, decode, escape_into, write_attr};
 pub(crate) use crate::xml_layer::{is_forbidden, is_xml_whitespace, without_forbidden};
 
 const ROOT: &str = "rich-text";
@@ -64,6 +64,131 @@ fn parse_counting(input: &str, limits: Limits) -> (Result<Parsed, TooLarge>, usi
     };
     (result, work)
 }
+struct ByteCounter {
+    len: usize,
+    max: usize,
+}
+
+impl XmlSink for ByteCounter {
+    fn push_str(&mut self, text: &str) {
+        self.len = self.len.saturating_add(text.len());
+    }
+    fn push(&mut self, c: char) {
+        self.len = self.len.saturating_add(c.len_utf8());
+    }
+    fn exceeded(&self) -> bool {
+        self.len > self.max
+    }
+}
+
+pub(crate) fn serialized_len_exceeds(nodes: &[Node], max_bytes: usize) -> bool {
+    let mut counter = ByteCounter {
+        len: 0,
+        max: max_bytes,
+    };
+    counter.push_str("<rich-text v=\"1\"");
+    if has_content(nodes) {
+        counter.push('>');
+        write_nodes(&mut counter, nodes, true);
+        if counter.exceeded() {
+            return true;
+        }
+        counter.push_str("</rich-text>");
+    } else {
+        counter.push_str("/>");
+    }
+    counter.exceeded()
+}
+
+pub(crate) fn normalize_element_attrs(name: &str, raw: crate::tree::Attrs) -> crate::tree::Attrs {
+    let spec = vocab::spec(name);
+    if raw.is_empty()
+        && spec.is_none_or(|spec| spec.attrs.iter().all(|attr| attr.default.is_none()))
+    {
+        return raw;
+    }
+    let had_forbidden_known = spec.is_some_and(|spec| {
+        spec.attrs.iter().any(|listed| {
+            raw.get(listed.name)
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.chars().any(is_forbidden))
+        })
+    });
+    let element = Element {
+        name: name.to_owned(),
+        attrs: raw,
+        children: Vec::new(),
+    };
+    let mut normalized = known_attrs(&element);
+    if had_forbidden_known {
+        let cleaned = Element {
+            name: element.name.clone(),
+            attrs: normalized,
+            children: Vec::new(),
+        };
+        normalized = known_attrs(&cleaned);
+    }
+    for (attr, value) in element.attrs {
+        if !spec.is_some_and(|spec| spec.attrs.iter().any(|listed| listed.name == attr)) {
+            normalized.insert(attr, Value::String(without_forbidden(&spell_value(&value))));
+        }
+    }
+    normalized
+}
+
+pub(crate) fn normalize_marks(raw: Marks) -> Marks {
+    if raw.is_empty() {
+        return raw;
+    }
+    let mut out = Marks::new();
+    for (key, value) in raw {
+        if vocab::is_mark(&key) {
+            let Some(read) = vocab::read_mark(&key, &value) else {
+                continue;
+            };
+            if vocab::mark_keys(&key).is_empty() {
+                out.insert(key, read);
+                continue;
+            }
+            let mut cleaned = Map::new();
+            if let Some(object) = read.as_object() {
+                for (attr_name, attr_val) in object {
+                    if !attr_val.is_null() {
+                        cleaned.insert(
+                            attr_name.clone(),
+                            Value::String(without_forbidden(&spell_value(attr_val))),
+                        );
+                    }
+                }
+            }
+            if let Some(final_val) = vocab::read_mark(&key, &Value::Object(cleaned)) {
+                out.insert(key, final_val);
+            }
+        } else if is_object_of_strings(&value) {
+            let mut cleaned = Map::new();
+            if let Some(object) = value.as_object() {
+                for (attr_name, attr_val) in object {
+                    if let Some(text) = attr_val.as_str() {
+                        cleaned.insert(attr_name.clone(), Value::String(without_forbidden(text)));
+                    }
+                }
+            }
+            out.insert(key, Value::Object(cleaned));
+        } else {
+            let mut normalized = value;
+            javascript_numbers(&mut normalized);
+            out.insert(key, normalized);
+        }
+    }
+    out
+}
+
+pub(crate) fn mark_cost_of(marks: &Marks) -> usize {
+    marks.iter().fold(0usize, |total, (key, value)| {
+        total.saturating_add(mark_cost(key, value))
+    })
+}
+
 pub fn serialize(nodes: &[Node]) -> String {
     let mut out = String::from("<rich-text v=\"1\"");
     if has_content(nodes) {
@@ -506,7 +631,13 @@ fn spell_value(value: &Value) -> String {
         }
     }
 }
-fn write_attrs(out: &mut String, element: &Element) {
+fn write_attrs<S: XmlSink>(out: &mut S, element: &Element) {
+    if element.attrs.is_empty()
+        && vocab::spec(&element.name)
+            .is_none_or(|spec| spec.attrs.iter().all(|attr| attr.default.is_none()))
+    {
+        return;
+    }
     let mut spelled: BTreeMap<&str, (String, String)> = BTreeMap::new();
     let known = known_attrs(element);
     let listed = |name: &str| {
@@ -627,7 +758,7 @@ enum Spelled<'a> {
     Element(&'a Element),
 }
 
-fn close_marks(out: &mut String, marks: &mut Vec<(String, String)>, keep: usize) {
+fn close_marks<S: XmlSink>(out: &mut S, marks: &mut Vec<(String, String)>, keep: usize) {
     while marks.len() > keep {
         if let Some((_, tag)) = marks.pop() {
             out.push_str("</");
@@ -664,7 +795,7 @@ fn kept_across_breaks(level: &Level<'_>) -> (usize, usize) {
     }
     (0, index)
 }
-fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
+fn write_nodes<S: XmlSink>(out: &mut S, nodes: &[Node], blocks: bool) {
     let mut stack = vec![Level {
         nodes,
         next: 0,
@@ -675,6 +806,9 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
         decided: 0,
     }];
     while let Some(level) = stack.last_mut() {
+        if out.exceeded() {
+            return;
+        }
         let Some(node) = level.nodes.get(level.next) else {
             close_marks(out, &mut level.marks, 0);
             if let Some(name) = &level.close {
@@ -706,21 +840,31 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                 if clean.is_empty() {
                     continue;
                 }
-                let wanted = spelled_marks(&run.marks);
-                let keep = level
-                    .marks
-                    .iter()
-                    .zip(&wanted)
-                    .take_while(|(open, want)| open.0 == want.0)
-                    .count();
-                close_marks(out, &mut level.marks, keep);
-                for mark in wanted.into_iter().skip(keep) {
-                    out.push_str(&mark.0);
-                    level.marks.push(mark);
+                if run.marks.is_empty() {
+                    close_marks(out, &mut level.marks, 0);
+                } else {
+                    let wanted = spelled_marks(&run.marks);
+                    let keep = level
+                        .marks
+                        .iter()
+                        .zip(&wanted)
+                        .take_while(|(open, want)| open.0 == want.0)
+                        .count();
+                    close_marks(out, &mut level.marks, keep);
+                    for mark in wanted.into_iter().skip(keep) {
+                        out.push_str(&mark.0);
+                        level.marks.push(mark);
+                    }
                 }
                 if level.blocks && clean.chars().all(is_xml_whitespace) {
                     for c in clean.chars() {
-                        let _ = write!(out, "&#x{:X};", u32::from(c));
+                        match c {
+                            ' ' => out.push_str("&#x20;"),
+                            '\t' => out.push_str("&#x9;"),
+                            '\n' => out.push_str("&#xA;"),
+                            '\r' => out.push_str("&#xD;"),
+                            _ => {}
+                        }
                     }
                 } else {
                     escape_into(out, &clean, false);
@@ -755,5 +899,34 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::{Attrs, Marks, Run, Text};
+
+    #[test]
+    fn serialize_emits_default_attrs_when_attrs_map_is_empty() {
+        let heading = vec![Node::element(
+            "h",
+            Attrs::new(),
+            vec![Node::Text(Text {
+                runs: vec![Run {
+                    text: "Hi".to_owned(),
+                    marks: Marks::new(),
+                }],
+            })],
+        )];
+        assert_eq!(
+            serialize(&heading),
+            r#"<rich-text v="1"><h level="1">Hi</h></rich-text>"#
+        );
+        let list = vec![Node::element("ol", Attrs::new(), Vec::new())];
+        assert_eq!(
+            serialize(&list),
+            r#"<rich-text v="1"><ol start="1"/></rich-text>"#
+        );
     }
 }

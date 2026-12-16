@@ -557,16 +557,28 @@ pub const MAX_DOCUMENT_STATE_BYTES: usize = 256 * 1024 * 1024;
 pub struct LoadedDocument {
     state: Arc<[u8]>,
     document: OnceLock<CrdtDocument>,
+    sections: Option<Arc<HashMap<String, Value>>>,
     pub last_event_id: i64,
     since: bool,
     page: Option<String>,
 }
 
 impl LoadedDocument {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(state: Arc<[u8]>, last_event_id: i64, page: Option<&str>) -> Self {
+        Self::new_with_sections(state, last_event_id, page, None)
+    }
+
+    pub(crate) fn new_with_sections(
+        state: Arc<[u8]>,
+        last_event_id: i64,
+        page: Option<&str>,
+        sections: Option<Arc<HashMap<String, Value>>>,
+    ) -> Self {
         Self {
             state,
             document: OnceLock::new(),
+            sections,
             last_event_id,
             since: false,
             page: page.map(str::to_owned),
@@ -577,6 +589,7 @@ impl LoadedDocument {
         Self {
             state: update.into(),
             document: OnceLock::new(),
+            sections: None,
             last_event_id,
             since: true,
             page: None,
@@ -598,11 +611,17 @@ impl LoadedDocument {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_rebuilt_document(&self) -> bool {
+        self.document.get().is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
         Self {
             state: document.encode_state().into(),
             page: document.declared_page().map(str::to_owned),
             document: OnceLock::from(document),
+            sections: None,
             last_event_id,
             since: false,
         }
@@ -610,6 +629,14 @@ impl LoadedDocument {
 
     pub fn state(&self) -> &[u8] {
         &self.state
+    }
+
+    pub fn get_section(&self, section: &str) -> Result<Option<Value>, CrdtError> {
+        debug_assert!(!self.since, "a partial state is not a document");
+        if let Some(sections) = &self.sections {
+            return Ok(sections.get(section).cloned());
+        }
+        self.document().get_section(section)
     }
 
     pub fn document(&self) -> &CrdtDocument {
@@ -761,5 +788,42 @@ mod tests {
         assert!(!properties.contains_key("Status"));
         assert_eq!(properties["title"], json!("Plan"));
         assert_eq!(undeclared.into_document().declared_page(), None);
+    }
+
+    #[test]
+    fn loaded_document_get_section_uses_cached_projection_without_rebuilding() {
+        let mut device = CrdtDocument::new();
+        device.set_property("title", &json!("Plan")).unwrap();
+        device
+            .define_shape(
+                "note".to_string(),
+                BTreeMap::from([("summary".to_string(), SectionType::String)]),
+            )
+            .unwrap();
+        device
+            .set_section(&SetSection {
+                section: "summary".to_string(),
+                value: json!("Fast"),
+            })
+            .unwrap();
+        let sections = Arc::new(device.snapshot_sections().unwrap());
+        let loaded = LoadedDocument::new_with_sections(
+            device.encode_state().into(),
+            1,
+            None,
+            Some(sections),
+        );
+        assert_eq!(loaded.get_section("summary").unwrap(), Some(json!("Fast")));
+        assert_eq!(
+            loaded.get_section("properties").unwrap(),
+            Some(json!({"title": "Plan"}))
+        );
+        assert_eq!(loaded.get_section("missing").unwrap(), None);
+        assert!(!loaded.has_rebuilt_document());
+        assert_eq!(
+            loaded.get_section("summary").unwrap(),
+            loaded.document().get_section("summary").unwrap()
+        );
+        assert!(loaded.has_rebuilt_document());
     }
 }

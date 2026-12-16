@@ -331,11 +331,12 @@ pub fn skim(update: &[u8]) -> Result<Skim, SkimError> {
         });
     }
     let index = ItemIndex::new(&items);
+    let (new_type_depth, type_anchors) = analyze_created_types(&index, &created)?;
     Ok(Skim {
         ranges,
-        new_type_depth: new_type_depth(&index, &created)?,
+        new_type_depth,
         names_root,
-        type_anchors: type_anchors(&index, &created)?,
+        type_anchors,
     })
 }
 struct Read {
@@ -594,87 +595,141 @@ impl<'a> ItemIndex<'a> {
     }
 }
 
-fn new_type_depth(index: &ItemIndex<'_>, created: &[usize]) -> Result<u32, SkimError> {
+#[derive(Clone, Copy)]
+enum Anchor {
+    None,
+    External(Id),
+    Invalid,
+}
+
+struct DepthFrame {
+    pos: usize,
+    first: Option<usize>,
+    second: Option<usize>,
+    below: bool,
+    stage: u8,
+}
+
+fn resolve_frame(index: &ItemIndex<'_>, pos: usize) -> DepthFrame {
+    let (first, second, below) = match index.items[pos].placement {
+        Placement::Root(_) => (None, None, false),
+        Placement::Parent(id) => (index.find(id), None, true),
+        Placement::Beside(left, right) => (
+            left.and_then(|id| index.find(id)),
+            right.and_then(|id| index.find(id)),
+            false,
+        ),
+    };
+    DepthFrame {
+        pos,
+        first,
+        second,
+        below,
+        stage: 0,
+    }
+}
+
+fn analyze_created_types(
+    index: &ItemIndex<'_>,
+    created: &[usize],
+) -> Result<(u32, Vec<Id>), SkimError> {
     let items = index.items;
     let mut makes_type = vec![false; items.len()];
     for &idx in created {
         makes_type[idx] = true;
     }
     let mut inside = vec![UNKNOWN; items.len()];
+    let mut anchor = vec![Anchor::None; items.len()];
     let mut deepest = 0u32;
-    let mut stack: Vec<usize> = Vec::new();
-    for start in 0..items.len() {
+    let mut stack: Vec<DepthFrame> = Vec::new();
+    for &start in created {
         if inside[start] != UNKNOWN {
             continue;
         }
-        stack.push(start);
-        while let Some(&pos) = stack.last() {
-            let (first, second, below) = match items[pos].placement {
-                Placement::Root(_) => (None, None, false),
-                Placement::Parent(id) => (index.find(id), None, true),
-                Placement::Beside(left, right) => (
-                    left.and_then(|id| index.find(id)),
-                    right.and_then(|id| index.find(id)),
-                    false,
-                ),
-            };
-            let mut waiting = false;
-            let mut depth = 0u32;
-            for dependency in [first, second].into_iter().flatten() {
-                match inside[dependency] {
-                    UNKNOWN if dependency != pos => {
-                        inside[pos] = OPEN;
-                        stack.push(dependency);
-                        waiting = true;
-                    }
-                    UNKNOWN | OPEN => return Err(SkimError::Malformed),
-                    known => {
-                        depth = depth.max(if below { known + 1 } else { known });
+        inside[start] = OPEN;
+        stack.push(resolve_frame(index, start));
+        while let Some(frame) = stack.last_mut() {
+            if frame.stage == 0 {
+                frame.stage = 1;
+                if let Some(dependency) = frame.first {
+                    match inside[dependency] {
+                        UNKNOWN => {
+                            inside[dependency] = OPEN;
+                            stack.push(resolve_frame(index, dependency));
+                            continue;
+                        }
+                        OPEN => return Err(SkimError::Malformed),
+                        _ => {}
                     }
                 }
             }
-            if waiting {
-                continue;
+            if frame.stage == 1 {
+                frame.stage = 2;
+                if let Some(dependency) = frame.second {
+                    match inside[dependency] {
+                        UNKNOWN => {
+                            inside[dependency] = OPEN;
+                            stack.push(resolve_frame(index, dependency));
+                            continue;
+                        }
+                        OPEN => return Err(SkimError::Malformed),
+                        _ => {}
+                    }
+                }
+            }
+            let pos = frame.pos;
+            let first = frame.first;
+            let second = frame.second;
+            let below = frame.below;
+            stack.pop();
+            let mut depth = 0u32;
+            for dependency in [first, second].into_iter().flatten() {
+                let known = inside[dependency];
+                depth = depth.max(if below { known + 1 } else { known });
             }
             inside[pos] = depth;
+            anchor[pos] = match items[pos].placement {
+                Placement::Root(RootKind::Text) | Placement::Parent(_) => Anchor::None,
+                Placement::Root(RootKind::Map | RootKind::List) => Anchor::Invalid,
+                Placement::Beside(left, right) => {
+                    if let Some(id) = left {
+                        match first {
+                            Some(dep) => anchor[dep],
+                            None => Anchor::External(id),
+                        }
+                    } else if let Some(id) = right {
+                        match second {
+                            Some(dep) => anchor[dep],
+                            None => Anchor::External(id),
+                        }
+                    } else {
+                        Anchor::Invalid
+                    }
+                }
+            };
             if makes_type[pos] {
                 deepest = deepest.max(depth + 1);
                 if deepest > MAX_TYPE_DEPTH {
                     return Err(SkimError::TypesTooDeep);
                 }
             }
-            stack.pop();
         }
     }
-    Ok(deepest)
-}
-fn type_anchors(index: &ItemIndex<'_>, created: &[usize]) -> Result<Vec<Id>, SkimError> {
-    let items = index.items;
     let mut anchors = Vec::new();
     for &idx in created {
-        let mut at = idx;
-        for _ in 0..=items.len() {
-            match items[at].placement {
-                Placement::Root(RootKind::Text) | Placement::Parent(_) => break,
-                Placement::Root(RootKind::Map | RootKind::List) => {
-                    return Err(SkimError::Malformed);
-                }
-                Placement::Beside(left, right) => {
-                    let Some(beside) = left.or(right) else {
-                        return Err(SkimError::Malformed);
-                    };
-                    let Some(next) = index.find(beside) else {
-                        anchors.push(beside);
-                        break;
-                    };
-                    at = next;
+        match anchor[idx] {
+            Anchor::None => {}
+            Anchor::External(id) => {
+                if anchors.last() != Some(&id) {
+                    anchors.push(id);
                 }
             }
+            Anchor::Invalid => return Err(SkimError::Malformed),
         }
     }
     anchors.sort_unstable();
     anchors.dedup();
-    Ok(anchors)
+    Ok((deepest, anchors))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SafeRoot {
@@ -1336,5 +1391,36 @@ mod tests {
             ]),
             Err(SkimError::Malformed)
         );
+    }
+    #[test]
+    fn large_sibling_paste_resolves_single_external_anchor_in_linear_dfs() {
+        let doc = Doc::with_client_id(11);
+        let fragment = doc.get_or_insert_xml_fragment("text:page-body");
+        {
+            let mut txn = doc.transact_mut();
+            let first = fragment.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            first.insert(&mut txn, 0, XmlTextPrelim::new("seed"));
+        }
+        let sv = doc.transact().state_vector();
+        {
+            let mut txn = doc.transact_mut();
+            for index in 1..=1000 {
+                let paragraph =
+                    fragment.insert(&mut txn, index, XmlElementPrelim::empty("paragraph"));
+                paragraph.insert(&mut txn, 0, XmlTextPrelim::new("pasted"));
+            }
+        }
+        let paste = doc.transact().encode_state_as_update_v1(&sv);
+        let skimmed = skim(&paste).unwrap();
+        assert_eq!(skimmed.new_type_depth, 2);
+        assert_eq!(skimmed.type_anchors, vec![(11, 0)]);
+    }
+    #[test]
+    fn type_anchored_beside_map_root_is_refused() {
+        let mut bytes = vec![1, 2, 1, 0, CONTENT_ANY | HAS_PARENT_SUB, 1, 14];
+        bytes.extend_from_slice(b"map:properties");
+        bytes.extend_from_slice(&[1, b'k', 1, 126]);
+        bytes.extend_from_slice(&[CONTENT_TYPE | HAS_ORIGIN, 1, 0, TYPE_XML_TEXT, 0]);
+        assert_eq!(skim(&bytes), Err(SkimError::Malformed));
     }
 }
