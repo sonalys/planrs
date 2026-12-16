@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use gluesql::core::data::Key;
-use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
 use planrs_api::search::{DocumentSearchScorer, SEARCH_DOC_MARKER_PREFIX, SearchTagKind};
 use planrs_api::{
     BlobKindFilter, CollectionFilterGroup, DEFAULT_SNIPPET_MAX_CHARS, DocumentGroupBy, DocumentId,
@@ -19,6 +18,7 @@ use planrs_auth::{
     AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS,
     WORKSPACE_FOLDER, parent_folder_key, resolve_inherited_relations, valid_folder_key,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 use crate::search_index::{CandidateKind, LocalSearchIndex};
@@ -29,7 +29,6 @@ use crate::{
     PluginCatalog, RelationInput, ResolvedFolderPropertySchema, SNAPSHOT_VERSION, SearchChunkInput,
     ThemeCatalog, UploadedBlob, UploadedBlobInput, UploadedBlobPage, UserActivityPage,
     UserAppearance, UserFavorite, UserFavoriteInput, UserViewPreference, UserViewPreferenceInput,
-    migrations,
 };
 
 pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
@@ -66,7 +65,41 @@ fn default_plugin_catalog() -> PluginCatalog {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredDocument {
+    id: String,
+    created_at: String,
+    updated_at: String,
+    deleted_at: Option<String>,
+    deleted_by: Option<String>,
+    properties: String,
+}
+
+impl StoredDocument {
+    fn from_input(input: DocumentInput) -> Self {
+        Self {
+            id: input.id,
+            created_at: input.created_at,
+            updated_at: input.updated_at,
+            deleted_at: input.deleted_at,
+            deleted_by: input.deleted_by,
+            properties: input.properties,
+        }
+    }
+
+    fn to_document(&self) -> Document {
+        Document::from_parts(
+            self.id.clone(),
+            self.created_at.clone(),
+            self.updated_at.clone(),
+            self.deleted_at.clone(),
+            self.deleted_by.clone(),
+            self.properties.clone(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoredUploadedBlob {
     id: String,
     owner_id: Option<String>,
@@ -79,22 +112,88 @@ struct StoredUploadedBlob {
     height: Option<i32>,
 }
 
-fn uploaded_blob_from_row(row: &[Value]) -> Option<StoredUploadedBlob> {
-    let name = row.get(2).and_then(text).filter(|value| !value.is_empty());
-    Some(StoredUploadedBlob {
-        id: text(row.first()?)?,
-        owner_id: row.get(1).and_then(text).filter(|value| !value.is_empty()),
-        name,
-        media_type: row
-            .get(3)
-            .and_then(text)
-            .unwrap_or_else(|| "application/octet-stream".to_string()),
-        size: row.get(4).and_then(int_i32).unwrap_or(0).max(0),
-        sha256: row.get(5).and_then(text).unwrap_or_default(),
-        created_at: row.get(6).and_then(text).unwrap_or_default(),
-        width: row.get(7).and_then(int_i32).and_then(valid_dimension),
-        height: row.get(8).and_then(int_i32).and_then(valid_dimension),
-    })
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredUser {
+    id: String,
+    username: String,
+    groups: Vec<String>,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredFavorite {
+    target_type: String,
+    target_id: String,
+    position: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredViewPreference {
+    scope_key: String,
+    view_mode: String,
+    sort_by: String,
+    sort_dir: String,
+    group_by: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredFolderPropertySchema {
+    folder_key: String,
+    entries_json: String,
+    version: u64,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredSearchDoc {
+    title_text: String,
+    offline_available: bool,
+    chunks: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct BorrowedSearchDoc<'a> {
+    title_text: &'a str,
+    offline_available: bool,
+    chunks: BTreeMap<&'a str, &'a str>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct LocalStore {
+    documents: BTreeMap<String, StoredDocument>,
+    relations: BTreeMap<(String, String, String), String>,
+    uploaded_blobs: BTreeMap<String, StoredUploadedBlob>,
+    users: BTreeMap<String, StoredUser>,
+    groups: BTreeMap<String, bool>,
+    singleton_cache: BTreeMap<String, String>,
+    document_automations: BTreeMap<String, String>,
+    document_activities: BTreeMap<String, String>,
+    user_activity_pages: BTreeMap<(String, String), String>,
+    user_document_pages: BTreeMap<(String, String), String>,
+    user_favorites: Vec<StoredFavorite>,
+    user_view_preferences: BTreeMap<String, StoredViewPreference>,
+    folder_property_schemas: BTreeMap<String, StoredFolderPropertySchema>,
+    search_docs: BTreeMap<String, StoredSearchDoc>,
+}
+
+#[derive(Serialize)]
+struct LocalStoreRef<'a> {
+    documents: &'a BTreeMap<String, StoredDocument>,
+    relations: &'a BTreeMap<(String, String, String), String>,
+    uploaded_blobs: &'a BTreeMap<String, StoredUploadedBlob>,
+    users: &'a BTreeMap<String, StoredUser>,
+    groups: &'a BTreeMap<String, bool>,
+    singleton_cache: &'a BTreeMap<String, String>,
+    document_automations: &'a BTreeMap<String, String>,
+    document_activities: &'a BTreeMap<String, String>,
+    user_activity_pages: &'a BTreeMap<(String, String), String>,
+    user_document_pages: &'a BTreeMap<(String, String), String>,
+    user_favorites: &'a [StoredFavorite],
+    user_view_preferences: &'a BTreeMap<String, StoredViewPreference>,
+    folder_property_schemas: &'a BTreeMap<String, StoredFolderPropertySchema>,
+    search_docs: BTreeMap<&'a str, BorrowedSearchDoc<'a>>,
 }
 
 fn valid_dimension(value: i32) -> Option<i32> {
@@ -117,17 +216,6 @@ fn normalize_owner(owner: Option<&str>) -> Option<&str> {
 
 fn is_image_media_type(media_type: &str) -> bool {
     media_type.to_ascii_lowercase().starts_with("image/")
-}
-
-fn opt_str_value(value: Option<String>) -> Value {
-    value.map_or(Value::Null, Value::Str)
-}
-
-fn str_ref(value: &Value) -> Option<&str> {
-    match value {
-        Value::Str(text) => Some(text.as_str()),
-        _ => None,
-    }
 }
 
 fn skip_json_value(bytes: &[u8], mut i: usize) -> Option<usize> {
@@ -303,35 +391,28 @@ fn fast_json_top_level_str<'a>(json: &'a str, target_key: &str) -> FastJsonStr<'
     }
 }
 
-fn document_to_storage_row(document: DocumentInput) -> (Key, Vec<Value>) {
-    let key = Key::Str(document.id.clone());
-    let row = vec![
-        Value::Str(document.id),
-        Value::Str(document.created_at),
-        Value::Str(document.updated_at),
-        opt_str_value(document.deleted_at),
-        opt_str_value(document.deleted_by),
-        Value::Str(document.properties),
-    ];
-    (key, row)
+fn extract_title_property(properties: &str) -> Option<String> {
+    match fast_json_top_level_str(properties, "title") {
+        FastJsonStr::Found(title) => Some(title.to_owned()),
+        FastJsonStr::Missing => None,
+        FastJsonStr::Fallback => {
+            serde_json::from_str::<JsonValue>(properties)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("title")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_owned)
+                })
+        }
+    }
 }
 
-fn document_from_row(row: &[Value]) -> Option<Document> {
-    Some(Document::from_parts(
-        text(row.first()?)?,
-        row.get(1).and_then(text).unwrap_or_default(),
-        row.get(2).and_then(text).unwrap_or_default(),
-        row.get(3).and_then(text),
-        row.get(4).and_then(text),
-        row.get(5)
-            .and_then(text)
-            .unwrap_or_else(|| "{}".to_string()),
-    ))
-}
-
-fn document_matches(document: &Document, filter: &BTreeMap<String, String>) -> bool {
-    let parsed: JsonValue =
-        serde_json::from_str(&document.properties).unwrap_or_else(|_| json!({}));
+fn document_matches(properties: &str, filter: &BTreeMap<String, String>) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let parsed: JsonValue = serde_json::from_str(properties).unwrap_or_else(|_| json!({}));
     filter.iter().all(|(key, expected)| {
         parsed
             .get(key)
@@ -341,7 +422,7 @@ fn document_matches(document: &Document, filter: &BTreeMap<String, String>) -> b
 }
 
 pub(crate) struct LocalDatabase {
-    glue: Glue<MemoryStorage>,
+    store: LocalStore,
     access_dirty: bool,
     relations_dirty: bool,
     search_index: LocalSearchIndex,
@@ -349,14 +430,10 @@ pub(crate) struct LocalDatabase {
 
 impl LocalDatabase {
     pub(crate) fn new() -> Self {
-        let mut glue = Glue::new(MemoryStorage::default());
-        if let Err(error) = migrations::migrate(&mut glue) {
-            panic!("local schema migration failed: {error}");
-        }
         let mut search_index = LocalSearchIndex::default();
         search_index.mark_loaded();
         Self {
-            glue,
+            store: LocalStore::default(),
             access_dirty: false,
             relations_dirty: false,
             search_index,
@@ -364,65 +441,40 @@ impl LocalDatabase {
     }
 
     pub(crate) fn from_snapshot(snapshot: &[u8]) -> Result<Self, String> {
-        let (version, storage): (u32, MemoryStorage) =
+        let (version, store): (u32, LocalStore) =
             postcard::from_bytes(snapshot).map_err(|error| error.to_string())?;
         if version != SNAPSHOT_VERSION {
             return Err(format!(
                 "local graphql snapshot version {version} is not supported"
             ));
         }
-        let mut glue = Glue::new(storage);
-        migrations::migrate(&mut glue)?;
+        let mut search_index = LocalSearchIndex::default();
+        if store.search_docs.is_empty() {
+            search_index.mark_loaded();
+        }
         Ok(Self {
-            glue,
+            store,
             access_dirty: false,
             relations_dirty: false,
-            search_index: LocalSearchIndex::default(),
+            search_index,
         })
     }
 
-    fn ensure_search_index_loaded(&mut self) -> Result<(), String> {
+    fn ensure_search_index_loaded(&mut self) {
         if self.search_index.is_loaded() {
-            return Ok(());
+            return;
         }
-        let chunk_rows = self.select_rows(
-            "SELECT document_id, chunk_key, chunk_text \
-             FROM document_search_chunks",
-        )?;
-        let mut chunks_by_doc: HashMap<String, BTreeMap<String, String>> = HashMap::new();
-        for row in chunk_rows {
-            let Some(doc_id) = row.first().and_then(text) else {
-                continue;
-            };
-            let Some(chunk_key) = row.get(1).and_then(text) else {
-                continue;
-            };
-            let chunk_text = row.get(2).and_then(text).unwrap_or_default();
-            if chunk_text.is_empty() {
-                continue;
-            }
-            chunks_by_doc
-                .entry(canonical_document_id(&doc_id))
-                .or_default()
-                .insert(chunk_key, chunk_text);
-        }
-        let rows = self.select_rows(
-            "SELECT document_id, title_text, offline_available \
-             FROM document_search_index",
-        )?;
-        for row in rows {
-            let Some(doc_id) = row.first().and_then(text) else {
-                continue;
-            };
+        let pending = std::mem::take(&mut self.store.search_docs);
+        for (doc_id, doc) in pending {
             let canonical = canonical_document_id(&doc_id);
-            let title_text = row.get(1).and_then(text).unwrap_or_default();
-            let offline_available = row.get(2).and_then(int_i64).unwrap_or(0) != 0;
-            let chunks = chunks_by_doc.remove(&canonical).unwrap_or_default();
-            self.search_index
-                .replace_doc(canonical, title_text, &chunks, offline_available);
+            self.search_index.replace_doc(
+                canonical,
+                doc.title_text,
+                &doc.chunks,
+                doc.offline_available,
+            );
         }
         self.search_index.mark_loaded();
-        Ok(())
     }
 
     pub(crate) fn replace_document_search_chunks(
@@ -431,49 +483,30 @@ impl LocalDatabase {
         title_text: &str,
         chunks: &BTreeMap<String, String>,
         offline_available: bool,
-    ) -> Result<(), String> {
-        self.ensure_search_index_loaded()?;
+    ) {
         let canonical = canonical_document_id(document_id);
-        let offline_flag = i64::from(offline_available);
-        let old_chunk_keys: Vec<String> = self
-            .search_index
-            .get(&canonical)
-            .map_or_default(|entry| entry.chunk_keys().map(str::to_owned).collect());
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
-            table.rows.insert(
-                Key::Str(canonical.clone()),
-                vec![
-                    Value::Str(canonical.clone()),
-                    Value::Str(title_text.to_owned()),
-                    Value::I64(offline_flag),
-                ],
+        if self.search_index.is_loaded() {
+            self.search_index.replace_doc(
+                canonical,
+                title_text.to_owned(),
+                chunks,
+                offline_available,
+            );
+        } else {
+            let filtered = chunks
+                .iter()
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            self.store.search_docs.insert(
+                canonical,
+                StoredSearchDoc {
+                    title_text: title_text.to_owned(),
+                    offline_available,
+                    chunks: filtered,
+                },
             );
         }
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_chunks") {
-            for old_key in old_chunk_keys {
-                table
-                    .rows
-                    .remove(&Key::Str(format!("{canonical}|{old_key}")));
-            }
-            for (chunk_key, chunk_text) in chunks {
-                if chunk_text.is_empty() {
-                    continue;
-                }
-                let key = format!("{canonical}|{chunk_key}");
-                table.rows.insert(
-                    Key::Str(key.clone()),
-                    vec![
-                        Value::Str(key),
-                        Value::Str(canonical.clone()),
-                        Value::Str(chunk_key.clone()),
-                        Value::Str(chunk_text.clone()),
-                    ],
-                );
-            }
-        }
-        self.search_index
-            .replace_doc(canonical, title_text.to_owned(), chunks, offline_available);
-        Ok(())
     }
 
     pub(crate) fn patch_document_search_chunks(
@@ -483,46 +516,39 @@ impl LocalDatabase {
         upserts: &[(String, String)],
         deletes: &[String],
         offline_available: bool,
-    ) -> Result<(), String> {
-        self.ensure_search_index_loaded()?;
+    ) {
         let canonical = canonical_document_id(document_id);
-        let offline_flag = i64::from(offline_available);
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
-            table.rows.insert(
-                Key::Str(canonical.clone()),
-                vec![
-                    Value::Str(canonical.clone()),
-                    Value::Str(title_text.to_owned()),
-                    Value::I64(offline_flag),
-                ],
+        if self.search_index.is_loaded() {
+            self.search_index.patch_doc(
+                &canonical,
+                title_text,
+                upserts,
+                deletes,
+                offline_available,
             );
-        }
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_chunks") {
-            for chunk_key in deletes {
-                table
-                    .rows
-                    .remove(&Key::Str(format!("{canonical}|{chunk_key}")));
+        } else {
+            let entry =
+                self.store
+                    .search_docs
+                    .entry(canonical)
+                    .or_insert_with(|| StoredSearchDoc {
+                        title_text: title_text.to_owned(),
+                        offline_available,
+                        chunks: BTreeMap::new(),
+                    });
+            title_text.clone_into(&mut entry.title_text);
+            entry.offline_available = offline_available;
+            for key in deletes {
+                entry.chunks.remove(key);
             }
-            for (chunk_key, chunk_text) in upserts {
-                let key = format!("{canonical}|{chunk_key}");
-                if chunk_text.is_empty() {
-                    table.rows.remove(&Key::Str(key));
+            for (key, text) in upserts {
+                if text.is_empty() {
+                    entry.chunks.remove(key);
                 } else {
-                    table.rows.insert(
-                        Key::Str(key.clone()),
-                        vec![
-                            Value::Str(key),
-                            Value::Str(canonical.clone()),
-                            Value::Str(chunk_key.clone()),
-                            Value::Str(chunk_text.clone()),
-                        ],
-                    );
+                    entry.chunks.insert(key.clone(), text.clone());
                 }
             }
         }
-        self.search_index
-            .patch_doc(&canonical, title_text, upserts, deletes, offline_available);
-        Ok(())
     }
 
     pub(crate) fn replace_document_search_chunks_inputs(
@@ -531,13 +557,13 @@ impl LocalDatabase {
         title_text: &str,
         chunks: Vec<SearchChunkInput>,
         offline_available: bool,
-    ) -> Result<(), String> {
+    ) {
         let map: BTreeMap<String, String> = chunks
             .into_iter()
             .filter(|chunk| !chunk.chunk_key.is_empty() && !chunk.chunk_text.is_empty())
             .map(|chunk| (chunk.chunk_key, chunk.chunk_text))
             .collect();
-        self.replace_document_search_chunks(document_id, title_text, &map, offline_available)
+        self.replace_document_search_chunks(document_id, title_text, &map, offline_available);
     }
 
     pub(crate) fn patch_document_search_chunks_inputs(
@@ -547,7 +573,7 @@ impl LocalDatabase {
         upserts: Vec<SearchChunkInput>,
         deletes: &[String],
         offline_available: bool,
-    ) -> Result<(), String> {
+    ) {
         let pairs: Vec<(String, String)> = upserts
             .into_iter()
             .filter(|chunk| !chunk.chunk_key.is_empty())
@@ -559,65 +585,43 @@ impl LocalDatabase {
             &pairs,
             deletes,
             offline_available,
-        )
+        );
     }
 
-    pub(crate) fn delete_document_search_index(&mut self, document_id: &str) -> Result<(), String> {
-        self.ensure_search_index_loaded()?;
+    pub(crate) fn delete_document_search_index(&mut self, document_id: &str) {
         let canonical = canonical_document_id(document_id);
-        let old_chunk_keys: Vec<String> = self
-            .search_index
-            .get(&canonical)
-            .map_or_default(|entry| entry.chunk_keys().map(str::to_owned).collect());
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_index") {
-            table.rows.remove(&Key::Str(canonical.clone()));
+        if self.search_index.is_loaded() {
+            self.search_index.remove(&canonical);
+        } else {
+            self.store.search_docs.remove(&canonical);
         }
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_chunks") {
-            for old_key in old_chunk_keys {
-                table
-                    .rows
-                    .remove(&Key::Str(format!("{canonical}|{old_key}")));
-            }
-        }
-        self.search_index.remove(&canonical);
-        Ok(())
     }
 
     pub(crate) fn sync_offline_available_documents(
         &mut self,
         document_ids: &[String],
-    ) -> Result<Vec<String>, String> {
-        self.ensure_search_index_loaded()?;
+    ) -> Vec<String> {
         let available: HashSet<String> = document_ids
             .iter()
             .map(|id| canonical_document_id(id))
             .collect();
-        let rows =
-            self.select_rows("SELECT document_id, offline_available FROM document_search_index")?;
-        for row in rows {
-            let Some(doc_id) = row.first().and_then(text) else {
-                continue;
-            };
-            let canonical = canonical_document_id(&doc_id);
-            let current = row.get(1).and_then(int_i64).unwrap_or(0) != 0;
-            let desired = available.contains(&canonical);
-            if current != desired {
-                self.glue
-                    .execute_with_params(
-                        "UPDATE document_search_index SET offline_available = $1 \
-                         WHERE document_id = $2",
-                        gluesql::params![i64::from(desired), doc_id],
-                    )
-                    .map_err(|error| error.to_string())?;
+        let mut missing: Vec<String> = if self.search_index.is_loaded() {
+            self.search_index.set_offline_available(&available);
+            available
+                .into_iter()
+                .filter(|id| !self.search_index.contains(id))
+                .collect()
+        } else {
+            for (doc_id, entry) in &mut self.store.search_docs {
+                entry.offline_available = available.contains(doc_id);
             }
-        }
-        self.search_index.set_offline_available(&available);
-        let mut missing: Vec<String> = available
-            .into_iter()
-            .filter(|id| !self.search_index.contains(id))
-            .collect();
+            available
+                .into_iter()
+                .filter(|id| !self.store.search_docs.contains_key(id))
+                .collect()
+        };
         missing.sort();
-        Ok(missing)
+        missing
     }
 
     pub(crate) fn take_access_dirty(&mut self) -> (bool, bool) {
@@ -633,75 +637,111 @@ impl LocalDatabase {
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
-        postcard::to_allocvec(&(SNAPSHOT_VERSION, &self.glue.storage))
-            .map_err(|error| error.to_string())
+        if !self.search_index.is_loaded() {
+            return postcard::to_allocvec(&(SNAPSHOT_VERSION, &self.store))
+                .map_err(|error| error.to_string());
+        }
+        let search_docs: BTreeMap<&str, BorrowedSearchDoc<'_>> = self
+            .search_index
+            .doc_entries()
+            .map(|(doc_id, entry)| {
+                (
+                    doc_id,
+                    BorrowedSearchDoc {
+                        title_text: &entry.title_text,
+                        offline_available: entry.offline_available,
+                        chunks: entry.chunks_iter().collect(),
+                    },
+                )
+            })
+            .collect();
+        let view = LocalStoreRef {
+            documents: &self.store.documents,
+            relations: &self.store.relations,
+            uploaded_blobs: &self.store.uploaded_blobs,
+            users: &self.store.users,
+            groups: &self.store.groups,
+            singleton_cache: &self.store.singleton_cache,
+            document_automations: &self.store.document_automations,
+            document_activities: &self.store.document_activities,
+            user_activity_pages: &self.store.user_activity_pages,
+            user_document_pages: &self.store.user_document_pages,
+            user_favorites: &self.store.user_favorites,
+            user_view_preferences: &self.store.user_view_preferences,
+            folder_property_schemas: &self.store.folder_property_schemas,
+            search_docs,
+        };
+        postcard::to_allocvec(&(SNAPSHOT_VERSION, view)).map_err(|error| error.to_string())
     }
 
     pub(crate) fn documents(
-        &mut self,
+        &self,
         filter: &BTreeMap<String, String>,
         before: Option<&str>,
         limit: usize,
         trashed: bool,
-    ) -> Result<DocumentPage, String> {
-        let rows = self.select_rows(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents ORDER BY id DESC",
-        )?;
-        let mut documents = rows
-            .iter()
-            .filter_map(|row| document_from_row(row))
-            .filter(|document| document.deleted_at.is_some() == trashed)
-            .filter(|document| document_matches(document, filter))
-            .filter(|document| before.is_none_or(|before| document.id.as_str() < before))
-            .collect::<Vec<_>>();
-        let has_more = documents.len() > limit;
-        documents.truncate(limit);
+    ) -> DocumentPage {
+        let mut documents = Vec::with_capacity(limit.min(self.store.documents.len()));
+        let mut has_more = false;
+        let iter = match before {
+            Some(before_id) => self
+                .store
+                .documents
+                .range::<str, _>((Bound::Unbounded, Bound::Excluded(before_id))),
+            None => self
+                .store
+                .documents
+                .range::<str, _>((Bound::Unbounded, Bound::Unbounded)),
+        };
+        for (_, stored) in iter.rev() {
+            if stored.deleted_at.is_some() != trashed {
+                continue;
+            }
+            if !document_matches(&stored.properties, filter) {
+                continue;
+            }
+            if documents.len() == limit {
+                has_more = true;
+                break;
+            }
+            documents.push(stored.to_document());
+        }
         let next_cursor = has_more
             .then(|| documents.last().map(|document| document.id.clone()))
             .flatten();
-        Ok(DocumentPage {
+        DocumentPage {
             items: documents,
             next_cursor,
-        })
+        }
     }
 
     fn collect_doc_titles(&self) -> HashMap<DocumentId, String> {
         let mut doc_titles = HashMap::new();
-        if let Some(table) = self.glue.storage.items.get("documents") {
-            for row in table.rows.values() {
-                if row
-                    .get(3)
-                    .is_some_and(|value| !matches!(value, Value::Null))
-                {
-                    continue;
-                }
-                let Some(id_str) = row.first().and_then(str_ref) else {
-                    continue;
-                };
-                let Ok(id) = DocumentId::parse(id_str) else {
-                    continue;
-                };
-                let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
-                match fast_json_top_level_str(props_str, "title") {
-                    FastJsonStr::Found(title) => {
-                        let trimmed = title.trim();
-                        if !trimmed.is_empty() {
-                            doc_titles.insert(id, trimmed.to_owned());
-                        }
+        for stored in self.store.documents.values() {
+            if stored.deleted_at.is_some() {
+                continue;
+            }
+            let Ok(id) = DocumentId::parse(&stored.id) else {
+                continue;
+            };
+            match fast_json_top_level_str(&stored.properties, "title") {
+                FastJsonStr::Found(title) => {
+                    let trimmed = title.trim();
+                    if !trimmed.is_empty() {
+                        doc_titles.insert(id, trimmed.to_owned());
                     }
-                    FastJsonStr::Missing => {}
-                    FastJsonStr::Fallback => {
-                        let props: JsonValue =
-                            serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
-                        if let Some(title) = props
-                            .get("title")
-                            .and_then(JsonValue::as_str)
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                        {
-                            doc_titles.insert(id, title.to_owned());
-                        }
+                }
+                FastJsonStr::Missing => {}
+                FastJsonStr::Fallback => {
+                    let props: JsonValue =
+                        serde_json::from_str(&stored.properties).unwrap_or_else(|_| json!({}));
+                    if let Some(title) = props
+                        .get("title")
+                        .and_then(JsonValue::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        doc_titles.insert(id, title.to_owned());
                     }
                 }
             }
@@ -710,30 +750,14 @@ impl LocalDatabase {
     }
 
     fn expand_local_search(
-        &mut self,
+        &self,
         parsed: &mut ParsedSearchQuery,
         doc_titles: &HashMap<DocumentId, String>,
-    ) -> Result<HashMap<UserId, String>, String> {
-        let has_users = self
-            .glue
-            .storage
-            .items
-            .get("users")
-            .is_some_and(|table| !table.rows.is_empty());
-        let has_groups = self
-            .glue
-            .storage
-            .items
-            .get("groups")
-            .is_some_and(|table| !table.rows.is_empty());
-        let users = if has_users { self.users()? } else { Vec::new() };
-        let groups = if has_groups {
-            self.groups()?
-        } else {
-            Vec::new()
-        };
-        let parsed_users: Vec<(UserId, DirectoryUser)> = users
-            .into_iter()
+    ) -> HashMap<UserId, String> {
+        let parsed_users: Vec<(UserId, &StoredUser)> = self
+            .store
+            .users
+            .values()
             .filter_map(|user| UserId::parse(&user.id).ok().map(|id| (id, user)))
             .collect();
         let searchable_users: Vec<SearchableUser<'_>> = parsed_users
@@ -746,7 +770,7 @@ impl LocalDatabase {
                 groups: &user.groups,
             })
             .collect();
-        let group_names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        let group_names: Vec<&str> = self.store.groups.keys().map(String::as_str).collect();
         let searchable_docs: Vec<SearchableDocument<'_>> = doc_titles
             .iter()
             .map(|(id, title)| SearchableDocument {
@@ -761,10 +785,10 @@ impl LocalDatabase {
             &searchable_docs,
             None,
         );
-        Ok(parsed_users
+        parsed_users
             .into_iter()
-            .map(|(id, user)| (id, user.username))
-            .collect())
+            .map(|(id, user)| (id, user.username.clone()))
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -820,7 +844,7 @@ impl LocalDatabase {
         }
 
         if offline_only || parsed_search.is_some() {
-            self.ensure_search_index_loaded()?;
+            self.ensure_search_index_loaded();
         }
         if let Some(parsed) = parsed_search.as_mut() {
             let doc_titles = if parsed
@@ -832,7 +856,7 @@ impl LocalDatabase {
             } else {
                 HashMap::new()
             };
-            let _ = self.expand_local_search(parsed, &doc_titles)?;
+            let _ = self.expand_local_search(parsed, &doc_titles);
             if parsed.has_unresolvable_tag() {
                 return Ok(DocumentPage {
                     items: Vec::new(),
@@ -847,127 +871,113 @@ impl LocalDatabase {
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut scorer = DocumentSearchScorer::default();
         let mut body_buf = String::new();
-        if let Some(table) = self.glue.storage.items.get("documents") {
-            for row in table.rows.values() {
-                if row
-                    .get(3)
-                    .is_some_and(|value| !matches!(value, Value::Null))
-                {
-                    continue;
+        for stored in self.store.documents.values() {
+            if stored.deleted_at.is_some() {
+                continue;
+            }
+            let Ok(id) = DocumentId::parse(&stored.id) else {
+                continue;
+            };
+            let canonical = id.to_string();
+            let slot = self.search_index.slot_of(&canonical);
+            if offline_only
+                && !slot
+                    .and_then(|s| self.search_index.entry(s))
+                    .is_some_and(|entry| entry.offline_available)
+            {
+                continue;
+            }
+            let candidate_kind = if let Some(cand) = &indexed_candidates {
+                if let Some(slot) = slot {
+                    let Some(kind) = cand.classify(slot) else {
+                        continue;
+                    };
+                    Some(kind)
+                } else {
+                    Some(CandidateKind::TitleOnly)
                 }
-                let Some(id_str) = row.first().and_then(str_ref) else {
-                    continue;
-                };
-                let Ok(id) = DocumentId::parse(id_str) else {
-                    continue;
-                };
-                let canonical = id.to_string();
-                let slot = self.search_index.slot_of(&canonical);
-                if offline_only
-                    && !slot
-                        .and_then(|s| self.search_index.entry(s))
-                        .is_some_and(|entry| entry.offline_available)
-                {
-                    continue;
-                }
-                let candidate_kind = if let Some(cand) = &indexed_candidates {
-                    if let Some(slot) = slot {
-                        let Some(kind) = cand.classify(slot) else {
+            } else {
+                None
+            };
+            let props_str = stored.properties.as_str();
+            if let Some(expected_folder) = folder.as_deref()
+                && !props_str.contains(expected_folder)
+                && !props_str.contains('\\')
+            {
+                continue;
+            }
+            let pre_matched_search = if candidate_kind == Some(CandidateKind::TitleOnly)
+                && let Some(parsed) = &parsed_search
+            {
+                match fast_json_top_level_str(props_str, "title") {
+                    FastJsonStr::Found(doc_title) => {
+                        if scorer.score(parsed, doc_title, "").is_none() {
                             continue;
-                        };
-                        Some(kind)
-                    } else {
-                        Some(CandidateKind::TitleOnly)
+                        }
+                        true
                     }
-                } else {
-                    None
-                };
-                let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
-                if let Some(expected_folder) = folder.as_deref()
-                    && !props_str.contains(expected_folder)
-                    && !props_str.contains('\\')
-                {
-                    continue;
-                }
-                let pre_matched_search = if candidate_kind == Some(CandidateKind::TitleOnly)
-                    && let Some(parsed) = &parsed_search
-                {
-                    match fast_json_top_level_str(props_str, "title") {
-                        FastJsonStr::Found(doc_title) => {
-                            if scorer.score(parsed, doc_title, "").is_none() {
-                                continue;
-                            }
-                            true
+                    FastJsonStr::Missing => {
+                        if scorer.score(parsed, "", "").is_none() {
+                            continue;
                         }
-                        FastJsonStr::Missing => {
-                            if scorer.score(parsed, "", "").is_none() {
-                                continue;
-                            }
-                            true
-                        }
-                        FastJsonStr::Fallback => false,
+                        true
                     }
-                } else {
-                    false
-                };
-                let props: JsonValue =
-                    serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
-                if !is_standalone_workspace_page(&props) {
-                    continue;
+                    FastJsonStr::Fallback => false,
                 }
-                if let Some(expected_folder) = folder.as_deref()
-                    && props.get("folder").and_then(JsonValue::as_str) != Some(expected_folder)
-                {
-                    continue;
-                }
-                let title = props
-                    .get("title")
-                    .and_then(JsonValue::as_str)
-                    .map(str::to_string);
-                if !pre_matched_search && let Some(parsed) = &parsed_search {
-                    let use_body = candidate_kind == Some(CandidateKind::Full);
-                    let body: &str = if use_body {
-                        if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
-                            entry.join_body_into(&mut body_buf);
-                            body_buf.as_str()
-                        } else {
-                            ""
-                        }
+            } else {
+                false
+            };
+            let props: JsonValue = serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
+            if !is_standalone_workspace_page(&props) {
+                continue;
+            }
+            if let Some(expected_folder) = folder.as_deref()
+                && props.get("folder").and_then(JsonValue::as_str) != Some(expected_folder)
+            {
+                continue;
+            }
+            let title = props
+                .get("title")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            if !pre_matched_search && let Some(parsed) = &parsed_search {
+                let use_body = candidate_kind == Some(CandidateKind::Full);
+                let body: &str = if use_body {
+                    if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
+                        entry.join_body_into(&mut body_buf);
+                        body_buf.as_str()
                     } else {
                         ""
-                    };
-                    if scorer
-                        .score(parsed, title.as_deref().unwrap_or(""), body)
-                        .is_none()
-                    {
-                        continue;
                     }
-                }
-                let created_at_str = row.get(1).and_then(str_ref).unwrap_or_default();
-                let updated_at_str = row.get(2).and_then(str_ref).unwrap_or_default();
-                let created_at = parse_timestamp(created_at_str);
-                let updated_at = parse_timestamp(updated_at_str);
-                if let Some(group) = &filter
-                    && !matches_collection_filter(&props, created_at, updated_at, group)
-                {
-                    continue;
-                }
-                if let Some(cur) = &parsed_cursor
-                    && !is_after_cursor(ordering, cur, id, created_at, updated_at, title.as_deref())
-                {
-                    continue;
-                }
-                let Some(doc) = document_from_row(row) else {
-                    continue;
+                } else {
+                    ""
                 };
-                candidates.push(Candidate {
-                    doc,
-                    id,
-                    created_at,
-                    updated_at,
-                    title,
-                });
+                if scorer
+                    .score(parsed, title.as_deref().unwrap_or(""), body)
+                    .is_none()
+                {
+                    continue;
+                }
             }
+            let created_at = parse_timestamp(&stored.created_at);
+            let updated_at = parse_timestamp(&stored.updated_at);
+            if let Some(group) = &filter
+                && !matches_collection_filter(&props, created_at, updated_at, group)
+            {
+                continue;
+            }
+            if let Some(cur) = &parsed_cursor
+                && !is_after_cursor(ordering, cur, id, created_at, updated_at, title.as_deref())
+            {
+                continue;
+            }
+            candidates.push(Candidate {
+                doc: stored.to_document(),
+                id,
+                created_at,
+                updated_at,
+                title,
+            });
         }
 
         candidates.sort_by(|left, right| {
@@ -1028,7 +1038,7 @@ impl LocalDatabase {
             .transpose()?;
         let limit = usize::try_from(clamp_document_search_limit(limit)).unwrap_or(20);
 
-        self.ensure_search_index_loaded()?;
+        self.ensure_search_index_loaded();
         let mut doc_titles: Option<HashMap<DocumentId, String>> = parsed
             .tags
             .iter()
@@ -1036,7 +1046,7 @@ impl LocalDatabase {
             .then(|| self.collect_doc_titles());
         let empty_titles = HashMap::new();
         let user_names =
-            self.expand_local_search(&mut parsed, doc_titles.as_ref().unwrap_or(&empty_titles))?;
+            self.expand_local_search(&mut parsed, doc_titles.as_ref().unwrap_or(&empty_titles));
         if parsed.has_unresolvable_tag() {
             return Ok(Vec::new());
         }
@@ -1045,135 +1055,124 @@ impl LocalDatabase {
         let mut hits: Vec<(DateTime<Utc>, DocumentSearchHit)> = Vec::new();
         let mut scorer = DocumentSearchScorer::default();
         let mut body_buf = String::new();
-        if let Some(table) = self.glue.storage.items.get("documents") {
-            for row in table.rows.values() {
-                if row
-                    .get(3)
-                    .is_some_and(|value| !matches!(value, Value::Null))
-                {
-                    continue;
-                }
-                let Some(id_str) = row.first().and_then(str_ref) else {
-                    continue;
-                };
-                let Ok(id) = DocumentId::parse(id_str) else {
-                    continue;
-                };
-                let canonical = id.to_string();
-                let slot = self.search_index.slot_of(&canonical);
-                let indexed_entry = slot.and_then(|s| self.search_index.entry(s));
-                if offline_only && !indexed_entry.is_some_and(|entry| entry.offline_available) {
-                    continue;
-                }
-                let kind = if let Some(slot) = slot {
-                    let Some(kind) = indexed_candidates.classify(slot) else {
-                        continue;
-                    };
-                    kind
-                } else {
-                    CandidateKind::TitleOnly
-                };
-                let props_str = row.get(5).and_then(str_ref).unwrap_or("{}");
-                if let Some(expected_folder) = folder.as_deref()
-                    && !props_str.contains(expected_folder)
-                    && !props_str.contains('\\')
-                {
-                    continue;
-                }
-                let pre_scored = if kind == CandidateKind::TitleOnly {
-                    match fast_json_top_level_str(props_str, "title") {
-                        FastJsonStr::Found(doc_title) => {
-                            let Some(rank) = scorer.score(&parsed, doc_title, "") else {
-                                continue;
-                            };
-                            Some(rank)
-                        }
-                        FastJsonStr::Missing => {
-                            let Some(rank) = scorer.score(&parsed, "", "") else {
-                                continue;
-                            };
-                            Some(rank)
-                        }
-                        FastJsonStr::Fallback => None,
-                    }
-                } else {
-                    None
-                };
-                let props: JsonValue =
-                    serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
-                if !is_standalone_workspace_page(&props) {
-                    continue;
-                }
-                let doc_folder = props
-                    .get("folder")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or_default();
-                if let Some(expected_folder) = folder.as_deref() {
-                    let in_scope = if include_subfolders {
-                        doc_folder == expected_folder
-                            || doc_folder
-                                .strip_prefix(expected_folder)
-                                .is_some_and(|rest| rest.starts_with('/'))
-                    } else {
-                        doc_folder == expected_folder
-                    };
-                    if !in_scope {
-                        continue;
-                    }
-                } else if doc_folder.is_empty() {
-                    continue;
-                }
-                let title = props
-                    .get("title")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or_default();
-                let (rank, snippet) = if let Some(rank) = pre_scored {
-                    (rank, None)
-                } else {
-                    let body: &str = if kind == CandidateKind::Full
-                        && let Some(entry) = indexed_entry
-                    {
-                        entry.join_body_into(&mut body_buf);
-                        body_buf.as_str()
-                    } else {
-                        ""
-                    };
-                    let Some(rank) = scorer.score(&parsed, title, body) else {
-                        continue;
-                    };
-                    let snippet = rank
-                        .matched_in_content
-                        .then(|| {
-                            if body.contains(SEARCH_DOC_MARKER_PREFIX) && doc_titles.is_none() {
-                                doc_titles = Some(self.collect_doc_titles());
-                            }
-                            let titles_ref = doc_titles.as_ref().unwrap_or(&empty_titles);
-                            extract_search_snippet_resolved(
-                                body,
-                                &parsed,
-                                DEFAULT_SNIPPET_MAX_CHARS,
-                                |uid| user_names.get(&uid).cloned(),
-                                |did| titles_ref.get(&did).cloned(),
-                            )
-                        })
-                        .flatten();
-                    (rank, snippet)
-                };
-                let Some(doc) = document_from_row(row) else {
-                    continue;
-                };
-                let updated_at = parse_timestamp(&doc.updated_at);
-                hits.push((
-                    updated_at,
-                    DocumentSearchHit {
-                        document: doc,
-                        snippet,
-                        matched_in_title: rank.matched_in_title,
-                        matched_in_content: rank.matched_in_content,
-                        score: rank.score,
-                    },
-                ));
+        for stored in self.store.documents.values() {
+            if stored.deleted_at.is_some() {
+                continue;
             }
+            let Ok(id) = DocumentId::parse(&stored.id) else {
+                continue;
+            };
+            let canonical = id.to_string();
+            let slot = self.search_index.slot_of(&canonical);
+            let indexed_entry = slot.and_then(|s| self.search_index.entry(s));
+            if offline_only && !indexed_entry.is_some_and(|entry| entry.offline_available) {
+                continue;
+            }
+            let kind = if let Some(slot) = slot {
+                let Some(kind) = indexed_candidates.classify(slot) else {
+                    continue;
+                };
+                kind
+            } else {
+                CandidateKind::TitleOnly
+            };
+            let props_str = stored.properties.as_str();
+            if let Some(expected_folder) = folder.as_deref()
+                && !props_str.contains(expected_folder)
+                && !props_str.contains('\\')
+            {
+                continue;
+            }
+            let pre_scored = if kind == CandidateKind::TitleOnly {
+                match fast_json_top_level_str(props_str, "title") {
+                    FastJsonStr::Found(doc_title) => {
+                        let Some(rank) = scorer.score(&parsed, doc_title, "") else {
+                            continue;
+                        };
+                        Some(rank)
+                    }
+                    FastJsonStr::Missing => {
+                        let Some(rank) = scorer.score(&parsed, "", "") else {
+                            continue;
+                        };
+                        Some(rank)
+                    }
+                    FastJsonStr::Fallback => None,
+                }
+            } else {
+                None
+            };
+            let props: JsonValue = serde_json::from_str(props_str).unwrap_or_else(|_| json!({}));
+            if !is_standalone_workspace_page(&props) {
+                continue;
+            }
+            let doc_folder = props
+                .get("folder")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            if let Some(expected_folder) = folder.as_deref() {
+                let in_scope = if include_subfolders {
+                    doc_folder == expected_folder
+                        || doc_folder
+                            .strip_prefix(expected_folder)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                } else {
+                    doc_folder == expected_folder
+                };
+                if !in_scope {
+                    continue;
+                }
+            } else if doc_folder.is_empty() {
+                continue;
+            }
+            let title = props
+                .get("title")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            let (rank, snippet) = if let Some(rank) = pre_scored {
+                (rank, None)
+            } else {
+                let body: &str = if kind == CandidateKind::Full
+                    && let Some(entry) = indexed_entry
+                {
+                    entry.join_body_into(&mut body_buf);
+                    body_buf.as_str()
+                } else {
+                    ""
+                };
+                let Some(rank) = scorer.score(&parsed, title, body) else {
+                    continue;
+                };
+                let snippet = rank
+                    .matched_in_content
+                    .then(|| {
+                        if body.contains(SEARCH_DOC_MARKER_PREFIX) && doc_titles.is_none() {
+                            doc_titles = Some(self.collect_doc_titles());
+                        }
+                        let titles_ref = doc_titles.as_ref().unwrap_or(&empty_titles);
+                        extract_search_snippet_resolved(
+                            body,
+                            &parsed,
+                            DEFAULT_SNIPPET_MAX_CHARS,
+                            |uid| user_names.get(&uid).cloned(),
+                            |did| titles_ref.get(&did).cloned(),
+                        )
+                    })
+                    .flatten();
+                (rank, snippet)
+            };
+            let doc = stored.to_document();
+            let updated_at = parse_timestamp(&doc.updated_at);
+            hits.push((
+                updated_at,
+                DocumentSearchHit {
+                    document: doc,
+                    snippet,
+                    matched_in_title: rank.matched_in_title,
+                    matched_in_content: rank.matched_in_content,
+                    score: rank.score,
+                },
+            ));
         }
 
         hits.sort_by(|left, right| {
@@ -1188,22 +1187,19 @@ impl LocalDatabase {
         Ok(hits.into_iter().map(|(_, hit)| hit).collect())
     }
 
-    pub(crate) fn my_favorites(&mut self) -> Result<Vec<UserFavorite>, String> {
-        let rows = self.select_rows(
-            "SELECT target_type, target_id, position FROM user_favorites ORDER BY position ASC",
-        )?;
-        let mut items: Vec<UserFavorite> = rows
-            .into_iter()
-            .filter_map(|row| {
-                Some(UserFavorite {
-                    target_type: text(row.first()?)?,
-                    target_id: text(row.get(1)?)?,
-                    position: row.get(2).and_then(int_i32).unwrap_or(0),
-                })
+    pub(crate) fn my_favorites(&self) -> Vec<UserFavorite> {
+        let mut items: Vec<UserFavorite> = self
+            .store
+            .user_favorites
+            .iter()
+            .map(|entry| UserFavorite {
+                target_type: entry.target_type.clone(),
+                target_id: entry.target_id.clone(),
+                position: entry.position,
             })
             .collect();
         items.sort_by_key(|entry| entry.position);
-        Ok(items)
+        items
     }
 
     pub(crate) fn set_my_favorites(
@@ -1216,24 +1212,14 @@ impl LocalDatabase {
                 .map(|entry| (entry.target_type, entry.target_id))
                 .collect(),
         )?;
-        self.glue
-            .execute("DELETE FROM user_favorites")
-            .map_err(|error| error.to_string())?;
-        for entry in &validated {
-            let key = format!("{}|{}", entry.target_type, entry.target_id);
-            self.glue
-                .execute_with_params(
-                    "INSERT INTO user_favorites (key, target_type, target_id, position) \
-                     VALUES ($1, $2, $3, $4)",
-                    gluesql::params![
-                        key,
-                        entry.target_type.clone(),
-                        entry.target_id.clone(),
-                        i64::from(entry.position)
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
-        }
+        self.store.user_favorites = validated
+            .iter()
+            .map(|entry| StoredFavorite {
+                target_type: entry.target_type.clone(),
+                target_id: entry.target_id.clone(),
+                position: entry.position,
+            })
+            .collect();
         Ok(validated
             .into_iter()
             .map(|entry| UserFavorite {
@@ -1244,25 +1230,18 @@ impl LocalDatabase {
             .collect())
     }
 
-    pub(crate) fn my_view_preferences(&mut self) -> Result<Vec<UserViewPreference>, String> {
-        let rows = self.select_rows(
-            "SELECT scope_key, view_mode, sort_by, sort_dir, group_by \
-             FROM user_view_preferences ORDER BY scope_key ASC",
-        )?;
-        let mut prefs: Vec<UserViewPreference> = rows
-            .into_iter()
-            .filter_map(|row| {
-                Some(UserViewPreference {
-                    scope_key: text(row.first()?)?,
-                    view_mode: text(row.get(1)?)?,
-                    sort_by: text(row.get(2)?)?,
-                    sort_dir: text(row.get(3)?)?,
-                    group_by: text(row.get(4)?)?,
-                })
+    pub(crate) fn my_view_preferences(&self) -> Vec<UserViewPreference> {
+        self.store
+            .user_view_preferences
+            .values()
+            .map(|entry| UserViewPreference {
+                scope_key: entry.scope_key.clone(),
+                view_mode: entry.view_mode.clone(),
+                sort_by: entry.sort_by.clone(),
+                sort_dir: entry.sort_dir.clone(),
+                group_by: entry.group_by.clone(),
             })
-            .collect();
-        prefs.sort_by(|left, right| left.scope_key.cmp(&right.scope_key));
-        Ok(prefs)
+            .collect()
     }
 
     pub(crate) fn set_my_view_preference(
@@ -1276,43 +1255,33 @@ impl LocalDatabase {
             &input.sort_dir,
             &input.group_by,
         )?;
-        let existing = self.my_view_preferences()?;
-        if !existing
-            .iter()
-            .any(|pref| pref.scope_key == record.scope_key)
-            && existing.len() >= MAX_USER_VIEW_PREFERENCES
+        if !self
+            .store
+            .user_view_preferences
+            .contains_key(&record.scope_key)
+            && self.store.user_view_preferences.len() >= MAX_USER_VIEW_PREFERENCES
         {
             return Err(format!(
                 "At most {MAX_USER_VIEW_PREFERENCES} view preferences may be saved"
             ));
         }
-        self.glue
-            .execute_with_params(
-                "DELETE FROM user_view_preferences WHERE scope_key = $1",
-                gluesql::params![record.scope_key.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        let out = UserViewPreference {
-            scope_key: record.scope_key,
+        let stored = StoredViewPreference {
+            scope_key: record.scope_key.clone(),
             view_mode: record.view_mode.as_str().to_string(),
             sort_by: record.sort_by.as_str().to_string(),
             sort_dir: record.sort_dir.as_str().to_string(),
             group_by: record.group_by.as_str().to_string(),
         };
-        self.glue
-            .execute_with_params(
-                "INSERT INTO user_view_preferences \
-                     (scope_key, view_mode, sort_by, sort_dir, group_by) \
-                 VALUES ($1, $2, $3, $4, $5)",
-                gluesql::params![
-                    out.scope_key.clone(),
-                    out.view_mode.clone(),
-                    out.sort_by.clone(),
-                    out.sort_dir.clone(),
-                    out.group_by.clone()
-                ],
-            )
-            .map_err(|error| error.to_string())?;
+        let out = UserViewPreference {
+            scope_key: stored.scope_key.clone(),
+            view_mode: stored.view_mode.clone(),
+            sort_by: stored.sort_by.clone(),
+            sort_dir: stored.sort_dir.clone(),
+            group_by: stored.group_by.clone(),
+        };
+        self.store
+            .user_view_preferences
+            .insert(record.scope_key, stored);
         Ok(out)
     }
 
@@ -1329,87 +1298,67 @@ impl LocalDatabase {
                 &input.sort_dir,
                 &input.group_by,
             )?;
-            deduped.insert(record.scope_key.clone(), record);
+            deduped.insert(
+                record.scope_key.clone(),
+                StoredViewPreference {
+                    scope_key: record.scope_key,
+                    view_mode: record.view_mode.as_str().to_string(),
+                    sort_by: record.sort_by.as_str().to_string(),
+                    sort_dir: record.sort_dir.as_str().to_string(),
+                    group_by: record.group_by.as_str().to_string(),
+                },
+            );
         }
         if deduped.len() > MAX_USER_VIEW_PREFERENCES {
             return Err(format!(
                 "At most {MAX_USER_VIEW_PREFERENCES} view preferences may be saved"
             ));
         }
-        self.glue
-            .execute("DELETE FROM user_view_preferences")
-            .map_err(|error| error.to_string())?;
-        for record in deduped.into_values() {
-            self.glue
-                .execute_with_params(
-                    "INSERT INTO user_view_preferences \
-                         (scope_key, view_mode, sort_by, sort_dir, group_by) \
-                     VALUES ($1, $2, $3, $4, $5)",
-                    gluesql::params![
-                        record.scope_key,
-                        record.view_mode.as_str().to_string(),
-                        record.sort_by.as_str().to_string(),
-                        record.sort_dir.as_str().to_string(),
-                        record.group_by.as_str().to_string()
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
-        }
+        self.store.user_view_preferences = deduped;
         Ok(())
     }
 
-    pub(crate) fn document(&mut self, id: &str) -> Result<Option<Document>, String> {
-        let rows = self.select_rows(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents ORDER BY id DESC",
-        )?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| document_from_row(row))
-            .find(|document| document.id == id))
+    pub(crate) fn document(&self, id: &str) -> Option<Document> {
+        self.store
+            .documents
+            .get(id)
+            .map(StoredDocument::to_document)
     }
 
-    pub(crate) fn all_documents(&mut self) -> Result<Vec<Document>, String> {
-        let rows = self.select_rows(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents ORDER BY id DESC",
-        )?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| document_from_row(row))
-            .collect())
+    pub(crate) fn all_documents(&self) -> Vec<Document> {
+        self.store
+            .documents
+            .values()
+            .rev()
+            .map(StoredDocument::to_document)
+            .collect()
     }
 
     pub(crate) fn relations(
-        &mut self,
+        &self,
         subject_id: Option<&str>,
         object_type: Option<&str>,
         object_id: Option<&str>,
-    ) -> Result<Vec<AccessRelation>, String> {
-        let rows = self.select_rows(
-            "SELECT subject_id, object_type, object_id, relation \
-             FROM relations ORDER BY subject_id, object_type, object_id",
-        )?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                Some(AccessRelation {
-                    subject_id: text(row.first()?)?,
-                    object_type: text(row.get(1)?)?,
-                    object_id: text(row.get(2)?)?,
-                    relation: text(row.get(3)?)?,
-                })
+    ) -> Vec<AccessRelation> {
+        self.store
+            .relations
+            .iter()
+            .filter(|((subj, otype, oid), _)| {
+                subject_id.is_none_or(|value| subj == value)
+                    && object_type.is_none_or(|value| otype == value)
+                    && object_id.is_none_or(|value| oid == value)
             })
-            .filter(|relation| {
-                subject_id.is_none_or(|value| relation.subject_id == value)
-                    && object_type.is_none_or(|value| relation.object_type == value)
-                    && object_id.is_none_or(|value| relation.object_id == value)
+            .map(|((subj, otype, oid), relation)| AccessRelation {
+                subject_id: subj.clone(),
+                object_type: otype.clone(),
+                object_id: oid.clone(),
+                relation: relation.clone(),
             })
-            .collect())
+            .collect()
     }
 
     pub(crate) fn inherited_relations(
-        &mut self,
+        &self,
         object_type: &str,
         object_id: &str,
     ) -> Result<Vec<AccessRelation>, String> {
@@ -1421,7 +1370,7 @@ impl LocalDatabase {
                 normalize_folder_key(object_id).ok_or_else(|| "Invalid folder key".to_string())?;
             parent_folder_key(&key).map_or_default(|parent| AccessControl::folder_chain(&parent))
         } else {
-            let Some(document) = self.document(object_id)? else {
+            let Some(document) = self.store.documents.get(object_id) else {
                 return Ok(Vec::new());
             };
             let properties: JsonValue =
@@ -1435,21 +1384,24 @@ impl LocalDatabase {
         if chain.is_empty() {
             return Ok(Vec::new());
         }
-        let to_auth = |rows: Vec<AccessRelation>| -> Vec<AuthAccessRelation> {
-            rows.into_iter()
-                .filter_map(|row| {
-                    let subject_id = SubjectId::parse(&row.subject_id).ok()?;
+        let to_auth = |wanted_type: &str| -> Vec<AuthAccessRelation> {
+            self.store
+                .relations
+                .iter()
+                .filter(|((_, otype, _), _)| otype == wanted_type)
+                .filter_map(|((subj, otype, oid), rel)| {
+                    let subject_id = SubjectId::parse(subj).ok()?;
                     Some(AuthAccessRelation {
                         subject_id,
-                        object_type: row.object_type,
-                        object_id: ObjectId::from(row.object_id),
-                        relation: row.relation,
+                        object_type: otype.clone(),
+                        object_id: ObjectId::from(oid.clone()),
+                        relation: rel.clone(),
                     })
                 })
                 .collect()
         };
-        let folder_rows = to_auth(self.relations(None, Some("folder"), None)?);
-        let system_rows = to_auth(self.relations(None, Some("system"), None)?);
+        let folder_rows = to_auth("folder");
+        let system_rows = to_auth("system");
         Ok(
             resolve_inherited_relations(&chain, &folder_rows, &system_rows)
                 .into_iter()
@@ -1464,109 +1416,81 @@ impl LocalDatabase {
     }
 
     fn sync_indexed_title(&mut self, canonical: &str, properties: &str) {
-        if !self.search_index.contains(canonical) {
-            return;
-        }
-        let title_text = serde_json::from_str::<JsonValue>(properties)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("title")
-                    .and_then(JsonValue::as_str)
-                    .map(str::to_owned)
-            });
-        let Some(title) = title_text else {
-            return;
-        };
-        if let Some(table) = self.glue.storage.items.get_mut("document_search_index")
-            && let Some(values) = table.rows.get_mut(&Key::Str(canonical.to_owned()))
-            && let Some(slot) = values.get_mut(1)
+        if self.search_index.is_loaded() {
+            if !self.search_index.contains(canonical) {
+                return;
+            }
+            if let Some(title) = extract_title_property(properties) {
+                self.search_index.update_title_if_present(canonical, &title);
+            }
+        } else if let Some(entry) = self.store.search_docs.get_mut(canonical)
+            && let Some(title) = extract_title_property(properties)
         {
-            *slot = Value::Str(title.clone());
+            entry.title_text = title;
         }
-        self.search_index.update_title_if_present(canonical, &title);
     }
 
-    pub(crate) fn upsert_document(&mut self, document: DocumentInput) -> Result<(), String> {
+    pub(crate) fn upsert_document(&mut self, document: DocumentInput) {
         let canonical = canonical_document_id(&document.id);
-        let properties_copy = document.properties.clone();
-        let (key, row) = document_to_storage_row(document);
-        if let Some(table) = self.glue.storage.items.get_mut("documents") {
-            table.rows.insert(key, row);
-        }
-        if !self.search_index.is_loaded() {
-            let has_indexed = self
-                .glue
-                .storage
-                .items
-                .get("document_search_index")
-                .is_some_and(|table| !table.rows.is_empty());
-            if has_indexed {
-                self.ensure_search_index_loaded()?;
-            } else {
-                self.search_index.mark_loaded();
-            }
-        }
-        if !self.search_index.is_empty() {
-            self.sync_indexed_title(&canonical, &properties_copy);
+        let stored = StoredDocument::from_input(document);
+        let id = stored.id.clone();
+        self.store.documents.insert(id.clone(), stored);
+        let has_search = if self.search_index.is_loaded() {
+            !self.search_index.is_empty()
+        } else {
+            !self.store.search_docs.is_empty()
+        };
+        if has_search
+            && let Some(props) = self
+                .store
+                .documents
+                .get(&id)
+                .map(|doc| doc.properties.clone())
+        {
+            self.sync_indexed_title(&canonical, &props);
         }
         self.access_dirty = true;
-        Ok(())
     }
 
-    pub(crate) fn upsert_documents(&mut self, documents: Vec<DocumentInput>) -> Result<(), String> {
+    pub(crate) fn upsert_documents(&mut self, documents: Vec<DocumentInput>) {
         for document in documents {
-            self.upsert_document(document)?;
+            self.upsert_document(document);
         }
-        Ok(())
     }
 
-    pub(crate) fn replace_documents(
-        &mut self,
-        documents: Vec<DocumentInput>,
-    ) -> Result<(), String> {
-        if !self.search_index.is_loaded() {
-            let has_indexed = self
-                .glue
-                .storage
-                .items
-                .get("document_search_index")
-                .is_some_and(|table| !table.rows.is_empty());
-            if has_indexed {
-                self.ensure_search_index_loaded()?;
-            } else {
-                self.search_index.mark_loaded();
-            }
-        }
-        let sync_titles = !self.search_index.is_empty();
+    pub(crate) fn replace_documents(&mut self, documents: Vec<DocumentInput>) {
+        let sync_titles = if self.search_index.is_loaded() {
+            !self.search_index.is_empty()
+        } else {
+            !self.store.search_docs.is_empty()
+        };
         let mut title_updates: Vec<(String, String)> = Vec::new();
-        if let Some(table) = self.glue.storage.items.get_mut("documents") {
-            table.rows.clear();
-            for document in documents {
-                if sync_titles {
-                    let canonical = canonical_document_id(&document.id);
-                    if self.search_index.contains(&canonical) {
-                        title_updates.push((canonical, document.properties.clone()));
-                    }
+        self.store.documents.clear();
+        for document in documents {
+            if sync_titles {
+                let canonical = canonical_document_id(&document.id);
+                let present = if self.search_index.is_loaded() {
+                    self.search_index.contains(&canonical)
+                } else {
+                    self.store.search_docs.contains_key(&canonical)
+                };
+                if present {
+                    title_updates.push((canonical, document.properties.clone()));
                 }
-                let (key, row) = document_to_storage_row(document);
-                table.rows.insert(key, row);
             }
+            let stored = StoredDocument::from_input(document);
+            self.store.documents.insert(stored.id.clone(), stored);
         }
         for (canonical, properties) in title_updates {
             self.sync_indexed_title(&canonical, &properties);
         }
         self.access_dirty = true;
-        Ok(())
     }
 
-    pub(crate) fn delete_document(&mut self, id: &str) -> Result<(), String> {
-        if let Some(table) = self.glue.storage.items.get_mut("documents") {
-            table.rows.remove(&Key::Str(id.to_owned()));
-        }
-        self.delete_document_search_index(id)?;
+    pub(crate) fn delete_document(&mut self, id: &str) {
+        self.store.documents.remove(id);
+        self.delete_document_search_index(id);
         self.access_dirty = true;
-        Ok(())
     }
 
     pub(crate) fn set_relation(
@@ -1603,52 +1527,37 @@ impl LocalDatabase {
         if relation == "owner" && object_type != "document" {
             return Err("Only documents have owners".to_string());
         }
+        let existing_key = (
+            subject_id.to_owned(),
+            object_type.to_owned(),
+            object_id.clone(),
+        );
         if relation != "owner"
             && self
-                .relations(Some(subject_id), Some(object_type), Some(&object_id))?
-                .iter()
-                .any(|existing| existing.relation == "owner")
+                .store
+                .relations
+                .get(&existing_key)
+                .is_some_and(|existing| existing == "owner")
         {
             return Err("Transfer ownership instead of removing or demoting the owner".to_string());
         }
         if relation == "owner" {
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM relations \
-                     WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
-                    gluesql::params![object_type, object_id.as_str()],
-                )
-                .map_err(|error| error.to_string())?;
+            self.store.relations.retain(|(_, otype, oid), rel| {
+                !(otype == object_type && oid == &object_id && rel == "owner")
+            });
         }
-        self.write_relation(subject_id, object_type, &object_id, relation)
+        self.write_relation(existing_key, relation);
+        Ok(())
     }
 
-    fn write_relation(
-        &mut self,
-        subject_id: &str,
-        object_type: &str,
-        object_id: &str,
-        relation: &str,
-    ) -> Result<(), String> {
-        let key = format!("{subject_id}|{object_type}|{object_id}");
-        self.glue
-            .execute_with_params(
-                "DELETE FROM relations WHERE key = $1",
-                gluesql::params![key.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        if !relation.is_empty() {
-            self.glue
-                .execute_with_params(
-                    "INSERT INTO relations (key, subject_id, object_type, object_id, relation) \
-                     VALUES ($1, $2, $3, $4, $5)",
-                    gluesql::params![key, subject_id, object_type, object_id, relation],
-                )
-                .map_err(|error| error.to_string())?;
+    fn write_relation(&mut self, key: (String, String, String), relation: &str) {
+        if relation.is_empty() {
+            self.store.relations.remove(&key);
+        } else {
+            self.store.relations.insert(key, relation.to_owned());
         }
         self.access_dirty = true;
         self.relations_dirty = true;
-        Ok(())
     }
 
     pub(crate) fn upsert_relations(&mut self, relations: Vec<RelationInput>) -> Result<(), String> {
@@ -1718,28 +1627,22 @@ impl LocalDatabase {
             ));
         }
 
-        self.glue
-            .execute("DELETE FROM relations")
-            .map_err(|error| error.to_string())?;
+        self.store.relations.clear();
         self.access_dirty = true;
         self.relations_dirty = true;
         for (subject_id, object_type, object_id, relation_value) in prepared {
             if relation_value == "owner" {
-                self.glue
-                    .execute_with_params(
-                        "DELETE FROM relations \
-                         WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
-                        gluesql::params![object_type.as_str(), object_id.as_str()],
-                    )
-                    .map_err(|error| error.to_string())?;
+                self.store.relations.retain(|(_, otype, oid), rel| {
+                    !(otype == &object_type && oid == &object_id && rel == "owner")
+                });
             }
-            self.write_relation(&subject_id, &object_type, &object_id, &relation_value)?;
+            self.write_relation((subject_id, object_type, object_id), &relation_value);
         }
         Ok(())
     }
 
     pub(crate) fn uploaded_blobs(
-        &mut self,
+        &self,
         owner_id: Option<&str>,
         q: Option<&str>,
         kind: Option<&str>,
@@ -1757,9 +1660,10 @@ impl LocalDatabase {
             });
         };
 
-        let mut rows = self
-            .all_uploaded_blobs()?
-            .into_iter()
+        let mut rows: Vec<&StoredUploadedBlob> = self
+            .store
+            .uploaded_blobs
+            .values()
             .filter(|row| row.owner_id.as_deref() == Some(owner))
             .filter(|row| kind == BlobKindFilter::All || is_image_media_type(&row.media_type))
             .filter(|row| {
@@ -1775,7 +1679,7 @@ impl LocalDatabase {
                     }
                 })
             })
-            .collect::<Vec<_>>();
+            .collect();
 
         rows.sort_by(|left, right| {
             let left_key = (parse_timestamp(&left.created_at), left.id.as_str());
@@ -1800,67 +1704,34 @@ impl LocalDatabase {
             items: rows
                 .into_iter()
                 .map(|row| UploadedBlob {
-                    id: row.id,
-                    name: row.name,
-                    media_type: row.media_type,
+                    id: row.id.clone(),
+                    name: row.name.clone(),
+                    media_type: row.media_type.clone(),
                     size: row.size,
-                    sha256: row.sha256,
-                    created_at: row.created_at,
+                    sha256: row.sha256.clone(),
+                    created_at: row.created_at.clone(),
                 })
                 .collect(),
             next_cursor,
         })
     }
 
-    pub(crate) fn uploaded_blob_meta(
-        &mut self,
-        id: &str,
-    ) -> Result<Option<LocalUploadedBlobMeta>, String> {
+    pub(crate) fn uploaded_blob_meta(&self, id: &str) -> Option<LocalUploadedBlobMeta> {
         let canonical = canonical_document_id(id);
-        let payloads = self
-            .glue
-            .execute_with_params(
-                "SELECT id, owner_id, width, height FROM uploaded_blobs WHERE id = $1",
-                gluesql::params![canonical.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
-        for payload in payloads {
-            if let Payload::Select { rows, .. } = payload
-                && let Some(row) = rows.first()
-            {
-                let Some(row_id) = row.first().and_then(text) else {
-                    return Ok(None);
-                };
-                return Ok(Some(LocalUploadedBlobMeta {
-                    id: row_id,
-                    owner_id: row.get(1).and_then(text).filter(|value| !value.is_empty()),
-                    width: row.get(2).and_then(int_i32).and_then(valid_dimension),
-                    height: row.get(3).and_then(int_i32).and_then(valid_dimension),
-                }));
-            }
-        }
-        Ok(None)
+        let row = self.store.uploaded_blobs.get(&canonical)?;
+        Some(LocalUploadedBlobMeta {
+            id: row.id.clone(),
+            owner_id: row.owner_id.clone(),
+            width: row.width.and_then(valid_dimension),
+            height: row.height.and_then(valid_dimension),
+        })
     }
 
-    pub(crate) fn upsert_uploaded_blobs(
-        &mut self,
-        blobs: Vec<UploadedBlobInput>,
-    ) -> Result<(), String> {
-        if blobs.is_empty() {
-            return Ok(());
-        }
-        let mut existing: HashMap<String, StoredUploadedBlob> = self
-            .all_uploaded_blobs()?
-            .into_iter()
-            .map(|row| (row.id.clone(), row))
-            .collect();
+    pub(crate) fn upsert_uploaded_blobs(&mut self, blobs: Vec<UploadedBlobInput>) {
         for blob in blobs {
             let id = canonical_document_id(&blob.id);
-            let prior = existing.get(&id);
-            let stored = self.write_uploaded_blob(&id, blob, prior, None)?;
-            existing.insert(id, stored);
+            self.write_uploaded_blob(id, blob, None);
         }
-        Ok(())
     }
 
     pub(crate) fn reconcile_uploaded_blobs(
@@ -1874,75 +1745,51 @@ impl LocalDatabase {
         let Some(owner) = normalize_owner(owner_id) else {
             return Ok(());
         };
-        let existing = self.all_uploaded_blobs()?;
-        let mut prior_by_id: HashMap<String, StoredUploadedBlob> = existing
-            .iter()
-            .map(|row| (row.id.clone(), row.clone()))
-            .collect();
 
         let mut keep_ids = HashSet::with_capacity(blobs.len());
         let mut oldest: Option<(DateTime<Utc>, String)> = None;
         for blob in blobs {
             let id = canonical_document_id(&blob.id);
             keep_ids.insert(id.clone());
-            let stored = self.write_uploaded_blob(&id, blob, prior_by_id.get(&id), Some(owner))?;
-            if has_more && let Some(created_ts) = parse_timestamp_strict(&stored.created_at) {
-                let key = (created_ts, id.clone());
+            let created_at = self.write_uploaded_blob(id.clone(), blob, Some(owner));
+            if has_more && let Some(created_ts) = parse_timestamp_strict(&created_at) {
+                let key = (created_ts, id);
                 if oldest.as_ref().is_none_or(|current| key < *current) {
                     oldest = Some(key);
                 }
             }
-            prior_by_id.insert(id, stored);
         }
 
-        for row in &existing {
+        self.store.uploaded_blobs.retain(|_, row| {
             if row.owner_id.as_deref() != Some(owner) {
-                continue;
+                return true;
             }
             if kind == BlobKindFilter::Image && !is_image_media_type(&row.media_type) {
-                continue;
+                return true;
             }
             if keep_ids.contains(&row.id) {
-                continue;
+                return true;
             }
-            let should_delete = if !has_more {
-                true
-            } else if let Some((oldest_ts, oldest_id)) = &oldest {
+            if !has_more {
+                return false;
+            }
+            if let Some((oldest_ts, oldest_id)) = &oldest {
                 (parse_timestamp(&row.created_at), row.id.as_str())
-                    >= (*oldest_ts, oldest_id.as_str())
+                    < (*oldest_ts, oldest_id.as_str())
             } else {
-                false
-            };
-            if should_delete {
-                self.glue
-                    .execute_with_params(
-                        "DELETE FROM uploaded_blobs WHERE id = $1",
-                        gluesql::params![row.id.as_str()],
-                    )
-                    .map_err(|error| error.to_string())?;
+                true
             }
-        }
+        });
         Ok(())
-    }
-
-    fn all_uploaded_blobs(&mut self) -> Result<Vec<StoredUploadedBlob>, String> {
-        let rows = self.select_rows(
-            "SELECT id, owner_id, name, media_type, size, sha256, created_at, width, height \
-             FROM uploaded_blobs",
-        )?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| uploaded_blob_from_row(row))
-            .collect())
     }
 
     fn write_uploaded_blob(
         &mut self,
-        id: &str,
+        id: String,
         incoming: UploadedBlobInput,
-        prior: Option<&StoredUploadedBlob>,
         fallback_owner: Option<&str>,
-    ) -> Result<StoredUploadedBlob, String> {
+    ) -> String {
+        let prior = self.store.uploaded_blobs.get(&id);
         let owner_id = incoming
             .owner_id
             .filter(|value| !value.is_empty())
@@ -1961,8 +1808,7 @@ impl LocalDatabase {
         } else {
             incoming.media_type
         };
-        let size_i32 = incoming.size.max(0);
-        let size = i64::from(size_i32);
+        let size = incoming.size.max(0);
         let sha256 = if incoming.sha256.is_empty() {
             prior.map_or_else(String::new, |entry| entry.sha256.clone())
         } else {
@@ -1981,113 +1827,74 @@ impl LocalDatabase {
             .and_then(valid_dimension)
             .zip(incoming.height.and_then(valid_dimension))
             .or_else(|| prior.and_then(|entry| entry.width.zip(entry.height)));
-        let width_i32 = dims.map(|(w, _)| w);
-        let height_i32 = dims.map(|(_, h)| h);
-        let width = width_i32.map(i64::from);
-        let height = height_i32.map(i64::from);
+        let width = dims.map(|(w, _)| w);
+        let height = dims.map(|(_, h)| h);
 
-        self.glue
-            .execute_with_params(
-                "DELETE FROM uploaded_blobs WHERE id = $1",
-                gluesql::params![id],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO uploaded_blobs \
-                    (id, owner_id, name, media_type, size, sha256, created_at, width, height) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                gluesql::params![
-                    id,
-                    owner_id.clone(),
-                    name.clone(),
-                    media_type.clone(),
-                    size,
-                    sha256.clone(),
-                    created_at.clone(),
-                    width,
-                    height
-                ],
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(StoredUploadedBlob {
-            id: id.to_string(),
-            owner_id,
-            name,
-            media_type,
-            size: size_i32,
-            sha256,
-            created_at,
-            width: width_i32,
-            height: height_i32,
-        })
+        let created_copy = created_at.clone();
+        self.store.uploaded_blobs.insert(
+            id.clone(),
+            StoredUploadedBlob {
+                id,
+                owner_id,
+                name,
+                media_type,
+                size,
+                sha256,
+                created_at,
+                width,
+                height,
+            },
+        );
+        created_copy
     }
 
-    pub(crate) fn users(&mut self) -> Result<Vec<DirectoryUser>, String> {
-        let rows = self.select_rows(
-            "SELECT id, username, groups_json, first_name, last_name, avatar_url \
-             FROM users ORDER BY username, id",
-        )?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let groups_json = row
-                    .get(2)
-                    .and_then(text)
-                    .unwrap_or_else(|| "[]".to_string());
-                let groups = serde_json::from_str::<Vec<String>>(&groups_json).unwrap_or_default();
-                Some(DirectoryUser {
-                    id: text(row.first()?)?,
-                    username: row.get(1).and_then(text).unwrap_or_default(),
-                    groups,
-                    first_name: row.get(3).and_then(text),
-                    last_name: row.get(4).and_then(text),
-                    avatar_url: row.get(5).and_then(text),
-                })
+    pub(crate) fn users(&self) -> Vec<DirectoryUser> {
+        let mut users: Vec<DirectoryUser> = self
+            .store
+            .users
+            .values()
+            .map(|user| DirectoryUser {
+                id: user.id.clone(),
+                username: user.username.clone(),
+                groups: user.groups.clone(),
+                first_name: user.first_name.clone(),
+                last_name: user.last_name.clone(),
+                avatar_url: user.avatar_url.clone(),
             })
-            .collect())
+            .collect();
+        users.sort_by(|left, right| {
+            left.username
+                .cmp(&right.username)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        users
     }
 
-    pub(crate) fn replace_users(&mut self, users: Vec<DirectoryUserInput>) -> Result<(), String> {
-        self.glue
-            .execute("DELETE FROM users")
-            .map_err(|error| error.to_string())?;
+    pub(crate) fn replace_users(&mut self, users: Vec<DirectoryUserInput>) {
+        self.store.users.clear();
         for user in users {
-            let groups_json =
-                serde_json::to_string(&user.groups).unwrap_or_else(|_| "[]".to_string());
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM users WHERE id = $1",
-                    gluesql::params![user.id.clone()],
-                )
-                .map_err(|error| error.to_string())?;
-            self.glue
-                .execute_with_params(
-                    "INSERT INTO users (id, username, groups_json, first_name, last_name, avatar_url) \
-                     VALUES ($1, $2, $3, $4, $5, $6)",
-                    gluesql::params![
-                        user.id,
-                        user.username,
-                        groups_json,
-                        user.first_name,
-                        user.last_name,
-                        user.avatar_url
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
+            self.store.users.insert(
+                user.id.clone(),
+                StoredUser {
+                    id: user.id,
+                    username: user.username,
+                    groups: user.groups,
+                    first_name: user.first_name,
+                    last_name: user.last_name,
+                    avatar_url: user.avatar_url,
+                },
+            );
         }
-        Ok(())
     }
 
-    pub(crate) fn groups(&mut self) -> Result<Vec<GroupSummary>, String> {
-        let rows = self.select_rows("SELECT name, builtin FROM groups")?;
-        let mut groups: Vec<GroupSummary> = rows
-            .into_iter()
-            .filter_map(|row| {
-                Some(GroupSummary {
-                    name: text(row.first()?)?,
-                    builtin: row.get(1).and_then(text).as_deref() == Some("1"),
-                })
+    pub(crate) fn groups(&self) -> Vec<GroupSummary> {
+        let mut groups: Vec<GroupSummary> = self
+            .store
+            .groups
+            .iter()
+            .map(|(name, &builtin)| GroupSummary {
+                name: name.clone(),
+                builtin,
             })
             .collect();
         groups.sort_by(|left, right| {
@@ -2100,73 +1907,21 @@ impl LocalDatabase {
                 .cmp(&rank(&right.name))
                 .then_with(|| left.name.cmp(&right.name))
         });
-        Ok(groups)
+        groups
     }
 
-    pub(crate) fn replace_groups(&mut self, groups: Vec<GroupSummaryInput>) -> Result<(), String> {
-        self.glue
-            .execute("DELETE FROM groups")
-            .map_err(|error| error.to_string())?;
+    pub(crate) fn replace_groups(&mut self, groups: Vec<GroupSummaryInput>) {
+        self.store.groups.clear();
         for group in groups {
-            let builtin = if group.builtin { "1" } else { "0" };
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM groups WHERE name = $1",
-                    gluesql::params![group.name.clone()],
-                )
-                .map_err(|error| error.to_string())?;
-            self.glue
-                .execute_with_params(
-                    "INSERT INTO groups (name, builtin) VALUES ($1, $2)",
-                    gluesql::params![group.name, builtin],
-                )
-                .map_err(|error| error.to_string())?;
+            self.store.groups.insert(group.name, group.builtin);
         }
-        Ok(())
     }
 
-    fn read_singleton(&mut self, key: &str) -> Result<Option<String>, String> {
-        let rows = self.select_rows("SELECT key, payload FROM singleton_cache")?;
-        Ok(rows.into_iter().find_map(|row| {
-            if row.first().and_then(text).as_deref() == Some(key) {
-                row.get(1).and_then(text)
-            } else {
-                None
-            }
-        }))
-    }
-
-    fn write_singleton(&mut self, key: &str, payload: &str) -> Result<(), String> {
-        self.glue
-            .execute_with_params(
-                "DELETE FROM singleton_cache WHERE key = $1",
-                gluesql::params![key],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO singleton_cache (key, payload) VALUES ($1, $2)",
-                gluesql::params![key, payload],
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    fn delete_singleton(&mut self, key: &str) -> Result<(), String> {
-        self.glue
-            .execute_with_params(
-                "DELETE FROM singleton_cache WHERE key = $1",
-                gluesql::params![key],
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    pub(crate) fn theme_catalog(&mut self) -> Result<ThemeCatalog, String> {
-        let Some(raw) = self.read_singleton(CACHE_KEY_THEME_CATALOG)? else {
-            return Ok(default_theme_catalog());
+    pub(crate) fn theme_catalog(&self) -> ThemeCatalog {
+        let Some(raw) = self.store.singleton_cache.get(CACHE_KEY_THEME_CATALOG) else {
+            return default_theme_catalog();
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| default_theme_catalog()))
+        serde_json::from_str(raw).unwrap_or_else(|_| default_theme_catalog())
     }
 
     pub(crate) fn set_theme_catalog(
@@ -2179,71 +1934,59 @@ impl LocalDatabase {
             themes_json,
         };
         let payload = serde_json::to_string(&catalog).map_err(|error| error.to_string())?;
-        self.write_singleton(CACHE_KEY_THEME_CATALOG, &payload)
+        self.store
+            .singleton_cache
+            .insert(CACHE_KEY_THEME_CATALOG.to_owned(), payload);
+        Ok(())
     }
 
-    pub(crate) fn my_appearance(&mut self) -> Result<UserAppearance, String> {
-        let Some(raw) = self.read_singleton(CACHE_KEY_MY_APPEARANCE)? else {
-            return Ok(default_user_appearance());
+    pub(crate) fn my_appearance(&self) -> UserAppearance {
+        let Some(raw) = self.store.singleton_cache.get(CACHE_KEY_MY_APPEARANCE) else {
+            return default_user_appearance();
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| default_user_appearance()))
+        serde_json::from_str(raw).unwrap_or_else(|_| default_user_appearance())
     }
 
     pub(crate) fn set_my_appearance(&mut self, appearance: &UserAppearance) -> Result<(), String> {
         let payload = serde_json::to_string(appearance).map_err(|error| error.to_string())?;
-        self.write_singleton(CACHE_KEY_MY_APPEARANCE, &payload)
+        self.store
+            .singleton_cache
+            .insert(CACHE_KEY_MY_APPEARANCE.to_owned(), payload);
+        Ok(())
     }
 
     pub(crate) fn clear_private_caches(
         &mut self,
         clear_theme_catalog: bool,
         keep_public_document_ids: &HashSet<String>,
-    ) -> Result<(), String> {
-        for sql in [
-            "DELETE FROM uploaded_blobs",
-            "DELETE FROM users",
-            "DELETE FROM groups",
-            "DELETE FROM document_activities",
-            "DELETE FROM user_activity_pages",
-            "DELETE FROM user_document_pages",
-            "DELETE FROM user_favorites",
-            "DELETE FROM user_view_preferences",
-        ] {
-            self.glue.execute(sql).map_err(|error| error.to_string())?;
-        }
-        self.delete_singleton(CACHE_KEY_MY_APPEARANCE)?;
-        self.delete_singleton(CACHE_KEY_PLUGIN_CATALOG)?;
+    ) {
+        self.store.uploaded_blobs.clear();
+        self.store.users.clear();
+        self.store.groups.clear();
+        self.store.document_activities.clear();
+        self.store.user_activity_pages.clear();
+        self.store.user_document_pages.clear();
+        self.store.user_favorites.clear();
+        self.store.user_view_preferences.clear();
+        self.store.singleton_cache.remove(CACHE_KEY_MY_APPEARANCE);
+        self.store.singleton_cache.remove(CACHE_KEY_PLUGIN_CATALOG);
         if clear_theme_catalog {
-            self.delete_singleton(CACHE_KEY_THEME_CATALOG)?;
+            self.store.singleton_cache.remove(CACHE_KEY_THEME_CATALOG);
         }
         let keep: HashSet<String> = keep_public_document_ids
             .iter()
             .map(|id| canonical_document_id(id))
             .collect();
-        for table in [
-            "document_automations",
-            "document_search_index",
-            "document_search_chunks",
-        ] {
-            let rows = self.select_rows(&format!("SELECT document_id FROM {table}"))?;
-            let evicted: HashSet<String> = rows
-                .into_iter()
-                .filter_map(|row| row.first().and_then(text))
-                .filter(|doc_id| !keep.contains(&canonical_document_id(doc_id)))
-                .collect();
-            for doc_id in evicted {
-                self.glue
-                    .execute_with_params(
-                        format!("DELETE FROM {table} WHERE document_id = $1"),
-                        gluesql::params![doc_id.as_str()],
-                    )
-                    .map_err(|error| error.to_string())?;
-                if table == "document_search_index" {
-                    self.search_index.remove(&canonical_document_id(&doc_id));
-                }
-            }
+        self.store
+            .document_automations
+            .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
+        if self.search_index.is_loaded() {
+            self.search_index.retain_docs(&keep);
+        } else {
+            self.store
+                .search_docs
+                .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
         }
-        Ok(())
     }
 
     pub(crate) fn update_my_appearance(
@@ -2255,7 +1998,7 @@ impl LocalDatabase {
         let Some(patch) = parsed.as_object() else {
             return Err("Appearance patch must be a JSON object".to_string());
         };
-        let mut current = self.my_appearance()?;
+        let mut current = self.my_appearance();
         if let Some(selection) = patch.get("theme_selection")
             && !selection.is_null()
         {
@@ -2302,36 +2045,28 @@ impl LocalDatabase {
         Ok(current)
     }
 
-    pub(crate) fn plugin_catalog(&mut self) -> Result<PluginCatalog, String> {
-        let Some(raw) = self.read_singleton(CACHE_KEY_PLUGIN_CATALOG)? else {
-            return Ok(default_plugin_catalog());
+    pub(crate) fn plugin_catalog(&self) -> PluginCatalog {
+        let Some(raw) = self.store.singleton_cache.get(CACHE_KEY_PLUGIN_CATALOG) else {
+            return default_plugin_catalog();
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| default_plugin_catalog()))
+        serde_json::from_str(raw).unwrap_or_else(|_| default_plugin_catalog())
     }
 
     pub(crate) fn set_plugin_catalog(&mut self, plugins_json: String) -> Result<(), String> {
         let catalog = PluginCatalog { plugins_json };
         let payload = serde_json::to_string(&catalog).map_err(|error| error.to_string())?;
-        self.write_singleton(CACHE_KEY_PLUGIN_CATALOG, &payload)
+        self.store
+            .singleton_cache
+            .insert(CACHE_KEY_PLUGIN_CATALOG.to_owned(), payload);
+        Ok(())
     }
 
-    pub(crate) fn document_automations(
-        &mut self,
-        document_id: &str,
-    ) -> Result<Vec<DocumentAutomationStatus>, String> {
+    pub(crate) fn document_automations(&self, document_id: &str) -> Vec<DocumentAutomationStatus> {
         let id = canonical_document_id(document_id);
-        let rows = self.select_rows("SELECT document_id, payload FROM document_automations")?;
-        let raw = rows.into_iter().find_map(|row| {
-            if row.first().and_then(text).as_deref() == Some(id.as_str()) {
-                row.get(1).and_then(text)
-            } else {
-                None
-            }
-        });
-        let Some(raw) = raw else {
-            return Ok(Vec::new());
+        let Some(raw) = self.store.document_automations.get(&id) else {
+            return Vec::new();
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        serde_json::from_str(raw).unwrap_or_default()
     }
 
     pub(crate) fn set_document_automations(
@@ -2343,38 +2078,16 @@ impl LocalDatabase {
         let statuses: Vec<DocumentAutomationStatus> = serde_json::from_str(statuses_json)
             .map_err(|error| format!("Invalid automation status JSON: {error}"))?;
         let normalized = serde_json::to_string(&statuses).map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_automations WHERE document_id = $1",
-                gluesql::params![id.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO document_automations (document_id, payload) VALUES ($1, $2)",
-                gluesql::params![id, normalized],
-            )
-            .map_err(|error| error.to_string())?;
+        self.store.document_automations.insert(id, normalized);
         Ok(())
     }
 
-    pub(crate) fn document_activity(
-        &mut self,
-        document_id: &str,
-    ) -> Result<DocumentActivity, String> {
+    pub(crate) fn document_activity(&self, document_id: &str) -> Result<DocumentActivity, String> {
         let id = canonical_document_id(document_id);
-        let rows = self.select_rows("SELECT document_id, payload FROM document_activities")?;
-        let raw = rows.into_iter().find_map(|row| {
-            if row.first().and_then(text).as_deref() == Some(id.as_str()) {
-                row.get(1).and_then(text)
-            } else {
-                None
-            }
-        });
-        let Some(raw) = raw else {
+        let Some(raw) = self.store.document_activities.get(&id) else {
             return Err("Document activity is not cached offline.".to_string());
         };
-        serde_json::from_str(&raw)
+        serde_json::from_str(raw)
             .map_err(|_| "Document activity is not cached offline.".to_string())
     }
 
@@ -2387,47 +2100,29 @@ impl LocalDatabase {
         let activity: DocumentActivity = serde_json::from_str(activity_json)
             .map_err(|error| format!("Invalid document activity JSON: {error}"))?;
         let normalized = serde_json::to_string(&activity).map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "DELETE FROM document_activities WHERE document_id = $1",
-                gluesql::params![id.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO document_activities (document_id, payload) VALUES ($1, $2)",
-                gluesql::params![id, normalized],
-            )
-            .map_err(|error| error.to_string())?;
+        self.store.document_activities.insert(id, normalized);
         Ok(())
     }
 
     pub(crate) fn user_activity(
-        &mut self,
+        &self,
         user_id: &str,
         before: Option<&str>,
         limit: usize,
     ) -> Result<UserActivityPage, String> {
         let cursor_key = before.unwrap_or("");
-        let rows =
-            self.select_rows("SELECT user_id, cursor_key, payload FROM user_activity_pages")?;
-        let raw = rows.into_iter().find_map(|row| {
-            if row.first().and_then(text).as_deref() == Some(user_id)
-                && row.get(1).and_then(text).as_deref() == Some(cursor_key)
-            {
-                row.get(2).and_then(text)
-            } else {
-                None
-            }
-        });
-        let Some(raw) = raw else {
+        let Some(raw) = self
+            .store
+            .user_activity_pages
+            .get(&(user_id.to_owned(), cursor_key.to_owned()))
+        else {
             return Err(if before.is_some() {
                 "Older activity pages are not cached offline.".to_string()
             } else {
                 "This profile is not cached offline.".to_string()
             });
         };
-        let mut page: UserActivityPage = serde_json::from_str(&raw)
+        let mut page: UserActivityPage = serde_json::from_str(raw)
             .map_err(|_| "This profile is not cached offline.".to_string())?;
         if limit > 0 && page.items.len() > limit {
             page.items.truncate(limit);
@@ -2447,56 +2142,35 @@ impl LocalDatabase {
         let normalized = serde_json::to_string(&page).map_err(|error| error.to_string())?;
         let cursor_key = before.unwrap_or("");
         if before.is_none() {
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM user_activity_pages WHERE user_id = $1",
-                    gluesql::params![user_id],
-                )
-                .map_err(|error| error.to_string())?;
+            self.store
+                .user_activity_pages
+                .retain(|(uid, _), _| uid != user_id);
         }
-        let key = format!("{user_id}|{cursor_key}");
-        self.glue
-            .execute_with_params(
-                "DELETE FROM user_activity_pages WHERE key = $1",
-                gluesql::params![key.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO user_activity_pages (key, user_id, cursor_key, payload) \
-                 VALUES ($1, $2, $3, $4)",
-                gluesql::params![key, user_id, cursor_key, normalized],
-            )
-            .map_err(|error| error.to_string())?;
+        self.store
+            .user_activity_pages
+            .insert((user_id.to_owned(), cursor_key.to_owned()), normalized);
         Ok(())
     }
 
     pub(crate) fn user_documents(
-        &mut self,
+        &self,
         user_id: &str,
         before: Option<&str>,
         limit: usize,
     ) -> Result<DocumentPage, String> {
         let cursor_key = before.unwrap_or("");
-        let rows =
-            self.select_rows("SELECT user_id, cursor_key, payload FROM user_document_pages")?;
-        let raw = rows.into_iter().find_map(|row| {
-            if row.first().and_then(text).as_deref() == Some(user_id)
-                && row.get(1).and_then(text).as_deref() == Some(cursor_key)
-            {
-                row.get(2).and_then(text)
-            } else {
-                None
-            }
-        });
-        let Some(raw) = raw else {
+        let Some(raw) = self
+            .store
+            .user_document_pages
+            .get(&(user_id.to_owned(), cursor_key.to_owned()))
+        else {
             return Err(if before.is_some() {
                 "Older created-page lists are not cached offline.".to_string()
             } else {
                 "This profile is not cached offline.".to_string()
             });
         };
-        let mut page: DocumentPage = serde_json::from_str(&raw)
+        let mut page: DocumentPage = serde_json::from_str(raw)
             .map_err(|_| "This profile is not cached offline.".to_string())?;
         if limit > 0 && page.items.len() > limit {
             page.items.truncate(limit);
@@ -2516,27 +2190,13 @@ impl LocalDatabase {
         let normalized = serde_json::to_string(&page).map_err(|error| error.to_string())?;
         let cursor_key = before.unwrap_or("");
         if before.is_none() {
-            self.glue
-                .execute_with_params(
-                    "DELETE FROM user_document_pages WHERE user_id = $1",
-                    gluesql::params![user_id],
-                )
-                .map_err(|error| error.to_string())?;
+            self.store
+                .user_document_pages
+                .retain(|(uid, _), _| uid != user_id);
         }
-        let key = format!("{user_id}|{cursor_key}");
-        self.glue
-            .execute_with_params(
-                "DELETE FROM user_document_pages WHERE key = $1",
-                gluesql::params![key.clone()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO user_document_pages (key, user_id, cursor_key, payload) \
-                 VALUES ($1, $2, $3, $4)",
-                gluesql::params![key, user_id, cursor_key, normalized],
-            )
-            .map_err(|error| error.to_string())?;
+        self.store
+            .user_document_pages
+            .insert((user_id.to_owned(), cursor_key.to_owned()), normalized);
         Ok(())
     }
 
@@ -2563,7 +2223,7 @@ impl LocalDatabase {
             updates.insert("folder".to_string(), JsonValue::from(normalized));
         }
         let canonical = canonical_document_id(id);
-        let Some(existing) = self.document(&canonical)? else {
+        let Some(existing) = self.document(&canonical) else {
             return Err("Not found".to_string());
         };
         if existing.deleted_at.is_some() {
@@ -2585,7 +2245,7 @@ impl LocalDatabase {
             deleted_by: existing.deleted_by,
             properties: next_properties.clone(),
         };
-        self.upsert_document(next_input)?;
+        self.upsert_document(next_input);
         Ok(Document::from_parts(
             existing.id,
             existing.created_at,
@@ -2603,7 +2263,7 @@ impl LocalDatabase {
     ) -> Result<(), String> {
         let canonical_blob = canonical_document_id(blob_id);
         let canonical_doc = canonical_document_id(document_id);
-        let Some(existing) = self.document(&canonical_blob)? else {
+        let Some(existing) = self.document(&canonical_blob) else {
             return Ok(());
         };
         let Ok(JsonValue::Object(mut props)) =
@@ -2640,7 +2300,8 @@ impl LocalDatabase {
             deleted_at: existing.deleted_at,
             deleted_by: existing.deleted_by,
             properties: JsonValue::Object(props).to_string(),
-        })
+        });
+        Ok(())
     }
 
     pub(crate) fn prune_caches(
@@ -2654,56 +2315,42 @@ impl LocalDatabase {
                 .collect::<HashSet<_>>()
         });
         if let Some(keep) = canonical_keep.as_ref() {
-            for table in [
-                "document_automations",
-                "document_activities",
-                "document_search_index",
-                "document_search_chunks",
-            ] {
-                let rows = self.select_rows(&format!("SELECT document_id FROM {table}"))?;
-                let evicted: HashSet<String> = rows
-                    .into_iter()
-                    .filter_map(|row| row.first().and_then(text))
-                    .filter(|doc_id| !keep.contains(&canonical_document_id(doc_id)))
-                    .collect();
-                for doc_id in evicted {
-                    self.glue
-                        .execute_with_params(
-                            format!("DELETE FROM {table} WHERE document_id = $1"),
-                            gluesql::params![doc_id.as_str()],
-                        )
-                        .map_err(|error| error.to_string())?;
-                    if table == "document_search_index" {
-                        self.search_index.remove(&canonical_document_id(&doc_id));
-                    }
-                }
+            self.store
+                .document_automations
+                .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
+            self.store
+                .document_activities
+                .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
+            if self.search_index.is_loaded() {
+                self.search_index.retain_docs(keep);
+            } else {
+                self.store
+                    .search_docs
+                    .retain(|doc_id, _| keep.contains(&canonical_document_id(doc_id)));
             }
         }
         if !deleted_user_ids.is_empty() {
-            for user_id in deleted_user_ids {
-                for sql in [
-                    "DELETE FROM uploaded_blobs WHERE owner_id = $1",
-                    "DELETE FROM users WHERE id = $1",
-                    "DELETE FROM relations WHERE subject_id = $1",
-                    "DELETE FROM user_activity_pages WHERE user_id = $1",
-                    "DELETE FROM user_document_pages WHERE user_id = $1",
-                ] {
-                    self.glue
-                        .execute_with_params(sql, gluesql::params![user_id.as_str()])
-                        .map_err(|error| error.to_string())?;
-                }
-            }
+            self.store.uploaded_blobs.retain(|_, row| {
+                row.owner_id
+                    .as_deref()
+                    .is_none_or(|owner| !deleted_user_ids.contains(owner))
+            });
+            self.store
+                .users
+                .retain(|user_id, _| !deleted_user_ids.contains(user_id));
+            self.store
+                .relations
+                .retain(|(subject_id, _, _), _| !deleted_user_ids.contains(subject_id));
+            self.store
+                .user_activity_pages
+                .retain(|(user_id, _), _| !deleted_user_ids.contains(user_id));
+            self.store
+                .user_document_pages
+                .retain(|(user_id, _), _| !deleted_user_ids.contains(user_id));
             self.access_dirty = true;
             self.relations_dirty = true;
-            let activity_rows =
-                self.select_rows("SELECT document_id, payload FROM document_activities")?;
-            for row in activity_rows {
-                let (Some(doc_id), Some(payload)) =
-                    (row.first().and_then(text), row.get(1).and_then(text))
-                else {
-                    continue;
-                };
-                if let Ok(mut activity) = serde_json::from_str::<DocumentActivity>(&payload) {
+            for payload in self.store.document_activities.values_mut() {
+                if let Ok(mut activity) = serde_json::from_str::<DocumentActivity>(payload) {
                     let mut changed = false;
                     for person in [
                         &mut activity.author,
@@ -2719,118 +2366,70 @@ impl LocalDatabase {
                         }
                     }
                     if changed {
-                        let next_payload =
+                        *payload =
                             serde_json::to_string(&activity).map_err(|error| error.to_string())?;
-                        self.glue
-                            .execute_with_params(
-                                "UPDATE document_activities SET payload = $1 WHERE document_id = $2",
-                                gluesql::params![next_payload, doc_id],
-                            )
-                            .map_err(|error| error.to_string())?;
                     }
                 }
             }
         }
         if let Some(keep) = canonical_keep.as_ref() {
-            let activity_rows = self
-                .select_rows("SELECT key, user_id, cursor_key, payload FROM user_activity_pages")?;
-            for row in activity_rows {
-                let (Some(key), Some(payload)) =
-                    (row.first().and_then(text), row.get(3).and_then(text))
-                else {
-                    continue;
-                };
-                if let Ok(mut page) = serde_json::from_str::<UserActivityPage>(&payload) {
+            for payload in self.store.user_activity_pages.values_mut() {
+                if let Ok(mut page) = serde_json::from_str::<UserActivityPage>(payload) {
                     let before_len = page.items.len();
                     page.items
                         .retain(|entry| keep.contains(&canonical_document_id(&entry.document.id)));
                     if page.items.len() != before_len {
-                        let next_payload =
+                        *payload =
                             serde_json::to_string(&page).map_err(|error| error.to_string())?;
-                        self.glue
-                            .execute_with_params(
-                                "UPDATE user_activity_pages SET payload = $1 WHERE key = $2",
-                                gluesql::params![next_payload, key],
-                            )
-                            .map_err(|error| error.to_string())?;
                     }
                 }
             }
-            let document_rows = self
-                .select_rows("SELECT key, user_id, cursor_key, payload FROM user_document_pages")?;
-            for row in document_rows {
-                let (Some(key), Some(payload)) =
-                    (row.first().and_then(text), row.get(3).and_then(text))
-                else {
-                    continue;
-                };
-                if let Ok(mut page) = serde_json::from_str::<DocumentPage>(&payload) {
+            for payload in self.store.user_document_pages.values_mut() {
+                if let Ok(mut page) = serde_json::from_str::<DocumentPage>(payload) {
                     let before_len = page.items.len();
                     page.items
                         .retain(|doc| keep.contains(&canonical_document_id(&doc.id)));
                     if page.items.len() != before_len {
-                        let next_payload =
+                        *payload =
                             serde_json::to_string(&page).map_err(|error| error.to_string())?;
-                        self.glue
-                            .execute_with_params(
-                                "UPDATE user_document_pages SET payload = $1 WHERE key = $2",
-                                gluesql::params![next_payload, key],
-                            )
-                            .map_err(|error| error.to_string())?;
                     }
                 }
             }
         }
         Ok(())
     }
-    pub(crate) fn folder_property_schemas(&mut self) -> Result<Vec<FolderPropertySchema>, String> {
-        let rows = self.select_rows(
-            "SELECT folder_key, schema_json, version, updated_at \
-             FROM folder_property_schemas ORDER BY folder_key ASC",
-        )?;
-        let mut schemas = Vec::with_capacity(rows.len());
-        for row in rows {
-            let Some(folder_key) = row.first().and_then(text) else {
-                continue;
-            };
-            let entries_json = row
-                .get(1)
-                .and_then(text)
-                .unwrap_or_else(|| "[]".to_string());
-            let version = row
-                .get(2)
-                .and_then(int_i64)
-                .and_then(|value| u64::try_from(value).ok())
-                .unwrap_or(0);
-            let updated_at = row.get(3).and_then(text).unwrap_or_default();
-            schemas.push(FolderPropertySchema {
-                folder_key,
-                entries_json,
-                version: version.to_string(),
-                updated_at,
-            });
-        }
-        Ok(schemas)
+
+    pub(crate) fn folder_property_schemas(&self) -> Vec<FolderPropertySchema> {
+        self.store
+            .folder_property_schemas
+            .values()
+            .map(|schema| FolderPropertySchema {
+                folder_key: schema.folder_key.clone(),
+                entries_json: schema.entries_json.clone(),
+                version: schema.version.to_string(),
+                updated_at: schema.updated_at.clone(),
+            })
+            .collect()
     }
 
     pub(crate) fn folder_property_schema(
-        &mut self,
+        &self,
         folder_key: &str,
     ) -> Result<ResolvedFolderPropertySchema, String> {
         let normalized =
             normalize_folder_key(folder_key).ok_or_else(|| "Invalid folder key".to_string())?;
-        let stored = self.folder_property_schemas()?;
-        let records: Vec<FolderPropertySchemaRecord> = stored
-            .into_iter()
+        let records: Vec<FolderPropertySchemaRecord> = self
+            .store
+            .folder_property_schemas
+            .values()
             .map(|schema| {
                 let entries: Vec<PropertySchemaEntry> =
                     serde_json::from_str(&schema.entries_json).unwrap_or_default();
-                let version = schema.version.parse::<u64>().unwrap_or(0);
                 FolderPropertySchemaRecord {
-                    folder_key: schema.folder_key,
+                    folder_key: schema.folder_key.clone(),
                     entries,
-                    version,
-                    updated_at: schema.updated_at,
+                    version: schema.version,
+                    updated_at: schema.updated_at.clone(),
                 }
             })
             .collect();
@@ -2852,9 +2451,7 @@ impl LocalDatabase {
         &mut self,
         schemas: Vec<FolderPropertySchemaInput>,
     ) -> Result<(), String> {
-        self.glue
-            .execute("DELETE FROM folder_property_schemas")
-            .map_err(|error| error.to_string())?;
+        self.store.folder_property_schemas.clear();
         for schema in schemas {
             self.upsert_folder_property_schema(schema)?;
         }
@@ -2867,53 +2464,21 @@ impl LocalDatabase {
     ) -> Result<(), String> {
         let folder_key = normalize_folder_key(&schema.folder_key)
             .ok_or_else(|| "Invalid folder key".to_string())?;
-        let version = schema.version.parse::<i64>().unwrap_or(0).max(0);
-        self.glue
-            .execute_with_params(
-                "DELETE FROM folder_property_schemas WHERE folder_key = $1",
-                gluesql::params![folder_key.as_str()],
-            )
-            .map_err(|error| error.to_string())?;
-        self.glue
-            .execute_with_params(
-                "INSERT INTO folder_property_schemas (folder_key, schema_json, version, updated_at) \
-                 VALUES ($1, $2, $3, $4)",
-                gluesql::params![folder_key, schema.entries_json, version, schema.updated_at],
-            )
-            .map_err(|error| error.to_string())?;
+        let version = schema
+            .version
+            .parse::<i64>()
+            .ok()
+            .and_then(|value| u64::try_from(value.max(0)).ok())
+            .unwrap_or(0);
+        self.store.folder_property_schemas.insert(
+            folder_key.clone(),
+            StoredFolderPropertySchema {
+                folder_key,
+                entries_json: schema.entries_json,
+                version,
+                updated_at: schema.updated_at,
+            },
+        );
         Ok(())
-    }
-
-    fn select_rows(&mut self, sql: &str) -> Result<Vec<Vec<Value>>, String> {
-        let payloads = self.glue.execute(sql).map_err(|error| error.to_string())?;
-        let mut rows = Vec::new();
-        for payload in payloads {
-            if let Payload::Select { rows: selected, .. } = payload {
-                rows.extend(selected);
-            }
-        }
-        Ok(rows)
-    }
-}
-
-fn text(value: &Value) -> Option<String> {
-    match value {
-        Value::Str(value) => Some(value.clone()),
-        Value::I64(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn int_i32(value: &Value) -> Option<i32> {
-    match value {
-        Value::I64(value) => i32::try_from(*value).ok(),
-        _ => None,
-    }
-}
-
-fn int_i64(value: &Value) -> Option<i64> {
-    match value {
-        Value::I64(value) => Some(*value),
-        _ => None,
     }
 }

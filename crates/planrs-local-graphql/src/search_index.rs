@@ -33,8 +33,10 @@ impl IndexedSearchEntry {
         }
     }
 
-    pub(crate) fn chunk_keys(&self) -> impl Iterator<Item = &str> {
-        self.chunks.keys().map(String::as_str)
+    pub(crate) fn chunks_iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.chunks
+            .iter()
+            .map(|(key, chunk)| (key.as_str(), chunk.text.as_str()))
     }
 }
 
@@ -93,9 +95,22 @@ impl LocalSearchIndex {
         self.entries.get(slot as usize).and_then(Option::as_ref)
     }
 
-    pub(crate) fn get(&self, doc_id: &str) -> Option<&IndexedSearchEntry> {
-        let slot = self.slot_of(doc_id)?;
-        self.entry(slot)
+    pub(crate) fn doc_entries(&self) -> impl Iterator<Item = (&str, &IndexedSearchEntry)> {
+        self.id_to_slot
+            .iter()
+            .filter_map(|(doc_id, &slot)| self.entry(slot).map(|entry| (doc_id.as_str(), entry)))
+    }
+
+    pub(crate) fn retain_docs(&mut self, keep: &HashSet<String>) {
+        let evicted: Vec<String> = self
+            .id_to_slot
+            .keys()
+            .filter(|doc_id| !keep.contains(*doc_id))
+            .cloned()
+            .collect();
+        for doc_id in evicted {
+            self.remove(&doc_id);
+        }
     }
 
     pub(crate) fn contains(&self, doc_id: &str) -> bool {

@@ -1,5 +1,4 @@
 mod db;
-mod migrations;
 mod schema;
 mod search_index;
 #[cfg(test)]
@@ -23,7 +22,7 @@ pub use planrs_api::graphql::{
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 5;
+pub(crate) const SNAPSHOT_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,7 +133,8 @@ impl LocalGraphql {
 
     pub fn replace_documents(&self, documents: Vec<DocumentInput>) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.replace_documents(documents)
+        database.replace_documents(documents);
+        Ok(())
     }
 
     pub fn replace_relations(&self, relations: Vec<RelationInput>) -> Result<(), String> {
@@ -144,22 +144,23 @@ impl LocalGraphql {
 
     pub fn upsert_document(&self, document: DocumentInput) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.upsert_document(document)
+        database.upsert_document(document);
+        Ok(())
     }
 
     pub fn document(&self, id: &str) -> Result<Option<Document>, String> {
-        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.document(id)
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.document(id))
     }
 
     pub fn all_documents(&self) -> Result<Vec<Document>, String> {
-        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.all_documents()
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.all_documents())
     }
 
     pub fn all_relations(&self) -> Result<Vec<AccessRelation>, String> {
-        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.relations(None, None, None)
+        let database = self.database.lock().map_err(|_| "database is poisoned")?;
+        Ok(database.relations(None, None, None))
     }
 
     pub fn take_access_dirty(&self) -> (bool, bool) {
@@ -174,7 +175,8 @@ impl LocalGraphql {
         keep_public_document_ids: &std::collections::HashSet<String>,
     ) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.clear_private_caches(clear_theme_catalog, keep_public_document_ids)
+        database.clear_private_caches(clear_theme_catalog, keep_public_document_ids);
+        Ok(())
     }
 
     pub fn prune_document_caches(
@@ -193,7 +195,8 @@ impl LocalGraphql {
         offline_available: bool,
     ) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.replace_document_search_chunks(document_id, title_text, chunks, offline_available)
+        database.replace_document_search_chunks(document_id, title_text, chunks, offline_available);
+        Ok(())
     }
 
     pub fn patch_document_search_chunks(
@@ -211,12 +214,14 @@ impl LocalGraphql {
             upserts,
             deletes,
             offline_available,
-        )
+        );
+        Ok(())
     }
 
     pub fn delete_document_search_index(&self, document_id: &str) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.delete_document_search_index(document_id)
+        database.delete_document_search_index(document_id);
+        Ok(())
     }
 
     pub fn sync_offline_available_documents(
@@ -224,7 +229,7 @@ impl LocalGraphql {
         document_ids: &[String],
     ) -> Result<Vec<String>, String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
-        database.sync_offline_available_documents(document_ids)
+        Ok(database.sync_offline_available_documents(document_ids))
     }
 }
 

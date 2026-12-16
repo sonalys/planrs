@@ -37,10 +37,8 @@ impl Query {
     ) -> FieldResult<DocumentPage> {
         let filter = parse_filter(filter_json.as_deref())?;
         let limit = usize::try_from(limit.unwrap_or(100).clamp(0, 1000)).unwrap_or_default();
-        let mut database = lock_database(context)?;
-        database
-            .documents(&filter, before.as_deref(), limit, trashed.unwrap_or(false))
-            .map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.documents(&filter, before.as_deref(), limit, trashed.unwrap_or(false)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -93,18 +91,18 @@ impl Query {
     }
 
     fn my_favorites(context: &Context) -> FieldResult<Vec<UserFavorite>> {
-        let mut database = lock_database(context)?;
-        database.my_favorites().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.my_favorites())
     }
 
     fn my_view_preferences(context: &Context) -> FieldResult<Vec<UserViewPreference>> {
-        let mut database = lock_database(context)?;
-        database.my_view_preferences().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.my_view_preferences())
     }
 
     fn document(context: &Context, id: String) -> FieldResult<Option<Document>> {
-        let mut database = lock_database(context)?;
-        database.document(&id).map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.document(&id))
     }
 
     fn relations(
@@ -113,14 +111,12 @@ impl Query {
         object_type: Option<String>,
         object_id: Option<String>,
     ) -> FieldResult<Vec<AccessRelation>> {
-        let mut database = lock_database(context)?;
-        database
-            .relations(
-                subject_id.as_deref(),
-                object_type.as_deref(),
-                object_id.as_deref(),
-            )
-            .map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.relations(
+            subject_id.as_deref(),
+            object_type.as_deref(),
+            object_id.as_deref(),
+        ))
     }
 
     fn folder_relations(context: &Context, keys: Vec<String>) -> FieldResult<Vec<AccessRelation>> {
@@ -134,19 +130,15 @@ impl Query {
                     .ok_or_else(|| field_error("Invalid folder key".to_string()))
             })
             .collect::<FieldResult<Vec<_>>>()?;
-        let mut database = lock_database(context)?;
-        database
+        let database = lock_database(context)?;
+        Ok(database
             .relations(None, Some("folder"), None)
-            .map(|relations| {
-                relations
-                    .into_iter()
-                    .filter(|relation| {
-                        let id = relation.object_id.trim_matches('/');
-                        normalized.iter().any(|key| key == id)
-                    })
-                    .collect()
+            .into_iter()
+            .filter(|relation| {
+                let id = relation.object_id.trim_matches('/');
+                normalized.iter().any(|key| key == id)
             })
-            .map_err(field_error)
+            .collect())
     }
 
     fn inherited_relations(
@@ -154,7 +146,7 @@ impl Query {
         object_type: String,
         object_id: String,
     ) -> FieldResult<Vec<AccessRelation>> {
-        let mut database = lock_database(context)?;
+        let database = lock_database(context)?;
         database
             .inherited_relations(&object_type, &object_id)
             .map_err(field_error)
@@ -168,7 +160,7 @@ impl Query {
         limit: Option<i32>,
         owner_id: Option<String>,
     ) -> FieldResult<UploadedBlobPage> {
-        let mut database = lock_database(context)?;
+        let database = lock_database(context)?;
         database
             .uploaded_blobs(
                 owner_id.as_deref(),
@@ -184,45 +176,45 @@ impl Query {
         context: &Context,
         id: String,
     ) -> FieldResult<Option<LocalUploadedBlobMeta>> {
-        let mut database = lock_database(context)?;
-        database.uploaded_blob_meta(&id).map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.uploaded_blob_meta(&id))
     }
 
     fn users(context: &Context) -> FieldResult<Vec<DirectoryUser>> {
-        let mut database = lock_database(context)?;
-        database.users().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.users())
     }
 
     fn groups(context: &Context) -> FieldResult<Vec<GroupSummary>> {
-        let mut database = lock_database(context)?;
-        database.groups().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.groups())
     }
 
     fn theme_catalog(context: &Context) -> FieldResult<ThemeCatalog> {
-        let mut database = lock_database(context)?;
-        database.theme_catalog().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.theme_catalog())
     }
 
     fn my_appearance(context: &Context) -> FieldResult<UserAppearance> {
-        let mut database = lock_database(context)?;
-        database.my_appearance().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.my_appearance())
     }
 
     fn plugin_catalog(context: &Context) -> FieldResult<PluginCatalog> {
-        let mut database = lock_database(context)?;
-        database.plugin_catalog().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.plugin_catalog())
     }
 
     fn document_automations(
         context: &Context,
         id: String,
     ) -> FieldResult<Vec<DocumentAutomationStatus>> {
-        let mut database = lock_database(context)?;
-        database.document_automations(&id).map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.document_automations(&id))
     }
 
     fn document_activity(context: &Context, id: String) -> FieldResult<DocumentActivity> {
-        let mut database = lock_database(context)?;
+        let database = lock_database(context)?;
         database.document_activity(&id).map_err(field_error)
     }
 
@@ -233,7 +225,7 @@ impl Query {
         limit: Option<i32>,
     ) -> FieldResult<UserActivityPage> {
         let limit = usize::try_from(limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
-        let mut database = lock_database(context)?;
+        let database = lock_database(context)?;
         database
             .user_activity(&user_id, before.as_deref(), limit)
             .map_err(field_error)
@@ -246,22 +238,22 @@ impl Query {
         limit: Option<i32>,
     ) -> FieldResult<DocumentPage> {
         let limit = usize::try_from(limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
-        let mut database = lock_database(context)?;
+        let database = lock_database(context)?;
         database
             .user_documents(&user_id, before.as_deref(), limit)
             .map_err(field_error)
     }
 
     fn folder_property_schemas(context: &Context) -> FieldResult<Vec<FolderPropertySchema>> {
-        let mut database = lock_database(context)?;
-        database.folder_property_schemas().map_err(field_error)
+        let database = lock_database(context)?;
+        Ok(database.folder_property_schemas())
     }
 
     fn folder_property_schema(
         context: &Context,
         folder_key: String,
     ) -> FieldResult<ResolvedFolderPropertySchema> {
-        let mut database = lock_database(context)?;
+        let database = lock_database(context)?;
         database
             .folder_property_schema(&folder_key)
             .map_err(field_error)
@@ -282,25 +274,25 @@ pub struct Mutation;
 impl Mutation {
     fn upsert_document(context: &Context, document: DocumentInput) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.upsert_document(document).map_err(field_error)?;
+        database.upsert_document(document);
         Ok(true)
     }
 
     fn upsert_documents(context: &Context, documents: Vec<DocumentInput>) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.upsert_documents(documents).map_err(field_error)?;
+        database.upsert_documents(documents);
         Ok(true)
     }
 
     fn replace_documents(context: &Context, documents: Vec<DocumentInput>) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.replace_documents(documents).map_err(field_error)?;
+        database.replace_documents(documents);
         Ok(true)
     }
 
     fn delete_document(context: &Context, id: String) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.delete_document(&id).map_err(field_error)?;
+        database.delete_document(&id);
         Ok(true)
     }
 
@@ -335,7 +327,7 @@ impl Mutation {
         blobs: Vec<UploadedBlobInput>,
     ) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.upsert_uploaded_blobs(blobs).map_err(field_error)?;
+        database.upsert_uploaded_blobs(blobs);
         Ok(true)
     }
 
@@ -378,13 +370,13 @@ impl Mutation {
 
     fn replace_users(context: &Context, users: Vec<DirectoryUserInput>) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.replace_users(users).map_err(field_error)?;
+        database.replace_users(users);
         Ok(true)
     }
 
     fn replace_groups(context: &Context, groups: Vec<GroupSummaryInput>) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database.replace_groups(groups).map_err(field_error)?;
+        database.replace_groups(groups);
         Ok(true)
     }
 
@@ -558,14 +550,12 @@ impl Mutation {
         offline_available: Option<bool>,
     ) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database
-            .replace_document_search_chunks_inputs(
-                &document_id,
-                &title_text,
-                chunks,
-                offline_available.unwrap_or(true),
-            )
-            .map_err(field_error)?;
+        database.replace_document_search_chunks_inputs(
+            &document_id,
+            &title_text,
+            chunks,
+            offline_available.unwrap_or(true),
+        );
         Ok(true)
     }
 
@@ -578,23 +568,19 @@ impl Mutation {
         offline_available: Option<bool>,
     ) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database
-            .patch_document_search_chunks_inputs(
-                &document_id,
-                &title_text,
-                upserts,
-                &deletes,
-                offline_available.unwrap_or(true),
-            )
-            .map_err(field_error)?;
+        database.patch_document_search_chunks_inputs(
+            &document_id,
+            &title_text,
+            upserts,
+            &deletes,
+            offline_available.unwrap_or(true),
+        );
         Ok(true)
     }
 
     fn delete_document_search_index(context: &Context, document_id: String) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
-        database
-            .delete_document_search_index(&document_id)
-            .map_err(field_error)?;
+        database.delete_document_search_index(&document_id);
         Ok(true)
     }
 
@@ -603,9 +589,7 @@ impl Mutation {
         document_ids: Vec<String>,
     ) -> FieldResult<Vec<String>> {
         let mut database = lock_database(context)?;
-        database
-            .sync_offline_available_documents(&document_ids)
-            .map_err(field_error)
+        Ok(database.sync_offline_available_documents(&document_ids))
     }
 
     fn reset(context: &Context) -> FieldResult<bool> {

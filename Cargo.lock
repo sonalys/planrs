@@ -2985,14 +2985,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "getrandom 0.2.17",
- "gluesql",
  "juniper",
  "planrs-api",
  "planrs-auth",
  "postcard",
  "serde",
  "serde_json",
- "sha2 0.11.3",
 ]
 
 [[package]]

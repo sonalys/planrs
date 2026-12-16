@@ -7,14 +7,12 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
-gluesql.workspace = true
 juniper = { workspace = true, features = ["schema-language"] }
 planrs-api = { workspace = true, features = ["graphql"] }
 planrs-auth.workspace = true
 postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = ["js"] }

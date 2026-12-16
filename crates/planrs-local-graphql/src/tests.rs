@@ -1501,6 +1501,8 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         "still-here"
     );
     let mut snapshot = local.snapshot().unwrap();
+    snapshot[0] = 5;
+    assert!(LocalGraphql::restore(&snapshot).is_err());
     snapshot[0] = 4;
     assert!(LocalGraphql::restore(&snapshot).is_err());
     snapshot[0] = 3;
@@ -1508,177 +1510,28 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
 }
 
 #[test]
-fn migrations_apply_incrementally_and_preserve_data_across_snapshots() {
-    use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
-
-    use crate::migrations::{Migration, apply_migrations};
-
-    let v1 = Migration {
-        version: 2026_1214_0001,
-        description: "create_items",
-        sql: "CREATE TABLE items (id TEXT PRIMARY KEY, label TEXT);",
-    };
-    let v1_crlf = Migration {
-        version: 2026_1214_0001,
-        description: "create_items",
-        sql: "CREATE TABLE items (id TEXT PRIMARY KEY, label TEXT);\r\n",
-    };
-    let v2 = Migration {
-        version: 2026_1215_0001,
-        description: "add_rank_and_extra",
-        sql: "\
-            ALTER TABLE items ADD COLUMN rank INT DEFAULT 0;\n\
-            UPDATE items SET rank = 7 WHERE id = 'a';\n\
-            CREATE TABLE extra (k TEXT PRIMARY KEY);\
-        ",
-    };
-
-    let mut glue = Glue::new(MemoryStorage::default());
-    apply_migrations(&mut glue, &[v1]).unwrap();
-    glue.execute("INSERT INTO items (id, label) VALUES ('a', 'first')")
+fn restore_roundtrips_pure_rust_snapshot_and_rejects_stale_versions() {
+    let local = LocalGraphql::new();
+    local
+        .upsert_document(DocumentInput {
+            id: "doc-snap".to_string(),
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            updated_at: "2026-12-01T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: r#"{"title":"Kept"}"#.to_string(),
+        })
         .unwrap();
-
-    let encoded = postcard::to_allocvec(&glue.storage).unwrap();
-    let restored_storage: MemoryStorage = postcard::from_bytes(&encoded).unwrap();
-    let mut restored = Glue::new(restored_storage);
-
-    apply_migrations(&mut restored, &[v1, v2]).unwrap();
-    apply_migrations(&mut restored, &[v1, v2]).unwrap();
-    assert!(apply_migrations(&mut restored, &[v1_crlf, v2]).is_err());
-
-    let v1_with_lf = Migration {
-        sql: "CREATE TABLE items (id TEXT PRIMARY KEY, label TEXT);\n",
-        ..v1
-    };
-    let mut crlf_glue = Glue::new(MemoryStorage::default());
-    apply_migrations(&mut crlf_glue, &[v1_with_lf]).unwrap();
-    apply_migrations(&mut crlf_glue, &[v1_crlf]).unwrap();
-
-    let payloads = restored
-        .execute("SELECT id, label, rank FROM items")
-        .unwrap();
-    let Some(Payload::Select { rows, .. }) = payloads.into_iter().next() else {
-        panic!("expected select payload");
-    };
-    assert_eq!(
-        rows,
-        vec![vec![
-            Value::Str("a".to_string()),
-            Value::Str("first".to_string()),
-            Value::I64(7),
-        ]]
-    );
-    assert!(restored.storage.items.contains_key("extra"));
-
-    let applied = restored
-        .execute("SELECT version, description FROM _migrations ORDER BY version ASC")
-        .unwrap();
-    let Some(Payload::Select { rows, .. }) = applied.into_iter().next() else {
-        panic!("expected _migrations select payload");
-    };
-    assert_eq!(
-        rows,
-        vec![
-            vec![
-                Value::I64(2026_1214_0001),
-                Value::Str("create_items".to_string()),
-            ],
-            vec![
-                Value::I64(2026_1215_0001),
-                Value::Str("add_rank_and_extra".to_string()),
-            ],
-        ]
-    );
-}
-
-#[test]
-fn migrations_reject_tampering_downgrades_out_of_order_and_rollback_on_error() {
-    use gluesql::prelude::{Glue, MemoryStorage};
-
-    use crate::migrations::{Migration, apply_migrations};
-
-    let v1 = Migration {
-        version: 10,
-        description: "init",
-        sql: "CREATE TABLE items (id TEXT PRIMARY KEY);",
-    };
-    let v1_edited = Migration {
-        version: 10,
-        description: "init",
-        sql: "CREATE TABLE items (id TEXT PRIMARY KEY, extra TEXT);",
-    };
-    let v2_middle = Migration {
-        version: 20,
-        description: "inserted_late",
-        sql: "CREATE TABLE late (id TEXT PRIMARY KEY);",
-    };
-    let v3 = Migration {
-        version: 30,
-        description: "second",
-        sql: "CREATE TABLE notes (id TEXT PRIMARY KEY);",
-    };
-    let v4_broken = Migration {
-        version: 40,
-        description: "broken",
-        sql: "CREATE TABLE partial_table (id TEXT PRIMARY KEY); INSERT INTO missing_table VALUES (1);",
-    };
-
-    let mut glue = Glue::new(MemoryStorage::default());
-    apply_migrations(&mut glue, &[v1, v3]).unwrap();
-
-    let mismatch = apply_migrations(&mut glue, &[v1_edited, v3]).unwrap_err();
-    assert!(mismatch.contains("checksum mismatch"), "{mismatch}");
-
-    let missing = apply_migrations(&mut glue, &[v1]).unwrap_err();
-    assert!(missing.contains("missing"), "{missing}");
-
-    let out_of_order = apply_migrations(&mut glue, &[v1, v2_middle, v3]).unwrap_err();
-    assert!(
-        out_of_order.contains("older than latest applied"),
-        "{out_of_order}"
-    );
-
-    let failed = apply_migrations(&mut glue, &[v1, v3, v4_broken]).unwrap_err();
-    assert!(failed.contains("40_broken"), "{failed}");
-    assert!(!glue.storage.items.contains_key("partial_table"));
-
-    let mut duplicate_glue = Glue::new(MemoryStorage::default());
-    let duplicate_err = apply_migrations(&mut duplicate_glue, &[v1, v1]).unwrap_err();
-    assert!(
-        duplicate_err.contains("strictly ordered"),
-        "{duplicate_err}"
-    );
-}
-
-#[test]
-fn restore_adopts_pre_migration_v5_snapshot_without_losing_data() {
-    use gluesql::prelude::{Glue, MemoryStorage};
-
-    let mut legacy = Glue::new(MemoryStorage::default());
-    legacy
-        .execute(include_str!("../migrations/202612140001_baseline.sql"))
-        .unwrap();
-    legacy
-        .execute(
-            "INSERT INTO documents (id, created_at, updated_at, deleted_at, deleted_by, properties) \
-             VALUES ('doc-legacy', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', NULL, NULL, '{\"title\":\"Kept\"}')",
-        )
-        .unwrap();
-    assert!(!legacy.storage.items.contains_key("_migrations"));
-
-    let legacy_bytes = postcard::to_allocvec(&(SNAPSHOT_VERSION, &legacy.storage)).unwrap();
-    let restored = LocalGraphql::restore(&legacy_bytes).unwrap();
-    let doc = restored.document("doc-legacy").unwrap().unwrap();
-    assert_eq!(doc.id, "doc-legacy");
+    let encoded = local.snapshot().unwrap();
+    let restored = LocalGraphql::restore(&encoded).unwrap();
+    let doc = restored.document("doc-snap").unwrap().unwrap();
+    assert_eq!(doc.id, "doc-snap");
     assert!(doc.properties.contains("Kept"), "{}", doc.properties);
 
-    let re_snapshotted = restored.snapshot().unwrap();
-    let (version, storage): (u32, MemoryStorage) = postcard::from_bytes(&re_snapshotted).unwrap();
-    assert_eq!(version, SNAPSHOT_VERSION);
-    assert!(storage.items.contains_key("_migrations"));
-
-    let restored_again = LocalGraphql::restore(&re_snapshotted).unwrap();
-    assert!(restored_again.document("doc-legacy").unwrap().is_some());
+    let mut wrong_version = encoded.clone();
+    wrong_version[0] = u8::try_from(SNAPSHOT_VERSION - 1).unwrap();
+    assert!(LocalGraphql::restore(&wrong_version).is_err());
+    assert!(LocalGraphql::restore(&encoded[..encoded.len() / 2]).is_err());
 }
 
 #[test]
@@ -1993,7 +1846,7 @@ fn local_graphql_query_documents_favorites_and_view_preferences() {
     );
 
     let snap = local.snapshot().unwrap();
-    assert_eq!(snap[0], 5);
+    assert_eq!(snap[0], u8::try_from(SNAPSHOT_VERSION).unwrap());
     let restored = LocalGraphql::restore(&snap).unwrap();
     let restored_check: serde_json::Value = serde_json::from_str(&restored.execute(
         "{ myFavorites { targetType targetId position } myViewPreferences { scopeKey viewMode sortBy sortDir groupBy } }",
@@ -2390,8 +2243,7 @@ fn search_supports_immutable_mention_group_and_reference_tag_markers() {
             first_name: Some("Robert".to_string()),
             last_name: None,
             avatar_url: None,
-        }])
-        .unwrap();
+        }]);
         db.replace_groups(vec![
             GroupSummaryInput {
                 name: "member".to_string(),
@@ -2401,8 +2253,7 @@ fn search_supports_immutable_mention_group_and_reference_tag_markers() {
                 name: "engineering".to_string(),
                 builtin: false,
             },
-        ])
-        .unwrap();
+        ]);
     }
     gql.replace_documents(vec![
         DocumentInput {
