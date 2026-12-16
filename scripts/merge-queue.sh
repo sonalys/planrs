@@ -296,33 +296,19 @@ cmd_land() {
     echo "merge-queue: branch '$my_branch' has no commits ahead of '$target'" >&2
     return 1
   fi
-  verify_main_checkout "$main_root" "$target"
-
   local check_args=(--base "$target")
   ((all_checks)) && check_args+=(--all)
 
   if ((dry_run)); then
+    verify_main_checkout "$main_root" "$target"
     echo "merge-queue: [dry-run] branch=$my_branch target=$target main=$main_root commits=$ahead"
-    bash "$root/scripts/check-cache.sh" run "${check_args[@]}" --dry-run \
-      $( ((no_cache)) && printf '%s' --no-cache )
+    local dry_args=("${check_args[@]}" --dry-run)
+    ((no_cache)) && dry_args+=(--no-cache)
+    bash "$root/scripts/check-cache.sh" run "${dry_args[@]}"
     return 0
   fi
-  echo "merge-queue: pre-flight for '$my_branch' against '$target' (outside queue)"
-  if ! git merge-base --is-ancestor "$target" HEAD; then
-    echo "merge-queue: rebasing '$my_branch' onto '$target' before entering queue"
-    if ! run_rebase "$target"; then
-      echo "merge-queue: rebase onto '$target' had conflicts (aborted before entering queue); resolve manually and retry" >&2
-      return 1
-    fi
-  fi
 
-  local preflight_args=("${check_args[@]}")
-  ((no_cache)) && preflight_args+=(--no-cache)
-  bash "$root/scripts/check-cache.sh" run "${preflight_args[@]}"
-
-  local preflight_head preflight_target
-  preflight_head=$(git rev-parse HEAD)
-  preflight_target=$(git rev-parse "$target")
+  local land_deadline=$((SECONDS + timeout))
   init_queue_dirs
   my_target=$target
   my_start=$(proc_start_ticks $$)
@@ -330,33 +316,41 @@ cmd_land() {
   with_queue_lock enqueue_locked
   wait_for_head "$timeout"
   verify_main_checkout "$main_root" "$target"
+  if [[ -n $(git status --porcelain) ]]; then
+    echo "merge-queue: worktree became dirty while waiting in queue; aborting" >&2
+    return 1
+  fi
 
-  local current_target rebased=0
-  current_target=$(git rev-parse "$target")
+  local rebased=0
   if ! git merge-base --is-ancestor "$target" HEAD; then
     set_state rebasing
-    echo "merge-queue: '$target' moved while waiting; rebasing '$my_branch' onto latest '$target'"
+    echo "merge-queue: rebasing '$my_branch' onto '$target'"
     if ! run_rebase "$target"; then
       with_queue_lock append_history_locked "CONFLICT branch=$my_branch target=$target worktree=$root"
-      echo "merge-queue: rebase onto latest '$target' conflicted (aborted, queue released); resolve conflicts and re-run" >&2
+      echo "merge-queue: rebase onto '$target' conflicted (aborted, queue released); resolve conflicts and re-run" >&2
       return 1
     fi
     rebased=1
   fi
 
-  local current_head
-  current_head=$(git rev-parse HEAD)
-  if [[ $current_head != "$preflight_head" || $current_target != "$preflight_target" ]]; then
-    set_state verifying
-    echo "merge-queue: verifying rebased '$my_branch' (unchanged checks hit cache)"
-    bash "$root/scripts/check-cache.sh" run "${check_args[@]}"
-  else
-    echo "merge-queue: '$target' did not move since pre-flight; skipping duplicate check run"
+  local run_args=("${check_args[@]}")
+  ((no_cache)) && run_args+=(--no-cache)
+  local remaining_timeout=$((land_deadline - SECONDS))
+  ((remaining_timeout < 1)) && remaining_timeout=1
+
+  set_state verifying
+  echo "merge-queue: verifying '$my_branch' against '$target'"
+  local check_rc=0
+  PLANRS_CHECK_LOCK_TIMEOUT="${PLANRS_CHECK_LOCK_TIMEOUT:-$remaining_timeout}" \
+    bash "$root/scripts/check-cache.sh" run "${run_args[@]}" || check_rc=$?
+  if ((check_rc != 0)); then
+    with_queue_lock append_history_locked "FAILED branch=$my_branch target=$target exit=$check_rc worktree=$root"
+    return "$check_rc"
   fi
 
   set_state merging
   if ! git -C "$main_root" merge-base --is-ancestor "$target" "$my_branch"; then
-    echo "merge-queue: internal error: '$target' is not an ancestor of '$my_branch' before merge" >&2
+    echo "merge-queue: '$target' moved while verifying '$my_branch'; re-run merge-land" >&2
     return 1
   fi
   if ((ff_only)); then

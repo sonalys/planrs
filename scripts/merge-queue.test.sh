@@ -62,6 +62,9 @@ run_scenario() {
   (
     fail=0
     export PLANRS_CHECK_CACHE_DIR="$sdir/check-cache"
+    export TMPDIR="$sdir/tmp"
+    mkdir -p "$TMPDIR"
+    unset PLANRS_CHECK_LOCK_FILE PLANRS_CHECK_LOCK_TIMEOUT
     "$fn" "$sdir" "$sdir/repo"
     exit "$fail"
   ) >"$sdir/out.log" 2>&1 &
@@ -90,17 +93,38 @@ scenario_disjoint() {
   git -C "$wt_rust" commit -q -m "rust change"
 
   local run_log="$sdir/disjoint-runs.log"
+  local active_dir="$sdir/disjoint-active"
+  local metrics_lock="$sdir/disjoint-metrics.lock"
+  local max_wt_file="$sdir/disjoint-max-wt"
+  local stale_log="$sdir/disjoint-stale.log"
+  mkdir -p "$active_dir"
   : >"$run_log"
+  : >"$stale_log"
+  printf '0\n' >"$max_wt_file"
   local runner="$sdir/runner.sh"
   cat >"$runner" <<EOF
 #!/usr/bin/env bash
-printf '%s %s\n' "\$(basename "\$PWD")" "\$1" >> "$run_log"
-if [[ "\$(basename "\$PWD")" == "wt-web" && "\$1" == "web-check" ]]; then
-  for _ in \$(seq 1 250); do
-    git -C "$main_wt" merge-base --is-ancestor feat/rust-change main 2>/dev/null && break
-    sleep 0.02
-  done
+set -euo pipefail
+wt_name=\$(basename "\$PWD")
+check=\$1
+(
+  exec 8>>"$metrics_lock"
+  flock 8
+  : >"$active_dir/\${wt_name}.\${check}.\$\$"
+  cur=\$(ls -1 "$active_dir" | cut -d. -f1 | sort -u | wc -l | tr -d ' ')
+  prev=\$(cat "$max_wt_file")
+  if ((cur > prev)); then
+    printf '%s\n' "\$cur" >"$max_wt_file"
+  fi
+  if ! git merge-base --is-ancestor main HEAD; then
+    printf '%s %s\n' "\$wt_name" "\$check" >>"$stale_log"
+  fi
+  printf '%s %s\n' "\$wt_name" "\$check" >>"$run_log"
+)
+if [[ \$check == "web-check" || \$check == "clippy" ]]; then
+  sleep 0.08
 fi
+rm -f "$active_dir/\${wt_name}.\${check}.\$\$"
 exit 0
 EOF
   chmod +x "$runner"
@@ -116,11 +140,97 @@ EOF
   git -C "$main_wt" merge-base --is-ancestor feat/rust-change main || { echo "FAIL: feat/rust-change not merged" >&2; fail=1; }
   assert_eq "main has web change" "$(cat "$main_wt/web/src/app.ts")" "export const v = 2"
   assert_eq "main has rust change" "$(cat "$main_wt/src/controller/mod.rs")" "pub fn ctrl() { let _ = 1; }"
-  local rust_runs web_only_runs
+  local parent_count
+  parent_count=$(git -C "$main_wt" rev-list --parents -n1 main | wc -w | tr -d ' ')
+  assert_eq "main tip is --no-ff merge commit" "$parent_count" "3"
+  assert_eq "disjoint lands never ran checks in parallel" "$(cat "$max_wt_file")" "1"
+  assert_eq "disjoint checks never ran on stale branch" "$(wc -l <"$stale_log" | tr -d ' ')" "0"
+  local rust_runs web_runs
   rust_runs=$(grep -c '^wt-rust ' "$run_log" || true)
-  web_only_runs=$(grep -c '^wt-web web-' "$run_log" || true)
+  web_runs=$(grep -c '^wt-web ' "$run_log" || true)
   assert_eq "disjoint wt-rust ran checks only once" "$rust_runs" "5"
-  assert_eq "disjoint wt-web ran web checks only once" "$web_only_runs" "6"
+  assert_eq "disjoint wt-web ran checks only once" "$web_runs" "7"
+}
+
+scenario_three_parallel() {
+  local sdir=$1 main_wt=$2
+  local wt1="$sdir/wt-p1" wt2="$sdir/wt-p2" wt3="$sdir/wt-p3"
+  git -C "$main_wt" worktree add -q -b feat/p1 "$wt1" main
+  git -C "$main_wt" worktree add -q -b feat/p2 "$wt2" main
+  git -C "$main_wt" worktree add -q -b feat/p3 "$wt3" main
+
+  printf 'export const p1 = 1\n' >"$wt1/web/src/p1.ts"
+  git -C "$wt1" add web/src/p1.ts
+  git -C "$wt1" commit -q -m "add p1"
+
+  printf 'export const p2 = 2\n' >"$wt2/web/src/p2.ts"
+  git -C "$wt2" add web/src/p2.ts
+  git -C "$wt2" commit -q -m "add p2"
+
+  printf 'export const p3 = 3\n' >"$wt3/web/src/p3.ts"
+  git -C "$wt3" add web/src/p3.ts
+  git -C "$wt3" commit -q -m "add p3"
+
+  local run_log="$sdir/p3-runs.log"
+  local active_dir="$sdir/p3-active"
+  local metrics_lock="$sdir/p3-metrics.lock"
+  local max_wt_file="$sdir/p3-max-wt"
+  local stale_log="$sdir/p3-stale.log"
+  mkdir -p "$active_dir"
+  : >"$run_log"
+  : >"$stale_log"
+  printf '0\n' >"$max_wt_file"
+  local runner="$sdir/p3-runner.sh"
+  cat >"$runner" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+wt_name=\$(basename "\$PWD")
+check=\$1
+(
+  exec 8>>"$metrics_lock"
+  flock 8
+  : >"$active_dir/\${wt_name}.\${check}.\$\$"
+  cur=\$(ls -1 "$active_dir" | cut -d. -f1 | sort -u | wc -l | tr -d ' ')
+  prev=\$(cat "$max_wt_file")
+  if ((cur > prev)); then
+    printf '%s\n' "\$cur" >"$max_wt_file"
+  fi
+  if ! git merge-base --is-ancestor main HEAD; then
+    printf '%s %s\n' "\$wt_name" "\$check" >>"$stale_log"
+  fi
+  printf '%s %s\n' "\$wt_name" "\$check" >>"$run_log"
+)
+if [[ \$check == "web-check" ]]; then
+  sleep 0.06
+fi
+rm -f "$active_dir/\${wt_name}.\${check}.\$\$"
+exit 0
+EOF
+  chmod +x "$runner"
+
+  (cd "$wt1" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land >"$sdir/p1.out" 2>&1) &
+  local pid1=$!
+  (cd "$wt2" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land >"$sdir/p2.out" 2>&1) &
+  local pid2=$!
+  (cd "$wt3" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land >"$sdir/p3.out" 2>&1) &
+  local pid3=$!
+
+  wait "$pid1"
+  wait "$pid2"
+  wait "$pid3"
+
+  [[ -f "$main_wt/web/src/p1.ts" && -f "$main_wt/web/src/p2.ts" && -f "$main_wt/web/src/p3.ts" ]] || {
+    echo "FAIL: all three parallel web files must exist on main" >&2
+    fail=1
+  }
+  assert_eq "3 parallel lands never ran checks concurrently" "$(cat "$max_wt_file")" "1"
+  assert_eq "3 parallel lands never checked stale branch" "$(wc -l <"$stale_log" | tr -d ' ')" "0"
+  assert_eq "wt-p1 ran checks only once" "$(grep -c '^wt-p1 ' "$run_log" || true)" "7"
+  assert_eq "wt-p2 ran checks only once" "$(grep -c '^wt-p2 ' "$run_log" || true)" "7"
+  assert_eq "wt-p3 ran checks only once" "$(grep -c '^wt-p3 ' "$run_log" || true)" "7"
+  local history="$main_wt/.git/planrs-merge-queue/history.log"
+  assert_eq "history recorded 1 non-rebased land" "$(grep -c 'LANDED .*rebased=0' "$history" || true)" "1"
+  assert_eq "history recorded 2 rebased lands" "$(grep -c 'LANDED .*rebased=1' "$history" || true)" "2"
 }
 
 scenario_overlap() {
@@ -214,12 +324,152 @@ scenario_conflict() {
   local status_out
   status_out=$(bash "$main_wt/scripts/merge-queue.sh" status)
   assert_contains "queue empty after conflict" "$status_out" "queue: empty"
+  assert_contains "history logged conflict" "$status_out" "CONFLICT branch=feat/c2"
+}
+
+scenario_check_failure() {
+  local sdir=$1 main_wt=$2
+  local wt_bad="$sdir/wt-bad"
+  local wt_good="$sdir/wt-good"
+  git -C "$main_wt" worktree add -q -b feat/bad "$wt_bad" main
+  git -C "$main_wt" worktree add -q -b feat/good "$wt_good" main
+  printf 'export const bad = 1\n' >"$wt_bad/web/src/bad.ts"
+  git -C "$wt_bad" add web/src/bad.ts
+  git -C "$wt_bad" commit -q -m "bad"
+  printf 'export const good = 1\n' >"$wt_good/web/src/good.ts"
+  git -C "$wt_good" add web/src/good.ts
+  git -C "$wt_good" commit -q -m "good"
+
+  local bad_ready="$sdir/bad.ready"
+  local bad_release="$sdir/bad.release"
+  local runner="$sdir/fail-runner.sh"
+  cat >"$runner" <<EOF
+#!/usr/bin/env bash
+if [[ \$(basename "\$PWD") == "wt-bad" && \$1 == "web-test" ]]; then
+  : >"$bad_ready"
+  for _ in \$(seq 1 250); do
+    [[ -f "$bad_release" ]] && break
+    sleep 0.02
+  done
+  exit 1
+fi
+exit 0
+EOF
+  chmod +x "$runner"
+
+  local bad_rc=0
+  (cd "$wt_bad" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land >"$sdir/bad.out" 2>&1) &
+  local pid_bad=$!
+  for _ in $(seq 1 250); do
+    [[ -f $bad_ready ]] && break
+    sleep 0.02
+  done
+  (cd "$wt_good" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land >"$sdir/good.out" 2>&1) &
+  local pid_good=$!
+  for _ in $(seq 1 250); do
+    grep -q "waiting at position 2/2" "$sdir/good.out" 2>/dev/null && break
+    kill -0 "$pid_good" 2>/dev/null || break
+    sleep 0.02
+  done
+  : >"$bad_release"
+
+  wait "$pid_bad" || bad_rc=$?
+  wait "$pid_good"
+  if ((bad_rc == 0)); then
+    echo "FAIL: failing branch unexpectedly landed" >&2
+    fail=1
+  fi
+  if git -C "$main_wt" merge-base --is-ancestor feat/bad main 2>/dev/null; then
+    echo "FAIL: failed branch was merged onto main" >&2
+    fail=1
+  fi
+  [[ -f "$main_wt/web/src/good.ts" ]] || { echo "FAIL: queued good branch did not land after failed head" >&2; fail=1; }
+  local status_out
+  status_out=$(bash "$main_wt/scripts/merge-queue.sh" status)
+  assert_contains "queue empty after failed head" "$status_out" "queue: empty"
+  assert_contains "history logged check failure" "$status_out" "FAILED branch=feat/bad"
+}
+
+scenario_standalone_lock_interop() {
+  local sdir=$1 main_wt=$2
+  local wt_check="$sdir/wt-check"
+  local wt_land="$sdir/wt-land"
+  git -C "$main_wt" worktree add -q -b feat/check "$wt_check" main
+  git -C "$main_wt" worktree add -q -b feat/land "$wt_land" main
+  printf 'pub fn c() {}\n' >"$wt_check/src/c.rs"
+  git -C "$wt_check" add src/c.rs
+  git -C "$wt_check" commit -q -m "check"
+  printf 'export const land = 1\n' >"$wt_land/web/src/land.ts"
+  git -C "$wt_land" add web/src/land.ts
+  git -C "$wt_land" commit -q -m "land"
+
+  local active_dir="$sdir/interop-active"
+  local metrics_lock="$sdir/interop-metrics.lock"
+  local max_wt_file="$sdir/interop-max-wt"
+  local check_ready="$sdir/interop-check.ready"
+  local check_release="$sdir/interop-check.release"
+  mkdir -p "$active_dir"
+  printf '0\n' >"$max_wt_file"
+  local runner="$sdir/interop-runner.sh"
+  cat >"$runner" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+wt_name=\$(basename "\$PWD")
+check=\$1
+(
+  exec 8>>"$metrics_lock"
+  flock 8
+  : >"$active_dir/\${wt_name}.\${check}.\$\$"
+  cur=\$(ls -1 "$active_dir" | cut -d. -f1 | sort -u | wc -l | tr -d ' ')
+  prev=\$(cat "$max_wt_file")
+  if ((cur > prev)); then
+    printf '%s\n' "\$cur" >"$max_wt_file"
+  fi
+)
+if [[ \$wt_name == "wt-check" ]]; then
+  : >"$check_ready"
+  for _ in \$(seq 1 250); do
+    [[ -f "$check_release" ]] && break
+    sleep 0.02
+  done
+fi
+rm -f "$active_dir/\${wt_name}.\${check}.\$\$"
+exit 0
+EOF
+  chmod +x "$runner"
+
+  (cd "$wt_check" && PLANRS_CHECK_RUNNER="$runner" bash scripts/check-cache.sh run --checks fmt-check >"$sdir/check.out" 2>&1) &
+  local pid_check=$!
+  for _ in $(seq 1 250); do
+    [[ -f $check_ready ]] && break
+    sleep 0.02
+  done
+  (cd "$wt_land" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land >"$sdir/land.out" 2>&1) &
+  local pid_land=$!
+  for _ in $(seq 1 250); do
+    grep -q "waiting for check lock" "$sdir/land.out" 2>/dev/null && break
+    kill -0 "$pid_land" 2>/dev/null || break
+    sleep 0.02
+  done
+  : >"$check_release"
+  wait "$pid_check"
+  wait "$pid_land"
+
+  assert_eq "standalone check and merge-land never ran concurrently" "$(cat "$max_wt_file")" "1"
+  assert_contains "merge-land waited on standalone check lock" "$(cat "$sdir/land.out")" "waiting for check lock"
+  [[ -f "$main_wt/web/src/land.ts" ]] || { echo "FAIL: feat/land did not land after standalone check" >&2; fail=1; }
 }
 
 scenario_fifo() {
   local sdir=$1 main_wt=$2
+  local fifo_runs="$sdir/fifo-runs.log"
+  : >"$fifo_runs"
   local runner="$sdir/runner.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$runner"
+  cat >"$runner" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >>"$fifo_runs"
+exit 0
+EOF
   chmod +x "$runner"
   local q_entries="$main_wt/.git/planrs-merge-queue/entries"
   mkdir -p "$q_entries"
@@ -228,7 +478,6 @@ scenario_fifo() {
   printf 'export const fifo = 1\n' >"$wt_fifo/web/src/fifo.ts"
   git -C "$wt_fifo" add web/src/fifo.ts
   git -C "$wt_fifo" commit -q -m "fifo"
-  (cd "$wt_fifo" && PLANRS_CHECK_RUNNER="$runner" bash scripts/check-cache.sh run --base main >/dev/null)
   sleep 30 &
   local holder_pid=$!
   local _stat_line
@@ -259,6 +508,7 @@ EOF
     kill -0 "$fifo_pid" 2>/dev/null || break
     sleep 0.02
   done
+  assert_eq "queued waiter ran zero checks before acquiring head" "$(wc -l <"$fifo_runs" | tr -d ' ')" "0"
   kill "$holder_pid" 2>/dev/null || true
   wait "$holder_pid" 2>/dev/null || true
   wait "$fifo_pid"
@@ -266,13 +516,17 @@ EOF
   fifo_out=$(cat "$fifo_log")
   assert_contains "fifo waiter observed head" "$fifo_out" "waiting at position 2/2 (head: feat/in-flight [verifying])"
   assert_contains "fifo waiter landed after holder exited" "$fifo_out" "landed 'feat/fifo'"
+  assert_eq "fifo waiter ran checks once after acquiring head" "$(wc -l <"$fifo_runs" | tr -d ' ')" "7"
 }
 
 declare -a scenario_pids=() scenario_names=() scenario_logs=()
 run_scenario disjoint scenario_disjoint
+run_scenario three_parallel scenario_three_parallel
 run_scenario overlap scenario_overlap
 run_scenario crash scenario_crash
 run_scenario conflict scenario_conflict
+run_scenario check_failure scenario_check_failure
+run_scenario standalone_lock_interop scenario_standalone_lock_interop
 run_scenario fifo scenario_fifo
 
 for i in "${!scenario_pids[@]}"; do

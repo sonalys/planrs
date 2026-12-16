@@ -31,6 +31,7 @@ Usage:
   scripts/check-cache.sh affected [--base REF]
   scripts/check-cache.sh run [--base REF] [--checks c1,c2,...] [--all]
                              [--no-cache] [--serial] [--dry-run]
+                             [--lock-timeout SECS]
   scripts/check-cache.sh status [--base REF] [--all]
   scripts/check-cache.sh key <check>
   scripts/check-cache.sh clear
@@ -51,6 +52,21 @@ cache_dir() {
     return 0
   fi
   bash "$root/scripts/worktree-target.sh" --check-cache-dir 2>/dev/null || true
+}
+
+check_lock_file() {
+  if [[ -n ${PLANRS_CHECK_LOCK_FILE:-} ]]; then
+    printf '%s\n' "$PLANRS_CHECK_LOCK_FILE"
+    return 0
+  fi
+  local common slug
+  if common=$(git rev-parse --git-common-dir 2>/dev/null); then
+    common=$(cd "$common" && pwd -P)
+  else
+    common=$(cd "$root" && pwd -P)
+  fi
+  slug=$(printf '%s' "$common" | sha256sum | cut -c1-12)
+  printf '%s/planrs-check-%s-%s.lock\n' "${TMPDIR:-/tmp}" "$(id -u)" "$slug"
 }
 PREHASH_FILE=''
 
@@ -488,6 +504,9 @@ affected_checks() {
   done
 }
 lane_tmp_dir=''
+lane_pids=()
+check_lock_fd=''
+check_lock_info=''
 web_deps_ready=0
 wasm_ready=0
 
@@ -495,6 +514,64 @@ cleanup_lane_tmp() {
   if [[ -n ${lane_tmp_dir:-} && -d $lane_tmp_dir ]]; then
     rm -rf -- "$lane_tmp_dir"
   fi
+  lane_tmp_dir=''
+}
+
+acquire_check_lock() {
+  local timeout=${1:-} lfile info_file branch holder rc=0
+  command -v flock >/dev/null 2>&1 || return 0
+  lfile=$(check_lock_file)
+  mkdir -p "$(dirname "$lfile")" 2>/dev/null || return 0
+  info_file="${lfile}.holder"
+  exec {check_lock_fd}>>"$lfile"
+  if ! flock -n "$check_lock_fd"; then
+    holder=$(cat "$info_file" 2>/dev/null || true)
+    if [[ -n $holder ]]; then
+      echo "check-cache: waiting for check lock (held by $holder)"
+    else
+      echo "check-cache: waiting for check lock ($lfile)"
+    fi
+    if [[ -n $timeout ]]; then
+      flock -w "$timeout" "$check_lock_fd" || rc=$?
+      if ((rc != 0)); then
+        echo "check-cache: timed out after ${timeout}s waiting for check lock" >&2
+        exec {check_lock_fd}>&- 2>/dev/null || true
+        check_lock_fd=''
+        return 1
+      fi
+    else
+      flock "$check_lock_fd"
+    fi
+  fi
+  branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)
+  check_lock_info=$info_file
+  if printf 'pid=%s branch=%s worktree=%s\n' "$$" "$branch" "$root" >"${info_file}.tmp.$$" 2>/dev/null; then
+    mv -f "${info_file}.tmp.$$" "$info_file" 2>/dev/null || rm -f "${info_file}.tmp.$$" 2>/dev/null || true
+  fi
+}
+
+release_check_lock() {
+  if [[ -n ${check_lock_info:-} ]]; then
+    rm -f "$check_lock_info" 2>/dev/null || true
+    check_lock_info=''
+  fi
+  if [[ -n ${check_lock_fd:-} ]]; then
+    flock -u "$check_lock_fd" 2>/dev/null || true
+    exec {check_lock_fd}>&- 2>/dev/null || true
+    check_lock_fd=''
+  fi
+}
+
+cleanup_run() {
+  local rc=$?
+  trap - EXIT INT TERM HUP
+  if ((${#lane_pids[@]} > 0)); then
+    kill "${lane_pids[@]}" 2>/dev/null || true
+    lane_pids=()
+  fi
+  cleanup_lane_tmp
+  release_check_lock
+  exit "$rc"
 }
 
 check_lane() {
@@ -535,15 +612,26 @@ execute_check() {
   esac
 }
 
+execute_check_unlocked() {
+  if [[ -n ${check_lock_fd:-} ]]; then
+    (
+      exec {check_lock_fd}>&-
+      execute_check "$1"
+    )
+  else
+    execute_check "$1"
+  fi
+}
+
 run_one_check() {
   local cdir=$1 c=$2 key=$3 status_fd=${4:-1} log_file=${5:-}
   local t0 t1 elapsed_ms rc=0
   printf 'check-cache: RUN  %-14s (%s)\n' "$c" "${key:0:12}" >&"$status_fd"
   t0=$(date +%s%3N)
   if [[ -n $log_file ]]; then
-    execute_check "$c" >"$log_file" 2>&1 || rc=$?
+    execute_check_unlocked "$c" >"$log_file" 2>&1 || rc=$?
   else
-    execute_check "$c" || rc=$?
+    execute_check_unlocked "$c" || rc=$?
   fi
   t1=$(date +%s%3N)
   elapsed_ms=$((t1 - t0))
@@ -602,6 +690,7 @@ cmd_affected() {
 cmd_run() {
   local base=main all=0 no_cache=0 dry_run=0 explicit=''
   local parallel="${PLANRS_CHECK_PARALLEL:-1}"
+  local lock_timeout="${PLANRS_CHECK_LOCK_TIMEOUT:-}"
   while (($#)); do
     case $1 in
       --base)
@@ -616,6 +705,10 @@ cmd_run() {
       --no-cache) no_cache=1 ;;
       --serial) parallel=0 ;;
       --dry-run) dry_run=1 ;;
+      --lock-timeout)
+        lock_timeout=${2:?--lock-timeout needs seconds}
+        shift
+        ;;
       *)
         echo "check-cache: unknown option $1" >&2
         exit 2
@@ -684,6 +777,49 @@ cmd_run() {
     done
   fi
 
+  if ((dry_run)); then
+    for c in "${checks[@]}"; do
+      key=${key_of[$c]}
+      entry=""
+      [[ -n $cdir ]] && entry="$cdir/$c/$key.ok"
+      if ((no_cache == 0)) && [[ -n $entry && -f $entry ]]; then
+        hits=$((hits + 1))
+        touch "$entry" 2>/dev/null || true
+        printf 'check-cache: HIT  %-14s (%s)\n' "$c" "${key:0:12}"
+      else
+        printf 'check-cache: MISS %-14s (%s) [dry-run]\n' "$c" "${key:0:12}"
+        ran=$((ran + 1))
+      fi
+    done
+    printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
+    return 0
+  fi
+
+  if ((no_cache == 0)); then
+    local all_cached=1
+    for c in "${checks[@]}"; do
+      key=${key_of[$c]}
+      if [[ -z $cdir || ! -f "$cdir/$c/$key.ok" ]]; then
+        all_cached=0
+        break
+      fi
+    done
+    if ((all_cached)); then
+      for c in "${checks[@]}"; do
+        key=${key_of[$c]}
+        entry="$cdir/$c/$key.ok"
+        hits=$((hits + 1))
+        touch "$entry" 2>/dev/null || true
+        printf 'check-cache: HIT  %-14s (%s)\n' "$c" "${key:0:12}"
+      done
+      printf 'check-cache: ok (%d check(s): %d cached, 0 run)\n' "${#checks[@]}" "$hits"
+      return 0
+    fi
+  fi
+
+  trap cleanup_run EXIT INT TERM HUP
+  acquire_check_lock "$lock_timeout"
+
   local lane
   for c in "${checks[@]}"; do
     key=${key_of[$c]}
@@ -694,12 +830,6 @@ cmd_run() {
       hits=$((hits + 1))
       touch "$entry" 2>/dev/null || true
       printf 'check-cache: HIT  %-14s (%s)\n' "$c" "${key:0:12}"
-      continue
-    fi
-
-    if ((dry_run)); then
-      printf 'check-cache: MISS %-14s (%s) [dry-run]\n' "$c" "${key:0:12}"
-      ran=$((ran + 1))
       continue
     fi
 
@@ -723,14 +853,32 @@ cmd_run() {
     esac
   done
 
-  if ((dry_run)); then
-    printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
+  if ((${#misses[@]} == 0)); then
+    release_check_lock
+    trap - EXIT INT TERM HUP
+    printf 'check-cache: ok (%d check(s): %d cached, 0 run)\n' "${#checks[@]}" "$hits"
     return 0
   fi
 
-  if ((${#misses[@]} == 0)); then
-    printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
-    return 0
+  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]]; then
+    if ((needs_web_deps)); then
+      (
+        if [[ -n ${check_lock_fd:-} ]]; then
+          exec {check_lock_fd}>&-
+        fi
+        bash "$root/scripts/web-install.sh"
+      )
+      web_deps_ready=1
+    fi
+    if ((needs_wasm)); then
+      (
+        if [[ -n ${check_lock_fd:-} ]]; then
+          exec {check_lock_fd}>&-
+        fi
+        bash "$root/scripts/session-build.sh" wasm --if-stale
+      )
+      wasm_ready=1
+    fi
   fi
 
   local active_lanes=${#lane_order[@]}
@@ -740,31 +888,27 @@ cmd_run() {
       run_one_check "$cdir" "$c" "${key_of[$c]}"
       ran=$((ran + 1))
     done
+    release_check_lock
+    trap - EXIT INT TERM HUP
     printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
     return 0
   fi
-  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]]; then
-    if ((needs_web_deps)); then
-      bash "$root/scripts/web-install.sh"
-      web_deps_ready=1
-    fi
-    if ((needs_wasm)); then
-      bash "$root/scripts/session-build.sh" wasm --if-stale
-      wasm_ready=1
-    fi
-  fi
 
   lane_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-lanes.XXXXXX")
-  trap cleanup_lane_tmp EXIT
   exec 3>&1
 
-  local -a lane_names=() lane_pids=() lane_logs=()
+  local -a lane_names=() lane_logs=()
+  lane_pids=()
   spawn_lane() {
     local name=$1
     shift
     local log="$lane_tmp_dir/$name.err"
     (
       set -euo pipefail
+      if [[ -n ${check_lock_fd:-} ]]; then
+        exec {check_lock_fd}>&-
+        check_lock_fd=''
+      fi
       local item item_log
       for item in "$@"; do
         item_log="$lane_tmp_dir/${name}-${item}.log"
@@ -795,10 +939,11 @@ cmd_run() {
     fi
   done
 
+  lane_pids=()
   exec 3>&-
   cleanup_lane_tmp
-  lane_tmp_dir=''
-  trap - EXIT
+  release_check_lock
+  trap - EXIT INT TERM HUP
 
   if ((failed != 0)); then
     return "$failed"
