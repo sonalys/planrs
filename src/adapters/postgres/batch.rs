@@ -88,24 +88,49 @@ async fn load_batch_sources(
     }
 
     let mut sources = HashMap::with_capacity(rows.len());
+    let mut behind_restores: Vec<(Uuid, Vec<u8>, Vec<Vec<u8>>, Value, Option<UserId>)> = Vec::new();
     for row in rows {
         let id: Uuid = column(&row, "id")?;
         let snapshot: Vec<u8> = column(&row, "snapshot")?;
-        let state = if column(&row, "state_current")? {
-            snapshot
+        let properties = column::<Json<Value>>(&row, "properties")?.0;
+        let first_author = optional_user_id_from_row(&row, "author_id")?;
+        if column(&row, "state_current")? {
+            sources.insert(
+                DocumentId::from(id),
+                StoredBatchSource {
+                    state: snapshot,
+                    properties,
+                    first_author,
+                },
+            );
         } else {
-            CrdtDocument::restore(&snapshot, &tails.remove(&id).unwrap_or_default())
-                .map_err(RepositoryError::corrupt("Stored document is invalid"))?
-                .encode_state()
-        };
-        sources.insert(
-            DocumentId::from(id),
-            StoredBatchSource {
-                state,
-                properties: column::<Json<Value>>(&row, "properties")?.0,
-                first_author: optional_user_id_from_row(&row, "author_id")?,
-            },
-        );
+            let tail = tails.remove(&id).unwrap_or_default();
+            behind_restores.push((id, snapshot, tail, properties, first_author));
+        }
+    }
+    if !behind_restores.is_empty() {
+        let restored = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(behind_restores.len());
+            for (id, snapshot, tail, properties, first_author) in behind_restores {
+                let state = CrdtDocument::restore(&snapshot, &tail)
+                    .map_err(RepositoryError::corrupt("Stored document is invalid"))?
+                    .encode_state();
+                out.push((
+                    DocumentId::from(id),
+                    StoredBatchSource {
+                        state,
+                        properties,
+                        first_author,
+                    },
+                ));
+            }
+            Ok::<_, RepositoryError>(out)
+        })
+        .await
+        .map_err(RepositoryError::storage("Batch source restore task failed"))??;
+        for (id, source) in restored {
+            sources.insert(id, source);
+        }
     }
     Ok(sources)
 }

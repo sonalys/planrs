@@ -25,8 +25,9 @@ use uuid::Uuid;
 use super::{
     PostgresRepository, allow_long_statements, column, document_insert_error,
     rows::{
-        TailUpdate, client_owners_json, document_summary_from_row, every_minutes_from_row,
-        optional_user_id_from_row, stored_document, tail_update_from_row, user_id_from_row,
+        RawStoredDocument, TailUpdate, client_owners_json, document_summary_from_row,
+        every_minutes_from_row, optional_user_id_from_row, raw_stored_document,
+        restore_stored_document, tail_update_from_row, user_id_from_row,
     },
     search_debounce::{PendingChunksGuard, SearchChunkDebouncer},
 };
@@ -1872,6 +1873,17 @@ pub(super) const DEFAULT_HISTORY_ARCHIVE_INTERVAL: Duration = Duration::from_min
 
 const MAX_BLOB_SUMMARY_CACHE_ENTRIES: usize = 512;
 const BLOB_SUMMARY_CACHE_TTL: Duration = Duration::from_secs(30);
+const BLOCKING_RESTORE_MIN_BYTES: usize = 4096;
+
+fn run_cpu_in_place<R>(f: impl FnOnce() -> R) -> R {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
+}
 
 struct CachedBlobSummary {
     generation: i64,
@@ -2030,7 +2042,15 @@ impl DocumentStore for PgDocumentStore {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        stored_document(&row, id, tail, self.pages_by_id).map(Some)
+        let raw = raw_stored_document(&row, id, tail, self.pages_by_id)?;
+        let stored = if raw.snapshot.len() >= BLOCKING_RESTORE_MIN_BYTES || !raw.tail.is_empty() {
+            tokio::task::spawn_blocking(move || restore_stored_document(raw))
+                .await
+                .map_err(RepositoryError::storage("Document restore task failed"))??
+        } else {
+            restore_stored_document(raw)?
+        };
+        Ok(Some(stored))
     }
     #[tracing::instrument(
         skip_all,
@@ -2092,14 +2112,34 @@ impl DocumentStore for PgDocumentStore {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        let mut loaded = HashMap::with_capacity(rows.len());
+        let mut raws: Vec<RawStoredDocument> = Vec::with_capacity(rows.len());
+        let mut total_bytes: usize = 0;
+        let mut any_tail = false;
         for row in &rows {
             let id: Uuid = column(row, "id")?;
             let tail = tails.remove(&id).unwrap_or_default();
-            let id = DocumentId::from(id);
-            loaded.insert(id, stored_document(row, id, tail, self.pages_by_id));
+            if !tail.is_empty() {
+                any_tail = true;
+            }
+            let raw = raw_stored_document(row, DocumentId::from(id), tail, self.pages_by_id)?;
+            total_bytes = total_bytes.saturating_add(raw.snapshot.len());
+            raws.push(raw);
         }
-        Ok(loaded)
+        let restore_all = move |raws: Vec<RawStoredDocument>| {
+            let mut loaded = HashMap::with_capacity(raws.len());
+            for raw in raws {
+                let id = raw.id;
+                loaded.insert(id, restore_stored_document(raw));
+            }
+            loaded
+        };
+        if total_bytes >= BLOCKING_RESTORE_MIN_BYTES || raws.len() > 2 || any_tail {
+            tokio::task::spawn_blocking(move || restore_all(raws))
+                .await
+                .map_err(RepositoryError::storage("Document restore task failed"))
+        } else {
+            Ok(restore_all(raws))
+        }
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2383,20 +2423,25 @@ impl DocumentStore for PgDocumentStore {
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
         let mut event_id = stored_event_id;
-        let mut merged_tail = false;
+        let mut pending_updates: Vec<Vec<u8>> = Vec::new();
         for event in &events {
             event_id = column(event, "id")?;
             if let Some(update) = column::<Option<Vec<u8>>>(event, "update_data")? {
-                write
-                    .document
-                    .merge_stored_update(&update)
-                    .map_err(RepositoryError::corrupt(
-                        "Stored document update is invalid",
-                    ))?;
-                merged_tail = true;
+                pending_updates.push(update);
             }
         }
-        let state = write.document.encode_state();
+        let merged_tail = !pending_updates.is_empty();
+        let (state, merged_chunks) =
+            run_cpu_in_place(|| {
+                for update in &pending_updates {
+                    write.document.merge_stored_update(update).map_err(
+                        RepositoryError::corrupt("Stored document update is invalid"),
+                    )?;
+                }
+                let state = write.document.encode_state();
+                let chunks = merged_tail.then(|| write.document.extract_search_chunks());
+                Ok::<_, RepositoryError>((state, chunks))
+            })?;
         if event_id > stored_event_id && !prev_snapshot.is_empty() {
             let last_archived_at: Option<DateTime<Utc>> = sqlx::query_scalar(
                 "SELECT created_at FROM document_snapshot_histories \
@@ -2469,8 +2514,7 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         }
-        if merged_tail {
-            let chunks = write.document.extract_search_chunks();
+        if let Some(chunks) = merged_chunks {
             replace_search_chunks_in_tx(
                 &mut transaction,
                 write.id,
@@ -2563,13 +2607,6 @@ impl DocumentRepository for PostgresRepository {
         let Some(loaded) = self.load_document(source).await? else {
             return Ok(None);
         };
-        let mut cloned_doc = loaded.into_document();
-        let mentions = tagged_members(&cloned_doc);
-        let commenters = commented_members(&cloned_doc);
-        cloned_doc.clear_automation_traces();
-        let search_chunks = cloned_doc.extract_search_chunks();
-        let state = cloned_doc.encode_state();
-        let state = state.as_slice();
         let author_row = sqlx::query("SELECT author_id FROM documents WHERE id = $1")
             .bind(source.as_uuid())
             .fetch_optional(&self.pool)
@@ -2581,14 +2618,37 @@ impl DocumentRepository for PostgresRepository {
             .transpose()?
             .flatten();
 
-        let merged = clone_properties(&source_summary.properties, properties);
-        let doc_id_str = id.to_string();
-        let _ = cloned_doc.declare_from_row(
-            self.pages_by_id,
-            &doc_id_str,
-            merged.get("content_type").and_then(Value::as_str),
-        );
-        let cloned_triggers = projected_triggers(&cloned_doc, Some(&doc_id_str));
+        let source_props = source_summary.properties;
+        let override_props = properties.clone();
+        let pages_by_id = self.pages_by_id;
+        let (mentions, commenters, search_chunks, state, merged, cloned_triggers) =
+            tokio::task::spawn_blocking(move || {
+                let mut cloned_doc = loaded.into_document();
+                let mentions = tagged_members(&cloned_doc);
+                let commenters = commented_members(&cloned_doc);
+                cloned_doc.clear_automation_traces();
+                let search_chunks = cloned_doc.extract_search_chunks();
+                let state = cloned_doc.encode_state();
+                let merged = clone_properties(&source_props, &override_props);
+                let doc_id_str = id.to_string();
+                let _ = cloned_doc.declare_from_row(
+                    pages_by_id,
+                    &doc_id_str,
+                    merged.get("content_type").and_then(Value::as_str),
+                );
+                let cloned_triggers = projected_triggers(&cloned_doc, Some(&doc_id_str));
+                (
+                    mentions,
+                    commenters,
+                    search_chunks,
+                    state,
+                    merged,
+                    cloned_triggers,
+                )
+            })
+            .await
+            .map_err(RepositoryError::storage("Document clone task failed"))?;
+        let state = state.as_slice();
 
         let is_blob = merged.get("content_type").and_then(Value::as_str)
             == Some(crate::auth::BLOB_CONTENT_TYPE);

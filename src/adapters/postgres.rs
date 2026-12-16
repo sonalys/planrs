@@ -342,20 +342,28 @@ impl PostgresRepository {
             }
             let doc_ids: Vec<DocumentId> = ids.iter().copied().map(DocumentId::from).collect();
             let loaded = self.load_documents(&doc_ids).await?;
-            let mut batch_ids = Vec::with_capacity(doc_ids.len());
-            let mut chunk_doc_ids = Vec::new();
-            let mut chunk_keys = Vec::new();
-            let mut chunk_texts = Vec::new();
-            for id in doc_ids {
-                batch_ids.push(id.as_uuid());
-                if let Some(Ok(doc)) = loaded.get(&id) {
-                    for (chunk_key, chunk_text) in doc.document().extract_search_chunks() {
-                        chunk_doc_ids.push(id.as_uuid());
-                        chunk_keys.push(chunk_key);
-                        chunk_texts.push(chunk_text);
+            let (batch_ids, chunk_doc_ids, chunk_keys, chunk_texts) =
+                tokio::task::spawn_blocking(move || {
+                    let mut batch_ids = Vec::with_capacity(doc_ids.len());
+                    let mut chunk_doc_ids = Vec::new();
+                    let mut chunk_keys = Vec::new();
+                    let mut chunk_texts = Vec::new();
+                    for id in doc_ids {
+                        batch_ids.push(id.as_uuid());
+                        if let Some(Ok(doc)) = loaded.get(&id) {
+                            for (chunk_key, chunk_text) in doc.document().extract_search_chunks() {
+                                chunk_doc_ids.push(id.as_uuid());
+                                chunk_keys.push(chunk_key);
+                                chunk_texts.push(chunk_text);
+                            }
+                        }
                     }
-                }
-            }
+                    (batch_ids, chunk_doc_ids, chunk_keys, chunk_texts)
+                })
+                .await
+                .map_err(RepositoryError::storage(
+                    "Search backfill extraction task failed",
+                ))?;
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document search backfill",
             ))?;
@@ -449,18 +457,35 @@ impl PostgresRepository {
             }
             let doc_ids: Vec<DocumentId> = ids.iter().copied().map(DocumentId::from).collect();
             let loaded = self.load_documents(&doc_ids).await?;
+            let projections = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::with_capacity(doc_ids.len());
+                for id in doc_ids {
+                    let projection = loaded
+                        .get(&id)
+                        .and_then(|res| res.as_ref().ok())
+                        .map(|doc| {
+                            let doc_id_str = id.to_string();
+                            projected_triggers(doc.document(), Some(&doc_id_str))
+                        });
+                    out.push((id, projection));
+                }
+                out
+            })
+            .await
+            .map_err(RepositoryError::storage(
+                "Trigger backfill projection task failed",
+            ))?;
+            let batch_len = projections.len();
             let now = whole_milliseconds(chrono::Utc::now());
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document trigger backfill",
             ))?;
-            for &id in &doc_ids {
-                if let Some(Ok(doc)) = loaded.get(&id) {
-                    let doc_id_str = id.to_string();
-                    let projection = projected_triggers(doc.document(), Some(&doc_id_str));
-                    documents::sync_document_triggers(&mut transaction, id, &projection, now, true)
+            for (id, projection) in &projections {
+                if let Some(projection) = projection {
+                    documents::sync_document_triggers(&mut transaction, *id, projection, now, true)
                         .await?;
                 } else {
-                    documents::mark_triggers_indexed_in_tx(&mut transaction, id, now).await?;
+                    documents::mark_triggers_indexed_in_tx(&mut transaction, *id, now).await?;
                 }
             }
             transaction
@@ -469,7 +494,7 @@ impl PostgresRepository {
                 .map_err(RepositoryError::storage(
                     "Failed to commit document trigger backfill",
                 ))?;
-            indexed = indexed.saturating_add(u64::try_from(doc_ids.len()).unwrap_or(0));
+            indexed = indexed.saturating_add(u64::try_from(batch_len).unwrap_or(0));
         }
         Ok(indexed)
     }
