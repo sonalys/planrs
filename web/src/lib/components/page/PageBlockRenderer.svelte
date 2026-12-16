@@ -1,19 +1,22 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from "svelte";
-  import CommentsBlock from "@/lib/components/blocks/CommentsBlock.svelte";
-  import EmbedBlock from "@/lib/components/blocks/EmbedBlock.svelte";
-  import MathBlock from "@/lib/components/blocks/MathBlock.svelte";
-  import PollBlock from "@/lib/components/blocks/PollBlock.svelte";
-  import RecurringTasksBlock from "@/lib/components/blocks/RecurringTasksBlock.svelte";
-  import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
+  import type ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
-  import FileBlock from "@/lib/components/media/FileBlock.svelte";
-  import ImageBlock from "@/lib/components/media/ImageBlock.svelte";
-  import LinkBlock from "@/lib/components/media/LinkBlock.svelte";
   import {
     lazyLinkedTableView,
     lazyLocalTableView,
   } from "@/lib/components/table/lazyTables";
+  import {
+    lazyChecklistBlock,
+    lazyCommentsBlock,
+    lazyEmbedBlock,
+    lazyFileBlock,
+    lazyImageBlock,
+    lazyLinkBlock,
+    lazyMathBlock,
+    lazyPollBlock,
+    lazyRecurringTasksBlock,
+  } from "./lazyBlocks";
   import type LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
   import type LocalTableView from "@/lib/components/table/LocalTableView.svelte";
   import type TableBlock from "@/lib/components/table/TableBlock.svelte";
@@ -651,6 +654,7 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const ChecklistBlockComp = lazyChecklistBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
@@ -660,65 +664,69 @@
         {#if readOnlyView}
           {@render viewSourceBanner(section, viewTarget)}
         {/if}
-        <ChecklistBlock
-          items={checklistItemsFor(section.id)}
-          draft={checklistDraft?.sectionId === section.id
-            ? checklistDraft
-            : null}
-          supported={checklistSupported}
-          labelName={checklistLabelName}
-          dragKey={checklistDragKey}
-          drop={checklistDrop}
-          dropActive={!readOnlyView && checklistDragSection === section.id}
-          reorderable={!readOnlyView}
-          canWriteSource={() => !readOnlyView && pageCanWrite}
-          itemCanWrite={(item) => !readOnlyView && checklistItemCanWrite(item)}
-          onPasteEntries={(item, entries) =>
-            checklistPasteEntries(item, entries, section.id)}
-          onIndent={(item, direction) =>
-            checklistIndent(item, direction, section.id)}
-          {collaborationFor}
-          {remoteSelections}
-          {linkOptions}
-          currentUser={currentUserSummary}
-          users={userDirectory}
-          {groups}
-          {referenceValues}
-          {resolveReferenceValue}
-          {resolveReferencePropertyValue}
-          {openDocumentReference}
-          openUser={openUserProfile}
-          {loadReferenceTarget}
-          {onError}
-          onToggle={(item) => void toggleChecklist(item, section.id)}
-          onRemove={(item) => void removeChecklistItem(item, section.id)}
-          onCutSelection={(removed) =>
-            cutChecklistSelection(removed, section.id)}
-          onEnterItem={(item) => addChecklistItemAfter(item, section.id)}
-          onDraftEnter={(html) => handleChecklistDraftEnter(section.id, html)}
-          onDraftLabel={setChecklistDraftLabel}
-          onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}
-          onDraftIndent={checklistDraftIndent}
-          onDraftNavigate={(direction) =>
-            navigateChecklistDraft(direction, section.id)}
-          onBackspaceEmptyItem={(item) =>
-            backspaceEmptyChecklistEntry?.(section.id, item)}
-          onDraftBackspace={() =>
-            backspaceEmptyChecklistEntry?.(section.id, null)}
-          onReferencesChange={(item, ids) =>
-            updateRichTextReferences(`checklist:${item.targetId}`, ids)}
-          onFocusAdjacent={(item, direction, axis) =>
-            focusAdjacentChecklistEntry(item, direction, section.id, axis)}
-          onDragStart={(event, key) =>
-            beginChecklistDrag(event, key, section.id)}
-          onDragEnd={endChecklistDrag}
-          onSlotDragOver={(event, slotIndex) =>
-            dragOverChecklistSlot(event, section.id, slotIndex)}
-          onSlotDrop={(event, slotIndex) =>
-            dropChecklistSlot(event, section.id, slotIndex)}
-          onReorderKeydown={(event, key) =>
-            handleChecklistReorderKeydown(event, key, section.id)}
-        />
+        {#if ChecklistBlockComp}
+          <ChecklistBlockComp
+            items={checklistItemsFor(section.id)}
+            draft={checklistDraft?.sectionId === section.id
+              ? checklistDraft
+              : null}
+            supported={checklistSupported}
+            labelName={checklistLabelName}
+            dragKey={checklistDragKey}
+            drop={checklistDrop}
+            dropActive={!readOnlyView && checklistDragSection === section.id}
+            reorderable={!readOnlyView}
+            canWriteSource={() => !readOnlyView && pageCanWrite}
+            itemCanWrite={(item) => !readOnlyView && checklistItemCanWrite(item)}
+            onPasteEntries={(item, entries) =>
+              checklistPasteEntries(item, entries, section.id)}
+            onIndent={(item, direction) =>
+              checklistIndent(item, direction, section.id)}
+            {collaborationFor}
+            {remoteSelections}
+            {linkOptions}
+            currentUser={currentUserSummary}
+            users={userDirectory}
+            {groups}
+            {referenceValues}
+            {resolveReferenceValue}
+            {resolveReferencePropertyValue}
+            {openDocumentReference}
+            openUser={openUserProfile}
+            {loadReferenceTarget}
+            {onError}
+            onToggle={(item) => void toggleChecklist(item, section.id)}
+            onRemove={(item) => void removeChecklistItem(item, section.id)}
+            onCutSelection={(removed) =>
+              cutChecklistSelection(removed, section.id)}
+            onEnterItem={(item) => addChecklistItemAfter(item, section.id)}
+            onDraftEnter={(html) => handleChecklistDraftEnter(section.id, html)}
+            onDraftLabel={setChecklistDraftLabel}
+            onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}
+            onDraftIndent={checklistDraftIndent}
+            onDraftNavigate={(direction) =>
+              navigateChecklistDraft(direction, section.id)}
+            onBackspaceEmptyItem={(item) =>
+              backspaceEmptyChecklistEntry?.(section.id, item)}
+            onDraftBackspace={() =>
+              backspaceEmptyChecklistEntry?.(section.id, null)}
+            onReferencesChange={(item, ids) =>
+              updateRichTextReferences(`checklist:${item.targetId}`, ids)}
+            onFocusAdjacent={(item, direction, axis) =>
+              focusAdjacentChecklistEntry(item, direction, section.id, axis)}
+            onDragStart={(event, key) =>
+              beginChecklistDrag(event, key, section.id)}
+            onDragEnd={endChecklistDrag}
+            onSlotDragOver={(event, slotIndex) =>
+              dragOverChecklistSlot(event, section.id, slotIndex)}
+            onSlotDrop={(event, slotIndex) =>
+              dropChecklistSlot(event, section.id, slotIndex)}
+            onReorderKeydown={(event, key) =>
+              handleChecklistReorderKeydown(event, key, section.id)}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -898,6 +906,7 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const ImageBlockComp = lazyImageBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
@@ -914,22 +923,26 @@
         }}
         onkeydown={(event) => imageBlockKeydown(event, section.id)}
       >
-                <ImageBlock
-          image={section.image}
-          eager={index < 3}
-          canWrite={pageCanWrite && !pageReorderMode}
-          {networkOnline}
-          {blobUrl}
-          {readQueuedImage}
-          {readOfflineOwnedBlob}
-          {queuedImageStatus}
-          {watchBlobQueue}
-          {onBlobDownloaded}
-          {restoreMissingBlob}
-          onlayout={setImageLayout
-            ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
-            : undefined}
-        />
+        {#if ImageBlockComp}
+          <ImageBlockComp
+            image={section.image}
+            eager={index < 3}
+            canWrite={pageCanWrite && !pageReorderMode}
+            {networkOnline}
+            {blobUrl}
+            {readQueuedImage}
+            {readOfflineOwnedBlob}
+            {queuedImageStatus}
+            {watchBlobQueue}
+            {onBlobDownloaded}
+            {restoreMissingBlob}
+            onlayout={setImageLayout
+              ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
+              : undefined}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -960,32 +973,37 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const LinkBlockComp = lazyLinkBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <LinkBlock
-          link={section.link}
-          loading={linkPreviewPending?.(section.id) ?? false}
-          canWrite={pageCanWrite}
-          online={networkOnline}
-          {blobUrl}
-          onShowAsLink={showLinkBlockAsLink
-            ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
-            : undefined}
-          onLoadPreview={onLoadLinkPreview
-            ? () => onLoadLinkPreview(section.id)
-            : undefined}
-          onLayoutChange={setLinkBlockLayout
-            ? (layout) =>
-                setLinkBlockLayout(section.id, layout, linkBlockEditor)
-            : undefined}
-          onAlignChange={setLinkBlockAlign
-            ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
-            : undefined}
-        />
+        {#if LinkBlockComp}
+          <LinkBlockComp
+            link={section.link}
+            loading={linkPreviewPending?.(section.id) ?? false}
+            canWrite={pageCanWrite}
+            online={networkOnline}
+            {blobUrl}
+            onShowAsLink={showLinkBlockAsLink
+              ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
+              : undefined}
+            onLoadPreview={onLoadLinkPreview
+              ? () => onLoadLinkPreview(section.id)
+              : undefined}
+            onLayoutChange={setLinkBlockLayout
+              ? (layout) =>
+                  setLinkBlockLayout(section.id, layout, linkBlockEditor)
+              : undefined}
+            onAlignChange={setLinkBlockAlign
+              ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
+              : undefined}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
         {#if linkPreviewFailed && !section.link?.preview && !linkPreviewPending?.(section.id)}
           <p class="link-preview-feedback" role="status">
             Preview unavailable for this link.
@@ -1087,41 +1105,46 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const PollBlockComp = lazyPollBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <PollBlock
-          poll={section.poll}
-          options={pollOptionsFor?.(section.id) ?? []}
-          canWrite={pageCanWrite && !pageReorderMode}
-          {networkOnline}
-          currentUserId={currentUserSummary?.id ?? null}
-          users={userDirectory}
-          {linkOptions}
-          {referenceValues}
-          {loadReferenceTarget}
-          {openDocumentReference}
-          onVote={onPollVote
-            ? (optionId) => onPollVote(section.id, optionId)
-            : undefined}
-          onUpdatePoll={onUpdatePollConfig
-            ? (next) => onUpdatePollConfig(section.id, next)
-            : undefined}
-          onAddOption={onAddPollOption
-            ? (label) => onAddPollOption(section.id, label)
-            : undefined}
-          onRenameOption={onRenamePollOption
-            ? (optionId, label) =>
-                onRenamePollOption(section.id, optionId, label)
-            : undefined}
-          onRemoveOption={onRemovePollOption
-            ? (optionId) => onRemovePollOption(section.id, optionId)
-            : undefined}
-          onOpenUser={openUserProfile}
-        />
+        {#if PollBlockComp}
+          <PollBlockComp
+            poll={section.poll}
+            options={pollOptionsFor?.(section.id) ?? []}
+            canWrite={pageCanWrite && !pageReorderMode}
+            {networkOnline}
+            currentUserId={currentUserSummary?.id ?? null}
+            users={userDirectory}
+            {linkOptions}
+            {referenceValues}
+            {loadReferenceTarget}
+            {openDocumentReference}
+            onVote={onPollVote
+              ? (optionId) => onPollVote(section.id, optionId)
+              : undefined}
+            onUpdatePoll={onUpdatePollConfig
+              ? (next) => onUpdatePollConfig(section.id, next)
+              : undefined}
+            onAddOption={onAddPollOption
+              ? (label) => onAddPollOption(section.id, label)
+              : undefined}
+            onRenameOption={onRenamePollOption
+              ? (optionId, label) =>
+                  onRenamePollOption(section.id, optionId, label)
+              : undefined}
+            onRemoveOption={onRemovePollOption
+              ? (optionId) => onRemovePollOption(section.id, optionId)
+              : undefined}
+            onOpenUser={openUserProfile}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -1187,26 +1210,31 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const FileBlockComp = lazyFileBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <FileBlock
-          file={section.file}
-          eager={index < 3}
-          canWrite={pageCanWrite && !pageReorderMode}
-          {networkOnline}
-          {blobUrl}
-          {hasQueuedUpload}
-          {readQueuedImage}
-          {readOfflineOwnedBlob}
-          {queuedImageStatus}
-          {watchBlobQueue}
-          {onBlobDownloaded}
-          {restoreMissingBlob}
-        />
+        {#if FileBlockComp}
+          <FileBlockComp
+            file={section.file}
+            eager={index < 3}
+            canWrite={pageCanWrite && !pageReorderMode}
+            {networkOnline}
+            {blobUrl}
+            {hasQueuedUpload}
+            {readQueuedImage}
+            {readOfflineOwnedBlob}
+            {queuedImageStatus}
+            {watchBlobQueue}
+            {onBlobDownloaded}
+            {restoreMissingBlob}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -1236,19 +1264,24 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const MathBlockComp = lazyMathBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <MathBlock
-          math={section.math}
-          canWrite={pageCanWrite && !pageReorderMode}
-          onChange={onSetMathConfig
-            ? (next) => onSetMathConfig(section.id, next, linkBlockEditor)
-            : undefined}
-        />
+        {#if MathBlockComp}
+          <MathBlockComp
+            math={section.math}
+            canWrite={pageCanWrite && !pageReorderMode}
+            onChange={onSetMathConfig
+              ? (next) => onSetMathConfig(section.id, next, linkBlockEditor)
+              : undefined}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -1278,20 +1311,25 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const EmbedBlockComp = lazyEmbedBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <EmbedBlock
-          embed={section.embed}
-          canWrite={pageCanWrite && !pageReorderMode}
-          {networkOnline}
-          onChange={onSetEmbedConfig
-            ? (next) => onSetEmbedConfig(section.id, next, linkBlockEditor)
-            : undefined}
-        />
+        {#if EmbedBlockComp}
+          <EmbedBlockComp
+            embed={section.embed}
+            canWrite={pageCanWrite && !pageReorderMode}
+            {networkOnline}
+            onChange={onSetEmbedConfig
+              ? (next) => onSetEmbedConfig(section.id, next, linkBlockEditor)
+              : undefined}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -1321,62 +1359,67 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const CommentsBlockComp = lazyCommentsBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <CommentsBlock
-          commentsConfig={section.comments}
-          comments={commentsFor?.(section.id) ?? []}
-          focusedCommentId={focusedBlockId}
-          sectionFocused={focusedBlockId === section.id}
-          canWrite={pageCanWrite && !pageReorderMode}
-          currentUserId={currentUserSummary?.id ?? null}
-          currentUser={currentUserSummary}
-          users={userDirectory}
-          {groups}
-          {linkOptions}
-          {referenceValues}
-          {resolveReferenceValue}
-          {resolveReferencePropertyValue}
-          {openDocumentReference}
-          {loadReferenceTarget}
-          {onError}
-          onReferencesChange={(commentId, refs) =>
-            updateRichTextReferences(`comment:${commentId}`, refs)}
-          onAddComment={onAddComment
-            ? (body, replyTo) => onAddComment(section.id, body, replyTo)
-            : undefined}
-          onEditComment={onEditComment
-            ? (commentId, body) => onEditComment(section.id, commentId, body)
-            : undefined}
-          onToggleResolved={onToggleCommentResolved
-            ? (commentId) => onToggleCommentResolved(section.id, commentId)
-            : undefined}
-          onToggleLike={onToggleCommentLike
-            ? (commentId) => onToggleCommentLike(section.id, commentId)
-            : undefined}
-          onToggleDislike={onToggleCommentDislike
-            ? (commentId) => onToggleCommentDislike(section.id, commentId)
-            : undefined}
-          onToggleReaction={onToggleCommentReaction
-            ? (commentId, emoji) =>
-                onToggleCommentReaction(section.id, commentId, emoji)
-            : undefined}
-          onDeleteComment={onDeleteComment
-            ? (commentId) => onDeleteComment(section.id, commentId)
-            : undefined}
-          onUpdateConfig={onUpdateCommentsConfig
-            ? (next) => onUpdateCommentsConfig(section.id, next)
-            : undefined}
-          onOpenUser={openUserProfile}
-          onNavigate={leaveRecurringSection
-            ? (direction, axis) =>
-                leaveRecurringSection(section.id, direction, axis)
-            : undefined}
-        />
+        {#if CommentsBlockComp}
+          <CommentsBlockComp
+            commentsConfig={section.comments}
+            comments={commentsFor?.(section.id) ?? []}
+            focusedCommentId={focusedBlockId}
+            sectionFocused={focusedBlockId === section.id}
+            canWrite={pageCanWrite && !pageReorderMode}
+            currentUserId={currentUserSummary?.id ?? null}
+            currentUser={currentUserSummary}
+            users={userDirectory}
+            {groups}
+            {linkOptions}
+            {referenceValues}
+            {resolveReferenceValue}
+            {resolveReferencePropertyValue}
+            {openDocumentReference}
+            {loadReferenceTarget}
+            {onError}
+            onReferencesChange={(commentId, refs) =>
+              updateRichTextReferences(`comment:${commentId}`, refs)}
+            onAddComment={onAddComment
+              ? (body, replyTo) => onAddComment(section.id, body, replyTo)
+              : undefined}
+            onEditComment={onEditComment
+              ? (commentId, body) => onEditComment(section.id, commentId, body)
+              : undefined}
+            onToggleResolved={onToggleCommentResolved
+              ? (commentId) => onToggleCommentResolved(section.id, commentId)
+              : undefined}
+            onToggleLike={onToggleCommentLike
+              ? (commentId) => onToggleCommentLike(section.id, commentId)
+              : undefined}
+            onToggleDislike={onToggleCommentDislike
+              ? (commentId) => onToggleCommentDislike(section.id, commentId)
+              : undefined}
+            onToggleReaction={onToggleCommentReaction
+              ? (commentId, emoji) =>
+                  onToggleCommentReaction(section.id, commentId, emoji)
+              : undefined}
+            onDeleteComment={onDeleteComment
+              ? (commentId) => onDeleteComment(section.id, commentId)
+              : undefined}
+            onUpdateConfig={onUpdateCommentsConfig
+              ? (next) => onUpdateCommentsConfig(section.id, next)
+              : undefined}
+            onOpenUser={openUserProfile}
+            onNavigate={leaveRecurringSection
+              ? (direction, axis) =>
+                  leaveRecurringSection(section.id, direction, axis)
+              : undefined}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}
@@ -1406,42 +1449,47 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
+      {@const RecurringTasksBlockComp = lazyRecurringTasksBlock.get()}
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <RecurringTasksBlock
-          tasks={recurringTasksFor?.(section.id) ?? []}
-          canWrite={pageCanWrite && !pageReorderMode}
-          currentUserId={currentUserSummary?.id ?? null}
-          users={userDirectory}
-          writableUserIds={recurringWritableUserIds}
-          nextOccurrence={nextRecurringOccurrence}
-          previewSchedule={previewRecurringSchedule}
-          onAddTask={onAddRecurringTask
-            ? (input) => onAddRecurringTask(section.id, input)
-            : undefined}
-          onUpdateTask={onUpdateRecurringTask
-            ? (taskId, input) => onUpdateRecurringTask(section.id, taskId, input)
-            : undefined}
-          onRemoveTask={onRemoveRecurringTask
-            ? (taskId) => onRemoveRecurringTask(section.id, taskId)
-            : undefined}
-          onCompleteTask={onCompleteRecurringTask
-            ? (taskId) => onCompleteRecurringTask(section.id, taskId)
-            : undefined}
-          onUndoCompletion={onUndoRecurringCompletion
-            ? (taskId, completionId) =>
-                onUndoRecurringCompletion(section.id, taskId, completionId)
-            : undefined}
-          onOpenUser={openUserProfile}
-          onNavigate={leaveRecurringSection
-            ? (direction, axis) =>
-                leaveRecurringSection(section.id, direction, axis)
-            : undefined}
-        />
+        {#if RecurringTasksBlockComp}
+          <RecurringTasksBlockComp
+            tasks={recurringTasksFor?.(section.id) ?? []}
+            canWrite={pageCanWrite && !pageReorderMode}
+            currentUserId={currentUserSummary?.id ?? null}
+            users={userDirectory}
+            writableUserIds={recurringWritableUserIds}
+            nextOccurrence={nextRecurringOccurrence}
+            previewSchedule={previewRecurringSchedule}
+            onAddTask={onAddRecurringTask
+              ? (input) => onAddRecurringTask(section.id, input)
+              : undefined}
+            onUpdateTask={onUpdateRecurringTask
+              ? (taskId, input) => onUpdateRecurringTask(section.id, taskId, input)
+              : undefined}
+            onRemoveTask={onRemoveRecurringTask
+              ? (taskId) => onRemoveRecurringTask(section.id, taskId)
+              : undefined}
+            onCompleteTask={onCompleteRecurringTask
+              ? (taskId) => onCompleteRecurringTask(section.id, taskId)
+              : undefined}
+            onUndoCompletion={onUndoRecurringCompletion
+              ? (taskId, completionId) =>
+                  onUndoRecurringCompletion(section.id, taskId, completionId)
+              : undefined}
+            onOpenUser={openUserProfile}
+            onNavigate={leaveRecurringSection
+              ? (direction, axis) =>
+                  leaveRecurringSection(section.id, direction, axis)
+              : undefined}
+          />
+        {:else}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {/if}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, "failed")}

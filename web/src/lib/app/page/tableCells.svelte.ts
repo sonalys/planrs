@@ -1,4 +1,3 @@
-import { tableFeatures } from '@tanstack/svelte-table'
 import { tick } from 'svelte'
 import {
   CHECKLIST_CLIPBOARD_MIME,
@@ -92,7 +91,7 @@ export const tableCellSaves = new CellEditSaves()
 
 let tableCellPointerType: string | null = null
 
-export const tableFeatureSet = tableFeatures({})
+export const tableFeatureSet: Record<never, never> = {}
 
 export function tableRowLabel(
   rowRef: TableRowKey,
