@@ -133,6 +133,14 @@ class DocumentHub {
   private readonly localSectionEpoch = new Map<string, number>()
 
   private readonly projecting = new Map<string, { again: boolean }>()
+  private readonly coreIndexTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >()
+  private readonly coreIndexStates = new Map<
+    string,
+    { id: DocumentId; state: Uint8Array }
+  >()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
   private connecting = false
@@ -455,7 +463,47 @@ class DocumentHub {
     return this.replayController.discardUpdatesRequiring(id, message)
   }
 
+  private cancelCoreIndex(documentId: string, flush: boolean): void {
+    const timer = this.coreIndexTimers.get(documentId)
+    if (timer) {
+      clearTimeout(timer)
+      this.coreIndexTimers.delete(documentId)
+    }
+    const pending = this.coreIndexStates.get(documentId)
+    this.coreIndexStates.delete(documentId)
+    if (flush && pending) {
+      void applyWorkspaceCoreUpdate(pending.id, pending.state, true)
+    }
+  }
+
+  private scheduleCoreIndex(
+    documentId: string,
+    state: Uint8Array,
+    fullState: boolean,
+  ): void {
+    const id = tryDocumentId(documentId)
+    if (!id) return
+    const existing = this.coreIndexTimers.get(documentId)
+    if (existing) clearTimeout(existing)
+    if (!fullState) {
+      this.coreIndexTimers.delete(documentId)
+      this.coreIndexStates.delete(documentId)
+      void applyWorkspaceCoreUpdate(id, state, false)
+      return
+    }
+    this.coreIndexStates.set(documentId, { id, state })
+    const timer = setTimeout(() => {
+      this.coreIndexTimers.delete(documentId)
+      const pending = this.coreIndexStates.get(documentId)
+      this.coreIndexStates.delete(documentId)
+      if (!pending) return
+      void applyWorkspaceCoreUpdate(pending.id, pending.state, true)
+    }, 350)
+    this.coreIndexTimers.set(documentId, timer)
+  }
+
   private dropReplica(documentId: string): void {
+    this.cancelCoreIndex(documentId, true)
     this.replica.delete(documentId)
     this.replayController.dropDocumentState(documentId)
   }
@@ -481,8 +529,6 @@ class DocumentHub {
   ): void {
     const replica = this.replica.get(documentId)
     if (replica) Y.applyUpdate(replica, update, 'hub')
-    const id = tryDocumentId(documentId)
-    if (id) void applyWorkspaceCoreUpdate(id, update)
 
     for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
@@ -493,6 +539,9 @@ class DocumentHub {
     }
 
     if (replica && this.hasLiveReplica(documentId)) {
+      void cached.then((state) => {
+        if (state) this.scheduleCoreIndex(documentId, state, true)
+      })
       this.projectSections(documentId)
       return
     }
@@ -500,6 +549,7 @@ class DocumentHub {
     this.localSectionEpoch.set(documentId, epoch)
     void cached.then((state) => {
       if (!state) return
+      this.scheduleCoreIndex(documentId, state, true)
       if (
         !this.replica.has(documentId) &&
         this.groups.ofDocument(documentId).size > 0
@@ -1024,11 +1074,14 @@ class DocumentHub {
       inConfirmed,
     )
     this.applyReplica(documentId, update)
-    const replica = this.replica.get(documentId)
-    const coreUpdate =
-      existingReplica || !replica ? update : Y.encodeStateAsUpdate(replica)
-    const id = tryDocumentId(documentId)
-    if (id) void applyWorkspaceCoreUpdate(id, coreUpdate)
+    if (!isState) {
+      const replica = this.replica.get(documentId)
+      if (replica) {
+        this.scheduleCoreIndex(documentId, Y.encodeStateAsUpdate(replica), true)
+      } else {
+        this.scheduleCoreIndex(documentId, update, false)
+      }
+    }
     for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind === 'sections') continue
@@ -1164,8 +1217,7 @@ class DocumentHub {
   private resetViews(documentId: string, document: Y.Doc): void {
     const state = Y.encodeStateAsUpdate(document)
     this.replica.set(documentId, document)
-    const id = tryDocumentId(documentId)
-    if (id) void applyWorkspaceCoreUpdate(id, state)
+    this.scheduleCoreIndex(documentId, state, true)
     for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId === documentId) group.emitted.clear()
     }
@@ -1179,6 +1231,7 @@ class DocumentHub {
   }
 
   private dropDocument(documentId: string): void {
+    this.cancelCoreIndex(documentId, false)
     for (const group of [...this.groups.ofDocument(documentId)]) {
       this.groups.delete(group.key)
       for (const socket of group.sockets) socket.hubFatal()

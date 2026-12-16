@@ -272,7 +272,25 @@ export function withLock<T>(id: string, action: () => Promise<T>): Promise<T> {
 }
 
 const LAST_UPDATE_KEY_AT = 'planrs:lastUpdateKeyAt'
+const KEY_PERSIST_INTERVAL_MS = 1_000
 let lastKeyAt: number | null = null
+let persistedKeyAt = 0
+let keyPersistQueued = false
+
+function flushPersistedKeyAt(): void {
+  keyPersistQueued = false
+  if (lastKeyAt === null || lastKeyAt <= persistedKeyAt) return
+  if (areDeviceWritesStopped()) return
+  persistedKeyAt = lastKeyAt
+  try {
+    localStorage.setItem(LAST_UPDATE_KEY_AT, String(persistedKeyAt))
+  } catch {}
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushPersistedKeyAt)
+  window.addEventListener('beforeunload', flushPersistedKeyAt)
+}
 
 function previousKeyAt(): number {
   if (lastKeyAt !== null) return lastKeyAt
@@ -282,19 +300,25 @@ function previousKeyAt(): number {
   } catch {
     stored = 0
   }
-  lastKeyAt = Number.isFinite(stored) ? stored : 0
-  return lastKeyAt
+  const normalized = Number.isFinite(stored) ? stored : 0
+  lastKeyAt = normalized
+  persistedKeyAt = normalized
+  return normalized
 }
 
 export function newUpdateKey(): string {
   keySequence += 1
-  const at = Math.max(Date.now(), previousKeyAt() + 1)
+  const now = Date.now()
+  const at = Math.max(now, previousKeyAt() + 1)
   lastKeyAt = at
-  try {
-    if (!areDeviceWritesStopped()) {
-      localStorage.setItem(LAST_UPDATE_KEY_AT, String(at))
-    }
-  } catch {}
+  if (
+    !keyPersistQueued &&
+    !areDeviceWritesStopped() &&
+    (at > now || at - persistedKeyAt >= KEY_PERSIST_INTERVAL_MS)
+  ) {
+    keyPersistQueued = true
+    queueMicrotask(flushPersistedKeyAt)
+  }
   const stamp = at.toString().padStart(13, '0')
   const sequence = String(keySequence).padStart(6, '0')
   const random = Math.random().toString(36).slice(2, 8)

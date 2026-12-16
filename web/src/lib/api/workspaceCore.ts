@@ -63,6 +63,7 @@ import type {
 } from '@/lib/models/types'
 import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import type { UpdateAppearancePayload } from './themes'
+import { mergeDocumentStateForIndex } from './offlineDocumentStore'
 import { WorkspaceCore, initWasm } from './wasm'
 
 interface LocalDocument {
@@ -309,9 +310,13 @@ async function executeWorkspaceCore<T>(
 export async function applyWorkspaceCoreUpdate(
   documentId: DocumentId,
   update: Uint8Array,
+  fullState = false,
 ): Promise<void> {
   const core = await loadCore()
-  core.applyUpdate(documentId, update)
+  const state = fullState
+    ? update
+    : await mergeDocumentStateForIndex(documentId, update)
+  core.indexDocumentState(documentId, state, true)
   schedulePersist(core)
 }
 
