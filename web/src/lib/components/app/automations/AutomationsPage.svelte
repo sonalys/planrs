@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/automations.css";
   import { onMount } from "svelte";
   import type { ExpressionLabels } from "@/lib/api/wasm";
   import type { PageAutomation } from "@/lib/app/automations/automations.svelte";

@@ -6,6 +6,8 @@
 </script>
 
 <script lang="ts">
+  import "@/styles/map-block.css";
+  import "@/styles/canvas.css";
   import { tick, type Component } from "svelte";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";

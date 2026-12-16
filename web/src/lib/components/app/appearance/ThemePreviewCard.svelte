@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/appearance.css";
   import {
     type ThemePreview,
     type ThemePreviewSwatches,

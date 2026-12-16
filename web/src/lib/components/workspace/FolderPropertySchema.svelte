@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/folder-view.css";
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import ListValueEditor from '@/lib/components/properties/ListValueEditor.svelte'

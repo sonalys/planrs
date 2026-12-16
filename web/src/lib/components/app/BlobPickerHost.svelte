@@ -14,8 +14,12 @@
     setBlobPickerQuery,
     uploadNewFromPicker,
   } from "@/lib/app/page/blobPicker.svelte";
-  import BlobPickerDialog from "@/lib/components/media/BlobPickerDialog.svelte";
   import type { DocumentId } from "@/lib/models/ids";
+  import { createLazyComponent } from "@/lib/utils/lazyComponent.svelte";
+
+  const lazyBlobPickerDialog = createLazyComponent(
+    () => import("@/lib/components/media/BlobPickerDialog.svelte"),
+  );
 
   async function readLocalPreview(
     id: DocumentId,
@@ -43,27 +47,30 @@
 </script>
 
 {#if blobPickerState.open}
-  <BlobPickerDialog
-    mode={blobPickerState.open.mode}
-    items={blobPickerState.items}
-    query={blobPickerState.query}
-    loading={blobPickerState.loading}
-    loadingMore={blobPickerState.loadingMore}
-    hasMore={blobPickerState.nextCursor !== null}
-    offlineMode={blobPickerState.offlineMode}
-    error={blobPickerState.error}
-    uploadError={blobPickerState.uploadError}
-    onDismissUploadError={clearBlobPickerUploadError}
-    {blobUrl}
-    {readLocalPreview}
-    onQueryChange={setBlobPickerQuery}
-    onLoadMore={loadMoreBlobs}
-    onRetry={refreshBlobPicker}
-    onSelect={(item, dims) => {
-      const full = blobPickerState.items.find((entry) => entry.id === item.id);
-      if (full) void selectExistingBlob(full, dims);
-    }}
-    onUploadFiles={uploadNewFromPicker}
-    onClose={closeBlobPicker}
-  />
+  {@const BlobPickerDialog = lazyBlobPickerDialog.get()}
+  {#if BlobPickerDialog}
+    <BlobPickerDialog
+      mode={blobPickerState.open.mode}
+      items={blobPickerState.items}
+      query={blobPickerState.query}
+      loading={blobPickerState.loading}
+      loadingMore={blobPickerState.loadingMore}
+      hasMore={blobPickerState.nextCursor !== null}
+      offlineMode={blobPickerState.offlineMode}
+      error={blobPickerState.error}
+      uploadError={blobPickerState.uploadError}
+      onDismissUploadError={clearBlobPickerUploadError}
+      {blobUrl}
+      {readLocalPreview}
+      onQueryChange={setBlobPickerQuery}
+      onLoadMore={loadMoreBlobs}
+      onRetry={refreshBlobPicker}
+      onSelect={(item, dims) => {
+        const full = blobPickerState.items.find((entry) => entry.id === item.id);
+        if (full) void selectExistingBlob(full, dims);
+      }}
+      onUploadFiles={uploadNewFromPicker}
+      onClose={closeBlobPicker}
+    />
+  {/if}
 {/if}

@@ -1,5 +1,4 @@
-import { Extension, getSchema } from '@tiptap/core'
-import { generateJSON } from '@tiptap/html'
+import { Extension, type Extensions } from '@tiptap/core'
 import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
 import {
   type EditorState,
@@ -32,7 +31,11 @@ import {
 import { mapRoot, richTextRoot } from '@/lib/collab/pageBody'
 import { registerSelectionBlockSerializer } from '@/lib/collab/selectionReport'
 import { isDocumentId, isUserId } from '@/lib/models/ids'
-import { editorSchemaExtensions } from './editorSchema'
+import {
+  cachedEditorSchema,
+  editorSchemaExtensions,
+  parseHtmlWithSchema,
+} from './editorSchema'
 import { isRichTextEmpty, normalizeRichText } from './richText'
 import {
   BREAK_NODE,
@@ -57,8 +60,16 @@ export interface CollaborationConfig {
   fragment?: Y.XmlElement | null
 }
 
+const cachedCollabExtensions = new Map<string, Extensions>()
+
 function collaborationSchemaExtensions(flow = false, heading = flow) {
-  return editorSchemaExtensions({ flow, heading })
+  const key = `${flow ? 1 : 0}:${heading ? 1 : 0}`
+  let extensions = cachedCollabExtensions.get(key)
+  if (!extensions) {
+    extensions = editorSchemaExtensions({ flow, heading })
+    cachedCollabExtensions.set(key, extensions)
+  }
+  return extensions
 }
 
 export function flowContentExtensions() {
@@ -185,21 +196,21 @@ export async function seedCollaborationFragment(
     meta.set(flag, true)
     return
   }
-  const initial = typeof content === 'function' ? content() : content
-  if (
-    !flow &&
-    typeof initial === 'string' &&
-    isRichTextEmpty(initial) &&
-    !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(initial)
-  ) {
-    meta.set(flag, true)
-    return
+  if (!flow) {
+    const initial = typeof content === 'function' ? content() : content
+    if (
+      typeof initial === 'string' &&
+      isRichTextEmpty(initial) &&
+      !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(initial)
+    ) {
+      meta.set(flag, true)
+      return
+    }
   }
   const token = `${config.doc.clientID}:${Math.random().toString(36).slice(2)}`
   meta.set(flag, token)
   if (meta.get(flag) !== token) return
-  const extensions = collaborationSchemaExtensions(flow)
-  const seedSchema = editorSchema ?? getSchema(extensions)
+  const seedSchema = editorSchema ?? cachedEditorSchema(flow)
   await new Promise((resolve) => setTimeout(resolve, 350))
   if (meta.get(flag) !== token) return
   if (hasContent()) {
@@ -211,7 +222,10 @@ export async function seedCollaborationFragment(
     const resolved = typeof content === 'function' ? content() : content
     const json =
       typeof resolved === 'string'
-        ? generateJSON(normalizeRichText(resolved), extensions)
+        ? (parseHtmlWithSchema(
+            normalizeRichText(resolved),
+            seedSchema,
+          ).toJSON() as Record<string, unknown>)
         : resolved
     config.doc.transact(() => {
       prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)

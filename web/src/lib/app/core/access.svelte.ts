@@ -135,6 +135,7 @@ function sameAccessRelations(
   right: readonly AccessRelation[],
 ): boolean {
   if (left.length !== right.length) return false
+  let positionalEqual = true
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index]
     const b = right[index]
@@ -146,10 +147,24 @@ function sameAccessRelations(
       a.object_id !== b.object_id ||
       a.relation !== b.relation
     ) {
-      return false
+      positionalEqual = false
+      break
     }
   }
-  return true
+  if (positionalEqual) return true
+  const counts = new Map<string, number>()
+  for (const entry of left) {
+    const key = `${entry.subject_id}|${entry.object_type}|${entry.object_id}|${entry.relation}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  for (const entry of right) {
+    const key = `${entry.subject_id}|${entry.object_type}|${entry.object_id}|${entry.relation}`
+    const remaining = counts.get(key)
+    if (!remaining) return false
+    if (remaining === 1) counts.delete(key)
+    else counts.set(key, remaining - 1)
+  }
+  return counts.size === 0
 }
 
 function sameStringList(

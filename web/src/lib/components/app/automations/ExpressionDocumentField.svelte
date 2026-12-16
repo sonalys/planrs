@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/automations.css";
   import { onDestroy, tick, untrack } from "svelte";
   import {
     type ExpressionContext,

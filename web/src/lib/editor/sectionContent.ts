@@ -1,5 +1,4 @@
 import type { JSONContent } from '@tiptap/core'
-import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 import type { PageSectionEntry, SectionContent } from '@/lib/models/types'
 import { headingLevel as storedHeadingLevel } from './formatConstraints'
@@ -47,14 +46,67 @@ function plainText(node: Y.XmlElement | Y.XmlText | Y.XmlHook): string {
   return ''
 }
 
+const HASHED_MARK_NAME = /(.*)(--[a-zA-Z0-9+/=]{8})$/
+
+function yAttrToMarkName(attrName: string): string {
+  return HASHED_MARK_NAME.exec(attrName)?.[1] ?? attrName
+}
+
+function serializeXmlItem(
+  item: Y.XmlElement | Y.XmlText | Y.XmlHook,
+): JSONContent | JSONContent[] | null {
+  if (item instanceof Y.XmlText) {
+    const delta = item.toDelta() as Array<{
+      insert?: unknown
+      attributes?: Record<string, Record<string, unknown>>
+    }>
+    const nodes: JSONContent[] = []
+    for (const part of delta) {
+      if (typeof part.insert !== 'string') continue
+      const node: JSONContent = { type: 'text', text: part.insert }
+      if (part.attributes) {
+        node.marks = Object.keys(part.attributes).map((rawType) => {
+          const attrs = part.attributes?.[rawType]
+          const mark: { type: string; attrs?: Record<string, unknown> } = {
+            type: yAttrToMarkName(rawType),
+          }
+          if (attrs && Object.keys(attrs).length > 0) mark.attrs = attrs
+          return mark
+        })
+      }
+      nodes.push(node)
+    }
+    return nodes
+  }
+  if (item instanceof Y.XmlElement) {
+    const node: JSONContent = { type: item.nodeName }
+    const attrs = item.getAttributes()
+    if (Object.keys(attrs).length > 0) node.attrs = attrs
+    const children = item.toArray()
+    if (children.length > 0) {
+      const content: JSONContent[] = []
+      for (const child of children) {
+        const serialized = serializeXmlItem(child)
+        if (Array.isArray(serialized)) content.push(...serialized)
+        else if (serialized) content.push(serialized)
+      }
+      if (content.length > 0) node.content = content
+    }
+    return node
+  }
+  return null
+}
+
 function textDocument(section: Y.XmlElement): JSONContent {
-  let content: JSONContent[] = []
+  const content: JSONContent[] = []
   try {
-    content = yXmlFragmentToProsemirrorJSON(
-      section,
-    ).content.flat() as JSONContent[]
+    for (const item of section.toArray()) {
+      const serialized = serializeXmlItem(item)
+      if (Array.isArray(serialized)) content.push(...serialized)
+      else if (serialized) content.push(serialized)
+    }
   } catch {
-    content = []
+    content.length = 0
   }
   return {
     type: 'doc',

@@ -15,7 +15,9 @@
     const proxy = proxyElement;
     const spacer = spacerElement;
     if (!main || !proxy || !spacer) return;
-    const binding = bindMainScrollbarProxy(main, proxy, spacer);
+    const binding = bindMainScrollbarProxy(main, proxy, spacer, {
+      deferInitialSync: true,
+    });
     return () => {
       binding.destroy();
     };

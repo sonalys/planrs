@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/canvas.css";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import CanvasChecklistEmbed from "./CanvasChecklistEmbed.svelte";
   import CanvasImageEmbed from "./CanvasImageEmbed.svelte";

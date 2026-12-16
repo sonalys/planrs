@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from "svelte";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type * as Y from "yjs";
   import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { PAGE_BODY_ROOT } from "@/lib/collab/pageBody";
@@ -100,6 +100,7 @@
   import type { Draft } from "@/lib/utils/draft.svelte";
   import PageArrangeTextBlock from "./PageArrangeTextBlock.svelte";
   import PageBlockRenderer from "./PageBlockRenderer.svelte";
+  import { preloadPageBlockTypes } from "./lazyBlocks";
 
   type PageSectionKey = string;
   type HeadingLevel = 1 | 2 | 3;
@@ -835,6 +836,14 @@
   }
 
   const pageFlowInputs = $derived(pageSections.map(sectionFlowInput));
+  const initialFlowEditorPromise = Promise.all([
+    loadRichTextEditor(),
+    preloadPageBlockTypes(untrack(() => pageSections)),
+  ]).then(([editor]) => editor);
+
+  $effect.pre(() => {
+    void preloadPageBlockTypes(pageSections);
+  });
 
   const sectionIndex = (id: string): number =>
     pageSections.findIndex((section) => section.id === id);
@@ -1205,7 +1214,7 @@
     aria-label="Page text"
   >
     <div class="page-block-content">
-      {#await loadRichTextEditor()}
+      {#await initialFlowEditorPromise}
         <div class="rich-text-loading skeleton" aria-hidden="true"></div>
       {:then RichTextEditor}
         {@const collaboration = pageBodyCollaboration}

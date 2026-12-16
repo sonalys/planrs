@@ -192,8 +192,11 @@ export function createImageLoader(
   }
 
   function failed(): void {
+    const hadFocus =
+      callbacks.getView().state === 'shown' && callbacks.hasFocus()
     callbacks.setView({ state: 'failed' })
     retryLater()
+    if (hadFocus) void callbacks.restoreFocus()
   }
 
   function unreachable(): void {

@@ -61,8 +61,14 @@ import type {
   UserViewPreference,
   ViewMode,
 } from '@/lib/models/types'
+import { STRUCTURAL_PROPERTY_KEYS } from '@/lib/models/page/properties'
 import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
+import { sameValue } from '@/lib/utils/equality'
 import type { UpdateAppearancePayload } from './themes'
+import {
+  mergeDocumentStateForIndex,
+  readLiveDocumentPropertiesJson,
+} from './offlineDocumentStore'
 import { WorkspaceCore, initWasm } from './wasm'
 
 interface LocalDocument {
@@ -120,12 +126,21 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null
 let seededSignature = ''
 let seedPromise: Promise<void> | null = null
 let searchListenerInstalled = false
+const lastIndexedPropertiesJson = new Map<string, string>()
+
+const BLOB_ROW_KEYS = new Set([
+  'blob_size',
+  'blob_mime',
+  'blob_sha256',
+  'blob_name',
+])
 
 function resetWorkspaceCore(): void {
   if (persistTimer) clearTimeout(persistTimer)
   persistTimer = null
   corePromise = null
   seededSignature = ''
+  lastIndexedPropertiesJson.clear()
 }
 
 async function loadCore(): Promise<WorkspaceCore> {
@@ -168,7 +183,7 @@ function schedulePersist(core: WorkspaceCore): void {
     persistTimer = null
     const snapshot = core.snapshot()
     if (snapshot.length > 0) {
-      void writeWorkspaceCoreSnapshot(snapshot)
+      void writeWorkspaceCoreSnapshot(snapshot).catch(() => undefined)
     }
   }, 250)
 }
@@ -306,12 +321,71 @@ async function executeWorkspaceCore<T>(
   return result
 }
 
+function syncLivePropertiesToCore(
+  core: WorkspaceCore,
+  documentId: DocumentId,
+): void {
+  const propsJson = readLiveDocumentPropertiesJson(documentId)
+  if (propsJson === null) return
+  if (lastIndexedPropertiesJson.get(documentId) === propsJson) return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(propsJson)
+  } catch {
+    return
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+  const lookup = JSON.parse(
+    core.execute(
+      'query DocumentProperties($id: String!) { document(id: $id) { properties } }',
+      JSON.stringify({ id: documentId }),
+    ),
+  ) as WorkspaceCoreResult<{ document: { properties: string } | null }>
+  const rawExisting = lookup.data?.document?.properties
+  if (!rawExisting) {
+    lastIndexedPropertiesJson.set(documentId, propsJson)
+    return
+  }
+  let existingProps: Record<string, unknown> = {}
+  try {
+    const decoded = JSON.parse(rawExisting) as unknown
+    if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+      existingProps = decoded as Record<string, unknown>
+    }
+  } catch {}
+  const isBlob = existingProps.content_type === 'blob'
+  const merged: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(existingProps)) {
+    if (STRUCTURAL_PROPERTY_KEYS.has(key) || (isBlob && BLOB_ROW_KEYS.has(key))) {
+      merged[key] = value
+    }
+  }
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!STRUCTURAL_PROPERTY_KEYS.has(key)) {
+      merged[key] = value
+    }
+  }
+  lastIndexedPropertiesJson.set(documentId, propsJson)
+  if (sameValue(existingProps, merged)) return
+  core.execute(
+    `mutation UpdateDocumentProperties($id: String!, $propertiesJson: String!) {
+      updateDocumentProperties(id: $id, propertiesJson: $propertiesJson) { id }
+    }`,
+    JSON.stringify({ id: documentId, propertiesJson: JSON.stringify(merged) }),
+  )
+}
+
 export async function applyWorkspaceCoreUpdate(
   documentId: DocumentId,
   update: Uint8Array,
+  fullState = false,
 ): Promise<void> {
   const core = await loadCore()
-  core.applyUpdate(documentId, update)
+  const state = fullState
+    ? update
+    : await mergeDocumentStateForIndex(documentId, update)
+  syncLivePropertiesToCore(core, documentId)
+  core.indexDocumentState(documentId, state, true)
   schedulePersist(core)
 }
 
@@ -1255,6 +1329,7 @@ export async function workspaceCoreUpdateDocumentProperties(
   throwIfErrors(result)
   const doc = result.data?.updateDocumentProperties
   if (!doc) throw new Error('The workspace core returned no updated document.')
+  lastIndexedPropertiesJson.delete(id)
   return fromLocalDocument(doc)
 }
 

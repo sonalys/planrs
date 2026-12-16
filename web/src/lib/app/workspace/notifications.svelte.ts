@@ -35,7 +35,7 @@ import {
 import { cacheRoute, notificationsRouteHash } from '@/lib/navigation/router'
 import { canReadReference } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { workspace } from '@/lib/app/core/connection.svelte'
+import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import {
   openDocumentReference,
@@ -83,6 +83,21 @@ export const notificationsState = new NotificationsState()
 
 let scannerTimer: ReturnType<typeof setInterval> | null = null
 let scanning = false
+const recurringPresenceCache = new Map<
+  string,
+  { state: Uint8Array; hasRecurring: boolean }
+>()
+
+async function yieldToMain(): Promise<void> {
+  const scheduler = (
+    globalThis as { scheduler?: { yield?: () => Promise<void> } }
+  ).scheduler
+  if (scheduler && typeof scheduler.yield === 'function') {
+    await scheduler.yield()
+    return
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+}
 
 function makeOfflineId(prefix: string): string {
   const suffix =
@@ -153,6 +168,7 @@ export function isUnreadNotification(notification: UserNotification): boolean {
 
 export function clearNotificationsState(): void {
   stopOfflineNotificationScanner()
+  recurringPresenceCache.clear()
   notificationsState.pageOpen = false
   notificationsState.popoverOpen = false
   notificationsState.serverItems = []
@@ -229,7 +245,7 @@ export async function loadNotifications(): Promise<void> {
     notificationsState.loading = false
     syncPendingFlag()
   }
-  void scanOfflineDueRecurringTasks()
+  if (!connectionState.connectionOnline) void scanOfflineDueRecurringTasks()
 }
 
 export async function loadMoreNotifications(): Promise<void> {
@@ -329,7 +345,7 @@ export function toggleNotificationsPopover(): void {
   if (next && authState.session) {
     if (!notificationsState.loaded) {
       void loadNotifications()
-    } else {
+    } else if (!connectionState.connectionOnline) {
       void scanOfflineDueRecurringTasks()
     }
   }
@@ -462,10 +478,10 @@ export function collectDueRecurringNotificationsFromSnapshot(
   if (!Array.isArray(blocks) || !inside) return []
   const out: UserNotification[] = []
   for (const block of blocks) {
-    if (!block || block.type !== 'recurring') continue
+    if (block?.type !== 'recurring') continue
     const children: readonly CoreBlock[] = inside[block.id] ?? []
     for (const child of children) {
-      if (!child || child.type !== 'recurring_task') continue
+      if (child?.type !== 'recurring_task') continue
       const completions = inside[child.id] ?? []
       const task = normalizeRecurringTask(child, completions)
       if (!task) continue
@@ -520,6 +536,7 @@ export function collectDueRecurringNotificationsFromSnapshot(
 export async function scanOfflineDueRecurringTasks(
   nowMs = Date.now(),
 ): Promise<void> {
+  if (connectionState.connectionOnline) return
   const currentUserId = authState.session?.user_id ?? null
   if (!currentUserId || scanning) return
   scanning = true
@@ -540,7 +557,10 @@ export async function scanOfflineDueRecurringTasks(
     }
     const cachedIds = await listCachedDocumentIds().catch(() => [])
     let scannedCount = 0
+    let sliceStart =
+      typeof performance !== 'undefined' ? performance.now() : Date.now()
     for (const rawId of cachedIds) {
+      if (connectionState.connectionOnline) break
       if (scannedCount >= MAX_OFFLINE_SCAN_DOCS) break
       if (scannedIds.has(rawId)) continue
       const docId = tryDocumentId(rawId)
@@ -550,16 +570,41 @@ export async function scanOfflineDueRecurringTasks(
       try {
         const state = await readCachedState(rawId)
         if (!state) continue
+        const cachedPresence = recurringPresenceCache.get(rawId)
+        if (
+          cachedPresence &&
+          cachedPresence.state === state &&
+          !cachedPresence.hasRecurring
+        ) {
+          continue
+        }
         const snapshot = await snapshotFromState(state, rawId)
         if (!snapshot) continue
-        found.push(
-          ...collectDueRecurringNotificationsFromSnapshot(
-            rawId,
-            snapshot,
-            currentUserId,
-            nowMs,
-          ),
-        )
+        const hasRecurring =
+          Array.isArray(snapshot.blocks) &&
+          snapshot.blocks.some((block) => block?.type === 'recurring')
+        recurringPresenceCache.set(rawId, { state, hasRecurring })
+        if (recurringPresenceCache.size > MAX_OFFLINE_SCAN_DOCS * 2) {
+          const oldest = recurringPresenceCache.keys().next().value
+          if (oldest !== undefined) recurringPresenceCache.delete(oldest)
+        }
+        if (hasRecurring) {
+          found.push(
+            ...collectDueRecurringNotificationsFromSnapshot(
+              rawId,
+              snapshot,
+              currentUserId,
+              nowMs,
+            ),
+          )
+        }
+        const now =
+          typeof performance !== 'undefined' ? performance.now() : Date.now()
+        if (now - sliceStart >= 12) {
+          await yieldToMain()
+          sliceStart =
+            typeof performance !== 'undefined' ? performance.now() : Date.now()
+        }
       } catch {
       }
     }
@@ -572,7 +617,9 @@ export async function scanOfflineDueRecurringTasks(
 export function startOfflineNotificationScanner(): void {
   if (typeof window === 'undefined' || scannerTimer !== null) return
   scannerTimer = setInterval(() => {
-    if (authState.session) void scanOfflineDueRecurringTasks()
+    if (authState.session && !connectionState.connectionOnline) {
+      void scanOfflineDueRecurringTasks()
+    }
   }, SCAN_INTERVAL_MS)
 }
 

@@ -35,6 +35,7 @@ export class ReactiveTableRow implements TableRowConfig {
 
 export class ReactiveTableModel {
   columns = $state.raw<TableColumnConfig[]>([])
+  columnsById = $state.raw<ReadonlyMap<string, TableColumnConfig>>(new Map())
   rows = $state.raw<TableRowConfig[]>([])
   stableRows = $state.raw<ReactiveTableRow[]>([])
   readonly config: TableSectionConfig
@@ -58,7 +59,10 @@ export class ReactiveTableModel {
 
   sync(next: TableSectionConfig | null): void {
     if (!next) {
-      if (this.columns.length > 0) this.columns = []
+      if (this.columns.length > 0) {
+        this.columns = []
+        this.columnsById = new Map()
+      }
       if (this.rows.length > 0) this.rows = []
       if (this.stableRows.length > 0) {
         this.#rowPool.clear()
@@ -67,7 +71,12 @@ export class ReactiveTableModel {
       }
       return
     }
-    if (!sameColumns(this.columns, next.columns)) this.columns = next.columns
+    if (!sameColumns(this.columns, next.columns)) {
+      this.columns = next.columns
+      const map = new Map<string, TableColumnConfig>()
+      for (const column of next.columns) map.set(column.id, column)
+      this.columnsById = map
+    }
     if (this.rows === next.rows) return
     this.rows = next.rows
     this.#syncRows(next.rows)

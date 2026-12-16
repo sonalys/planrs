@@ -52,6 +52,7 @@
     zoom,
   }: Props = $props();
   const MIDPOINT_ROOM = 36;
+  const selectionSet = $derived(new Set(selection));
 
   function curveDashArray(
     strokeStyle: CanvasValues["stroke_style"],
@@ -171,7 +172,7 @@
       return null;
     }
     const object = outlines.get(hover.target.id);
-    if (!object || selection.includes(object.id)) return null;
+    if (!object || selectionSet.has(object.id)) return null;
     const at = anchorPoint(object, hover.target.anchor);
     if (isPointOccludedAbove(shown, object.id, at)) return null;
     return {

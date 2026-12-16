@@ -1,11 +1,12 @@
 import type { Extensions } from '@tiptap/core'
-import { generateJSON } from '@tiptap/html'
 import {
   DOMSerializer,
   type Node as ProseMirrorNode,
+  type Schema,
   Slice,
 } from '@tiptap/pm/model'
 import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
+import { parseHtmlWithSchema, schemaForExtensions } from './editorSchema'
 import { headingLevel as storedHeadingLevel } from './formatConstraints'
 import {
   BREAK_NODE,
@@ -142,10 +143,14 @@ export function isPmFlowSectionEmpty(section: ProseMirrorNode): boolean {
   return empty
 }
 
-function textSectionContent(value: string, extensions: Extensions): unknown[] {
+function textSectionContent(
+  value: string,
+  schema: Schema,
+  htmlParser?: globalThis.DOMParser,
+): unknown[] {
   if (value.trim() === '') return [{ type: PARAGRAPH_NODE }]
   try {
-    const doc = generateJSON(value, extensions) as {
+    const doc = parseHtmlWithSchema(value, schema, htmlParser).toJSON() as {
       content?: unknown[]
     }
     return doc.content && doc.content.length > 0
@@ -160,6 +165,8 @@ export function flowDocumentJSON(
   sections: readonly FlowSectionInput[],
   extensions: Extensions,
 ): Record<string, unknown> {
+  let schema: Schema | null = null
+  let htmlParser: globalThis.DOMParser | undefined
   return {
     type: 'doc',
     content: sections.map((section) => {
@@ -192,10 +199,23 @@ export function flowDocumentJSON(
           ],
         }
       }
+      if (value.trim() === '') {
+        return {
+          type: SECTION_NODE,
+          attrs: { id: section.id, kind: 'text' },
+          content: [{ type: PARAGRAPH_NODE }],
+        }
+      }
+      if (!schema) {
+        schema = schemaForExtensions(extensions)
+        if (typeof window !== 'undefined') {
+          htmlParser = new window.DOMParser()
+        }
+      }
       return {
         type: SECTION_NODE,
         attrs: { id: section.id, kind: 'text' },
-        content: textSectionContent(value, extensions),
+        content: textSectionContent(value, schema, htmlParser),
       }
     }),
   }

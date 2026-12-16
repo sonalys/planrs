@@ -161,19 +161,127 @@ function writeStateRaw(
 }
 
 const STATE_WRITE_DELAY = 600
+const MAX_STATE_CACHE_DOCS = 24
+const MAX_STATE_CACHE_BYTES = 16 * 1024 * 1024
+const MAX_LIVE_CRDT_DOCS = 12
 const stateCache = new Map<string, Uint8Array>()
+let stateCacheBytes = 0
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const flushingStateCounts = new Map<string, number>()
+const liveCrdtCache = new Map<string, WasmCrdtDocument>()
+
+function reserveFlush(id: string): void {
+  flushingStateCounts.set(id, (flushingStateCounts.get(id) ?? 0) + 1)
+}
+
+function releaseFlush(id: string): void {
+  const next = (flushingStateCounts.get(id) ?? 0) - 1
+  if (next <= 0) flushingStateCounts.delete(id)
+  else flushingStateCounts.set(id, next)
+}
+
+function freeLiveCrdt(id: string): void {
+  const doc = liveCrdtCache.get(id)
+  if (!doc) return
+  liveCrdtCache.delete(id)
+  try {
+    doc.free()
+  } catch {}
+}
+
+function clearAllLiveCrdts(): void {
+  for (const doc of liveCrdtCache.values()) {
+    try {
+      doc.free()
+    } catch {}
+  }
+  liveCrdtCache.clear()
+}
+
+function getLiveCrdt(id: string): WasmCrdtDocument | null {
+  const doc = liveCrdtCache.get(id)
+  if (!doc) return null
+  liveCrdtCache.delete(id)
+  liveCrdtCache.set(id, doc)
+  return doc
+}
+
+function setLiveCrdt(id: string, doc: WasmCrdtDocument): void {
+  const existing = liveCrdtCache.get(id)
+  if (existing && existing !== doc) {
+    liveCrdtCache.delete(id)
+    try {
+      existing.free()
+    } catch {}
+  } else if (existing === doc) {
+    liveCrdtCache.delete(id)
+  }
+  liveCrdtCache.set(id, doc)
+  while (liveCrdtCache.size > MAX_LIVE_CRDT_DOCS) {
+    const oldestKey = liveCrdtCache.keys().next().value
+    if (oldestKey === undefined) break
+    freeLiveCrdt(oldestKey)
+  }
+}
+
+function deleteStateCacheEntry(id: string): void {
+  const existing = stateCache.get(id)
+  if (!existing) return
+  stateCacheBytes = Math.max(0, stateCacheBytes - existing.byteLength)
+  stateCache.delete(id)
+}
+
+function evictStateCacheIfNeeded(keepId?: string): void {
+  if (
+    stateCache.size <= MAX_STATE_CACHE_DOCS &&
+    stateCacheBytes <= MAX_STATE_CACHE_BYTES
+  ) {
+    return
+  }
+  for (const candidate of [...stateCache.keys()]) {
+    if (
+      stateCache.size <= MAX_STATE_CACHE_DOCS &&
+      stateCacheBytes <= MAX_STATE_CACHE_BYTES
+    ) {
+      break
+    }
+    if (
+      candidate === keepId ||
+      stateWriteTimers.has(candidate) ||
+      flushingStateCounts.has(candidate)
+    ) {
+      continue
+    }
+    deleteStateCacheEntry(candidate)
+  }
+}
+
+function getStateCacheEntry(id: string): Uint8Array | undefined {
+  const cached = stateCache.get(id)
+  if (!cached) return undefined
+  stateCache.delete(id)
+  stateCache.set(id, cached)
+  return cached
+}
+
+function setStateCacheEntry(id: string, state: Uint8Array): void {
+  deleteStateCacheEntry(id)
+  stateCache.set(id, state)
+  stateCacheBytes += state.byteLength
+  evictStateCacheIfNeeded(id)
+}
 
 async function loadState(id: string): Promise<Uint8Array | null> {
-  const cached = stateCache.get(id)
+  const cached = getStateCacheEntry(id)
   if (cached) return cached
   const stored = await readStateRaw(id)
-  if (stored) stateCache.set(id, stored)
+  if (stored) setStateCacheEntry(id, stored)
   return stored
 }
 
 function dropStateMemory(id: string): void {
-  stateCache.delete(id)
+  deleteStateCacheEntry(id)
+  freeLiveCrdt(id)
   deleteMentionsCache(id)
   deleteCommentersCache(id)
   const timer = stateWriteTimers.get(id)
@@ -189,18 +297,19 @@ function publishState(
   members: readonly string[] | null,
   commenters: readonly string[] | null,
 ): void {
-  stateCache.set(id, state)
-  updateMentionsCache(id, members)
-  updateCommentersCache(id, commenters)
   const existing = stateWriteTimers.get(id)
   if (existing) clearTimeout(existing)
   stateWriteTimers.set(
     id,
     setTimeout(() => {
+      reserveFlush(id)
       stateWriteTimers.delete(id)
-      void flushState(id)
+      void flushState(id, true)
     }, STATE_WRITE_DELAY),
   )
+  setStateCacheEntry(id, state)
+  updateMentionsCache(id, members)
+  updateCommentersCache(id, commenters)
 }
 
 async function writeUnlessMarked(
@@ -237,9 +346,10 @@ async function writeUnlessMarked(
   })
 }
 
-async function flushState(id: string): Promise<void> {
-  if (areDeviceWritesStopped()) return
+async function flushState(id: string, reserved = false): Promise<void> {
+  if (!reserved) reserveFlush(id)
   try {
+    if (areDeviceWritesStopped()) return
     await withLock(id, async () => {
       const state = stateCache.get(id)
       if (!state) return
@@ -252,12 +362,16 @@ async function flushState(id: string): Promise<void> {
         if (commented) clearCommentersCacheEntry(id, commented)
       }
     })
-  } catch {}
+  } catch {
+  } finally {
+    releaseFlush(id)
+    evictStateCacheIfNeeded()
+  }
 }
 
 async function flushCachedStates(): Promise<void> {
   if (areDeviceWritesStopped()) return
-  await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
+  await flushPendingDocumentStates()
 }
 
 export async function flushPendingDocumentStates(): Promise<void> {
@@ -265,11 +379,12 @@ export async function flushPendingDocumentStates(): Promise<void> {
   for (const id of ids) {
     const timer = stateWriteTimers.get(id)
     if (timer) {
+      reserveFlush(id)
       clearTimeout(timer)
       stateWriteTimers.delete(id)
     }
   }
-  await Promise.all(ids.map((id) => flushState(id)))
+  await Promise.all(ids.map((id) => flushState(id, true)))
 }
 
 if (typeof window !== 'undefined') {
@@ -384,29 +499,89 @@ interface MergedState {
   searchChunks: Record<string, string> | null
 }
 
-async function mergedState(
+async function applyToLiveCrdt(
+  id: string,
   base: Uint8Array | null,
   updates: Uint8Array[],
+  replaceBase: boolean,
   includeSearchChunks = false,
 ): Promise<MergedState> {
   await initWasm()
-  const document = new WasmCrdtDocument()
-  try {
-    if (base && base.length > 0) document.loadSnapshot(base)
-    for (const update of updates) document.applyUpdate(update)
-    const searchMeta = includeSearchChunks
-      ? extractSearchMeta(document)
-      : { title: '', chunks: null }
-    return {
-      state: document.encodeState(),
-      members: membersOf(document),
-      commenters: commentersOf(document),
-      title: searchMeta.title,
-      searchChunks: searchMeta.chunks,
+  let document: WasmCrdtDocument | null = null
+  let resolvedBase = base
+  if (replaceBase) {
+    freeLiveCrdt(id)
+  } else {
+    document = getLiveCrdt(id)
+    if (!document && resolvedBase === null) {
+      resolvedBase = await loadState(id)
+      document = getLiveCrdt(id)
     }
-  } finally {
-    document.free()
   }
+  if (!document) {
+    document = new WasmCrdtDocument()
+    try {
+      if (resolvedBase && resolvedBase.length > 0) {
+        document.loadSnapshot(resolvedBase)
+      }
+      for (const update of updates) {
+        if (update.length > 0) document.applyUpdate(update)
+      }
+    } catch (error) {
+      document.free()
+      throw error
+    }
+    setLiveCrdt(id, document)
+  } else {
+    try {
+      for (const update of updates) {
+        if (update.length > 0) document.applyUpdate(update)
+      }
+    } catch (error) {
+      freeLiveCrdt(id)
+      throw error
+    }
+  }
+  const searchMeta = includeSearchChunks
+    ? extractSearchMeta(document)
+    : { title: '', chunks: null }
+  return {
+    state: document.encodeState(),
+    members: membersOf(document),
+    commenters: commentersOf(document),
+    title: searchMeta.title,
+    searchChunks: searchMeta.chunks,
+  }
+}
+
+export function readLiveDocumentPropertiesJson(id: string): string | null {
+  const doc = liveCrdtCache.get(id)
+  if (!doc) return null
+  try {
+    if (!doc.readsPropertiesById()) return null
+    return doc.projectPropertiesByName()
+  } catch {
+    return null
+  }
+}
+
+export function mergeDocumentStateForIndex(
+  id: string,
+  update: Uint8Array,
+): Promise<Uint8Array> {
+  return withLock(id, async () => {
+    await initWasm()
+    if ((await rollbackMarker(id)) !== null) return update
+    const base = await loadState(id)
+    const document = new WasmCrdtDocument()
+    try {
+      if (base && base.length > 0) document.loadSnapshot(base)
+      if (update.length > 0) document.applyUpdate(update)
+      return document.encodeState()
+    } finally {
+      document.free()
+    }
+  })
 }
 
 export function readCachedState(id: string): Promise<Uint8Array | null> {
@@ -443,15 +618,20 @@ async function installServerState(
   marked: boolean,
 ): Promise<{ state: Uint8Array; kept: PendingUpdate[] }> {
   const kept = await readPendingRaw(id)
-  const { state, members, commenters, title, searchChunks } = await mergedState(
-    serverState,
-    kept.map((entry) => entry.update),
-    searchIndexListeners.size > 0,
-  )
   if (marked) {
     dropStateMemory(id)
+  }
+  const { state, members, commenters, title, searchChunks } =
+    await applyToLiveCrdt(
+      id,
+      serverState,
+      kept.map((entry) => entry.update),
+      true,
+      searchIndexListeners.size > 0,
+    )
+  if (marked) {
     await writeStateRaw(id, state, members, commenters)
-    stateCache.set(id, state)
+    setStateCacheEntry(id, state)
   } else {
     publishState(id, state, members, commenters)
   }
@@ -581,7 +761,7 @@ export function rollbackToConfirmed(
       },
     )
     dropStateMemory(id)
-    stateCache.set(id, result.state)
+    setStateCacheEntry(id, result.state)
     if (searchIndexListeners.size > 0) {
       const searchMeta = extractSearchMetaFromState(result.state)
       notifySearchChunks(id, searchMeta.title, searchMeta.chunks)
@@ -607,8 +787,12 @@ export function cacheDocumentUpdate(
 ): Promise<Uint8Array | null> {
   return withLock(id, async () => {
     if ((await rollbackMarker(id)) !== null) return null
-    const base = await loadState(id)
-    const { state, members, commenters } = await mergedState(base, [update])
+    const { state, members, commenters } = await applyToLiveCrdt(
+      id,
+      null,
+      [update],
+      false,
+    )
     publishState(id, state, members, commenters)
     return state
   })
@@ -629,8 +813,9 @@ export function cacheLocalUpdate(
   if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
   const write = withLock(id, async () => {
     const marked = (await rollbackMarker(id)) !== null
-    const base = marked ? null : await loadState(id)
-    const merged = marked ? null : await mergedState(base, [update])
+    const merged = marked
+      ? null
+      : await applyToLiveCrdt(id, null, [update], false)
     if (merged) {
       publishState(id, merged.state, merged.members, merged.commenters)
     }
@@ -1567,6 +1752,8 @@ function clearDocumentStoreMemory(): void {
   for (const timer of stateWriteTimers.values()) clearTimeout(timer)
   stateWriteTimers.clear()
   stateCache.clear()
+  stateCacheBytes = 0
+  clearAllLiveCrdts()
   resetUnsyncedDocuments()
 }
 

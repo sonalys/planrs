@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/folder-view.css";
   import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ViewLayout from '@/lib/components/common/ViewLayout.svelte'

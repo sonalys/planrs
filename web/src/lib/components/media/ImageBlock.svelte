@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/image-block.css";
   import { tick, untrack } from "svelte";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";

@@ -127,6 +127,7 @@
     return undefined;
   }
 
+  const selectionSet = $derived(new Set(selection));
   const ALIGN = { left: "flex-start", center: "center", right: "flex-end" };
   const VALIGN = { top: "flex-start", middle: "center", bottom: "flex-end" };
   const remoteFrames = $derived.by(() => {
@@ -185,7 +186,7 @@
       inView,
       ...blockContentBox(object, barHeight),
       zoom: viewportZoom * object.scale,
-      selected: selection.includes(object.id),
+      selected: selectionSet.has(object.id),
     };
   }
 
@@ -318,7 +319,7 @@
     {#if route && path && hiddenArrowId !== object.id}
       <div
         class="canvas-object canvas-arrow"
-        class:selected={selection.includes(object.id)}
+        class:selected={selectionSet.has(object.id)}
         data-canvas-object={object.id}
         data-shape="arrow"
         data-arrow-style={object.arrow_style}
@@ -367,7 +368,7 @@
     {@const title = blockTitle(object, block)}
     <div
       class="canvas-object canvas-block-object"
-      class:selected={selection.includes(object.id)}
+      class:selected={selectionSet.has(object.id)}
       class:sharp={object.corner === "sharp"}
       class:tinted={object.fill !== "transparent"}
       class:inked={object.stroke !== "ink" && object.stroke_style !== "none"}
@@ -445,7 +446,7 @@
     {@const font = canvasFontMetrics(object.font_size)}
     <div
       class="canvas-object"
-      class:selected={selection.includes(object.id)}
+      class:selected={selectionSet.has(object.id)}
       class:text-shape={object.shape === "text"}
       data-canvas-object={object.id}
       data-shape={object.shape}

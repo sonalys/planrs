@@ -2,10 +2,23 @@
   import { FlexRender } from "@tanstack/svelte-table";
   import type { Table_Core } from "@tanstack/table-core";
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
-  import { untrack } from "svelte";
+  import { flushSync, untrack } from "svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
+  import {
+    REVEAL_TABLE_ROW_EVENT,
+    type RevealTableRowDetail,
+  } from "@/lib/table/tableBodyEvents";
+  import {
+    computeVirtualRowWindow,
+    DEFAULT_VIRTUAL_ROW_HEIGHT,
+    findVerticalScrollContainer,
+    measureAverageRowHeight,
+    VIRTUAL_TABLE_INITIAL_ROWS,
+    VIRTUAL_TABLE_OVERSCAN,
+    VIRTUAL_TABLE_ROW_THRESHOLD,
+  } from "@/lib/table/tableVirtualizer";
   type WorkspaceTable = Table_Core<Record<never, never>, TableRowConfig>;
 
   interface Props {
@@ -26,6 +39,115 @@
       false,
     ),
   );
+  let tableEl = $state<HTMLTableElement | null>(null);
+  let tbodyEl = $state<HTMLTableSectionElement | null>(null);
+  let allRows = $derived(table ? table.getRowModel().rows : []);
+  let colCount = $derived(Math.max(1, table ? table.getAllLeafColumns().length : 1));
+  let virtualized = $derived(allRows.length > VIRTUAL_TABLE_ROW_THRESHOLD);
+  let estimatedRowHeight = $state(DEFAULT_VIRTUAL_ROW_HEIGHT);
+  let windowStart = $state(0);
+  let windowEnd = $state(VIRTUAL_TABLE_INITIAL_ROWS);
+
+  $effect(() => {
+    const tableNode = tableEl;
+    const isVirtualized = virtualized;
+    if (!tableNode || !isVirtualized) return;
+    const scrollContainer = findVerticalScrollContainer(tableNode);
+    let frame: number | null = null;
+    let measureNext = true;
+    const update = () => {
+      const currentTotal = allRows.length;
+      if (currentTotal <= VIRTUAL_TABLE_ROW_THRESHOLD) return;
+      let rowHeight = estimatedRowHeight;
+      if (measureNext && tbodyEl) {
+        const measured = measureAverageRowHeight(tbodyEl, rowHeight);
+        if (Math.abs(measured - rowHeight) > 2) {
+          rowHeight = measured;
+          estimatedRowHeight = measured;
+        }
+        measureNext = false;
+      }
+      const next = computeVirtualRowWindow(
+        tableNode,
+        scrollContainer,
+        currentTotal,
+        rowHeight,
+      );
+      if (next.start !== windowStart) windowStart = next.start;
+      if (next.end !== windowEnd) windowEnd = next.end;
+    };
+    const schedule = () => {
+      if (typeof requestAnimationFrame === "undefined") {
+        update();
+        return;
+      }
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    const onReveal = (event: Event) => {
+      const detail = (event as CustomEvent<RevealTableRowDetail>).detail;
+      if (!detail) return;
+      const index = allRows.findIndex(
+        (row) => row.original.id === detail.rowRef,
+      );
+      if (index < 0) return;
+      const start = Math.max(0, index - VIRTUAL_TABLE_OVERSCAN);
+      const end = Math.min(
+        allRows.length,
+        Math.max(
+          index + VIRTUAL_TABLE_OVERSCAN + 1,
+          start + VIRTUAL_TABLE_INITIAL_ROWS,
+        ),
+      );
+      flushSync(() => {
+        windowStart = start;
+        windowEnd = end;
+      });
+      detail.revealed = true;
+    };
+    scrollContainer.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule, { passive: true });
+    tableNode.addEventListener(REVEAL_TABLE_ROW_EVENT, onReveal);
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(schedule)
+        : null;
+    observer?.observe(tableNode);
+    return () => {
+      observer?.disconnect();
+      scrollContainer.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      tableNode.removeEventListener(REVEAL_TABLE_ROW_EVENT, onReveal);
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+    };
+  });
+
+  let virtualSlice = $derived.by(() => {
+    const rows = allRows;
+    const total = rows.length;
+    if (total <= VIRTUAL_TABLE_ROW_THRESHOLD) {
+      return {
+        start: 0,
+        items: rows,
+        topSpacerHeight: 0,
+        bottomSpacerHeight: 0,
+      };
+    }
+    const start = Math.max(0, Math.min(windowStart, Math.max(0, total - 1)));
+    const end = Math.min(total, Math.max(windowEnd, start + 1));
+    return {
+      start,
+      items: rows.slice(start, end),
+      topSpacerHeight: start * estimatedRowHeight,
+      bottomSpacerHeight: Math.max(0, total - end) * estimatedRowHeight,
+    };
+  });
 </script>
 
 {#if status === "error"}
@@ -47,6 +169,8 @@
         <table
       class="data-table"
       class:fixed-columns={layout.fixed}
+      class:is-virtualized={virtualized}
+      bind:this={tableEl}
       style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
       style:min-width={layout.minWidth === null
         ? undefined
@@ -78,9 +202,22 @@
           </tr>
         {/each}
       </thead>
-      <tbody>
-        {#each table.getRowModel().rows as row (row.id)}
-          <tr>
+      <tbody bind:this={tbodyEl}>
+        {#if virtualSlice.topSpacerHeight > 0}
+          <tr class="table-virtual-spacer" aria-hidden="true">
+            <td
+              colspan={colCount}
+              style:height={`${virtualSlice.topSpacerHeight}px`}
+            ></td>
+          </tr>
+        {/if}
+        {#each virtualSlice.items as row, offset (row.id)}
+          <tr
+            data-table-view-row={row.original.id}
+            data-row-even={virtualized && (virtualSlice.start + offset) % 2 === 1
+              ? ""
+              : undefined}
+          >
             {#each row.getAllCells() as cell (cell.id)}
               <td>
                 <FlexRender {cell} />
@@ -88,6 +225,14 @@
             {/each}
           </tr>
         {/each}
+        {#if virtualSlice.bottomSpacerHeight > 0}
+          <tr class="table-virtual-spacer" aria-hidden="true">
+            <td
+              colspan={colCount}
+              style:height={`${virtualSlice.bottomSpacerHeight}px`}
+            ></td>
+          </tr>
+        {/if}
       </tbody>
     </table>
   </div>

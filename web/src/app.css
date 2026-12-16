@@ -11,14 +11,7 @@
 @import "./styles/controls.css";
 @import "./styles/notices.css";
 @import "./styles/overlays.css";
-@import "./styles/automations.css";
-@import "./styles/automation-flow.css";
 @import "./styles/dialogs-menus.css";
-@import "./styles/blob-picker.css";
-@import "./styles/settings.css";
-@import "./styles/appearance.css";
 @import "./styles/responsive.css";
-@import "./styles/canvas.css";
 @import "./styles/color-picker.css";
-@import "./styles/view-picker.css";
 @import "./styles/notifications.css";

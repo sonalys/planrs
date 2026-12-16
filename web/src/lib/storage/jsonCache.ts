@@ -36,7 +36,10 @@ export function jsonStorageKey(key: string): string {
 export function cacheJson(key: string, value: unknown): void {
   if (deviceWritesStopped) return
   try {
-    localStorage.setItem(`${JSON_PREFIX}${key}`, JSON.stringify(value))
+    const storageKey = `${JSON_PREFIX}${key}`
+    const serialized = JSON.stringify(value)
+    if (localStorage.getItem(storageKey) === serialized) return
+    localStorage.setItem(storageKey, serialized)
   } catch {}
 }
 

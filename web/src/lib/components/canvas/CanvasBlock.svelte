@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import "@/styles/canvas.css";
   import { onDestroy, type Snippet, tick, untrack } from "svelte";
   import type {
     AwarenessCanvasSelection,
@@ -635,8 +636,9 @@
       return draft ? { ...object, ...draft } : object;
     }),
   );
+  const selectionSet = $derived(new Set(selection));
   const selected = $derived(
-    shown.filter((object) => selection.includes(object.id)),
+    shown.filter((object) => selectionSet.has(object.id)),
   );
   const outlines = $derived(
     new Map(
@@ -1039,7 +1041,7 @@
   ): void {
     if (!canWrite) return;
     entered = true;
-    if (hit && !selection.includes(hit.id)) selection = grouped([hit.id]);
+    if (hit && !selectionSet.has(hit.id)) selection = grouped([hit.id]);
     if (selection.length === 0) return;
     tool = "select";
     nextPanelCollapsed = true;

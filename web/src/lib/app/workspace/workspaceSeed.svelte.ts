@@ -1,10 +1,5 @@
 import { errorText } from '@/lib/api/wasm'
 import { addWorkspaceFolders } from '@/lib/collab/indexDocument'
-import {
-  addDemoContent,
-  findDemoFolders,
-  isWorkspaceEmpty,
-} from './demoWorkspace'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { SEEDED_FOLDERS } from '@/lib/models/workspace/indexTree'
 import { refreshAccessRelations } from '@/lib/app/core/access.svelte'
@@ -37,15 +32,13 @@ class WorkspaceSeedState {
   error = $state('')
 
   empty = $derived(
-    isWorkspaceEmpty({
-      signedIn: authState.session !== null,
-      publicMode: authState.publicMode,
-      online: connectionState.networkOnline,
-      indexMissing: workspaceIndexState.indexMissing,
-      indexReady: workspaceIndexState.indexReady,
-      documentsComplete: documentsState.documentsComplete,
-      pageCount: documentsState.documents.length,
-    }),
+    authState.session !== null &&
+      !authState.publicMode &&
+      connectionState.networkOnline &&
+      (workspaceIndexState.indexMissing ||
+        (workspaceIndexState.indexReady &&
+          documentsState.documentsComplete &&
+          documentsState.documents.length === 0)),
   )
 }
 
@@ -77,6 +70,7 @@ export async function seedDemoWorkspace(): Promise<void> {
   }
   workspaceSeedState.seeding = true
   try {
+    const { addDemoContent, findDemoFolders } = await import('./demoWorkspace')
     const outcome = await addDemoContent(
       {
         async listPages() {

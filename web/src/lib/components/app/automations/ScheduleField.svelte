@@ -53,6 +53,7 @@
 </script>
 
 <script lang="ts">
+  import "@/styles/automations.css";
   import { untrack } from "svelte";
   import Select from "@/lib/components/forms/Select.svelte";
   import {

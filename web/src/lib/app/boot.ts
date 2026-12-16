@@ -469,8 +469,21 @@ export function startApp() {
         )
       }
     })
+    const pendingInvite = routingState.pendingRoute?.inviteCode ?? null
+    const cachedSession = readJson<WhoAmI | null>('session', null)
+    const prefetchCached = Boolean(cachedSession && !pendingInvite)
+    const setupRequest = api.setupStatus()
+    const cachedMeRequest = prefetchCached
+      ? graphqlMe().then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : null
+    const cachedRelationsRequest = prefetchCached
+      ? workspace.relations().catch(() => null)
+      : null
     try {
-      authState.setupRequired = (await api.setupStatus()).required
+      authState.setupRequired = (await setupRequest).required
     } catch (error) {
       if (isNetworkError(error)) connectionState.networkOnline = false
     }
@@ -480,7 +493,6 @@ export function startApp() {
       authState.booting = false
       return
     }
-    const pendingInvite = routingState.pendingRoute?.inviteCode ?? null
     if (pendingInvite) {
       authState.invitationCode = pendingInvite
       await Promise.all([
@@ -491,20 +503,32 @@ export function startApp() {
       authState.booting = false
       return
     }
-    const cachedSession = readJson<WhoAmI | null>('session', null)
     if (cachedSession) {
       let fresh: WhoAmI | null = null
       let ended = false
       let staleCookie = false
-      try {
-        fresh = await graphqlMe()
-        ended = fresh === null
-      } catch (error) {
-        if (isSessionEndedError(error)) {
+      if (cachedMeRequest) {
+        const result = await cachedMeRequest
+        if (result.ok) {
+          fresh = result.value
+          ended = fresh === null
+        } else if (isSessionEndedError(result.error)) {
           ended = true
           staleCookie = true
-        } else if (isNetworkError(error)) {
+        } else if (isNetworkError(result.error)) {
           connectionState.networkOnline = false
+        }
+      } else {
+        try {
+          fresh = await graphqlMe()
+          ended = fresh === null
+        } catch (error) {
+          if (isSessionEndedError(error)) {
+            ended = true
+            staleCookie = true
+          } else if (isNetworkError(error)) {
+            connectionState.networkOnline = false
+          }
         }
       }
       if (ended) {
@@ -543,7 +567,15 @@ export function startApp() {
       updateLocalAuthIdentity()
       refreshCollaborationIdentity()
       applyOfflineAccessContext()
-      await Promise.all([refreshAccessRelations(), wasmReady])
+      const prefetchedRelations = cachedRelationsRequest
+        ? await cachedRelationsRequest
+        : null
+      if (prefetchedRelations) {
+        applyAccessRelations(prefetchedRelations)
+        await wasmReady
+      } else {
+        await Promise.all([refreshAccessRelations(), wasmReady])
+      }
       rebuildAccessControl()
       try {
         await loadWorkspace()
@@ -573,7 +605,7 @@ export function startApp() {
       refreshCollaborationIdentity()
       await Promise.all([refreshAccessRelations(), wasmReady])
       rebuildAccessControl()
-      await flushWorkspaceQueues()
+      void flushWorkspaceQueues()
       await loadWorkspace()
     } catch (error) {
       await Promise.all([wasmReady, methodsRequest])

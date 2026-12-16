@@ -51,10 +51,17 @@ export interface CommentThread {
 
 const HTML_TAG_RE = /<[a-z][\s\S]*>/i
 const INVALID_EMOJI_CHARS_RE = /[|:\s]|\p{Cc}/u
-const graphemeSegmenter =
-  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    : null
+let graphemeSegmenter: Intl.Segmenter | null | undefined
+
+function getGraphemeSegmenter(): Intl.Segmenter | null {
+  if (graphemeSegmenter === undefined) {
+    graphemeSegmenter =
+      typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+        ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+        : null
+  }
+  return graphemeSegmenter
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -89,9 +96,10 @@ export function normalizeReactionEmoji(raw: string): string | null {
   const trimmed = raw.trim()
   if (trimmed === '' || trimmed.length > 32) return null
   if (INVALID_EMOJI_CHARS_RE.test(trimmed)) return null
-  if (graphemeSegmenter) {
+  const segmenter = getGraphemeSegmenter()
+  if (segmenter) {
     let count = 0
-    for (const _segment of graphemeSegmenter.segment(trimmed)) {
+    for (const _segment of segmenter.segment(trimmed)) {
       count += 1
       if (count > 1) return null
     }

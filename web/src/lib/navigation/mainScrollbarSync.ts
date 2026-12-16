@@ -4,6 +4,10 @@ export interface MainScrollbarSyncHandle {
   destroy: () => void
 }
 
+export interface MainScrollbarSyncOptions {
+  deferInitialSync?: boolean
+}
+
 const SYNC_EPSILON_PX = 0.5
 const ECHO_TOLERANCE_PX = 1
 
@@ -11,6 +15,7 @@ export function bindMainScrollbarProxy(
   main: HTMLElement,
   proxy: HTMLElement,
   spacer: HTMLElement,
+  options?: MainScrollbarSyncOptions,
 ): MainScrollbarSyncHandle {
   let destroyed = false
   let frame = 0
@@ -30,7 +35,7 @@ export function bindMainScrollbarProxy(
       return
     }
     proxy.scrollTop = clamped
-    expectedProxyTop = proxy.scrollTop
+    expectedProxyTop = clamped
   }
 
   function setMainScrollTop(target: number): void {
@@ -41,35 +46,44 @@ export function bindMainScrollbarProxy(
       return
     }
     main.scrollTop = clamped
-    expectedMainTop = main.scrollTop
+    expectedMainTop = clamped
   }
 
   function syncMetrics(): void {
     if (destroyed) return
     const mainScrollHeight = main.scrollHeight
     const mainClientHeight = main.clientHeight
+    const mainScrollTop = main.scrollTop
     const proxyClientHeight = proxy.clientHeight
+    const currentProxyScrollTop = proxy.scrollTop
     lastMainScrollHeight = mainScrollHeight
     lastMainClientHeight = mainClientHeight
     lastProxyClientHeight = proxyClientHeight
 
     const maxScroll = Math.max(0, mainScrollHeight - mainClientHeight)
     const active = maxScroll > 0 && proxyClientHeight > 0
-
-    proxy.classList.toggle('inactive', !active)
     const nextHeight = active
       ? `${Math.ceil(proxyClientHeight + maxScroll)}px`
       : '0px'
-    if (spacer.style.height !== nextHeight) {
+    const heightChanged = spacer.style.height !== nextHeight
+
+    proxy.classList.toggle('inactive', !active)
+    if (heightChanged) {
       spacer.style.height = nextHeight
     }
 
     if (active) {
-      setProxyScrollTop(main.scrollTop)
+      const clamped = Math.min(maxScroll, Math.max(0, mainScrollTop))
+      if (Math.abs(currentProxyScrollTop - clamped) <= SYNC_EPSILON_PX) {
+        expectedProxyTop = null
+      } else {
+        proxy.scrollTop = clamped
+        expectedProxyTop = clamped
+      }
     } else {
       expectedProxyTop = null
       expectedMainTop = null
-      if (proxy.scrollTop !== 0) {
+      if (currentProxyScrollTop !== 0) {
         proxy.scrollTop = 0
       }
     }
@@ -165,7 +179,13 @@ export function bindMainScrollbarProxy(
   main.addEventListener('scroll', onMainScroll, { passive: true })
   proxy.addEventListener('scroll', onProxyScroll, { passive: true })
 
-  syncMetrics()
+  if (options?.deferInitialSync) {
+    if (!resizeObserver) {
+      scheduleSync()
+    }
+  } else {
+    syncMetrics()
+  }
 
   return {
     sync: syncMetrics,

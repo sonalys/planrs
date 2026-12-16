@@ -1,4 +1,6 @@
 <script lang="ts">
+  import "@/styles/automations.css";
+  import "@/styles/automation-flow.css";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { PluginCatalog } from "@/lib/api/plugins";
   import { announceStatus } from "@/lib/app/core/notices.svelte";

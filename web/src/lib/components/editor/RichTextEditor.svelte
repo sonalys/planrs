@@ -914,11 +914,8 @@
     if (!anchor || !editor || readOnly) return;
     const range = linkRangeAt(anchor);
     if (!range) return;
-    editor
-      .chain()
-      .focus()
-      .setTextSelection({ from: range.from, to: range.to })
-      .run();
+    editor.view.focus();
+    editor.commands.setTextSelection({ from: range.from, to: range.to });
     openLinkEditor();
   }
 

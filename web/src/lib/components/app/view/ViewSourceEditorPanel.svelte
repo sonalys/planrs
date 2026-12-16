@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "@/styles/view-picker.css";
   import type { ComponentProps } from "svelte";
   import SearchPicker from "@/lib/components/common/SearchPicker.svelte";
   import ViewBlockPreview from "./ViewBlockPreview.svelte";

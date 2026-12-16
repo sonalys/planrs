@@ -578,15 +578,35 @@ div.table-column-button:hover {
   }
 }
 
-:where(.data-table tbody tr:nth-child(even):not(.table-drop-placeholder)) > td {
+:where(
+    .data-table
+      tbody
+      tr:nth-child(even):not(.table-drop-placeholder):not(.table-virtual-spacer)
+  )
+  > td {
   background: var(--table-stripe);
+}
+
+.data-table.is-virtualized tbody tr:nth-child(even) > td {
+  background: transparent;
+}
+
+.data-table.is-virtualized tbody tr[data-row-even] > td {
+  background: var(--table-stripe);
+}
+
+.data-table tbody .table-virtual-spacer td {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
 }
 
 .data-table
   tbody
-  > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
-    :focus-within
-  ):not(:has(.is-editing)) {
+  > tr:nth-child(n + 31):not(.table-drop-placeholder):not(
+    .table-virtual-spacer
+  ):not(.dragging):not(:focus-within):not(:has(.is-editing)) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 34px;
 }
@@ -594,9 +614,9 @@ div.table-column-button:hover {
 @supports not (content-visibility: auto) {
   .data-table
     tbody
-    > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
-      :focus-within
-    ):not(:has(.is-editing)) {
+    > tr:nth-child(n + 31):not(.table-drop-placeholder):not(
+      .table-virtual-spacer
+    ):not(.dragging):not(:focus-within):not(:has(.is-editing)) {
     contain: layout style;
   }
 }

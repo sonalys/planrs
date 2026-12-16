@@ -87,11 +87,18 @@ export function createEditorBubbleMenuController(
     const viewDOM = host.getEditor()?.view.dom
     if (!viewDOM) return null
     const selection = window.getSelection()
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    if (
+      !selection ||
+      selection.rangeCount === 0 ||
+      !selection.anchorNode ||
+      !selection.focusNode ||
+      (selection.anchorNode === selection.focusNode &&
+        selection.anchorOffset === selection.focusOffset) ||
+      selection.isCollapsed
+    ) {
       return null
     }
     const range = selection.getRangeAt(0)
-    if (!selection.anchorNode || !selection.focusNode) return null
     const ownsAnchor = ownsDOMPosition(selection.anchorNode, viewDOM)
     const ownsFocus = ownsDOMPosition(selection.focusNode, viewDOM)
     if (ownsAnchor && !ownsFocus) return range
@@ -376,7 +383,7 @@ export function createEditorBubbleMenuController(
     if (!current || current.isDestroyed) return () => {}
     const unregisterBubbleMenu =
       registerRichTextBubbleMenu(bubbleMenuController)
-    const initialFlip = !crossEditorSelectionRange()
+    const initialFlip = true
     bubbleFlipAllowed = initialFlip
     current.registerPlugin(
       BubbleMenuPlugin({

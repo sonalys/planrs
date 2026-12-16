@@ -7,20 +7,36 @@ export interface BlockSelectionState {
 }
 
 const selectionWatchers = new Set<SelectionWatcher>()
+let hasActiveRangedSelection = false
 
 function currentRangedSelection(): Selection | null {
   if (typeof document === 'undefined') return null
   const selection = document.getSelection()
-  return selection !== null && !selection.isCollapsed ? selection : null
+  if (selection === null || selection.rangeCount === 0) return null
+  if (
+    selection.anchorNode === selection.focusNode &&
+    selection.anchorOffset === selection.focusOffset
+  ) {
+    return null
+  }
+  return !selection.isCollapsed ? selection : null
 }
 
 function selectionChanged(): void {
   const ranged = currentRangedSelection()
+  hasActiveRangedSelection = ranged !== null
   for (const watch of selectionWatchers) watch(ranged)
 }
 
 export function watchSelection(watch: SelectionWatcher): () => void {
   if (selectionWatchers.size === 0) {
+    const selection =
+      typeof document !== 'undefined' ? document.getSelection() : null
+    hasActiveRangedSelection =
+      selection !== null &&
+      selection.rangeCount > 0 &&
+      (selection.anchorNode !== selection.focusNode ||
+        selection.anchorOffset !== selection.focusOffset)
     document.addEventListener('selectionchange', selectionChanged)
     document.addEventListener('planrs-bridge-selectionchange', selectionChanged)
   }
@@ -28,6 +44,7 @@ export function watchSelection(watch: SelectionWatcher): () => void {
   return () => {
     selectionWatchers.delete(watch)
     if (selectionWatchers.size === 0) {
+      hasActiveRangedSelection = false
       document.removeEventListener('selectionchange', selectionChanged)
       document.removeEventListener(
         'planrs-bridge-selectionchange',
@@ -93,7 +110,9 @@ export function opaqueBlockSelection(
   const start = (): void => {
     if (stop) return
     stop = watchSelection(apply)
-    apply(currentRangedSelection())
+    if (hasActiveRangedSelection) {
+      apply(currentRangedSelection())
+    }
   }
 
   const halt = (): void => {
