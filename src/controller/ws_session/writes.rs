@@ -98,6 +98,7 @@ impl WsSession<'_> {
                 document_id,
                 self.subscriptions,
                 force,
+                true,
             )
             .await
             .map_err(UpdateRefusal::from_error)?;
@@ -160,6 +161,7 @@ pub(super) async fn handle_ws_command(
             document_id,
             subscriptions,
             false,
+            false,
         )
         .await?
         .0
@@ -172,6 +174,7 @@ pub(super) async fn handle_ws_command(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn revalidate_write_access(
     state: &AppState,
     socket: &mut WebSocket,
@@ -180,8 +183,32 @@ async fn revalidate_write_access(
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     force: bool,
+    fenced: bool,
 ) -> Result<(bool, i64), HandlerError> {
     let now = Instant::now();
+    if !force
+        && fenced
+        && state
+            .dependencies
+            .access_repository
+            .enforces_write_generation_fence()
+    {
+        let writable = subscriptions
+            .values()
+            .filter(|subscription| subscription.document_id == document_id)
+            .collect::<Vec<_>>();
+        let Some(first) = writable.first() else {
+            return Ok((false, 0));
+        };
+        let sub_gen = first.permission_generation;
+        if writable.iter().any(|subscription| subscription.can_write)
+            && writable.iter().all(|subscription| {
+                subscription.permission_generation == sub_gen && !subscription.check_due(now)
+            })
+        {
+            return Ok((true, sub_gen));
+        }
+    }
     let current_generation = state
         .dependencies
         .access_repository

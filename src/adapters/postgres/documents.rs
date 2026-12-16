@@ -3451,6 +3451,9 @@ impl DocumentRepository for PostgresRepository {
                 .map_err(RepositoryError::storage(
                     "Failed to commit document property update",
                 ))?;
+            if properties.get("folder").is_some() || properties.get("parent").is_some() {
+                self.access_cache.note_local_access_change();
+            }
         }
         if properties.get("content_type").is_some() {
             self.documents.discard([id]);
@@ -3510,6 +3513,9 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit document deletion",
             ))?;
+        if !affected.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
         Ok(affected.into_iter().map(DocumentId::from).collect())
     }
 
@@ -3668,6 +3674,9 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit document restore",
             ))?;
+        if !affected.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
         Ok(root.map(|summary| (summary, affected)))
     }
 

@@ -25,6 +25,7 @@ enum MemoLookup<T> {
 struct MemoSnapshot {
     relations: Arc<OnceCell<Vec<crate::auth::AccessRelation>>>,
     all_folder_breaks: Arc<OnceCell<HashMap<String, crate::auth::AccessRelation>>>,
+    all_doc_breaks: Arc<OnceCell<HashMap<DocumentId, crate::auth::AccessRelation>>>,
     checked_doc_breaks: Mutex<HashMap<DocumentId, Option<crate::auth::AccessRelation>>>,
     document_with_access: Mutex<HashMap<DocumentId, DocumentAccessCell>>,
     can_manage_workspace: Arc<OnceCell<bool>>,
@@ -68,22 +69,14 @@ impl RelationsMemo {
         let relations = snapshot
             .relations
             .get_or_try_init(|| async {
-                let (relations, folder_breaks, checked_docs) = effective_relations_for_with_breaks(
+                let (relations, folder_breaks, doc_breaks) = effective_relations_for_with_breaks(
                     state,
                     &principal.subject_id,
                     &principal.principal,
                 )
                 .await?;
                 let _ = snapshot.all_folder_breaks.set(folder_breaks);
-                if !checked_docs.is_empty() {
-                    let mut checked = snapshot
-                        .checked_doc_breaks
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    for (doc_id, rel) in checked_docs {
-                        checked.insert(doc_id, rel);
-                    }
-                }
+                let _ = snapshot.all_doc_breaks.set(doc_breaks);
                 Ok::<_, RepositoryError>(relations)
             })
             .await?;
@@ -534,6 +527,7 @@ async fn append_inheritance_breaks_for_metas_for_principal(
         }
     }
     let all_folder_breaks = snapshot.all_folder_breaks.get();
+    let all_doc_breaks = snapshot.all_doc_breaks.get();
     let mut doc_ids = Vec::new();
     let mut folder_keys = Vec::new();
     {
@@ -543,10 +537,16 @@ async fn append_inheritance_breaks_for_metas_for_principal(
             .unwrap_or_else(PoisonError::into_inner);
         for meta in metas {
             if known_docs.insert(meta.id) {
-                match checked.get(&meta.id) {
-                    Some(Some(relation)) => relations.push(relation.clone()),
-                    Some(None) => {}
-                    None => doc_ids.push(meta.id),
+                if let Some(doc_breaks) = all_doc_breaks {
+                    if let Some(relation) = doc_breaks.get(&meta.id) {
+                        relations.push(relation.clone());
+                    }
+                } else {
+                    match checked.get(&meta.id) {
+                        Some(Some(relation)) => relations.push(relation.clone()),
+                        Some(None) => {}
+                        None => doc_ids.push(meta.id),
+                    }
                 }
             }
             if let Some(folder) = meta
@@ -606,53 +606,55 @@ async fn effective_relations_for_with_breaks(
 ) -> RepositoryResult<(
     Vec<crate::auth::AccessRelation>,
     HashMap<String, crate::auth::AccessRelation>,
-    Vec<(DocumentId, Option<crate::auth::AccessRelation>)>,
+    HashMap<DocumentId, crate::auth::AccessRelation>,
 )> {
-    let subjects = principal_subjects(subject_id, principal);
-    let (mut relations, all_folder_breaks) = tokio::try_join!(
-        state
-            .dependencies
-            .access_repository
-            .list_subjects_relations(&subjects),
-        state
-            .dependencies
-            .access_repository
-            .list_folder_inheritance_breaks(),
-    )?;
-    let mut folder_break_map = HashMap::with_capacity(all_folder_breaks.len());
-    for relation in &all_folder_breaks {
-        if let Some(folder) = crate::auth::valid_folder_key(relation.object_id.as_str()) {
-            folder_break_map.insert(folder, relation.clone());
-        }
+    let mut subjects = principal_subjects(subject_id, principal);
+    if !subjects.iter().any(SubjectId::is_inherit) {
+        subjects.push(SubjectId::inherit());
     }
-    let direct_docs = direct_readable_document_ids(&relations);
-    let mut checked_docs = Vec::with_capacity(direct_docs.len());
-    if !direct_docs.is_empty() {
-        let doc_breaks = state
-            .dependencies
-            .access_repository
-            .list_inheritance_breaks(&direct_docs, &[])
-            .await?;
-        let mut by_doc: HashMap<DocumentId, crate::auth::AccessRelation> =
-            HashMap::with_capacity(doc_breaks.len());
-        for relation in &doc_breaks {
-            if relation.object_type == crate::auth::object::DOCUMENT
+    let raw = state
+        .dependencies
+        .access_repository
+        .list_subjects_relations(&subjects)
+        .await?;
+    let mut relations = Vec::with_capacity(raw.len());
+    let mut all_folder_breaks = Vec::new();
+    let mut folder_break_map = HashMap::new();
+    let mut doc_break_map = HashMap::new();
+    for relation in raw {
+        if relation.subject_id.is_inherit() {
+            if relation.relation != crate::auth::relation::NONE {
+                continue;
+            }
+            if relation.object_type == crate::auth::object::FOLDER {
+                if let Some(folder) = crate::auth::valid_folder_key(relation.object_id.as_str()) {
+                    folder_break_map.insert(folder, relation.clone());
+                }
+                all_folder_breaks.push(relation);
+            } else if relation.object_type == crate::auth::object::DOCUMENT
                 && let Ok(id) = DocumentId::parse(relation.object_id.as_str())
             {
-                by_doc.insert(id, relation.clone());
+                doc_break_map.insert(id, relation);
+            }
+        } else {
+            relations.push(relation);
+        }
+    }
+    if !doc_break_map.is_empty() {
+        for id in direct_readable_document_ids(&relations) {
+            if let Some(relation) = doc_break_map.get(&id) {
+                relations.push(relation.clone());
             }
         }
-        for id in direct_docs {
-            checked_docs.push((id, by_doc.remove(&id)));
-        }
-        relations.extend(doc_breaks);
     }
-    relations.extend(crate::auth::principal_relevant_folder_breaks(
-        principal,
-        &relations,
-        &all_folder_breaks,
-    ));
-    Ok((relations, folder_break_map, checked_docs))
+    if !all_folder_breaks.is_empty() {
+        relations.extend(crate::auth::principal_relevant_folder_breaks(
+            principal,
+            &relations,
+            &all_folder_breaks,
+        ));
+    }
+    Ok((relations, folder_break_map, doc_break_map))
 }
 
 pub(super) async fn effective_relations_for(

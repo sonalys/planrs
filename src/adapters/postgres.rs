@@ -2,6 +2,7 @@ mod access;
 mod batch;
 mod copy;
 mod documents;
+mod listener;
 mod plugins;
 mod pool;
 mod rows;
@@ -26,7 +27,9 @@ use uuid::Uuid;
 use self::{
     access::AccessCache,
     documents::{DEFAULT_HISTORY_ARCHIVE_INTERVAL, PgDocumentStore},
+    listener::AccessListener,
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
+    users::SessionCache,
 };
 use super::document_cache::{self, DocumentCache, Flushed};
 use crate::{
@@ -184,8 +187,10 @@ where
 pub struct PostgresRepository {
     pool: PgPool,
     lifecycle: Arc<PoolLifecycle>,
+    listener: Arc<AccessListener>,
     documents: DocumentCache<PgDocumentStore>,
     access_cache: Arc<AccessCache>,
+    session_cache: Arc<SessionCache>,
     pages_by_id: bool,
     history_archive_interval: Duration,
 }
@@ -235,6 +240,13 @@ impl PostgresRepository {
                         demand_shared,
                         maintainer_settings,
                     ));
+                    let access_cache = Arc::new(AccessCache::default());
+                    let session_cache = Arc::new(SessionCache::default());
+                    let listener = Arc::new(AccessListener::spawn(
+                        options,
+                        Arc::clone(&access_cache),
+                        Arc::clone(&session_cache),
+                    ));
                     return Ok(Self {
                         documents: DocumentCache::new(
                             PgDocumentStore {
@@ -246,7 +258,9 @@ impl PostgresRepository {
                         ),
                         pool,
                         lifecycle,
-                        access_cache: Arc::new(AccessCache::default()),
+                        listener,
+                        access_cache,
+                        session_cache,
                         pages_by_id: PAGES_BY_ID,
                         history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                     });
@@ -267,6 +281,7 @@ impl PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
         MIGRATOR.run(&self.pool).await?;
+        self.listener.wake();
         if let Err(error) = self.backfill_document_search_index().await {
             tracing::warn!(%error, "Failed to backfill document search index");
         }
@@ -460,7 +475,9 @@ impl PostgresRepository {
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            listener: self.listener,
             access_cache: self.access_cache,
+            session_cache: self.session_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -478,7 +495,9 @@ impl PostgresRepository {
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            listener: self.listener,
             access_cache: self.access_cache,
+            session_cache: self.session_cache,
             pages_by_id,
             history_archive_interval: self.history_archive_interval,
         }
@@ -496,7 +515,9 @@ impl PostgresRepository {
             ),
             pool: self.pool,
             lifecycle: self.lifecycle,
+            listener: self.listener,
             access_cache: self.access_cache,
+            session_cache: self.session_cache,
             pages_by_id: self.pages_by_id,
             history_archive_interval: interval,
         }
@@ -531,6 +552,9 @@ impl PostgresRepository {
             .map(|row| Ok(DocumentId::from(column::<Uuid>(row, "id")?)))
             .collect::<RepositoryResult<Vec<_>>>()?;
         self.documents.discard(ids.iter().copied());
+        if !ids.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
         Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
     }
 }

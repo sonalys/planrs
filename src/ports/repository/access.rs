@@ -8,6 +8,9 @@ pub enum DeleteRelationOutcome {
 
 #[async_trait::async_trait]
 pub trait AccessRepository: Sync + Send {
+    fn enforces_write_generation_fence(&self) -> bool {
+        false
+    }
     async fn permission_generation(&self) -> RepositoryResult<i64> {
         Ok(1)
     }

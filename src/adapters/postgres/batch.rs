@@ -541,6 +541,7 @@ impl DocumentBatchWriter for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to update member activity summaries",
             ))?;
+        let had_relations = rows.relations.rows() > 0;
         copy_batch_rows(&mut transaction, COPY_ACCESS_RELATIONS, rows.relations)
             .await
             .map_err(RepositoryError::storage(
@@ -677,6 +678,9 @@ impl DocumentBatchWriter for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit the document batch",
             ))?;
+        if had_relations {
+            self.access_cache.note_local_access_change();
+        }
         Ok(rows.summaries)
     }
 }

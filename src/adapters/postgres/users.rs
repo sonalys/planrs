@@ -1,4 +1,117 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
 use chrono::{DateTime, Utc};
+
+const MAX_SESSION_CACHE_ENTRIES: usize = 512;
+const SESSION_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct CachedSession {
+    user: User,
+    expires_at: DateTime<Utc>,
+    generation: i64,
+    cached_at: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct SessionCache {
+    entries: Mutex<HashMap<String, CachedSession>>,
+    write_seq: AtomicU64,
+}
+
+impl SessionCache {
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, CachedSession>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn write_seq(&self) -> u64 {
+        self.write_seq.load(Ordering::Acquire)
+    }
+
+    pub(super) fn get(
+        &self,
+        token_hash: &str,
+        generation: i64,
+        now_utc: DateTime<Utc>,
+        now_instant: Instant,
+    ) -> Option<User> {
+        let mut entries = self.lock_entries();
+        let valid = entries.get(token_hash).is_some_and(|entry| {
+            entry.generation == generation
+                && now_utc < entry.expires_at
+                && now_instant.saturating_duration_since(entry.cached_at) < SESSION_CACHE_TTL
+        });
+        if valid {
+            return entries.get(token_hash).map(|entry| entry.user.clone());
+        }
+        entries.remove(token_hash);
+        None
+    }
+
+    pub(super) fn insert(
+        &self,
+        observed_seq: u64,
+        token_hash: &str,
+        user: User,
+        expires_at: DateTime<Utc>,
+        generation: i64,
+        now_instant: Instant,
+    ) {
+        let mut entries = self.lock_entries();
+        if self.write_seq.load(Ordering::Acquire) != observed_seq {
+            return;
+        }
+        if !entries.contains_key(token_hash) && entries.len() >= MAX_SESSION_CACHE_ENTRIES {
+            let now_utc = Utc::now();
+            entries.retain(|_, entry| {
+                entry.generation == generation
+                    && now_utc < entry.expires_at
+                    && now_instant.saturating_duration_since(entry.cached_at) < SESSION_CACHE_TTL
+            });
+            if entries.len() >= MAX_SESSION_CACHE_ENTRIES
+                && let Some(oldest_key) = entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.cached_at)
+                    .map(|(key, _)| key.clone())
+            {
+                entries.remove(&oldest_key);
+            }
+        }
+        entries.insert(
+            token_hash.to_string(),
+            CachedSession {
+                user,
+                expires_at,
+                generation,
+                cached_at: now_instant,
+            },
+        );
+    }
+
+    pub(super) fn invalidate_token(&self, token_hash: &str) {
+        let mut entries = self.lock_entries();
+        self.write_seq.fetch_add(1, Ordering::AcqRel);
+        entries.remove(token_hash);
+    }
+
+    pub(super) fn invalidate_user(&self, user_id: UserId) {
+        let mut entries = self.lock_entries();
+        self.write_seq.fetch_add(1, Ordering::AcqRel);
+        entries.retain(|_, entry| entry.user.id != user_id);
+    }
+
+    pub(super) fn invalidate_all(&self) {
+        let mut entries = self.lock_entries();
+        self.write_seq.fetch_add(1, Ordering::AcqRel);
+        entries.clear();
+    }
+}
 
 use super::{
     PostgresRepository, another_administrator_remains, column, ensure_admin_group_grant,
@@ -156,7 +269,11 @@ impl UserRepository for PostgresRepository {
         transaction
             .commit()
             .await
-            .map_err(RepositoryError::storage(CONTEXT))
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        if name == ADMIN_GROUP {
+            self.access_cache.note_local_access_change();
+        }
+        Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -189,7 +306,11 @@ impl UserRepository for PostgresRepository {
         transaction
             .commit()
             .await
-            .map_err(RepositoryError::storage(CONTEXT))
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        if !user.groups.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
+        Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -311,7 +432,12 @@ impl UserRepository for PostgresRepository {
         transaction
             .commit()
             .await
-            .map_err(RepositoryError::storage(CONTEXT))
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        if updated > 0 {
+            self.access_cache.note_local_access_change();
+            self.session_cache.invalidate_user(user.id);
+        }
+        Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -357,6 +483,10 @@ impl UserRepository for PostgresRepository {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+        if deleted {
+            self.access_cache.note_local_access_change();
+            self.session_cache.invalidate_user(id);
+        }
         Ok(deleted)
     }
 
@@ -444,6 +574,8 @@ impl UserRepository for PostgresRepository {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+        self.access_cache.note_local_access_change();
+        self.session_cache.invalidate_all();
         Ok(GroupDeletion::Deleted)
     }
 
@@ -459,8 +591,9 @@ impl UserRepository for PostgresRepository {
         .bind(profile.avatar_url.as_deref())
         .execute(&self.pool)
         .await
-        .map(|_| ())
-        .map_err(RepositoryError::storage("Failed to update a profile"))
+        .map_err(RepositoryError::storage("Failed to update a profile"))?;
+        self.session_cache.invalidate_user(id);
+        Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -533,7 +666,11 @@ impl UserRepository for PostgresRepository {
         transaction
             .commit()
             .await
-            .map_err(RepositoryError::storage(CONTEXT))
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        if !user.groups.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
+        Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -967,6 +1104,9 @@ impl PostgresRepository {
             .commit()
             .await
             .map_err(RepositoryError::storage("Failed to commit onboarding"))?;
+        if !user.groups.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
         Ok(true)
     }
 }
@@ -1183,15 +1323,26 @@ impl SessionRepository for PostgresRepository {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+        self.session_cache.invalidate_user(user_id);
         Ok(true)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
-        sqlx::query(concat!(
+        let cached_generation = self.access_cache.try_cached_generation();
+        if let Some(generation) = cached_generation
+            && let Some(user) =
+                self.session_cache
+                    .get(token_hash, generation, Utc::now(), Instant::now())
+        {
+            return Ok(Some(user));
+        }
+        let observed_seq = self.session_cache.write_seq();
+        let row = sqlx::query(concat!(
             "SELECT ",
             user_columns!(),
-            " FROM sessions session \
+            ", session.expires_at \
+              FROM sessions session \
               JOIN users account ON account.id = session.user_id \
               WHERE session.token_hash = $1 AND session.expires_at > now() \
                 AND account.deleted_at IS NULL \
@@ -1200,36 +1351,56 @@ impl SessionRepository for PostgresRepository {
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await
-        .map_err(RepositoryError::storage("Failed to recover session"))?
-        .map(|row| user_from_row(&row))
-        .transpose()
+        .map_err(RepositoryError::storage("Failed to recover session"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let expires_at: DateTime<Utc> = column(&row, "expires_at")?;
+        let user = user_from_row(&row)?;
+        if let Some(generation) = cached_generation
+            && self.access_cache.try_cached_generation() == Some(generation)
+        {
+            self.session_cache.insert(
+                observed_seq,
+                token_hash,
+                user.clone(),
+                expires_at,
+                generation,
+                Instant::now(),
+            );
+        }
+        Ok(Some(user))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool> {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        let deleted = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(token_hash)
             .execute(&self.pool)
             .await
             .map(|result| result.rows_affected() > 0)
-            .map_err(RepositoryError::storage("Failed to delete session"))
+            .map_err(RepositoryError::storage("Failed to delete session"))?;
+        self.session_cache.invalidate_token(token_hash);
+        Ok(deleted)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64> {
-        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        let deleted = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
             .bind(user_id.as_uuid())
             .execute(&self.pool)
             .await
             .map(|result| result.rows_affected())
             .map_err(RepositoryError::storage(
                 "Failed to invalidate user sessions",
-            ))
+            ))?;
+        self.session_cache.invalidate_user(user_id);
+        Ok(deleted)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_expired_sessions(&self) -> RepositoryResult<u64> {
-        sqlx::query(
+        let purged = sqlx::query(
             "DELETE FROM sessions session USING users account \
              WHERE account.id = session.user_id \
                AND (session.expires_at <= now() \
@@ -1238,6 +1409,95 @@ impl SessionRepository for PostgresRepository {
         .execute(&self.pool)
         .await
         .map(|result| result.rows_affected())
-        .map_err(RepositoryError::storage("Failed to purge expired sessions"))
+        .map_err(RepositoryError::storage("Failed to purge expired sessions"))?;
+        if purged > 0 {
+            self.session_cache.invalidate_all();
+        }
+        Ok(purged)
+    }
+}
+
+#[cfg(test)]
+mod session_cache_tests {
+    use std::time::{Duration, Instant};
+
+    use chrono::Utc;
+
+    use super::{MAX_SESSION_CACHE_ENTRIES, SESSION_CACHE_TTL, SessionCache};
+    use crate::ports::repository::User;
+
+    #[test]
+    fn session_cache_evicts_on_invalidation_generation_and_expiry() {
+        let cache = SessionCache::default();
+        let alice = User::new("alice".to_string(), "h1".to_string());
+        let bob = User::new("bob".to_string(), "h2".to_string());
+        let now_utc = Utc::now();
+        let future = now_utc + chrono::Duration::hours(1);
+        let now_inst = Instant::now();
+
+        let seq = cache.write_seq();
+        cache.insert(seq, "tok-a", alice.clone(), future, 5, now_inst);
+        cache.insert(seq, "tok-b", bob.clone(), future, 5, now_inst);
+
+        assert_eq!(
+            cache.get("tok-a", 5, now_utc, now_inst).map(|u| u.id),
+            Some(alice.id)
+        );
+        assert!(cache.get("tok-a", 6, now_utc, now_inst).is_none());
+
+        let seq2 = cache.write_seq();
+        cache.insert(seq2, "tok-a", alice.clone(), future, 6, now_inst);
+        assert!(
+            cache
+                .get("tok-a", 6, future + chrono::Duration::seconds(1), now_inst)
+                .is_none()
+        );
+
+        let seq3 = cache.write_seq();
+        cache.insert(seq3, "tok-a", alice.clone(), future, 6, now_inst);
+        assert!(
+            cache
+                .get(
+                    "tok-a",
+                    6,
+                    now_utc,
+                    now_inst + SESSION_CACHE_TTL + Duration::from_secs(1),
+                )
+                .is_none()
+        );
+
+        let seq4 = cache.write_seq();
+        cache.insert(seq4, "tok-a", alice.clone(), future, 6, now_inst);
+        cache.insert(seq4, "tok-b", bob.clone(), future, 6, now_inst);
+        cache.invalidate_user(alice.id);
+        assert!(cache.get("tok-a", 6, now_utc, now_inst).is_none());
+        assert_eq!(
+            cache.get("tok-b", 6, now_utc, now_inst).map(|u| u.id),
+            Some(bob.id)
+        );
+
+        cache.insert(seq4, "tok-a", alice, future, 6, now_inst);
+        assert!(cache.get("tok-a", 6, now_utc, now_inst).is_none());
+    }
+
+    #[test]
+    fn session_cache_stays_bounded() {
+        let cache = SessionCache::default();
+        let now_utc = Utc::now();
+        let future = now_utc + chrono::Duration::hours(1);
+        let start = Instant::now();
+        let seq = cache.write_seq();
+        for idx in 0..(MAX_SESSION_CACHE_ENTRIES + 32) {
+            let user = User::new(format!("u{idx}"), "h".to_string());
+            cache.insert(
+                seq,
+                &format!("tok-{idx}"),
+                user,
+                future,
+                1,
+                start + Duration::from_micros(idx as u64),
+            );
+        }
+        assert!(cache.lock_entries().len() <= MAX_SESSION_CACHE_ENTRIES);
     }
 }
