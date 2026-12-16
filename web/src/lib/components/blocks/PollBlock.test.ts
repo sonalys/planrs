@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { PollBlockConfig, PollOptionState } from '@/lib/models/page/poll'
@@ -124,9 +124,12 @@ describe('PollBlock', () => {
     await fireEvent.click(checkboxes[1] as HTMLElement)
     expect(onVote).toHaveBeenCalledWith(options[1]?.id)
   })
-  it('shows voter avatars, expandable Voters breakdown, and invokes onOpenUser', async () => {
+  it('shows inline voter avatars without a bottom Voters breakdown, expands overflow inline, and invokes onOpenUser', async () => {
+    const DAVE = userId('0190a000-0000-7000-8000-000000000004')
+    const EVE = userId('0190a000-0000-7000-8000-000000000005')
+    const FRANK = userId('0190a000-0000-7000-8000-000000000006')
     const options = makeOptions([
-      { label: 'Ramen', voters: [ALICE, BOB] },
+      { label: 'Ramen', voters: [ALICE, BOB, CAROL, DAVE, EVE, FRANK] },
       { label: 'Tacos', voters: [] },
     ])
     const onOpenUser = vi.fn()
@@ -134,7 +137,12 @@ describe('PollBlock', () => {
       poll: { question: 'Lunch?' },
       options,
       canWrite: false,
-      users: USERS,
+      users: [
+        ...USERS,
+        { id: DAVE, username: 'dave' },
+        { id: EVE, username: 'eve' },
+        { id: FRANK, username: 'frank' },
+      ],
       onOpenUser,
     })
     const voterGroup = container.querySelector('.poll-option-voters')
@@ -142,26 +150,27 @@ describe('PollBlock', () => {
     const avatarImg = container.querySelector('.poll-voter-avatar img')
     expect(avatarImg?.getAttribute('src')).toBe('https://example.com/alice.png')
 
+    expect(screen.queryByRole('button', { name: 'Voters' })).toBeNull()
+    expect(container.querySelector('.poll-voters-panel')).toBeNull()
+
     await fireEvent.click(
       screen.getByRole('button', { name: 'View profile for Alice Lovelace' }),
     )
     expect(onOpenUser).toHaveBeenCalledWith(ALICE)
-    const votersToggle = screen.getByRole('button', { name: 'Voters' })
-    expect(votersToggle.getAttribute('aria-expanded')).toBe('false')
-    await fireEvent.click(votersToggle)
-    expect(votersToggle.getAttribute('aria-expanded')).toBe('true')
-
-    const votersPanel =
-      container.querySelector<HTMLElement>('.poll-voters-panel')
-    expect(votersPanel).not.toBeNull()
-    if (!votersPanel) throw new Error('voters panel missing')
-    const bobLink = within(votersPanel).getByRole('button', { name: 'bob' })
-    const aliceLink = within(votersPanel).getByRole('button', {
-      name: 'Alice Lovelace',
-    })
-    expect(aliceLink.querySelector('img')).toBeNull()
-    await fireEvent.click(bobLink)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'View profile for bob' }),
+    )
     expect(onOpenUser).toHaveBeenCalledWith(BOB)
+
+    const overflowBtn = screen.getByRole('button', {
+      name: 'Show all 6 voters for Ramen',
+    })
+    await fireEvent.click(overflowBtn)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'View profile for frank' }),
+    )
+    expect(onOpenUser).toHaveBeenCalledWith(FRANK)
+    expect(container.querySelector('.poll-voters-panel')).toBeNull()
   })
   it('automatically locks voting when a live deadline expires', async () => {
     vi.useFakeTimers()
@@ -345,7 +354,7 @@ describe('PollBlock', () => {
     }
     expect(screen.queryByRole('button', { name: 'Edit poll' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Close poll' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Voters' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Voters' })).toBeNull()
   })
   describe('linked deadline property references (FR-POLL-016–FR-POLL-019)', () => {
     const launchPageId = documentId('0190a000-0000-7000-8000-00000000bb01')
