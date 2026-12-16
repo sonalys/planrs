@@ -1151,4 +1151,62 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       host.remove()
     }
   })
+
+  it('defers MapLibre mounting below the fold until scrolled near the viewport and virtualizes far off-screen pins in Chromium', async () => {
+    await page.viewport(1280, 720)
+    const pinTokyo: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-00000000a099'),
+      kind: 'pin',
+      coordinates: { lat: 35.6762, lng: 139.6503 },
+      coordinatesStatus: 'resolved',
+      name: 'Tokyo',
+      icon: 'pin',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const host = document.createElement('div')
+    host.style.cssText = 'padding-top: 2600px; width: 640px;'
+    document.body.append(host)
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-virtual',
+          objects: [PIN_AMS, PIN_RTM, pinTokyo, LINK_INTERCITY],
+          height: 320,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(mockMaps).toHaveLength(0)
+
+      const slot = must(
+        container.querySelector<HTMLElement>('.map-card-slot'),
+        'map card slot',
+      )
+      slot.scrollIntoView()
+
+      await waitFor(() => expect(mockMaps).toHaveLength(1))
+      const map = must(mockMaps[0], 'lazy mounted map')
+      map.__emit('dragstart')
+      map.center = { lat: 52.3702, lng: 4.8952 }
+      map.zoom = 13
+      map.__emit('moveend')
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-pin-id="${pinTokyo.id}"]`),
+        ).toBeNull()
+      })
+    } finally {
+      window.scrollTo(0, 0)
+      host.remove()
+    }
+  })
 })

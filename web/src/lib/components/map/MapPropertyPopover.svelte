@@ -360,9 +360,6 @@
   let lastPlacedPinPoint: { x: number; y: number } | null = null;
 
   $effect(() => {
-    void singlePin?.id;
-    void pinAnchorActive;
-    void useCssPinAnchor;
     if (!showSelectionPanel || !panelEl) {
       selectionLeft = null;
       selectionTop = null;
@@ -370,6 +367,9 @@
       lastPlacedPinPoint = null;
       return;
     }
+    void singlePin?.id;
+    void pinAnchorActive;
+    void useCssPinAnchor;
     const node = panelEl;
     placeSelectionPanel();
     const observer =
@@ -386,9 +386,13 @@
     };
   });
   $effect(() => {
+    if (!showSelectionPanel || !panelEl || useCssPinAnchor) {
+      lastPlacedPinPoint = null;
+      return;
+    }
     const pinId = singlePin?.id ?? null;
     const pt = pinId ? (pinPointsVersion?.get(pinId) ?? null) : null;
-    if (!showSelectionPanel || !panelEl || useCssPinAnchor || !pt) {
+    if (!pt) {
       lastPlacedPinPoint = null;
       return;
     }
@@ -403,6 +407,8 @@
     placeSelectionPanel();
   });
   $effect(() => {
+    const isOpen = showSelectionPanel;
+    if (!isOpen && !syncedPanelOpen) return;
     const currentId = single?.id ?? null;
     const nextName = single?.name ?? "";
     const nextCoords = singlePin?.coordinates
@@ -411,7 +417,6 @@
           singlePin.coordinates.lng,
         )
       : "";
-    const isOpen = showSelectionPanel;
     if (
       currentId !== syncedObjectId ||
       nextName !== syncedName ||
@@ -458,8 +463,17 @@
     { value: "both", label: "Two-way arrow", icon: "map-link-both" },
   ];
 
+  const pinLookup = $derived.by(() => {
+    if (!showSelectionPanel || !singleLink) return null;
+    const map = new Map<MapObjectId, MapPinObject>();
+    for (const pin of allPins) map.set(pin.id, pin);
+    return map;
+  });
+
   function pinDisplayName(pinId: MapObjectId): string {
-    const pin = allPins.find((entry) => entry.id === pinId);
+    const pin = pinLookup
+      ? pinLookup.get(pinId)
+      : allPins.find((entry) => entry.id === pinId);
     if (!pin) return "Pin";
     if (pin.name.trim() !== "") return pin.name;
     if (pin.coordinates) {

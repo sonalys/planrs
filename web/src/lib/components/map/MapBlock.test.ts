@@ -1730,4 +1730,305 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(mapMocks.maps[0]?.fitBounds).toHaveBeenCalled()
     pinned.unmount()
   })
+
+  it('defers MapLibre initialization off-screen, unmounts markers while hidden, and evicts/restores WebGL far off-screen', async () => {
+    interface ObservedEntry {
+      callback: IntersectionObserverCallback
+      rootMargin: string
+    }
+    const observed: ObservedEntry[] = []
+    class MockIntersectionObserver {
+      callback: IntersectionObserverCallback
+      rootMargin: string
+      constructor(
+        callback: IntersectionObserverCallback,
+        options?: IntersectionObserverInit,
+      ) {
+        this.callback = callback
+        this.rootMargin = options?.rootMargin ?? '0px'
+        observed.push({ callback, rootMargin: this.rootMargin })
+      }
+      observe = vi.fn()
+      disconnect = vi.fn()
+      unobserve = vi.fn()
+    }
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+
+    try {
+      const { container } = render(MapBlock, {
+        props: {
+          sectionId: 'map-io-lifecycle',
+          objects: [PIN_AMS, PIN_RTM, LINK_TRAIN] as MapObject[],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(mapMocks.maps).toHaveLength(0)
+
+      const activeObs = must(
+        observed.find((entry) => entry.rootMargin === '250px 0px'),
+        'active observer',
+      )
+      const retainObs = must(
+        observed.find((entry) => entry.rootMargin === '1200px 0px'),
+        'retain observer',
+      )
+
+      activeObs.callback(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const firstMap = must(mapMocks.maps[0], 'first map instance')
+      await waitFor(() =>
+        expect(container.querySelectorAll('.map-pin-marker')).toHaveLength(2),
+      )
+
+      firstMap.emit('dragstart')
+      firstMap.center = { lat: 48.8566, lng: 2.3522 }
+      firstMap.zoom = 11.25
+      firstMap.emit('moveend')
+
+      activeObs.callback(
+        [{ isIntersecting: false } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      await waitFor(() =>
+        expect(container.querySelectorAll('.map-pin-marker')).toHaveLength(0),
+      )
+      expect(firstMap.remove).not.toHaveBeenCalled()
+
+      retainObs.callback(
+        [{ isIntersecting: false } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      await waitFor(() => expect(firstMap.remove).toHaveBeenCalledTimes(1))
+
+      activeObs.callback(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(2))
+      const restoredMap = must(mapMocks.maps[1], 'restored map instance')
+      expect(restoredMap.center).toEqual({ lat: 48.8566, lng: 2.3522 })
+      expect(restoredMap.zoom).toBe(11.25)
+      expect(restoredMap.fitBounds).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('virtualizes off-screen pins and links, keeps crossing links and dragged pins mounted, and ignores idle Mercator render events', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(400)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(320)
+
+    const pinTokyo: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001101'),
+      kind: 'pin',
+      coordinates: { lat: 35.6762, lng: 139.6503 },
+      coordinatesStatus: 'resolved',
+      name: 'Tokyo',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pinOsaka: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001102'),
+      kind: 'pin',
+      coordinates: { lat: 34.6937, lng: 135.5023 },
+      coordinatesStatus: 'resolved',
+      name: 'Osaka',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pinWest: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001103'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: -30 },
+      coordinatesStatus: 'resolved',
+      name: 'West',
+      icon: 'pin',
+      color: 'green',
+      links: {},
+      locked: [],
+    }
+    const pinEast: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001104'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 40 },
+      coordinatesStatus: 'resolved',
+      name: 'East',
+      icon: 'pin',
+      color: 'green',
+      links: {},
+      locked: [],
+    }
+    const linkFar: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000002101'),
+      kind: 'link',
+      start: pinTokyo.id,
+      end: pinOsaka.id,
+      name: 'Shinkansen',
+      color: 'red',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+    const linkCrossing: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000002102'),
+      kind: 'link',
+      start: pinWest.id,
+      end: pinEast.id,
+      name: 'Transcontinental',
+      color: 'green',
+      stroke_style: 'solid',
+      arrow: 'none',
+      links: {},
+      locked: [],
+    }
+
+    const onchange = vi.fn()
+    try {
+      const initialObjects: MapObject[] = [
+        PIN_AMS,
+        PIN_RTM,
+        pinTokyo,
+        pinOsaka,
+        pinWest,
+        pinEast,
+        LINK_TRAIN,
+        linkFar,
+        linkCrossing,
+      ]
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-virtualize',
+          objects: initialObjects,
+          canWrite: true,
+          networkOnline: true,
+          onchange,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      map.emit('dragstart')
+      map.center = { lat: 52.3702, lng: 4.8952 }
+      map.zoom = 13
+      map.emit('moveend')
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_RTM.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-pin-id="${pinTokyo.id}"]`),
+        ).toBeNull()
+        expect(
+          container.querySelector(`[data-map-pin-id="${pinOsaka.id}"]`),
+        ).toBeNull()
+        expect(
+          container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-link-id="${linkCrossing.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-link-id="${linkFar.id}"]`),
+        ).toBeNull()
+      })
+
+      map.project.mockClear()
+      map.emit('render')
+      expect(map.project).not.toHaveBeenCalled()
+
+      const amsBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${PIN_AMS.id}"]`,
+        ),
+        'Amsterdam pin button',
+      )
+      const svgBeforeSelect = amsBtn.querySelector('.map-pin-shape')
+      await fireEvent.click(amsBtn)
+      expect(amsBtn.classList.contains('selected')).toBe(true)
+      expect(amsBtn.querySelector('.map-pin-shape')).toBe(svgBeforeSelect)
+
+      const amsMarker = must(
+        mapMocks.markers.find(
+          (entry) => entry.el.dataset.mapPinId === PIN_AMS.id,
+        ),
+        'Amsterdam marker instance',
+      )
+      amsMarker.emit('dragstart')
+      amsMarker.lat = 52.45
+      amsMarker.lng = 5.05
+      amsMarker.emit('drag')
+      amsMarker.setLngLat.mockClear()
+
+      await rerender({
+        sectionId: 'map-virtualize',
+        objects: initialObjects.map((entry) =>
+          entry.id === PIN_AMS.id
+            ? { ...PIN_AMS, coordinates: { lat: 35.6762, lng: 139.6503 } }
+            : entry,
+        ),
+        canWrite: true,
+        networkOnline: true,
+        onchange,
+      })
+
+      expect(
+        container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+      ).not.toBeNull()
+      expect(amsMarker.setLngLat).not.toHaveBeenCalled()
+
+      amsMarker.emit('dragend')
+      expect(onchange).toHaveBeenCalledWith([
+        {
+          id: PIN_AMS.id,
+          values: { coordinates: { lat: 52.45, lng: 5.05 } },
+        },
+      ])
+
+      onchange.mockClear()
+      const rtmMarker = must(
+        mapMocks.markers.find(
+          (entry) => entry.el.dataset.mapPinId === PIN_RTM.id,
+        ),
+        'Rotterdam marker instance',
+      )
+      rtmMarker.emit('dragstart')
+      await rerender({
+        sectionId: 'map-virtualize',
+        objects: initialObjects.filter(
+          (entry) => entry.id !== PIN_RTM.id && entry.id !== LINK_TRAIN.id,
+        ),
+        canWrite: true,
+        networkOnline: true,
+        onchange,
+      })
+      expect(
+        container.querySelector(`[data-map-pin-id="${PIN_RTM.id}"]`),
+      ).toBeNull()
+      rtmMarker.emit('drag')
+      rtmMarker.emit('dragend')
+      expect(onchange).not.toHaveBeenCalled()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
 })
