@@ -12,7 +12,7 @@ const SVELTE_TL_PATTERN = /@testing-library\/svelte/
 const JEST_DOM_PATTERN =
   /@testing-library\/(?:svelte|jest-dom)|\bto(?:BeInTheDocument|BeVisible|BeDisabled|BeEnabled|BeEmptyDOMElement|BeInvalid|BeRequired|BeValid|ContainElement|ContainHTML|HaveAccessible|HaveAttribute|HaveClass|HaveDisplayValue|HaveFocus|HaveFormValues|HaveRole|HaveStyle|HaveTextContent|HaveValue|BeChecked|BePartiallyChecked)\b/
 const INDEXED_DB_PATTERN =
-  /\b(?:indexedDB|IDBDatabase|fake-indexeddb|cacheLocal|cacheDocument|putQueuedBlob|readCached|pendingUpdates|stopDeviceWrites|clearDeviceData|DocumentSocket|WorkspaceCore|SyncProgress|watchSyncProgress|pruneWorkspaceCaches|forgetDocument|pruneOfflineDocuments|workspaceCore|persistBlob|readBlob|deleteBlob|queuedBlob|imageUpload|fileUpload|blobPicker|blobQueue)\b|\/api\/(?:offline|socket|blobQueue|workspaceCore|workspaceSocket|cleanup|blobs)\b/
+  /\b(?:indexedDB|IDBDatabase|fake-indexeddb|cacheLocal|cacheDocument|putQueuedBlob|readCached|pendingUpdates|stopDeviceWrites|clearDeviceData|DocumentSocket|WorkspaceCore|SyncProgress|watchSyncProgress|pruneWorkspaceCaches|forgetDocument|pruneOfflineDocuments|workspaceCore|persistBlob|readBlob|deleteBlob|queuedBlob|imageUpload|fileUpload|blobPicker|blobQueue|pushMetaDb|clearPushMetaDb)\b|\/api\/(?:offline|socket|blobQueue|workspaceCore|workspaceSocket|cleanup|blobs)\b/
 
 interface WorkerSetupState {
   initialTriggerCatalog: TriggerCatalog | null

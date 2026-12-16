@@ -73,6 +73,11 @@ import {
   startPwaWatcher,
 } from '@/lib/app/core/pwa.svelte'
 import {
+  installServiceWorkerNotificationBridge,
+  refreshPushState,
+  syncExistingPushSubscription,
+} from '@/lib/app/core/pushNotifications.svelte'
+import {
   closeBlobPicker,
   warmUserBlobCatalog,
 } from '@/lib/app/page/blobPicker.svelte'
@@ -159,8 +164,11 @@ import {
   applySyncedNotificationCursor,
   clearNotificationsState,
   closeNotifications,
+  flushPendingMobileNotificationReads,
   handleLiveNotificationEvent,
+  loadNotifications,
   notificationsState,
+  openMobileNotificationTarget,
   openNotifications,
   stopOfflineNotificationScanner,
 } from '@/lib/app/workspace/notifications.svelte'
@@ -435,6 +443,14 @@ export function startApp() {
   )
   const stopUpdateWatcher = startAppUpdateWatcher()
   const stopPwaWatcher = startPwaWatcher()
+  const stopNotificationBridge = installServiceWorkerNotificationBridge(
+    (url, id, tag) => {
+      void openMobileNotificationTarget(url, id, tag)
+    },
+    () => {
+      if (authState.session) void loadNotifications()
+    },
+  )
   let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
     const opened =
@@ -447,7 +463,10 @@ export function startApp() {
     if (opened) {
       if ((reconnected || !replayAllowed()) && authState.session) {
         void confirmAccountAfterReconnect().then((confirmed) => {
-          if (confirmed && reconnected) void warmUserBlobCatalog()
+          if (confirmed && reconnected) {
+            void warmUserBlobCatalog()
+            void flushPendingMobileNotificationReads()
+          }
         })
       }
       void replayDevicePendingUpdates()
@@ -566,6 +585,8 @@ export function startApp() {
       }
       authState.session = fresh ?? cachedSession
       void requestPersistentStorage()
+      void refreshPushState().then(() => syncExistingPushSubscription())
+      void flushPendingMobileNotificationReads()
       if (fresh) {
         connectionState.networkOnline = true
         cacheJson('session', fresh)
@@ -606,6 +627,8 @@ export function startApp() {
       }
       authState.session = fresh
       void requestPersistentStorage()
+      void refreshPushState().then(() => syncExistingPushSubscription())
+      void flushPendingMobileNotificationReads()
       connectionState.networkOnline = true
       cacheJson('session', authState.session)
       updateLocalAuthIdentity()
@@ -640,6 +663,7 @@ export function startApp() {
   return () => {
     stopUpdateWatcher()
     stopPwaWatcher()
+    stopNotificationBridge()
     setSessionEndedHandler(null)
     setClipboardWarningHandler(null)
     unwatchSignOut()

@@ -1,0 +1,612 @@
+import {
+  clearPushMetaDb,
+  markTagNotified,
+  readNotifiedTags,
+  readRecurringSchedule,
+  writeVapidPublicKey,
+} from './pushMetaDb'
+import { pwaState } from './pwa.svelte'
+
+const PERIODIC_SYNC_TAG = 'planrs-recurring-check'
+const PERIODIC_SYNC_MIN_INTERVAL_MS = 3 * 60 * 60 * 1000
+const VERIFY_DUE_TIMEOUT_MS = 5000
+
+interface PeriodicSyncManagerLike {
+  register(tag: string, options?: { minInterval?: number }): Promise<void>
+  unregister?(tag: string): Promise<void>
+}
+
+interface RegistrationWithPeriodicSync extends ServiceWorkerRegistration {
+  periodicSync?: PeriodicSyncManagerLike
+}
+
+export interface PushConfigPayload {
+  enabled: boolean
+  vapid_public_key: string | null
+}
+
+export interface VerifyDueCandidateInput {
+  document_id: string
+  task_id: string
+  occurrence_key?: string | null
+}
+
+export interface VerifyDueResultItem {
+  document_id: string
+  task_id: string
+  due: boolean
+  occurrence_key: string | null
+  next_due_at_ms: number | null
+  dedup_key: string | null
+  title: string | null
+  body: string | null
+  url: string
+}
+
+export interface UnreadServerNotificationItem {
+  id: string
+  kind: string
+  title: string
+  body: string
+  tag: string
+  url: string
+  document_id: string | null
+  block_id: string | null
+  created_at: string
+}
+
+export type VerifyDueOutcome =
+  | {
+      status: 'ok'
+      checkedAtMs: number
+      results: VerifyDueResultItem[]
+      unreadNotifications: UnreadServerNotificationItem[]
+    }
+  | { status: 'unauthorized' }
+  | { status: 'unreachable' }
+
+export interface MobileNotificationInput {
+  title: string
+  body: string
+  tag: string
+  url: string
+  id?: string | null
+  kind?: string
+  documentId?: string | null
+  blockId?: string | null
+}
+
+class PushNotificationsState {
+  supported = $state(false)
+  permission = $state<NotificationPermission | 'unsupported'>('unsupported')
+  serverEnabled = $state<boolean | null>(null)
+  subscribed = $state(false)
+  busy = $state(false)
+  error = $state('')
+  iosRequiresInstall = $state(false)
+}
+
+export const pushState = new PushNotificationsState()
+
+const inMemoryNotifiedTags = new Set<string>()
+let cachedVapidPublicKey: string | null = null
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  const isClassicIos = /iPhone|iPad|iPod/i.test(ua)
+  const isIpadOs =
+    navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1
+  return isClassicIos || isIpadOs
+}
+
+function hasPushApis(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof Notification !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window
+  )
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding)
+    .replaceAll('-', '+')
+    .replaceAll('_', '/')
+  const raw = atob(base64)
+  const buffer = new ArrayBuffer(raw.length)
+  const bytes = new Uint8Array(buffer)
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i)
+  }
+  return bytes
+}
+
+function encodeKeyBytes(buffer: ArrayBuffer | null): string {
+  if (!buffer) return ''
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+  return btoa(binary)
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '')
+}
+
+function extractSubscriptionKeys(
+  subscription: PushSubscription,
+): { endpoint: string; p256dh: string; auth: string } | null {
+  const json =
+    typeof subscription.toJSON === 'function' ? subscription.toJSON() : null
+  const endpoint = json?.endpoint ?? subscription.endpoint
+  const p256dh =
+    json?.keys?.p256dh ??
+    (typeof subscription.getKey === 'function'
+      ? encodeKeyBytes(subscription.getKey('p256dh'))
+      : '')
+  const auth =
+    json?.keys?.auth ??
+    (typeof subscription.getKey === 'function'
+      ? encodeKeyBytes(subscription.getKey('auth'))
+      : '')
+  if (!endpoint || !p256dh || !auth) return null
+  return { endpoint, p256dh, auth }
+}
+
+async function getActiveRegistration(): Promise<RegistrationWithPeriodicSync | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null
+  }
+  try {
+    const existing = await navigator.serviceWorker.getRegistration()
+    if (existing) return existing as RegistrationWithPeriodicSync
+    if (navigator.serviceWorker.ready) {
+      const ready = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+      ])
+      return (ready as RegistrationWithPeriodicSync | null) ?? null
+    }
+  } catch {}
+  return null
+}
+
+async function fetchPushConfig(): Promise<PushConfigPayload | null> {
+  try {
+    const response = await fetch('/api/push/config', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!response.ok) return null
+    const data = (await response.json()) as Partial<PushConfigPayload>
+    return {
+      enabled: data.enabled === true,
+      vapid_public_key:
+        typeof data.vapid_public_key === 'string' && data.vapid_public_key
+          ? data.vapid_public_key
+          : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+async function sendSubscriptionToServer(
+  subscription: PushSubscription,
+): Promise<boolean> {
+  const keys = extractSubscriptionKeys(subscription)
+  if (!keys) return false
+  try {
+    const response = await fetch('/api/push/subscriptions', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(keys),
+    })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+async function removeSubscriptionFromServer(endpoint: string): Promise<void> {
+  try {
+    await fetch('/api/push/subscriptions', {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint }),
+    })
+  } catch {}
+}
+
+async function registerPeriodicRecurringSync(
+  registration: RegistrationWithPeriodicSync,
+  minIntervalMs: number,
+): Promise<void> {
+  try {
+    if (registration.periodicSync?.register) {
+      await registration.periodicSync.register(PERIODIC_SYNC_TAG, {
+        minInterval: minIntervalMs,
+      })
+    }
+  } catch {}
+}
+
+async function unregisterPeriodicRecurringSync(
+  registration: RegistrationWithPeriodicSync | null,
+): Promise<void> {
+  try {
+    if (registration?.periodicSync?.unregister) {
+      await registration.periodicSync.unregister(PERIODIC_SYNC_TAG)
+    }
+  } catch {}
+}
+
+export async function syncPeriodicRecurringCheck(
+  hasScheduledTasksOrEnabled: boolean | number | null,
+): Promise<void> {
+  const registration = await getActiveRegistration()
+  if (!registration) return
+  const shouldRegister =
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' &&
+    (pushState.subscribed ||
+      (typeof hasScheduledTasksOrEnabled === 'number'
+        ? Number.isFinite(hasScheduledTasksOrEnabled)
+        : Boolean(hasScheduledTasksOrEnabled)))
+  if (shouldRegister) {
+    await registerPeriodicRecurringSync(
+      registration,
+      PERIODIC_SYNC_MIN_INTERVAL_MS,
+    )
+  } else {
+    await unregisterPeriodicRecurringSync(registration)
+  }
+}
+
+export async function refreshPushState(): Promise<void> {
+  const supported = hasPushApis()
+  pushState.supported = supported
+  pushState.iosRequiresInstall = !supported && isIosDevice() && !pwaState.installed
+  if (!supported) {
+    pushState.permission = 'unsupported'
+    pushState.subscribed = false
+    return
+  }
+  pushState.permission = Notification.permission
+  const registration = await getActiveRegistration()
+  if (registration?.pushManager?.getSubscription) {
+    try {
+      const sub = await registration.pushManager.getSubscription()
+      pushState.subscribed = Boolean(sub) && pushState.permission === 'granted'
+    } catch {
+      pushState.subscribed = false
+    }
+  } else {
+    pushState.subscribed = false
+  }
+}
+
+export async function syncExistingPushSubscription(): Promise<void> {
+  await refreshPushState()
+  if (!pushState.supported) return
+  const config = await fetchPushConfig()
+  if (!config) return
+  pushState.serverEnabled = config.enabled
+  cachedVapidPublicKey = config.vapid_public_key
+  if (!config.enabled || !config.vapid_public_key) {
+    pushState.subscribed = false
+    return
+  }
+  await writeVapidPublicKey(config.vapid_public_key)
+  if (Notification.permission !== 'granted') return
+  const registration = await getActiveRegistration()
+  if (!registration?.pushManager) return
+  try {
+    let sub = await registration.pushManager.getSubscription()
+    if (!sub) {
+      sub = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(config.vapid_public_key),
+      })
+    }
+    const ok = await sendSubscriptionToServer(sub)
+    pushState.subscribed = ok
+    if (ok) {
+      await syncPeriodicRecurringCheck(true)
+    }
+  } catch {
+    pushState.subscribed = false
+  }
+}
+
+export async function enablePushNotifications(): Promise<boolean> {
+  if (pushState.busy) return false
+  pushState.error = ''
+  if (!hasPushApis()) {
+    pushState.supported = false
+    pushState.iosRequiresInstall = isIosDevice() && !pwaState.installed
+    pushState.error = pushState.iosRequiresInstall
+      ? 'Add planrs to your Home Screen first to enable mobile notifications.'
+      : 'This browser does not support push notifications.'
+    return false
+  }
+  pushState.busy = true
+  try {
+    let permission = Notification.permission
+    if (permission === 'default') {
+      permission = await Notification.requestPermission()
+    }
+    pushState.permission = permission
+    if (permission !== 'granted') {
+      pushState.subscribed = false
+      pushState.error =
+        permission === 'denied'
+          ? 'Notifications are blocked in your browser settings.'
+          : ''
+      return false
+    }
+    const config = await fetchPushConfig()
+    if (!config) {
+      pushState.error = 'Could not reach the server to set up notifications.'
+      return false
+    }
+    pushState.serverEnabled = config.enabled
+    cachedVapidPublicKey = config.vapid_public_key
+    if (!config.enabled || !config.vapid_public_key) {
+      pushState.error = 'Push notifications are disabled on this server.'
+      return false
+    }
+    await writeVapidPublicKey(config.vapid_public_key)
+    const registration = await getActiveRegistration()
+    if (!registration?.pushManager) {
+      pushState.error =
+        'Service worker is not ready yet. Reload once and try again.'
+      return false
+    }
+    let subscription = await registration.pushManager.getSubscription()
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(config.vapid_public_key),
+      })
+    }
+    const saved = await sendSubscriptionToServer(subscription)
+    if (!saved) {
+      pushState.error = 'Failed to register this device for notifications.'
+      return false
+    }
+    pushState.subscribed = true
+    const schedule = await readRecurringSchedule()
+    const earliest = schedule?.items.reduce<number | null>(
+      (min, item) =>
+        typeof item.dueAtMs === 'number' && (min === null || item.dueAtMs < min)
+          ? item.dueAtMs
+          : min,
+      null,
+    )
+    await syncPeriodicRecurringCheck(earliest ?? null)
+    return true
+  } catch {
+    pushState.error = 'Could not enable notifications on this device.'
+    return false
+  } finally {
+    pushState.busy = false
+  }
+}
+
+export async function disablePushNotifications(): Promise<void> {
+  if (pushState.busy) return
+  pushState.busy = true
+  pushState.error = ''
+  try {
+    const registration = await getActiveRegistration()
+    if (registration?.pushManager?.getSubscription) {
+      const sub = await registration.pushManager.getSubscription()
+      if (sub) {
+        await removeSubscriptionFromServer(sub.endpoint)
+        await sub.unsubscribe().catch(() => {})
+      }
+    }
+    await unregisterPeriodicRecurringSync(registration)
+    await writeVapidPublicKey(null)
+    pushState.subscribed = false
+  } finally {
+    pushState.busy = false
+  }
+}
+
+export async function cleanupPushOnSignOut(): Promise<void> {
+  try {
+    const registration = await getActiveRegistration()
+    if (registration?.pushManager?.getSubscription) {
+      const sub = await registration.pushManager.getSubscription()
+      if (sub) {
+        await removeSubscriptionFromServer(sub.endpoint)
+        await sub.unsubscribe().catch(() => {})
+      }
+    }
+    await unregisterPeriodicRecurringSync(registration)
+  } catch {}
+  inMemoryNotifiedTags.clear()
+  pushState.subscribed = false
+  await clearPushMetaDb()
+}
+
+export async function verifyDueRecurringTasks(
+  candidates: readonly VerifyDueCandidateInput[],
+): Promise<VerifyDueOutcome> {
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = controller
+    ? setTimeout(() => controller.abort(), VERIFY_DUE_TIMEOUT_MS)
+    : null
+  try {
+    const response = await fetch('/api/push/verify-due', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ candidates }),
+      signal: controller?.signal,
+    })
+    if (response.status === 401 || response.status === 403) {
+      return { status: 'unauthorized' }
+    }
+    if (!response.ok) {
+      return { status: 'unreachable' }
+    }
+    const payload = (await response.json()) as {
+      checked_at_ms?: number
+      results?: VerifyDueResultItem[]
+      unread_notifications?: UnreadServerNotificationItem[]
+    }
+    return {
+      status: 'ok',
+      checkedAtMs:
+        typeof payload.checked_at_ms === 'number'
+          ? payload.checked_at_ms
+          : Date.now(),
+      results: Array.isArray(payload.results) ? payload.results : [],
+      unreadNotifications: Array.isArray(payload.unread_notifications)
+        ? payload.unread_notifications
+        : [],
+    }
+  } catch {
+    return { status: 'unreachable' }
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
+export async function markPushNotificationReadOnServer(
+  id: string | null,
+  dedupKey: string | null,
+): Promise<boolean> {
+  if (!id && !dedupKey) return true
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = controller
+    ? setTimeout(() => controller.abort(), VERIFY_DUE_TIMEOUT_MS)
+    : null
+  try {
+    const response = await fetch('/api/push/read', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: id ?? null,
+        dedup_key: dedupKey ?? null,
+      }),
+      signal: controller?.signal,
+    })
+    return response.ok
+  } catch {
+    return false
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
+export async function showMobileNotification(
+  input: MobileNotificationInput,
+  onClickFallback?: (url: string, id: string | null, tag: string | null) => void,
+): Promise<boolean> {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    return false
+  }
+  const tag = input.tag.trim()
+  if (tag) {
+    if (inMemoryNotifiedTags.has(tag)) return false
+    const storedTags = await readNotifiedTags()
+    if (storedTags[tag]) {
+      inMemoryNotifiedTags.add(tag)
+      return false
+    }
+  }
+  const registration = await getActiveRegistration()
+  try {
+    if (registration && typeof registration.showNotification === 'function') {
+      await registration.showNotification(input.title, {
+        body: input.body,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag: tag || undefined,
+        data: {
+          url: input.url,
+          id: input.id ?? null,
+          tag: tag || null,
+          kind: input.kind ?? 'automation',
+          document_id: input.documentId ?? null,
+          block_id: input.blockId ?? null,
+        },
+      })
+    } else {
+      const notif = new Notification(input.title, {
+        body: input.body,
+        icon: '/icon-192.png',
+        tag: tag || undefined,
+      })
+      notif.onclick = () => {
+        if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+          window.focus()
+        }
+        onClickFallback?.(input.url, input.id ?? null, tag || null)
+        notif.close()
+      }
+    }
+    if (tag) {
+      inMemoryNotifiedTags.add(tag)
+      await markTagNotified(tag)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function installServiceWorkerNotificationBridge(
+  onOpenUrl: (url: string, notificationId: string | null, tag: string | null) => void,
+  onPushReceived?: () => void,
+): () => void {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return () => {}
+  }
+  const listener = (event: MessageEvent) => {
+    const data = event.data as
+      | { type?: string; url?: unknown; id?: unknown; tag?: unknown }
+      | undefined
+    if (!data || typeof data !== 'object') return
+    if (data.type === 'OPEN_NOTIFICATION' && typeof data.url === 'string') {
+      onOpenUrl(
+        data.url,
+        typeof data.id === 'string' && data.id.trim() !== '' ? data.id : null,
+        typeof data.tag === 'string' && data.tag.trim() !== ''
+          ? data.tag
+          : null,
+      )
+    } else if (data.type === 'PUSH_RECEIVED') {
+      onPushReceived?.()
+    }
+  }
+  navigator.serviceWorker.addEventListener('message', listener)
+  return () => {
+    navigator.serviceWorker.removeEventListener('message', listener)
+  }
+}
+
+export function resetPushStateForTests(): void {
+  inMemoryNotifiedTags.clear()
+  cachedVapidPublicKey = null
+  pushState.supported = false
+  pushState.permission = 'unsupported'
+  pushState.serverEnabled = null
+  pushState.subscribed = false
+  pushState.busy = false
+  pushState.error = ''
+  pushState.iosRequiresInstall = false
+  void cachedVapidPublicKey
+}

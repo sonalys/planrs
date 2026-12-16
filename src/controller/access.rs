@@ -1233,11 +1233,46 @@ pub(crate) async fn document_writers(
     if summary.deleted_at.is_some() {
         return Ok(Some(Vec::new()));
     }
+    Ok(Some(
+        document_writers_with_principal(state, principal, &summary).await?,
+    ))
+}
+
+pub(crate) async fn document_writers_for_summary(
+    state: &AppState,
+    summary: &DocumentSummary,
+) -> RepositoryResult<Vec<crate::ports::repository::UserId>> {
+    if summary.deleted_at.is_some() {
+        return Ok(Vec::new());
+    }
+    let users = state.dependencies.user_repository.list_users().await?;
+    let Some(first) = users.first() else {
+        return Ok(Vec::new());
+    };
+    let principal = AccessPrincipal::authenticated(SubjectId::user(first.id), Vec::new());
+    document_writers_with_users(state, &principal, summary, users).await
+}
+
+async fn document_writers_with_principal(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    summary: &DocumentSummary,
+) -> RepositoryResult<Vec<crate::ports::repository::UserId>> {
+    let users = state.dependencies.user_repository.list_users().await?;
+    document_writers_with_users(state, principal, summary, users).await
+}
+
+async fn document_writers_with_users(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    summary: &DocumentSummary,
+    users: Vec<crate::ports::repository::UserSummary>,
+) -> RepositoryResult<Vec<crate::ports::repository::UserId>> {
     let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
     let known = KnownDocuments::prefetch(
         state,
         principal,
-        std::slice::from_ref(&summary),
+        std::slice::from_ref(summary),
         std::slice::from_ref(&meta),
     )
     .await?;
@@ -1258,8 +1293,7 @@ pub(crate) async fn document_writers(
             }
         }
     }
-    let (users, doc_relations, folder_relations, system_relations) = tokio::try_join!(
-        state.dependencies.user_repository.list_users(),
+    let (doc_relations, folder_relations, system_relations) = tokio::try_join!(
         state
             .dependencies
             .access_repository
@@ -1347,7 +1381,7 @@ pub(crate) async fn document_writers(
         }
     }
     writers.sort();
-    Ok(Some(writers))
+    Ok(writers)
 }
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
 pub(crate) async fn filter_readable_documents_with_relations(

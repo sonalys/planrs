@@ -100,6 +100,7 @@ planrs-auth.workspace = true
 planrs-automation.workspace = true
 planrs-crdt = { workspace = true, features = ["server"] }
 planrs-link-preview.workspace = true
+planrs-net.workspace = true
 planrs-plugins.workspace = true
 planrs-themes.workspace = true
 async-trait.workspace = true
@@ -124,6 +125,7 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry-appender-tracing = "0.33.1"
 rand = "0.10.4"
 reqwest = { workspace = true, features = ["rustls-tls"] }
+ring = "0.17.14"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -135,6 +137,7 @@ tower-http = { version = "0.7", features = ["fs"] }
 tracing.workspace = true
 tracing-opentelemetry = "0.34.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+url.workspace = true
 uuid.workspace = true
 yrs.workspace = true
 

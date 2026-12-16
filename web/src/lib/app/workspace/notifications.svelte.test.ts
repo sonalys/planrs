@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { workspace } from '@/lib/app/core/connection.svelte'
+import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { clearPushMetaDb } from '@/lib/app/core/pushMetaDb'
+import * as pushNotifications from '@/lib/app/core/pushNotifications.svelte'
 import * as routing from '@/lib/app/core/routing.svelte'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import {
   clearNotificationsState,
   collectDueRecurringNotificationsFromSnapshot,
+  collectScheduledRecurringTasksFromSnapshot,
   handleLiveNotificationEvent,
   isUnreadNotification,
   markAllNotificationsRead,
+  markNotificationReadByPushRef,
   notificationsState,
+  openMobileNotificationTarget,
   performNotificationAction,
   recordOfflineAutomationNotifications,
 } from './notifications.svelte'
@@ -257,5 +262,109 @@ describe('notifications store', () => {
     expect(notificationsState.unreadCount).toBe(0)
     expect(cursorSpy).toHaveBeenCalledTimes(1)
     expect(cursorSpy.mock.calls[0]?.[0].notification_id).toBeNull()
+  })
+
+  it('marks matching bell notifications read when a mobile notification is clicked', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = true
+    const serverReadSpy = vi
+      .spyOn(pushNotifications, 'markPushNotificationReadOnServer')
+      .mockResolvedValue(true)
+
+    const dedupKey = `recurring:${DOC_ID}:Task due: Water plants:count:1@1797325200000`
+    handleLiveNotificationEvent({
+      notification: {
+        id: '0190a000-0000-7000-8000-000000000301',
+        kind: 'recurring_task_due',
+        title: 'Task due: Water plants',
+        body: 'Water plants is due.',
+        document_id: DOC_ID,
+        action: {
+          kind: 'redirect',
+          document_id: DOC_ID,
+          block_id: '0190a000-0000-7000-8000-000000000399',
+        },
+        dedup_key: dedupKey,
+        created_at: '2026-12-15T11:00:00.000Z',
+      },
+    })
+    expect(notificationsState.unreadCount).toBe(1)
+
+    await openMobileNotificationTarget(
+      `/#/p/${DOC_ID}/b/0190a000-0000-7000-8000-000000000399`,
+      null,
+      dedupKey,
+    )
+
+    expect(notificationsState.unreadCount).toBe(0)
+    expect(notificationsState.serverItems[0]?.read_at).toBeTruthy()
+    expect(serverReadSpy).toHaveBeenCalledWith(null, dedupKey)
+    expect(location.hash).toBe(
+      `#/p/${DOC_ID}/b/0190a000-0000-7000-8000-000000000399`,
+    )
+
+    const secondId = '0190a000-0000-7000-8000-000000000302'
+    handleLiveNotificationEvent({
+      notification: {
+        id: secondId,
+        kind: 'mention',
+        title: 'Bob mentioned you',
+        body: 'Hey',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        created_at: '2026-12-15T11:05:00.000Z',
+      },
+    })
+    expect(notificationsState.unreadCount).toBe(1)
+    await markNotificationReadByPushRef(secondId, null)
+    expect(notificationsState.unreadCount).toBe(0)
+    await clearPushMetaDb()
+  })
+
+  it('collects upcoming known recurring due dates for offline wakeups', () => {
+    const recurringSectionId = newSectionId()
+    const futureTaskId = newSectionId()
+    const nowMs = Date.parse('2026-12-15T09:00:00.000Z')
+    const snapshot: Snapshot = {
+      shape: null,
+      sections: {},
+      properties: {},
+      blocks: [
+        {
+          id: recurringSectionId,
+          type: 'recurring',
+          recurring: { title: 'Chores' },
+        },
+      ],
+      inside: {
+        [recurringSectionId]: [
+          {
+            id: futureTaskId,
+            type: 'recurring_task',
+            parent: recurringSectionId,
+            title: 'Weekly sync',
+            schedule: { every_minutes: 120 },
+            scheduleMode: 'fixed',
+            rotationMode: 'unassigned',
+            assignees: [],
+            createdAt: '2026-12-15T08:30:00.000Z',
+          },
+        ],
+      },
+    }
+
+    const scheduled = collectScheduledRecurringTasksFromSnapshot(
+      DOC_ID,
+      snapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(scheduled).toHaveLength(1)
+    expect(scheduled[0]).toMatchObject({
+      docId: DOC_ID,
+      taskId: futureTaskId,
+      title: 'Weekly sync',
+      dueAtMs: Date.parse('2026-12-15T10:30:00.000Z'),
+    })
   })
 })

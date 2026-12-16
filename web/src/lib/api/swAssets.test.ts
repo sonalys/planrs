@@ -56,6 +56,14 @@ function bootServiceWorker(options: {
   activeWorker: boolean
   initialCaches?: Record<string, FakeCache>
   manifest: { version: string; assets: string[]; optionalAssets?: string[] }
+  clientsList?: Array<{
+    url: string
+    focused?: boolean
+    visibilityState?: string
+    focus?: ReturnType<typeof vi.fn>
+    postMessage?: ReturnType<typeof vi.fn>
+  }>
+  navigatorOnline?: boolean
   fetchOverride?: (
     url: string,
     init?: RequestInit,
@@ -109,10 +117,17 @@ function bootServiceWorker(options: {
   )
   const skipWaiting = vi.fn(async () => {})
   const claim = vi.fn(async () => {})
+  const showNotification = vi.fn(async () => {})
+  const openWindow = vi.fn(async () => null)
+  const matchAll = vi.fn(async () => options.clientsList ?? [])
   const selfObj = {
     location: { origin: 'https://planrs.test' },
-    registration: { active: options.activeWorker ? {} : null },
-    clients: { claim },
+    navigator: { onLine: options.navigatorOnline ?? true },
+    registration: {
+      active: options.activeWorker ? {} : null,
+      showNotification,
+    },
+    clients: { claim, matchAll, openWindow },
     skipWaiting,
     addEventListener(type: string, handler: (event: unknown) => void) {
       const list = listeners.get(type) ?? []
@@ -147,7 +162,17 @@ function bootServiceWorker(options: {
     return responded ? await responded : undefined
   }
 
-  return { cacheMap, caches, fetchFn, skipWaiting, claim, dispatch }
+  return {
+    cacheMap,
+    caches,
+    fetchFn,
+    skipWaiting,
+    claim,
+    showNotification,
+    openWindow,
+    matchAll,
+    dispatch,
+  }
 }
 
 describe('swAssets build helpers', () => {
@@ -563,5 +588,289 @@ describe('public/sw.js lifecycle and cache pruning', () => {
         .get('planrs-shell-v2')
         ?.entries.has('https://planrs.test/assets/chunk-13.js'),
     ).toBe(true)
+  })
+
+  it('handles push events, marks notifications read on click, and runs battery-friendly periodicsync due checks', async () => {
+    const postMessage = vi.fn()
+    const focus = vi.fn(async () => {})
+    const bgSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      clientsList: [
+        {
+          url: 'https://planrs.test/#/notifications',
+          focused: false,
+          visibilityState: 'hidden',
+          focus,
+          postMessage,
+        },
+      ],
+    })
+
+    await bgSw.dispatch('push', {
+      data: {
+        json: () => ({
+          id: 'notif-42',
+          kind: 'recurring_task_due',
+          title: 'Task due: Water plants',
+          body: 'Water plants is due.',
+          tag: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+          url: '/#/p/doc-1/b/task-1',
+        }),
+      },
+    })
+    expect(bgSw.showNotification).toHaveBeenCalledWith(
+      'Task due: Water plants',
+      expect.objectContaining({
+        tag: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+      }),
+    )
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'PUSH_RECEIVED' }),
+    )
+
+    const readCalls: Array<{ url: string; body: string }> = []
+    const clickSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      clientsList: [
+        {
+          url: 'https://planrs.test/#/',
+          focused: false,
+          visibilityState: 'hidden',
+          focus,
+          postMessage,
+        },
+      ],
+      fetchOverride(url, init) {
+        if (url === '/api/push/read') {
+          readCalls.push({ url, body: String(init?.body ?? '') })
+          return new Response(null, { status: 204 })
+        }
+        return undefined
+      },
+    })
+
+    const close = vi.fn()
+    await clickSw.dispatch('notificationclick', {
+      notification: {
+        close,
+        tag: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+        data: {
+          id: 'notif-42',
+          tag: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+          url: '/#/p/doc-1/b/task-1',
+        },
+      },
+    })
+    expect(close).toHaveBeenCalledOnce()
+    expect(focus).toHaveBeenCalledOnce()
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'OPEN_NOTIFICATION',
+      url: '/#/p/doc-1/b/task-1',
+      id: 'notif-42',
+      tag: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+    })
+    expect(readCalls).toHaveLength(1)
+    expect(JSON.parse(readCalls[0].body)).toEqual({
+      id: 'notif-42',
+      dedup_key: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+    })
+
+    const focusedSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      clientsList: [
+        {
+          url: 'https://planrs.test/#/',
+          focused: true,
+          visibilityState: 'visible',
+          postMessage,
+        },
+      ],
+    })
+    await focusedSw.dispatch('push', {
+      data: {
+        json: () => ({
+          id: 'notif-43',
+          title: 'Mention',
+          body: 'Hi',
+          tag: 'mention:1',
+          url: '/#/p/doc-1',
+        }),
+      },
+    })
+    expect(focusedSw.showNotification).not.toHaveBeenCalled()
+
+    const {
+      clearPushMetaDb,
+      readRecurringSchedule,
+      writeRecurringSchedule,
+    } = await import('@/lib/app/core/pushMetaDb')
+    await clearPushMetaDb()
+    const futureMs = Date.now() + 2 * 60 * 60 * 1000
+    await writeRecurringSchedule({
+      userId: 'user-1',
+      updatedAt: 1000,
+      items: [
+        {
+          docId: 'doc-1',
+          taskId: 'task-1',
+          title: 'Take vitamins',
+          dueAtMs: 1000,
+          occurrenceKey: 'count:1@1000',
+          dedupKey: 'recurring:doc-1:Task due: Take vitamins:count:1@1000',
+          url: '/#/p/doc-1/b/task-1',
+        },
+        {
+          docId: 'doc-1',
+          taskId: 'task-future',
+          title: 'Evening walk',
+          dueAtMs: futureMs,
+          occurrenceKey: 'count:1@future',
+          dedupKey: 'recurring:doc-1:Task due: Evening walk:count:1@future',
+          url: '/#/p/doc-1/b/task-future',
+        },
+      ],
+    })
+
+    let verifyCandidatesCount = 0
+    const completedSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      fetchOverride(url, init) {
+        if (url === '/api/push/verify-due') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+            candidates?: unknown[]
+          }
+          verifyCandidatesCount = parsed.candidates?.length ?? 0
+          return new Response(
+            JSON.stringify({
+              checked_at_ms: Date.now(),
+              results: [
+                {
+                  document_id: 'doc-1',
+                  task_id: 'task-1',
+                  due: false,
+                  occurrence_key: 'count:2@9999999999999',
+                  next_due_at_ms: 9_999_999_999_999,
+                  dedup_key:
+                    'recurring:doc-1:Task due: Take vitamins:count:2@9999999999999',
+                  title: 'Task due: Take vitamins',
+                  body: 'Take vitamins is due.',
+                  url: '/#/p/doc-1/b/task-1',
+                },
+                {
+                  document_id: 'doc-1',
+                  task_id: 'task-future',
+                  due: false,
+                  occurrence_key: 'count:2@8888888888888',
+                  next_due_at_ms: 8_888_888_888_888,
+                  dedup_key:
+                    'recurring:doc-1:Task due: Evening walk:count:2@8888888888888',
+                  title: 'Task due: Evening walk',
+                  body: 'Evening walk is due.',
+                  url: '/#/p/doc-1/b/task-future',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return undefined
+      },
+    })
+    await completedSw.dispatch('periodicsync', {
+      tag: 'planrs-recurring-check',
+    })
+    expect(verifyCandidatesCount).toBe(2)
+    expect(completedSw.showNotification).not.toHaveBeenCalled()
+    const refreshed = await readRecurringSchedule()
+    expect(
+      refreshed?.items.find((item) => item.taskId === 'task-future')?.dueAtMs,
+    ).toBe(8_888_888_888_888)
+
+    await clearPushMetaDb()
+    await writeRecurringSchedule({
+      userId: 'user-1',
+      updatedAt: 1000,
+      items: [
+        {
+          docId: 'doc-2',
+          taskId: 'task-2',
+          title: 'Backup server',
+          dueAtMs: 1000,
+          occurrenceKey: 'count:1@1000',
+          dedupKey: 'recurring:doc-2:Task due: Backup server:count:1@1000',
+          url: '/#/p/doc-2/b/task-2',
+        },
+      ],
+    })
+    const offlineSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      navigatorOnline: false,
+    })
+    await offlineSw.dispatch('periodicsync', {
+      tag: 'planrs-recurring-check',
+    })
+    expect(offlineSw.fetchFn).not.toHaveBeenCalled()
+    expect(offlineSw.showNotification).toHaveBeenCalledWith(
+      'Task due: Backup server',
+      expect.objectContaining({
+        tag: 'recurring:doc-2:Task due: Backup server:count:1@1000',
+      }),
+    )
+
+    await clearPushMetaDb()
+    const tagSyncSw = bootServiceWorker({
+      version: 'v5',
+      activeWorker: true,
+      manifest: { version: 'v5', assets: [] },
+      fetchOverride(url) {
+        if (url === '/api/push/verify-due') {
+          return new Response(
+            JSON.stringify({
+              checked_at_ms: Date.now(),
+              results: [],
+              unread_notifications: [
+                {
+                  id: 'notif-mention-1',
+                  kind: 'mention',
+                  title: 'Bob mentioned you in Roadmap',
+                  body: 'Check this out',
+                  tag: 'mention:roadmap:1',
+                  url: '/#/p/doc-3/b/blk-1',
+                  document_id: 'doc-3',
+                  block_id: 'blk-1',
+                  created_at: new Date().toISOString(),
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return undefined
+      },
+    })
+    await tagSyncSw.dispatch('periodicsync', {
+      tag: 'planrs-recurring-check',
+    })
+    expect(tagSyncSw.showNotification).toHaveBeenCalledWith(
+      'Bob mentioned you in Roadmap',
+      expect.objectContaining({
+        tag: 'mention:roadmap:1',
+      }),
+    )
+    await tagSyncSw.dispatch('periodicsync', {
+      tag: 'planrs-recurring-check',
+    })
+    expect(tagSyncSw.showNotification).toHaveBeenCalledOnce()
+    await clearPushMetaDb()
   })
 })

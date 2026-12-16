@@ -6,6 +6,11 @@
     type SegmentedOption,
   } from "@/lib/components/forms/SegmentedControl.svelte";
   import { promptInstall, pwaState } from "@/lib/app/core/pwa.svelte";
+  import {
+    disablePushNotifications,
+    enablePushNotifications,
+    pushState,
+  } from "@/lib/app/core/pushNotifications.svelte";
   import { setThemePreference, themeState } from "@/lib/app/core/theme.svelte";
   import { avatarColor } from "@/lib/utils/avatar";
   import type { ThemePreference } from "@/lib/storage/jsonCache";
@@ -201,6 +206,53 @@
     </p>
   {/if}
 </section>
+
+{#if pushState.supported || pushState.iosRequiresInstall}
+  <section class="card settings-card">
+    <div class="settings-card-head">
+      <div>
+        <h3>Mobile notifications</h3>
+        <p class="muted small">
+          {#if pushState.iosRequiresInstall}
+            Add planrs to your Home Screen to enable mobile notifications on iOS.
+          {:else if pushState.serverEnabled === false}
+            Push notifications are disabled on this server.
+          {:else if pushState.permission === "denied"}
+            Notifications are blocked in your browser settings for this site.
+          {:else if pushState.subscribed}
+            This device receives notifications for mentions, replies, automations, and due recurring tasks.
+          {:else}
+            Get notified on this device even when planrs is in the background.
+          {/if}
+        </p>
+      </div>
+      {#if pushState.supported && pushState.serverEnabled !== false && pushState.permission !== "denied"}
+        {#if pushState.subscribed}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => void disablePushNotifications()}
+            disabled={pushState.busy}
+          >
+            {pushState.busy ? "Updating…" : "Disable"}
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => void enablePushNotifications()}
+            disabled={pushState.busy}
+          >
+            {pushState.busy ? "Enabling…" : "Enable"}
+          </button>
+        {/if}
+      {/if}
+    </div>
+    {#if pushState.error}
+      <p class="error small" role="alert">{pushState.error}</p>
+    {/if}
+  </section>
+{/if}
 
 {#if pwaState.canInstall}
   <section class="card settings-card">

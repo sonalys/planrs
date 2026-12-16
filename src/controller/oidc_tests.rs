@@ -510,7 +510,7 @@ impl Harness {
 }
 
 fn url_encode(value: &str) -> String {
-    openidconnect::url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 fn person(sub: &str, username: &str) -> Value {

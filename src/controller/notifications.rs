@@ -9,7 +9,7 @@ use std::{
 
 use tracing::Instrument as _;
 
-use super::access::filter_readable_users_for_document;
+use super::access::{document_writers_for_summary, filter_readable_users_for_document};
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
 use crate::{
@@ -297,14 +297,15 @@ async fn persist_and_broadcast(state: &AppState, entries: &[NewUserNotification]
         .await
     {
         Ok(inserted) => {
-            for record in inserted {
+            for record in &inserted {
                 let user_id = record.user_id;
                 publish_notification_event(
                     state,
                     user_id,
-                    NotificationEvent::Created(Box::new(record)),
+                    NotificationEvent::Created(Box::new(record.clone())),
                 );
             }
+            super::push::spawn_web_push_deliveries(state, inserted);
         }
         Err(error) => {
             tracing::warn!(
@@ -595,30 +596,48 @@ pub(crate) async fn dispatch_trigger_notification(state: &AppState, item: &Claim
     let Some(spec) = item.notification.as_ref() else {
         return;
     };
-    let candidate_ids: Vec<UserId> = spec
-        .recipient_user_ids
-        .iter()
-        .filter_map(|raw| UserId::parse(raw).ok())
-        .collect();
-    if candidate_ids.is_empty() {
-        return;
-    }
-    let readable = filter_readable_recipients(state, item.document_id, candidate_ids).await;
-    if readable.is_empty() {
+    let recipients: Vec<UserId> = if spec.recipient_user_ids.is_empty() {
+        let Ok(Some(summary)) = state
+            .dependencies
+            .document_repository
+            .get_document_summary(item.document_id)
+            .await
+        else {
+            return;
+        };
+        document_writers_for_summary(state, &summary)
+            .await
+            .unwrap_or_default()
+    } else {
+        let candidate_ids: Vec<UserId> = spec
+            .recipient_user_ids
+            .iter()
+            .filter_map(|raw| UserId::parse(raw).ok())
+            .collect();
+        if candidate_ids.is_empty() {
+            return;
+        }
+        let readable = filter_readable_recipients(state, item.document_id, candidate_ids).await;
+        let mut ordered = Vec::with_capacity(readable.len());
+        let mut seen = HashSet::new();
+        for raw in &spec.recipient_user_ids {
+            if let Ok(uid) = UserId::parse(raw)
+                && readable.contains(&uid)
+                && seen.insert(uid)
+            {
+                ordered.push(uid);
+            }
+        }
+        ordered
+    };
+    if recipients.is_empty() {
         return;
     }
     let doc_id_str = item.document_id.to_string();
     let occ = item.occurrence_key.as_deref().unwrap_or("");
     let dedup_key = format!("recurring:{doc_id_str}:{}:{occ}", spec.title);
-    let mut entries = Vec::with_capacity(readable.len());
-    let mut seen = HashSet::new();
-    for raw in &spec.recipient_user_ids {
-        let Ok(uid) = UserId::parse(raw) else {
-            continue;
-        };
-        if !readable.contains(&uid) || !seen.insert(uid) {
-            continue;
-        }
+    let mut entries = Vec::with_capacity(recipients.len());
+    for uid in recipients {
         entries.push(NewUserNotification {
             user_id: uid,
             kind: NotificationKind::RecurringTaskDue,

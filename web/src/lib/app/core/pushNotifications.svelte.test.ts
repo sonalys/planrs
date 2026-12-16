@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  clearPushMetaDb,
+  readNotifiedTags,
+  writeRecurringSchedule,
+} from './pushMetaDb'
+import {
+  cleanupPushOnSignOut,
+  disablePushNotifications,
+  enablePushNotifications,
+  installServiceWorkerNotificationBridge,
+  pushState,
+  resetPushStateForTests,
+  showMobileNotification,
+  syncPeriodicRecurringCheck,
+  verifyDueRecurringTasks,
+} from './pushNotifications.svelte'
+
+const originalFetch = globalThis.fetch
+const originalNotification = globalThis.Notification
+const originalPushManager = (window as unknown as Record<string, unknown>)
+  .PushManager
+const originalServiceWorker = Object.getOwnPropertyDescriptor(
+  navigator,
+  'serviceWorker',
+)
+
+function installMockPushBrowser(options: {
+  permission?: NotificationPermission
+  requestResult?: NotificationPermission
+} = {}) {
+  let currentPermission: NotificationPermission = options.permission ?? 'default'
+  const showNotification = vi.fn(async () => {})
+  const unsubscribe = vi.fn(async () => true)
+  const periodicRegister = vi.fn(async () => {})
+  const periodicUnregister = vi.fn(async () => {})
+  let activeSub: PushSubscription | null = null
+
+  const subscribe = vi.fn(async () => {
+    activeSub = {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/test-sub-1',
+      toJSON: () => ({
+        endpoint: 'https://fcm.googleapis.com/fcm/send/test-sub-1',
+        keys: {
+          p256dh: 'B'.repeat(87),
+          auth: 'A'.repeat(22),
+        },
+      }),
+      getKey: () => null,
+      unsubscribe,
+    } as unknown as PushSubscription
+    return activeSub
+  })
+
+  const registration = {
+    showNotification,
+    pushManager: {
+      getSubscription: vi.fn(async () => activeSub),
+      subscribe,
+    },
+    periodicSync: {
+      register: periodicRegister,
+      unregister: periodicUnregister,
+    },
+  }
+
+  const swListeners = new Set<(event: MessageEvent) => void>()
+  const serviceWorker = {
+    getRegistration: vi.fn(async () => registration),
+    ready: Promise.resolve(registration),
+    addEventListener: vi.fn((type: string, cb: (event: MessageEvent) => void) => {
+      if (type === 'message') swListeners.add(cb)
+    }),
+    removeEventListener: vi.fn(
+      (type: string, cb: (event: MessageEvent) => void) => {
+        if (type === 'message') swListeners.delete(cb)
+      },
+    ),
+  }
+
+  const FakeNotification = Object.assign(
+    vi.fn(function FakeNotificationImpl() {}),
+    {
+      requestPermission: vi.fn(async () => {
+        currentPermission = options.requestResult ?? 'granted'
+        return currentPermission
+      }),
+    },
+  )
+  Object.defineProperty(FakeNotification, 'permission', {
+    configurable: true,
+    get: () => currentPermission,
+  })
+
+  Object.defineProperty(globalThis, 'Notification', {
+    configurable: true,
+    value: FakeNotification,
+  })
+  Object.defineProperty(window, 'PushManager', {
+    configurable: true,
+    value: function PushManager() {},
+  })
+  Object.defineProperty(navigator, 'serviceWorker', {
+    configurable: true,
+    value: serviceWorker,
+  })
+
+  return {
+    showNotification,
+    subscribe,
+    unsubscribe,
+    periodicRegister,
+    periodicUnregister,
+    emitSwMessage(data: unknown) {
+      for (const listener of swListeners) {
+        listener({ data } as MessageEvent)
+      }
+    },
+  }
+}
+
+beforeEach(async () => {
+  resetPushStateForTests()
+  await clearPushMetaDb()
+})
+
+afterEach(async () => {
+  globalThis.fetch = originalFetch
+  Object.defineProperty(globalThis, 'Notification', {
+    configurable: true,
+    value: originalNotification,
+  })
+  if (originalPushManager !== undefined) {
+    Object.defineProperty(window, 'PushManager', {
+      configurable: true,
+      value: originalPushManager,
+    })
+  } else {
+    Reflect.deleteProperty(window, 'PushManager')
+  }
+  if (originalServiceWorker) {
+    Object.defineProperty(navigator, 'serviceWorker', originalServiceWorker)
+  } else {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+  }
+  resetPushStateForTests()
+  await clearPushMetaDb()
+})
+
+describe('pushNotifications', () => {
+  it('enables, disables, and cleans up push subscriptions while sizing periodicSync to known due dates', async () => {
+    const browser = installMockPushBrowser({
+      permission: 'default',
+      requestResult: 'granted',
+    })
+    const vapidPublicKey = btoa(String.fromCharCode(...new Uint8Array(65).fill(4)))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceAll('=', '')
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/api/push/config') {
+        return new Response(
+          JSON.stringify({ enabled: true, vapid_public_key: vapidPublicKey }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url === '/api/push/subscriptions' && init?.method === 'POST') {
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/api/push/subscriptions' && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
+      return new Response(null, { status: 404 })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const nowMs = Date.now()
+    await writeRecurringSchedule({
+      userId: 'user-1',
+      updatedAt: nowMs,
+      items: [
+        {
+          docId: 'doc-1',
+          taskId: 'task-1',
+          title: 'Water plants',
+          dueAtMs: nowMs + 3 * 60 * 60 * 1000,
+          occurrenceKey: 'count:1@123',
+          dedupKey: 'recurring:doc-1:Task due: Water plants:count:1@123',
+          url: '/#/p/doc-1/b/task-1',
+        },
+      ],
+    })
+
+    expect(await enablePushNotifications()).toBe(true)
+    expect(pushState.subscribed).toBe(true)
+    expect(browser.subscribe).toHaveBeenCalledOnce()
+    expect(browser.periodicRegister).toHaveBeenCalledWith(
+      'planrs-recurring-check',
+      expect.objectContaining({
+        minInterval: expect.any(Number),
+      }),
+    )
+
+    pushState.subscribed = false
+    await syncPeriodicRecurringCheck(null)
+    expect(browser.periodicUnregister).toHaveBeenCalledWith(
+      'planrs-recurring-check',
+    )
+
+    await disablePushNotifications()
+    expect(pushState.subscribed).toBe(false)
+    expect(browser.unsubscribe).toHaveBeenCalledOnce()
+
+    expect(await enablePushNotifications()).toBe(true)
+    await cleanupPushOnSignOut()
+    expect(pushState.subscribed).toBe(false)
+  })
+
+  it('deduplicates mobile OS notifications by tag and bridges SW notification click events', async () => {
+    const browser = installMockPushBrowser({ permission: 'granted' })
+    const input = {
+      title: 'Task due: Water plants',
+      body: 'Water plants is due.',
+      tag: 'recurring:doc-1:Task due: Water plants:count:1@1000',
+      url: '/#/p/doc-1/b/task-1',
+      id: 'notif-1',
+      kind: 'recurring_task_due',
+    }
+
+    expect(await showMobileNotification(input)).toBe(true)
+    expect(await showMobileNotification(input)).toBe(false)
+    expect(browser.showNotification).toHaveBeenCalledOnce()
+    const tags = await readNotifiedTags()
+    expect(tags[input.tag]).toBeTypeOf('number')
+
+    const onOpen = vi.fn()
+    const onPush = vi.fn()
+    const stop = installServiceWorkerNotificationBridge(onOpen, onPush)
+    browser.emitSwMessage({
+      type: 'OPEN_NOTIFICATION',
+      url: '/#/p/doc-1/b/task-1',
+      id: 'notif-1',
+      tag: input.tag,
+    })
+    browser.emitSwMessage({ type: 'PUSH_RECEIVED' })
+    expect(onOpen).toHaveBeenCalledWith(
+      '/#/p/doc-1/b/task-1',
+      'notif-1',
+      input.tag,
+    )
+    expect(onPush).toHaveBeenCalledOnce()
+    stop()
+  })
+
+  it('classifies verify-due responses into ok, unauthorized, and unreachable', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          checked_at_ms: 5000,
+          results: [
+            {
+              document_id: 'doc-1',
+              task_id: 'task-1',
+              due: true,
+              occurrence_key: 'count:1@4000',
+              next_due_at_ms: 4000,
+              dedup_key: 'recurring:doc-1:Task due: A:count:1@4000',
+              title: 'Task due: A',
+              body: 'A is due.',
+              url: '/#/p/doc-1/b/task-1',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch
+
+    const ok = await verifyDueRecurringTasks([
+      { document_id: 'doc-1', task_id: 'task-1' },
+    ])
+    expect(ok.status).toBe('ok')
+    if (ok.status === 'ok') {
+      expect(ok.results[0]?.due).toBe(true)
+    }
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(null, { status: 401 }),
+    ) as unknown as typeof fetch
+    expect(
+      await verifyDueRecurringTasks([
+        { document_id: 'doc-1', task_id: 'task-1' },
+      ]),
+    ).toEqual({ status: 'unauthorized' })
+
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError('offline')
+    }) as unknown as typeof fetch
+    expect(
+      await verifyDueRecurringTasks([
+        { document_id: 'doc-1', task_id: 'task-1' },
+      ]),
+    ).toEqual({ status: 'unreachable' })
+  })
+})

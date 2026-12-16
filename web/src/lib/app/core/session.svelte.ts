@@ -23,6 +23,7 @@ import {
 } from './auth.svelte'
 import { connectionState, countUnsentChanges } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
+import { cleanupPushOnSignOut } from './pushNotifications.svelte'
 import { cameFromSignOut, dropSignedOutFromAddress, signedOutUrl } from './sso'
 import {
   parseExplicitTheme,
@@ -263,6 +264,7 @@ export async function discardOtherAccountChanges(): Promise<void> {
 
 export async function signOutKeepingDeviceData(): Promise<boolean> {
   sessionState.signOutError = ''
+  await cleanupPushOnSignOut()
   try {
     await api.logout()
   } catch {
@@ -343,6 +345,7 @@ export async function signOut(): Promise<boolean> {
   const savedTheme = themeState.preference
   sessionState.signingOut = true
   sessionState.signOutError = ''
+  await cleanupPushOnSignOut()
   try {
     await api.logout({ forgetDevice: true })
   } catch {
