@@ -341,6 +341,13 @@ fn attrs_from_pm_marks(marks: Option<&[PmMark]>) -> yrs::types::Attrs {
 fn read_text_runs<T: ReadTxn>(txn: &T, text: &XmlTextRef, out: &mut Vec<PmNode>) {
     for chunk in text.diff(txn, YChange::identity) {
         let Out::Any(Any::String(s)) = chunk.insert else {
+            out.push(PmNode {
+                kind: "__planrs_embed__".to_owned(),
+                attrs: None,
+                content: None,
+                text: None,
+                marks: None,
+            });
             continue;
         };
         if s.is_empty() {
@@ -385,10 +392,14 @@ fn read_element<T: ReadTxn>(txn: &T, element: &XmlElementRef) -> PmNode {
         if name == "ychange" {
             continue;
         }
-        if let Out::Any(any) = value
-            && !matches!(any, Any::Null | Any::Undefined)
-        {
-            attrs.insert(name.to_owned(), any_to_json(&any));
+        match value {
+            Out::Any(Any::Undefined) => {}
+            Out::Any(any) => {
+                attrs.insert(name.to_owned(), any_to_json(&any));
+            }
+            _ => {
+                attrs.insert(name.to_owned(), Value::Null);
+            }
         }
     }
     let holder = AsRef::<XmlFragmentRef>::as_ref(element);
@@ -397,7 +408,13 @@ fn read_element<T: ReadTxn>(txn: &T, element: &XmlElementRef) -> PmNode {
         match child {
             XmlOut::Element(el) => content.push(read_element(txn, &el)),
             XmlOut::Text(text) => read_text_runs(txn, &text, &mut content),
-            XmlOut::Fragment(_) => {}
+            XmlOut::Fragment(_) => content.push(PmNode {
+                kind: "__planrs_unknown__".to_owned(),
+                attrs: None,
+                content: None,
+                text: None,
+                marks: None,
+            }),
         }
     }
     PmNode {
@@ -416,8 +433,15 @@ fn read_element<T: ReadTxn>(txn: &T, element: &XmlElementRef) -> PmNode {
 fn read_fragment_doc<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef) -> PmNode {
     let mut content = Vec::new();
     for child in fragment.children(txn) {
-        if let XmlOut::Element(el) = child {
-            content.push(read_element(txn, &el));
+        match child {
+            XmlOut::Element(el) => content.push(read_element(txn, &el)),
+            _ => content.push(PmNode {
+                kind: "__planrs_unknown__".to_owned(),
+                attrs: None,
+                content: None,
+                text: None,
+                marks: None,
+            }),
         }
     }
     PmNode {
