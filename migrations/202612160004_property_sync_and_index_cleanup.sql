@@ -2,11 +2,7 @@ ALTER INDEX document_search_chunks_trgm_idx SET (fastupdate = off);
 
 SELECT gin_clean_pending_list('document_search_chunks_trgm_idx');
 
-ALTER TABLE document_property_values SET (fillfactor = 80);
-
 ALTER TABLE document_search_index SET (fillfactor = 80);
-
-ALTER TABLE user_document_activity SET (fillfactor = 80);
 
 CREATE OR REPLACE FUNCTION upsert_document_property_value(doc_id UUID, prop_key TEXT, raw_val JSONB)
 RETURNS VOID
