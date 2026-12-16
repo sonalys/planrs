@@ -406,19 +406,32 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
       }
     }
     if (!target) return null
-    const rect = target.getBoundingClientRect()
+    const content =
+      target.querySelector<HTMLElement>('.heading-input, .rich-text-section') ??
+      target
+    const rect = content.getBoundingClientRect()
+    const probeX =
+      rect.width > 2 ? Math.min(Math.max(x, rect.left + 1), rect.right - 1) : x
     const probeY =
       y < rect.top ? rect.top + 1 : y > rect.bottom ? rect.bottom - 1 : y
-    const range = caretRangeAtPoint(x, probeY)
-    if (range && target.contains(range.startContainer)) return range
+    const range = caretRangeAtPoint(probeX, probeY)
+    if (range && content.contains(range.startContainer)) return range
     const nodes: Text[] = []
-    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT)
     while (walker.nextNode()) nodes.push(walker.currentNode as Text)
     const first = nodes[0]
     const last = nodes[nodes.length - 1]
     if (!first || !last) return null
     const fallback = document.createRange()
-    if (y <= rect.top + rect.height / 2) {
+    if (y < rect.top) {
+      fallback.setStart(first, 0)
+    } else if (y > rect.bottom) {
+      fallback.setStart(last, last.data.length)
+    } else if (x >= rect.right - 1) {
+      fallback.setStart(last, last.data.length)
+    } else if (x <= rect.left + 1) {
+      fallback.setStart(first, 0)
+    } else if (y <= rect.top + rect.height / 2) {
       fallback.setStart(first, 0)
     } else {
       fallback.setStart(last, last.data.length)

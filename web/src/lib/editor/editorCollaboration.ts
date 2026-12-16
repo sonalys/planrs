@@ -9,7 +9,10 @@ import {
 import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { WasmCrdtDocument, WasmEditorBridge } from '@/lib/api/wasm'
-import type { Awareness } from '@/lib/collab/collabAwareness'
+import type {
+  Awareness,
+  AwarenessChanges,
+} from '@/lib/collab/collabAwareness'
 import {
   type AwarenessOpaqueReference,
   type AwarenessOpaqueSelectionPart,
@@ -825,15 +828,39 @@ function collaborationCursorPlugin(
         serialize: (selection) =>
           serializeEditorSelection(editorView, selection, scope, flow),
       })
-      const onAwarenessChange = () => {
+      const dispatchAwarenessUpdate = () => {
         if (!editorView.isDestroyed) {
           editorView.dispatch(
             editorView.state.tr.setMeta(pluginKey, { awarenessUpdated: true }),
           )
         }
       }
+      const onAwarenessChange = (
+        changes: AwarenessChanges,
+        origin: unknown,
+      ) => {
+        if (origin === 'local') return
+        const hasRemoteChange =
+          changes.added.some((id) => awarenessFilter(awareness.clientID, id)) ||
+          changes.updated.some((id) =>
+            awarenessFilter(awareness.clientID, id),
+          ) ||
+          changes.removed.some((id) => awarenessFilter(awareness.clientID, id))
+        if (!hasRemoteChange) return
+        dispatchAwarenessUpdate()
+      }
       awareness.on('change', onAwarenessChange)
-      queueMicrotask(onAwarenessChange)
+      queueMicrotask(() => {
+        if (editorView.isDestroyed) return
+        let hasRemote = false
+        for (const clientId of awareness.getStates().keys()) {
+          if (awarenessFilter(awareness.clientID, clientId)) {
+            hasRemote = true
+            break
+          }
+        }
+        if (hasRemote) dispatchAwarenessUpdate()
+      })
       return {
         destroy: () => {
           unregister()

@@ -3,7 +3,12 @@ import userEvent from '@testing-library/user-event'
 import type { Snippet } from 'svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import { Awareness } from '@/lib/collab/collabAwareness'
+import {
+  applyAwarenessUpdate,
+  Awareness,
+  encodeAwarenessUpdate,
+} from '@/lib/collab/collabAwareness'
+import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import {
   applyRemoteCrdtUpdate,
   onCrdtLocalUpdate,
@@ -588,6 +593,62 @@ describe('RichTextEditor flow collaboration', () => {
       ).toHaveLength(2)
     } finally {
       unsub()
+      doc.free()
+    }
+  })
+
+  it('ignores local-only awareness updates in the collaboration cursor plugin while still handling remote updates', async () => {
+    const doc = new WasmCrdtDocument()
+    const remoteDoc = new WasmCrdtDocument()
+    const awareness = new Awareness(doc)
+    const remoteAwareness = new Awareness(remoteDoc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000771'
+    try {
+      await renderSeeded({
+        value: '',
+        flowSections: [
+          {
+            id: '0190a000-0000-7000-8000-000000000771',
+            type: 'text',
+            value: '<h2>Heading</h2><p>Body</p>',
+          },
+        ],
+        collaboration: {
+          doc,
+          section,
+          awareness,
+          user: { name: 'Alice', color: '#ff0000' },
+        },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+      })
+      const editor = (await screen.findByRole('textbox', {
+        name: 'Rich text',
+      })) as HTMLElement & { editor?: Editor }
+      await waitFor(() => expect(editor).toHaveTextContent('Heading'), {
+        timeout: 2000,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const view = editor.editor?.view
+      if (!view) throw new Error('editor view missing')
+
+      const dispatchSpy = vi.spyOn(view, 'dispatch')
+      awareness.setLocalStateField('focus', { section })
+      expect(dispatchSpy).not.toHaveBeenCalled()
+
+      remoteAwareness.setLocalState({
+        user: { name: 'Bob', color: '#00aa88' },
+      })
+      const update = encodeAwarenessUpdate(remoteAwareness, [
+        remoteAwareness.clientID,
+      ])
+      applyAwarenessUpdate(awareness, update, 'remote')
+      expect(dispatchSpy).toHaveBeenCalledTimes(1)
+      dispatchSpy.mockRestore()
+    } finally {
+      remoteAwareness.destroy()
+      awareness.destroy()
+      remoteDoc.free()
       doc.free()
     }
   })

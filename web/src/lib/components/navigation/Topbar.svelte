@@ -44,7 +44,7 @@
   <div class="topbar-left">
     <button
       type="button"
-      class="icon-button mobile-sidebar-toggle"
+      class="icon-button borderless mobile-sidebar-toggle"
       aria-label={mobileSidebarOpen ? "Close sidebar" : "Open sidebar"}
       aria-expanded={mobileSidebarOpen}
       aria-controls="primary-sidebar"

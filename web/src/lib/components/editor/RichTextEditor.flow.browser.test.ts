@@ -1,6 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import RichTextEditor from './RichTextEditor.svelte'
 
 const referenceId = '0190a000-0000-7000-8000-000000000099'
@@ -903,5 +904,81 @@ describe('RichTextEditor flow mode: a copied heading', () => {
         'h2:Copied heading hereheading',
       ]),
     )
+  })
+})
+
+describe('first-focus heading caret placement', () => {
+  it('keeps the caret at the last position of a heading on first focus instead of jumping to pos 0', async () => {
+    const HEADING_TEXT = 'Welcome to the planrs demo heading'
+    const { container } = renderFlow(false, undefined, undefined, undefined, [
+      {
+        id: '0190a000-0000-7000-8000-000000000701',
+        type: 'text',
+        value: `<h2>${HEADING_TEXT}</h2><p>Body paragraph below</p>`,
+      },
+    ])
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const heading = editor.querySelector('h2')
+    const textNode = heading?.firstChild
+    if (!heading || !(textNode instanceof Text)) {
+      throw new Error('heading text missing')
+    }
+    expect(document.activeElement).not.toBe(editor)
+
+    const domSelection = window.getSelection()
+    domSelection?.collapse(textNode, textNode.data.length)
+    editor.focus({ preventScroll: true })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    const expectedEnd = editor.editor.view.posAtDOM(
+      textNode,
+      textNode.data.length,
+    )
+    expect(editor.editor.state.selection.from).toBe(expectedEnd)
+    expect(editor.editor.state.selection.to).toBe(expectedEnd)
+    expect(window.getSelection()?.anchorNode).toBe(textNode)
+    expect(window.getSelection()?.anchorOffset).toBe(textNode.data.length)
+  })
+
+  it('still restores a prior non-start selection when focus enters at pos 0 via keyboard', async () => {
+    const HEADING_TEXT = 'First heading line'
+    const { container } = renderFlow(false, undefined, undefined, undefined, [
+      {
+        id: '0190a000-0000-7000-8000-000000000702',
+        type: 'text',
+        value: `<h2>${HEADING_TEXT}</h2><p>Second paragraph</p>`,
+      },
+    ])
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const heading = editor.querySelector('h2')
+    const headingText = heading?.firstChild
+    const para = editor.querySelector('p')
+    const paraText = para?.firstChild
+    if (!(headingText instanceof Text) || !(paraText instanceof Text)) {
+      throw new Error('text nodes missing')
+    }
+
+    const savedPos = editor.editor.view.posAtDOM(paraText, 6)
+    editor.editor.commands.setTextSelection(savedPos)
+    editor.blur()
+
+    window.getSelection()?.collapse(headingText, 0)
+    editor.focus({ preventScroll: true })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    expect(editor.editor.state.selection.from).toBe(savedPos)
+    expect(editor.editor.state.selection.to).toBe(savedPos)
   })
 })

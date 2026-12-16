@@ -60,6 +60,7 @@
     createEditorPlugins,
   } from "@/lib/editor/editorSchema";
   import {
+    adoptFocusSelection,
     adoptNativeSelection,
     createFlowSyncController,
     editorIsYBound,
@@ -1211,6 +1212,10 @@
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
+          focus: (view) => {
+            adoptFocusSelection(view, pointerPlacingSelection);
+            return false;
+          },
           keydown: (view, event) => {
             if (view.editable || !onNavigateSection) return false;
             if (!isReadOnlyField(view.dom)) return false;
