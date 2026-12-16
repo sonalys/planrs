@@ -96,7 +96,10 @@ scenario_disjoint() {
 #!/usr/bin/env bash
 printf '%s %s\n' "\$(basename "\$PWD")" "\$1" >> "$run_log"
 if [[ "\$(basename "\$PWD")" == "wt-web" && "\$1" == "web-check" ]]; then
-  sleep 0.08
+  for _ in \$(seq 1 250); do
+    git -C "$main_wt" merge-base --is-ancestor feat/rust-change main 2>/dev/null && break
+    sleep 0.02
+  done
 fi
 exit 0
 EOF
