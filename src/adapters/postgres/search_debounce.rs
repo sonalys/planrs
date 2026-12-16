@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -19,6 +19,9 @@ const SEARCH_DEBOUNCE_WINDOW: Duration = Duration::from_secs(2);
 const SEARCH_FLUSH_DELAY: Duration = Duration::from_millis(500);
 const MAX_RECENT_DOCS: usize = 512;
 
+const STATE_PENDING: u8 = 1;
+const STATE_FLUSHING: u8 = 2;
+
 #[derive(Default)]
 struct SearchDebouncerInner {
     pending: HashMap<DocumentId, HashMap<String, String>>,
@@ -30,18 +33,18 @@ struct SearchDebouncerInner {
 #[derive(Default)]
 pub(super) struct SearchChunkDebouncer {
     inner: Mutex<SearchDebouncerInner>,
-    has_pending: AtomicBool,
-    flushing: AtomicBool,
+    state: AtomicU8,
     flush_lock: tokio::sync::Mutex<()>,
 }
 
-pub(super) struct PendingChunksGuard<'a> {
-    debouncer: &'a SearchChunkDebouncer,
+pub(super) struct PendingChunksGuard {
+    debouncer: Arc<SearchChunkDebouncer>,
+    pool: PgPool,
     document_id: DocumentId,
     chunks: Option<HashMap<String, String>>,
 }
 
-impl PendingChunksGuard<'_> {
+impl PendingChunksGuard {
     pub(super) fn chunks(&self) -> Option<&HashMap<String, String>> {
         self.chunks.as_ref().filter(|chunks| !chunks.is_empty())
     }
@@ -51,53 +54,109 @@ impl PendingChunksGuard<'_> {
     }
 }
 
-impl Drop for PendingChunksGuard<'_> {
+impl Drop for PendingChunksGuard {
     fn drop(&mut self) {
         if let Some(chunks) = self.chunks.take()
             && !chunks.is_empty()
         {
             self.debouncer
-                .requeue(HashMap::from([(self.document_id, chunks)]));
+                .requeue(&self.pool, HashMap::from([(self.document_id, chunks)]));
         }
     }
 }
 
-struct FlushCleanupGuard<'a> {
-    debouncer: &'a SearchChunkDebouncer,
+struct FlushCleanupGuard {
+    debouncer: Arc<SearchChunkDebouncer>,
+    pool: PgPool,
     doc_ids: Vec<DocumentId>,
     drained: Option<HashMap<DocumentId, HashMap<String, String>>>,
 }
 
-impl FlushCleanupGuard<'_> {
+impl FlushCleanupGuard {
     fn mark_committed(&mut self) {
         self.drained = None;
     }
 }
 
-impl Drop for FlushCleanupGuard<'_> {
+impl Drop for FlushCleanupGuard {
     fn drop(&mut self) {
-        let mut inner = self.debouncer.lock_inner();
-        for id in &self.doc_ids {
-            inner.in_flight.remove(id);
-        }
-        if let Some(drained) = self.drained.take() {
-            for (doc_id, chunks) in drained {
-                let target = inner.pending.entry(doc_id).or_default();
-                for (key, text) in chunks {
-                    target.entry(key).or_insert(text);
+        let should_spawn = {
+            let mut inner = self.debouncer.lock_inner();
+            for id in &self.doc_ids {
+                inner.in_flight.remove(id);
+            }
+            if let Some(drained) = self.drained.take() {
+                for (doc_id, chunks) in drained {
+                    let target = inner.pending.entry(doc_id).or_default();
+                    for (key, text) in chunks {
+                        target.entry(key).or_insert(text);
+                    }
                 }
             }
-            if !inner.pending.is_empty() {
-                self.debouncer.has_pending.store(true, Ordering::Release);
-            }
+            self.debouncer.sync_state_locked(&inner);
+            SearchChunkDebouncer::claim_flusher_locked(&self.pool, &mut inner)
+        };
+        if should_spawn {
+            self.debouncer.spawn_flusher(&self.pool);
         }
-        self.debouncer.flushing.store(false, Ordering::Release);
     }
 }
 
 impl SearchChunkDebouncer {
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, SearchDebouncerInner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sync_state_locked(&self, inner: &SearchDebouncerInner) {
+        let mut bits = 0u8;
+        if !inner.pending.is_empty() {
+            bits |= STATE_PENDING;
+        }
+        if !inner.in_flight.is_empty() {
+            bits |= STATE_FLUSHING;
+        }
+        self.state.store(bits, Ordering::Release);
+    }
+
+    fn claim_flusher_locked(pool: &PgPool, inner: &mut SearchDebouncerInner) -> bool {
+        if inner.flush_scheduled || inner.pending.is_empty() || pool.is_closed() {
+            return false;
+        }
+        inner.flush_scheduled = true;
+        true
+    }
+
+    fn spawn_flusher(self: &Arc<Self>, pool: &PgPool) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.lock_inner().flush_scheduled = false;
+            return;
+        };
+        let debouncer = Arc::clone(self);
+        let pool = pool.clone();
+        handle.spawn(async move {
+            loop {
+                tokio::time::sleep(SEARCH_FLUSH_DELAY).await;
+                if pool.is_closed() {
+                    debouncer.lock_inner().flush_scheduled = false;
+                    break;
+                }
+                if let Err(error) = debouncer.flush_all(&pool).await {
+                    tracing::warn!(%error, "Failed to flush debounced document search chunks");
+                }
+                let keep_going = {
+                    let mut inner = debouncer.lock_inner();
+                    if inner.pending.is_empty() || pool.is_closed() {
+                        inner.flush_scheduled = false;
+                        false
+                    } else {
+                        true
+                    }
+                };
+                if !keep_going {
+                    break;
+                }
+            }
+        });
     }
 
     pub(super) fn should_defer(
@@ -124,42 +183,37 @@ impl SearchChunkDebouncer {
     }
 
     pub(super) async fn take_and_wait_guard(
-        &self,
+        self: &Arc<Self>,
+        pool: &PgPool,
         document_id: DocumentId,
-    ) -> PendingChunksGuard<'_> {
-        if !self.has_pending.load(Ordering::Acquire) && !self.flushing.load(Ordering::Acquire) {
+    ) -> PendingChunksGuard {
+        if self.state.load(Ordering::Acquire) == 0 {
             return PendingChunksGuard {
-                debouncer: self,
+                debouncer: Arc::clone(self),
+                pool: pool.clone(),
                 document_id,
                 chunks: None,
             };
         }
-        let (mut chunks, needs_wait) = {
-            let mut inner = self.lock_inner();
-            let removed = inner.pending.remove(&document_id);
-            if inner.pending.is_empty() {
-                self.has_pending.store(false, Ordering::Release);
-            }
-            let in_flight = inner.in_flight.contains(&document_id);
-            (removed, in_flight)
-        };
-        if needs_wait {
-            let _guard = self.flush_lock.lock().await;
-            let mut inner = self.lock_inner();
-            if let Some(extra) = inner.pending.remove(&document_id) {
-                if inner.pending.is_empty() {
-                    self.has_pending.store(false, Ordering::Release);
+        loop {
+            let needs_wait = {
+                let mut inner = self.lock_inner();
+                if inner.in_flight.contains(&document_id) {
+                    true
+                } else {
+                    let removed = inner.pending.remove(&document_id);
+                    self.sync_state_locked(&inner);
+                    return PendingChunksGuard {
+                        debouncer: Arc::clone(self),
+                        pool: pool.clone(),
+                        document_id,
+                        chunks: removed,
+                    };
                 }
-                match &mut chunks {
-                    Some(existing) => existing.extend(extra),
-                    None => chunks = Some(extra),
-                }
+            };
+            if needs_wait {
+                let _guard = self.flush_lock.lock().await;
             }
-        }
-        PendingChunksGuard {
-            debouncer: self,
-            document_id,
-            chunks,
         }
     }
 
@@ -219,37 +273,11 @@ impl SearchChunkDebouncer {
             for (key, _) in upserts {
                 recent_doc.insert(key.clone(), now);
             }
-            self.has_pending.store(true, Ordering::Release);
-            if inner.flush_scheduled {
-                false
-            } else {
-                inner.flush_scheduled = true;
-                true
-            }
+            self.sync_state_locked(&inner);
+            Self::claim_flusher_locked(pool, &mut inner)
         };
         if spawn_flusher {
-            let debouncer = Arc::clone(self);
-            let pool = pool.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(SEARCH_FLUSH_DELAY).await;
-                    if let Err(error) = debouncer.flush_all(&pool).await {
-                        tracing::warn!(%error, "Failed to flush debounced document search chunks");
-                    }
-                    let keep_going = {
-                        let mut inner = debouncer.lock_inner();
-                        if inner.pending.is_empty() {
-                            inner.flush_scheduled = false;
-                            false
-                        } else {
-                            true
-                        }
-                    };
-                    if !keep_going {
-                        break;
-                    }
-                }
-            });
+            self.spawn_flusher(pool);
         }
     }
 
@@ -259,9 +287,7 @@ impl SearchChunkDebouncer {
             inner.pending.remove(&id);
             inner.recent.remove(&id);
         }
-        if inner.pending.is_empty() {
-            self.has_pending.store(false, Ordering::Release);
-        }
+        self.sync_state_locked(&inner);
     }
 
     pub(super) async fn flush_chunks_in_tx(
@@ -297,28 +323,28 @@ impl SearchChunkDebouncer {
         Ok(())
     }
 
-    pub(super) async fn flush_all(&self, pool: &PgPool) -> RepositoryResult<()> {
-        if !self.has_pending.load(Ordering::Acquire) && !self.flushing.load(Ordering::Acquire) {
+    pub(super) async fn flush_all(self: &Arc<Self>, pool: &PgPool) -> RepositoryResult<()> {
+        if self.state.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
         let _flush_guard = self.flush_lock.lock().await;
         let drained = {
             let mut inner = self.lock_inner();
             if inner.pending.is_empty() {
-                self.has_pending.store(false, Ordering::Release);
+                self.sync_state_locked(&inner);
                 return Ok(());
             }
             let drained = std::mem::take(&mut inner.pending);
-            self.has_pending.store(false, Ordering::Release);
-            self.flushing.store(true, Ordering::Release);
             for &doc_id in drained.keys() {
                 inner.in_flight.insert(doc_id);
             }
+            self.sync_state_locked(&inner);
             drained
         };
         let doc_ids_list: Vec<DocumentId> = drained.keys().copied().collect();
         let mut cleanup = FlushCleanupGuard {
-            debouncer: self,
+            debouncer: Arc::clone(self),
+            pool: pool.clone(),
             doc_ids: doc_ids_list,
             drained: Some(drained),
         };
@@ -362,16 +388,24 @@ impl SearchChunkDebouncer {
         Ok(())
     }
 
-    fn requeue(&self, drained: HashMap<DocumentId, HashMap<String, String>>) {
-        let mut inner = self.lock_inner();
-        for (doc_id, chunks) in drained {
-            let target = inner.pending.entry(doc_id).or_default();
-            for (key, text) in chunks {
-                target.entry(key).or_insert(text);
+    fn requeue(
+        self: &Arc<Self>,
+        pool: &PgPool,
+        drained: HashMap<DocumentId, HashMap<String, String>>,
+    ) {
+        let should_spawn = {
+            let mut inner = self.lock_inner();
+            for (doc_id, chunks) in drained {
+                let target = inner.pending.entry(doc_id).or_default();
+                for (key, text) in chunks {
+                    target.entry(key).or_insert(text);
+                }
             }
-        }
-        if !inner.pending.is_empty() {
-            self.has_pending.store(true, Ordering::Release);
+            self.sync_state_locked(&inner);
+            Self::claim_flusher_locked(pool, &mut inner)
+        };
+        if should_spawn {
+            self.spawn_flusher(pool);
         }
     }
 }
@@ -400,9 +434,18 @@ fn prune_recent(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, atomic::Ordering},
+        time::{Duration, Instant},
+    };
 
-    use super::{SEARCH_DEBOUNCE_WINDOW, SearchChunkDebouncer};
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    use super::{
+        FlushCleanupGuard, SEARCH_DEBOUNCE_WINDOW, STATE_FLUSHING, STATE_PENDING,
+        SearchChunkDebouncer,
+    };
     use crate::{
         crdt::{SearchTextDelta, SearchTextUpdate},
         ports::repository::DocumentId,
@@ -444,5 +487,60 @@ mod tests {
             &typing,
             t0 + SEARCH_DEBOUNCE_WINDOW + Duration::from_millis(1)
         ));
+    }
+
+    #[tokio::test]
+    async fn state_mask_and_take_wait_preserve_newer_value_on_failed_flush() {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with(PgConnectOptions::new());
+        pool.close().await;
+        let debouncer = Arc::new(SearchChunkDebouncer::default());
+        let doc = DocumentId::new();
+
+        let flush_guard = debouncer.flush_lock.lock().await;
+        let v1 = HashMap::from([(doc, HashMap::from([("b1".to_string(), "v1".to_string())]))]);
+        {
+            let mut inner = debouncer.lock_inner();
+            inner.in_flight.insert(doc);
+            inner
+                .pending
+                .entry(doc)
+                .or_default()
+                .insert("b1".to_string(), "v2".to_string());
+            debouncer.sync_state_locked(&inner);
+        }
+        assert_eq!(
+            debouncer.state.load(Ordering::Acquire),
+            STATE_PENDING | STATE_FLUSHING
+        );
+
+        let cleanup = FlushCleanupGuard {
+            debouncer: Arc::clone(&debouncer),
+            pool: pool.clone(),
+            doc_ids: vec![doc],
+            drained: Some(v1),
+        };
+
+        let waiter_debouncer = Arc::clone(&debouncer);
+        let waiter_pool = pool.clone();
+        let waiter = tokio::spawn(async move {
+            let mut guard = waiter_debouncer
+                .take_and_wait_guard(&waiter_pool, doc)
+                .await;
+            let text = guard.chunks().and_then(|chunks| chunks.get("b1")).cloned();
+            guard.disarm();
+            text
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+
+        drop(cleanup);
+        assert_eq!(debouncer.state.load(Ordering::Acquire), STATE_PENDING);
+        drop(flush_guard);
+
+        let observed = waiter.await.unwrap();
+        assert_eq!(observed.as_deref(), Some("v2"));
+        assert_eq!(debouncer.state.load(Ordering::Acquire), 0);
     }
 }

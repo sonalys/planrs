@@ -1079,51 +1079,62 @@ impl AccessRepository for PostgresRepository {
             return Ok(BatchRelationOutcome::ProtectedOwner);
         }
 
-        let deleted_rows: Vec<PgRow> = if !del_subjects.is_empty() && !ins_subjects.is_empty() {
-            sqlx::query(
-                "WITH deleted AS ( \
-                     DELETE FROM access_relations r \
+        let expected_upserts = i64::try_from(ins_subjects.len()).unwrap_or(i64::MAX);
+        let (deleted_rows, upserted_count): (Vec<PgRow>, i64) = if !del_subjects.is_empty()
+            && !ins_subjects.is_empty()
+        {
+            let rows = sqlx::query(
+                    "WITH deleted AS ( \
+                         DELETE FROM access_relations r \
+                         USING unnest($1::text[], $2::text[], $3::text[]) \
+                               AS d(subject_id, object_type, object_id) \
+                         WHERE r.subject_id = d.subject_id \
+                           AND r.object_type = d.object_type \
+                           AND r.object_id = d.object_id \
+                           AND r.relation <> 'owner' \
+                         RETURNING r.subject_id, r.object_type, r.object_id \
+                     ), \
+                     upserted AS ( \
+                         INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+                         SELECT u.subject_id, u.object_type, u.object_id, u.relation \
+                         FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]) \
+                              AS u(subject_id, object_type, object_id, relation) \
+                         ON CONFLICT (subject_id, object_type, object_id) \
+                         DO UPDATE SET relation = EXCLUDED.relation \
+                         WHERE access_relations.relation <> 'owner' \
+                         RETURNING 1 \
+                     ) \
+                     SELECT d.subject_id, d.object_type, d.object_id, u.upserted_count \
+                     FROM (SELECT count(*)::bigint AS upserted_count FROM upserted) u \
+                     LEFT JOIN deleted d ON true",
+                )
+                .bind(&del_subjects)
+                .bind(&del_types)
+                .bind(&del_objects)
+                .bind(&ins_subjects)
+                .bind(&ins_types)
+                .bind(&ins_objects)
+                .bind(&ins_relations)
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to apply batched access relation changes",
+                ))?;
+            let count: i64 = match rows.first() {
+                Some(row) => column(row, "upserted_count")?,
+                None => 0,
+            };
+            (rows, count)
+        } else if !del_subjects.is_empty() {
+            let rows = sqlx::query(
+                "DELETE FROM access_relations r \
                      USING unnest($1::text[], $2::text[], $3::text[]) \
                            AS d(subject_id, object_type, object_id) \
                      WHERE r.subject_id = d.subject_id \
                        AND r.object_type = d.object_type \
                        AND r.object_id = d.object_id \
                        AND r.relation <> 'owner' \
-                     RETURNING r.subject_id, r.object_type, r.object_id \
-                 ), \
-                 upserted AS ( \
-                     INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
-                     SELECT u.subject_id, u.object_type, u.object_id, u.relation \
-                     FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]) \
-                          AS u(subject_id, object_type, object_id, relation) \
-                     ON CONFLICT (subject_id, object_type, object_id) \
-                     DO UPDATE SET relation = EXCLUDED.relation \
-                     WHERE access_relations.relation <> 'owner' \
-                 ) \
-                 SELECT subject_id, object_type, object_id FROM deleted",
-            )
-            .bind(&del_subjects)
-            .bind(&del_types)
-            .bind(&del_objects)
-            .bind(&ins_subjects)
-            .bind(&ins_types)
-            .bind(&ins_objects)
-            .bind(&ins_relations)
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to apply batched access relation changes",
-            ))?
-        } else if !del_subjects.is_empty() {
-            sqlx::query(
-                "DELETE FROM access_relations r \
-                 USING unnest($1::text[], $2::text[], $3::text[]) \
-                       AS d(subject_id, object_type, object_id) \
-                 WHERE r.subject_id = d.subject_id \
-                   AND r.object_type = d.object_type \
-                   AND r.object_id = d.object_id \
-                   AND r.relation <> 'owner' \
-                 RETURNING r.subject_id, r.object_type, r.object_id",
+                     RETURNING r.subject_id, r.object_type, r.object_id",
             )
             .bind(&del_subjects)
             .bind(&del_types)
@@ -1132,16 +1143,17 @@ impl AccessRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to delete batched access relations",
-            ))?
+            ))?;
+            (rows, 0)
         } else {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
-                 SELECT u.subject_id, u.object_type, u.object_id, u.relation \
-                 FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) \
-                      AS u(subject_id, object_type, object_id, relation) \
-                 ON CONFLICT (subject_id, object_type, object_id) \
-                 DO UPDATE SET relation = EXCLUDED.relation \
-                 WHERE access_relations.relation <> 'owner'",
+                     SELECT u.subject_id, u.object_type, u.object_id, u.relation \
+                     FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) \
+                          AS u(subject_id, object_type, object_id, relation) \
+                     ON CONFLICT (subject_id, object_type, object_id) \
+                     DO UPDATE SET relation = EXCLUDED.relation \
+                     WHERE access_relations.relation <> 'owner'",
             )
             .bind(&ins_subjects)
             .bind(&ins_types)
@@ -1152,12 +1164,25 @@ impl AccessRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to upsert batched access relations",
             ))?;
-            Vec::new()
+            let count = i64::try_from(result.rows_affected()).unwrap_or(i64::MAX);
+            (Vec::new(), count)
         };
+
+        if upserted_count != expected_upserts {
+            transaction
+                .rollback()
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to roll back protected owner relation update",
+                ))?;
+            return Ok(BatchRelationOutcome::ProtectedOwner);
+        }
 
         let mut deleted_keys = Vec::with_capacity(deleted_rows.len());
         for row in &deleted_rows {
-            let subject_raw: String = column(row, "subject_id")?;
+            let Some(subject_raw) = column::<Option<String>>(row, "subject_id")? else {
+                continue;
+            };
             let subject_id = SubjectId::parse(&subject_raw)
                 .map_err(RepositoryError::corrupt("Invalid access relation subject"))?;
             let object_type: String = column(row, "object_type")?;

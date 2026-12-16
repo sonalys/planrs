@@ -219,12 +219,12 @@ DECLARE
 BEGIN
     new_eligible := (
         NEW.deleted_at IS NULL
-        AND NEW.properties->>'content_type' = 'page'
+        AND COALESCE(NEW.properties->>'content_type' = 'page', false)
         AND NULLIF(NEW.properties->>'folder', '') IS NOT NULL
         AND NULLIF(NEW.properties->>'parent', '') IS NULL
     );
 
-    IF NOT new_eligible THEN
+    IF new_eligible IS NOT TRUE THEN
         DELETE FROM document_property_values WHERE document_id = NEW.id;
         RETURN NEW;
     END IF;
@@ -232,7 +232,7 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN
         old_eligible := (
             OLD.deleted_at IS NULL
-            AND OLD.properties->>'content_type' = 'page'
+            AND COALESCE(OLD.properties->>'content_type' = 'page', false)
             AND NULLIF(OLD.properties->>'folder', '') IS NOT NULL
             AND NULLIF(OLD.properties->>'parent', '') IS NULL
         );
@@ -240,7 +240,7 @@ BEGIN
         old_eligible := false;
     END IF;
 
-    IF NOT old_eligible THEN
+    IF old_eligible IS NOT TRUE THEN
         PERFORM rebuild_document_property_values(NEW.id, NEW.properties);
         RETURN NEW;
     END IF;

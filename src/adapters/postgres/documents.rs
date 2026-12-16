@@ -2165,7 +2165,11 @@ impl DocumentStore for PgDocumentStore {
         });
         let sync_search = append.search_update.is_some() && !defer_search;
         let mut pending_guard = if sync_search {
-            Some(self.search_debouncer.take_and_wait_guard(append.id).await)
+            Some(
+                self.search_debouncer
+                    .take_and_wait_guard(&self.pool, append.id)
+                    .await,
+            )
         } else {
             None
         };
@@ -2371,7 +2375,10 @@ impl DocumentStore for PgDocumentStore {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
         const CONTEXT: &str = "Failed to write back document state";
-        let mut pending_guard = self.search_debouncer.take_and_wait_guard(write.id).await;
+        let mut pending_guard = self
+            .search_debouncer
+            .take_and_wait_guard(&self.pool, write.id)
+            .await;
         let mut transaction = self
             .pool
             .begin()
@@ -3223,30 +3230,16 @@ impl DocumentRepository for PostgresRepository {
             push_search_doc_filters(&mut qb, query, &search_plan);
             qb.push(" ORDER BY score DESC, d.updated_at DESC, d.id DESC LIMIT ")
                 .push_bind(query.limit)
-                .push(") ");
-        } else {
-            qb.push("WITH ");
-            if search_plan.has_cte() {
-                push_search_candidate_cte_body(&mut qb, &search_plan);
-                qb.push(", ");
-            }
-            qb.push(
-                "filtered_docs AS ( \
-                     SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
-                            s.title_text, s.title_lower FROM ",
-            );
-            if search_plan.has_cte() {
-                qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
-            } else {
-                qb.push("documents d ");
-            }
-            qb.push("JOIN document_search_index s ON s.document_id = d.id ");
-            push_search_doc_filters(&mut qb, query, &search_plan);
-            qb.push(
-                "), \
-                 ranked_chunks AS ( \
-                     SELECT c.document_id, MAX(",
-            );
+                .push(
+                    ") \
+                     SELECT r.id, r.created_at, r.updated_at, r.deleted_at, r.deleted_by, r.properties, \
+                            r.title_text, COALESCE(mc.body_text, '') AS body_text \
+                     FROM ranked_docs r \
+                     LEFT JOIN LATERAL ( \
+                         SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
+                         FROM ( \
+                             SELECT c.chunk_key, c.chunk_text, ",
+                );
             push_search_chunk_rank_expr(
                 &mut qb,
                 &query.query.normalized,
@@ -3254,10 +3247,7 @@ impl DocumentRepository for PostgresRepository {
                 "c.chunk_text_lower",
             );
             qb.push(
-                ") AS max_chunk_rank \
-                     FROM filtered_docs f \
-                     JOIN document_search_chunks c ON c.document_id = f.id \
-                     WHERE (",
+                " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = r.id AND (",
             );
             push_search_chunk_match_predicates(
                 &mut qb,
@@ -3267,55 +3257,61 @@ impl DocumentRepository for PostgresRepository {
                 "c.chunk_text_lower",
             );
             qb.push(
-                ") GROUP BY c.document_id \
-                 ), \
-                 ranked_docs AS ( \
-                     SELECT f.id, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.properties, \
-                            f.title_text, \
-                            (CASE WHEN f.title_lower LIKE ",
-            )
-            .push_bind(full_like)
-            .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + public.word_similarity(")
-            .push_bind(query.query.normalized.clone())
-            .push(
-                ", f.title_lower) * 3.0 + COALESCE(rc.max_chunk_rank, 0.0)) AS score \
-                     FROM filtered_docs f \
-                     LEFT JOIN ranked_chunks rc ON rc.document_id = f.id \
-                     ORDER BY score DESC, f.updated_at DESC, f.id DESC LIMIT ",
-            )
-            .push_bind(query.limit)
-            .push(") ");
+                ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
+                         ) AS sub \
+                     ) AS mc ON true \
+                     ORDER BY r.score DESC, r.updated_at DESC, r.id DESC",
+            );
+        } else {
+            if search_plan.has_cte() {
+                push_search_candidate_cte(&mut qb, &search_plan);
+            }
+            qb.push(
+                "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                        s.title_text, COALESCE(mc.body_text, '') AS body_text FROM ",
+            );
+            if search_plan.has_cte() {
+                qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
+            } else {
+                qb.push("documents d ");
+            }
+            qb.push(
+                "JOIN document_search_index s ON s.document_id = d.id \
+                 LEFT JOIN LATERAL ( \
+                     SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text, \
+                            MAX(sub.chunk_rank) AS max_chunk_rank \
+                     FROM ( \
+                         SELECT c.chunk_key, c.chunk_text, ",
+            );
+            push_search_chunk_rank_expr(
+                &mut qb,
+                &query.query.normalized,
+                &all_tag_markers,
+                "c.chunk_text_lower",
+            );
+            qb.push(
+                " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (",
+            );
+            push_search_chunk_match_predicates(
+                &mut qb,
+                &query.query.tokens,
+                &all_tag_markers,
+                &all_alt_markers,
+                "c.chunk_text_lower",
+            );
+            qb.push(
+                ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
+                     ) AS sub \
+                 ) AS mc ON true ",
+            );
+            push_search_doc_filters(&mut qb, query, &search_plan);
+            qb.push(" ORDER BY (CASE WHEN s.title_lower LIKE ")
+                .push_bind(full_like)
+                .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + public.word_similarity(")
+                .push_bind(query.query.normalized.clone())
+                .push(", s.title_lower) * 3.0 + COALESCE(mc.max_chunk_rank, 0.0)) DESC, d.updated_at DESC, d.id DESC LIMIT ")
+                .push_bind(query.limit);
         }
-
-        qb.push(
-            "SELECT r.id, r.created_at, r.updated_at, r.deleted_at, r.deleted_by, r.properties, \
-                    r.title_text, COALESCE(mc.body_text, '') AS body_text \
-             FROM ranked_docs r \
-             LEFT JOIN LATERAL ( \
-                 SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
-                 FROM ( \
-                     SELECT c.chunk_key, c.chunk_text, ",
-        );
-        push_search_chunk_rank_expr(
-            &mut qb,
-            &query.query.normalized,
-            &all_tag_markers,
-            "c.chunk_text_lower",
-        );
-        qb.push(" AS chunk_rank FROM document_search_chunks c WHERE c.document_id = r.id AND (");
-        push_search_chunk_match_predicates(
-            &mut qb,
-            &query.query.tokens,
-            &all_tag_markers,
-            &all_alt_markers,
-            "c.chunk_text_lower",
-        );
-        qb.push(
-            ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
-                 ) AS sub \
-             ) AS mc ON true \
-             ORDER BY r.score DESC, r.updated_at DESC, r.id DESC",
-        );
 
         let rows = qb
             .build()
@@ -4577,6 +4573,8 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit the blob document purge",
             ))?;
+        self.blob_summary_cache
+            .invalidate_many(candidates.iter().copied().map(DocumentId::from));
         self.discard_purged(&purged)
     }
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

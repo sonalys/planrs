@@ -104,6 +104,7 @@ async fn run_listener(
     let listener_pool = PgPoolOptions::new()
         .min_connections(0)
         .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
         .max_lifetime(None)
         .idle_timeout(None)
         .connect_lazy_with(options);
@@ -133,7 +134,7 @@ async fn run_listener(
             }
         };
 
-        listener.eager_reconnect(true);
+        listener.eager_reconnect(false);
         if let Err(error) = listener
             .listen_all([ACCESS_GENERATION_CHANNEL, SESSION_INVALIDATION_CHANNEL])
             .await
@@ -203,7 +204,20 @@ async fn run_listener(
                 Ok(None) => {
                     access_cache.set_listener_connected(false);
                     session_cache.invalidate_all();
-                    match sync_listener_state(&mut listener, &access_cache, &session_cache).await {
+                    let resynced = tokio::select! {
+                        biased;
+                        changed = stop_rx.changed() => {
+                            if changed.is_err() || *stop_rx.borrow() {
+                                drop(listener);
+                                access_cache.set_listener_connected(false);
+                                listener_pool.close().await;
+                                return;
+                            }
+                            sync_listener_state(&mut listener, &access_cache, &session_cache).await
+                        }
+                        result = sync_listener_state(&mut listener, &access_cache, &session_cache) => result,
+                    };
+                    match resynced {
                         Ok(refreshed_schema) => {
                             schema = refreshed_schema;
                         }

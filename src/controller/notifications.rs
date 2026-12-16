@@ -58,7 +58,6 @@ struct InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        TOTAL_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
         if self.tracker.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.tracker.drained.notify_waiters();
             let mut map = trackers().lock().unwrap_or_else(PoisonError::into_inner);
@@ -69,6 +68,7 @@ impl Drop for InFlightGuard {
                 map.remove(&self.key);
             }
         }
+        TOTAL_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -84,25 +84,26 @@ pub(crate) fn spawn_document_notifications(
     let key = state_key(&state);
     let tracker = {
         let mut map = trackers().lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(
+        let tracker = Arc::clone(
             map.entry(key)
                 .or_insert_with(|| Arc::new(NotificationTracker::new())),
-        )
-    };
-    let reserved = tracker
-        .in_flight
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            (current < MAX_PENDING_NOTIFICATION_DISPATCHES).then_some(current + 1)
-        })
-        .is_ok();
-    if !reserved {
-        tracing::warn!(
-            document_id = %document_id,
-            "Dropped document notification dispatch due to pending queue limit"
         );
-        return;
-    }
-    TOTAL_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+        let reserved = tracker
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < MAX_PENDING_NOTIFICATION_DISPATCHES).then_some(current + 1)
+            })
+            .is_ok();
+        if !reserved {
+            tracing::warn!(
+                document_id = %document_id,
+                "Dropped document notification dispatch due to pending queue limit"
+            );
+            return;
+        }
+        TOTAL_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+        tracker
+    };
     let guard = InFlightGuard {
         key,
         tracker: Arc::clone(&tracker),
