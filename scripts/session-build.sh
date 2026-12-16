@@ -59,12 +59,30 @@ wasm_stale() {
   return 1
 }
 
+wasm_opt_min_version=120
+wasm_opt_version() {
+  local ver
+  ver=$(wasm-opt --version 2>/dev/null || true)
+  if [[ $ver =~ version[[:space:]]+([0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
+}
+wasm_opt_supported() {
+  local maj
+  maj=$(wasm_opt_version)
+  [[ -n $maj ]] && ((maj >= wasm_opt_min_version))
+}
+
 wasm_cache_key() {
   local rustc_ver bindgen_ver opt_ver
   rustc_ver=$(rustc --version --verbose 2>/dev/null || echo unknown)
   bindgen_ver=$(wasm-bindgen --version 2>/dev/null || echo unknown)
   if [[ $wasm_profile == "wasm-release" ]]; then
-    opt_ver=$(wasm-opt --version 2>/dev/null || echo none)
+    if wasm_opt_supported; then
+      opt_ver=$(wasm-opt --version 2>/dev/null || echo none)
+    else
+      opt_ver=none
+    fi
   else
     opt_ver=skipped
   fi
@@ -281,17 +299,21 @@ build_wasm() {
     "$wasm_target_dir/wasm32-unknown-unknown/$wasm_profile/planrs_wasm.wasm" \
     --out-dir "$wasm_tmp"
   if [[ $wasm_profile == "wasm-release" ]] && command -v wasm-opt >/dev/null 2>&1; then
-    if wasm-opt -Oz \
-      --enable-bulk-memory \
-      --enable-sign-ext \
-      --enable-nontrapping-float-to-int \
-      --enable-reference-types \
-      --enable-multivalue \
-      "$wasm_tmp/planrs_bg.wasm" -o "$wasm_tmp/planrs_bg.opt.wasm"; then
-      mv -f "$wasm_tmp/planrs_bg.opt.wasm" "$wasm_tmp/planrs_bg.wasm"
+    if wasm_opt_supported; then
+      if wasm-opt -Oz \
+        --enable-bulk-memory \
+        --enable-sign-ext \
+        --enable-nontrapping-float-to-int \
+        --enable-reference-types \
+        --enable-multivalue \
+        "$wasm_tmp/planrs_bg.wasm" -o "$wasm_tmp/planrs_bg.opt.wasm"; then
+        mv -f "$wasm_tmp/planrs_bg.opt.wasm" "$wasm_tmp/planrs_bg.wasm"
+      else
+        rm -f "$wasm_tmp/planrs_bg.opt.wasm"
+        echo "session-build: skipping wasm-opt (installed version failed to optimize planrs_bg.wasm)" >&2
+      fi
     else
-      rm -f "$wasm_tmp/planrs_bg.opt.wasm"
-      echo "session-build: skipping wasm-opt (installed version failed to optimize planrs_bg.wasm)" >&2
+      echo "session-build: skipping wasm-opt (need version >= $wasm_opt_min_version, found $(wasm-opt --version 2>/dev/null || echo unknown))" >&2
     fi
   fi
   if [[ -n $wasm_cache_base && -n $wasm_key ]]; then

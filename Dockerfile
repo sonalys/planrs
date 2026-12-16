@@ -1,9 +1,19 @@
 FROM rust:1.100-bookworm AS builder
 
 WORKDIR /app
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends binaryen \
-    && rm -rf /var/lib/apt/lists/* \
+RUN binaryen_version=133 \
+    && arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) binaryen_arch=x86_64; binaryen_sha=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 ;; \
+        arm64) binaryen_arch=aarch64; binaryen_sha=89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8 ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${binaryen_version}/binaryen-version_${binaryen_version}-${binaryen_arch}-linux.tar.gz" \
+        -o /tmp/binaryen.tar.gz \
+    && printf '%s  /tmp/binaryen.tar.gz\n' "$binaryen_sha" | sha256sum -c - \
+    && tar -xzf /tmp/binaryen.tar.gz --strip-components=2 -C /usr/local/bin \
+        "binaryen-version_${binaryen_version}/bin/wasm-opt" \
+    && rm -f /tmp/binaryen.tar.gz \
     && rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 COPY Cargo.toml Cargo.lock ./
@@ -76,7 +86,8 @@ RUN bun install --frozen-lockfile --prefer-offline
 
 COPY web/ ./
 COPY --from=builder /wasm ./src/wasm
-RUN bun run build
+RUN bun -e "import { readFileSync } from 'node:fs'; import init, { WasmCrdtDocument } from './src/wasm/planrs.js'; await init({ module_or_path: readFileSync('./src/wasm/planrs_bg.wasm') }); new WasmCrdtDocument().free();" \
+    && bun run build
 
 FROM debian:bookworm-slim AS runtime
 
