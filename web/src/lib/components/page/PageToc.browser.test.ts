@@ -312,7 +312,7 @@ describe('PageToc on the page editor', () => {
     expect(toc.contains(document.elementFromPoint(scrollbarX, 80))).toBe(false)
     expect(toc.contains(document.elementFromPoint(scrollbarX, 300))).toBe(false)
     const menu = document.createElement('div')
-    menu.className = 'context-menu'
+    menu.className = 'floating-menu context-menu'
     document.body.append(menu)
     const tocZ = Number.parseInt(getComputedStyle(toc).zIndex, 10)
     const menuZ = Number.parseInt(getComputedStyle(menu).zIndex, 10)

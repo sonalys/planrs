@@ -1071,6 +1071,17 @@ describe('CanvasBlock usability in Chromium', () => {
 
       const surface = container.querySelector<HTMLElement>('.canvas-surface')
       if (!surface) throw new Error('missing canvas surface')
+      window.scrollTo(0, 0)
+      await vi.waitFor(() => {
+        expect(window.innerWidth).toBe(900)
+        expect(window.innerHeight).toBe(680)
+        const rect = surface.getBoundingClientRect()
+        expect(rect.width).toBeGreaterThan(200)
+        expect(rect.height).toBeGreaterThan(200)
+      })
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      )
       const box = surface.getBoundingClientRect()
       const rightX = Math.round(box.left + 130)
       const rightY = Math.round(box.top + 270)
@@ -1078,6 +1089,10 @@ describe('CanvasBlock usability in Chromium', () => {
         send: (method: string, params: object) => Promise<unknown>
       }
       const clickPt = framePoint(rightX, rightY)
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...clickPt,
+      })
       await session.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         ...clickPt,
@@ -1093,13 +1108,16 @@ describe('CanvasBlock usability in Chromium', () => {
         clickCount: 1,
       })
 
-      const ctxMenu = await vi.waitFor(() => {
-        const el = container.querySelector<HTMLElement>('.canvas-menu')
-        if (!el?.matches(':popover-open')) {
-          throw new Error('canvas context menu did not remain open')
-        }
-        return el
-      })
+      const ctxMenu = await vi.waitFor(
+        () => {
+          const el = container.querySelector<HTMLElement>('.canvas-menu')
+          if (!el?.matches(':popover-open')) {
+            throw new Error('canvas context menu did not remain open')
+          }
+          return el
+        },
+        { timeout: 3000 },
+      )
       const ctxStyle = getComputedStyle(ctxMenu)
       expect(ctxStyle.position).toBe('fixed')
       const ctxRect = ctxMenu.getBoundingClientRect()

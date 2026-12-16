@@ -23,15 +23,8 @@ function unknown(suffix: string, type: string): PageSectionEntry {
   } as unknown as PageSectionEntry
 }
 
-function throwingTable(suffix: string): PageSectionEntry {
-  const block = { id: blockId(suffix), type: 'table' } as PageSectionEntry
-  Object.defineProperty(block, 'table', {
-    enumerable: true,
-    get() {
-      throw new Error('this table cannot be read')
-    },
-  })
-  return block
+function tableBlock(suffix: string): PageSectionEntry {
+  return { id: blockId(suffix), type: 'table' }
 }
 
 function placeholderOf(container: HTMLElement, id: string): HTMLElement | null {
@@ -150,18 +143,26 @@ describe('PageSections resilience', () => {
   it('draws every other block when one throws, and logs it once', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const onRemoveBlockEnd = vi.fn()
+    const brokenId = blockId('32')
     const sections = [
       text('31', '<p>Above the broken table</p>'),
-      throwingTable('32'),
+      tableBlock('32'),
       text('33', '<p>Below the broken table</p>'),
     ]
+    const tableConfigFor = (sectionId: string) => {
+      if (sectionId === brokenId) {
+        throw new Error('this table cannot be read')
+      }
+      return { columns: [], rows: [] }
+    }
     const first = render(PageSectionsHarness, {
       sections,
       newSectionAfterKey: null,
       onRemoveBlockEnd,
+      tableConfigFor,
     })
     const placeholder = await waitFor(() => {
-      const found = placeholderOf(first.container, blockId('32'))
+      const found = placeholderOf(first.container, brokenId)
       expect(found).not.toBeNull()
       return found as HTMLElement
     })
@@ -171,17 +172,18 @@ describe('PageSections resilience', () => {
     await userEvent.click(
       placeholder.querySelector('button') as HTMLButtonElement,
     )
-    expect(onRemoveBlockEnd).toHaveBeenCalledWith(blockId('32'))
+    expect(onRemoveBlockEnd).toHaveBeenCalledWith(brokenId)
     first.unmount()
     const second = render(PageSectionsHarness, {
       sections,
       newSectionAfterKey: null,
+      tableConfigFor,
     })
     await waitFor(() =>
-      expect(placeholderOf(second.container, blockId('32'))).not.toBeNull(),
+      expect(placeholderOf(second.container, brokenId)).not.toBeNull(),
     )
     const aboutBlock = logged.mock.calls.filter((call) =>
-      String(call[0]).includes(blockId('32')),
+      String(call[0]).includes(brokenId),
     )
     expect(aboutBlock).toHaveLength(1)
   })

@@ -4,6 +4,15 @@ import { afterEach, beforeAll, expect } from 'vitest'
 import '@/app.css'
 import { initWasm } from '@/lib/api/wasm'
 import { refuseFormatMisfitsForTests } from '@/lib/editor/formatWriteCheck'
+
+function resetNavigatorOnline(): void {
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    get: () => true,
+  })
+}
+
+resetNavigatorOnline()
 refuseFormatMisfitsForTests(true)
 
 const NO_WASM_BROWSER_TEST =
@@ -18,4 +27,5 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup()
+  resetNavigatorOnline()
 })

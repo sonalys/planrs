@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte'
+import { render, screen, waitFor } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
 import SidebarMenuDemo from '@/stories/SidebarMenuDemo.svelte'
@@ -50,7 +50,7 @@ describe('touch sidebar row menu', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
 
-  it('keeps the backdrop behind both the row and its menu', async () => {
+  it('renders the menu in a top-layer popover above the row and closes on Escape', async () => {
     render(SidebarMenuDemo, {
       title: 'Roadmap',
       forceTouch: false,
@@ -59,13 +59,15 @@ describe('touch sidebar row menu', () => {
     await userEvent.click(
       screen.getByRole('button', { name: 'Page menu for Roadmap' }),
     )
-    const backdrop = screen.getByRole('button', {
-      name: 'Close context menu',
-    })
+    const menu = await screen.findByRole('menu', { name: 'Item actions' })
+    const popover = menu.closest<HTMLElement>('[popover]')
     const option = screen.getByRole('menuitem', { name: 'Change emoji' })
 
+    expect(popover?.matches(':popover-open')).toBe(true)
     expect(topElementAt(option)?.closest('[role="menuitem"]')).toBe(option)
-    expect(topElementAt(option)).not.toBe(backdrop)
-    expect(screen.getByRole('menu', { name: 'Item actions' })).toBeVisible()
+    await waitFor(() => expect(menu).toBeVisible())
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
   })
 })

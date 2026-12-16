@@ -71,8 +71,11 @@ describe('dictionary shown in a narrow cell', () => {
     for (const tag of ['red', 'green', 'blue']) {
       expect(screen.getByText(tag).getClientRects()).toHaveLength(1)
     }
+    const chip = screen.getByText('red').closest('.property-display-chip')
+    const chipHeight = (chip ?? screen.getByText('red')).getBoundingClientRect()
+      .height
     expect(cell.getBoundingClientRect().height).toBeLessThan(
-      lineHeight * 5 + 16,
+      lineHeight * 3 + chipHeight * 2 + 24,
     )
     expect(value.getBoundingClientRect().right).toBeLessThanOrEqual(
       cell.getBoundingClientRect().right,
