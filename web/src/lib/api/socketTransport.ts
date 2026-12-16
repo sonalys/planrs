@@ -1,4 +1,3 @@
-import * as Y from 'yjs'
 import { tryDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { AccessRelation, Snapshot } from '@/lib/models/types'
 import { releaseUnloadGuard } from '@/lib/utils/unloadGuard'
@@ -31,6 +30,7 @@ import {
   type SubscriptionMode,
 } from './wire'
 import { applyWorkspaceCoreUpdate } from './workspaceCore'
+import { YrsReplicaDoc } from './yrsReplica'
 
 const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 15_000
@@ -125,7 +125,7 @@ class DocumentHub {
   private forceSharedReconnect = false
   private readonly groups = new GroupIndex()
   private readonly assemblers = new Map<string, ChunkAssembler>()
-  private readonly replica = new Map<string, Y.Doc>()
+  private readonly replica = new Map<string, YrsReplicaDoc>()
   private readonly sectionValues = new Map<
     string,
     Map<string, { present: boolean; value: unknown }>
@@ -177,7 +177,7 @@ class DocumentHub {
       sendSubscribe: (group) => this.sendSubscribe(group),
       applyReplicaIfPresent: (documentId, update) => {
         const replica = this.replica.get(documentId)
-        if (replica) Y.applyUpdate(replica, update, 'hub')
+        if (replica) replica.applyUpdate(update)
       },
       hasLiveReplica: (documentId) => this.hasLiveReplica(documentId),
       hasBinaryGroup: (documentId) => this.hasBinaryGroup(documentId),
@@ -416,15 +416,15 @@ class DocumentHub {
   mergeLocalState(documentId: string, state: Uint8Array): void {
     const replica = this.replica.get(documentId)
     if (!replica) return
-    Y.applyUpdate(replica, state, 'hub')
+    replica.applyUpdate(state)
     if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
   }
 
   rebuiltFromMarker(documentId: string, state: Uint8Array): void {
-    if (!this.replica.has(documentId)) return
-    const document = new Y.Doc()
-    Y.applyUpdate(document, state, 'hub')
-    this.replica.set(documentId, document)
+    const previous = this.replica.get(documentId)
+    if (!previous) return
+    previous.free()
+    this.replica.set(documentId, new YrsReplicaDoc(state))
     if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
   }
 
@@ -504,6 +504,7 @@ class DocumentHub {
 
   private dropReplica(documentId: string): void {
     this.cancelCoreIndex(documentId, true)
+    this.replica.get(documentId)?.free()
     this.replica.delete(documentId)
     this.replayController.dropDocumentState(documentId)
   }
@@ -528,7 +529,7 @@ class DocumentHub {
     source: HubSocket | null,
   ): void {
     const replica = this.replica.get(documentId)
-    if (replica) Y.applyUpdate(replica, update, 'hub')
+    if (replica) replica.applyUpdate(update)
 
     for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
@@ -554,9 +555,7 @@ class DocumentHub {
         !this.replica.has(documentId) &&
         this.groups.ofDocument(documentId).size > 0
       ) {
-        const document = new Y.Doc()
-        Y.applyUpdate(document, state, 'hub')
-        this.replica.set(documentId, document)
+        this.replica.set(documentId, new YrsReplicaDoc(state))
       }
       if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
       else void this.emitLocalSections(documentId, state, source, epoch)
@@ -600,7 +599,7 @@ class DocumentHub {
           let snapshot: Snapshot
           try {
             snapshot = await snapshotFromState(
-              Y.encodeStateAsUpdate(replica),
+              replica.encodeState(),
               documentId,
             )
           } catch {
@@ -939,10 +938,10 @@ class DocumentHub {
   private applyReplica(documentId: string, update: Uint8Array): void {
     let doc = this.replica.get(documentId)
     if (!doc) {
-      doc = new Y.Doc()
+      doc = new YrsReplicaDoc()
       this.replica.set(documentId, doc)
     }
-    Y.applyUpdate(doc, update, 'hub')
+    doc.applyUpdate(update)
   }
 
   private replayToLateJoiner(group: HubGroup, socket: HubSocket): void {
@@ -966,7 +965,7 @@ class DocumentHub {
       }
       const doc = this.replica.get(group.documentId)
       if (!doc) return
-      socket.hubState(Y.encodeStateAsUpdate(doc))
+      socket.hubState(doc.encodeState())
     })
   }
 
@@ -1077,7 +1076,7 @@ class DocumentHub {
     if (!isState) {
       const replica = this.replica.get(documentId)
       if (replica) {
-        this.scheduleCoreIndex(documentId, Y.encodeStateAsUpdate(replica), true)
+        this.scheduleCoreIndex(documentId, replica.encodeState(), true)
       } else {
         this.scheduleCoreIndex(documentId, update, false)
       }
@@ -1214,8 +1213,10 @@ class DocumentHub {
     }
   }
 
-  private resetViews(documentId: string, document: Y.Doc): void {
-    const state = Y.encodeStateAsUpdate(document)
+  private resetViews(documentId: string, document: YrsReplicaDoc): void {
+    const state = document.encodeState()
+    const previous = this.replica.get(documentId)
+    if (previous && previous !== document) previous.free()
     this.replica.set(documentId, document)
     this.scheduleCoreIndex(documentId, state, true)
     for (const group of this.groups.ofDocument(documentId)) {

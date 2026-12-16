@@ -114,6 +114,17 @@ export class WasmCrdtDocument {
     validatePropertiesAgainstSchema(entries_json: string): void;
 }
 
+export class WasmYrsDoc {
+    free(): void;
+    [Symbol.dispose](): void;
+    applyUpdate(update: Uint8Array | number[]): void;
+    encodeStateVector(): Uint8Array;
+    encodeState(): Uint8Array;
+    static fromState(state: Uint8Array | number[]): WasmYrsDoc;
+    hasMissingUpdates(): boolean;
+    constructor();
+}
+
 export class WorkspaceCore {
     free(): void;
     [Symbol.dispose](): void;
@@ -170,6 +181,10 @@ export function importExpression(text: string, item: string, template: boolean):
 
 export function localCredentialVerifier(password: string, salt: string): string;
 
+export function mergeTwoUpdates(first: Uint8Array | number[], second: Uint8Array | number[]): Uint8Array;
+
+export function mergeUpdatesPacked(packed: Uint8Array | number[]): Uint8Array;
+
 export function pagesById(): boolean;
 
 export function parseEnumOptions(raw: string): string;
@@ -223,6 +238,7 @@ export interface InitOutput {
     readonly __wbg_createdproperty_free: (a: number, b: number) => void;
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
+    readonly __wbg_wasmyrsdoc_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
     readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly authModel: () => [number, number];
@@ -245,6 +261,8 @@ export interface InitOutput {
     readonly formatEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly mergeTwoUpdates: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly mergeUpdatesPacked: (a: number, b: number) => [number, number, number, number];
     readonly pagesById: () => number;
     readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly reconcileTriggersJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -363,6 +381,12 @@ export interface InitOutput {
     readonly wasmcrdtdocument_triggerCapableBlocksJson: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_validateIncomingUpdateWithSchema: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmcrdtdocument_validatePropertiesAgainstSchema: (a: number, b: number, c: number) => [number, number];
+    readonly wasmyrsdoc_applyUpdate: (a: number, b: number, c: number) => [number, number];
+    readonly wasmyrsdoc_encodeState: (a: number) => [number, number];
+    readonly wasmyrsdoc_encodeStateVector: (a: number) => [number, number];
+    readonly wasmyrsdoc_fromState: (a: number, b: number) => [number, number, number];
+    readonly wasmyrsdoc_hasMissingUpdates: (a: number) => number;
+    readonly wasmyrsdoc_new: () => number;
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;

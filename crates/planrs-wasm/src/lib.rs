@@ -9,6 +9,7 @@ pub mod rich_text;
 #[cfg(target_arch = "wasm32")]
 pub mod triggers;
 pub mod workspace_core;
+pub mod yrs_raw;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn js_error(error: impl std::fmt::Display) -> wasm_bindgen::JsValue {

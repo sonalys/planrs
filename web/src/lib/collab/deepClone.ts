@@ -1,5 +1,8 @@
-import * as Y from 'yjs'
-import { clearAutomationTraces, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  clearAutomationTraces,
+  mergeUpdatesWasm,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { DocumentId } from '@/lib/models/ids'
 
@@ -22,7 +25,7 @@ interface DeepClonePlan {
 function merged(updates: Uint8Array[]): Uint8Array | undefined {
   const present = updates.filter((update) => update.length > 0)
   if (present.length === 0) return undefined
-  return present.length === 1 ? present[0] : Y.mergeUpdates(present)
+  return present.length === 1 ? present[0] : mergeUpdatesWasm(present)
 }
 
 export async function planDeepClone(

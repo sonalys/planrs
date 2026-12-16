@@ -1,6 +1,8 @@
 import init, {
   derivedPropertyId,
   localCredentialVerifier,
+  mergeTwoUpdates,
+  mergeUpdatesPacked,
   pagesById,
   resolveInheritedRelations as resolveInheritedRelationsWasm,
   skimPropertySchemaVersions as skimPropertySchemaVersionsWasm,
@@ -9,6 +11,7 @@ import init, {
   verifyLocalCredential,
   WasmAccessControl,
   WasmCrdtDocument,
+  WasmYrsDoc,
   WorkspaceCore,
 } from '@/wasm/planrs.js'
 import type {
@@ -49,9 +52,31 @@ export {
   pagesById,
   WasmAccessControl,
   WasmCrdtDocument,
+  WasmYrsDoc,
   WorkspaceCore,
   localCredentialVerifier,
   verifyLocalCredential,
+}
+
+export function mergeUpdatesWasm(updates: readonly Uint8Array[]): Uint8Array {
+  if (updates.length === 0) return new Uint8Array([0, 0])
+  if (updates.length === 1) return updates[0] as Uint8Array
+  if (updates.length === 2) {
+    return mergeTwoUpdates(updates[0] as Uint8Array, updates[1] as Uint8Array)
+  }
+  let total = 4 + updates.length * 4
+  for (const update of updates) total += update.byteLength
+  const packed = new Uint8Array(total)
+  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
+  view.setUint32(0, updates.length, true)
+  let offset = 4
+  for (const update of updates) {
+    view.setUint32(offset, update.byteLength, true)
+    offset += 4
+    packed.set(update, offset)
+    offset += update.byteLength
+  }
+  return mergeUpdatesPacked(packed)
 }
 
 export async function resolveInheritedRelations(

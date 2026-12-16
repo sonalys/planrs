@@ -300,7 +300,7 @@ build_wasm() {
     --out-dir "$wasm_tmp"
   if [[ $wasm_profile == "wasm-release" ]] && command -v wasm-opt >/dev/null 2>&1; then
     if wasm_opt_supported; then
-      if wasm-opt -Oz \
+      if wasm-opt -O3 \
         --enable-bulk-memory \
         --enable-sign-ext \
         --enable-nontrapping-float-to-int \
