@@ -80,6 +80,86 @@ function ensureWorkerSetup(): WorkerSetupState {
     return fetchFromNetwork(input, init)
   }
 
+  if (!hasDom) {
+    if (typeof globalThis.location === 'undefined') {
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        writable: true,
+        value: {
+          hash: '',
+          href: 'http://localhost:3000/',
+          origin: 'http://localhost:3000',
+          pathname: '/',
+          search: '',
+        },
+      })
+    }
+    const createMemoryStorage = (): Storage => {
+      const store = new Map<string, string>()
+      return {
+        get length() {
+          return store.size
+        },
+        clear() {
+          store.clear()
+        },
+        getItem(key: string) {
+          return store.get(String(key)) ?? null
+        },
+        key(index: number) {
+          return Array.from(store.keys())[index] ?? null
+        },
+        removeItem(key: string) {
+          store.delete(String(key))
+        },
+        setItem(key: string, value: string) {
+          store.set(String(key), String(value))
+        },
+      }
+    }
+    if (typeof globalThis.localStorage === 'undefined') {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        writable: true,
+        value: createMemoryStorage(),
+      })
+    }
+    if (typeof globalThis.sessionStorage === 'undefined') {
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        writable: true,
+        value: createMemoryStorage(),
+      })
+    }
+    if (
+      typeof globalThis.navigator !== 'undefined' &&
+      typeof globalThis.navigator.onLine === 'undefined'
+    ) {
+      Object.defineProperty(globalThis.navigator, 'onLine', {
+        configurable: true,
+        writable: true,
+        value: true,
+      })
+    }
+    if (typeof globalThis.CloseEvent === 'undefined') {
+      class NodeCloseEvent extends Event {
+        readonly code: number
+        readonly reason: string
+        readonly wasClean: boolean
+        constructor(type: string, init: CloseEventInit = {}) {
+          super(type, init)
+          this.code = init.code ?? 0
+          this.reason = init.reason ?? ''
+          this.wasClean = init.wasClean ?? false
+        }
+      }
+      Object.defineProperty(globalThis, 'CloseEvent', {
+        configurable: true,
+        writable: true,
+        value: NodeCloseEvent,
+      })
+    }
+  }
   if (hasDom) {
     let nextRafId = 1
     const raf = (callback: FrameRequestCallback): number => {
@@ -154,7 +234,6 @@ const testSource =
   testPath && existsSync(testPath) ? readFileSync(testPath, 'utf8') : null
 
 if (
-  hasDom &&
   !state.indexedDbLoaded &&
   (testSource === null || INDEXED_DB_PATTERN.test(testSource))
 ) {
@@ -193,7 +272,7 @@ if (hasDom && (testSource === null || SVELTE_TL_PATTERN.test(testSource))) {
   })
 }
 
-afterAll(() => {
+afterAll(async () => {
   vi.useRealTimers()
   for (const timer of state.pendingRafs.values()) {
     clearTimeout(timer)
@@ -205,6 +284,27 @@ afterAll(() => {
   refuseFormatMisfitsForTests(true)
   if (state.initialTriggerCatalog) {
     setTriggerCatalog(state.initialTriggerCatalog)
+  }
+  if (testSource?.includes('pageDocumentState')) {
+    const { pageDocumentState } = await import('@/lib/app/page/pageDocument.svelte')
+    pageDocumentState.socket = null
+    pageDocumentState.crdt = null
+  }
+  if (!hasDom) {
+    if (typeof globalThis.location !== 'undefined') {
+      globalThis.location.hash = ''
+      globalThis.location.pathname = '/'
+      globalThis.location.search = ''
+    }
+    if (typeof globalThis.navigator !== 'undefined') {
+      Object.defineProperty(globalThis.navigator, 'onLine', {
+        configurable: true,
+        writable: true,
+        value: true,
+      })
+    }
+    globalThis.localStorage?.clear()
+    globalThis.sessionStorage?.clear()
   }
   if (hasDom) {
     if (state.originalClipboard) {

@@ -29,7 +29,12 @@ function mockButtonAt(rect: Partial<DOMRect>): HTMLButtonElement {
 }
 
 describe('openContextMenu anchoring', () => {
+  let originalInnerWidth: PropertyDescriptor | undefined
+  let originalInnerHeight: PropertyDescriptor | undefined
+
   beforeEach(() => {
+    originalInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
     authState.session = {
       user_id: userId('0190a000-0000-7000-8000-0000000000aa'),
       username: 'admin',
@@ -49,6 +54,12 @@ describe('openContextMenu anchoring', () => {
     closeContextMenu()
     authState.session = null
     document.body.replaceChildren()
+    if (originalInnerWidth) {
+      Object.defineProperty(window, 'innerWidth', originalInnerWidth)
+    }
+    if (originalInnerHeight) {
+      Object.defineProperty(window, 'innerHeight', originalInnerHeight)
+    }
     vi.restoreAllMocks()
   })
   it('anchors click-opened menus directly to the triggering button', () => {

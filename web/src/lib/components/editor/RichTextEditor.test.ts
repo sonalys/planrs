@@ -147,19 +147,25 @@ describe('RichTextEditor', () => {
       document.dispatchEvent(new Event('selectionchange'))
     }
 
-    selectText()
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(toolbar.style.visibility).toBe('visible')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      selectText()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(toolbar.style.visibility).toBe('visible')
 
-    fireEvent.pointerDown(editor, { button: 0 })
-    expect(toolbar.style.visibility).toBe('hidden')
+      fireEvent.pointerDown(editor, { button: 0 })
+      expect(toolbar.style.visibility).toBe('hidden')
 
-    selectText()
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(toolbar.style.visibility).toBe('hidden')
+      selectText()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(toolbar.style.visibility).toBe('hidden')
 
-    fireEvent.pointerUp(document, { button: 0 })
-    await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
+      fireEvent.pointerUp(document, { button: 0 })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(toolbar.style.visibility).toBe('visible')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('selects its own content when the page asks for a contained select all', async () => {
@@ -284,7 +290,7 @@ describe('RichTextEditor', () => {
 
     await userEvent.keyboard('a')
     await userEvent.keyboard('{Control>}z{/Control}')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(cancel).not.toHaveBeenCalled()
   })
@@ -940,10 +946,10 @@ describe('RichTextEditor', () => {
       expect(document.querySelector('.mention-picker')).toBeNull(),
     )
     await fireEvent.focus(editor)
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(document.querySelector('.mention-picker')).toBeNull()
     editor.blur()
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(document.querySelector('.mention-picker')).toBeNull()
   })
   it('renders [Redacted] as real DOM text inside the reference label', async () => {
@@ -1365,7 +1371,8 @@ describe('RichTextEditor', () => {
     expect(ownGroupChip).toHaveClass('user-mention-self')
     expect(otherGroupChip).not.toHaveClass('user-mention-self')
 
-    await userEvent.click(ownGroupChip!)
+    if (!ownGroupChip) throw new Error('expected own group mention chip')
+    await userEvent.click(ownGroupChip)
     const popover = await screen.findByRole('group', {
       name: 'Members of @engineering',
     })

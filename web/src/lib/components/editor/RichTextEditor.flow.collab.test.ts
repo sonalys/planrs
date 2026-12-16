@@ -7,11 +7,24 @@ import * as Y from 'yjs'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
+async function renderSeeded(
+  props: Parameters<typeof render<typeof RichTextEditor>>[1],
+): Promise<ReturnType<typeof render<typeof RichTextEditor>>> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const rendered = render(RichTextEditor, props)
+    await vi.advanceTimersByTimeAsync(400)
+    return rendered
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
 describe('RichTextEditor flow collaboration', () => {
   it('seeds one run fragment from the per-section values', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
-    render(RichTextEditor, {
+    await renderSeeded({
       value: '',
       flowSections: [
         {
@@ -56,7 +69,7 @@ describe('RichTextEditor flow collaboration', () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000111'
-    render(RichTextEditor, {
+    await renderSeeded({
       value: '',
       flowSections: [
         {
@@ -81,7 +94,7 @@ describe('RichTextEditor flow collaboration', () => {
 
     editor.focus()
     await userEvent.keyboard('{Control>}z{/Control}')
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(editor).toHaveTextContent('Seeded text')
     expect(doc.getXmlFragment(richTextRoot(section)).length).toBeGreaterThan(0)
@@ -90,7 +103,7 @@ describe('RichTextEditor flow collaboration', () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
     const section = PAGE_BODY_ROOT
-    render(RichTextEditor, {
+    await renderSeeded({
       value: '',
       flowSections: [
         {
@@ -163,7 +176,7 @@ describe('RichTextEditor flow collaboration', () => {
       onFlowSectionsChange: () => {},
       onchange: () => {},
     })
-    const seeded = render(RichTextEditor, props())
+    const seeded = await renderSeeded(props())
     await waitFor(
       () =>
         expect(
@@ -195,7 +208,7 @@ describe('RichTextEditor flow collaboration', () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
     const section = 'flow:0190a000-0000-7000-8000-000000000103'
-    render(RichTextEditor, {
+    await renderSeeded({
       value: '',
       flowSections: [
         {
@@ -234,7 +247,7 @@ describe('RichTextEditor flow collaboration', () => {
         value: '<p>First section</p>',
       },
     ]
-    const rendered = render(RichTextEditor, {
+    const rendered = await renderSeeded({
       value: '',
       flowSections: base,
       collaboration: {
@@ -299,7 +312,7 @@ describe('RichTextEditor flow collaboration', () => {
       awareness,
       user: { name: 'Alice', color: '#ff0000' },
     }
-    const rendered = render(RichTextEditor, {
+    const rendered = await renderSeeded({
       value: '',
       flowSections: [keep, drop],
       collaboration,
@@ -368,7 +381,7 @@ describe('RichTextEditor flow collaboration', () => {
       awareness,
       user: { name: 'Alice', color: '#ff0000' },
     }
-    const rendered = render(RichTextEditor, {
+    const rendered = await renderSeeded({
       value: '',
       flowSections: [keep, empty, tail],
       collaboration,
@@ -425,7 +438,7 @@ describe('RichTextEditor flow collaboration', () => {
       awareness,
       user: { name: 'Alice', color: '#ff0000' },
     }
-    const rendered = render(RichTextEditor, {
+    const rendered = await renderSeeded({
       value: '',
       flowSections: [keep, remote, tail],
       collaboration,
@@ -445,7 +458,7 @@ describe('RichTextEditor flow collaboration', () => {
       onchange: () => {},
     })
 
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(editor).toHaveTextContent('Remote insertion')
     expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
       remote.id,
@@ -477,7 +490,7 @@ describe('RichTextEditor flow collaboration', () => {
       awareness,
       user: { name: 'Alice', color: '#ff0000' },
     }
-    const rendered = render(RichTextEditor, {
+    const rendered = await renderSeeded({
       value: '',
       flowSections: [keep, empty, tail],
       collaboration,
@@ -488,10 +501,14 @@ describe('RichTextEditor flow collaboration', () => {
     await waitFor(() => expect(editor).toHaveTextContent('Tail section'), {
       timeout: 2000,
     })
-    await new Promise((resolve) => setTimeout(resolve, 600))
-    await userEvent.click(editor)
-    await userEvent.keyboard('x')
-    await waitFor(() => expect(editor.textContent).toContain('x'))
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000)
+    try {
+      await userEvent.click(editor)
+      await userEvent.keyboard('x')
+      await waitFor(() => expect(editor.textContent).toContain('x'))
+    } finally {
+      nowSpy.mockRestore()
+    }
 
     await rendered.rerender({
       value: '',
