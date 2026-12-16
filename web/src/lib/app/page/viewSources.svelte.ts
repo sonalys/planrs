@@ -1,14 +1,14 @@
 import { untrack } from 'svelte'
-import * as Y from 'yjs'
 import { DocumentSocket } from '@/lib/api/socket'
-import { initWasm, isWasmLoaded } from '@/lib/api/wasm'
-import { shownBlocksInside } from '@/lib/collab/blocksInside'
-import { entryLabelRichText } from '@/lib/collab/entryLabels.svelte'
-import { REMOTE_ORIGIN, shownPageBlocks } from '@/lib/collab/pageBlocks'
-import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+import {
+  initWasm,
+  isWasmLoaded,
+  parseSnapshot,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import {
   type SectionContent,
-  sectionContent,
+  sectionContentFromCrdt,
 } from '@/lib/editor/sectionContent'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
@@ -34,10 +34,10 @@ const INITIAL_TIMEOUT_MS = 15_000
 interface Replica {
   holders: number
   socket: DocumentSocket | null
-  doc: Y.Doc | null
-
+  crdt: WasmCrdtDocument | null
+  pending: Uint8Array[]
+  hydrating: boolean
   deniedLocally: boolean
-
   contents: Map<string, { revision: number; value: SectionContent | null }>
 }
 
@@ -45,6 +45,10 @@ const replicas = new Map<DocumentId, Replica>()
 let sources = $state.raw<Record<DocumentId, ViewSourceState>>({})
 let textRevisions = $state.raw<Record<DocumentId, number>>({})
 let insides = $state.raw<Record<DocumentId, BlocksInside>>({})
+
+function disposeCrdt(crdt: WasmCrdtDocument | null): void {
+  if (crdt && typeof crdt.free === 'function') crdt.free()
+}
 
 function setSource(pageId: DocumentId, next: ViewSourceState): void {
   sources = { ...untrack(() => sources), [pageId]: next }
@@ -58,19 +62,14 @@ function clearInside(pageId: DocumentId): void {
   insides = next
 }
 
-function showInside(pageId: DocumentId, doc: Y.Doc): void {
-  if (!isWasmLoaded()) {
-    void initWasm().then(
-      () => {
-        if (replicas.get(pageId)?.doc === doc) showInside(pageId, doc)
-      },
-      () => undefined,
-    )
-  }
+function showInside(
+  pageId: DocumentId,
+  rawInside: Record<string, CoreBlock[]> | undefined,
+): void {
   const previous = untrack(() => insides)[pageId] ?? NOTHING_INSIDE
   const next: Record<string, readonly CoreBlock[]> = {}
   let changed = false
-  for (const [parent, read] of shownBlocksInside(doc)) {
+  for (const [parent, read] of Object.entries(rawInside ?? {})) {
     const before = previous[parent] ?? NO_BLOCKS
     const known = new Map(before.map((block) => [block.id, block]))
     const blocks = read.map((block) => {
@@ -108,27 +107,19 @@ function showError(pageId: DocumentId, error: string): void {
   })
 }
 
-function parseBlock(block: unknown): PageSectionEntry | null {
-  return normalizePageBlock(block)
-}
-
-function sourceBlocks(doc: Y.Doc): PageSectionEntry[] {
-  return shownPageBlocks(doc).flatMap((shown) => {
-    const block = parseBlock(shown)
-    return block ? [block] : []
-  })
-}
-
-function showReplica(pageId: DocumentId, doc: Y.Doc): void {
+function showReplica(pageId: DocumentId, crdt: WasmCrdtDocument): void {
   const previous = untrack(() => sources[pageId])
   bumpText(pageId)
-  showInside(pageId, doc)
+  const snapshot = parseSnapshot(crdt)
+  showInside(pageId, snapshot.inside)
   const before = new Map(
     (previous?.blocks ?? []).map((block) => [block.id, block]),
   )
-  const blocks = sourceBlocks(doc).map((block) => {
+  const blocks = (snapshot.blocks ?? []).flatMap((raw) => {
+    const block = normalizePageBlock(raw)
+    if (!block) return []
     const old = before.get(block.id)
-    return old && sameValue(old, block) ? old : block
+    return [old && sameValue(old, block) ? old : block]
   })
   if (
     previous?.status === 'ready' &&
@@ -145,36 +136,75 @@ function showReplica(pageId: DocumentId, doc: Y.Doc): void {
   })
 }
 
-function receive(pageId: DocumentId, replica: Replica, update: Uint8Array) {
-  const first = replica.doc === null
-  const doc = replica.doc ?? new Y.Doc()
-  let changed = false
-  const markChanged = () => {
-    changed = true
-  }
-  doc.on('update', markChanged)
+function isEmptyUpdate(update: Uint8Array): boolean {
+  return (
+    update.byteLength === 0 ||
+    (update.byteLength === 2 && update[0] === 0 && update[1] === 0)
+  )
+}
+
+function applyNow(
+  pageId: DocumentId,
+  replica: Replica,
+  updates: readonly Uint8Array[],
+): void {
+  const first = replica.crdt === null
+  const crdt = replica.crdt ?? new WasmCrdtDocument()
+  let appliedAny = false
   try {
-    Y.applyUpdate(doc, update, REMOTE_ORIGIN)
+    for (const update of updates) {
+      if (!first && isEmptyUpdate(update)) continue
+      crdt.mergeTrustedUpdate(update)
+      appliedAny = true
+    }
   } catch {
     if (first) {
-      doc.destroy()
+      disposeCrdt(crdt)
       close(replica)
       showError(pageId, NOT_LOADED)
     }
     return
-  } finally {
-    doc.off('update', markChanged)
   }
-  replica.doc = doc
-  if (first || changed) showReplica(pageId, doc)
+  replica.crdt = crdt
+  if (first || appliedAny) showReplica(pageId, crdt)
+}
+
+function receive(pageId: DocumentId, replica: Replica, update: Uint8Array) {
+  if (!isWasmLoaded()) {
+    replica.pending.push(update)
+    if (!replica.hydrating) {
+      replica.hydrating = true
+      void initWasm()
+        .then(() => {
+          replica.hydrating = false
+          if (replicas.get(pageId) !== replica || replica.pending.length === 0) {
+            return
+          }
+          const queued = replica.pending.splice(0, replica.pending.length)
+          applyNow(pageId, replica, queued)
+        })
+        .catch(() => {
+          replica.hydrating = false
+        })
+    }
+    return
+  }
+  if (replica.pending.length > 0) {
+    const queued = replica.pending.splice(0, replica.pending.length)
+    queued.push(update)
+    applyNow(pageId, replica, queued)
+    return
+  }
+  applyNow(pageId, replica, [update])
 }
 
 function close(replica: Replica): void {
   const socket = replica.socket
   replica.socket = null
   socket?.close()
-  replica.doc?.destroy()
-  replica.doc = null
+  disposeCrdt(replica.crdt)
+  replica.crdt = null
+  replica.pending.length = 0
   replica.contents.clear()
 }
 
@@ -205,8 +235,9 @@ function open(pageId: DocumentId, replica: Replica): void {
       },
       onReset(state) {
         if (replica.socket !== socket) return
-        replica.doc?.destroy()
-        replica.doc = null
+        disposeCrdt(replica.crdt)
+        replica.crdt = null
+        replica.pending.length = 0
         receive(pageId, replica, state)
       },
       onError(message) {
@@ -225,7 +256,8 @@ function open(pageId: DocumentId, replica: Replica): void {
   replica.socket = socket
   socket.connect()
   socket.waitForInitial(INITIAL_TIMEOUT_MS).catch(() => {
-    if (replica.socket !== socket || replica.doc) return
+    if (replica.socket !== socket || replica.crdt || replica.pending.length > 0)
+      return
     showError(
       pageId,
       typeof navigator !== 'undefined' && !navigator.onLine
@@ -262,7 +294,9 @@ export function retainViewSource(pageId: DocumentId): () => void {
       replica = {
         holders: 0,
         socket: null,
-        doc: null,
+        crdt: null,
+        pending: [],
+        hydrating: false,
         deniedLocally: false,
         contents: new Map(),
       }
@@ -304,8 +338,8 @@ export function viewSourceLabelRichText(
   pageId: DocumentId,
   entryId: string,
 ): string | undefined {
-  const doc = replicas.get(pageId)?.doc
-  return doc ? entryLabelRichText(doc, entryId) : undefined
+  const crdt = replicas.get(pageId)?.crdt
+  return crdt ? (crdt.labelRichText(entryId) ?? undefined) : undefined
 }
 
 export function viewSourceSectionContent(
@@ -316,15 +350,11 @@ export function viewSourceSectionContent(
   const revision = textRevisions[pageId] ?? 0
   if (source?.status !== 'ready') return null
   const replica = replicas.get(pageId)
-  const doc = replica?.doc
-  if (!replica || !doc) return null
+  const crdt = replica?.crdt
+  if (!replica || !crdt) return null
   const cached = replica.contents.get(blockId)
   if (cached?.revision === revision) return cached.value
-  const next = sectionContent(
-    doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
-    blockId,
-    source.blocks,
-  )
+  const next = sectionContentFromCrdt(crdt, blockId, source.blocks)
   const value = cached && sameValue(cached.value, next) ? cached.value : next
   replica.contents.set(blockId, { revision, value })
   return value

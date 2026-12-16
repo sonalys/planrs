@@ -297,17 +297,33 @@ export function createFlowSectionNode<Context>(
     },
     addProseMirrorPlugins() {
       const key = new PluginKey('flowSectionGuard')
-      const ids = (doc: ProseMirrorNode): string[] => {
-        const result: string[] = []
-        doc.forEach((section) => {
-          if (
-            section.type.name === SECTION_NODE ||
-            section.type.name === WIDGET_NODE
-          ) {
-            result.push(String(section.attrs.id ?? ''))
+      const isSectionLike = (node: ProseMirrorNode): boolean =>
+        node.type.name === SECTION_NODE || node.type.name === WIDGET_NODE
+      const sameSections = (
+        before: ProseMirrorNode,
+        after: ProseMirrorNode,
+      ): boolean => {
+        let i = 0
+        let j = 0
+        const beforeCount = before.childCount
+        const afterCount = after.childCount
+        while (true) {
+          while (i < beforeCount && !isSectionLike(before.child(i))) i += 1
+          while (j < afterCount && !isSectionLike(after.child(j))) j += 1
+          if (i >= beforeCount || j >= afterCount) {
+            return i >= beforeCount && j >= afterCount
           }
-        })
-        return result
+          const left = before.child(i)
+          const right = after.child(j)
+          if (
+            left !== right &&
+            String(left.attrs.id ?? '') !== String(right.attrs.id ?? '')
+          ) {
+            return false
+          }
+          i += 1
+          j += 1
+        }
       }
       return [
         new Plugin({
@@ -319,12 +335,54 @@ export function createFlowSectionNode<Context>(
             if (this.options.context) {
               if (transaction.getMeta(flowStructureUpdate)) return true
             } else if (typeof uiEvent !== 'string') return true
-            const before = ids(transaction.before)
-            const after = ids(transaction.doc)
-            return (
-              before.length === after.length &&
-              before.every((id, index) => id === after[index])
-            )
+            const before = transaction.before
+            const after = transaction.doc
+            if (before.childCount === after.childCount) {
+              let allInterior = true
+              for (let s = 0; s < transaction.mapping.maps.length; s += 1) {
+                const map = transaction.mapping.maps[s]
+                const stepDoc = transaction.docs[s]
+                const nextDoc =
+                  s + 1 < transaction.docs.length ? transaction.docs[s + 1] : after
+                if (!map || !stepDoc || !nextDoc || stepDoc.childCount !== nextDoc.childCount) {
+                  allInterior = false
+                  break
+                }
+                map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+                  if (!allInterior) return
+                  const $oldFrom = stepDoc.resolve(oldStart)
+                  const $oldTo = stepDoc.resolve(oldEnd)
+                  const $newFrom = nextDoc.resolve(newStart)
+                  const $newTo = nextDoc.resolve(newEnd)
+                  if (
+                    $oldFrom.depth < 1 ||
+                    $oldTo.depth < 1 ||
+                    $newFrom.depth < 1 ||
+                    $newTo.depth < 1 ||
+                    $oldFrom.index(0) !== $oldTo.index(0) ||
+                    $oldFrom.index(0) !== $newFrom.index(0) ||
+                    $newFrom.index(0) !== $newTo.index(0)
+                  ) {
+                    allInterior = false
+                    return
+                  }
+                  const idx = $oldFrom.index(0)
+                  const prevSec = stepDoc.child(idx)
+                  const nextSec = nextDoc.child(idx)
+                  if (
+                    isSectionLike(prevSec) !== isSectionLike(nextSec) ||
+                    (isSectionLike(prevSec) &&
+                      String(prevSec.attrs.id ?? '') !==
+                        String(nextSec.attrs.id ?? ''))
+                  ) {
+                    allInterior = false
+                  }
+                })
+                if (!allInterior) break
+              }
+              if (allInterior) return true
+            }
+            return sameSections(before, after)
           },
         }),
       ]

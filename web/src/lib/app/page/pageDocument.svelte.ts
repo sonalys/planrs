@@ -1,5 +1,5 @@
 import { tick, untrack } from 'svelte'
-import type { Awareness } from 'y-protocols/awareness'
+import type { Awareness } from '@/lib/collab/collabAwareness'
 import * as Y from 'yjs'
 import { reportLocalChanges } from '@/lib/api/automationReports'
 import { cacheJson, forgetSyncedDocument } from '@/lib/api/offline'

@@ -15,7 +15,7 @@ import {
   setMeta,
   ySyncPluginKey,
 } from '@tiptap/y-tiptap'
-import type { Awareness } from 'y-protocols/awareness'
+import type { Awareness } from '@/lib/collab/collabAwareness'
 import * as Y from 'yjs'
 import {
   type AwarenessOpaqueReference,
@@ -703,7 +703,7 @@ function collaborationCursorPlugin(
   const decorationsFor = (state: EditorState): DecorationSet =>
     createDecorations(
       state,
-      awareness,
+      awareness as unknown as Parameters<typeof createDecorations>[1],
       awarenessFilter,
       cursorBuilder,
       selectionBuilder,

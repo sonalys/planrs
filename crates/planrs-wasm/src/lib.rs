@@ -4,6 +4,7 @@ pub mod auth;
 pub mod automations;
 #[cfg(target_arch = "wasm32")]
 pub mod crdt;
+pub mod editor_bridge;
 pub mod expression;
 pub mod rich_text;
 #[cfg(target_arch = "wasm32")]

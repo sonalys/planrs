@@ -41,8 +41,10 @@ export class WasmCrdtDocument {
     automations(): string;
     block(id: string): string;
     blocksInside(parent: string): string;
+    bodySectionContent(section_id: string): string;
     clearAutomationTraces(): Uint8Array;
     commenters(): string;
+    createEditorBridge(root_name: string): WasmEditorBridge;
     createProperty(page_id: string, name: string, value_json: string, now: number): CreatedProperty;
     declarePage(page_id: string): void;
     defineShape(name: string, sections_json: string): Uint8Array;
@@ -52,6 +54,7 @@ export class WasmCrdtDocument {
     extractSearchChunksJson(): string;
     extractSearchText(): string;
     getSection(section: string): string;
+    hasBodyContent(): boolean;
     insertPageBlock(index: number, value_json: string): Uint8Array;
     labelRichText(id: string): string | undefined;
     listIds(name: string): string;
@@ -112,6 +115,42 @@ export class WasmCrdtDocument {
     triggerCapableBlocksJson(): string;
     validateIncomingUpdateWithSchema(update: Uint8Array | number[], entries_json: string): void;
     validatePropertiesAgainstSchema(entries_json: string): void;
+}
+
+export class WasmEditorBridge {
+    free(): void;
+    [Symbol.dispose](): void;
+    applyLocalBatch(ops_json: string): Uint8Array;
+    applyRemoteUpdate(update: Uint8Array | number[]): string;
+    canRedo(): boolean;
+    canUndo(): boolean;
+    decodeRelativePosition(encoded: Uint8Array | number[]): string;
+    editText(path: Uint32Array | number[], offset_utf16: number, delete_utf16: number, insert: string, marks_json: string, clear_marks_json: string): Uint8Array;
+    encodeRelativePosition(path: Uint32Array | number[], offset_utf16: number, assoc: number): Uint8Array;
+    encodeState(): Uint8Array;
+    formatText(path: Uint32Array | number[], offset_utf16: number, len_utf16: number, mark: string, attrs_json: string): Uint8Array;
+    static fromState(state: Uint8Array | number[], root_name: string): WasmEditorBridge;
+    joinBlocks(parent_path: Uint32Array | number[], first_child_idx: number): Uint8Array;
+    constructor(root_name: string);
+    redo(): WasmEditorUndoResult;
+    replaceChildren(parent_path: Uint32Array | number[], start_idx: number, delete_count: number, nodes_json: string): Uint8Array;
+    setElementAttr(path: Uint32Array | number[], key: string, value_json: string): Uint8Array;
+    setPmDocJson(doc_json: string): Uint8Array;
+    splitBlock(parent_path: Uint32Array | number[], child_idx: number, xml_child_idx: number, offset_utf16: number, new_tag: string, new_attrs_json: string): Uint8Array;
+    stopCapturing(): void;
+    takeRemotePatch(): string;
+    toPmDocJson(): string;
+    undo(): WasmEditorUndoResult;
+    readonly clientId: number;
+}
+
+export class WasmEditorUndoResult {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    readonly changed: boolean;
+    readonly patchJson: string;
+    readonly update: Uint8Array;
 }
 
 export class WasmYrsDoc {
@@ -238,6 +277,8 @@ export interface InitOutput {
     readonly __wbg_createdproperty_free: (a: number, b: number) => void;
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
+    readonly __wbg_wasmeditorbridge_free: (a: number, b: number) => void;
+    readonly __wbg_wasmeditorundoresult_free: (a: number, b: number) => void;
     readonly __wbg_wasmyrsdoc_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
     readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
@@ -310,8 +351,10 @@ export interface InitOutput {
     readonly wasmcrdtdocument_automations: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_block: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_bodySectionContent: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_clearAutomationTraces: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_commenters: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_createEditorBridge: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -321,6 +364,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_extractSearchChunksJson: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_extractSearchText: (a: number) => [number, number];
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_hasBodyContent: (a: number) => number;
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_labelRichText: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_listIds: (a: number, b: number, c: number) => [number, number, number, number];
@@ -381,6 +425,31 @@ export interface InitOutput {
     readonly wasmcrdtdocument_triggerCapableBlocksJson: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_validateIncomingUpdateWithSchema: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmcrdtdocument_validatePropertiesAgainstSchema: (a: number, b: number, c: number) => [number, number];
+    readonly wasmeditorbridge_applyLocalBatch: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmeditorbridge_applyRemoteUpdate: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmeditorbridge_canRedo: (a: number) => number;
+    readonly wasmeditorbridge_canUndo: (a: number) => number;
+    readonly wasmeditorbridge_clientId: (a: number) => number;
+    readonly wasmeditorbridge_decodeRelativePosition: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmeditorbridge_editText: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+    readonly wasmeditorbridge_encodeRelativePosition: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly wasmeditorbridge_encodeState: (a: number) => [number, number];
+    readonly wasmeditorbridge_formatText: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly wasmeditorbridge_fromState: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly wasmeditorbridge_joinBlocks: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasmeditorbridge_new: (a: number, b: number) => number;
+    readonly wasmeditorbridge_redo: (a: number) => [number, number, number];
+    readonly wasmeditorbridge_replaceChildren: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasmeditorbridge_setElementAttr: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasmeditorbridge_setPmDocJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmeditorbridge_splitBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+    readonly wasmeditorbridge_stopCapturing: (a: number) => void;
+    readonly wasmeditorbridge_takeRemotePatch: (a: number) => [number, number, number, number];
+    readonly wasmeditorbridge_toPmDocJson: (a: number) => [number, number, number, number];
+    readonly wasmeditorbridge_undo: (a: number) => [number, number, number];
+    readonly wasmeditorundoresult_changed: (a: number) => number;
+    readonly wasmeditorundoresult_patchJson: (a: number) => [number, number];
+    readonly wasmeditorundoresult_update: (a: number) => [number, number];
     readonly wasmyrsdoc_applyUpdate: (a: number, b: number, c: number) => [number, number];
     readonly wasmyrsdoc_encodeState: (a: number) => [number, number];
     readonly wasmyrsdoc_encodeStateVector: (a: number) => [number, number];

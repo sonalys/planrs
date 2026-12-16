@@ -225,6 +225,10 @@ impl CrdtDocument {
     pub fn new() -> Self {
         Self::with_doc(Doc::new())
     }
+    #[must_use]
+    pub fn yrs_doc(&self) -> &Doc {
+        &self.doc
+    }
     #[cfg(test)]
     pub fn with_client_id(client: u64) -> Self {
         Self::with_doc(Doc::with_client_id(client))

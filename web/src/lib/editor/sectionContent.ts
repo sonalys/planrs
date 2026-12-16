@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import * as Y from 'yjs'
+import type { WasmCrdtDocument } from '@/lib/api/wasm'
 import type { PageSectionEntry, SectionContent } from '@/lib/models/types'
 import { headingLevel as storedHeadingLevel } from './formatConstraints'
 import { normalizeRichText } from './richText'
@@ -154,4 +155,18 @@ export function sectionContent(
     }
   }
   return { kind: 'text', doc: textDocument(section) }
+}
+
+export function sectionContentFromCrdt(
+  crdt: WasmCrdtDocument,
+  id: string,
+  blocks: readonly PageSectionEntry[] = [],
+): SectionContent | null {
+  try {
+    const raw = crdt.bodySectionContent(id)
+    if (raw && raw !== 'null') {
+      return JSON.parse(raw) as SectionContent
+    }
+  } catch {}
+  return storedSectionContent(blocks.find((block) => block.id === id))
 }

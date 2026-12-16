@@ -28,19 +28,75 @@ interface PlacedBlock {
   pos: number
 }
 
-function changedBlocks(
-  before: ProseMirrorNode,
+function changedBlocksInRange(
+  after: ProseMirrorNode,
+  ranges: readonly { from: number; to: number }[],
+): PlacedBlock[] {
+  const seen = new Set<number>()
+  const changed: PlacedBlock[] = []
+  const maxPos = after.content.size
+  for (const range of ranges) {
+    const from = Math.max(0, Math.min(range.from, maxPos))
+    const to = Math.max(from, Math.min(range.to, maxPos))
+    const $from = after.resolve(from)
+    const $to = after.resolve(to)
+    const startIdx = $from.index(0)
+    const endIdx = Math.min(
+      after.childCount - 1,
+      $to.depth > 0 ? $to.index(0) : Math.max(startIdx, $to.index(0) - 1),
+    )
+    if (startIdx >= after.childCount) continue
+    let pos = $from.depth > 0 ? $from.before(1) : from
+    if ($from.depth === 0) {
+      pos = 0
+      for (let i = 0; i < startIdx; i += 1) {
+        pos += after.child(i).nodeSize
+      }
+    }
+    for (let i = startIdx; i <= endIdx; i += 1) {
+      const child = after.child(i)
+      if (!seen.has(i)) {
+        seen.add(i)
+        changed.push({ node: child, pos })
+      }
+      pos += child.nodeSize
+    }
+  }
+  return changed
+}
+
+function changedBlocksForTransactions(
+  transactions: readonly Transaction[],
   after: ProseMirrorNode,
 ): PlacedBlock[] {
-  const kept = new Set<ProseMirrorNode>()
-  before.forEach((child) => {
-    kept.add(child)
-  })
-  const changed: PlacedBlock[] = []
-  after.forEach((child, pos) => {
-    if (!kept.has(child)) changed.push({ node: child, pos })
-  })
-  return changed
+  const ranges: { from: number; to: number }[] = []
+  for (let t = 0; t < transactions.length; t += 1) {
+    const tr = transactions[t]
+    if (!tr?.docChanged) continue
+    for (let s = 0; s < tr.mapping.maps.length; s += 1) {
+      const map = tr.mapping.maps[s]
+      if (!map) continue
+      map.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+        let from = newStart
+        let to = newEnd
+        for (let nextStep = s + 1; nextStep < tr.mapping.maps.length; nextStep += 1) {
+          const nextMap = tr.mapping.maps[nextStep]
+          if (!nextMap) continue
+          from = nextMap.map(from, -1)
+          to = nextMap.map(to, 1)
+        }
+        for (let nextTr = t + 1; nextTr < transactions.length; nextTr += 1) {
+          const later = transactions[nextTr]
+          if (!later?.docChanged) continue
+          from = later.mapping.map(from, -1)
+          to = later.mapping.map(to, 1)
+        }
+        ranges.push({ from, to })
+      })
+    }
+  }
+  if (ranges.length === 0) return []
+  return changedBlocksInRange(after, ranges)
 }
 
 function blocksMisfit(blocks: readonly PlacedBlock[]): string | null {
@@ -120,12 +176,12 @@ export const formatWriteCheck = Extension.create({
           if (!transaction.docChanged || isChangeOrigin(transaction))
             return true
           const misfit = blocksMisfit(
-            changedBlocks(transaction.before, transaction.doc),
+            changedBlocksForTransactions([transaction], transaction.doc),
           )
           if (misfit !== null) throw new Error(`${MISFIT}: ${misfit}`)
           return true
         },
-        appendTransaction: (transactions, before, after) => {
+        appendTransaction: (transactions, _before, after) => {
           if (refuseMisfits) return null
           if (
             !transactions.some((transaction) => transaction.docChanged) ||
@@ -133,12 +189,14 @@ export const formatWriteCheck = Extension.create({
           ) {
             return null
           }
-          const blocks = changedBlocks(before.doc, after.doc)
+          const blocks = changedBlocksForTransactions(transactions, after.doc)
           const misfit = blocksMisfit(blocks)
           if (misfit === null) return null
           const repair = repairTransaction(after, blocks)
           const left = repair
-            ? blocksMisfit(changedBlocks(before.doc, repair.doc))
+            ? blocksMisfit(
+                changedBlocksForTransactions([...transactions, repair], repair.doc),
+              )
             : misfit
           console.error(
             left === null

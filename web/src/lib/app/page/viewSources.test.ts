@@ -580,9 +580,7 @@ describe('view sources', () => {
     wasmGate.hold()
     try {
       const { page, release } = loaded(source)
-      expect(
-        viewSourceBlocksInside(page, 'list').map(({ label }) => label),
-      ).toEqual([''])
+      expect(viewSourceBlocksInside(page, 'list')).toEqual([])
       wasmGate.release()
       await wasmGate.waiting
       await vi.waitFor(() =>

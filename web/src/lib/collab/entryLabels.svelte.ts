@@ -4,7 +4,6 @@ import {
   parseRichText,
   type RichTextNode,
   richTextPlain,
-  serializeRichText,
 } from '@/lib/api/wasm'
 import { BREAK_NODE, PARAGRAPH_NODE } from '@/lib/editor/storedNames'
 import { richTextRoot } from './pageBody'
@@ -129,17 +128,6 @@ export function writeEntryLabelContent(
     return
   }
   if (content.plain !== undefined) appendPlainParagraph(inner, content.plain)
-}
-
-export function entryLabelRichText(doc: Y.Doc, id: string): string | undefined {
-  if (!doc.share.has(LABELS_ROOT) || !isWasmLoaded()) return undefined
-  const label = entryLabelElement(doc, id)
-  const inner = label ? labelDocElement(label) : null
-  if (!inner) return undefined
-  const read = serializeRichText(
-    JSON.stringify(inner.toArray().map(storedShape)),
-  )
-  return 'xml' in read ? read.xml : undefined
 }
 
 function storedShape(node: unknown): unknown {

@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { SocketHandlers } from '@/lib/api/socket'
+import { initWasm } from '@/lib/api/wasm'
 import {
   listRoot,
   mapRoot,
@@ -67,20 +68,6 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
     if (!state) throw new Error('no state')
     return state
   },
-}))
-
-vi.mock('@/lib/api/pageDeclaration', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api/pageDeclaration')>()),
-  loadedCopy: () => ({}),
-}))
-
-vi.mock('@/lib/api/wasm', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api/wasm')>()),
-  parseSnapshot: () => ({
-    properties: {},
-    sections: {},
-    blocks: [],
-  }),
 }))
 
 vi.mock('@/lib/app/core/connection.svelte', async (importOriginal) => {
@@ -152,7 +139,11 @@ function answerTitle(outer: DocumentId, inner: DocumentId): void {
 }
 
 describe('hostile referenced values', () => {
-  afterEach(() => {
+  beforeAll(async () => {
+  await initWasm()
+})
+
+afterEach(() => {
     removeRichTextReferences('text')
     handlersOf.clear()
     delete (globalThis as Pwned).__pwned
@@ -174,7 +165,11 @@ describe('hostile referenced values', () => {
 })
 
 describe('loadReferenceTarget modern page sections and formatting', () => {
-  afterEach(() => {
+  beforeAll(async () => {
+  await initWasm()
+})
+
+afterEach(() => {
     pageStates.clear()
     pageDocs.clear()
   })
@@ -251,7 +246,11 @@ describe('loadReferenceTarget modern page sections and formatting', () => {
 })
 
 describe('poll block linked deadline references (FR-POLL-017)', () => {
-  afterEach(() => {
+  beforeAll(async () => {
+  await initWasm()
+})
+
+afterEach(() => {
     stopReferenceValueSubscriptions()
     handlersOf.clear()
     pageDocumentState.snapshot = {
@@ -380,7 +379,11 @@ describe('poll block linked deadline references (FR-POLL-017)', () => {
 })
 
 describe('modern text:body section references, plain labels, hydration, and refusal (FR-EDITOR-072)', () => {
-  afterEach(() => {
+  beforeAll(async () => {
+  await initWasm()
+})
+
+afterEach(() => {
     stopReferenceValueSubscriptions()
     removeRichTextReferences('comment:1')
     handlersOf.clear()

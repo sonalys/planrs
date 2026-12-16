@@ -3,7 +3,7 @@ import {
   Awareness,
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
-} from 'y-protocols/awareness'
+} from './collabAwareness'
 import * as Y from 'yjs'
 
 const MAX_UINT32 = 0xffff_ffff
