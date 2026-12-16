@@ -81,6 +81,7 @@
     saveUserEdit,
     startUserEdit,
   } from '@/lib/app/workspace/members.svelte'
+  import { showError } from '@/lib/app/core/notices.svelte'
   import {
     confirmClearOfflinePages,
     loadOfflineStorage,
@@ -452,6 +453,13 @@
         readJson<unknown>('session', null) !== null),
   )
 
+  async function handleEnableNotifications(): Promise<void> {
+    const enabled = await enablePushNotifications()
+    if (!enabled && pushState.error) {
+      showError(pushState.error)
+    }
+  }
+
   $effect(() => {
     setThemeChromeSurface(
       authState.authMode && !reserveShellDuringBoot ? 'shell' : 'workspace',
@@ -490,7 +498,7 @@
       notificationPromptAvailable={!authState.booting &&
         !authState.authMode &&
         pushState.firstOpenPromptVisible}
-      onEnableNotifications={() => void enablePushNotifications()}
+      onEnableNotifications={() => void handleEnableNotifications()}
       onDismissNotificationPrompt={dismissFirstOpenPushPrompt}
     />
 
@@ -704,7 +712,7 @@
             !pushState.subscribed &&
             pushState.permission !== 'denied'}
           mobileAlertsBusy={pushState.busy}
-          onEnableMobileAlerts={() => void enablePushNotifications()}
+          onEnableMobileAlerts={() => void handleEnableNotifications()}
         />
       {:else if lazyNotificationsView.failed}
         <LazyRouteFallback

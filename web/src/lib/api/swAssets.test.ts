@@ -705,6 +705,26 @@ describe('public/sw.js lifecycle and cache pruning', () => {
     })
     expect(focusedSw.showNotification).not.toHaveBeenCalled()
 
+    await focusedSw.dispatch('push', {
+      data: {
+        json: () => ({
+          id: null,
+          kind: 'test',
+          force_show: true,
+          title: 'planrs test notification',
+          body: 'Push notifications are working on this device.',
+          tag: 'test:1',
+          url: '/#/settings/user',
+        }),
+      },
+    })
+    expect(focusedSw.showNotification).toHaveBeenCalledWith(
+      'planrs test notification',
+      expect.objectContaining({
+        tag: 'test:1',
+      }),
+    )
+
     const {
       clearPushMetaDb,
       readRecurringSchedule,
@@ -953,5 +973,38 @@ describe('public/sw.js lifecycle and cache pruning', () => {
       },
     ])
     await clearPushMetaDb()
+  })
+
+  it('falls back to cached /manifest.webmanifest when a dynamic manifest request fails offline', async () => {
+    const cachedManifest = JSON.stringify({
+      name: 'planrs',
+      theme_color: '#ffffff',
+      background_color: '#ffffff',
+    })
+    const shellCache = createFakeCache({
+      '/manifest.webmanifest': new Response(cachedManifest, {
+        status: 200,
+        headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' },
+      }),
+    })
+    const sw = bootServiceWorker({
+      version: 'v6',
+      activeWorker: true,
+      initialCaches: { 'planrs-shell-v2': shellCache },
+      manifest: { version: 'v6', assets: [] },
+      fetchOverride(url) {
+        if (url.includes('/manifest.webmanifest')) {
+          return Promise.reject(new TypeError('offline'))
+        }
+        return undefined
+      },
+    })
+    const res = await sw.dispatch('fetch', {
+      request: new Request(
+        'https://planrs.test/manifest.webmanifest?theme_color=%23252525&background_color=%23252525',
+      ),
+    })
+    expect(res?.status).toBe(200)
+    expect(await res?.text()).toBe(cachedManifest)
   })
 })

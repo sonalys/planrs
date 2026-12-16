@@ -347,6 +347,32 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
         ?.content,
     ).toBe('#1a1714')
 
+    shell.classList.remove('auth-mode')
+    setThemeChromeSurface('workspace')
+    const manifestLink = document.createElement('link')
+    manifestLink.rel = 'manifest'
+    manifestLink.href = '/manifest.webmanifest'
+    manifestLink.className = 'theme-browser-fixture'
+    document.head.append(manifestLink)
+
+    setThemePreview(
+      DEFAULT_THEME_MANIFEST,
+      { accent: 'hue:210', surface_tint: 'subtle' },
+      'dark',
+    )
+    const subtleDarkColor =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content ?? ''
+    expect(subtleDarkColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(subtleDarkColor).not.toBe('#252525')
+    const topbar = shell.querySelector<HTMLElement>('.topbar')
+    if (!topbar) throw new Error('topbar missing')
+    expect(getComputedStyle(topbar).backgroundColor).not.toBe('rgb(37, 37, 37)')
+    expect(manifestLink.getAttribute('href')).toBe(
+      `/manifest.webmanifest?theme_color=${encodeURIComponent(subtleDarkColor)}&background_color=${encodeURIComponent(subtleDarkColor)}`,
+    )
+
+    manifestLink.remove()
     await page.viewport(1280, 800)
   })
 })

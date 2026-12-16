@@ -344,6 +344,9 @@ self.addEventListener('fetch', (event) => {
       if (url.pathname.startsWith('/assets/')) {
         return cacheFirst(cache, request)
       }
+      if (url.pathname === '/manifest.webmanifest') {
+        return networkFirst(cache, request, '/manifest.webmanifest')
+      }
       return networkFirst(cache, request)
     })(),
   )
@@ -375,6 +378,10 @@ function openPushMetaDb() {
         resolve(db)
       }
       request.onerror = () => {
+        if (cachedPushMetaDb === opened) cachedPushMetaDb = null
+        resolve(null)
+      }
+      request.onblocked = () => {
         if (cachedPushMetaDb === opened) cachedPushMetaDb = null
         resolve(null)
       }
@@ -500,6 +507,9 @@ function parsePushPayload(data) {
         document_id:
           typeof parsed.document_id === 'string' ? parsed.document_id : null,
         block_id: typeof parsed.block_id === 'string' ? parsed.block_id : null,
+        created_at:
+          typeof parsed.created_at === 'string' ? parsed.created_at : null,
+        force_show: parsed.force_show === true || parsed.kind === 'test',
       }
     }
   } catch {}
@@ -548,30 +558,36 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       const payload = parsePushPayload(event.data)
-      await markTagsNotified([payload.tag])
       const { focused, clients } = await hasVisibleFocusedClient()
-      for (const client of clients) {
-        if (typeof client.postMessage === 'function') {
-          client.postMessage({ type: 'PUSH_RECEIVED', notification: payload })
+      if (payload.kind !== 'test') {
+        for (const client of clients) {
+          if (typeof client.postMessage === 'function') {
+            client.postMessage({ type: 'PUSH_RECEIVED', notification: payload })
+          }
         }
       }
-      if (focused) return
-      if (typeof self.registration?.showNotification === 'function') {
-        await self.registration.showNotification(payload.title, {
-          body: payload.body,
-          icon: '/icon-192.png',
-          badge: '/icon-192.png',
-          tag: payload.tag,
-          renotify: false,
-          data: {
-            url: payload.url,
-            id: payload.id,
+      if (!focused || payload.force_show) {
+        if (typeof self.registration?.showNotification === 'function') {
+          await self.registration.showNotification(payload.title, {
+            body: payload.body,
+            icon: '/icon-192.png',
+            badge: '/icon-192.png',
             tag: payload.tag,
-            kind: payload.kind,
-            document_id: payload.document_id,
-            block_id: payload.block_id,
-          },
-        })
+            renotify: false,
+            data: {
+              url: payload.url,
+              id: payload.id,
+              tag: payload.tag,
+              kind: payload.kind,
+              document_id: payload.document_id,
+              block_id: payload.block_id,
+              created_at: payload.created_at ?? null,
+            },
+          })
+        }
+      }
+      if (payload.kind !== 'test') {
+        await markTagsNotified([payload.tag]).catch(() => {})
       }
     })(),
   )

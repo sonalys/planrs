@@ -267,6 +267,143 @@ pub(super) async fn unsubscribe_push(
 }
 
 #[derive(Deserialize)]
+pub(super) struct TestPushRequest {
+    #[serde(default)]
+    endpoint: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TestPushResponse {
+    delivered: usize,
+    gone: usize,
+    failed: usize,
+    detail: Option<String>,
+}
+
+#[tracing::instrument(name = "http.push_test", skip_all)]
+pub(super) async fn send_test_push(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<TestPushRequest>,
+) -> Result<Json<TestPushResponse>, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    if !state.web_push.enabled {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Web push notifications are disabled on this server".to_owned(),
+        ));
+    }
+    let users = state.dependencies.user_repository.as_ref();
+    let subs = users
+        .list_user_push_subscriptions(user.user_id)
+        .await
+        .map_err(internal_error)?;
+    let requested_endpoint = payload
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let targets: Vec<_> = if let Some(endpoint) = requested_endpoint {
+        subs.into_iter()
+            .filter(|sub| sub.endpoint == endpoint)
+            .collect()
+    } else {
+        subs
+    };
+    if targets.is_empty() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "This device is not registered for push notifications yet.".to_owned(),
+        ));
+    }
+    let key = ensure_vapid_key(users, state.web_push.as_ref())
+        .await
+        .map_err(internal_error)?;
+    let now = Utc::now();
+    let body = serde_json::json!({
+        "id": null,
+        "kind": "test",
+        "force_show": true,
+        "title": "planrs test notification",
+        "body": "Push notifications are working on this device.",
+        "tag": format!("test:{}", Uuid::now_v7()),
+        "url": "/#/settings/user",
+        "document_id": null,
+        "block_id": null,
+        "created_at": now.to_rfc3339(),
+    })
+    .to_string()
+    .into_bytes();
+    let message = PushMessage {
+        plaintext: &body,
+        ttl_secs: 60,
+        urgency: "high",
+        tag: None,
+    };
+
+    let mut delivered = 0usize;
+    let mut gone = 0usize;
+    let mut failed = 0usize;
+    let mut detail: Option<String> = None;
+
+    for sub in &targets {
+        let target = PushTarget {
+            endpoint: &sub.endpoint,
+            p256dh: &sub.p256dh,
+            auth: &sub.auth,
+        };
+        let request = match build_push_request(&key, &state.web_push.subject, &target, &message) {
+            Ok(req) => req,
+            Err(PushError::InvalidEndpoint | PushError::InvalidKeys) => {
+                let _ = users
+                    .delete_push_subscription_by_endpoint(&sub.endpoint)
+                    .await;
+                gone += 1;
+                continue;
+            }
+            Err(error) => {
+                failed += 1;
+                detail.get_or_insert_with(|| error.to_string());
+                continue;
+            }
+        };
+        match state.web_push.transport.send(request).await {
+            Ok(PushDeliveryOutcome::Delivered) => {
+                delivered += 1;
+            }
+            Ok(PushDeliveryOutcome::Gone) => {
+                let _ = users
+                    .delete_push_subscription_by_endpoint(&sub.endpoint)
+                    .await;
+                gone += 1;
+            }
+            Ok(PushDeliveryOutcome::Failed) => {
+                failed += 1;
+                detail.get_or_insert_with(|| {
+                    "Push service rejected notification delivery".to_owned()
+                });
+            }
+            Err(error) => {
+                failed += 1;
+                detail.get_or_insert_with(|| error.to_string());
+            }
+        }
+    }
+
+    Ok(Json(TestPushResponse {
+        delivered,
+        gone,
+        failed,
+        detail,
+    }))
+}
+
+#[derive(Deserialize)]
 pub(super) struct MarkPushReadRequest {
     #[serde(default)]
     id: Option<String>,
@@ -858,7 +995,8 @@ async fn deliver_web_pushes(
                             .delete_push_subscription_by_endpoint(&sub.endpoint)
                             .await;
                     }
-                    Ok(PushDeliveryOutcome::Delivered | PushDeliveryOutcome::Failed) => {}
+                    Ok(PushDeliveryOutcome::Delivered | PushDeliveryOutcome::Failed)
+                    | Err(PushError::Rejected { .. }) => {}
                     Err(error) => {
                         tracing::warn!(
                             error = %error,

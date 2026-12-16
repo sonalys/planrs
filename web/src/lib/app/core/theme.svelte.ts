@@ -111,6 +111,21 @@ function applyColorSchemeMeta(
   meta.content = lockedScheme ?? (pref === 'system' ? 'light dark' : pref)
 }
 
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i
+
+function applyManifestThemeColors(color: string | null): void {
+  if (typeof document === 'undefined') return
+  const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
+  if (!link) return
+  const nextHref =
+    color && HEX_COLOR_RE.test(color)
+      ? `/manifest.webmanifest?theme_color=${encodeURIComponent(color.toLowerCase())}&background_color=${encodeURIComponent(color.toLowerCase())}`
+      : '/manifest.webmanifest'
+  if (link.getAttribute('href') !== nextHref) {
+    link.setAttribute('href', nextHref)
+  }
+}
+
 function applyThemeColorMeta(color: string | null): void {
   if (typeof document === 'undefined' || !document.head) return
   const metas = document.querySelectorAll<HTMLMetaElement>(
@@ -118,6 +133,7 @@ function applyThemeColorMeta(color: string | null): void {
   )
   if (!color) {
     for (const entry of metas) entry.remove()
+    applyManifestThemeColors(null)
     return
   }
   let meta = metas[0] ?? null
@@ -131,6 +147,7 @@ function applyThemeColorMeta(color: string | null): void {
   }
   meta.removeAttribute('media')
   meta.content = color
+  applyManifestThemeColors(color)
 }
 
 let adoptedSheet: CSSStyleSheet | null = null

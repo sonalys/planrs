@@ -1651,3 +1651,209 @@ async fn notification_read_markers_sync_across_multiple_devices() {
         json!("2026-12-16T21:00:00+00:00")
     );
 }
+
+#[tokio::test]
+async fn web_push_test_endpoint_delivers_prunes_gone_and_reports_rejections() {
+    use crate::controller::router::{AppState, Dependencies, app_with_state};
+    use crate::services::web_push::{
+        PushDeliveryOutcome, PushError, PushRequest, WebPushRuntime, WebPushTransport,
+    };
+    use axum::{body::to_bytes, http::StatusCode};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ring::{
+        agreement::{ECDH_P256, EphemeralPrivateKey},
+        rand::{SecureRandom as _, SystemRandom},
+    };
+    use std::sync::Mutex;
+
+    enum Mode {
+        Delivered,
+        Rejected,
+        Gone,
+    }
+
+    struct ConfigurablePushTransport {
+        requests: Mutex<Vec<PushRequest>>,
+        mode: Mutex<Mode>,
+    }
+
+    #[async_trait::async_trait]
+    impl WebPushTransport for ConfigurablePushTransport {
+        async fn send(&self, request: PushRequest) -> Result<PushDeliveryOutcome, PushError> {
+            self.requests.lock().unwrap().push(request);
+            match *self.mode.lock().unwrap() {
+                Mode::Delivered => Ok(PushDeliveryOutcome::Delivered),
+                Mode::Gone => Ok(PushDeliveryOutcome::Gone),
+                Mode::Rejected => Err(PushError::Rejected {
+                    status: 401,
+                    detail: "Invalid bearer token".to_owned(),
+                }),
+            }
+        }
+    }
+
+    let transport = Arc::new(ConfigurablePushTransport {
+        requests: Mutex::new(Vec::new()),
+        mode: Mutex::new(Mode::Delivered),
+    });
+    let users = Arc::new(InMemoryUserRepository::new());
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let state = Arc::new(AppState::with_web_push(
+        Dependencies {
+            user_repository: users.clone(),
+            document_repository: Arc::new(InMemoryDocumentRepository::default()),
+            session_repository: sessions.clone(),
+            access_repository: access,
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: detached_batch_writer(),
+            oidc: None,
+            blob_store: test_blob_store(),
+            link_previews: None,
+            plugins: None,
+            themes: None,
+            pool_demand: None,
+        },
+        Arc::new(WebPushRuntime::with_transport(transport.clone(), true)),
+    ));
+    let app = app_with_state(state);
+
+    let alice = User::new("alice".to_string(), "hash".to_string()).with_groups(["member"]);
+    users.create_user(&alice).await.unwrap();
+    sessions
+        .create_session(&hash_session_token("alice-test-tok"), alice.id, "hash")
+        .await
+        .unwrap();
+
+    let unauth = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/test")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let missing_sub = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/test")
+            .header("cookie", "session=alice-test-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(missing_sub.status(), StatusCode::NOT_FOUND);
+
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+    let ua_pub_b64 = URL_SAFE_NO_PAD.encode(ua_private.compute_public_key().unwrap().as_ref());
+    let mut auth_bytes = [0u8; 16];
+    rng.fill(&mut auth_bytes).unwrap();
+    let auth_b64 = URL_SAFE_NO_PAD.encode(auth_bytes);
+    let endpoint = "https://updates.push.services.mozilla.com/wpush/v2/alice-ff-1";
+
+    let sub_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/subscriptions")
+            .header("cookie", "session=alice-test-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "endpoint": endpoint,
+                    "p256dh": ua_pub_b64,
+                    "auth": auth_b64,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sub_res.status(), StatusCode::NO_CONTENT);
+
+    let ok_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/test")
+            .header("cookie", "session=alice-test-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "endpoint": endpoint }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_res.status(), StatusCode::OK);
+    let ok_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(ok_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(ok_json["delivered"], json!(1));
+    assert_eq!(ok_json["gone"], json!(0));
+    assert_eq!(ok_json["failed"], json!(0));
+    assert_eq!(transport.requests.lock().unwrap().len(), 1);
+
+    *transport.mode.lock().unwrap() = Mode::Rejected;
+    let rej_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/test")
+            .header("cookie", "session=alice-test-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "endpoint": endpoint }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rej_res.status(), StatusCode::OK);
+    let rej_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(rej_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(rej_json["delivered"], json!(0));
+    assert_eq!(rej_json["failed"], json!(1));
+    assert!(
+        rej_json["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("401") && detail.contains("Invalid bearer token"))
+    );
+
+    *transport.mode.lock().unwrap() = Mode::Gone;
+    let gone_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/test")
+            .header("cookie", "session=alice-test-tok")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "endpoint": endpoint }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone_res.status(), StatusCode::OK);
+    let gone_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(gone_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(gone_json["gone"], json!(1));
+    assert!(
+        users
+            .list_user_push_subscriptions(alice.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

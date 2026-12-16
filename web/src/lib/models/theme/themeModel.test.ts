@@ -555,9 +555,17 @@ describe('theme model validation, contrast, and compiler', () => {
       accent: 'indigo',
       surface_tint: 'subtle',
     })
-    expect(subtleDark.themeColor).toBe('#252525')
+    expect(subtleDark.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(subtleDark.themeColor).not.toBe('#252525')
     expect(subtleDark.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(subtleDark.shellThemeColor).not.toBe('#171717')
+
+    const subtleLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+      accent: 'indigo',
+      surface_tint: 'subtle',
+    })
+    expect(subtleLight.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(subtleLight.themeColor).not.toBe('#ffffff')
 
     const richLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
       accent: 'indigo',

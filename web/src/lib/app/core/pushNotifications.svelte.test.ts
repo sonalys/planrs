@@ -13,6 +13,7 @@ import {
   PUSH_PROMPT_SEEN_KEY,
   pushState,
   resetPushStateForTests,
+  sendTestPushNotification,
   showMobileNotification,
   syncExistingPushSubscription,
   syncPeriodicRecurringCheck,
@@ -360,5 +361,149 @@ describe('pushNotifications', () => {
     expect(callOrder[1]).toBe('fetch:/api/push/config')
 
     localStorage.removeItem(PUSH_PROMPT_SEEN_KEY)
+  })
+
+  it('waits for an active service worker when getRegistration returns an installing worker and rotates stale VAPID subscriptions', async () => {
+    const oldKeyBytes = new Uint8Array(65).fill(1)
+    const newKeyBytes = new Uint8Array(65).fill(2)
+    const newVapidKey = btoa(String.fromCharCode(...newKeyBytes))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceAll('=', '')
+
+    const oldUnsubscribe = vi.fn(async () => true)
+    let currentSub: PushSubscription | null = {
+      endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/stale',
+      options: { applicationServerKey: oldKeyBytes.buffer },
+      toJSON: () => ({
+        endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/stale',
+        keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) },
+      }),
+      getKey: () => null,
+      unsubscribe: oldUnsubscribe,
+    } as unknown as PushSubscription
+
+    const subscribe = vi.fn(async () => {
+      currentSub = {
+        endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/fresh',
+        options: { applicationServerKey: newKeyBytes.buffer },
+        toJSON: () => ({
+          endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/fresh',
+          keys: { p256dh: 'C'.repeat(87), auth: 'D'.repeat(22) },
+        }),
+        getKey: () => null,
+        unsubscribe: vi.fn(async () => true),
+      } as unknown as PushSubscription
+      return currentSub
+    })
+
+    const installingReg = {
+      active: null,
+      installing: { state: 'installing' },
+      waiting: null,
+      pushManager: {
+        getSubscription: vi.fn(async () => currentSub),
+        subscribe: vi.fn(async () => {
+          throw new DOMException('No active Service Worker', 'AbortError')
+        }),
+      },
+    }
+    const activeReg = {
+      active: { state: 'activated' },
+      installing: null,
+      waiting: null,
+      pushManager: {
+        getSubscription: vi.fn(async () => currentSub),
+        subscribe,
+      },
+    }
+
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      value: Object.assign(vi.fn(), {
+        permission: 'granted' as NotificationPermission,
+        requestPermission: vi.fn(async () => 'granted' as NotificationPermission),
+      }),
+    })
+    Object.defineProperty(window, 'PushManager', {
+      configurable: true,
+      value: function PushManager() {},
+    })
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn(async () => installingReg),
+        ready: Promise.resolve(activeReg),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    })
+
+    const deletedEndpoints: string[] = []
+    const postedEndpoints: string[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/push/config') {
+        return new Response(
+          JSON.stringify({ enabled: true, vapid_public_key: newVapidKey }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url === '/api/push/subscriptions' && init?.method === 'DELETE') {
+        const parsed = JSON.parse(String(init.body)) as { endpoint: string }
+        deletedEndpoints.push(parsed.endpoint)
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/api/push/subscriptions' && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body)) as { endpoint: string }
+        postedEndpoints.push(parsed.endpoint)
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/api/push/test' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({ delivered: 1, gone: 0, failed: 0, detail: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    await syncExistingPushSubscription()
+    expect(pushState.subscribed).toBe(true)
+    expect(installingReg.pushManager.subscribe).not.toHaveBeenCalled()
+    expect(oldUnsubscribe).toHaveBeenCalledOnce()
+    expect(subscribe).toHaveBeenCalledOnce()
+    expect(deletedEndpoints).toEqual([
+      'https://updates.push.services.mozilla.com/wpush/v2/stale',
+    ])
+    expect(postedEndpoints).toEqual([
+      'https://updates.push.services.mozilla.com/wpush/v2/fresh',
+    ])
+
+    expect(await sendTestPushNotification()).toBe(true)
+    expect(pushState.notice).toContain('Test notification sent')
+    expect(pushState.error).toBe('')
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/push/subscriptions') {
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/api/push/test') {
+        return new Response(
+          JSON.stringify({
+            delivered: 0,
+            gone: 0,
+            failed: 1,
+            detail: 'Push service rejected delivery (HTTP 401): Bad JWT',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    expect(await sendTestPushNotification()).toBe(false)
+    expect(pushState.error).toContain('HTTP 401')
   })
 })

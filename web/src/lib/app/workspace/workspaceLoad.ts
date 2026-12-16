@@ -53,6 +53,8 @@ import {
   refreshCollaborationIdentity,
 } from '@/lib/app/page/pageDocument.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+import { requestPersistentStorage } from '@/lib/app/core/pwa.svelte'
+import { syncExistingPushSubscription } from '@/lib/app/core/pushNotifications.svelte'
 import { loadThemes } from '@/lib/app/core/theme.svelte'
 import { currentRouteHash, routingState } from '@/lib/app/core/routing.svelte'
 import {
@@ -63,6 +65,7 @@ import { settingsState } from './settings.svelte'
 import { clearTrashState, loadTrash } from './trash.svelte'
 import {
   clearNotificationsState,
+  flushPendingMobileNotificationReads,
   loadNotifications,
   startOfflineNotificationScanner,
 } from './notifications.svelte'
@@ -161,6 +164,9 @@ export async function loadWorkspace(): Promise<void> {
   void loadFolderPropertySchemas(true)
   void loadThemes({ signedIn: true })
   if (authState.session) {
+    void requestPersistentStorage()
+    void syncExistingPushSubscription()
+    void flushPendingMobileNotificationReads()
     void loadFavorites()
     void loadViewPreferences(true)
     void loadNotifications()
