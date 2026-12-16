@@ -157,14 +157,6 @@
   font-size: 0.71875rem;
 }
 
-.favorite-active {
-  color: var(--warn);
-}
-
-.favorite-active:hover {
-  color: var(--warn);
-}
-
 .folder-documents-bar {
   display: flex;
   flex-wrap: wrap;

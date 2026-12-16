@@ -402,6 +402,24 @@
   border-top: 1px solid var(--border);
 }
 
+.context-menu button.menu-radio {
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.context-menu .context-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.context-menu .menu-check {
+  flex: 0 0 auto;
+  color: var(--good);
+  font-size: var(--text-xs);
+}
+
 @media (forced-colors: active) {
   .floating-menu {
     border: 1px solid CanvasText;
