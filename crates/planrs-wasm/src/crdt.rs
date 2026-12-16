@@ -473,6 +473,12 @@ impl WasmCrdtDocument {
         crate::editor_bridge::is_section_seeded(self.document.yrs_doc(), section_key)
     }
 
+    #[wasm_bindgen(js_name = hasSectionSeedEntry)]
+    #[must_use]
+    pub fn has_section_seed_entry(&self, section_key: &str) -> bool {
+        crate::editor_bridge::has_section_seed_entry(self.document.yrs_doc(), section_key)
+    }
+
     #[wasm_bindgen(js_name = setSectionSeeded)]
     pub fn set_section_seeded(
         &mut self,

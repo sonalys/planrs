@@ -2112,6 +2112,16 @@ pub fn is_section_seeded(doc: &Doc, section_key: &str) -> bool {
     )
 }
 
+#[must_use]
+pub fn has_section_seed_entry(doc: &Doc, section_key: &str) -> bool {
+    let txn = doc.transact();
+    let Some(meta) = txn.get_map(COLLAB_META_ROOT) else {
+        return false;
+    };
+    let flag = format!("seeded:{section_key}");
+    meta.get(&txn, flag.as_str()).is_some()
+}
+
 pub fn set_section_seeded(doc: &Doc, section_key: &str, value: bool) {
     let meta = doc.get_or_insert_map(COLLAB_META_ROOT);
     let flag = format!("seeded:{section_key}");

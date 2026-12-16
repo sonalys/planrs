@@ -914,6 +914,16 @@ export class WasmCrdtDocument {
         return ret !== 0;
     }
     /**
+     * @param {string} section_key
+     * @returns {boolean}
+     */
+    hasSectionSeedEntry(section_key) {
+        const ptr0 = passStringToWasm0(section_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_hasSectionSeedEntry(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * @param {number} index
      * @param {string} value_json
      * @returns {Uint8Array}
