@@ -85,7 +85,9 @@ class PushNotificationsState {
   serverEnabled = $state<boolean | null>(null)
   subscribed = $state(false)
   busy = $state(false)
+  testBusy = $state(false)
   error = $state('')
+  notice = $state('')
   iosRequiresInstall = $state(false)
   firstOpenPromptVisible = $state(false)
 }
@@ -95,6 +97,7 @@ export const pushState = new PushNotificationsState()
 const inMemoryNotifiedTags = new Set<string>()
 let cachedVapidPublicKey: string | null = null
 let promptSeenThisSession = false
+let inFlightSync: Promise<void> | null = null
 
 function hasSeenPushPrompt(): boolean {
   if (promptSeenThisSession) return true
@@ -142,12 +145,14 @@ function isIosDevice(): boolean {
 }
 
 function hasPushApis(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof Notification !== 'undefined' &&
-    'serviceWorker' in navigator &&
-    'PushManager' in window
-  )
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false
+  }
+  const hasPush =
+    'PushManager' in window ||
+    (typeof ServiceWorkerRegistration !== 'undefined' &&
+      'pushManager' in ServiceWorkerRegistration.prototype)
+  return typeof Notification !== 'undefined' && 'serviceWorker' in navigator && hasPush
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -197,22 +202,103 @@ function extractSubscriptionKeys(
   return { endpoint, p256dh, auth }
 }
 
-async function getActiveRegistration(): Promise<RegistrationWithPeriodicSync | null> {
+function isActiveRegistration(
+  registration: ServiceWorkerRegistration | undefined | null,
+): registration is RegistrationWithPeriodicSync {
+  if (!registration) return false
+  if (registration.active) return true
+  return (
+    registration.active !== null &&
+    !registration.installing &&
+    !registration.waiting
+  )
+}
+
+function subscriptionMatchesVapidKey(
+  subscription: PushSubscription,
+  expectedVapidKey: string,
+): boolean {
+  const existingKey = subscription.options?.applicationServerKey
+  if (!existingKey) return true
+  return encodeKeyBytes(existingKey) === expectedVapidKey.trim()
+}
+
+function describePushError(error: unknown, fallback: string): string {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError') {
+      return 'Notifications are blocked in your browser settings.'
+    }
+    if (error.message.trim() !== '') {
+      return `${fallback} (${error.name}: ${error.message.trim()})`
+    }
+    return `${fallback} (${error.name})`
+  }
+  if (error instanceof Error && error.message.trim() !== '') {
+    return `${fallback} (${error.message.trim()})`
+  }
+  return fallback
+}
+
+async function getActiveRegistration(options?: {
+  ensureRegistered?: boolean
+  timeoutMs?: number
+}): Promise<RegistrationWithPeriodicSync | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null
   }
   try {
     const existing = await navigator.serviceWorker.getRegistration()
-    if (existing) return existing as RegistrationWithPeriodicSync
+    if (isActiveRegistration(existing)) {
+      return existing
+    }
+    if (
+      !existing &&
+      options?.ensureRegistered &&
+      !import.meta.env.DEV &&
+      typeof navigator.serviceWorker.register === 'function'
+    ) {
+      await navigator.serviceWorker
+        .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+        .catch(() => undefined)
+    }
     if (navigator.serviceWorker.ready) {
+      const timeoutMs = options?.timeoutMs ?? 4_000
       const ready = await Promise.race([
         navigator.serviceWorker.ready,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
       ])
-      return (ready as RegistrationWithPeriodicSync | null) ?? null
+      if (isActiveRegistration(ready)) {
+        return ready
+      }
+    }
+    const rechecked = await navigator.serviceWorker.getRegistration()
+    if (isActiveRegistration(rechecked)) {
+      return rechecked
     }
   } catch {}
   return null
+}
+
+async function ensurePushSubscription(
+  registration: RegistrationWithPeriodicSync,
+  vapidPublicKey: string,
+): Promise<PushSubscription> {
+  let subscription = await registration.pushManager.getSubscription()
+  if (
+    subscription &&
+    !subscriptionMatchesVapidKey(subscription, vapidPublicKey)
+  ) {
+    await removeSubscriptionFromServer(subscription.endpoint)
+    await subscription.unsubscribe().catch(() => {})
+    subscription = null
+  }
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+    })
+  }
+  return subscription
 }
 
 async function fetchPushConfig(): Promise<PushConfigPayload | null> {
@@ -333,49 +419,54 @@ export async function refreshPushState(): Promise<void> {
 }
 
 export async function syncExistingPushSubscription(): Promise<void> {
-  await refreshPushState()
-  if (!pushState.supported) return
-  const config = await fetchPushConfig()
-  if (!config) return
-  pushState.serverEnabled = config.enabled
-  cachedVapidPublicKey = config.vapid_public_key
-  if (!config.enabled || !config.vapid_public_key) {
-    pushState.subscribed = false
-    return
-  }
-  await writeVapidPublicKey(config.vapid_public_key)
-  if (Notification.permission !== 'granted') {
-    if (Notification.permission === 'default') {
-      maybeShowFirstOpenPushPrompt()
-    } else {
-      pushState.firstOpenPromptVisible = false
+  if (inFlightSync) return inFlightSync
+  const run = (async () => {
+    await refreshPushState()
+    if (!pushState.supported) return
+    const config = await fetchPushConfig()
+    if (!config) return
+    pushState.serverEnabled = config.enabled
+    cachedVapidPublicKey = config.vapid_public_key
+    if (!config.enabled || !config.vapid_public_key) {
+      pushState.subscribed = false
+      return
     }
-    return
-  }
-  pushState.firstOpenPromptVisible = false
-  const registration = await getActiveRegistration()
-  if (!registration?.pushManager) return
-  try {
-    let sub = await registration.pushManager.getSubscription()
-    if (!sub) {
-      sub = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(config.vapid_public_key),
-      })
+    await writeVapidPublicKey(config.vapid_public_key)
+    if (Notification.permission !== 'granted') {
+      if (Notification.permission === 'default') {
+        maybeShowFirstOpenPushPrompt()
+      } else {
+        pushState.firstOpenPromptVisible = false
+      }
+      return
     }
-    const ok = await sendSubscriptionToServer(sub)
-    pushState.subscribed = ok
-    if (ok) {
-      await syncPeriodicRecurringCheck(true)
+    pushState.firstOpenPromptVisible = false
+    const registration = await getActiveRegistration({ timeoutMs: 4_000 })
+    if (!registration?.pushManager) return
+    try {
+      const sub = await ensurePushSubscription(
+        registration,
+        config.vapid_public_key,
+      )
+      const ok = await sendSubscriptionToServer(sub)
+      pushState.subscribed = ok
+      if (ok) {
+        await syncPeriodicRecurringCheck(true)
+      }
+    } catch {
+      pushState.subscribed = false
     }
-  } catch {
-    pushState.subscribed = false
-  }
+  })().finally(() => {
+    if (inFlightSync === run) inFlightSync = null
+  })
+  inFlightSync = run
+  return run
 }
 
 export async function enablePushNotifications(): Promise<boolean> {
   if (pushState.busy) return false
   pushState.error = ''
+  pushState.notice = ''
   pushState.firstOpenPromptVisible = false
   markPushPromptSeen()
   if (!hasPushApis()) {
@@ -413,19 +504,19 @@ export async function enablePushNotifications(): Promise<boolean> {
       return false
     }
     await writeVapidPublicKey(config.vapid_public_key)
-    const registration = await getActiveRegistration()
+    const registration = await getActiveRegistration({
+      ensureRegistered: true,
+      timeoutMs: 10_000,
+    })
     if (!registration?.pushManager) {
       pushState.error =
         'Service worker is not ready yet. Reload once and try again.'
       return false
     }
-    let subscription = await registration.pushManager.getSubscription()
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(config.vapid_public_key),
-      })
-    }
+    const subscription = await ensurePushSubscription(
+      registration,
+      config.vapid_public_key,
+    )
     const saved = await sendSubscriptionToServer(subscription)
     if (!saved) {
       pushState.error = 'Failed to register this device for notifications.'
@@ -442,8 +533,11 @@ export async function enablePushNotifications(): Promise<boolean> {
     )
     await syncPeriodicRecurringCheck(earliest ?? null)
     return true
-  } catch {
-    pushState.error = 'Could not enable notifications on this device.'
+  } catch (error) {
+    pushState.error = describePushError(
+      error,
+      'Could not enable notifications on this device.',
+    )
     return false
   } finally {
     pushState.busy = false
@@ -454,6 +548,7 @@ export async function disablePushNotifications(): Promise<void> {
   if (pushState.busy) return
   pushState.busy = true
   pushState.error = ''
+  pushState.notice = ''
   try {
     const registration = await getActiveRegistration()
     if (registration?.pushManager?.getSubscription) {
@@ -471,6 +566,75 @@ export async function disablePushNotifications(): Promise<void> {
   }
 }
 
+export async function sendTestPushNotification(): Promise<boolean> {
+  if (pushState.testBusy || pushState.busy) return false
+  pushState.testBusy = true
+  pushState.error = ''
+  pushState.notice = ''
+  try {
+    const registration = await getActiveRegistration({
+      ensureRegistered: true,
+      timeoutMs: 10_000,
+    })
+    const sub = registration?.pushManager?.getSubscription
+      ? await registration.pushManager.getSubscription()
+      : null
+    if (!sub) {
+      pushState.subscribed = false
+      pushState.error =
+        'This device does not have an active push subscription yet. Enable notifications first.'
+      return false
+    }
+    const synced = await sendSubscriptionToServer(sub)
+    if (!synced) {
+      pushState.error = 'Could not reach the server to send a test notification.'
+      return false
+    }
+    const response = await fetch('/api/push/test', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    })
+    if (!response.ok) {
+      const text = (await response.text().catch(() => '')).trim()
+      pushState.error =
+        text || 'Could not send a test notification from this server.'
+      return false
+    }
+    const result = (await response.json()) as {
+      delivered?: number
+      gone?: number
+      failed?: number
+      detail?: string | null
+    }
+    if ((result.delivered ?? 0) > 0) {
+      pushState.notice =
+        'Test notification sent. If it does not appear, check Android notification permissions and battery settings for your browser.'
+      return true
+    }
+    if ((result.gone ?? 0) > 0) {
+      await sub.unsubscribe().catch(() => {})
+      pushState.subscribed = false
+      pushState.error =
+        'This device subscription expired. Tap Enable to register again.'
+      return false
+    }
+    pushState.error =
+      result.detail?.trim() ||
+      'Push service rejected the test notification. Check server logs for details.'
+    return false
+  } catch (error) {
+    pushState.error = describePushError(
+      error,
+      'Could not send a test notification.',
+    )
+    return false
+  } finally {
+    pushState.testBusy = false
+  }
+}
+
 export async function cleanupPushOnSignOut(): Promise<void> {
   try {
     const registration = await getActiveRegistration()
@@ -484,8 +648,11 @@ export async function cleanupPushOnSignOut(): Promise<void> {
     await unregisterPeriodicRecurringSync(registration)
   } catch {}
   inMemoryNotifiedTags.clear()
+  inFlightSync = null
   pushState.subscribed = false
   pushState.firstOpenPromptVisible = false
+  pushState.error = ''
+  pushState.notice = ''
   await clearPushMetaDb()
 }
 
@@ -697,12 +864,15 @@ export function resetPushStateForTests(): void {
   inMemoryNotifiedTags.clear()
   cachedVapidPublicKey = null
   promptSeenThisSession = false
+  inFlightSync = null
   pushState.supported = false
   pushState.permission = 'unsupported'
   pushState.serverEnabled = null
   pushState.subscribed = false
   pushState.busy = false
+  pushState.testBusy = false
   pushState.error = ''
+  pushState.notice = ''
   pushState.iosRequiresInstall = false
   pushState.firstOpenPromptVisible = false
   void cachedVapidPublicKey

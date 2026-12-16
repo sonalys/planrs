@@ -342,7 +342,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     localStorage.removeItem(THEME_BOOT_STORAGE_KEY)
     localStorage.setItem(STORAGE_KEY, 'dark')
     document.head.innerHTML =
-      '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
+      '<link rel="manifest" href="/manifest.webmanifest" /><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
     runInline()
     const collapsedMetas = document.querySelectorAll<HTMLMetaElement>(
       'meta[name="theme-color"]',
@@ -350,6 +350,9 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(collapsedMetas).toHaveLength(1)
     expect(collapsedMetas[0]?.getAttribute('media')).toBeNull()
     expect(collapsedMetas[0]?.content).toBe('#252525')
+    expect(
+      document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.getAttribute('href'),
+    ).toBe('/manifest.webmanifest?theme_color=%23252525&background_color=%23252525')
 
     resetThemeStateForSignOut()
     expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
@@ -364,7 +367,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     )
 
     document.head.innerHTML =
-      '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
+      '<link rel="manifest" href="/manifest.webmanifest" /><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
     setThemePreference('dark')
     const afterDark = document.querySelectorAll<HTMLMetaElement>(
       'meta[name="theme-color"]',
@@ -372,6 +375,9 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(afterDark).toHaveLength(1)
     expect(afterDark[0]?.getAttribute('media')).toBeNull()
     expect(afterDark[0]?.content).toBe('#252525')
+    expect(
+      document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.getAttribute('href'),
+    ).toBe('/manifest.webmanifest?theme_color=%23252525&background_color=%23252525')
 
     setThemeChromeSurface('shell')
     expect(
@@ -390,6 +396,22 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
       document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
         ?.content,
     ).toBe('#ffffff')
+
+    setThemePreview(
+      DEFAULT_THEME_MANIFEST,
+      { accent: 'rose', surface_tint: 'subtle' },
+      'dark',
+    )
+    const subtleDark =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content ?? ''
+    expect(subtleDark).toMatch(/^#[0-9a-f]{6}$/)
+    expect(subtleDark).not.toBe('#252525')
+    expect(
+      document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.getAttribute('href'),
+    ).toBe(
+      `/manifest.webmanifest?theme_color=${encodeURIComponent(subtleDark)}&background_color=${encodeURIComponent(subtleDark)}`,
+    )
 
     setThemePreview(
       DEFAULT_THEME_MANIFEST,

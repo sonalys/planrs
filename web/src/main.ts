@@ -3,6 +3,11 @@ import { mount } from 'svelte'
 import './app.css'
 import { resetLegacyWorkspaceCaches } from '@/lib/api/offline'
 import { watchServiceWorkerRegistration } from '@/lib/app/core/appUpdate.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
+import {
+  pushState,
+  syncExistingPushSubscription,
+} from '@/lib/app/core/pushNotifications.svelte'
 import App from './App.svelte'
 if (
   import.meta.env.DEV &&
@@ -52,6 +57,12 @@ if (import.meta.env.DEV) {
       .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((registration) => {
         watchServiceWorkerRegistration(registration)
+        return navigator.serviceWorker.ready
+      })
+      .then(() => {
+        if (authState.session && !pushState.subscribed) {
+          void syncExistingPushSubscription()
+        }
       })
       .catch(() => {})
   }

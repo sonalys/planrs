@@ -18,6 +18,10 @@ import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { pwaState, resetPwaStateForTests } from '@/lib/app/core/pwa.svelte'
+import {
+  pushState,
+  resetPushStateForTests,
+} from '@/lib/app/core/pushNotifications.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import {
   resetThemesAdminState,
@@ -45,6 +49,7 @@ beforeEach(() => {
   document.head.innerHTML = '<meta name="color-scheme" content="light dark" />'
   syncThemeFromStorage()
   resetPwaStateForTests()
+  resetPushStateForTests()
 })
 
 function setup(overrides: Record<string, unknown> = {}) {
@@ -915,5 +920,23 @@ describe('SettingsPage', () => {
     setup({ settingsTab: 'offline' })
     expect(screen.getByText('Storage protection')).toBeVisible()
     expect(screen.getByText('Persistent')).toBeVisible()
+  })
+
+  it('shows Send test and Disable actions and status messages when push notifications are enabled', async () => {
+    pushState.supported = true
+    pushState.serverEnabled = true
+    pushState.permission = 'granted'
+    pushState.subscribed = true
+    pushState.notice = 'Test notification sent.'
+    setup({ settingsTab: 'user' })
+
+    expect(
+      screen.getByRole('heading', { name: 'Mobile notifications' }),
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Send test' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Test notification sent.',
+    )
   })
 })

@@ -8,7 +8,7 @@ use super::hub::Topics;
 use super::invitations::{accept_invitation, get_invitation};
 use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
 use super::push::{
-    mark_push_notification_read, push_config, subscribe_push, unsubscribe_push,
+    mark_push_notification_read, push_config, send_test_push, subscribe_push, unsubscribe_push,
     verify_due_recurring,
 };
 use super::session::{login, logout, recover_session};
@@ -20,10 +20,13 @@ use crate::{
 };
 use axum::{
     Router,
-    extract::Request,
-    http::{HeaderValue, StatusCode, header::CACHE_CONTROL},
+    extract::{Query, Request},
+    http::{
+        HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
     middleware::{Next, from_fn, from_fn_with_state},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use std::{
@@ -80,7 +83,35 @@ fn serve_web_dir(state: Arc<AppState>, web_dir: impl AsRef<FsPath>) -> Router {
             )
             .layer(from_fn(static_no_cache));
 
-        let static_files = Router::new()
+        let manifest_path = web_dir.join("manifest.webmanifest");
+        let manifest_bytes: Option<Arc<[u8]>> = manifest_path
+            .is_file()
+            .then(|| std::fs::read(&manifest_path).ok().map(Arc::<[u8]>::from))
+            .flatten();
+
+        let mut static_files = Router::new();
+        if let Some(base_manifest) = manifest_bytes {
+            static_files = static_files.route(
+                "/manifest.webmanifest",
+                get(move |Query(query): Query<ManifestQuery>| {
+                    let base = Arc::clone(&base_manifest);
+                    async move {
+                        let body = render_web_manifest(&base, &query);
+                        (
+                            [(
+                                CONTENT_TYPE,
+                                HeaderValue::from_static(
+                                    "application/manifest+json; charset=utf-8",
+                                ),
+                            )],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+        }
+        let static_files = static_files
             .fallback_service(
                 ServeDir::new(web_dir)
                     .precompressed_br()
@@ -118,6 +149,7 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         )
         .route("/push/verify-due", post(verify_due_recurring))
         .route("/push/read", post(mark_push_notification_read))
+        .route("/push/test", post(send_test_push))
         .route("/graphql", post(execute_graphql_http))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -128,6 +160,49 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .nest("/api", api)
         .layer(from_fn(crate::telemetry::trace_http))
 }
+#[derive(serde::Deserialize)]
+struct ManifestQuery {
+    #[serde(default)]
+    theme_color: Option<String>,
+    #[serde(default)]
+    background_color: Option<String>,
+}
+
+fn valid_manifest_hex(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+    {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn render_web_manifest(base: &[u8], query: &ManifestQuery) -> Vec<u8> {
+    let theme_color = valid_manifest_hex(query.theme_color.as_deref());
+    let background_color = valid_manifest_hex(query.background_color.as_deref());
+    if theme_color.is_none() && background_color.is_none() {
+        return base.to_vec();
+    }
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(base) else {
+        return base.to_vec();
+    };
+    if let Some(obj) = value.as_object_mut() {
+        if let Some(color) = theme_color {
+            obj.insert("theme_color".to_owned(), serde_json::Value::String(color));
+        }
+        if let Some(color) = background_color {
+            obj.insert(
+                "background_color".to_owned(),
+                serde_json::Value::String(color),
+            );
+        }
+    }
+    serde_json::to_vec(&value).unwrap_or_else(|_| base.to_vec())
+}
+
 async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response

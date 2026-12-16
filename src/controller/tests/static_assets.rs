@@ -232,6 +232,50 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
         );
     }
 
+    let dynamic_manifest = tower::ServiceExt::oneshot(
+        app.clone(),
+        get("/manifest.webmanifest?theme_color=%232B2638&background_color=%23252525"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dynamic_manifest.status(), StatusCode::OK);
+    assert!(
+        dynamic_manifest
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .is_some_and(|value| value.to_str().unwrap().contains("manifest+json"))
+    );
+    assert_eq!(
+        dynamic_manifest.headers()[axum::http::header::CACHE_CONTROL]
+            .to_str()
+            .unwrap(),
+        "no-cache"
+    );
+    let dynamic_body: Value = serde_json::from_slice(
+        &to_bytes(dynamic_manifest.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dynamic_body["theme_color"], "#2b2638");
+    assert_eq!(dynamic_body["background_color"], "#252525");
+
+    let invalid_manifest = tower::ServiceExt::oneshot(
+        app.clone(),
+        get("/manifest.webmanifest?theme_color=javascript:alert(1)&background_color=%23zzzzzz"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(invalid_manifest.status(), StatusCode::OK);
+    let invalid_body: Value = serde_json::from_slice(
+        &to_bytes(invalid_manifest.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(invalid_body.get("theme_color").is_none());
+    assert!(invalid_body.get("background_color").is_none());
+
     std::fs::remove_dir_all(&dir).ok();
 }
 #[tokio::test]

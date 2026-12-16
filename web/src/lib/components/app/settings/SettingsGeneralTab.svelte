@@ -10,6 +10,7 @@
     disablePushNotifications,
     enablePushNotifications,
     pushState,
+    sendTestPushNotification,
   } from "@/lib/app/core/pushNotifications.svelte";
   import { setThemePreference, themeState } from "@/lib/app/core/theme.svelte";
   import { avatarColor } from "@/lib/utils/avatar";
@@ -228,14 +229,24 @@
       </div>
       {#if pushState.supported && pushState.serverEnabled !== false && pushState.permission !== "denied"}
         {#if pushState.subscribed}
-          <button
-            type="button"
-            class="secondary small"
-            onclick={() => void disablePushNotifications()}
-            disabled={pushState.busy}
-          >
-            {pushState.busy ? "Updating…" : "Disable"}
-          </button>
+          <div class="appearance-actions">
+            <button
+              type="button"
+              class="secondary small"
+              onclick={() => void sendTestPushNotification()}
+              disabled={pushState.busy || pushState.testBusy}
+            >
+              {pushState.testBusy ? "Sending…" : "Send test"}
+            </button>
+            <button
+              type="button"
+              class="secondary small"
+              onclick={() => void disablePushNotifications()}
+              disabled={pushState.busy || pushState.testBusy}
+            >
+              {pushState.busy ? "Updating…" : "Disable"}
+            </button>
+          </div>
         {:else}
           <button
             type="button"
@@ -248,6 +259,9 @@
         {/if}
       {/if}
     </div>
+    {#if pushState.notice}
+      <p class="appearance-notice small" role="status">{pushState.notice}</p>
+    {/if}
     {#if pushState.error}
       <p class="error small" role="alert">{pushState.error}</p>
     {/if}

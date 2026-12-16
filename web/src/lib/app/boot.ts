@@ -74,7 +74,6 @@ import {
 } from '@/lib/app/core/pwa.svelte'
 import {
   installServiceWorkerNotificationBridge,
-  refreshPushState,
   syncExistingPushSubscription,
 } from '@/lib/app/core/pushNotifications.svelte'
 import {
@@ -431,6 +430,7 @@ export function startApp() {
         updateLocalAuthIdentity()
         refreshCollaborationIdentity()
         void refreshAccessRelations(true)
+        void syncExistingPushSubscription()
       } else {
         closeSettings()
         clearTrashState()
@@ -479,6 +479,7 @@ export function startApp() {
           if (!confirmed) return
           if (reconnected) {
             void warmUserBlobCatalog()
+            void syncExistingPushSubscription()
           }
           void flushWorkspaceQueues(false).then(() => loadNotifications())
         })
@@ -599,7 +600,7 @@ export function startApp() {
       }
       authState.session = fresh ?? cachedSession
       void requestPersistentStorage()
-      void refreshPushState().then(() => syncExistingPushSubscription())
+      void syncExistingPushSubscription()
       void flushPendingMobileNotificationReads()
       if (fresh) {
         connectionState.networkOnline = true
@@ -641,7 +642,7 @@ export function startApp() {
       }
       authState.session = fresh
       void requestPersistentStorage()
-      void refreshPushState().then(() => syncExistingPushSubscription())
+      void syncExistingPushSubscription()
       void flushPendingMobileNotificationReads()
       connectionState.networkOnline = true
       cacheJson('session', authState.session)

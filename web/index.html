@@ -39,6 +39,14 @@
           }
           tc.removeAttribute('media')
           tc.content = color
+          const manifestLink = document.querySelector('link[rel="manifest"]')
+          if (manifestLink && /^#[0-9a-f]{6}$/i.test(color)) {
+            const encoded = encodeURIComponent(color.toLowerCase())
+            const nextHref = `/manifest.webmanifest?theme_color=${encoded}&background_color=${encoded}`
+            if (manifestLink.getAttribute('href') !== nextHref) {
+              manifestLink.setAttribute('href', nextHref)
+            }
+          }
         }
         const scheme = localStorage.getItem('color-scheme')
         if (scheme === 'light' || scheme === 'dark') {

@@ -53,6 +53,8 @@ pub enum PushError {
     AddressRefused,
     #[error("Push delivery request failed: {0}")]
     Transport(String),
+    #[error("Push service rejected delivery (HTTP {status}){}", if detail.is_empty() { String::new() } else { format!(": {detail}") })]
+    Rejected { status: u16, detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,11 +444,27 @@ impl WebPushTransport for HttpPushTransport {
         } else if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
             Ok(PushDeliveryOutcome::Gone)
         } else {
+            let host = Url::parse(&request.endpoint)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let raw_body = response.text().await.unwrap_or_default();
+            let trimmed = raw_body.trim();
+            let detail: String = trimmed
+                .char_indices()
+                .take_while(|(idx, ch)| idx + ch.len_utf8() <= 512)
+                .map(|(_, ch)| ch)
+                .collect();
             tracing::warn!(
                 status = status.as_u16(),
+                host = %host,
+                detail = %detail,
                 "Push service rejected notification delivery"
             );
-            Ok(PushDeliveryOutcome::Failed)
+            Err(PushError::Rejected {
+                status: status.as_u16(),
+                detail,
+            })
         }
     }
 }
