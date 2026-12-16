@@ -98,6 +98,11 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
     )
     .unwrap();
     std::fs::write(dir.join("sw-assets.json"), r#"{"version":"1","assets":[]}"#).unwrap();
+    std::fs::write(
+        dir.join("manifest.webmanifest"),
+        r#"{"name":"planrs","display":"standalone"}"#,
+    )
+    .unwrap();
     std::fs::write(dir.join("assets/app-abc.js"), "console.log('planrs')").unwrap();
 
     let app = with_web_dir(
@@ -164,11 +169,20 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
         "/assets/missing-chunk.js",
         "/sw.js",
         "/sw-assets.json",
+        "/manifest.webmanifest",
     ] {
         let response = tower::ServiceExt::oneshot(app.clone(), get(uri))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        if uri == "/manifest.webmanifest" {
+            assert!(
+                response
+                    .headers()
+                    .get(axum::http::header::CONTENT_TYPE)
+                    .is_some_and(|value| value.to_str().unwrap().contains("manifest+json"))
+            );
+        }
         assert_eq!(
             response.headers()[axum::http::header::CACHE_CONTROL]
                 .to_str()

@@ -17,6 +17,7 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
+import { pwaState, resetPwaStateForTests } from '@/lib/app/core/pwa.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import {
   resetThemesAdminState,
@@ -43,6 +44,7 @@ beforeEach(() => {
   localStorage.removeItem(STORAGE_KEY)
   document.head.innerHTML = '<meta name="color-scheme" content="light dark" />'
   syncThemeFromStorage()
+  resetPwaStateForTests()
 })
 
 function setup(overrides: Record<string, unknown> = {}) {
@@ -897,5 +899,21 @@ describe('SettingsPage', () => {
       pluginsState.installations = []
       pluginsState.store = null
     }
+  })
+
+  it('shows the install card only when installable and surfaces offline storage protection', async () => {
+    setup({ settingsTab: 'user' })
+    expect(screen.queryByRole('heading', { name: 'Install app' })).toBeNull()
+
+    pwaState.canInstall = true
+    expect(
+      await screen.findByRole('heading', { name: 'Install app' }),
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Install' })).toBeVisible()
+
+    pwaState.storagePersisted = true
+    setup({ settingsTab: 'offline' })
+    expect(screen.getByText('Storage protection')).toBeVisible()
+    expect(screen.getByText('Persistent')).toBeVisible()
   })
 })

@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import { pwaState } from "@/lib/app/core/pwa.svelte";
   import Select from "@/lib/components/forms/Select.svelte";
   import { formatBytes, formatTime } from "@/lib/utils/format";
   import { OFFLINE_DOCUMENT_LIMIT_OPTIONS } from "@/lib/storage/jsonCache";
@@ -105,6 +106,14 @@
           {formatBytes(offlineStorageQuota.usage)} of {formatBytes(
             offlineStorageQuota.quota,
           )}
+        </strong>
+      </div>
+    {/if}
+    {#if pwaState.storagePersisted !== null}
+      <div class="settings-row">
+        <span>Storage protection</span>
+        <strong>
+          {pwaState.storagePersisted ? "Persistent" : "Browser-managed"}
         </strong>
       </div>
     {/if}

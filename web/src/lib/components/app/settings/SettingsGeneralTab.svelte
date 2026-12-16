@@ -5,6 +5,7 @@
   import SegmentedControl, {
     type SegmentedOption,
   } from "@/lib/components/forms/SegmentedControl.svelte";
+  import { promptInstall, pwaState } from "@/lib/app/core/pwa.svelte";
   import { setThemePreference, themeState } from "@/lib/app/core/theme.svelte";
   import { avatarColor } from "@/lib/utils/avatar";
   import type { ThemePreference } from "@/lib/storage/jsonCache";
@@ -200,3 +201,24 @@
     </p>
   {/if}
 </section>
+
+{#if pwaState.canInstall}
+  <section class="card settings-card">
+    <div class="settings-card-head">
+      <div>
+        <h3>Install app</h3>
+        <p class="muted small">
+          Install planrs on this device for offline launch in its own window.
+        </p>
+      </div>
+      <button
+        type="button"
+        class="secondary small"
+        onclick={() => void promptInstall()}
+        disabled={pwaState.installing}
+      >
+        {pwaState.installing ? "Installing…" : "Install"}
+      </button>
+    </div>
+  </section>
+{/if}

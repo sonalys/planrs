@@ -193,6 +193,7 @@ describe('swAssets build helpers', () => {
     ).toBe(true)
     expect(isPrecompressibleAsset('assets/planrs_bg-1.wasm', 50_000)).toBe(true)
     expect(isPrecompressibleAsset('index.html', 1200)).toBe(true)
+    expect(isPrecompressibleAsset('manifest.webmanifest', 1200)).toBe(true)
     expect(
       isPrecompressibleAsset('assets/tiny.js', PRECOMPRESS_MIN_BYTES - 1),
     ).toBe(false)
@@ -225,6 +226,17 @@ describe('public/sw.js lifecycle and cache pruning', () => {
 
     expect(sw.skipWaiting).toHaveBeenCalledOnce()
     const cache = sw.cacheMap.get('planrs-shell-v2')
+    expect(
+      cache?.entries.has('https://planrs.test/manifest.webmanifest'),
+    ).toBe(true)
+    expect(cache?.entries.has('https://planrs.test/icon-192.png')).toBe(true)
+    expect(cache?.entries.has('https://planrs.test/icon-512.png')).toBe(true)
+    expect(
+      cache?.entries.has('https://planrs.test/icon-maskable-512.png'),
+    ).toBe(true)
+    expect(cache?.entries.has('https://planrs.test/apple-touch-icon.png')).toBe(
+      true,
+    )
     expect(cache?.entries.has('https://planrs.test/assets/App-v1.js')).toBe(
       true,
     )

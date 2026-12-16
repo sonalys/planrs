@@ -336,6 +336,16 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
         ?.content,
     ).toBe('#0c111b')
 
+    localStorage.removeItem(THEME_BOOT_STORAGE_KEY)
+    localStorage.setItem(STORAGE_KEY, 'dark')
+    document.head.innerHTML =
+      '<meta name="theme-color" content="#f5f5f2" /><meta name="color-scheme" content="light dark" />'
+    runInline()
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#171717')
+
     resetThemeStateForSignOut()
     expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
   })

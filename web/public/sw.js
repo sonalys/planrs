@@ -3,7 +3,16 @@ const BUILD_VERSION = '__PLANRS_BUILD_VERSION__'
 const IS_STAMPED_BUILD =
   BUILD_VERSION !== '' && !BUILD_VERSION.startsWith('__PLANRS_')
 const STAGING_CACHE_NAME = `planrs-shell-staging-${BUILD_VERSION}`
-const SHELL = ['/', '/index.html', '/favicon.svg']
+const SHELL = [
+  '/',
+  '/index.html',
+  '/favicon.svg',
+  '/manifest.webmanifest',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/apple-touch-icon.png',
+]
 const ASSET_MANIFEST = '/sw-assets.json'
 const PRECACHE_CONCURRENCY = 6
 const PRECACHE_ATTEMPTS = 2

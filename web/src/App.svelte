@@ -91,6 +91,7 @@
     setOfflinePolicy,
     trackOfflineDependencies,
   } from '@/lib/app/core/offline.svelte'
+  import { syncAppBadge } from '@/lib/app/core/pwa.svelte'
   import {
     isUnreadNotification,
     loadMoreNotifications,
@@ -295,6 +296,9 @@
   $effect(paintRemoteSectionFocus)
   $effect(watchOpenPageRow)
   $effect(watchOpenPageRecurringNotifications)
+  $effect(() => {
+    syncAppBadge(authState.session ? notificationsState.unreadCount : 0)
+  })
   installPageLifecycle(prefetchOfflineViews)
   let wasNetworkOnline = untrack(() => connectionState.networkOnline)
   $effect(() => {
