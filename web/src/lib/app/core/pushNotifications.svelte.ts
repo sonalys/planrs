@@ -972,6 +972,7 @@ export async function dismissDisplayedNotifications(
     id: string | null
     tag: string | null
     createdAt: string | null
+    kind: string | null
   }) => boolean,
 ): Promise<void> {
   const registration = await getActiveRegistration()
@@ -987,6 +988,7 @@ export async function dismissDisplayedNotifications(
               id?: unknown
               tag?: unknown
               created_at?: unknown
+              kind?: unknown
             })
           : null
       const id =
@@ -1003,7 +1005,11 @@ export async function dismissDisplayedNotifications(
         typeof data?.created_at === 'string' && data.created_at.trim() !== ''
           ? data.created_at.trim()
           : null
-      if (matcher({ id, tag, createdAt })) {
+      const kind =
+        typeof data?.kind === 'string' && data.kind.trim() !== ''
+          ? data.kind.trim()
+          : null
+      if (matcher({ id, tag, createdAt, kind })) {
         item.close()
       }
     }

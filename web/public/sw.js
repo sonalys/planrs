@@ -685,19 +685,30 @@ self.addEventListener('notificationclick', (event) => {
           event.notification.tag.trim() !== ''
         ? event.notification.tag.trim()
         : null
-  const fallbackMeta = extractNotificationReadFallback(event.notification)
+  const isTestNotification =
+    event.notification?.data?.kind === 'test' ||
+    (!notificationId &&
+      typeof notificationTag === 'string' &&
+      notificationTag.startsWith('test:'))
+  const fallbackMeta = isTestNotification
+    ? null
+    : extractNotificationReadFallback(event.notification)
   event.waitUntil(
     (async () => {
-      await recordPendingNotificationRead(
-        notificationId,
-        notificationTag,
-        fallbackMeta,
-      )
-      const serverMark = markNotificationReadOnServer(
-        notificationId,
-        notificationTag,
-        fallbackMeta,
-      )
+      if (!isTestNotification) {
+        await recordPendingNotificationRead(
+          notificationId,
+          notificationTag,
+          fallbackMeta,
+        )
+      }
+      const serverMark = isTestNotification
+        ? Promise.resolve(false)
+        : markNotificationReadOnServer(
+            notificationId,
+            notificationTag,
+            fallbackMeta,
+          )
       const navigate = (async () => {
         if (!self.clients || typeof self.clients.matchAll !== 'function') return
         const list = await self.clients.matchAll({
@@ -721,8 +732,8 @@ self.addEventListener('notificationclick', (event) => {
               client.postMessage({
                 type: 'OPEN_NOTIFICATION',
                 url: targetUrl,
-                id: notificationId,
-                tag: notificationTag,
+                id: isTestNotification ? null : notificationId,
+                tag: isTestNotification ? null : notificationTag,
               })
             }
             if (focused) return

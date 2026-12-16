@@ -710,6 +710,28 @@ describe('public/sw.js lifecycle and cache pruning', () => {
       created_at: '2026-12-16T10:00:00.000Z',
     })
 
+    await clickSw.dispatch('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        title: 'planrs test notification',
+        body: 'Push notifications are working on this device.',
+        tag: 'test:0190a000-0000-7000-8000-000000000777',
+        data: {
+          id: null,
+          tag: 'test:0190a000-0000-7000-8000-000000000777',
+          kind: 'test',
+          url: '/#/settings/user',
+        },
+      },
+    })
+    expect(readCalls).toHaveLength(2)
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: 'OPEN_NOTIFICATION',
+      url: '/#/settings/user',
+      id: null,
+      tag: null,
+    })
+
     const focusedSw = bootServiceWorker({
       version: 'v5',
       activeWorker: true,

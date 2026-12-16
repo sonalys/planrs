@@ -287,6 +287,7 @@ function dismissReadNotificationsInTray(): void {
     return
   }
   void dismissDisplayedNotifications((entry) => {
+    if (entry.kind === 'test' || entry.tag?.startsWith('test:')) return false
     if (allCaughtUp) return true
     if (entry.id && readItemsById.has(entry.id)) return true
     if (entry.tag && readTags.has(entry.tag)) return true
