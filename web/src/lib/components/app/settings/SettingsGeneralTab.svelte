@@ -3,7 +3,6 @@
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import AccountSettings from "@/lib/components/auth/AccountSettings.svelte";
   import {
-    androidApkDownloadUrl,
     androidAppState,
     checkForAndroidRelease,
     installAndroidApkUpdate,
@@ -182,7 +181,7 @@
       </div>
       <a
         class="secondary small button-with-icon"
-        href={androidApkDownloadUrl()}
+        href={androidAppState.latestRelease.download_url}
         download={`planrs-${androidAppState.latestRelease.version_name}.apk`}
       >
         <Icon name="download" size={13} />

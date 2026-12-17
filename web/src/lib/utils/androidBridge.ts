@@ -428,11 +428,3 @@ export function listenAndroidEvent<T>(
     }
   }
 }
-
-export function androidApkDownloadHref(origin: string): string {
-  const trimmed = origin.trim().replace(/\/+$/, '')
-  if (trimmed.startsWith('https://')) {
-    return `/api/android/apk?origin=${encodeURIComponent(trimmed)}`
-  }
-  return '/api/android/apk'
-}

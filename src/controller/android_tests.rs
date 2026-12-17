@@ -1,3 +1,4 @@
+use super::android::request_https_origin;
 use super::apk_inject::{
     PLANRS_APK_BLOCK_ID, extract_origin_from_apk_bytes, validate_android_origin,
 };
@@ -10,8 +11,8 @@ use crate::adapters::memory::{
 use axum::{
     body::{Body, to_bytes},
     http::{
-        Request, StatusCode,
-        header::{CONTENT_DISPOSITION, CONTENT_TYPE, ETAG},
+        HeaderMap, HeaderValue, Request, StatusCode,
+        header::{CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, HOST, ORIGIN, REFERER},
     },
 };
 use serde_json::{Value, json};
@@ -108,6 +109,72 @@ fn validate_android_origin_requires_https_without_path_or_query() {
     assert!(validate_android_origin("https://user:pass@notes.example.com").is_err());
 }
 
+#[test]
+fn extracts_https_origin_from_standard_request_headers() {
+    let mut from_origin = HeaderMap::new();
+    from_origin.insert(
+        ORIGIN,
+        HeaderValue::from_static("https://notes.example.com"),
+    );
+    assert_eq!(
+        request_https_origin(&from_origin).as_deref(),
+        Some("https://notes.example.com")
+    );
+
+    let mut from_referer = HeaderMap::new();
+    from_referer.insert(
+        REFERER,
+        HeaderValue::from_static("https://notes.example.com:8443/settings?tab=general"),
+    );
+    assert_eq!(
+        request_https_origin(&from_referer).as_deref(),
+        Some("https://notes.example.com:8443")
+    );
+
+    let mut from_forwarded = HeaderMap::new();
+    from_forwarded.insert(
+        "forwarded",
+        HeaderValue::from_static("for=192.0.2.1;proto=https;host=\"proxy.example.com\""),
+    );
+    assert_eq!(
+        request_https_origin(&from_forwarded).as_deref(),
+        Some("https://proxy.example.com")
+    );
+
+    let mut from_xfp_host = HeaderMap::new();
+    from_xfp_host.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
+    from_xfp_host.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("edge.example.com, internal:3000"),
+    );
+    assert_eq!(
+        request_https_origin(&from_xfp_host).as_deref(),
+        Some("https://edge.example.com")
+    );
+
+    let mut from_xfp_and_host = HeaderMap::new();
+    from_xfp_and_host.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    from_xfp_and_host.insert(HOST, HeaderValue::from_static("direct.example.com"));
+    assert_eq!(
+        request_https_origin(&from_xfp_and_host).as_deref(),
+        Some("https://direct.example.com")
+    );
+
+    let mut http_only = HeaderMap::new();
+    http_only.insert(
+        REFERER,
+        HeaderValue::from_static("http://notes.example.com/"),
+    );
+    http_only.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    http_only.insert(HOST, HeaderValue::from_static("notes.example.com"));
+    assert_eq!(request_https_origin(&http_only), None);
+
+    let mut cross_site = HeaderMap::new();
+    cross_site.insert(ORIGIN, HeaderValue::from_static("https://evil.example.com"));
+    cross_site.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert_eq!(request_https_origin(&cross_site), None);
+}
+
 #[tokio::test]
 async fn release_and_apk_return_not_found_when_unpublished() {
     let dir = temp_dir("empty");
@@ -140,7 +207,7 @@ async fn release_and_apk_return_not_found_when_unpublished() {
 }
 
 #[tokio::test]
-async fn serves_release_metadata_and_injects_origin_into_apk_signing_block() {
+async fn serves_release_metadata_and_injects_origin_from_headers() {
     let dir = temp_dir("signed");
     let apk_bytes = synthetic_signed_apk();
     let base_sha = sha256_hex(&apk_bytes);
@@ -206,13 +273,13 @@ async fn serves_release_metadata_and_injects_origin_into_apk_signing_block() {
     assert_eq!(raw_body.as_ref(), apk_bytes.as_slice());
 
     let origin = "https://workspace.example.org";
-    let encoded_origin = "https%3A%2F%2Fworkspace.example.org";
 
     let injected_meta_resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/android/release?origin={encoded_origin}"))
+                .uri("/api/android/release")
+                .header(REFERER, format!("{origin}/"))
                 .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),
@@ -226,12 +293,14 @@ async fn serves_release_metadata_and_injects_origin_into_apk_signing_block() {
             .unwrap(),
     )
     .unwrap();
+    assert_eq!(injected_meta["download_url"], "/api/android/apk");
 
     let injected_resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/android/apk?origin={encoded_origin}"))
+                .uri("/api/android/apk")
+                .header(REFERER, format!("{origin}/#/settings/account"))
                 .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),
@@ -265,26 +334,36 @@ async fn serves_release_metadata_and_injects_origin_into_apk_signing_block() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/android/apk?origin={encoded_origin}"))
+                .uri("/api/android/apk")
+                .header(REFERER, "https://evil.example.org/")
                 .header("sec-fetch-site", "cross-site")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+    assert_eq!(cross_site.status(), StatusCode::OK);
+    let cross_site_bytes = to_bytes(cross_site.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(cross_site_bytes.as_ref(), apk_bytes.as_slice());
+    assert_eq!(extract_origin_from_apk_bytes(&cross_site_bytes), None);
 
-    let http_origin = app
+    let via_proxy = app
         .oneshot(
             Request::builder()
-                .uri("/api/android/apk?origin=http%3A%2F%2Fworkspace.example.org")
-                .header("sec-fetch-site", "same-origin")
+                .uri("/api/android/apk")
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-host", "proxy.example.org")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(http_origin.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(via_proxy.status(), StatusCode::OK);
+    let proxy_bytes = to_bytes(via_proxy.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        extract_origin_from_apk_bytes(&proxy_bytes).as_deref(),
+        Some("https://proxy.example.org")
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -297,11 +376,11 @@ async fn real_built_apk_origin_injection_round_trips() {
     }
     let app = test_app(dir);
     let origin = "https://notes.example.com";
-    let encoded = "https%3A%2F%2Fnotes.example.com";
     let resp = app
         .oneshot(
             Request::builder()
-                .uri(format!("/api/android/apk?origin={encoded}"))
+                .uri("/api/android/apk")
+                .header(ORIGIN, origin)
                 .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),

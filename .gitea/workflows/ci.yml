@@ -243,6 +243,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate compose file
         run: docker compose config --quiet
@@ -276,6 +278,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Build image
+        env:
+          PLANRS_ANDROID_KEYSTORE_B64: ${{ secrets.PLANRS_ANDROID_KEYSTORE_B64 }}
+          PLANRS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PLANRS_ANDROID_KEYSTORE_PASSWORD }}
+          PLANRS_ANDROID_KEY_ALIAS: ${{ secrets.PLANRS_ANDROID_KEY_ALIAS }}
+          PLANRS_ANDROID_KEY_PASSWORD: ${{ secrets.PLANRS_ANDROID_KEY_PASSWORD }}
         run: make image IMAGE="${{ steps.meta.outputs.image }}" TAG="${{ steps.meta.outputs.tag }}"
 
       - name: Log in to the registry

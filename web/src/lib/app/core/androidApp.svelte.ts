@@ -1,7 +1,6 @@
 import {
   type AndroidReleaseInfo,
   type AndroidUpdateProgress,
-  androidApkDownloadHref,
   downloadAndInstallAndroidApk,
   getAndroidCapabilities,
   isAndroidNative,
@@ -145,11 +144,6 @@ export function dismissAndroidApkUpdate(): void {
 
 export async function switchAndroidServer(): Promise<void> {
   await openAndroidServerSwitcher()
-}
-
-export function androidApkDownloadUrl(): string {
-  if (typeof location === 'undefined') return '/api/android/apk'
-  return androidApkDownloadHref(location.origin)
 }
 
 export function androidUpdateNoticeMessage(): string {

@@ -77,6 +77,7 @@ RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-u
         --enable-multivalue \
         /wasm/planrs_bg.wasm -o /wasm/planrs_bg.opt.wasm \
     && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm
+
 FROM oven/bun:1 AS web
 
 WORKDIR /web
@@ -87,6 +88,66 @@ COPY web/ ./
 COPY --from=builder /wasm ./src/wasm
 RUN bun -e "import { readFileSync } from 'node:fs'; import init, { WasmCrdtDocument } from './src/wasm/planrs.js'; await init({ module_or_path: readFileSync('./src/wasm/planrs_bg.wasm') }); new WasmCrdtDocument().free();" \
     && bun run build
+
+FROM eclipse-temurin:21-jdk-noble AS android
+
+ENV ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk
+ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends curl unzip ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p "${ANDROID_HOME}/cmdline-tools" \
+    && curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip" \
+        -o /tmp/cmdline-tools.zip \
+    && printf '7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee  /tmp/cmdline-tools.zip\n' | sha256sum -c - \
+    && unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" \
+    && mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" \
+    && rm -f /tmp/cmdline-tools.zip \
+    && (yes || true) | sdkmanager --licenses >/dev/null \
+    && sdkmanager "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
+
+COPY --from=oven/bun:1 /usr/local/bin/bun /usr/local/bin/bun
+
+WORKDIR /mobile
+COPY mobile/package.json mobile/bun.lock ./
+RUN bun install --frozen-lockfile --prefer-offline
+
+COPY mobile/capacitor.config.json ./
+COPY mobile/fallback ./fallback
+COPY mobile/android ./android
+RUN bun run cap:sync
+
+ARG PLANRS_ANDROID_VERSION_CODE=1
+ARG PLANRS_ANDROID_VERSION_NAME=0.1.0
+
+RUN --mount=type=secret,id=android_keystore,target=/run/secrets/android_keystore,required=false \
+    --mount=type=secret,id=android_signing_env,target=/run/secrets/android_signing_env,required=false \
+    set -eu; \
+    if [ -s /run/secrets/android_keystore ] && [ -s /run/secrets/android_signing_env ]; then \
+        set -a; \
+        . /run/secrets/android_signing_env; \
+        set +a; \
+        export PLANRS_ANDROID_KEYSTORE=/run/secrets/android_keystore; \
+    fi; \
+    cd /mobile/android; \
+    ./gradlew assembleRelease \
+        "-PplanrsVersionCode=${PLANRS_ANDROID_VERSION_CODE}" \
+        "-PplanrsVersionName=${PLANRS_ANDROID_VERSION_NAME}" \
+        --no-daemon; \
+    mkdir -p /android-dist; \
+    cp /mobile/android/app/build/outputs/apk/release/app-release.apk /android-dist/planrs.apk; \
+    "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --min-sdk-version 26 /android-dist/planrs.apk; \
+    sha="$(sha256sum /android-dist/planrs.apk | awk '{print $1}')"; \
+    size="$(stat -c '%s' /android-dist/planrs.apk)"; \
+    published_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; \
+    printf '{"version_code":%s,"version_name":"%s","sha256":"%s","size":%s,"min_sdk":26,"published_at":"%s"}\n' \
+        "${PLANRS_ANDROID_VERSION_CODE}" \
+        "${PLANRS_ANDROID_VERSION_NAME}" \
+        "${sha}" \
+        "${size}" \
+        "${published_at}" > /android-dist/metadata.json
 
 FROM debian:bookworm-slim AS runtime
 
@@ -101,7 +162,7 @@ WORKDIR /app
 
 COPY --from=builder /app/target/release/planrs /usr/local/bin/planrs
 COPY --from=web /web/dist /app/web
-COPY mobile/dist /app/android
+COPY --from=android /android-dist /app/android
 RUN mkdir -p /app/data/blobs /app/android && chown -R 10001:10001 /app/data /app/android
 
 ENV RUST_LOG=info \
