@@ -429,3 +429,162 @@ export function compileThemeCss(
     canvasTokens,
   }
 }
+
+export interface WidgetThemeColors {
+  surface: string
+  rowSurface: string
+  text: string
+  muted: string
+  border: string
+  accent: string
+  accentBg: string
+  good: string
+  goodBg: string
+  warn: string
+  warnBg: string
+  bad: string
+  badBg: string
+}
+
+const DEFAULT_WIDGET_LIGHT: WidgetThemeColors = {
+  surface: '#ffffff',
+  rowSurface: '#f6f6f3',
+  text: '#37352f',
+  muted: '#676662',
+  border: '#e5e5e1',
+  accent: '#1a6fc7',
+  accentBg: '#e7f0fb',
+  good: '#0f7b4f',
+  goodBg: '#e5f5ec',
+  warn: '#8c580a',
+  warnBg: '#fdf1d8',
+  bad: '#b42318',
+  badBg: '#fde8e7',
+}
+
+const DEFAULT_WIDGET_DARK: WidgetThemeColors = {
+  surface: '#252525',
+  rowSurface: '#2b2b29',
+  text: '#e9e9e7',
+  muted: '#a1a19e',
+  border: '#363633',
+  accent: '#6ea8ff',
+  accentBg: '#1f2d40',
+  good: '#7cd8a7',
+  goodBg: '#123226',
+  warn: '#f0c374',
+  warnBg: '#35290f',
+  bad: '#ff9b91',
+  badBg: '#3a1511',
+}
+
+export function resolveWidgetThemeColors(
+  manifest: ThemeManifest | null,
+  scheme: ThemeScheme,
+  options: ThemeOptionValues = {},
+): WidgetThemeColors {
+  const effectiveScheme = resolveEffectiveScheme(manifest, scheme)
+  const fallback =
+    effectiveScheme === 'dark' ? DEFAULT_WIDGET_DARK : DEFAULT_WIDGET_LIGHT
+  if (!manifest) return { ...fallback }
+  const { rootTokens } = resolveThemeTokens(manifest, effectiveScheme, options)
+  const surface = resolveOpaqueThemeColorHex(
+    rootTokens,
+    effectiveScheme,
+    ['--main-bg-opaque', '--page', '--bg'],
+    ['--page', '--bg'],
+    fallback.surface,
+  )
+  const tokensWithSurface: Record<string, string> = {
+    '--page': surface,
+    ...rootTokens,
+  }
+  const backdrop = ['--page', '--bg'] as const
+  return {
+    surface,
+    rowSurface: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--card-bg-opaque', '--surface', '--sidebar'],
+      backdrop,
+      fallback.rowSurface,
+    ),
+    text: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--text'],
+      backdrop,
+      fallback.text,
+    ),
+    muted: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--muted'],
+      backdrop,
+      fallback.muted,
+    ),
+    border: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--border'],
+      backdrop,
+      fallback.border,
+    ),
+    accent: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--accent'],
+      backdrop,
+      fallback.accent,
+    ),
+    accentBg: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--accent-soft'],
+      backdrop,
+      fallback.accentBg,
+    ),
+    good: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--good'],
+      backdrop,
+      fallback.good,
+    ),
+    goodBg: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--good-bg'],
+      backdrop,
+      fallback.goodBg,
+    ),
+    warn: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--warn'],
+      backdrop,
+      fallback.warn,
+    ),
+    warnBg: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--warn-bg'],
+      backdrop,
+      fallback.warnBg,
+    ),
+    bad: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--bad'],
+      backdrop,
+      fallback.bad,
+    ),
+    badBg: resolveOpaqueThemeColorHex(
+      tokensWithSurface,
+      effectiveScheme,
+      ['--bad-bg'],
+      backdrop,
+      fallback.badBg,
+    ),
+  }
+}

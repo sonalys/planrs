@@ -109,12 +109,37 @@ export interface AndroidWidgetNotification {
   url: string
 }
 
+export interface AndroidWidgetThemeColors {
+  surface: string
+  rowSurface: string
+  text: string
+  muted: string
+  border: string
+  accent: string
+  accentBg: string
+  good: string
+  goodBg: string
+  warn: string
+  warnBg: string
+  bad: string
+  badBg: string
+}
+
+export interface AndroidWidgetTheme {
+  name: string
+  preference: 'system' | 'light' | 'dark'
+  lockedScheme: 'light' | 'dark' | null
+  light: AndroidWidgetThemeColors
+  dark: AndroidWidgetThemeColors
+}
+
 export interface AndroidWidgetSnapshot {
   updatedAtMs: number
   unreadCount: number
   dueTasks: AndroidWidgetDueTask[]
   pinnedPages: AndroidWidgetPinnedPage[]
   recentNotifications: AndroidWidgetNotification[]
+  theme?: AndroidWidgetTheme
 }
 
 export interface AndroidNotificationInput {

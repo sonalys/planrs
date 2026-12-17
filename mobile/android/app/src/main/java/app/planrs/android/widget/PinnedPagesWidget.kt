@@ -1,5 +1,6 @@
 package app.planrs.android.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
@@ -12,6 +13,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
@@ -37,22 +39,36 @@ import app.planrs.android.push.RecurringCheckWorker
 
 class PinnedPagesWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = PinnedPagesWidget()
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetThemeStore.deleteConfigs(context, appWidgetIds)
+    }
 }
 
 class PinnedPagesWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val appWidgetId = try {
+            GlanceAppWidgetManager(context).getAppWidgetId(id)
+        } catch (_: Exception) {
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        }
         provideContent {
             val stateRevision = currentState(WidgetSnapshotStore.KEY_WIDGET_REVISION) ?: 0L
             val liveRevision by WidgetSnapshotStore.revisionFlow.collectAsState()
             val renderVersion = maxOf(stateRevision, liveRevision)
             val snapshot = WidgetSnapshotStore.read(context)
             val hasSession = RecurringCheckWorker.hasSessionCookie(context)
+            val themeConfig = WidgetThemeStore.readConfig(context, appWidgetId)
+            val appTheme = WidgetThemeStore.readAppTheme(context)
+            val theme = WidgetThemeStore.resolveTheme(themeConfig, appTheme)
             GlanceTheme {
                 PinnedPagesWidgetContent(
                     context = context,
                     snapshot = snapshot,
                     hasSession = hasSession,
-                    renderVersion = renderVersion
+                    renderVersion = renderVersion,
+                    theme = theme
                 )
             }
         }
@@ -64,24 +80,28 @@ private fun PinnedPagesWidgetContent(
     context: Context,
     snapshot: WidgetSnapshot?,
     hasSession: Boolean,
-    renderVersion: Long
+    renderVersion: Long,
+    theme: ResolvedWidgetTheme
 ) {
     val openHome = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
         putExtra(MainActivity.EXTRA_ROUTE, "/#/")
     }
+    val surfaceBg = if (theme.useMaterialSurface) GlanceTheme.colors.surface else theme.surface.toColorProvider()
+    val primaryText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurface else theme.text.toColorProvider()
+    val mutedText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurfaceVariant else theme.muted.toColorProvider()
 
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(GlanceTheme.colors.surface)
+            .background(surfaceBg)
             .cornerRadius(16.dp)
             .padding(12.dp)
     ) {
         Text(
             text = "Pinned pages",
             style = TextStyle(
-                color = GlanceTheme.colors.onSurface,
+                color = primaryText,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             ),
@@ -102,7 +122,7 @@ private fun PinnedPagesWidgetContent(
                 Text(
                     text = if (hasSession) "Open planrs to sync pinned pages" else "Sign in to planrs",
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurfaceVariant,
+                        color = mutedText,
                         fontSize = 13.sp
                     )
                 )
@@ -118,7 +138,7 @@ private fun PinnedPagesWidgetContent(
                 Text(
                     text = "Pin pages offline to see shortcuts here",
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurfaceVariant,
+                        color = mutedText,
                         fontSize = 12.sp
                     )
                 )
@@ -146,7 +166,7 @@ private fun PinnedPagesWidgetContent(
                             text = page.title,
                             maxLines = 1,
                             style = TextStyle(
-                                color = GlanceTheme.colors.onSurface,
+                                color = primaryText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             ),

@@ -760,6 +760,10 @@ object WidgetSnapshotStore {
             val payload = JSONObject(rawObj.toString()).apply {
                 put("serverOrigin", origin)
             }
+            val themeObj = rawObj.optJSONObject("theme")
+            if (themeObj != null) {
+                WidgetThemeStore.saveAppThemeJson(context, themeObj.toString())
+            }
             val parsed = parseJson(payload.toString()) ?: return
             val existing = readFromFile(snapshotFile(context))
             val pending = readPendingOpsFromFile(pendingOpsFile(context))
