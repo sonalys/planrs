@@ -396,6 +396,12 @@ describe('RecurringTasksBlock (browser)', () => {
       expect(checkStyles.borderTopColor).not.toBe(resolvedRawGood)
       expect(checkStyles.backgroundColor).not.toBe(resolvedRawGoodBg)
       expect(checkStyles.color).not.toBe(resolvedRawGood)
+      document.documentElement.style.setProperty('--radius-sm', '10px')
+      try {
+        expect(getComputedStyle(checkBtn).borderTopLeftRadius).toBe('4px')
+      } finally {
+        document.documentElement.style.removeProperty('--radius-sm')
+      }
       expect(getComputedStyle(row).display).toBe('grid')
       expect(row.getBoundingClientRect().height).toBeLessThan(130)
 

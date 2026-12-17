@@ -213,7 +213,7 @@
   margin-block-start: 1px;
   padding: 0;
   border: 1.5px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: 4px;
   background: var(--page);
   color: transparent;
   cursor: pointer;
