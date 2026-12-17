@@ -40,8 +40,17 @@ import {
   rebuildAccessControl,
   refreshAccessRelations,
 } from '@/lib/app/core/access.svelte'
-import { startAppUpdateWatcher } from '@/lib/app/core/appUpdate.svelte'
-import { startAndroidAppWatcher } from '@/lib/app/core/androidApp.svelte'
+import {
+  checkForAppUpdate,
+  currentBuildVersion,
+  prepareAppUpdateBeforeWasm,
+  startAppUpdateWatcher,
+} from '@/lib/app/core/appUpdate.svelte'
+import {
+  androidAppState,
+  checkForAndroidRelease,
+  startAndroidAppWatcher,
+} from '@/lib/app/core/androidApp.svelte'
 import { initMobileInstallPrompt } from '@/lib/app/core/mobileInstallPrompt.svelte'
 import {
   authState,
@@ -558,13 +567,25 @@ export function startApp() {
           void flushWorkspaceQueues(false).then(() => loadNotifications())
         })
       }
+      if (reconnected) {
+        void checkForAppUpdate(true)
+        if (androidAppState.native || isAndroidNative()) {
+          void checkForAndroidRelease(true)
+        }
+      }
       void replayDevicePendingUpdates()
       void refreshPluginCatalog()
     }
   })
 
   void (async () => {
-    const wasmReady = initWasm()
+    const wasmReady = (
+      currentBuildVersion()
+        ? prepareAppUpdateBeforeWasm().then((updating) =>
+            updating ? new Promise<void>(() => {}) : initWasm(),
+          )
+        : initWasm()
+    )
       .then(() => {
         rebuildAccessControl()
       })

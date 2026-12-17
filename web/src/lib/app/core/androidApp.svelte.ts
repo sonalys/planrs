@@ -1,4 +1,5 @@
 import {
+  type AndroidCapabilities,
   type AndroidReleaseInfo,
   type AndroidUpdateProgress,
   downloadAndInstallAndroidApk,
@@ -8,7 +9,9 @@ import {
   openAndroidServerSwitcher,
 } from '@/lib/utils/androidBridge'
 
-const RELEASE_CHECK_THROTTLE_MS = 5 * 60_000
+export const RELEASE_CHECK_THROTTLE_MS = 60_000
+export const PERIODIC_RELEASE_CHECK_INTERVAL_MS = 10 * 60_000
+const CAPABILITIES_RETRY_DELAY_MS = 2_000
 
 class AndroidAppState {
   native = $state(false)
@@ -28,6 +31,7 @@ export const androidAppState = new AndroidAppState()
 
 let lastCheckedAt = 0
 let inFlightCheck: Promise<AndroidReleaseInfo | null> | null = null
+let inFlightCapabilities: Promise<AndroidCapabilities | null> | null = null
 let dismissedVersionCode: number | null = null
 
 function parseRelease(raw: unknown): AndroidReleaseInfo | null {
@@ -61,14 +65,67 @@ function parseRelease(raw: unknown): AndroidReleaseInfo | null {
   }
 }
 
+function syncUpdateAvailability(): void {
+  const parsed = androidAppState.latestRelease
+  if (
+    parsed &&
+    androidAppState.native &&
+    androidAppState.versionCode > 0 &&
+    parsed.version_code > androidAppState.versionCode
+  ) {
+    androidAppState.updateAvailable = true
+    if (dismissedVersionCode !== parsed.version_code) {
+      androidAppState.updateDismissed = false
+    }
+    if (androidAppState.updateStatus === 'installing') {
+      androidAppState.updateStatus = 'idle'
+    }
+  } else {
+    androidAppState.updateAvailable = false
+  }
+}
+
+async function ensureAndroidCapabilities(): Promise<AndroidCapabilities | null> {
+  if (!isAndroidNative()) return null
+  androidAppState.native = true
+  if (androidAppState.versionCode > 0) {
+    return null
+  }
+  if (inFlightCapabilities) return inFlightCapabilities
+  const run = getAndroidCapabilities()
+    .then((caps) => {
+      if (caps) {
+        androidAppState.versionCode = caps.versionCode
+        androidAppState.versionName = caps.versionName
+        androidAppState.serverOrigin = caps.serverOrigin
+        syncUpdateAvailability()
+      }
+      return caps
+    })
+    .finally(() => {
+      if (inFlightCapabilities === run) inFlightCapabilities = null
+    })
+  inFlightCapabilities = run
+  return run
+}
+
 export async function checkForAndroidRelease(
   force = false,
 ): Promise<AndroidReleaseInfo | null> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return androidAppState.latestRelease
   }
+  if (isAndroidNative()) {
+    androidAppState.native = true
+  }
   const now = Date.now()
-  if (!force && now - lastCheckedAt < RELEASE_CHECK_THROTTLE_MS) {
+  const missingCapabilities =
+    androidAppState.native && androidAppState.versionCode <= 0
+  if (
+    !force &&
+    !missingCapabilities &&
+    now - lastCheckedAt < RELEASE_CHECK_THROTTLE_MS
+  ) {
     return androidAppState.latestRelease
   }
   if (inFlightCheck) return inFlightCheck
@@ -76,6 +133,9 @@ export async function checkForAndroidRelease(
   androidAppState.updateChecking = true
   const run = (async () => {
     try {
+      if (androidAppState.native && androidAppState.versionCode <= 0) {
+        await ensureAndroidCapabilities()
+      }
       const response = await fetch('/api/android/release', {
         cache: 'no-store',
       })
@@ -88,19 +148,7 @@ export async function checkForAndroidRelease(
       }
       const parsed = parseRelease(await response.json())
       androidAppState.latestRelease = parsed
-      if (
-        parsed &&
-        androidAppState.native &&
-        androidAppState.versionCode > 0 &&
-        parsed.version_code > androidAppState.versionCode
-      ) {
-        androidAppState.updateAvailable = true
-        if (dismissedVersionCode !== parsed.version_code) {
-          androidAppState.updateDismissed = false
-        }
-      } else {
-        androidAppState.updateAvailable = false
-      }
+      syncUpdateAvailability()
       return parsed
     } catch {
       return androidAppState.latestRelease
@@ -146,6 +194,29 @@ export async function switchAndroidServer(): Promise<void> {
   await openAndroidServerSwitcher()
 }
 
+export function androidUpdateActionBusy(): boolean {
+  return (
+    androidAppState.updateStatus === 'downloading' ||
+    androidAppState.updateStatus === 'verifying'
+  )
+}
+
+export function androidUpdateActionLabel(): string {
+  if (androidAppState.updateStatus === 'downloading') {
+    return `${androidAppState.updatePercent}%`
+  }
+  if (androidAppState.updateStatus === 'verifying') {
+    return 'Verifying…'
+  }
+  if (androidAppState.updateStatus === 'installing') {
+    return 'Installing…'
+  }
+  if (androidAppState.updateStatus === 'error') {
+    return 'Retry'
+  }
+  return 'Update'
+}
+
 export function androidUpdateNoticeMessage(): string {
   const version = androidAppState.latestRelease?.version_name
   if (androidAppState.updateStatus === 'downloading') {
@@ -176,12 +247,17 @@ export function startAndroidAppWatcher(): () => void {
   }
 
   let disposed = false
-  void getAndroidCapabilities().then((caps) => {
-    if (disposed || !caps) return
-    androidAppState.versionCode = caps.versionCode
-    androidAppState.versionName = caps.versionName
-    androidAppState.serverOrigin = caps.serverOrigin
-    void checkForAndroidRelease(true)
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  void ensureAndroidCapabilities().then((caps) => {
+    if (disposed) return
+    if (caps) {
+      void checkForAndroidRelease(true)
+      return
+    }
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      if (!disposed) void checkForAndroidRelease(true)
+    }, CAPABILITIES_RETRY_DELAY_MS)
   })
 
   const stopProgress = listenAndroidEvent<AndroidUpdateProgress>(
@@ -189,7 +265,10 @@ export function startAndroidAppWatcher(): () => void {
     (payload) => {
       if (!payload || typeof payload !== 'object') return
       androidAppState.updateStatus = payload.status
-      if (typeof payload.percent === 'number' && Number.isFinite(payload.percent)) {
+      if (
+        typeof payload.percent === 'number' &&
+        Number.isFinite(payload.percent)
+      ) {
         androidAppState.updatePercent = Math.max(
           0,
           Math.min(100, Math.round(payload.percent)),
@@ -209,17 +288,30 @@ export function startAndroidAppWatcher(): () => void {
       void checkForAndroidRelease(false)
     }
   }
+  const onFocus = () => {
+    void checkForAndroidRelease(false)
+  }
   const onOnline = () => {
     void checkForAndroidRelease(true)
   }
 
+  const interval = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void checkForAndroidRelease(false)
+    }
+  }, PERIODIC_RELEASE_CHECK_INTERVAL_MS)
+
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('focus', onFocus)
   window.addEventListener('online', onOnline)
 
   return () => {
     disposed = true
+    if (retryTimer !== null) clearTimeout(retryTimer)
+    window.clearInterval(interval)
     stopProgress()
     document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('focus', onFocus)
     window.removeEventListener('online', onOnline)
   }
 }
@@ -227,6 +319,7 @@ export function startAndroidAppWatcher(): () => void {
 export function resetAndroidAppStateForTests(): void {
   lastCheckedAt = 0
   inFlightCheck = null
+  inFlightCapabilities = null
   dismissedVersionCode = null
   androidAppState.native = false
   androidAppState.versionCode = 0

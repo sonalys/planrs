@@ -191,7 +191,7 @@
 }
 
 @media (hover: hover) {
-  .notice-action:hover {
+  .notice-action:hover:not(:disabled) {
     filter: brightness(1.08);
   }
 }

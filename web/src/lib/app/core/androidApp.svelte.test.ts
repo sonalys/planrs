@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   androidAppState,
+  androidUpdateActionBusy,
+  androidUpdateActionLabel,
   androidUpdateNoticeMessage,
   checkForAndroidRelease,
   dismissAndroidApkUpdate,
   installAndroidApkUpdate,
+  PERIODIC_RELEASE_CHECK_INTERVAL_MS,
+  RELEASE_CHECK_THROTTLE_MS,
   resetAndroidAppStateForTests,
   startAndroidAppWatcher,
 } from './androidApp.svelte'
@@ -109,9 +113,95 @@ describe('androidApp watcher and self-updater', () => {
     progressListeners[0]?.({ status: 'downloading', percent: 62 })
     expect(androidAppState.updatePercent).toBe(62)
     expect(androidUpdateNoticeMessage()).toContain('62%')
+    expect(androidUpdateActionLabel()).toBe('62%')
+    expect(androidUpdateActionBusy()).toBe(true)
+
+    progressListeners[0]?.({ status: 'verifying', percent: 100 })
+    expect(androidUpdateActionLabel()).toBe('Verifying…')
+    expect(androidUpdateActionBusy()).toBe(true)
+
+    progressListeners[0]?.({ status: 'error', message: 'Network dropped' })
+    expect(androidUpdateActionLabel()).toBe('Retry')
+    expect(androidUpdateActionBusy()).toBe(false)
 
     dismissAndroidApkUpdate()
     expect(androidAppState.updateDismissed).toBe(true)
     stop()
+  })
+
+  it('recovers when initial capabilities call fails and polls periodically for newer APK releases', async () => {
+    vi.useFakeTimers()
+    try {
+      const getCapabilities = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('bridge warming up'))
+        .mockResolvedValue({
+          bridgeVersion: 1,
+          versionCode: 10,
+          versionName: '0.1.0+10',
+          serverOrigin: 'https://notes.example.com',
+          unifiedPush: true,
+          workManager: true,
+          widgets: true,
+          oidcCustomTab: true,
+          apkUpdater: true,
+        })
+      setCapacitor({
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {
+          PlanrsAndroid: {
+            getCapabilities,
+            addListener: vi.fn(() => ({ remove: vi.fn() })),
+          },
+        },
+      })
+
+      let serverCode = 10
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            version_code: serverCode,
+            version_name: `0.1.0+${serverCode}`,
+            sha256: VALID_SHA,
+            size: 8192,
+            download_url: '/api/android/apk',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      })
+
+      const stop = startAndroidAppWatcher()
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(androidAppState.versionCode).toBe(10)
+      expect(androidAppState.updateAvailable).toBe(false)
+
+      serverCode = 12
+      await vi.advanceTimersByTimeAsync(PERIODIC_RELEASE_CHECK_INTERVAL_MS)
+      expect(androidAppState.updateAvailable).toBe(true)
+      expect(androidAppState.updateDismissed).toBe(false)
+      expect(androidUpdateNoticeMessage()).toContain('v0.1.0+12')
+
+      dismissAndroidApkUpdate()
+      expect(androidAppState.updateDismissed).toBe(true)
+
+      serverCode = 13
+      await vi.advanceTimersByTimeAsync(RELEASE_CHECK_THROTTLE_MS)
+      window.dispatchEvent(new Event('focus'))
+      await vi.waitFor(() => {
+        expect(androidAppState.latestRelease?.version_code).toBe(13)
+      })
+      expect(androidAppState.updateAvailable).toBe(true)
+      expect(androidAppState.updateDismissed).toBe(false)
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
