@@ -40,10 +40,15 @@
   background: transparent;
 }
 
-.flow-dock-resizer:hover::after,
 .flow-dock-resizer:focus-visible::after,
 .flow-editor-root.dock-resizing .flow-dock-resizer::after {
   background: var(--accent);
+}
+
+@media (hover: hover) {
+  .flow-dock-resizer:hover::after {
+    background: var(--accent);
+  }
 }
 
 .flow-dock-resizer:focus-visible {
@@ -157,9 +162,11 @@
   max-inline-size: calc(100% - 108px);
 }
 
-.flow-dock-tab:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .flow-dock-tab:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .flow-dock-tab:focus-visible {
@@ -241,9 +248,11 @@
   cursor: pointer;
 }
 
-.flow-dock-exit-btn:hover {
-  border-color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 18%, var(--page));
+@media (hover: hover) {
+  .flow-dock-exit-btn:hover {
+    border-color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 18%, var(--page));
+  }
 }
 
 .flow-dock-exit-btn:focus-visible {
@@ -257,8 +266,10 @@
   transition: transform 120ms ease;
 }
 
-.flow-dock-tab:hover .flow-dock-chevron {
-  color: var(--text);
+@media (hover: hover) {
+  .flow-dock-tab:hover .flow-dock-chevron {
+    color: var(--text);
+  }
 }
 
 .flow-bottom-dock.expanded .flow-dock-chevron {
@@ -439,8 +450,10 @@
   cursor: pointer;
 }
 
-.trace-run-item:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .trace-run-item:hover {
+    background: var(--hover);
+  }
 }
 
 .trace-run-item:focus-visible {
@@ -671,8 +684,10 @@
   cursor: pointer;
 }
 
-.trace-step-row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .trace-step-row:hover {
+    background: var(--hover);
+  }
 }
 
 .trace-step-row:focus-visible {
@@ -1020,10 +1035,12 @@
   color: var(--bad);
 }
 
-.trace-copy-btn:hover {
-  border-color: var(--border-strong);
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .trace-copy-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .trace-copy-btn:focus-visible {

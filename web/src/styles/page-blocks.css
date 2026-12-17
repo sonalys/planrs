@@ -70,10 +70,16 @@
   cursor: pointer;
 }
 
-.new-block-menu button:hover,
 .new-block-menu button.active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+@media (hover: hover) {
+  .new-block-menu button:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 
 .new-block-menu-icon {
@@ -307,8 +313,10 @@
   display: none;
 }
 
-.view-block .check-row:hover {
-  background: transparent;
+@media (hover: hover) {
+  .view-block .check-row:hover {
+    background: transparent;
+  }
 }
 
 .block-end-caret,
@@ -339,16 +347,21 @@
   left: auto;
 }
 
-.block-end-caret:hover:not(:focus),
-.block-start-caret:hover:not(:focus) {
-  background: var(--text);
+@media (hover: hover) {
+  .block-end-caret:hover:not(:focus),
+  .block-start-caret:hover:not(:focus) {
+    background: var(--text);
+  }
 }
 
 @media (forced-colors: active) {
-  .block-end-caret:hover:not(:focus),
-  .block-start-caret:hover:not(:focus) {
-    width: 0;
-    border-inline-start: 2px solid CanvasText;
+  @media (hover: hover) {
+    .block-end-caret:hover:not(:focus),
+    .block-start-caret:hover:not(:focus) {
+      width: 0;
+      border-inline-start: 2px solid CanvasText;
+
+    }
   }
 }
 
@@ -453,9 +466,11 @@
   cursor: pointer;
 }
 
-.page-block-arrange-delete:hover {
-  background: var(--hover);
-  color: var(--bad);
+@media (hover: hover) {
+  .page-block-arrange-delete:hover {
+    background: var(--hover);
+    color: var(--bad);
+  }
 }
 
 .page-block-arrange-delete:focus-visible {
@@ -501,9 +516,11 @@
   cursor: pointer;
 }
 
-.view-source-draft:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .view-source-draft:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .view-source-draft:focus-visible {

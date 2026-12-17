@@ -16,6 +16,14 @@
     dismissAndroidApkUpdate,
     installAndroidApkUpdate,
   } from '@/lib/app/core/androidApp.svelte'
+  import {
+    acceptMobileInstallPrompt,
+    dismissMobileInstallPrompt,
+    markMobileInstallPromptShown,
+    mobileInstallPromptActionLabel,
+    mobileInstallPromptMessage,
+    shouldSuggestMobileInstall,
+  } from '@/lib/app/core/mobileInstallPrompt.svelte'
   import { keepArrangeModeValid } from '@/lib/app/page/arrange.svelte'
   import {
     authState,
@@ -470,6 +478,18 @@
     }
   }
 
+  const mobileInstallAvailable = $derived(
+    shouldSuggestMobileInstall(
+      !authState.booting && !authState.authMode && authState.session !== null,
+    ),
+  )
+
+  $effect(() => {
+    if (mobileInstallAvailable) {
+      markMobileInstallPromptShown()
+    }
+  })
+
   $effect(() => {
     setThemeChromeSurface(
       authState.authMode && !reserveShellDuringBoot ? 'shell' : 'workspace',
@@ -514,6 +534,11 @@
         : "Update"}
       onAndroidUpdate={() => void installAndroidApkUpdate()}
       onDismissAndroidUpdate={dismissAndroidApkUpdate}
+      {mobileInstallAvailable}
+      mobileInstallMessage={mobileInstallPromptMessage()}
+      mobileInstallActionLabel={mobileInstallPromptActionLabel()}
+      onMobileInstall={() => void acceptMobileInstallPrompt()}
+      onDismissMobileInstall={dismissMobileInstallPrompt}
       notificationPromptAvailable={!authState.booting &&
         !authState.authMode &&
         pushState.firstOpenPromptVisible}

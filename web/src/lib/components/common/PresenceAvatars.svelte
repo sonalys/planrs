@@ -381,13 +381,22 @@
       z-index 0s;
   }
 
-  .presence-avatar:hover,
   .presence-avatar:focus-visible,
   .presence-avatar.picked {
     z-index: 2;
     box-shadow:
       0 0 0 2px var(--page),
       0 0 0 4px var(--presence-color, var(--accent));
+  }
+
+  @media (hover: hover) {
+    .presence-avatar:hover {
+      z-index: 2;
+      box-shadow:
+        0 0 0 2px var(--page),
+        0 0 0 4px var(--presence-color, var(--accent));
+
+    }
   }
 
   .presence-avatar.open {
@@ -407,10 +416,16 @@
     cursor: pointer;
   }
 
-  .presence-counter:hover,
   .presence-counter:focus-visible,
   .presence-counter.open {
     background: var(--border-strong);
+  }
+
+  @media (hover: hover) {
+    .presence-counter:hover {
+      background: var(--border-strong);
+
+    }
   }
 
   :global(.floating-menu.presence-popover) {
@@ -448,8 +463,11 @@
     border-radius: 6px;
   }
 
-  .presence-person:hover {
-    background: var(--hover);
+  @media (hover: hover) {
+    .presence-person:hover {
+      background: var(--hover);
+
+    }
   }
 
   .presence-person-avatar {
@@ -486,10 +504,17 @@
     cursor: pointer;
   }
 
-  .presence-person-link:hover,
   .presence-person-link:focus-visible {
     color: var(--accent);
     outline: none;
+  }
+
+  @media (hover: hover) {
+    .presence-person-link:hover {
+      color: var(--accent);
+      outline: none;
+
+    }
   }
 
   :global(.floating-menu.presence-card) {
@@ -572,11 +597,19 @@
     cursor: pointer;
   }
 
-  .presence-card-action:hover,
   .presence-card-action:focus-visible {
     border-color: var(--border-strong);
     background: var(--hover);
     outline: none;
+  }
+
+  @media (hover: hover) {
+    .presence-card-action:hover {
+      border-color: var(--border-strong);
+      background: var(--hover);
+      outline: none;
+
+    }
   }
 
   .presence-card-note {

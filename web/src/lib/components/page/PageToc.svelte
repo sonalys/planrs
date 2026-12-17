@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { cubicOut } from "svelte/easing";
+  import { fade, fly } from "svelte/transition";
   import { cacheJson, readJson } from "@/lib/storage/jsonCache";
   import {
     captureFocus,
@@ -146,6 +148,36 @@
   function isMobileToc(): boolean {
     return window.matchMedia("(max-width: 860px)").matches;
   }
+
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
+  function tocPanelTransition(node: HTMLElement) {
+    if (prefersReducedMotion() || typeof node.animate !== "function") {
+      return { duration: 0, tick() {} };
+    }
+    if (!isMobileToc()) {
+      return fade(node, { duration: 160, easing: cubicOut });
+    }
+    const width = node.getBoundingClientRect().width || 300;
+    return fly(node, { x: width, duration: 240, opacity: 1, easing: cubicOut });
+  }
+
+  function tocBackdropTransition(node: HTMLElement) {
+    if (
+      prefersReducedMotion() ||
+      !isMobileToc() ||
+      typeof node.animate !== "function"
+    ) {
+      return { duration: 0, tick() {} };
+    }
+    return fade(node, { duration: 220, easing: cubicOut });
+  }
   $effect(() => {
     if (!sidebarOpen) return;
     untrack(() => {
@@ -235,6 +267,7 @@
     type="button"
     class="page-toc-backdrop"
     aria-label="Close contents"
+    transition:tocBackdropTransition
     onclick={() => setOpen(false)}
   ></button>
   <div
@@ -248,6 +281,7 @@
       class="page-toc-panel"
       id="page-toc-panel"
       aria-label="Table of contents"
+      transition:tocPanelTransition
     >
       <header class="page-toc-header">
         <span class="page-toc-title">Contents</span>
@@ -335,21 +369,6 @@
     box-shadow: var(--sidebar-shadow);
   }
 
-  @media (prefers-reduced-motion: no-preference) {
-    .page-toc-panel {
-      animation: page-toc-fade 160ms ease-out;
-    }
-  }
-
-  @keyframes page-toc-fade {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
   .page-toc-header {
     min-width: 0;
     padding: 4px 8px 10px;
@@ -401,8 +420,11 @@
     cursor: pointer;
   }
 
-  .page-toc-list button:hover {
-    background: var(--hover);
+  @media (hover: hover) {
+    .page-toc-list button:hover {
+      background: var(--hover);
+
+    }
   }
 
   .page-toc-list button:focus-visible {
@@ -429,19 +451,25 @@
     .page-toc,
     :global(.app-shell.toc-open) .page-toc {
       --toc-panel-width: min(300px, 85vw);
-      top: 44px;
+      top: calc(44px + env(safe-area-inset-top, 0px));
       right: 0;
-      height: calc(100vh - 44px);
+      height: calc(100dvh - 44px - env(safe-area-inset-top, 0px));
       overflow: hidden;
       z-index: 34;
     }
 
+    .page-toc-panel,
     :global(.app-shell.toc-open) .page-toc-panel {
+      padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
       border-top: 1px solid var(--border);
       border-right: 0;
       border-bottom: 0;
       border-radius: 0;
-      box-shadow: none;
+      background: var(--sidebar-bg-opaque);
+      backdrop-filter: none;
+      box-shadow: var(--shadow);
+      will-change: transform;
+      contain: layout style;
     }
 
     .page-toc.open {
@@ -451,11 +479,13 @@
     .page-toc-backdrop {
       display: block;
       position: fixed;
-      inset: 44px 0 0;
+      inset: calc(44px + env(safe-area-inset-top, 0px)) 0 0;
       z-index: 33;
       padding: 0;
       border: 0;
       background: var(--scrim);
+      touch-action: none;
+      overscroll-behavior: none;
       cursor: default;
     }
   }

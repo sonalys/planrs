@@ -101,10 +101,16 @@ progress.image-block-progress {
   z-index: 1;
 }
 
-.image-block:hover .image-block-download,
 .image-block:focus-within .image-block-download {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .image-block:hover .image-block-download {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (hover: none) {
@@ -114,9 +120,11 @@ progress.image-block-progress {
   }
 }
 
-.image-block-download:hover {
-  background: var(--bg);
-  color: var(--accent);
+@media (hover: hover) {
+  .image-block-download:hover {
+    background: var(--bg);
+    color: var(--accent);
+  }
 }
 
 .image-block-download:focus-visible {
@@ -227,11 +235,17 @@ img.image-block-focus:focus {
   cursor: nesw-resize;
 }
 
-.image-block:hover .image-block-resize,
 .image-block:focus-within .image-block-resize,
 .image-block[data-resizing] .image-block-resize {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .image-block:hover .image-block-resize {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (hover: none) {
@@ -289,11 +303,17 @@ img.image-block-focus:focus {
   pointer-events: none;
 }
 
-.image-block:hover .image-block-layout-toggle,
 .image-block:focus-within .image-block-layout-toggle,
 .image-block[data-layout-open] .image-block-layout-toggle {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .image-block:hover .image-block-layout-toggle {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (hover: none) {
@@ -303,10 +323,16 @@ img.image-block-focus:focus {
   }
 }
 
-.image-block-layout-toggle:hover,
 .image-block-layout-toggle[aria-expanded="true"] {
   background: var(--bg);
   color: var(--accent);
+}
+
+@media (hover: hover) {
+  .image-block-layout-toggle:hover {
+    background: var(--bg);
+    color: var(--accent);
+  }
 }
 
 .image-block-layout-toggle:focus-visible {

@@ -33,14 +33,16 @@ textarea {
   backdrop-filter: var(--input-backdrop);
 }
 
-input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(
+@media (hover: hover) {
+  input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(
   :focus
 ):not(:read-only):not([aria-invalid="true"]),
-select:hover:not(:disabled):not(:focus):not([aria-invalid="true"]),
-textarea:hover:not(:disabled):not(:focus):not(:read-only):not(
+  select:hover:not(:disabled):not(:focus):not([aria-invalid="true"]),
+  textarea:hover:not(:disabled):not(:focus):not(:read-only):not(
   [aria-invalid="true"]
 ) {
-  border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+    border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -101,8 +103,10 @@ button[type="submit"]:not(.secondary):not(.icon-button) {
   box-shadow: var(--btn-primary-shadow);
 }
 
-button:hover:not(:disabled) {
-  filter: brightness(1.05);
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    filter: brightness(1.05);
+  }
 }
 
 button.secondary {
@@ -113,8 +117,10 @@ button.secondary {
   box-shadow: none;
 }
 
-button.secondary:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: var(--hover);
+@media (hover: hover) {
+  button.secondary:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--hover);
+  }
 }
 
 .button-with-icon {

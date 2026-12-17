@@ -368,12 +368,17 @@
   opacity: 0.75;
 }
 
-.context-menu button:hover:not(:disabled),
 .context-menu button:focus-visible:not(:disabled),
 .context-menu button[aria-expanded="true"]:not(:disabled),
-.context-menu a:hover,
 .context-menu a:focus-visible {
   background: var(--hover);
+}
+
+@media (hover: hover) {
+  .context-menu button:hover:not(:disabled),
+  .context-menu a:hover {
+    background: var(--hover);
+  }
 }
 
 .context-menu .context-menu-submenu-hint {
@@ -387,9 +392,14 @@
   color: var(--bad);
 }
 
-.context-menu button.danger:hover:not(:disabled),
 .context-menu button.danger:focus-visible:not(:disabled) {
   background: var(--bad-bg);
+}
+
+@media (hover: hover) {
+  .context-menu button.danger:hover:not(:disabled) {
+    background: var(--bad-bg);
+  }
 }
 
 .context-menu button:disabled {

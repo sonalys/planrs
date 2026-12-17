@@ -200,17 +200,25 @@
   pointer-events: none;
 }
 
-.heading-block:hover .heading-level-trigger,
 .heading-block:focus-within .heading-level-trigger,
 .heading-level-menu:focus-within .heading-level-trigger {
   opacity: 1;
   pointer-events: auto;
 }
 
-.heading-level-trigger:hover {
-  border-color: var(--border);
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .heading-block:hover .heading-level-trigger {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: hover) {
+  .heading-level-trigger:hover {
+    border-color: var(--border);
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .heading-level-options {
@@ -246,11 +254,18 @@
   height: 6px;
 }
 
-.heading-level-menu:hover .heading-level-options,
 .heading-level-menu:focus-within .heading-level-options {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
+}
+
+@media (hover: hover) {
+  .heading-level-menu:hover .heading-level-options {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
 }
 
 .heading-level-options button {
@@ -269,9 +284,11 @@
   cursor: pointer;
 }
 
-.heading-level-options button:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .heading-level-options button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .heading-level-options button.active {
@@ -609,6 +626,47 @@
   opacity: 0;
 }
 
+.rich-text-toolbar[data-mobile-docked="true"] {
+  z-index: calc(var(--z-popover) + 5);
+  max-width: none;
+  gap: 2px;
+  padding: 6px max(8px, env(safe-area-inset-right, 0px))
+    calc(6px + env(safe-area-inset-bottom, 0px))
+    max(8px, env(safe-area-inset-left, 0px));
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  border-inline: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  background: var(--popover-bg-opaque, var(--page));
+  backdrop-filter: none;
+  box-shadow: 0 -2px 12px rgb(0 0 0 / 0.16);
+}
+
+.rich-text-toolbar[data-mobile-docked="true"]::-webkit-scrollbar {
+  display: none;
+}
+
+.rich-text-toolbar[data-mobile-docked="true"] > button,
+.rich-text-toolbar[data-mobile-docked="true"] > div > button {
+  flex: none;
+  width: auto;
+  min-inline-size: 38px;
+  min-block-size: 36px;
+  height: auto;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  scroll-snap-align: start;
+}
+
+.rich-text-toolbar[data-mobile-docked="true"] .rich-text-separator {
+  flex: none;
+  height: 20px;
+  margin: 0 4px;
+}
+
 .rich-text-toolbar button {
   display: grid;
   place-items: center;
@@ -636,8 +694,10 @@
   border-end-end-radius: var(--radius-strip-end);
 }
 
-.rich-text-toolbar button:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .rich-text-toolbar button:hover {
+    background: var(--hover);
+  }
 }
 
 .rich-text-toolbar button.active,
@@ -785,8 +845,10 @@
   background: var(--swatch);
 }
 
-.rich-text-toolbar .rich-text-color-swatch:hover {
-  transform: scale(1.08);
+@media (hover: hover) {
+  .rich-text-toolbar .rich-text-color-swatch:hover {
+    transform: scale(1.08);
+  }
 }
 
 .rich-text-toolbar .rich-text-color-swatch.active {
@@ -952,9 +1014,11 @@
   cursor: pointer;
 }
 
-:where(.rich-text-content) a:hover {
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
+@media (hover: hover) {
+  :where(.rich-text-content) a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+  }
 }
 
 .rich-text-content .document-reference {
@@ -971,10 +1035,12 @@
   user-select: text;
 }
 
-.rich-text-content .document-reference:hover {
-  border-radius: 3px;
-  background: var(--accent-soft);
-  text-decoration: underline;
+@media (hover: hover) {
+  .rich-text-content .document-reference:hover {
+    border-radius: 3px;
+    background: var(--accent-soft);
+    text-decoration: underline;
+  }
 }
 
 .document-reference-label {
@@ -1006,8 +1072,10 @@
   display: inline-flex;
 }
 
-.document-reference-tooltip:hover {
-  border-color: var(--accent);
+@media (hover: hover) {
+  .document-reference-tooltip:hover {
+    border-color: var(--accent);
+  }
 }
 
 .document-reference-tooltip-open {
@@ -1024,8 +1092,10 @@
   cursor: pointer;
 }
 
-.document-reference-tooltip-open:hover .document-reference-tooltip-doc {
-  text-decoration: underline;
+@media (hover: hover) {
+  .document-reference-tooltip-open:hover .document-reference-tooltip-doc {
+    text-decoration: underline;
+  }
 }
 
 .document-reference-tooltip-doc {
@@ -1064,10 +1134,12 @@
   cursor: pointer;
 }
 
-.document-reference-edit:hover,
-.document-reference-tooltip:hover .document-reference-edit {
-  background: var(--accent);
-  color: var(--on-accent);
+@media (hover: hover) {
+  .document-reference-edit:hover,
+  .document-reference-tooltip:hover .document-reference-edit {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -1202,9 +1274,11 @@
   font-weight: 400;
 }
 
-.floating-menu.group-mention-popover .group-mention-member-row:not(.static):hover {
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .floating-menu.group-mention-popover .group-mention-member-row:not(.static):hover {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .group-mention-member-avatar {
@@ -1272,9 +1346,11 @@
   text-align: center;
 }
 
-.group-mention-expand-btn:hover:not(:disabled) {
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .group-mention-expand-btn:hover:not(:disabled) {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .rich-text-content .document-reference.reference-redacted {
@@ -1287,9 +1363,11 @@
   user-select: none;
 }
 
-.rich-text-content .document-reference.reference-redacted:hover {
-  background: var(--accent-soft);
-  text-decoration: underline dotted;
+@media (hover: hover) {
+  .rich-text-content .document-reference.reference-redacted:hover {
+    background: var(--accent-soft);
+    text-decoration: underline dotted;
+  }
 }
 
 .rich-text-content .document-reference.reference-offline {
@@ -1307,9 +1385,11 @@
   cursor: help;
 }
 
-.rich-text-content .document-reference.reference-circular:hover {
-  background: var(--bad-bg);
-  text-decoration: underline dotted;
+@media (hover: hover) {
+  .rich-text-content .document-reference.reference-circular:hover {
+    background: var(--bad-bg);
+    text-decoration: underline dotted;
+  }
 }
 
 .reference-picker {
@@ -1350,10 +1430,16 @@
   cursor: pointer;
 }
 
-.reference-picker button:hover,
 .reference-picker button.active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+@media (hover: hover) {
+  .reference-picker button:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 
 .reference-picker-table {
@@ -1629,10 +1715,16 @@
   cursor: pointer;
 }
 
-.mention-picker-list button:hover,
 .mention-picker-list button.active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+@media (hover: hover) {
+  .mention-picker-list button:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 
 .mention-picker-avatar {
@@ -1723,10 +1815,16 @@
   cursor: pointer;
 }
 
-.slash-picker button:hover,
 .slash-picker button.active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+@media (hover: hover) {
+  .slash-picker button:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 
 .slash-picker-icon {
@@ -1742,10 +1840,16 @@
   font-weight: 700;
 }
 
-.slash-picker button.active .slash-picker-icon,
-.slash-picker button:hover .slash-picker-icon {
+.slash-picker button.active .slash-picker-icon {
   background: var(--accent);
   color: var(--on-accent);
+}
+
+@media (hover: hover) {
+  .slash-picker button:hover .slash-picker-icon {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
 }
 
 .slash-picker-text {
@@ -1796,10 +1900,16 @@
   cursor: pointer;
 }
 
-.property-user-link:hover,
 .property-user-link:focus-visible {
   text-decoration: underline;
   outline: none;
+}
+
+@media (hover: hover) {
+  .property-user-link:hover {
+    text-decoration: underline;
+    outline: none;
+  }
 }
 
 .rich-text-content hr {

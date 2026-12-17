@@ -396,6 +396,8 @@ describe('RecurringTasksBlock (browser)', () => {
       expect(checkStyles.borderTopColor).not.toBe(resolvedRawGood)
       expect(checkStyles.backgroundColor).not.toBe(resolvedRawGoodBg)
       expect(checkStyles.color).not.toBe(resolvedRawGood)
+      expect(getComputedStyle(row).display).toBe('grid')
+      expect(row.getBoundingClientRect().height).toBeLessThan(130)
 
       await userEvent.click(expandBtn)
       await waitFor(() => {

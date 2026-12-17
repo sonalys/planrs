@@ -251,14 +251,15 @@
   onOpenAllNotifications={() => openNotifications()}
 />
 
-{#if layoutState.mobileSidebarOpen}
-  <button
-    type="button"
-    class="sidebar-backdrop"
-    aria-label="Close sidebar"
-    onclick={() => {
-      clearSelection()
-      layoutState.mobileSidebarOpen = false
-    }}
-  ></button>
-{/if}
+<button
+  type="button"
+  class="sidebar-backdrop"
+  class:open={layoutState.mobileSidebarOpen}
+  aria-label="Close sidebar"
+  aria-hidden={!layoutState.mobileSidebarOpen}
+  tabindex={layoutState.mobileSidebarOpen ? 0 : -1}
+  onclick={() => {
+    clearSelection()
+    layoutState.mobileSidebarOpen = false
+  }}
+></button>

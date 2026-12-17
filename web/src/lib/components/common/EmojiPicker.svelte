@@ -109,7 +109,7 @@
     if (picker.shadowRoot && typeof document !== "undefined") {
       const skinStyle = document.createElement("style");
       skinStyle.textContent =
-        ".skintone-list { background: var(--popover-bg-opaque, var(--page)); border: 1px solid var(--popover-border, var(--border)); box-shadow: var(--popover-shadow, var(--shadow-md)); }";
+        ":host, button, input { -webkit-tap-highlight-color: transparent; } .skintone-list { background: var(--popover-bg-opaque, var(--page)); border: 1px solid var(--popover-border, var(--border)); box-shadow: var(--popover-shadow, var(--shadow-md)); }";
       picker.shadowRoot.appendChild(skinStyle);
     }
     const syncTheme = (): void => {

@@ -36,6 +36,45 @@ export interface BubbleMenuPluginOptions {
   }
 }
 
+let lastPointerType = ''
+let pointerTrackingInstalled = false
+
+function ensurePointerTracking(): void {
+  if (pointerTrackingInstalled || typeof window === 'undefined') return
+  pointerTrackingInstalled = true
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.pointerType) {
+        lastPointerType = event.pointerType
+      }
+    },
+    { capture: true, passive: true },
+  )
+  window.addEventListener(
+    'touchstart',
+    () => {
+      lastPointerType = 'touch'
+    },
+    { capture: true, passive: true },
+  )
+}
+
+function isVirtualKeyboardOpen(): boolean {
+  if (typeof window === 'undefined') return false
+  const vv = window.visualViewport
+  if (!vv) return false
+  return window.innerHeight - vv.height > 100
+}
+
+function isMobileDockedMode(): boolean {
+  if (typeof window === 'undefined') return false
+  ensurePointerTracking()
+  if (isVirtualKeyboardOpen()) return true
+  if (lastPointerType === 'touch') return true
+  return false
+}
+
 function posToDOMRect(view: EditorView, from: number, to: number): DOMRect {
   const max = view.state.doc.content.size
   const clampedFrom = Math.max(0, Math.min(from, max))
@@ -52,6 +91,7 @@ function posToDOMRect(view: EditorView, from: number, to: number): DOMRect {
 export function createBubbleMenuPlugin(
   config: BubbleMenuPluginOptions,
 ): Plugin {
+  ensurePointerTracking()
   const key =
     typeof config.pluginKey === 'string'
       ? new PluginKey(config.pluginKey)
@@ -72,6 +112,7 @@ export function createBubbleMenuPlugin(
       let updateTimer: ReturnType<typeof setTimeout> | null = null
       let resizeTimer: ReturnType<typeof setTimeout> | null = null
       let compositionTimer: ReturnType<typeof setTimeout> | null = null
+      let viewportRaf = 0
 
       element.style.visibility = 'hidden'
       element.style.opacity = '0'
@@ -93,6 +134,30 @@ export function createBubbleMenuPlugin(
 
       const updatePosition = (reveal = true) => {
         if (!isVisible || editor.isDestroyed || !element.isConnected) return
+        if (isMobileDockedMode()) {
+          const vv = window.visualViewport
+          const vpLeft = vv ? vv.offsetLeft : 0
+          const vpTop = vv ? vv.offsetTop : 0
+          const vpWidth = vv
+            ? vv.width
+            : window.innerWidth || document.documentElement.clientWidth
+          const vpHeight = vv
+            ? vv.height
+            : window.innerHeight || document.documentElement.clientHeight
+          element.dataset.mobileDocked = 'true'
+          element.style.position = 'fixed'
+          element.style.width = `${Math.round(vpWidth)}px`
+          const menuRect = element.getBoundingClientRect()
+          const height = menuRect.height || element.offsetHeight
+          element.style.left = `${Math.round(vpLeft)}px`
+          element.style.top = `${Math.max(0, Math.round(vpTop + vpHeight - height))}px`
+          if (reveal) {
+            element.style.visibility = 'visible'
+          }
+          config.options?.onUpdate?.()
+          return
+        }
+        delete element.dataset.mobileDocked
         const rect = getReferenceRect()
         if (!rect) return
         element.style.width = 'max-content'
@@ -200,6 +265,14 @@ export function createBubbleMenuPlugin(
       }
 
       const onResizeOrScroll = () => {
+        if (isMobileDockedMode()) {
+          if (viewportRaf !== 0) return
+          viewportRaf = requestAnimationFrame(() => {
+            viewportRaf = 0
+            updatePosition()
+          })
+          return
+        }
         if (resizeTimer) clearTimeout(resizeTimer)
         resizeTimer = setTimeout(() => {
           updatePosition()
@@ -263,10 +336,13 @@ export function createBubbleMenuPlugin(
       }
 
       element.addEventListener('mousedown', onMouseDown, { capture: true })
+      element.addEventListener('pointerdown', onMouseDown, { capture: true })
       view.dom.addEventListener('dragstart', onDragStart)
       view.dom.addEventListener('compositionend', onCompositionEnd)
       window.addEventListener('resize', onResizeOrScroll)
       window.addEventListener('scroll', onResizeOrScroll, true)
+      window.visualViewport?.addEventListener('resize', onResizeOrScroll)
+      window.visualViewport?.addEventListener('scroll', onResizeOrScroll)
       const offFocus = editor.on('focus', onFocus)
       const offBlur = editor.on('blur', onBlur)
       const offTx = editor.on('transaction', onTransaction)
@@ -294,16 +370,22 @@ export function createBubbleMenuPlugin(
           element.removeEventListener('mousedown', onMouseDown, {
             capture: true,
           })
+          element.removeEventListener('pointerdown', onMouseDown, {
+            capture: true,
+          })
           view.dom.removeEventListener('dragstart', onDragStart)
           view.dom.removeEventListener('compositionend', onCompositionEnd)
           window.removeEventListener('resize', onResizeOrScroll)
           window.removeEventListener('scroll', onResizeOrScroll, true)
+          window.visualViewport?.removeEventListener('resize', onResizeOrScroll)
+          window.visualViewport?.removeEventListener('scroll', onResizeOrScroll)
           offFocus()
           offBlur()
           offTx()
           if (updateTimer) clearTimeout(updateTimer)
           if (resizeTimer) clearTimeout(resizeTimer)
           if (compositionTimer) clearTimeout(compositionTimer)
+          if (viewportRaf !== 0) cancelAnimationFrame(viewportRaf)
           config.options?.onDestroy?.()
         },
       }

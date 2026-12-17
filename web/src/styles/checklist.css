@@ -145,8 +145,10 @@
   align-items: center;
 }
 
-.check-row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .check-row:hover {
+    background: var(--hover);
+  }
 }
 
 .check-row:focus,
@@ -181,16 +183,23 @@
   touch-action: none;
 }
 
-.check-row:hover .check-drag,
 .check-row.dragging .check-drag,
-.check-drag:hover,
 .check-drag:focus-visible {
   opacity: 1;
 }
 
-.check-drag:hover {
-  background: var(--sidebar);
-  color: var(--text);
+@media (hover: hover) {
+  .check-row:hover .check-drag,
+  .check-drag:hover {
+    opacity: 1;
+  }
+}
+
+@media (hover: hover) {
+  .check-drag:hover {
+    background: var(--sidebar);
+    color: var(--text);
+  }
 }
 
 .check-drag:active {
@@ -251,9 +260,14 @@
   opacity: 0;
 }
 
-.check-row:hover .row-action,
 .check-row .row-action:focus-visible {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .check-row:hover .row-action {
+    opacity: 1;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -268,9 +282,11 @@
   }
 }
 
-.row-action:hover {
-  background: var(--hover);
-  color: var(--bad);
+@media (hover: hover) {
+  .row-action:hover {
+    background: var(--hover);
+    color: var(--bad);
+  }
 }
 
 .checklist[contenteditable="true"]:focus {
@@ -309,31 +325,42 @@
   cursor: pointer;
 }
 
-.checklist-add-item:hover,
 .checklist-add-item:focus-visible {
   background: var(--hover);
   color: var(--text);
+}
+
+@media (hover: hover) {
+  .checklist-add-item:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .canvas-checklist-embed .checklist-add-item {
   display: none;
 }
 
-.checklist:not([contenteditable="true"]):not(.is-dragging)
+@media (hover: hover) {
+  .checklist:not([contenteditable="true"]):not(.is-dragging)
   .checklist-list
   > .check-row.check-row-deferred:not(.dragging):not(:hover):not(
     :focus-within
   ) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 28px;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 28px;
+  }
 }
 
 @supports not (content-visibility: auto) {
-  .checklist:not([contenteditable="true"]):not(.is-dragging)
+  @media (hover: hover) {
+    .checklist:not([contenteditable="true"]):not(.is-dragging)
     .checklist-list
     > .check-row.check-row-deferred:not(.dragging):not(:hover):not(
       :focus-within
     ) {
-    contain: layout style;
+      contain: layout style;
+
+    }
   }
 }

@@ -66,6 +66,8 @@ export interface AndroidWidgetDueTask {
   taskId: string
   title: string
   dueAtMs: number
+  occurrenceKey?: string
+  dedupKey?: string
   url: string
 }
 

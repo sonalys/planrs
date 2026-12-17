@@ -190,8 +190,10 @@
   cursor: pointer;
 }
 
-.notice-action:hover {
-  filter: brightness(1.08);
+@media (hover: hover) {
+  .notice-action:hover {
+    filter: brightness(1.08);
+  }
 }
 
 .notice-dismiss.icon-button {

@@ -444,14 +444,24 @@
     transition: color 120ms ease;
   }
 
-  .breadcrumb-link:hover,
   .breadcrumb-link:focus-visible {
     color: var(--accent);
     filter: none;
   }
 
-  .breadcrumb-link:hover .breadcrumb-label {
-    text-decoration: underline;
+  @media (hover: hover) {
+    .breadcrumb-link:hover {
+      color: var(--accent);
+      filter: none;
+
+    }
+  }
+
+  @media (hover: hover) {
+    .breadcrumb-link:hover .breadcrumb-label {
+      text-decoration: underline;
+
+    }
   }
 
   .breadcrumb-link:focus-visible {
@@ -498,10 +508,17 @@
     cursor: pointer;
   }
 
-  .breadcrumb-ellipsis:hover,
   .breadcrumb-ellipsis:focus-visible {
     background: var(--hover);
     color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .breadcrumb-ellipsis:hover {
+      background: var(--hover);
+      color: var(--text);
+
+    }
   }
 
   .breadcrumb-menu-trigger {
@@ -518,11 +535,18 @@
     cursor: pointer;
   }
 
-  .breadcrumb-menu-trigger:hover,
   .breadcrumb-menu-trigger:focus-visible,
   .breadcrumb-menu-trigger[aria-expanded="true"] {
     background: var(--hover);
     color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .breadcrumb-menu-trigger:hover {
+      background: var(--hover);
+      color: var(--text);
+
+    }
   }
 
   .breadcrumb-menu-trigger :global(svg) {
@@ -577,9 +601,15 @@
     cursor: pointer;
   }
 
-  .breadcrumb-menu-document:hover,
   .breadcrumb-menu-document:focus-visible {
     background: var(--hover);
+  }
+
+  @media (hover: hover) {
+    .breadcrumb-menu-document:hover {
+      background: var(--hover);
+
+    }
   }
 
   .breadcrumb-path-option {

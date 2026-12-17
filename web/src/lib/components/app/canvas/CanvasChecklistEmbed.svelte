@@ -183,9 +183,12 @@
     cursor: pointer;
   }
 
-  .canvas-checklist-add:hover {
-    background: var(--hover);
-    color: var(--text);
+  @media (hover: hover) {
+    .canvas-checklist-add:hover {
+      background: var(--hover);
+      color: var(--text);
+
+    }
   }
 
   .canvas-checklist-add:focus-visible {

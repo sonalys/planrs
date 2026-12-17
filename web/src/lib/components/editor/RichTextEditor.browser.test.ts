@@ -307,6 +307,58 @@ describe('RichTextEditor bubble menu', () => {
     expect(rect.right).toBeLessThanOrEqual(textRect.right + rect.width)
     expect(Math.abs(rect.top - firstRect.top)).toBeGreaterThan(40)
   })
+
+  it('docks the toolbar to the visual viewport bottom for touch selections', async () => {
+    const result = render(RichTextEditor, {
+      value: '<p>touch selection target text</p>',
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor missing')
+    try {
+      await waitFor(() => expect(editor.textContent).toContain('target'))
+      editor.focus()
+      editor.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerType: 'touch',
+          pointerId: 7,
+        }),
+      )
+      const textNode = editor.querySelector('p')?.firstChild
+      if (!textNode) throw new Error('text node missing')
+      selectText(textNode, 6, 15)
+      document.dispatchEvent(
+        new PointerEvent('pointercancel', {
+          bubbles: true,
+          pointerType: 'touch',
+          pointerId: 7,
+        }),
+      )
+      await waitFor(() => {
+        const toolbar = attachedToolbars()[0]
+        expect(toolbar?.style.visibility).toBe('visible')
+        expect(toolbar?.dataset.mobileDocked).toBe('true')
+        const rect = toolbar?.getBoundingClientRect()
+        const vv = window.visualViewport
+        const expectedBottom = vv
+          ? vv.offsetTop + vv.height
+          : window.innerHeight
+        expect(Math.abs((rect?.bottom ?? 0) - expectedBottom)).toBeLessThanOrEqual(
+          2,
+        )
+      })
+    } finally {
+      window.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      )
+    }
+  })
 })
 
 describe('RichTextEditor heading toolbar', () => {

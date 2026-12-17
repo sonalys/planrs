@@ -83,8 +83,10 @@
   cursor: pointer;
 }
 
-.view-source-option:hover {
-  border-color: var(--border-strong);
+@media (hover: hover) {
+  .view-source-option:hover {
+    border-color: var(--border-strong);
+  }
 }
 
 .view-source-option[aria-selected="true"] {

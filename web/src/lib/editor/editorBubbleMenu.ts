@@ -314,6 +314,11 @@ export function createEditorBubbleMenuController(
   const handleBubblePointerCancel = (): void => {
     outsidePointerDown = false
     bubblePointerDown = false
+    const editor = host.getEditor()
+    if (editor && shouldShowBubbleMenu(editor.state, editor.isEditable)) {
+      requestBubbleShow(true)
+      return
+    }
     scheduleToolbarRelease()
   }
 

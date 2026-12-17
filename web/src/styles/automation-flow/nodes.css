@@ -437,9 +437,11 @@
   user-select: text;
 }
 
-.flow-port-name-input:hover {
-  border-color: var(--border-strong);
-  background: var(--page);
+@media (hover: hover) {
+  .flow-port-name-input:hover {
+    border-color: var(--border-strong);
+    background: var(--page);
+  }
 }
 
 .flow-port-name-input:focus-visible {

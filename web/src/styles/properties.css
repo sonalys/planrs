@@ -32,8 +32,10 @@
   cursor: pointer;
 }
 
-.page-properties-toggle:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .page-properties-toggle:hover {
+    background: var(--hover);
+  }
 }
 
 .properties-chevron {
@@ -210,9 +212,14 @@
   scrollbar-color: transparent transparent;
 }
 
-.page-properties td.property-value-cell .property-display:hover,
 .page-properties td.property-value-cell .property-display:focus-within {
   scrollbar-color: color-mix(in srgb, var(--muted) 65%, transparent) transparent;
+}
+
+@media (hover: hover) {
+  .page-properties td.property-value-cell .property-display:hover {
+    scrollbar-color: color-mix(in srgb, var(--muted) 65%, transparent) transparent;
+  }
 }
 
 .page-properties td.property-value-cell .property-display a:focus-visible,
@@ -294,14 +301,22 @@
   margin-left: -1px;
 }
 
-.page-properties input:hover,
 .page-properties input:focus,
-.page-properties select:hover,
 .page-properties select:focus {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
   outline: none;
+}
+
+@media (hover: hover) {
+  .page-properties input:hover,
+  .page-properties select:hover {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+  }
 }
 
 .page-properties input:focus-visible,
@@ -324,9 +339,11 @@
   font-size: var(--text-sm);
 }
 
-.page-properties input.reference-picker-search:hover {
-  border-color: var(--border-strong);
-  background: var(--bg);
+@media (hover: hover) {
+  .page-properties input.reference-picker-search:hover {
+    border-color: var(--border-strong);
+    background: var(--bg);
+  }
 }
 
 .page-properties input.reference-picker-search:focus {
@@ -384,10 +401,15 @@
   cursor: pointer;
 }
 
-.page-properties tbody tr:hover td,
 .page-properties tbody tr:focus-within:not(:focus) td,
 .page-properties tbody tr:focus-visible td {
   background: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
+@media (hover: hover) {
+  .page-properties tbody tr:hover td {
+    background: color-mix(in srgb, var(--bg) 65%, transparent);
+  }
 }
 
 .page-properties tbody tr[data-property-row]:focus {
@@ -420,14 +442,21 @@
   display: block;
 }
 
-.page-properties tbody tr:hover .property-row-edit,
 .property-row-edit:focus-visible {
   opacity: 1;
 }
 
-.page-properties .row-action.property-row-edit:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .page-properties tbody tr:hover .property-row-edit {
+    opacity: 1;
+  }
+}
+
+@media (hover: hover) {
+  .page-properties .row-action.property-row-edit:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .property-type-cell {
@@ -487,8 +516,10 @@
   cursor: pointer;
 }
 
-.reference-value-trigger:hover {
-  background: color-mix(in srgb, var(--bg) 65%, transparent);
+@media (hover: hover) {
+  .reference-value-trigger:hover {
+    background: color-mix(in srgb, var(--bg) 65%, transparent);
+  }
 }
 
 .reference-value-trigger:focus-visible {
@@ -539,9 +570,11 @@
   cursor: pointer;
 }
 
-.reference-value-clear:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .reference-value-clear:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .page-properties .property-editor-shell .reference-value-trigger {
@@ -565,9 +598,14 @@
   text-underline-offset: 2px;
 }
 
-.property-display-link:hover,
 .property-display-link:focus-visible {
   text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .property-display-link:hover {
+    text-decoration: underline;
+  }
 }
 
 .property-display-reference .property-display-chip {
@@ -796,11 +834,13 @@ tr.property-editing td {
   border-radius: 4px;
 }
 
-.list-editor .list-chip-remove:hover,
-.dict-editor .dict-remove:hover {
-  background: var(--hover);
-  color: var(--bad);
-  filter: none;
+@media (hover: hover) {
+  .list-editor .list-chip-remove:hover,
+  .dict-editor .dict-remove:hover {
+    background: var(--hover);
+    color: var(--bad);
+    filter: none;
+  }
 }
 
 .list-chip-add {
@@ -818,10 +858,12 @@ tr.property-editing td {
   cursor: pointer;
 }
 
-.list-chip-add:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-  filter: none;
+@media (hover: hover) {
+  .list-chip-add:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
 }
 
 .list-editor .list-editor-meta {
@@ -1049,10 +1091,16 @@ tr.property-editing td {
   cursor: pointer;
 }
 
-.property-date-picker:hover,
 .property-date-picker:focus-within {
   background: var(--hover);
   color: var(--text);
+}
+
+@media (hover: hover) {
+  .property-date-picker:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .property-date-picker input[type="date"] {

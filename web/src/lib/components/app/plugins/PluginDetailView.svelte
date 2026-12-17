@@ -1147,10 +1147,13 @@
     font: inherit;
   }
 
-  .card-disclosure-btn:hover {
-    background: transparent;
-    filter: none;
-    color: var(--accent);
+  @media (hover: hover) {
+    .card-disclosure-btn:hover {
+      background: transparent;
+      filter: none;
+      color: var(--accent);
+
+    }
   }
 
   .card-disclosure-btn:focus-visible {

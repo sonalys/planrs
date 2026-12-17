@@ -12,7 +12,10 @@ data class WidgetDueTask(
     val taskId: String,
     val title: String,
     val dueAtMs: Long,
-    val url: String
+    val url: String,
+    val occurrenceKey: String = "",
+    val dedupKey: String = "",
+    val isCompleting: Boolean = false
 )
 
 data class WidgetPinnedPage(
@@ -91,7 +94,10 @@ object WidgetSnapshotStore {
                         taskId = item.optString("taskId", ""),
                         title = title,
                         dueAtMs = item.optLong("dueAtMs", 0L),
-                        url = item.optString("url", "/#/notifications")
+                        url = item.optString("url", "/#/notifications"),
+                        occurrenceKey = item.optString("occurrenceKey", ""),
+                        dedupKey = item.optString("dedupKey", ""),
+                        isCompleting = item.optBoolean("isCompleting", false)
                     )
                 )
             }
@@ -153,6 +159,15 @@ object WidgetSnapshotStore {
                     put("title", task.title)
                     put("dueAtMs", task.dueAtMs)
                     put("url", task.url)
+                    if (task.occurrenceKey.isNotEmpty()) {
+                        put("occurrenceKey", task.occurrenceKey)
+                    }
+                    if (task.dedupKey.isNotEmpty()) {
+                        put("dedupKey", task.dedupKey)
+                    }
+                    if (task.isCompleting) {
+                        put("isCompleting", true)
+                    }
                 }
             )
         }
@@ -188,10 +203,91 @@ object WidgetSnapshotStore {
         }.toString()
     }
 
+    fun markTaskCompleting(
+        snapshot: WidgetSnapshot,
+        docId: String,
+        taskId: String,
+        completing: Boolean
+    ): WidgetSnapshot {
+        val updated = snapshot.dueTasks.map { task ->
+            if (task.docId == docId && task.taskId == taskId) {
+                task.copy(isCompleting = completing)
+            } else {
+                task
+            }
+        }
+        return snapshot.copy(dueTasks = updated)
+    }
+
+    fun applyTaskCompletion(
+        snapshot: WidgetSnapshot,
+        docId: String,
+        taskId: String,
+        nextDueAtMs: Long?,
+        nextOccurrenceKey: String?,
+        nextDedupKey: String?,
+        title: String?,
+        nowMs: Long
+    ): WidgetSnapshot {
+        val nextDue = snapshot.dueTasks.mapNotNull { task ->
+            if (task.docId == docId && task.taskId == taskId) {
+                if (nextDueAtMs != null && nextDueAtMs > 0L) {
+                    task.copy(
+                        title = title?.takeIf { it.isNotBlank() } ?: task.title,
+                        dueAtMs = nextDueAtMs,
+                        occurrenceKey = nextOccurrenceKey.orEmpty(),
+                        dedupKey = nextDedupKey.orEmpty(),
+                        isCompleting = false
+                    )
+                } else {
+                    null
+                }
+            } else {
+                task
+            }
+        }.sortedBy { it.dueAtMs }.take(MAX_ITEMS)
+        return snapshot.copy(
+            updatedAtMs = nowMs,
+            dueTasks = nextDue
+        )
+    }
+
+    fun setTaskCompleting(context: Context, docId: String, taskId: String, completing: Boolean): Boolean {
+        val existing = read(context) ?: return false
+        val updated = markTaskCompleting(existing, docId, taskId, completing)
+        saveRawJson(context, serialize(updated))
+        return true
+    }
+
+    fun applyTaskCompletionToDisk(
+        context: Context,
+        docId: String,
+        taskId: String,
+        nextDueAtMs: Long?,
+        nextOccurrenceKey: String?,
+        nextDedupKey: String?,
+        title: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val existing = read(context) ?: return
+        val updated = applyTaskCompletion(
+            snapshot = existing,
+            docId = docId,
+            taskId = taskId,
+            nextDueAtMs = nextDueAtMs,
+            nextOccurrenceKey = nextOccurrenceKey,
+            nextDedupKey = nextDedupKey,
+            title = title,
+            nowMs = nowMs
+        )
+        saveRawJson(context, serialize(updated))
+    }
+
     fun mergeBackgroundCheck(
         context: Context,
         updatedTasks: List<RecurringScheduleItem>,
-        unreadArray: JSONArray
+        unreadArray: JSONArray,
+        nowMs: Long = System.currentTimeMillis()
     ) {
         val existing = read(context) ?: return
         val nextDue = updatedTasks
@@ -203,7 +299,10 @@ object WidgetSnapshotStore {
                     taskId = it.taskId,
                     title = it.title,
                     dueAtMs = it.dueAtMs,
-                    url = it.url
+                    url = it.url,
+                    occurrenceKey = it.occurrenceKey,
+                    dedupKey = it.dedupKey,
+                    isCompleting = false
                 )
             }
         val nextNotifs = mutableListOf<WidgetNotification>()
@@ -221,10 +320,10 @@ object WidgetSnapshotStore {
             )
         }
         val merged = existing.copy(
-            updatedAtMs = System.currentTimeMillis(),
-            unreadCount = maxOf(unreadArray.length(), if (unreadArray.length() > 0) unreadArray.length() else existing.unreadCount),
+            updatedAtMs = nowMs,
+            unreadCount = unreadArray.length(),
             dueTasks = nextDue,
-            recentNotifications = if (nextNotifs.isNotEmpty()) nextNotifs else existing.recentNotifications
+            recentNotifications = nextNotifs
         )
         saveRawJson(context, serialize(merged))
     }

@@ -124,10 +124,16 @@
   cursor: pointer;
 }
 
-.color-field-trigger:hover:not(:disabled),
 .color-field:has(.color-field-popup:popover-open) .color-field-trigger {
   background: var(--hover);
   color: var(--text);
+}
+
+@media (hover: hover) {
+  .color-field-trigger:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .color-field-trigger:focus-visible {
@@ -237,9 +243,11 @@
   cursor: pointer;
 }
 
-.color-field-popup button.color-field-close:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .color-field-popup button.color-field-close:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .color-picker.expanded {

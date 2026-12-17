@@ -1535,8 +1535,11 @@
     transition: border-color 120ms ease;
   }
 
-  .search-input-wrap:hover:not(:focus-within) {
-    border-color: var(--border-strong);
+  @media (hover: hover) {
+    .search-input-wrap:hover:not(:focus-within) {
+      border-color: var(--border-strong);
+
+    }
   }
 
   .search-input-wrap:focus-within {

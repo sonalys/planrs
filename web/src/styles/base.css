@@ -183,9 +183,14 @@ pre {
   padding: 8px 10px;
 }
 
-.favorite-active,
-.favorite-active:hover {
+.favorite-active {
   color: var(--warn);
+}
+
+@media (hover: hover) {
+  .favorite-active:hover {
+    color: var(--warn);
+  }
 }
 
 .danger-text {
@@ -193,8 +198,10 @@ pre {
   border-color: color-mix(in srgb, var(--bad) 35%, transparent) !important;
 }
 
-.danger-text:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: var(--bad-bg) !important;
+@media (hover: hover) {
+  .danger-text:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--bad-bg) !important;
+  }
 }
 
 .drawer-close {
@@ -206,8 +213,10 @@ pre {
   line-height: 1;
 }
 
-.drawer-close:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .drawer-close:hover {
+    color: var(--text);
+  }
 }
 
 .card {
@@ -436,8 +445,14 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   white-space: nowrap;
 }
 
-.user-name-link:hover,
 .user-name-link:focus-visible {
   color: var(--accent);
   text-decoration-color: currentColor;
+}
+
+@media (hover: hover) {
+  .user-name-link:hover {
+    color: var(--accent);
+    text-decoration-color: currentColor;
+  }
 }

@@ -636,6 +636,15 @@ pub(in crate::controller) async fn persist_update(
     persist_update_fenced_inner(state, None, document_id, actor_id, update, None).await
 }
 
+pub(in crate::controller) async fn persist_update_for_actor(
+    state: &Arc<AppState>,
+    document_id: DocumentId,
+    actor_id: UserId,
+    update: &[u8],
+) -> Result<Persisted, HandlerError> {
+    persist_update_fenced_inner(state, Some(state), document_id, actor_id, update, None).await
+}
+
 async fn persist_update_fenced_async(
     state: &Arc<AppState>,
     document_id: DocumentId,

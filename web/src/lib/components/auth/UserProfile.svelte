@@ -606,8 +606,11 @@
     cursor: pointer;
   }
 
-  .profile-entry:hover {
-    background: var(--hover);
+  @media (hover: hover) {
+    .profile-entry:hover {
+      background: var(--hover);
+
+    }
   }
 
   .profile-entry:focus-visible {

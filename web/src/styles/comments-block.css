@@ -326,17 +326,6 @@
   }
 }
 
-.comments-icon-btn:active:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-  filter: none;
-}
-
-.comments-icon-btn-danger:active:not(:disabled) {
-  background: var(--bad-bg);
-  color: var(--bad);
-}
-
 .comments-icon-btn.is-active {
   background: var(--good-bg);
   color: var(--good);
@@ -505,15 +494,6 @@
     color: var(--text);
     filter: none;
   }
-}
-
-.comments-reaction-btn:active:not(:disabled),
-.comments-reaction-add-btn:active:not(:disabled),
-.comments-reply-trigger:active:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--hover);
-  color: var(--text);
-  filter: none;
 }
 
 .comments-reaction-btn.is-active {
