@@ -4,6 +4,8 @@ SHELL := /bin/bash
 IMAGE ?= planrs
 TAG ?= local
 IMAGE_REF := $(IMAGE):$(TAG)
+ANDROID_VERSION_CODE ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 1)
+ANDROID_VERSION_NAME ?= $(shell tag="$$(git describe --tags --exact-match 2>/dev/null || true)"; if [[ -n "$$tag" ]]; then printf '%s' "$${tag#v}"; else printf '0.1.0+%s.%s' "$$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$$(git rev-parse --short=7 HEAD 2>/dev/null || echo dev)"; fi | sed 's/[^0-9A-Za-z._+-]/-/g')
 COMPOSE ?= docker compose
 DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/null \
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
@@ -52,8 +54,41 @@ help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
 		/^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-image: ## Build the server container image
-	DOCKER_BUILDKIT=$(DOCKER_BUILDKIT) docker build --tag $(IMAGE_REF) .
+image: ## Build the server container image (including web app and Android APK)
+	@set -euo pipefail; \
+	args=( \
+		--build-arg "PLANRS_ANDROID_VERSION_CODE=$(ANDROID_VERSION_CODE)" \
+		--build-arg "PLANRS_ANDROID_VERSION_NAME=$(ANDROID_VERSION_NAME)" \
+	); \
+	tmp_dir=""; \
+	cleanup() { [[ -n "$$tmp_dir" ]] && rm -rf -- "$$tmp_dir"; }; \
+	trap cleanup EXIT; \
+	ks_path="$${PLANRS_ANDROID_KEYSTORE:-}"; \
+	if [[ -z "$$ks_path" && -n "$${PLANRS_ANDROID_KEYSTORE_B64:-}" ]]; then \
+		tmp_dir="$$(mktemp -d)"; \
+		chmod 700 "$$tmp_dir"; \
+		ks_path="$$tmp_dir/release.keystore"; \
+		printf '%s' "$${PLANRS_ANDROID_KEYSTORE_B64}" | base64 -d > "$$ks_path"; \
+		chmod 600 "$$ks_path"; \
+	fi; \
+	if [[ -n "$$ks_path" && -f "$$ks_path" ]]; then \
+		if [[ -z "$$tmp_dir" ]]; then \
+			tmp_dir="$$(mktemp -d)"; \
+			chmod 700 "$$tmp_dir"; \
+		fi; \
+		env_file="$$tmp_dir/signing.env"; \
+		{ \
+			printf 'PLANRS_ANDROID_KEYSTORE_PASSWORD=%q\n' "$${PLANRS_ANDROID_KEYSTORE_PASSWORD:-}"; \
+			printf 'PLANRS_ANDROID_KEY_ALIAS=%q\n' "$${PLANRS_ANDROID_KEY_ALIAS:-}"; \
+			printf 'PLANRS_ANDROID_KEY_PASSWORD=%q\n' "$${PLANRS_ANDROID_KEY_PASSWORD:-}"; \
+		} > "$$env_file"; \
+		chmod 600 "$$env_file"; \
+		args+=( \
+			--secret "id=android_keystore,src=$$ks_path" \
+			--secret "id=android_signing_env,src=$$env_file" \
+		); \
+	fi; \
+	DOCKER_BUILDKIT=$(DOCKER_BUILDKIT) docker build "$${args[@]}" --tag $(IMAGE_REF) .
 
 image-push: image ## Build and push the container image
 	docker push $(IMAGE_REF)

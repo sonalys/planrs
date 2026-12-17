@@ -54,6 +54,10 @@ object ApkUpdateManager {
             val requestBuilder = Request.Builder()
                 .url(downloadUrl)
                 .get()
+            if (!origin.isNullOrBlank()) {
+                requestBuilder.header("Origin", origin)
+                requestBuilder.header("Referer", "$origin/")
+            }
             if (!cookie.isNullOrBlank()) {
                 requestBuilder.header("Cookie", cookie)
             }

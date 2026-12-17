@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  androidApkDownloadHref,
   getAndroidCapabilities,
   isAndroidNative,
   listenAndroidEvent,
@@ -48,15 +47,6 @@ describe('androidBridge', () => {
     const caps = await getAndroidCapabilities()
     expect(caps?.versionCode).toBe(3)
     expect(caps?.serverOrigin).toBe('https://notes.example.com')
-  })
-
-  it('builds preconfigured APK download links only for HTTPS origins', () => {
-    expect(androidApkDownloadHref('https://notes.example.com/')).toBe(
-      '/api/android/apk?origin=https%3A%2F%2Fnotes.example.com',
-    )
-    expect(androidApkDownloadHref('http://localhost:5173')).toBe(
-      '/api/android/apk',
-    )
   })
 
   it('registers and disposes plugin listeners cleanly', async () => {

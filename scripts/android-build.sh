@@ -40,8 +40,17 @@ if [[ ! -f "$ANDROID_DIR/app/src/main/assets/public/index.html" || ! -d "$ANDROI
   (cd "$MOBILE_DIR" && bunx cap sync android)
 fi
 
-VERSION_CODE="${PLANRS_ANDROID_VERSION_CODE:-1}"
-VERSION_NAME="${PLANRS_ANDROID_VERSION_NAME:-0.1.0}"
+DEFAULT_VERSION_CODE="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
+EXACT_TAG="$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null || true)"
+if [[ -n "$EXACT_TAG" ]]; then
+  DEFAULT_VERSION_NAME="${EXACT_TAG#v}"
+else
+  SHORT_SHA="$(git -C "$ROOT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo dev)"
+  DEFAULT_VERSION_NAME="0.1.0+${DEFAULT_VERSION_CODE}.${SHORT_SHA}"
+fi
+DEFAULT_VERSION_NAME="$(printf '%s' "$DEFAULT_VERSION_NAME" | sed 's/[^0-9A-Za-z._+-]/-/g')"
+VERSION_CODE="${PLANRS_ANDROID_VERSION_CODE:-$DEFAULT_VERSION_CODE}"
+VERSION_NAME="${PLANRS_ANDROID_VERSION_NAME:-$DEFAULT_VERSION_NAME}"
 MIN_SDK="26"
 
 case "$MODE" in

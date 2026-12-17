@@ -5,12 +5,12 @@ use super::router::AppState;
 use axum::{
     Json,
     body::Body,
-    extract::{Query, State},
+    extract::State,
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
-            CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
-            X_CONTENT_TYPE_OPTIONS,
+            CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, ORIGIN,
+            REFERER, VARY, X_CONTENT_TYPE_OPTIONS,
         },
     },
     response::{IntoResponse, Response},
@@ -28,12 +28,15 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
 };
 use tokio_util::io::ReaderStream;
+use url::Url;
 
 const METADATA_FILENAME: &str = "metadata.json";
 const APK_FILENAME: &str = "planrs.apk";
 const APK_MEDIA_TYPE: &str = "application/vnd.android.package-archive";
 const MAX_METADATA_BYTES: u64 = 16 * 1024;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const APK_VARY_HEADERS: &str =
+    "Origin, Referer, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
 
 #[derive(Debug, Clone, Deserialize)]
 struct StoredAndroidMetadata {
@@ -58,12 +61,6 @@ pub(super) struct AndroidReleaseResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     published_at: Option<String>,
     download_url: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct AndroidApkQuery {
-    #[serde(default)]
-    origin: Option<String>,
 }
 
 fn is_valid_sha256_hex(raw: &str) -> bool {
@@ -110,6 +107,93 @@ fn origin_injection_allowed(headers: &HeaderMap) -> bool {
         .get("sec-fetch-site")
         .and_then(|value| value.to_str().ok())
         .is_none_or(|site| site == "same-origin" || site == "none")
+}
+
+fn origin_from_url_header(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host()?;
+    let candidate = match parsed.port() {
+        Some(port) => format!("https://{host}:{port}"),
+        None => format!("https://{host}"),
+    };
+    validate_android_origin(&candidate).ok()
+}
+
+fn first_header_token<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn origin_from_forwarded_header(headers: &HeaderMap) -> Option<String> {
+    let first_entry = first_header_token(headers, "forwarded")?;
+    let mut proto: Option<&str> = None;
+    let mut host: Option<&str> = None;
+    for part in first_entry.split(';') {
+        let Some((key, value)) = part.trim().split_once('=') else {
+            continue;
+        };
+        let cleaned = value.trim().trim_matches('"').trim();
+        if key.trim().eq_ignore_ascii_case("proto") {
+            proto = Some(cleaned);
+        } else if key.trim().eq_ignore_ascii_case("host") {
+            host = Some(cleaned);
+        }
+    }
+    if !proto.is_some_and(|p| p.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    let raw_host = host.filter(|h| !h.is_empty())?;
+    validate_android_origin(&format!("https://{raw_host}")).ok()
+}
+
+fn origin_from_forwarded_proto_and_host(headers: &HeaderMap) -> Option<String> {
+    let proto = first_header_token(headers, "x-forwarded-proto")?;
+    if !proto.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let raw_host = first_header_token(headers, "x-forwarded-host").or_else(|| {
+        headers
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    })?;
+    validate_android_origin(&format!("https://{raw_host}")).ok()
+}
+
+pub(super) fn request_https_origin(headers: &HeaderMap) -> Option<String> {
+    if !origin_injection_allowed(headers) {
+        return None;
+    }
+    if let Some(origin) = headers
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(origin_from_url_header)
+    {
+        return Some(origin);
+    }
+    if let Some(origin) = headers
+        .get(REFERER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(origin_from_url_header)
+    {
+        return Some(origin);
+    }
+    if let Some(origin) = origin_from_forwarded_header(headers) {
+        return Some(origin);
+    }
+    origin_from_forwarded_proto_and_host(headers)
 }
 
 async fn hash_injected_apk(path: &Path, plan: &ApkInjectionPlan) -> Result<String, ApkInjectError> {
@@ -312,6 +396,7 @@ fn apk_response_headers(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(APK_MEDIA_TYPE));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(VARY, HeaderValue::from_static(APK_VARY_HEADERS));
     if let Ok(len) = HeaderValue::from_str(&size.to_string()) {
         headers.insert(CONTENT_LENGTH, len);
     }
@@ -330,43 +415,31 @@ fn apk_response_headers(
 pub(super) async fn android_release(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AndroidApkQuery>,
 ) -> Response {
     let Some((metadata, apk_path)) = load_release(&state.android_dir).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let requested_origin = query
-        .origin
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    if let Some(raw_origin) = requested_origin {
-        if !origin_injection_allowed(&headers) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        let Ok(normalized) = validate_android_origin(raw_origin) else {
-            return (StatusCode::BAD_REQUEST, "Invalid HTTPS server origin").into_response();
-        };
-        if let Ok(plan) = plan_apk_origin_injection(&apk_path, &normalized).await
-            && let Ok(sha256) = hash_injected_apk(&apk_path, &plan).await
-        {
-            let encoded =
-                url::form_urlencoded::byte_serialize(normalized.as_bytes()).collect::<String>();
-            return Json(AndroidReleaseResponse {
-                version_code: metadata.version_code,
-                version_name: metadata.version_name,
-                sha256,
-                size: plan.total_size,
-                min_sdk: metadata.min_sdk,
-                published_at: metadata.published_at,
-                download_url: format!("/api/android/apk?origin={encoded}"),
-            })
-            .into_response();
-        }
+    if let Some(origin) = request_https_origin(&headers)
+        && let Ok(plan) = plan_apk_origin_injection(&apk_path, &origin).await
+        && let Ok(sha256) = hash_injected_apk(&apk_path, &plan).await
+    {
+        let mut response = Json(AndroidReleaseResponse {
+            version_code: metadata.version_code,
+            version_name: metadata.version_name,
+            sha256,
+            size: plan.total_size,
+            min_sdk: metadata.min_sdk,
+            published_at: metadata.published_at,
+            download_url: "/api/android/apk".to_owned(),
+        })
+        .into_response();
+        response
+            .headers_mut()
+            .insert(VARY, HeaderValue::from_static(APK_VARY_HEADERS));
+        return response;
     }
 
-    Json(AndroidReleaseResponse {
+    let mut response = Json(AndroidReleaseResponse {
         version_code: metadata.version_code,
         version_name: metadata.version_name,
         sha256: metadata.sha256,
@@ -375,32 +448,23 @@ pub(super) async fn android_release(
         published_at: metadata.published_at,
         download_url: "/api/android/apk".to_owned(),
     })
-    .into_response()
+    .into_response();
+    response
+        .headers_mut()
+        .insert(VARY, HeaderValue::from_static(APK_VARY_HEADERS));
+    response
 }
 
 #[tracing::instrument(name = "http.android_apk", skip_all)]
 pub(super) async fn android_apk(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AndroidApkQuery>,
 ) -> Response {
     let Some((metadata, apk_path)) = load_release(&state.android_dir).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let requested_origin = query
-        .origin
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    if let Some(raw_origin) = requested_origin {
-        if !origin_injection_allowed(&headers) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        let Ok(normalized) = validate_android_origin(raw_origin) else {
-            return (StatusCode::BAD_REQUEST, "Invalid HTTPS server origin").into_response();
-        };
-        match plan_apk_origin_injection(&apk_path, &normalized).await {
+    if let Some(origin) = request_https_origin(&headers) {
+        match plan_apk_origin_injection(&apk_path, &origin).await {
             Ok(plan) => match File::open(&apk_path).await {
                 Ok(file) => {
                     let size = plan.total_size;
@@ -410,11 +474,8 @@ pub(super) async fn android_apk(
                 }
                 Err(_) => return StatusCode::NOT_FOUND.into_response(),
             },
-            Err(ApkInjectError::NotSignedApk) => {
-                tracing::warn!("APK has no v2/v3 signing block; serving uninjected APK");
-            }
-            Err(ApkInjectError::InvalidOrigin) => {
-                return (StatusCode::BAD_REQUEST, "Invalid HTTPS server origin").into_response();
+            Err(ApkInjectError::NotSignedApk | ApkInjectError::InvalidOrigin) => {
+                tracing::warn!("Skipping APK origin injection; serving uninjected APK");
             }
             Err(ApkInjectError::Io(error)) => {
                 tracing::error!(error = %error, "Failed preparing APK origin injection");

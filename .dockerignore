@@ -12,8 +12,12 @@ web/src/wasm
 web/storybook-static
 web/.svelte-check
 web/.vitest
-mobile/android
-mobile/fallback
-mobile/package.json
-mobile/bun.lock
-mobile/capacitor.config.ts
+mobile/android/build
+mobile/android/app/build
+mobile/android/.gradle
+mobile/android/.idea
+mobile/android/local.properties
+mobile/dist/*.apk
+mobile/dist/metadata.json
+*.keystore
+*.jks
