@@ -71,9 +71,12 @@
   min-width: 0;
 }
 
+.flow-heading .heading-editor {
+  top: 0;
+}
+
 .flow-text .rich-text-section {
   position: relative;
-  top: -3px;
   padding-bottom: 0;
 }
 

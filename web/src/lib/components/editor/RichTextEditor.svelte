@@ -3,7 +3,7 @@
   import { redoDepth, undoDepth } from "@tiptap/pm/history";
   import type { ResolvedPos } from "@tiptap/pm/model";
   import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
-  import type { NodeViewConstructor } from "@tiptap/pm/view";
+  import type { EditorView, NodeViewConstructor } from "@tiptap/pm/view";
   import { flushSync, untrack } from "svelte";
   import type { WasmEditorBridge } from "@/lib/api/wasm";
   import {
@@ -68,6 +68,7 @@
     ownsDOMPosition,
     sectionTextRange,
     selectFlowCaretAtPoint,
+    selectFlowGapPointer,
   } from "@/lib/editor/flowSync";
   import { imageDropPreviewPlugin } from "@/lib/editor/imageDropPreview";
   import type { PageClipboardBlock } from "@/lib/editor/pageClipboard";
@@ -1241,7 +1242,36 @@
             if (native && !readOnly) {
               setTimeout(() => adoptNativeSelection(view), 0);
             }
+            if (
+              !native &&
+              flowMode &&
+              view.editable &&
+              event.button === 0 &&
+              !event.shiftKey
+            ) {
+              const input = (
+                view as EditorView & { input?: { lastTouch?: number } }
+              ).input;
+              const recentTouch =
+                typeof input?.lastTouch === "number" &&
+                Date.now() - input.lastTouch < 500;
+              if (!recentTouch && selectFlowGapPointer(view, event)) {
+                event.preventDefault();
+                return true;
+              }
+            }
             return native;
+          },
+          click: (view, event) => {
+            if (readOnly || !flowMode || !view.editable) return false;
+            const input = (
+              view as EditorView & { input?: { lastTouch?: number } }
+            ).input;
+            const recentTouch =
+              typeof input?.lastTouch === "number" &&
+              Date.now() - input.lastTouch < 1000;
+            if (!recentTouch) return false;
+            return selectFlowGapPointer(view, event);
           },
           dragover: (_view, event) =>
             isInternalDrag(event.dataTransfer ?? null),
