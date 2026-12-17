@@ -54,12 +54,15 @@ help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
 		/^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-image: ## Build the server container image (including web app and Android APK)
+define docker_build_image
 	@set -euo pipefail; \
 	args=( \
 		--build-arg "PLANRS_ANDROID_VERSION_CODE=$(ANDROID_VERSION_CODE)" \
 		--build-arg "PLANRS_ANDROID_VERSION_NAME=$(ANDROID_VERSION_NAME)" \
 	); \
+	if [[ "$(DOCKER_BUILDKIT)" == "1" ]]; then \
+		args+=($(1)); \
+	fi; \
 	tmp_dir=""; \
 	cleanup() { [[ -n "$$tmp_dir" ]] && rm -rf -- "$$tmp_dir"; }; \
 	trap cleanup EXIT; \
@@ -89,9 +92,14 @@ image: ## Build the server container image (including web app and Android APK)
 		); \
 	fi; \
 	DOCKER_BUILDKIT=$(DOCKER_BUILDKIT) docker build "$${args[@]}" --tag $(IMAGE_REF) .
+endef
 
-image-push: image ## Build and push the container image
-	docker push $(IMAGE_REF)
+image: ## Build the server container image (including web app and Android APK)
+	$(call docker_build_image,--load)
+
+image-push: ## Build and push the container image
+	$(call docker_build_image,--push)
+	@if [[ "$(DOCKER_BUILDKIT)" != "1" ]]; then docker push $(IMAGE_REF); fi
 
 up: ## Start the compose stack with the built image
 	PLANRS_IMAGE=$(IMAGE_REF) $(COMPOSE) up -d
