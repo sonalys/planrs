@@ -449,11 +449,11 @@ function focusNestedTarget(
     return
   }
   if (kind === 'recurring-task') {
-    const stop =
-      target.querySelector<HTMLElement>('.recurring-expand-trigger') ??
-      target.querySelector<HTMLElement>('.recurring-nav-stop:not(:disabled)') ??
-      target
-    focusElementAtEnd(stop)
+    suppressFocusClearUntil = Date.now() + 250
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active !== document.body) {
+      active.blur()
+    }
     return
   }
   focusElementAtEnd(target)
@@ -640,6 +640,9 @@ function restoreResolvedBlock(
         })
       }
       return
+    }
+    if (resolved.kind === 'recurring-task' && attempt === 0) {
+      suppressFocusClearUntil = Date.now() + 250
     }
     const scrolled = scrollToTarget(innerEl, { settle: true })
     afterScroll(scrolled, token, key, () => {

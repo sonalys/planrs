@@ -66,6 +66,7 @@
   }: Props = $props();
 
   const uid = $props.id();
+  const MAX_LEDGER_ENTRIES = 10;
 
   let now = $state(Date.now());
   let rootEl = $state<HTMLElement | null>(null);
@@ -435,7 +436,7 @@
             {@const isExpanded = expandedTaskId === task.id}
             {@const isEditingRow = editingTaskId === task.id}
             {@const orderedHistory = isExpanded
-              ? [...task.completions].reverse()
+              ? task.completions.slice(-MAX_LEDGER_ENTRIES).reverse()
               : []}
             {@const expandId = `${uid}-details-${task.id}`}
             <tr

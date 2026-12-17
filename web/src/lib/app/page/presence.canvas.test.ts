@@ -326,3 +326,62 @@ describe('the single-block address of a canvas selection (FR-CANVAS-240)', () =>
     expect(routingState.focusedSectionKey).toBe(viewObj)
   })
 })
+
+describe('restoreFocusKey for a recurring task target', () => {
+  it('scrolls and flashes the task row without focusing its controls or keeping stale focus', () => {
+    const recurringSectionId = newSectionId()
+    const taskId = newSectionId()
+    const sections: PageSectionEntry[] = [
+      ...pageSectionsState.pageSections,
+      {
+        id: recurringSectionId as PageSectionEntry['id'],
+        type: 'recurring',
+      },
+    ]
+    pageDocumentState.snapshot = {
+      ...pageDocumentState.snapshot,
+      blocks: sections,
+      inside: {
+        ...pageDocumentState.snapshot.inside,
+        [recurringSectionId]: [
+          {
+            id: taskId,
+            type: 'recurring_task',
+            parent: recurringSectionId,
+            title: 'Feed cat',
+          },
+        ],
+      },
+    }
+    pageSectionsState.pageSections = sections
+
+    const recurringEl = document.createElement('section')
+    recurringEl.dataset.pageSection = recurringSectionId
+    const row = document.createElement('tr')
+    row.className = 'recurring-row'
+    row.dataset.taskId = taskId
+    const checkBtn = document.createElement('button')
+    checkBtn.type = 'button'
+    checkBtn.className = 'recurring-check-btn recurring-nav-stop'
+    const expandBtn = document.createElement('button')
+    expandBtn.type = 'button'
+    expandBtn.className = 'recurring-expand-trigger recurring-nav-stop'
+    expandBtn.textContent = 'Feed cat'
+    row.append(checkBtn, expandBtn)
+    recurringEl.append(row)
+    editor.append(recurringEl)
+
+    surface.focus()
+    expect(document.activeElement).toBe(surface)
+
+    routingState.focusedSectionKey = taskId
+    restoreFocusKey(taskId)
+
+    expect(routingState.focusedSectionKey).toBe(taskId)
+    expect(row.classList.contains('section-target-flash')).toBe(true)
+    expect(document.activeElement).not.toBe(expandBtn)
+    expect(document.activeElement).not.toBe(checkBtn)
+    expect(document.activeElement).not.toBe(surface)
+    expect(row.contains(document.activeElement)).toBe(false)
+  })
+})

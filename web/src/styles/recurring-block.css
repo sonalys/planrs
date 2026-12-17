@@ -142,29 +142,29 @@
   transition: opacity 140ms ease, background 120ms ease;
 }
 
-.recurring-row:focus-within,
+.recurring-row:has(:focus-visible),
 .recurring-row.is-editing-task {
   background: var(--hover);
 }
 
-.recurring-row[data-status="overdue"]:focus-within,
+.recurring-row[data-status="overdue"]:has(:focus-visible),
 .recurring-row[data-status="overdue"].is-editing-task {
   background: color-mix(in srgb, var(--bad-bg) 55%, var(--hover));
 }
 
-.recurring-row[data-status="due"]:focus-within,
+.recurring-row[data-status="due"]:has(:focus-visible),
 .recurring-row[data-status="due"].is-editing-task {
   background: color-mix(in srgb, var(--warn-bg) 82%, var(--hover));
 }
 
-.recurring-row:focus-within th.recurring-task-cell,
+.recurring-row:has(:focus-visible) th.recurring-task-cell,
 .recurring-row.is-editing-task th.recurring-task-cell {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .recurring-row[data-status="done"].is-expanded,
 .recurring-row[data-status="done"].is-editing-task,
-.recurring-row[data-status="done"]:focus-within {
+.recurring-row[data-status="done"]:has(:focus-visible) {
   opacity: 1;
 }
 
@@ -220,9 +220,9 @@
 }
 
 .recurring-check-btn.is-done {
-  border-color: var(--good);
-  background: var(--good-bg);
-  color: var(--good);
+  border-color: color-mix(in oklab, var(--good) 55%, var(--border-strong));
+  background: color-mix(in oklab, var(--good) 8%, var(--page));
+  color: color-mix(in oklab, var(--good) 55%, var(--muted));
 }
 
 @media (hover: hover) {
@@ -910,6 +910,16 @@
   .recurring-table > tbody > tr.recurring-row {
     padding: 10px 12px;
     border-block-end: 1px solid var(--border);
+  }
+
+  .recurring-row:has(:focus-visible) th.recurring-task-cell,
+  .recurring-row.is-editing-task th.recurring-task-cell {
+    box-shadow: none;
+  }
+
+  .recurring-row:has(:focus-visible),
+  .recurring-row.is-editing-task {
+    box-shadow: inset 2px 0 0 var(--accent);
   }
 
   .recurring-table > tbody > tr.recurring-row.is-expanded {

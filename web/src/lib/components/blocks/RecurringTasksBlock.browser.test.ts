@@ -323,4 +323,99 @@ describe('RecurringTasksBlock (browser)', () => {
       host.remove()
     }
   })
+
+  it('avoids a focus bar before the checkbox on narrow widths, softens checked colors, and caps the ledger to 10 most recent entries', async () => {
+    const now = Date.now()
+    const completions = Array.from({ length: 13 }, (_, index) => {
+      const count = index + 1
+      const completedAtMs = now - (13 - index) * 60_000
+      return {
+        id: newSectionId(),
+        count,
+        completedBy: count % 2 === 0 ? BOB_ID : ALICE_ID,
+        completedAt: new Date(completedAtMs).toISOString(),
+        completedAtMs,
+        conflictCount: 0,
+      }
+    })
+    const doneTask: RecurringTaskState = {
+      id: newSectionId(),
+      title: 'Feed cat',
+      schedule: { every_minutes: 10_080 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [ALICE_ID, BOB_ID],
+      rotateAfter: 1,
+      rotationSeed: 7,
+      createdAt: new Date(now - 30 * 86_400_000).toISOString(),
+      createdAtMs: now - 30 * 86_400_000,
+      completions,
+    }
+
+    const host = document.createElement('div')
+    host.style.width = '390px'
+    document.body.append(host)
+
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [doneTask],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onUndoCompletion: vi.fn(),
+        },
+      })
+
+      const row = container.querySelector('tr.recurring-row') as HTMLElement
+      const taskCell = row.querySelector(
+        'th.recurring-task-cell',
+      ) as HTMLElement
+      const checkBtn = row.querySelector(
+        '.recurring-check-btn.is-done',
+      ) as HTMLButtonElement
+      const expandBtn = row.querySelector(
+        '.recurring-expand-trigger',
+      ) as HTMLButtonElement
+
+      expect(checkBtn).not.toBeNull()
+      const rootStyles = getComputedStyle(document.documentElement)
+      const rawGood = rootStyles.getPropertyValue('--good').trim()
+      const rawGoodBg = rootStyles.getPropertyValue('--good-bg').trim()
+      const probe = document.createElement('div')
+      probe.style.color = rawGood
+      probe.style.backgroundColor = rawGoodBg
+      document.body.append(probe)
+      const resolvedRawGood = getComputedStyle(probe).color
+      const resolvedRawGoodBg = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      const checkStyles = getComputedStyle(checkBtn)
+      expect(checkStyles.borderTopColor).not.toBe(resolvedRawGood)
+      expect(checkStyles.backgroundColor).not.toBe(resolvedRawGoodBg)
+      expect(checkStyles.color).not.toBe(resolvedRawGood)
+
+      await userEvent.click(expandBtn)
+      await waitFor(() => {
+        expect(
+          container.querySelectorAll('.recurring-ledger > tbody > tr'),
+        ).toHaveLength(10)
+      })
+      expect(getComputedStyle(taskCell).boxShadow).toBe('none')
+
+      const editBtn = row.querySelector(
+        'button[aria-label="Edit Feed cat"]',
+      ) as HTMLButtonElement
+      await userEvent.click(editBtn)
+      await waitFor(() => {
+        expect(row.classList.contains('is-editing-task')).toBe(true)
+      })
+      expect(getComputedStyle(taskCell).boxShadow).toBe('none')
+      expect(getComputedStyle(row).boxShadow).not.toBe('none')
+    } finally {
+      host.remove()
+    }
+  })
 })

@@ -265,4 +265,63 @@ describe('RecurringTasksBlock', () => {
     expect(screen.getByText('Alice')).toBeTruthy()
     expect(screen.getByText('1/2')).toBeTruthy()
   })
+
+  it('keeps only the 10 most recent entries in the completion history ledger', async () => {
+    const now = Date.now()
+    const completions = Array.from({ length: 14 }, (_, index) => {
+      const count = index + 1
+      const completedAtMs = now - (14 - index) * 3_600_000
+      return {
+        id: newSectionId(),
+        count,
+        completedBy: count % 2 === 0 ? BOB_ID : ALICE_ID,
+        completedAt: new Date(completedAtMs).toISOString(),
+        completedAtMs,
+        conflictCount: 0,
+      }
+    })
+    const task = makeTask({
+      title: 'Water plants',
+      completions,
+    })
+
+    const onUndoCompletion = vi.fn()
+    render(RecurringTasksBlock, {
+      tasks: [task],
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      users: USERS,
+      writableUserIds: [ALICE_ID, BOB_ID],
+      onUndoCompletion,
+    })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Water plants' }))
+    const history = screen.getByRole('region', {
+      name: 'Completion history for Water plants',
+    })
+    const rows = [...history.querySelectorAll('.recurring-ledger > tbody > tr')]
+    expect(rows).toHaveLength(10)
+    expect(
+      rows.map((row) => row.querySelector('.recurring-ledger-num')?.textContent),
+    ).toEqual([
+      '#14',
+      '#13',
+      '#12',
+      '#11',
+      '#10',
+      '#9',
+      '#8',
+      '#7',
+      '#6',
+      '#5',
+    ])
+    expect(within(history).queryByText('#4')).toBeNull()
+    expect(within(history).queryByText('#1')).toBeNull()
+    expect(within(history).queryByRole('button', { name: /See more/i })).toBeNull()
+    expect(
+      within(history).getByRole('button', {
+        name: 'Undo completion #14 of Water plants',
+      }),
+    ).toBeTruthy()
+  })
 })
