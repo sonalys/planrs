@@ -534,6 +534,76 @@ if [[ $dockerfile_text == *"apt-get install"*"binaryen"* ]]; then
   fail=1
 fi
 
+dockerfile_stage() {
+  local stage=$1
+  awk -v s="$stage" '
+    $0 ~ ("^FROM .* AS " s "$") { inside=1; next }
+    inside && /^FROM / { exit }
+    inside { print }
+  ' "$repo_root/Dockerfile"
+}
+
+dockerfile_builder_stage=$(dockerfile_stage builder)
+dockerfile_wasm_stage=$(dockerfile_stage wasm)
+dockerfile_web_stage=$(dockerfile_stage web)
+
+dockerfile_wasm_src=$(
+  printf '%s\n' "$dockerfile_wasm_stage" |
+    grep -oE '^COPY crates/[a-z0-9-]+/src ' |
+    sed 's|^COPY crates/||; s|/src $||' | LC_ALL=C sort
+)
+dockerfile_builder_clean=$(
+  printf '%s\n' "$dockerfile_builder_stage" |
+    awk '
+      /for p in / { block=$0; next }
+      block != "" {
+        block = block " " $0
+        if (/done/) {
+          if (block ~ /--release/) {
+            sub(/.*for p in /, "", block)
+            sub(/; do.*/, "", block)
+            gsub(/\\/, " ", block)
+            print block
+          }
+          block=""
+        }
+      }
+    ' |
+    tr ' \t' '\n' | sed '/^$/d; /^planrs$/d' | LC_ALL=C sort
+)
+dockerfile_builder_src=$(
+  printf '%s\n' "$dockerfile_builder_stage" |
+    grep -oE '^COPY crates/[a-z0-9-]+/src ' |
+    sed 's|^COPY crates/||; s|/src $||' | LC_ALL=C sort
+)
+
+assert_eq "T-M1 Dockerfile wasm stage COPY src matches Makefile WASM_CRATES" "$dockerfile_wasm_src" "$makefile_wasm"
+assert_eq "T-M1 Dockerfile builder stage COPY src matches release clean crates" "$dockerfile_builder_src" "$dockerfile_builder_clean"
+if printf '%s\n' "$dockerfile_wasm_stage" | grep -qE '^COPY (crates|src|migrations|wit)[[:space:]]'; then
+  echo "FAIL [T-M1 Dockerfile wasm stage must not copy server sources or all crates]" >&2
+  fail=1
+fi
+assert_contains "T-M1 Dockerfile wasm stage normalizes /wasm timestamps" \
+  "$dockerfile_wasm_stage" "touch -d '@0' /wasm/*"
+assert_contains "T-M1 Dockerfile web stage copies /wasm from wasm stage" \
+  "$dockerfile_web_stage" "COPY --from=wasm /wasm ./src/wasm"
+if printf '%s\n' "$dockerfile_web_stage" | grep -qE '^COPY --from=builder '; then
+  echo "FAIL [T-M1 Dockerfile web stage must not copy from builder stage]" >&2
+  fail=1
+fi
+if printf '%s\n' "$dockerfile_web_stage" | grep -qE '^COPY web/[[:space:]]+\./'; then
+  echo "FAIL [T-M1 Dockerfile web stage must not blindly COPY web/ ./]" >&2
+  fail=1
+fi
+assert_contains "T-M1 Dockerfile web stage stamps deterministic PLANRS_BUILD_VERSION" \
+  "$dockerfile_web_stage" 'PLANRS_BUILD_VERSION="$version" bun run build'
+
+dockerignore_text=$(cat "$repo_root/.dockerignore")
+assert_contains "T-M1 .dockerignore excludes web/src/test" "$dockerignore_text" "web/src/test"
+assert_contains "T-M1 .dockerignore excludes web/src/stories" "$dockerignore_text" "web/src/stories"
+assert_contains "T-M1 .dockerignore excludes web/src/**/*.test.*" "$dockerignore_text" "web/src/**/*.test.*"
+assert_contains "T-M1 .dockerignore excludes crates/*/tests" "$dockerignore_text" "crates/*/tests"
+
 if ((fail)); then
   exit 1
 fi
