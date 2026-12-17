@@ -1,4 +1,18 @@
 import {
+  type AndroidNotificationOpenPayload,
+  type AndroidPushReceivedPayload,
+  consumePendingAndroidNotificationOpen,
+  dismissAndroidNotifications,
+  getAndroidPushStatus,
+  isAndroidNative,
+  listenAndroidEvent,
+  registerAndroidUnifiedPush,
+  requestAndroidNotificationPermission,
+  showAndroidNotification,
+  syncAndroidRecurringSchedule,
+  unregisterAndroidUnifiedPush,
+} from '@/lib/utils/androidBridge'
+import {
   clearPushMetaDb,
   markTagNotified,
   type PushReadFallbackMeta,
@@ -151,6 +165,7 @@ function hasPushApis(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return false
   }
+  if (isAndroidNative()) return true
   const hasPush =
     'PushManager' in window ||
     (typeof ServiceWorkerRegistration !== 'undefined' &&
@@ -486,11 +501,11 @@ async function fetchPushConfig(): Promise<PushConfigPayload | null> {
   }
 }
 
-async function sendSubscriptionToServer(
-  subscription: PushSubscription,
-): Promise<boolean> {
-  const keys = extractSubscriptionKeys(subscription)
-  if (!keys) return false
+async function sendSubscriptionKeysToServer(keys: {
+  endpoint: string
+  p256dh: string
+  auth: string
+}): Promise<boolean> {
   try {
     const response = await fetch('/api/push/subscriptions', {
       method: 'POST',
@@ -502,6 +517,14 @@ async function sendSubscriptionToServer(
   } catch {
     return false
   }
+}
+
+async function sendSubscriptionToServer(
+  subscription: PushSubscription,
+): Promise<boolean> {
+  const keys = extractSubscriptionKeys(subscription)
+  if (!keys) return false
+  return sendSubscriptionKeysToServer(keys)
 }
 
 async function removeSubscriptionFromServer(endpoint: string): Promise<void> {
@@ -561,6 +584,19 @@ export async function syncPeriodicRecurringCheck(
 }
 
 export async function refreshPushState(): Promise<void> {
+  if (isAndroidNative()) {
+    pushState.supported = true
+    pushState.iosRequiresInstall = false
+    const status = await getAndroidPushStatus()
+    if (!status) {
+      pushState.permission = 'default'
+      pushState.subscribed = false
+      return
+    }
+    pushState.permission = status.permission
+    pushState.subscribed = status.subscribed && status.permission === 'granted'
+    return
+  }
   const supported = hasPushApis()
   pushState.supported = supported
   pushState.iosRequiresInstall = !supported && isIosDevice() && !pwaState.installed
@@ -597,6 +633,30 @@ export async function syncExistingPushSubscription(): Promise<void> {
       return
     }
     await writeVapidPublicKey(config.vapid_public_key)
+    if (isAndroidNative()) {
+      if (pushState.permission !== 'granted') {
+        if (pushState.permission === 'default') {
+          maybeShowFirstOpenPushPrompt()
+        } else {
+          pushState.firstOpenPromptVisible = false
+        }
+        return
+      }
+      pushState.firstOpenPromptVisible = false
+      const status = await getAndroidPushStatus()
+      if (!status?.distributorAvailable) {
+        pushState.subscribed = false
+        return
+      }
+      try {
+        const sub = await registerAndroidUnifiedPush(config.vapid_public_key)
+        const ok = await sendSubscriptionKeysToServer(sub)
+        pushState.subscribed = ok
+      } catch {
+        pushState.subscribed = false
+      }
+      return
+    }
     if (Notification.permission !== 'granted') {
       if (Notification.permission === 'default') {
         maybeShowFirstOpenPushPrompt()
@@ -644,6 +704,40 @@ export async function enablePushNotifications(): Promise<boolean> {
   }
   pushState.busy = true
   try {
+    if (isAndroidNative()) {
+      const permission = await requestAndroidNotificationPermission()
+      pushState.permission = permission
+      if (permission !== 'granted') {
+        pushState.subscribed = false
+        pushState.error =
+          permission === 'denied'
+            ? 'Notifications are blocked in Android settings.'
+            : ''
+        return false
+      }
+      const config = await fetchPushConfig()
+      if (!config) {
+        pushState.error = 'Could not reach the server to set up notifications.'
+        return false
+      }
+      pushState.serverEnabled = config.enabled
+      cachedVapidPublicKey = config.vapid_public_key
+      if (!config.enabled || !config.vapid_public_key) {
+        pushState.error = 'Push notifications are disabled on this server.'
+        return false
+      }
+      await writeVapidPublicKey(config.vapid_public_key)
+      const sub = await registerAndroidUnifiedPush(config.vapid_public_key)
+      const saved = await sendSubscriptionKeysToServer(sub)
+      if (!saved) {
+        pushState.error = 'Failed to register this device for notifications.'
+        return false
+      }
+      pushState.subscribed = true
+      const schedule = await readRecurringSchedule()
+      await syncAndroidRecurringSchedule(schedule)
+      return true
+    }
     let permission = Notification.permission
     if (permission === 'default') {
       permission = await Notification.requestPermission()
@@ -716,6 +810,16 @@ export async function disablePushNotifications(): Promise<void> {
   pushState.error = ''
   pushState.notice = ''
   try {
+    if (isAndroidNative()) {
+      const endpoint = await unregisterAndroidUnifiedPush()
+      if (endpoint) {
+        await removeSubscriptionFromServer(endpoint)
+      }
+      await syncAndroidRecurringSchedule(null)
+      await writeVapidPublicKey(null)
+      pushState.subscribed = false
+      return
+    }
     const registration = await getActiveRegistration()
     if (registration?.pushManager?.getSubscription) {
       const sub = await registration.pushManager.getSubscription()
@@ -738,6 +842,49 @@ export async function sendTestPushNotification(): Promise<boolean> {
   pushState.error = ''
   pushState.notice = ''
   try {
+    if (isAndroidNative()) {
+      const status = await getAndroidPushStatus()
+      if (!status?.endpoint) {
+        pushState.subscribed = false
+        pushState.error =
+          'This device does not have an active push subscription yet. Enable notifications first.'
+        return false
+      }
+      const response = await fetch('/api/push/test', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: status.endpoint }),
+      })
+      if (!response.ok) {
+        const text = (await response.text().catch(() => '')).trim()
+        pushState.error =
+          text || 'Could not send a test notification from this server.'
+        return false
+      }
+      const result = (await response.json()) as {
+        delivered?: number
+        gone?: number
+        failed?: number
+        detail?: string | null
+      }
+      if ((result.delivered ?? 0) > 0) {
+        pushState.notice =
+          'Test notification sent via UnifiedPush. Check your Android notification shade.'
+        return true
+      }
+      if ((result.gone ?? 0) > 0) {
+        await unregisterAndroidUnifiedPush()
+        pushState.subscribed = false
+        pushState.error =
+          'This device subscription expired. Tap Enable to register again.'
+        return false
+      }
+      pushState.error =
+        result.detail?.trim() ||
+        'Push service rejected the test notification. Check server logs for details.'
+      return false
+    }
     const { registration, error: swError } = await resolveActiveRegistration({
       ensureRegistered: true,
       timeoutMs: 25_000,
@@ -809,15 +956,24 @@ export async function sendTestPushNotification(): Promise<boolean> {
 
 export async function cleanupPushOnSignOut(): Promise<void> {
   try {
-    const registration = await getActiveRegistration()
-    if (registration?.pushManager?.getSubscription) {
-      const sub = await registration.pushManager.getSubscription()
-      if (sub) {
-        await removeSubscriptionFromServer(sub.endpoint)
-        await sub.unsubscribe().catch(() => {})
+    if (isAndroidNative()) {
+      const endpoint = await unregisterAndroidUnifiedPush()
+      if (endpoint) {
+        await removeSubscriptionFromServer(endpoint)
       }
+      await syncAndroidRecurringSchedule(null)
+      await dismissAndroidNotifications({ all: true })
+    } else {
+      const registration = await getActiveRegistration()
+      if (registration?.pushManager?.getSubscription) {
+        const sub = await registration.pushManager.getSubscription()
+        if (sub) {
+          await removeSubscriptionFromServer(sub.endpoint)
+          await sub.unsubscribe().catch(() => {})
+        }
+      }
+      await unregisterPeriodicRecurringSync(registration)
     }
-    await unregisterPeriodicRecurringSync(registration)
   } catch {}
   inMemoryNotifiedTags.clear()
   inFlightNotifiedTags.clear()
@@ -915,6 +1071,43 @@ export async function showMobileNotification(
   input: MobileNotificationInput,
   onClickFallback?: (url: string, id: string | null, tag: string | null) => void,
 ): Promise<boolean> {
+  if (isAndroidNative()) {
+    if (pushState.permission !== 'granted') return false
+    const tag = input.tag.trim()
+    if (tag) {
+      if (inMemoryNotifiedTags.has(tag) || inFlightNotifiedTags.has(tag)) {
+        return false
+      }
+      inFlightNotifiedTags.add(tag)
+    }
+    try {
+      if (tag) {
+        const storedTags = await readNotifiedTags()
+        if (storedTags[tag]) {
+          inMemoryNotifiedTags.add(tag)
+          return false
+        }
+      }
+      const shown = await showAndroidNotification({
+        title: input.title,
+        body: input.body,
+        tag: tag || `planrs:${Date.now()}`,
+        url: input.url,
+        id: input.id ?? null,
+        kind: input.kind ?? 'automation',
+        documentId: input.documentId ?? null,
+        blockId: input.blockId ?? null,
+        createdAt: input.createdAt ?? null,
+      })
+      if (shown && tag) {
+        inMemoryNotifiedTags.add(tag)
+        await markTagNotified(tag)
+      }
+      return shown
+    } finally {
+      if (tag) inFlightNotifiedTags.delete(tag)
+    }
+  }
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
     return false
   }
@@ -1009,6 +1202,19 @@ export async function dismissDisplayedNotifications(
     kind: string | null
   }) => boolean,
 ): Promise<void> {
+  if (isAndroidNative()) {
+    if (
+      matcher({
+        id: null,
+        tag: null,
+        createdAt: null,
+        kind: null,
+      })
+    ) {
+      await dismissAndroidNotifications({ all: true })
+    }
+    return
+  }
   const registration = await getActiveRegistration()
   if (!registration || typeof registration.getNotifications !== 'function') {
     return
@@ -1054,6 +1260,35 @@ export function installServiceWorkerNotificationBridge(
   onOpenUrl: (url: string, notificationId: string | null, tag: string | null) => void,
   onPushReceived?: () => void,
 ): () => void {
+  if (isAndroidNative()) {
+    const stopOpen = listenAndroidEvent<AndroidNotificationOpenPayload>(
+      'notificationOpen',
+      (payload) => {
+        if (!payload?.url) return
+        onOpenUrl(payload.url, payload.id ?? null, payload.tag ?? null)
+      },
+    )
+    const stopPush = listenAndroidEvent<AndroidPushReceivedPayload>(
+      'pushReceived',
+      (payload) => {
+        const pushTag =
+          typeof payload?.tag === 'string' ? payload.tag.trim() : ''
+        if (pushTag) {
+          inMemoryNotifiedTags.add(pushTag)
+        }
+        onPushReceived?.()
+      },
+    )
+    void consumePendingAndroidNotificationOpen().then((pending) => {
+      if (pending?.url) {
+        onOpenUrl(pending.url, pending.id ?? null, pending.tag ?? null)
+      }
+    })
+    return () => {
+      stopOpen()
+      stopPush()
+    }
+  }
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return () => {}
   }

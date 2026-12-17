@@ -1,4 +1,5 @@
 import { api } from '@/lib/api/client'
+import { clearAndroidSessionData } from '@/lib/utils/androidBridge'
 import { releaseUnloadGuard } from '@/lib/utils/unloadGuard'
 import { graphqlMe } from '@/lib/api/graphql'
 import {
@@ -265,6 +266,7 @@ export async function discardOtherAccountChanges(): Promise<void> {
 export async function signOutKeepingDeviceData(): Promise<boolean> {
   sessionState.signOutError = ''
   await cleanupPushOnSignOut()
+  await clearAndroidSessionData(false)
   try {
     await api.logout()
   } catch {
@@ -353,6 +355,7 @@ export async function signOut(): Promise<boolean> {
     sessionState.signingOut = false
     return false
   }
+  await clearAndroidSessionData(true)
   restoreThemeStorage(savedTheme)
   markSignedOut()
   try {

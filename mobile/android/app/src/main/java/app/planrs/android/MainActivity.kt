@@ -1,0 +1,263 @@
+package app.planrs.android
+
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.getcapacitor.Bridge
+import com.getcapacitor.BridgeActivity
+import com.getcapacitor.BridgeWebViewClient
+import com.getcapacitor.CapConfig
+import app.planrs.android.push.NotificationHelper
+
+class MainActivity : BridgeActivity() {
+    private var activeServerOrigin: String? = null
+    private var needsServerSetup: Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        val origin = ServerOriginStore.getOrigin(this)
+        if (origin == null) {
+            needsServerSetup = true
+            super.onCreate(savedInstanceState)
+            launchServerSetup(null)
+            return
+        }
+        activeServerOrigin = origin
+        registerPlugin(PlanrsBridgePlugin::class.java)
+        super.onCreate(savedInstanceState)
+
+        NotificationHelper.ensureChannels(this)
+        ApkUpdateManager.cleanupOldUpdates(this)
+        configureWebView(origin)
+        configureInsets()
+        configureBackNavigation()
+        handleIncomingIntent(intent)
+    }
+
+    override fun load() {
+        if (needsServerSetup) return
+        val origin = activeServerOrigin ?: return
+        val host = Uri.parse(origin).host ?: ""
+        this.config = CapConfig.Builder(this)
+            .setServerUrl(origin)
+            .setAllowNavigation(arrayOf(host))
+            .setAndroidScheme("https")
+            .setAllowMixedContent(false)
+            .setResolveServiceWorkerRequests(true)
+            .setErrorPath("index.html")
+            .create()
+        super.load()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!needsServerSetup) {
+            ApkUpdateManager.resumePendingInstallIfPermitted(this)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    fun getPinnedServerOrigin(): String? = activeServerOrigin
+
+    fun applySystemBarAppearance(hexColor: String, isDark: Boolean) {
+        runOnUiThread {
+            val parsed = try {
+                Color.parseColor(hexColor)
+            } catch (_: Exception) {
+                return@runOnUiThread
+            }
+            @Suppress("DEPRECATION")
+            window.statusBarColor = parsed
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = parsed
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    fun launchServerSetup(prefillOrigin: String?) {
+        val setup = Intent(this, ServerSetupActivity::class.java).apply {
+            if (!prefillOrigin.isNullOrBlank()) {
+                putExtra(ServerSetupActivity.EXTRA_INITIAL_ORIGIN, prefillOrigin)
+            }
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        }
+        startActivity(setup)
+        finish()
+    }
+
+    fun reloadPinnedServer() {
+        val origin = activeServerOrigin ?: return
+        runOnUiThread {
+            bridge?.webView?.loadUrl(origin)
+        }
+    }
+
+    private fun configureWebView(origin: String) {
+        val webView = bridge?.webView ?: return
+        webView.settings.apply {
+            domStorageEnabled = true
+            javaScriptEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        webView.webViewClient = PlanrsWebViewClient(bridge, origin, this)
+    }
+
+    private fun configureInsets() {
+        val root = findViewById<android.view.View>(android.R.id.content) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
+    private fun configureBackNavigation() {
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val webView = bridge?.webView
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        )
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val data = incoming.data
+        if (data != null && "planrs".equals(data.scheme, ignoreCase = true) && "auth".equals(data.host, ignoreCase = true)) {
+            val code = data.getQueryParameter("code")
+            val ssoError = data.getQueryParameter("sso_error")
+            val returnRoute = data.getQueryParameter("return") ?: "#/"
+            PlanrsBridgePlugin.deliverOidcCallback(this, code, ssoError, returnRoute)
+            incoming.data = null
+            return
+        }
+
+        val route = incoming.getStringExtra(EXTRA_ROUTE)
+        if (!route.isNullOrBlank()) {
+            val notifId = incoming.getStringExtra(EXTRA_NOTIFICATION_ID)
+            val notifTag = incoming.getStringExtra(EXTRA_NOTIFICATION_TAG)
+            val fromNotification = incoming.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
+            if (fromNotification) {
+                NotificationHelper.markReadInBackground(
+                    context = this,
+                    id = notifId,
+                    tag = notifTag,
+                    kind = incoming.getStringExtra(EXTRA_NOTIFICATION_KIND),
+                    title = incoming.getStringExtra(EXTRA_NOTIFICATION_TITLE),
+                    body = incoming.getStringExtra(EXTRA_NOTIFICATION_BODY),
+                    documentId = incoming.getStringExtra(EXTRA_NOTIFICATION_DOC_ID),
+                    blockId = incoming.getStringExtra(EXTRA_NOTIFICATION_BLOCK_ID),
+                    createdAt = incoming.getStringExtra(EXTRA_NOTIFICATION_CREATED_AT)
+                )
+            }
+            PlanrsBridgePlugin.deliverNotificationOpen(route, notifId, notifTag)
+            incoming.removeExtra(EXTRA_ROUTE)
+        }
+    }
+
+    companion object {
+        const val EXTRA_ROUTE = "planrs_route"
+        const val EXTRA_FROM_NOTIFICATION = "planrs_from_notification"
+        const val EXTRA_NOTIFICATION_ID = "planrs_notification_id"
+        const val EXTRA_NOTIFICATION_TAG = "planrs_notification_tag"
+        const val EXTRA_NOTIFICATION_KIND = "planrs_notification_kind"
+        const val EXTRA_NOTIFICATION_TITLE = "planrs_notification_title"
+        const val EXTRA_NOTIFICATION_BODY = "planrs_notification_body"
+        const val EXTRA_NOTIFICATION_DOC_ID = "planrs_notification_doc_id"
+        const val EXTRA_NOTIFICATION_BLOCK_ID = "planrs_notification_block_id"
+        const val EXTRA_NOTIFICATION_CREATED_AT = "planrs_notification_created_at"
+    }
+}
+
+private class PlanrsWebViewClient(
+    bridge: Bridge,
+    private val pinnedOrigin: String,
+    private val activity: MainActivity
+) : BridgeWebViewClient(bridge) {
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        return handleNavigation(request.url)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+        return handleNavigation(Uri.parse(url))
+    }
+
+    override fun onReceivedError(
+        view: WebView,
+        request: WebResourceRequest,
+        error: WebResourceError
+    ) {
+        if (request.isForMainFrame) {
+            view.loadUrl("https://localhost/index.html")
+            return
+        }
+        super.onReceivedError(view, request, error)
+    }
+
+    private fun handleNavigation(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme == "https" && (ServerOriginStore.isSameOrigin(uri.toString(), pinnedOrigin) || uri.host == "localhost")) {
+            return false
+        }
+        if (scheme == "http" || scheme == "https") {
+            try {
+                CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+            } catch (_: Exception) {
+                try {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                } catch (_: Exception) {
+                }
+            }
+            return true
+        }
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: Exception) {
+        }
+        return true
+    }
+}

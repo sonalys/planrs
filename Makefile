@@ -45,7 +45,8 @@ endif
 	web-browser-test web-storybook web-cache wire wire-check \
 	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify \
 	merge-land merge-status cache-prune cache-gc \
-	preview preview-down preview-session plugins plugins-publish themes
+	preview preview-down preview-session plugins plugins-publish themes \
+	android-test android-debug android-release
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -271,5 +272,14 @@ themes: ## Validate, sign, and index the example themes into repository/index.js
 	$(THEME_TOOL) sign --theme-file themes/index/apple-glass-1.0.0.planrstheme.json --key themes/index/dev-signing-key.txt
 	$(THEME_TOOL) index-add --index repository/index.json --theme-file themes/index/apple-glass-1.0.0.planrstheme.json \
 		--url ../themes/index/apple-glass-1.0.0.planrstheme.json --name "planrs" --description "Official planrs repository of plugins and themes."
+
+android-test: ## Run Android unit tests
+	bash scripts/android-build.sh test
+
+android-debug: ## Build debug Android APK and publish to mobile/dist for the server
+	bash scripts/android-build.sh debug
+
+android-release: ## Build release Android APK and publish to mobile/dist for the server
+	bash scripts/android-build.sh release
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

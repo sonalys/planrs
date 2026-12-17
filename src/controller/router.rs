@@ -1,3 +1,4 @@
+use super::android::{android_apk, android_release};
 pub use super::automations::AutomationScheduler;
 use super::automations::spawn_scheduler;
 use super::awareness::AwarenessOwners;
@@ -6,7 +7,7 @@ use super::events::{AccessEvent, AwarenessEvent, PublishedUpdate};
 use super::graphql::execute_graphql_http;
 use super::hub::Topics;
 use super::invitations::{accept_invitation, get_invitation};
-use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
+use super::oidc::{oidc_callback, oidc_exchange, oidc_login, sign_in_methods};
 use super::push::{
     mark_push_notification_read, push_config, send_test_push, subscribe_push, unsubscribe_push,
     verify_due_recurring,
@@ -58,6 +59,10 @@ pub fn router(dependencies: Dependencies) -> Router {
 }
 fn default_web_dir() -> PathBuf {
     std::env::var_os("PLANRS_WEB_DIR").map_or_else(|| PathBuf::from("web/dist"), PathBuf::from)
+}
+fn default_android_dir() -> PathBuf {
+    std::env::var_os("PLANRS_ANDROID_DIR")
+        .map_or_else(|| PathBuf::from("mobile/dist"), PathBuf::from)
 }
 pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> Router {
     serve_web_dir(Arc::new(AppState::new(dependencies)), web_dir)
@@ -139,6 +144,9 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/auth/methods", get(sign_in_methods))
         .route("/auth/oidc/login", get(oidc_login))
         .route("/auth/oidc/callback", get(oidc_callback))
+        .route("/auth/oidc/exchange", post(oidc_exchange))
+        .route("/android/release", get(android_release))
+        .route("/android/apk", get(android_apk))
         .route("/invitations/code/{code}", get(get_invitation))
         .route("/invitations/code/{code}/accept", post(accept_invitation))
         .route("/blobs", post(upload_blob))
@@ -256,6 +264,8 @@ pub(crate) struct AppState {
     pub(super) automation_runs: super::automations::AutomationRunCoordinator,
     pub(crate) cursor_key: planrs_plugins::SecretKey,
     pub(crate) web_push: Arc<crate::services::web_push::WebPushRuntime>,
+    pub(crate) mobile_oidc_codes: super::oidc::MobileOidcCodes,
+    pub(crate) android_dir: PathBuf,
 }
 
 impl AppState {
@@ -283,6 +293,16 @@ impl AppState {
             automation_runs: super::automations::AutomationRunCoordinator::default(),
             cursor_key: planrs_plugins::SecretKey::generate(),
             web_push,
+            mobile_oidc_codes: super::oidc::MobileOidcCodes::default(),
+            android_dir: default_android_dir(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_android_dir(dependencies: Dependencies, android_dir: PathBuf) -> Self {
+        Self {
+            android_dir,
+            ..Self::new(dependencies)
         }
     }
 

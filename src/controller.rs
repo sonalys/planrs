@@ -1,4 +1,6 @@
 pub(crate) mod access;
+mod android;
+mod apk_inject;
 mod automations;
 mod awareness;
 pub mod blobs;
@@ -24,6 +26,8 @@ mod ws_messages;
 mod ws_protocol;
 mod ws_session;
 
+#[cfg(test)]
+mod android_tests;
 #[cfg(test)]
 mod automations_tests;
 #[cfg(test)]

@@ -1857,3 +1857,186 @@ async fn with_password_sign_in_disabled_no_invitation_is_created() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn android_oidc_handoff_exchanges_pkce_bound_code_for_session_cookie() {
+    let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
+    harness.finish_setup().await;
+
+    let verifier = "planrs-android-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let login_uri = format!(
+        "/api/auth/oidc/login?client=android&challenge={challenge}&return={}",
+        url_encode("#/page/welcome")
+    );
+    let response = harness.get(&login_uri, None).await;
+    let outcome = Outcome::from_response(&response);
+    assert_eq!(outcome.status, StatusCode::SEE_OTHER);
+    let started = Started {
+        authorize: Url::parse(&outcome.location).unwrap(),
+        pending_cookie: outcome.cookie("planrs_oidc").expect("pending cookie"),
+    };
+
+    let idp_code = harness.approve(&started, person("ada-mobile", "ada"), |_| {});
+    let callback_outcome = harness
+        .callback(
+            &format!("code={idp_code}&state={}", started.param("state")),
+            Some(&started.pending_cookie),
+        )
+        .await;
+    assert_eq!(callback_outcome.status, StatusCode::SEE_OTHER);
+    assert!(callback_outcome.cookie("session").is_none());
+    assert!(
+        callback_outcome
+            .location
+            .starts_with("planrs://auth/callback?"),
+        "unexpected redirect: {}",
+        callback_outcome.location
+    );
+
+    let redirect_url = Url::parse(&callback_outcome.location).unwrap();
+    let params: HashMap<_, _> = redirect_url.query_pairs().into_owned().collect();
+    let mobile_code = params.get("code").expect("mobile code").clone();
+    assert_eq!(
+        params.get("return").map(String::as_str),
+        Some("#/page/welcome")
+    );
+
+    let bad_verifier = harness
+        .post_json(
+            "/api/auth/oidc/exchange",
+            &json!({
+                "code": mobile_code,
+                "verifier": "wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz-0123456",
+            }),
+            None,
+        )
+        .await;
+    assert_eq!(bad_verifier.status(), StatusCode::UNAUTHORIZED);
+
+    let replayed = harness
+        .post_json(
+            "/api/auth/oidc/exchange",
+            &json!({
+                "code": mobile_code,
+                "verifier": verifier,
+            }),
+            None,
+        )
+        .await;
+    assert_eq!(replayed.status(), StatusCode::UNAUTHORIZED);
+
+    let response2 = harness.get(&login_uri, None).await;
+    let outcome2 = Outcome::from_response(&response2);
+    let started2 = Started {
+        authorize: Url::parse(&outcome2.location).unwrap(),
+        pending_cookie: outcome2.cookie("planrs_oidc").expect("pending cookie"),
+    };
+    let idp_code2 = harness.approve(&started2, person("ada-mobile", "ada"), |_| {});
+    let cb2 = harness
+        .callback(
+            &format!("code={idp_code2}&state={}", started2.param("state")),
+            Some(&started2.pending_cookie),
+        )
+        .await;
+    let redirect2 = Url::parse(&cb2.location).unwrap();
+    let code2 = redirect2
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("second mobile code");
+
+    let exchanged = harness
+        .post_json(
+            "/api/auth/oidc/exchange",
+            &json!({
+                "code": code2,
+                "verifier": verifier,
+            }),
+            None,
+        )
+        .await;
+    assert_eq!(exchanged.status(), StatusCode::NO_CONTENT);
+    let exchanged_outcome = Outcome::from_response(&exchanged);
+    let session = exchanged_outcome
+        .cookie("session")
+        .expect("session cookie after exchange");
+    let me = harness.me(&session).await;
+    assert_eq!(me["username"], "ada");
+
+    let second_exchange = harness
+        .post_json(
+            "/api/auth/oidc/exchange",
+            &json!({
+                "code": code2,
+                "verifier": verifier,
+            }),
+            None,
+        )
+        .await;
+    assert_eq!(second_exchange.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn android_oidc_rejects_missing_challenge_and_expired_code() {
+    let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
+    harness.finish_setup().await;
+
+    let missing = harness
+        .get("/api/auth/oidc/login?client=android", None)
+        .await;
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+
+    let verifier = "planrs-android-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let login_uri = format!("/api/auth/oidc/login?client=android&challenge={challenge}");
+    let response = harness.get(&login_uri, None).await;
+    let outcome = Outcome::from_response(&response);
+    let started = Started {
+        authorize: Url::parse(&outcome.location).unwrap(),
+        pending_cookie: outcome.cookie("planrs_oidc").expect("pending cookie"),
+    };
+
+    let denied = harness
+        .callback(
+            &format!("error=access_denied&state={}", started.param("state")),
+            Some(&started.pending_cookie),
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::SEE_OTHER);
+    assert!(
+        denied
+            .location
+            .starts_with("planrs://auth/callback?sso_error=cancelled")
+    );
+
+    let response2 = harness.get(&login_uri, None).await;
+    let outcome2 = Outcome::from_response(&response2);
+    let started2 = Started {
+        authorize: Url::parse(&outcome2.location).unwrap(),
+        pending_cookie: outcome2.cookie("planrs_oidc").expect("pending cookie"),
+    };
+    let idp_code = harness.approve(&started2, person("ada-exp", "adaexp"), |_| {});
+    let cb = harness
+        .callback(
+            &format!("code={idp_code}&state={}", started2.param("state")),
+            Some(&started2.pending_cookie),
+        )
+        .await;
+    let redirect = Url::parse(&cb.location).unwrap();
+    let code = redirect
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("mobile code");
+
+    harness.state.mobile_oidc_codes.expire_all_for_test();
+    let expired = harness
+        .post_json(
+            "/api/auth/oidc/exchange",
+            &json!({ "code": code, "verifier": verifier }),
+            None,
+        )
+        .await;
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+}

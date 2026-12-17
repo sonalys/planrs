@@ -20,6 +20,11 @@
     updateAvailable?: boolean;
     onUpdate?: () => void;
     onDismissUpdate?: () => void;
+    androidUpdateAvailable?: boolean;
+    androidUpdateMessage?: string;
+    androidUpdateActionLabel?: string;
+    onAndroidUpdate?: () => void;
+    onDismissAndroidUpdate?: () => void;
     notificationPromptAvailable?: boolean;
     onEnableNotifications?: () => void;
     onDismissNotificationPrompt?: () => void;
@@ -30,6 +35,11 @@
     updateAvailable = false,
     onUpdate,
     onDismissUpdate,
+    androidUpdateAvailable = false,
+    androidUpdateMessage = "",
+    androidUpdateActionLabel = "Update",
+    onAndroidUpdate,
+    onDismissAndroidUpdate,
     notificationPromptAvailable = false,
     onEnableNotifications,
     onDismissNotificationPrompt,
@@ -93,6 +103,24 @@
               ? { label: "Update", onclick: onUpdate }
               : undefined,
             dismiss: () => onDismissUpdate?.(),
+          },
+        ]
+      : []),
+    ...(androidUpdateAvailable
+      ? [
+          {
+            key: "android-apk-update",
+            message: androidUpdateMessage || UPDATE_NOTICE_MESSAGE,
+            tone: "info" as const,
+            icon: "download" as const,
+            toneLabel: "Android update",
+            count: 1,
+            leaving: false,
+            timed: false,
+            action: onAndroidUpdate
+              ? { label: androidUpdateActionLabel, onclick: onAndroidUpdate }
+              : undefined,
+            dismiss: () => onDismissAndroidUpdate?.(),
           },
         ]
       : []),

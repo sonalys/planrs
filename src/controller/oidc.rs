@@ -4,7 +4,8 @@ use super::session::{issue_session_cookie, session_cookie_secure};
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
-        GroupSummary, RepositoryError, SubjectId, User, UserProfile, UserSummary, normalize_groups,
+        GroupSummary, RepositoryError, SubjectId, User, UserId, UserProfile, UserSummary,
+        normalize_groups,
     },
     services::{
         oidc::{self, OidcConfig, OidcProvider, VerifiedIdentity},
@@ -22,12 +23,131 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use std::sync::Arc;
+use rand::distr::{Alphanumeric, SampleString};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 const PENDING_COOKIE: &str = "planrs_oidc";
 const PENDING_PATH: &str = "/api/auth/oidc";
 const PENDING_LIFETIME_SECONDS: i64 = 10 * 60;
 const MAX_RETURN_ROUTE_BYTES: usize = 2048;
 const MAX_PENDING_COOKIE_BYTES: usize = 3584;
+const ANDROID_CLIENT: &str = "android";
+const ANDROID_CALLBACK_BASE: &str = "planrs://auth/callback";
+const MOBILE_CODE_TTL_SECONDS: i64 = 60;
+const MAX_PENDING_MOBILE_CODES: usize = 1024;
+
+#[derive(Default)]
+pub(crate) struct MobileOidcCodes {
+    entries: Mutex<HashMap<String, PendingMobileExchange>>,
+}
+
+struct PendingMobileExchange {
+    user_id: UserId,
+    challenge: String,
+    expires_at: i64,
+}
+
+impl MobileOidcCodes {
+    pub(super) fn issue(&self, user_id: UserId, challenge: String) -> String {
+        let now = chrono::Utc::now().timestamp();
+        let code = Alphanumeric.sample_string(&mut rand::rng(), 48);
+        let code_hash = crate::auth::sha256_hex(code.as_bytes());
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, entry| entry.expires_at > now);
+        if entries.len() >= MAX_PENDING_MOBILE_CODES
+            && let Some(oldest_key) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone())
+        {
+            entries.remove(&oldest_key);
+        }
+        entries.insert(
+            code_hash,
+            PendingMobileExchange {
+                user_id,
+                challenge,
+                expires_at: now + MOBILE_CODE_TTL_SECONDS,
+            },
+        );
+        code
+    }
+
+    pub(super) fn redeem(&self, code: &str, verifier: &str) -> Option<UserId> {
+        if code.len() < 32 || code.len() > 128 || !valid_pkce_token(verifier) {
+            return None;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let code_hash = crate::auth::sha256_hex(code.as_bytes());
+        let entry = {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            entries.retain(|_, item| item.expires_at > now);
+            entries.remove(&code_hash)?
+        };
+        if entry.expires_at <= now {
+            return None;
+        }
+        let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        if !constant_time_eq(expected.as_bytes(), entry.challenge.as_bytes()) {
+            return None;
+        }
+        Some(entry.user_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_all_for_test(&self) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        for entry in entries.values_mut() {
+            entry.expires_at = 0;
+        }
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn valid_pkce_token(raw: &str) -> bool {
+    (43..=128).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
+}
+
+fn valid_pkce_challenge(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if (43..=128).contains(&trimmed.len())
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn encode_query_component(raw: &str) -> String {
+    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
+fn android_callback_url(param_name: &str, param_value: &str, return_route: &str) -> String {
+    format!(
+        "{ANDROID_CALLBACK_BASE}?{param_name}={}&return={}",
+        encode_query_component(param_value),
+        encode_query_component(return_route)
+    )
+}
 
 #[derive(serde::Serialize)]
 struct SignInMethods {
@@ -67,6 +187,8 @@ struct PendingSignIn {
     #[serde(rename = "return")]
     return_route: String,
     created: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    android_challenge: Option<String>,
 }
 
 impl PendingSignIn {
@@ -168,11 +290,7 @@ impl Refusal {
             Self::Server => "server",
         }
     }
-    fn into_response(self, return_route: &str) -> Response {
-        self.respond(return_route, true)
-    }
-
-    fn respond(self, return_route: &str, clear_pending: bool) -> Response {
+    fn respond(self, return_route: &str, clear_pending: bool, android_client: bool) -> Response {
         tracing::warn!(
             target: "audit",
             event = "auth.login_failed",
@@ -181,7 +299,12 @@ impl Refusal {
             "Single sign-on failed"
         );
         let clear = clear_pending.then(|| pending_cookie("", 0));
-        see_other(&format!("/?sso_error={}{return_route}", self.code()), clear)
+        let location = if android_client {
+            android_callback_url("sso_error", self.code(), return_route)
+        } else {
+            format!("/?sso_error={}{return_route}", self.code())
+        };
+        see_other(&location, clear)
     }
 }
 fn server_error(context: &'static str) -> impl FnOnce(RepositoryError) -> Refusal {
@@ -208,6 +331,10 @@ async fn setup_complete(state: &AppState, config: &OidcConfig) -> Result<bool, R
 pub(super) struct LoginQuery {
     #[serde(rename = "return")]
     return_route: Option<String>,
+    #[serde(default)]
+    client: Option<String>,
+    #[serde(default)]
+    challenge: Option<String>,
 }
 #[tracing::instrument(name = "http.oidc_login", skip_all)]
 pub(super) async fn oidc_login(
@@ -217,9 +344,27 @@ pub(super) async fn oidc_login(
     let Some(provider) = state.dependencies.oidc.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let android_challenge = match query
+        .client
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(ANDROID_CLIENT) => {
+            let Some(challenge) = valid_pkce_challenge(query.challenge.as_deref()) else {
+                return (StatusCode::BAD_REQUEST, "Invalid OIDC PKCE challenge").into_response();
+            };
+            Some(challenge)
+        }
+        Some(_) => {
+            return (StatusCode::BAD_REQUEST, "Unsupported OIDC client").into_response();
+        }
+    };
+    let is_android = android_challenge.is_some();
     let return_route = return_route(query.return_route.as_deref());
     if let Err(refusal) = setup_complete(&state, provider.config()).await {
-        return refusal.into_response(&return_route);
+        return refusal.respond(&return_route, true, is_android);
     }
     match provider.start().await {
         Ok(start) => {
@@ -229,6 +374,7 @@ pub(super) async fn oidc_login(
                 verifier: start.pkce_verifier,
                 return_route,
                 created: chrono::Utc::now().timestamp(),
+                android_challenge,
             };
             let mut cookie = pending.cookie();
             if cookie.len() > MAX_PENDING_COOKIE_BYTES {
@@ -242,7 +388,7 @@ pub(super) async fn oidc_login(
                 error = &error as &dyn std::error::Error,
                 "Failed to start single sign-on"
             );
-            Refusal::Provider.into_response(&return_route)
+            Refusal::Provider.respond(&return_route, true, is_android)
         }
     }
 }
@@ -268,11 +414,31 @@ pub(super) async fn oidc_callback(
             .as_ref()
             .map(|pending| pending.return_route.as_str()),
     );
+    let android_challenge = pending
+        .as_ref()
+        .and_then(|pending| pending.android_challenge.clone());
     let ours = pending
         .as_ref()
         .is_some_and(|pending| query.state.as_deref() == Some(pending.state.as_str()));
     match sign_in(&state, &provider, pending, query).await {
-        Ok((user, session)) => {
+        Ok(user) => {
+            if let Some(challenge) = android_challenge {
+                let mobile_code = state.mobile_oidc_codes.issue(user.id, challenge);
+                return see_other(
+                    &android_callback_url("code", &mobile_code, &return_route),
+                    [pending_cookie("", 0)],
+                );
+            }
+            let session = match issue_session_cookie(&state, &user).await {
+                Ok(session) => session,
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to open a single sign-on session"
+                    );
+                    return Refusal::Server.respond(&return_route, true, false);
+                }
+            };
             tracing::info!(
                 target: "session",
                 event = "session.opened",
@@ -295,15 +461,86 @@ pub(super) async fn oidc_callback(
                 [pending_cookie("", 0), session],
             )
         }
-        Err(refusal) => refusal.respond(&return_route, ours),
+        Err(refusal) => refusal.respond(&return_route, ours, android_challenge.is_some()),
     }
 }
+
+#[derive(serde::Deserialize)]
+pub(super) struct MobileExchangeRequest {
+    code: String,
+    verifier: String,
+}
+
+#[tracing::instrument(name = "http.oidc_exchange", skip_all)]
+pub(super) async fn oidc_exchange(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<MobileExchangeRequest>,
+) -> Response {
+    if state.dependencies.oidc.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(user_id) = state
+        .mobile_oidc_codes
+        .redeem(payload.code.trim(), payload.verifier.trim())
+    else {
+        return (StatusCode::UNAUTHORIZED, "Invalid or expired sign-in code").into_response();
+    };
+    let user = match state
+        .dependencies
+        .user_repository
+        .get_user_by_id(user_id)
+        .await
+    {
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            return (StatusCode::UNAUTHORIZED, "Account is no longer available").into_response();
+        }
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to load user for mobile OIDC exchange"
+            );
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let session = match issue_session_cookie(&state, &user).await {
+        Ok(session) => session,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to open a mobile single sign-on session"
+            );
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    tracing::info!(
+        target: "session",
+        event = "session.opened",
+        kind = "auth",
+        method = "oidc",
+        actor_id = %user.id,
+        username = %user.username,
+        "Auth session opened"
+    );
+    tracing::info!(
+        target: "audit",
+        event = "auth.login_succeeded",
+        method = "oidc",
+        actor_id = %user.id,
+        username = %user.username,
+        "Login succeeded"
+    );
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(SET_COOKIE, session);
+    response
+}
+
 async fn sign_in(
     state: &AppState,
     provider: &OidcProvider,
     pending: Option<PendingSignIn>,
     query: CallbackQuery,
-) -> Result<(User, HeaderValue), Refusal> {
+) -> Result<User, Refusal> {
     let pending = pending
         .filter(PendingSignIn::is_fresh)
         .ok_or(Refusal::Expired)?;
@@ -371,14 +608,7 @@ async fn sign_in(
         }
     }
 
-    let session = issue_session_cookie(state, &user).await.map_err(|error| {
-        tracing::error!(
-            error = &error as &dyn std::error::Error,
-            "Failed to open a single sign-on session"
-        );
-        Refusal::Server
-    })?;
-    Ok((user, session))
+    Ok(user)
 }
 fn chosen_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> Vec<String> {
     let mut groups = if config.group_sync {
@@ -708,6 +938,7 @@ mod tests {
             verifier: "v".into(),
             return_route: "#/page/1".into(),
             created: chrono::Utc::now().timestamp(),
+            android_challenge: None,
         };
         let cookie = pending.cookie();
         let cookie = cookie.to_str().unwrap();
