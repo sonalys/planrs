@@ -64,7 +64,7 @@ define docker_build_image
 		args+=($(1)); \
 	fi; \
 	tmp_dir=""; \
-	cleanup() { [[ -n "$$tmp_dir" ]] && rm -rf -- "$$tmp_dir"; }; \
+	cleanup() { if [[ -n "$$tmp_dir" ]]; then rm -rf -- "$$tmp_dir"; fi; }; \
 	trap cleanup EXIT; \
 	ks_path="$${PLANRS_ANDROID_KEYSTORE:-}"; \
 	if [[ -z "$$ks_path" && -n "$${PLANRS_ANDROID_KEYSTORE_B64:-}" ]]; then \
