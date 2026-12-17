@@ -458,7 +458,7 @@ function resolveColorValue(
     s.endsWith(')')
   ) {
     const parts = splitTopLevelCommas(s.slice(11, -1))
-    if (!parts || parts.length !== 2) return null
+    if (parts?.length !== 2) return null
     return resolveColorValue(
       scheme === 'dark' ? parts[1] : parts[0],
       tokens,
@@ -470,7 +470,7 @@ function resolveColorValue(
   }
   if (s.toLowerCase().startsWith('color-mix(') && s.endsWith(')')) {
     const parts = splitTopLevelCommas(s.slice(10, -1))
-    if (!parts || parts.length !== 3) return null
+    if (parts?.length !== 3) return null
     const space = parts[0].trim().toLowerCase().split(/\s+/)
     if (space.length < 2 || space[0] !== 'in') return null
     const comp1 = parseMixComponent(parts[1])

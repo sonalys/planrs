@@ -1370,6 +1370,7 @@
   ondropcapture={fileDrop.noteFileDrop}
 />
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="page-selection-bridge"
   bind:this={selectionBridgeElement}

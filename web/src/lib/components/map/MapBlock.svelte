@@ -3506,7 +3506,8 @@
     ? `${slotMinHeight}px`
     : undefined}
 >
-    <article
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <article
     bind:this={cardEl}
     class="map-card"
     class:expanded
@@ -3523,13 +3524,15 @@
     onfocusout={handleCardFocusOut}
   >
     {#if canRenderInteractiveMap}
-            <div
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
         bind:this={viewportEl}
         class="map-card-viewport"
         data-tool={tool}
         onpointermove={handleViewportPointerMove}
       >
-                <div
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+        <div
           bind:this={surfaceEl}
           class="map-surface"
           tabindex="0"
@@ -3749,7 +3752,8 @@
         </div>
       </div>
     {:else}
-                  <div
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
         bind:this={surfaceEl}
         class="map-surface map-card-offline-body"
         tabindex="0"

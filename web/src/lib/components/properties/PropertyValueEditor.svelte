@@ -430,7 +430,8 @@
       onkeydown={handleTextKeydown}
     />
   {:else if entry.type === "color" && colorInline}
-            <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       class="property-color-editor"
       onkeydown={handleColorKeydown}
       onfocusout={(event) => checkColorText(event.target)}

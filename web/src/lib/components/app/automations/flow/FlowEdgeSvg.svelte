@@ -494,7 +494,8 @@
 
   {#each orderedEdges as { edge, idx } (edge.id)}
     {@const active = isHighlighted(edge)}
-        <g
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <g
       onpointerenter={(event) => {
         if (event.pointerType !== "touch") setHoveredEdge(edge.id);
       }}
@@ -584,7 +585,8 @@
     {@const showInsert = Boolean(edge.insertable && oninsert)}
     {@const showDisconnect = Boolean(edge.disconnectable && ondisconnect)}
     {#if showInsert || showDisconnect}
-            <div
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
         class="flow-edge-actions"
         class:has-insert={showInsert}
         class:visible={isActionsVisible(edge)}

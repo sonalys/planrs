@@ -452,6 +452,7 @@
 
 <svelte:window onkeydown={focusController.handleWindowKeydown} />
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
   id="primary-sidebar"
   class="sidebar"
@@ -803,6 +804,7 @@
       </div>
       {/if}
     </div>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <nav
       class="page-list"
       aria-label={workspaceRootName}

@@ -415,7 +415,7 @@ describe('blobPicker selecting existing uploads and uploading new files', () => 
     queryUploadedBlobs.mockResolvedValueOnce({
       page: {
         items: [blobItem(first, 'One.png', 'image/png')],
-        next_cursor: '2026-06-01T10:00:00Z|' + first,
+        next_cursor: `2026-06-01T10:00:00Z|${first}`,
       },
       fromServer: true,
     })

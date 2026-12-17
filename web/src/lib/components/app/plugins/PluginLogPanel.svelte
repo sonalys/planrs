@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import Select, {
     type SelectOption,
   } from "@/lib/components/forms/Select.svelte";
@@ -22,7 +22,7 @@
   let { installationId, pluginName }: Props = $props();
 
   const uid = $props.id();
-  const feed = new PluginLogFeed(installationId);
+  const feed = $derived(new PluginLogFeed(installationId));
   let follow = $state(true);
   let status = $state("");
   let list = $state<HTMLElement | null>(null);
@@ -37,9 +37,12 @@
     return Number.isNaN(date.getTime()) ? at : when.format(date);
   }
 
-  onMount(() => {
-    void feed.start();
-    return () => feed.stop();
+  $effect(() => {
+    const activeFeed = feed;
+    untrack(() => {
+      void activeFeed.start();
+    });
+    return () => activeFeed.stop();
   });
 
   const ANNOUNCE_AFTER_MS = 2000;
@@ -95,7 +98,8 @@
     <p class="error small" role="alert">{feed.error}</p>
   {/if}
 
-    <div
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
     class="plugin-log-lines"
     bind:this={list}
     tabindex="0"

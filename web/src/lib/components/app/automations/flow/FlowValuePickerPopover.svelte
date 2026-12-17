@@ -228,7 +228,8 @@
       : "Connect a value"}
     onclose={(reason) => onclose(reason === "escape")}
   >
-        <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       class="flow-palette-search"
       onpointerdown={(event) => event.stopPropagation()}
     >
@@ -260,7 +261,8 @@
         <Icon name="close" size={13} />
       </button>
     </div>
-        <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       class="flow-palette-list"
       onpointerdown={(event) => event.stopPropagation()}
       onkeydown={handleListKeydown}

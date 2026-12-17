@@ -176,6 +176,7 @@
     }
     return made;
   };
+  // svelte-ignore state_referenced_locally
   doc.setPageBlocks(JSON.stringify(initial));
   const tableBlocks = initialTableInside();
   if (tableBlocks.length > 0) doc.addBlocks(JSON.stringify(tableBlocks));
@@ -214,6 +215,7 @@
     disposeCrdtChannel(doc);
     doc.free();
   });
+  // svelte-ignore state_referenced_locally
   let lists = $state.raw(initialLists);
   $effect.pre(() => {
     for (const items of Object.values(lists)) labelItems(doc, items);

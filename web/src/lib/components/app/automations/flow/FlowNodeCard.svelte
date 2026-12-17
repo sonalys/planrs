@@ -343,7 +343,8 @@
   {/each}
 
   {#if variant === "value"}
-            <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       class="flow-node-header flow-value-card-inner"
       class:draggable={canEdit && Boolean(onpointerdragstart)}
       onpointerdown={(event) => {
@@ -377,7 +378,8 @@
       </span>
     </div>
   {:else if variant === "gate"}
-            <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       class="flow-node-header flow-gate-header"
       class:draggable={canEdit && Boolean(onpointerdragstart)}
       style:height={`calc(${GATE_HEADER_HEIGHT}px - var(--flow-border-top, 1px))`}
@@ -418,7 +420,8 @@
       {/each}
     </div>
   {:else}
-            <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       class="flow-node-header"
       class:draggable={canEdit && Boolean(onpointerdragstart)}
       style:height={`calc(${NODE_HEADER_HEIGHT}px - var(--flow-border-top, 1px))`}

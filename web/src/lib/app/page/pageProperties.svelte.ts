@@ -118,7 +118,7 @@ class PagePropertiesState {
   pageSchemaByName = $derived.by(() => {
     const selected = documentsState.selectedDocument
     const props = selected?.properties
-    if (!props || props.content_type !== 'page') {
+    if (props?.content_type !== 'page') {
       return customSchemaByNameForFolder(null)
     }
     if (typeof props.parent === 'string' && props.parent.trim() !== '') {

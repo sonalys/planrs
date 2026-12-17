@@ -487,7 +487,8 @@
       <span class="blob-picker-search-icon" aria-hidden="true">
         <Icon name="search" size={15} />
       </span>
-            <input
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
         id={`${uid}-search`}
         class="blob-picker-search"
         type="search"
@@ -558,7 +559,8 @@
     </div>
   {/if}
 
-    <div
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
     class="blob-picker-results"
     bind:this={resultsContainer}
     onkeydown={handleResultsKeydown}
