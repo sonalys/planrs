@@ -211,6 +211,8 @@
 
 .app-shell.booting-shell .main {
   background: var(--shell-bg);
+  padding-top: 0;
+  overflow-y: hidden;
 }
 
 .toc-toggle-slot {
@@ -272,10 +274,15 @@
   transition: background 120ms ease;
 }
 
-.sidebar-resizer:hover::after,
 .sidebar-resizer:focus-visible::after,
 .app-shell.sidebar-resizing .sidebar-resizer::after {
   background: var(--accent);
+}
+
+@media (hover: hover) {
+  .sidebar-resizer:hover::after {
+    background: var(--accent);
+  }
 }
 
 .sidebar-resizer:focus-visible {
@@ -384,9 +391,14 @@
   border-bottom: 1px solid var(--border);
 }
 
-.sidebar-workspace-header:hover,
 .sidebar-workspace-header:focus-within {
   background: var(--hover);
+}
+
+@media (hover: hover) {
+  .sidebar-workspace-header:hover {
+    background: var(--hover);
+  }
 }
 
 .sidebar-workspace-header .folder-edit-row {
@@ -418,14 +430,18 @@
   white-space: nowrap;
 }
 
-.sidebar-workspace-trigger:hover {
-  background: transparent;
-  color: var(--text);
-  filter: none;
+@media (hover: hover) {
+  .sidebar-workspace-trigger:hover {
+    background: transparent;
+    color: var(--text);
+    filter: none;
+  }
 }
 
-.sidebar-workspace-trigger:hover .sidebar-section-label {
-  color: var(--text);
+@media (hover: hover) {
+  .sidebar-workspace-trigger:hover .sidebar-section-label {
+    color: var(--text);
+  }
 }
 
 .sidebar-workspace-trigger:focus-visible {
@@ -488,9 +504,11 @@
   cursor: pointer;
 }
 
-.sidebar-favorites-toggle:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .sidebar-favorites-toggle:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .sidebar-favorites-toggle:focus-visible {
@@ -643,9 +661,11 @@
   cursor: pointer;
 }
 
-.sidebar-icon-action:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .sidebar-icon-action:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .sidebar-icon-action.active {
@@ -753,9 +773,11 @@
   cursor: pointer;
 }
 
-.page-list-item:hover {
-  background: transparent;
-  filter: none;
+@media (hover: hover) {
+  .page-list-item:hover {
+    background: transparent;
+    filter: none;
+  }
 }
 
 .page-list-item:focus-visible {
@@ -821,10 +843,12 @@
   cursor: pointer;
 }
 
-.folder-toggle:hover {
-  background: var(--hover);
-  color: var(--text);
-  filter: none;
+@media (hover: hover) {
+  .folder-toggle:hover {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
 }
 
 .folder-toggle:focus-visible {
@@ -862,12 +886,17 @@
   touch-action: manipulation;
 }
 
-.page-list-menu:hover,
-.page-list-menu:active:not(:disabled),
 .page-list-menu:focus-visible,
 .page-list-menu[data-floating-anchor-open] {
   background: var(--hover);
   color: var(--text);
+}
+
+@media (hover: hover) {
+  .page-list-menu:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .page-list-menu[data-floating-anchor-open] {
@@ -905,20 +934,25 @@
     var(--tree-backdrop, none);
 }
 
-.page-row:hover,
 .page-row:focus-within,
 .page-row:has(.page-list-menu[data-floating-anchor-open]),
-.folder-row:hover,
 .folder-row:focus-within,
 .folder-row:has(.page-list-menu[data-floating-anchor-open]),
-.favorite-row:hover,
 .favorite-row:focus-within,
 .favorite-row:has(.page-list-menu[data-floating-anchor-open]),
-.favorite-sub-row:hover,
 .favorite-sub-row:focus-within,
-.sidebar-show-more-row:hover,
 .sidebar-show-more-row:focus-within {
   --row-hover: var(--hover);
+}
+
+@media (hover: hover) {
+  .page-row:hover,
+  .folder-row:hover,
+  .favorite-row:hover,
+  .favorite-sub-row:hover,
+  .sidebar-show-more-row:hover {
+    --row-hover: var(--hover);
+  }
 }
 
 .page-row.checked:not(.selected),
@@ -1003,14 +1037,18 @@
   cursor: pointer;
 }
 
-.tree-action:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .tree-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
-.tree-action.danger:hover {
-  background: var(--hover);
-  color: var(--bad);
+@media (hover: hover) {
+  .tree-action.danger:hover {
+    background: var(--hover);
+    color: var(--bad);
+  }
 }
 
 .tree-action.confirm {
@@ -1110,10 +1148,16 @@
   cursor: pointer;
 }
 
-.more-pages:hover:not(:disabled),
 .more-pages:focus-visible {
   background: transparent;
   color: var(--text);
+}
+
+@media (hover: hover) {
+  .more-pages:hover:not(:disabled) {
+    background: transparent;
+    color: var(--text);
+  }
 }
 
 .more-pages-label {
@@ -1157,15 +1201,25 @@
   transition: background 120ms ease;
 }
 
-.trash-toggle:hover,
 .trash-toggle:focus-visible {
   background: var(--hover);
 }
 
-.trash-toggle:hover .trash-toggle-label,
+@media (hover: hover) {
+  .trash-toggle:hover {
+    background: var(--hover);
+  }
+}
+
 .trash-toggle:focus-visible .trash-toggle-label,
 .trash-toggle.active .trash-toggle-label {
   color: var(--text);
+}
+
+@media (hover: hover) {
+  .trash-toggle:hover .trash-toggle-label {
+    color: var(--text);
+  }
 }
 
 .trash-toggle.active {
@@ -1173,8 +1227,10 @@
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.trash-toggle.active:hover {
-  background: color-mix(in oklab, var(--accent-soft), var(--hover) 35%);
+@media (hover: hover) {
+  .trash-toggle.active:hover {
+    background: color-mix(in oklab, var(--accent-soft), var(--hover) 35%);
+  }
 }
 
 .trash-toggle:focus-visible {
@@ -1277,8 +1333,10 @@
   cursor: pointer;
 }
 
-.connection-trigger:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .connection-trigger:hover {
+    background: var(--hover);
+  }
 }
 
 .connection-trigger:focus-visible {
@@ -1308,8 +1366,10 @@
   font-size: var(--text-xs);
 }
 
-.sidebar-user:hover:not(:disabled) {
-  background: var(--hover);
+@media (hover: hover) {
+  .sidebar-user:hover:not(:disabled) {
+    background: var(--hover);
+  }
 }
 
 .sidebar-user:disabled {
@@ -1438,9 +1498,11 @@
   cursor: pointer;
 }
 
-.sidebar-action:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .sidebar-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .sidebar-action.with-icon {
@@ -1454,9 +1516,11 @@
   margin-inline: calc((var(--sidebar-icon-slot, 20px) - 14px) / 2);
 }
 
-.sidebar-action[aria-disabled="true"]:hover {
-  background: transparent;
-  color: var(--muted);
+@media (hover: hover) {
+  .sidebar-action[aria-disabled="true"]:hover {
+    background: transparent;
+    color: var(--muted);
+  }
 }
 
 .main {
@@ -1565,13 +1629,6 @@
   }
 }
 
-.topbar-search-trigger:active:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--border-strong);
-  color: var(--text);
-  filter: none;
-}
-
 .topbar-search-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1621,9 +1678,14 @@
     border-color 120ms ease;
 }
 
-.icon-button,
-.icon-button:hover {
+.icon-button {
   text-decoration: none;
+}
+
+@media (hover: hover) {
+  .icon-button:hover {
+    text-decoration: none;
+  }
 }
 
 @media (hover: hover) {
@@ -1633,13 +1695,6 @@
     text-decoration: none;
     filter: none;
   }
-}
-
-.icon-button:active:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-  text-decoration: none;
-  filter: none;
 }
 
 .icon-button:focus-visible {
@@ -1663,11 +1718,6 @@
   }
 }
 
-.icon-button.danger:active:not(:disabled) {
-  background: var(--hover);
-  color: var(--bad);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .icon-button {
     transition: none;
@@ -1689,9 +1739,11 @@
   color: var(--accent);
 }
 
-.icon-button.toc-toggle.active:hover {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
+@media (hover: hover) {
+  .icon-button.toc-toggle.active:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+  }
 }
 
 @media (forced-colors: active) {
@@ -1705,9 +1757,11 @@
   color: var(--good);
 }
 
-.icon-button.offline-toggle.active:hover {
-  background: var(--hover);
-  color: var(--good);
+@media (hover: hover) {
+  .icon-button.offline-toggle.active:hover {
+    background: var(--hover);
+    color: var(--good);
+  }
 }
 
 .icon-button.offline-toggle.error {

@@ -25,6 +25,11 @@
     androidUpdateActionLabel?: string;
     onAndroidUpdate?: () => void;
     onDismissAndroidUpdate?: () => void;
+    mobileInstallAvailable?: boolean;
+    mobileInstallMessage?: string;
+    mobileInstallActionLabel?: string | null;
+    onMobileInstall?: () => void;
+    onDismissMobileInstall?: () => void;
     notificationPromptAvailable?: boolean;
     onEnableNotifications?: () => void;
     onDismissNotificationPrompt?: () => void;
@@ -40,6 +45,11 @@
     androidUpdateActionLabel = "Update",
     onAndroidUpdate,
     onDismissAndroidUpdate,
+    mobileInstallAvailable = false,
+    mobileInstallMessage = "",
+    mobileInstallActionLabel = null,
+    onMobileInstall,
+    onDismissMobileInstall,
     notificationPromptAvailable = false,
     onEnableNotifications,
     onDismissNotificationPrompt,
@@ -121,6 +131,25 @@
               ? { label: androidUpdateActionLabel, onclick: onAndroidUpdate }
               : undefined,
             dismiss: () => onDismissAndroidUpdate?.(),
+          },
+        ]
+      : []),
+    ...(mobileInstallAvailable && mobileInstallMessage
+      ? [
+          {
+            key: "mobile-install",
+            message: mobileInstallMessage,
+            tone: "info" as const,
+            icon: "download" as const,
+            toneLabel: "Install app",
+            count: 1,
+            leaving: false,
+            timed: false,
+            action:
+              mobileInstallActionLabel && onMobileInstall
+                ? { label: mobileInstallActionLabel, onclick: onMobileInstall }
+                : undefined,
+            dismiss: () => onDismissMobileInstall?.(),
           },
         ]
       : []),

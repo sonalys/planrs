@@ -347,4 +347,27 @@ describe('app shell', () => {
       mounted.unmount()
     }
   })
+
+  it('keeps the workspace loading splash free of vertical scrollbars on mobile', async () => {
+    await page.viewport(390, 844)
+    const shell = document.createElement('div')
+    shell.className = 'app-shell booting-shell'
+    const main = document.createElement('main')
+    main.className = 'main'
+    const splash = document.createElement('div')
+    splash.className = 'splash'
+    splash.textContent = 'Loading your workspace…'
+    main.append(splash)
+    shell.append(main)
+    document.body.append(shell)
+    try {
+      expect(getComputedStyle(main).overflowY).toBe('hidden')
+      expect(main.scrollHeight).toBeLessThanOrEqual(main.clientHeight)
+      expect(splash.getBoundingClientRect().height).toBeLessThanOrEqual(
+        main.clientHeight + 1,
+      )
+    } finally {
+      shell.remove()
+    }
+  })
 })

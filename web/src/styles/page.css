@@ -79,9 +79,11 @@
   cursor: pointer;
 }
 
-.page-title-emoji-trigger:hover {
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .page-title-emoji-trigger:hover {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .page-title-emoji-trigger:focus-visible {
@@ -216,9 +218,11 @@
   height: 16px;
 }
 
-.page-reorder-toggle:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .page-reorder-toggle:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .page-reorder-toggle:focus-visible {
@@ -284,9 +288,11 @@
   cursor: pointer;
 }
 
-.page-reorder-action:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .page-reorder-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .page-reorder-action:focus-visible {
@@ -329,10 +335,16 @@
   cursor: pointer;
 }
 
-.inline-user-link:hover,
 .inline-user-link:focus-visible {
   color: var(--text);
   text-decoration-color: currentColor;
+}
+
+@media (hover: hover) {
+  .inline-user-link:hover {
+    color: var(--text);
+    text-decoration-color: currentColor;
+  }
 }
 
 .inline-user-link:focus-visible {

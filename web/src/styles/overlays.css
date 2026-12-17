@@ -101,9 +101,11 @@
   cursor: pointer;
 }
 
-.emoji-picker-remove:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .emoji-picker-remove:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .emoji-picker-remove:focus-visible {
@@ -423,10 +425,12 @@ dialog:modal::backdrop {
   cursor: pointer;
 }
 
-.global-search-pill:hover {
-  background: var(--hover);
-  color: var(--text);
-  filter: none;
+@media (hover: hover) {
+  .global-search-pill:hover {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
 }
 
 .global-search-pill.active {
@@ -504,10 +508,16 @@ dialog:modal::backdrop {
   cursor: pointer;
 }
 
-.global-search-option:hover,
 .global-search-option.active {
   background: var(--hover);
   filter: none;
+}
+
+@media (hover: hover) {
+  .global-search-option:hover {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .global-search-option-icon {

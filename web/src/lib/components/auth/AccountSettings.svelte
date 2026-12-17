@@ -620,10 +620,17 @@
     color: var(--muted);
   }
 
-  .account-reveal:hover,
   .account-reveal[aria-pressed="true"] {
     background: var(--hover);
     color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .account-reveal:hover {
+      background: var(--hover);
+      color: var(--text);
+
+    }
   }
 
   .account-autofill-anchor {

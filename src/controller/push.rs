@@ -15,7 +15,9 @@ use axum::{
     response::IntoResponse,
 };
 use chrono::{DateTime, Utc};
-use planrs_automation::recurring::{evaluate_recurring_task, parse_recurring_task_block};
+use planrs_automation::recurring::{
+    evaluate_recurring_task, format_utc_millis, parse_recurring_task_block,
+};
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
 use uuid::Uuid;
@@ -596,6 +598,7 @@ struct VerifyDueResult {
     next_due_at_ms: Option<i64>,
     dedup_key: Option<String>,
     title: Option<String>,
+    task_title: Option<String>,
     body: Option<String>,
     url: String,
 }
@@ -711,6 +714,7 @@ pub(super) async fn verify_due_recurring(
                 next_due_at_ms: None,
                 dedup_key: None,
                 title: None,
+                task_title: None,
                 body: None,
                 url,
             });
@@ -726,6 +730,7 @@ pub(super) async fn verify_due_recurring(
                 next_due_at_ms: None,
                 dedup_key: None,
                 title: None,
+                task_title: None,
                 body: None,
                 url,
             });
@@ -763,6 +768,7 @@ pub(super) async fn verify_due_recurring(
             next_due_at_ms: due_ms,
             dedup_key,
             title: Some(title),
+            task_title: Some(eval.title),
             body: Some(body),
             url,
         });
@@ -812,6 +818,196 @@ pub(super) async fn verify_due_recurring(
         checked_at_ms: now_ms,
         results,
         unread_notifications,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct CompleteRecurringRequest {
+    document_id: String,
+    task_id: String,
+    #[serde(default)]
+    occurrence_key: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct CompleteRecurringResponse {
+    completed: bool,
+    already_completed: bool,
+    document_id: String,
+    task_id: String,
+    title: String,
+    status: String,
+    occurrence_key: Option<String>,
+    next_due_at_ms: Option<i64>,
+    dedup_key: Option<String>,
+    url: String,
+}
+
+#[tracing::instrument(name = "http.push_complete_recurring", skip_all)]
+pub(super) async fn complete_recurring_task(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<CompleteRecurringRequest>,
+) -> Result<Json<CompleteRecurringResponse>, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    let doc_id = DocumentId::parse(payload.document_id.trim())
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid document_id".to_owned()))?;
+    let task_id = payload.task_id.trim().to_owned();
+    if task_id.is_empty() || task_id.len() > 128 {
+        return Err((StatusCode::BAD_REQUEST, "Invalid task_id".to_owned()));
+    }
+    let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
+    let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
+        .await
+        .map_err(internal_error)?
+    else {
+        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+    };
+    if !access.can_read() || summary.deleted_at.is_some() {
+        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+    }
+    if !access.can_write() {
+        return Err((StatusCode::FORBIDDEN, "Write access required".to_owned()));
+    }
+    let Some(loaded) = state
+        .dependencies
+        .document_repository
+        .load_document(doc_id)
+        .await
+        .map_err(internal_error)?
+    else {
+        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+    };
+
+    let now_ms = Utc::now().timestamp_millis();
+    let doc_str = doc_id.to_string();
+    let url = format_redirect_url(&doc_str, Some(&task_id));
+    let writers = document_writers_for_summary(&state, &summary)
+        .await
+        .map_err(internal_error)?;
+    let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
+
+    let mut crdt = loaded.into_document();
+    let snapshot = crdt
+        .snapshot()
+        .map_err(|error| internal_error(error.to_string()))?;
+    let Some((_, current_eval)) = find_and_evaluate_task(&snapshot, &task_id, now_ms, &writer_ids)
+    else {
+        return Err((StatusCode::NOT_FOUND, "Recurring task not found".to_owned()));
+    };
+
+    let current_occurrence_key = current_eval
+        .trigger_due_at_ms
+        .map(|ms| format!("count:{}@{ms}", current_eval.next_count));
+    let requested_occurrence_key = payload
+        .occurrence_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    if let Some(requested_key) = requested_occurrence_key
+        && current_occurrence_key.as_deref() != Some(requested_key)
+    {
+        let notif_title = format!("Task due: {}", current_eval.title);
+        let dedup_key = current_occurrence_key
+            .as_deref()
+            .map(|occ| format!("recurring:{doc_str}:{notif_title}:{occ}"));
+        return Ok(Json(CompleteRecurringResponse {
+            completed: true,
+            already_completed: true,
+            document_id: doc_str,
+            task_id,
+            title: current_eval.title,
+            status: current_eval.status.to_owned(),
+            occurrence_key: current_occurrence_key,
+            next_due_at_ms: current_eval.trigger_due_at_ms,
+            dedup_key,
+            url,
+        }));
+    }
+
+    let before_sv = crdt.state_vector();
+    let mut completion_block = serde_json::json!({
+        "id": Uuid::now_v7().to_string(),
+        "type": "recurring_completion",
+        "count": current_eval.next_count,
+        "completedBy": user.user_id.to_string(),
+        "completedAt": format_utc_millis(now_ms),
+    });
+    if current_eval.schedule_mode == "fixed"
+        && let Some(due_ms) = current_eval.due_at_ms
+        && let Some(map) = completion_block.as_object_mut()
+    {
+        map.insert(
+            "scheduledFor".to_owned(),
+            serde_json::Value::String(format_utc_millis(due_ms)),
+        );
+    }
+    crdt.add_blocks(&[crate::crdt::NewBlock {
+        block: completion_block,
+        parent: Some(task_id.clone()),
+        before: None,
+        label: None,
+    }])
+    .map_err(|error| internal_error(error.to_string()))?;
+    let update = crdt.encode_state_since(&before_sv);
+    super::ws_session::persist_update_for_actor(&state, doc_id, user.user_id, &update)
+        .await
+        .map_err(internal_error)?;
+
+    if let Some(old_occ) = current_occurrence_key.as_deref() {
+        let old_notif_title = format!("Task due: {}", current_eval.title);
+        let old_dedup_key = format!("recurring:{doc_str}:{old_notif_title}:{old_occ}");
+        if let Ok(Some(record)) = state
+            .dependencies
+            .user_repository
+            .mark_user_notification_read_by_dedup_key(user.user_id, &old_dedup_key)
+            .await
+        {
+            publish_notification_event(
+                &state,
+                user.user_id,
+                NotificationEvent::Created(Box::new(record)),
+            );
+        }
+    }
+
+    let updated_snapshot = crdt
+        .snapshot()
+        .map_err(|error| internal_error(error.to_string()))?;
+    let next_eval = find_and_evaluate_task(&updated_snapshot, &task_id, now_ms, &writer_ids)
+        .map(|(_, eval)| eval);
+    let next_due_at_ms = next_eval.as_ref().and_then(|eval| eval.trigger_due_at_ms);
+    let next_occurrence_key = next_eval.as_ref().and_then(|eval| {
+        eval.trigger_due_at_ms
+            .map(|ms| format!("count:{}@{ms}", eval.next_count))
+    });
+    let next_title = next_eval
+        .as_ref()
+        .map_or_else(|| current_eval.title.clone(), |eval| eval.title.clone());
+    let next_status = next_eval
+        .as_ref()
+        .map_or_else(|| "done".to_owned(), |eval| eval.status.to_owned());
+    let next_dedup_key = next_occurrence_key
+        .as_deref()
+        .map(|occ| format!("recurring:{doc_str}:Task due: {next_title}:{occ}"));
+
+    Ok(Json(CompleteRecurringResponse {
+        completed: true,
+        already_completed: false,
+        document_id: doc_str,
+        task_id,
+        title: next_title,
+        status: next_status,
+        occurrence_key: next_occurrence_key,
+        next_due_at_ms,
+        dedup_key: next_dedup_key,
+        url,
     }))
 }
 

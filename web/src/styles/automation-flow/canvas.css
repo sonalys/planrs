@@ -442,18 +442,32 @@
   }
 }
 
-.flow-topbar button.flow-save-btn.saved,
-.flow-topbar button.flow-save-btn.saved:hover {
+.flow-topbar button.flow-save-btn.saved {
   background-color: var(--flow-save-saved-bg);
   border-color: var(--flow-save-saved-border);
   color: #fff;
 }
 
-.flow-topbar button.flow-save-btn.save-error,
-.flow-topbar button.flow-save-btn.save-error:hover {
+@media (hover: hover) {
+  .flow-topbar button.flow-save-btn.saved:hover {
+    background-color: var(--flow-save-saved-bg);
+    border-color: var(--flow-save-saved-border);
+    color: #fff;
+  }
+}
+
+.flow-topbar button.flow-save-btn.save-error {
   background-color: var(--flow-save-error-bg);
   border-color: var(--flow-save-error-border);
   color: #fff;
+}
+
+@media (hover: hover) {
+  .flow-topbar button.flow-save-btn.save-error:hover {
+    background-color: var(--flow-save-error-bg);
+    border-color: var(--flow-save-error-border);
+    color: #fff;
+  }
 }
 
 .flow-object-fields {
@@ -706,10 +720,16 @@
   cursor: pointer;
 }
 
-.flow-validation-item-btn:hover,
 .flow-validation-item-btn.active {
   background: color-mix(in oklab, var(--bad) 12%, var(--page));
   border-color: var(--bad);
+}
+
+@media (hover: hover) {
+  .flow-validation-item-btn:hover {
+    background: color-mix(in oklab, var(--bad) 12%, var(--page));
+    border-color: var(--bad);
+  }
 }
 
 .flow-inspector .flow-validation-list {

@@ -394,9 +394,12 @@
     text-align: start;
   }
 
-  .installed-name-btn:hover {
-    color: var(--accent);
-    text-decoration: underline;
+  @media (hover: hover) {
+    .installed-name-btn:hover {
+      color: var(--accent);
+      text-decoration: underline;
+
+    }
   }
 
   .installed-name-btn:focus-visible {

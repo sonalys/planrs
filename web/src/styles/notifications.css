@@ -9,9 +9,11 @@
   color: var(--bad);
 }
 
-.sidebar-icon-action.sidebar-bell-action.has-unread:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--bad);
+@media (hover: hover) {
+  .sidebar-icon-action.sidebar-bell-action.has-unread:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--bad);
+  }
 }
 
 .sidebar-icon-action.sidebar-bell-action.has-unread.active {
@@ -92,9 +94,11 @@
   font-weight: 500;
 }
 
-.notification-text-action:hover:not(:disabled) {
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .notification-text-action:hover:not(:disabled) {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .notification-popover-body {
@@ -135,9 +139,11 @@
   text-align: center;
 }
 
-.notification-view-all:hover:not(:disabled) {
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .notification-view-all:hover:not(:disabled) {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .notification-card-list,
@@ -195,15 +201,19 @@
   );
 }
 
-.notification-card-item:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .notification-card-item:hover {
+    background: var(--hover);
+  }
 }
 
-.notification-card-item.unread:hover {
-  background: light-dark(
-    #ffe8cf,
-    color-mix(in oklab, #e08a3c 20%, var(--card-bg))
-  );
+@media (hover: hover) {
+  .notification-card-item.unread:hover {
+    background: light-dark(
+      #ffe8cf,
+      color-mix(in oklab, #e08a3c 20%, var(--card-bg))
+    );
+  }
 }
 
 .notification-card {
@@ -226,9 +236,11 @@
   padding: 9px 10px;
 }
 
-.notification-card:hover:not(:disabled) {
-  background: transparent;
-  filter: none;
+@media (hover: hover) {
+  .notification-card:hover:not(:disabled) {
+    background: transparent;
+    filter: none;
+  }
 }
 
 .notification-mark-read-btn {
@@ -258,17 +270,19 @@
   height: 24px;
 }
 
-.notification-mark-read-btn:hover:not(:disabled) {
-  background: light-dark(
-    rgba(194, 94, 0, 0.14),
-    color-mix(in oklab, #e08a3c 26%, transparent)
-  );
-  border-color: light-dark(
-    rgba(194, 94, 0, 0.25),
-    color-mix(in oklab, #e08a3c 40%, transparent)
-  );
-  color: light-dark(#9a4700, #f7b267);
-  filter: none;
+@media (hover: hover) {
+  .notification-mark-read-btn:hover:not(:disabled) {
+    background: light-dark(
+      rgba(194, 94, 0, 0.14),
+      color-mix(in oklab, #e08a3c 26%, transparent)
+    );
+    border-color: light-dark(
+      rgba(194, 94, 0, 0.25),
+      color-mix(in oklab, #e08a3c 40%, transparent)
+    );
+    color: light-dark(#9a4700, #f7b267);
+    filter: none;
+  }
 }
 
 .notification-card-icon {
@@ -474,9 +488,11 @@
   font-weight: 500;
 }
 
-.notifications-filter-chip:hover:not(:disabled) {
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .notifications-filter-chip:hover:not(:disabled) {
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .notifications-filter-chip.active {

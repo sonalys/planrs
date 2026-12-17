@@ -41,6 +41,7 @@ import {
 } from '@/lib/app/core/access.svelte'
 import { startAppUpdateWatcher } from '@/lib/app/core/appUpdate.svelte'
 import { startAndroidAppWatcher } from '@/lib/app/core/androidApp.svelte'
+import { initMobileInstallPrompt } from '@/lib/app/core/mobileInstallPrompt.svelte'
 import {
   authState,
   autoRedirectToSso,
@@ -470,6 +471,7 @@ export function startApp() {
   const stopUpdateWatcher = startAppUpdateWatcher()
   const stopAndroidWatcher = startAndroidAppWatcher()
   const stopPwaWatcher = startPwaWatcher()
+  initMobileInstallPrompt()
   let exchangingAndroidOidc = false
   const handleAndroidOidcCallback = async (
     payload: AndroidOidcCallbackPayload | null,

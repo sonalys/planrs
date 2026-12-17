@@ -112,9 +112,11 @@
   }
 }
 
-.link-card:has(.card-link:hover) {
-  border-color: var(--border-strong);
-  background: var(--hover);
+@media (hover: hover) {
+  .link-card:has(.card-link:hover) {
+    border-color: var(--border-strong);
+    background: var(--hover);
+  }
 }
 
 .link-card-description {

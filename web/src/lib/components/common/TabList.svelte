@@ -137,10 +137,13 @@
     transition: color 120ms ease;
   }
 
-  .tab-list [role="tab"]:hover {
-    background: transparent;
-    color: var(--text);
-    filter: none;
+  @media (hover: hover) {
+    .tab-list [role="tab"]:hover {
+      background: transparent;
+      color: var(--text);
+      filter: none;
+
+    }
   }
 
   .tab-list [role="tab"]:focus-visible {

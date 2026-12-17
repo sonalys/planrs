@@ -480,8 +480,11 @@
     transition: border-color 120ms ease;
   }
 
-  .group-chip-field:not(.disabled) .group-chip-control:hover {
-    border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+  @media (hover: hover) {
+    .group-chip-field:not(.disabled) .group-chip-control:hover {
+      border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+
+    }
   }
 
   .group-chip-control:focus-within {
@@ -531,10 +534,13 @@
     cursor: pointer;
   }
 
-  .group-chip-remove:hover {
-    background: color-mix(in srgb, currentColor 14%, transparent);
-    opacity: 1;
-    filter: none;
+  @media (hover: hover) {
+    .group-chip-remove:hover {
+      background: color-mix(in srgb, currentColor 14%, transparent);
+      opacity: 1;
+      filter: none;
+
+    }
   }
 
   .group-chip-remove:focus-visible {
@@ -566,10 +572,17 @@
     outline: none;
   }
 
-  .group-chip-control .group-chip-input:hover,
   .group-chip-control .group-chip-input:focus-visible {
     border: 0;
     outline: none;
+  }
+
+  @media (hover: hover) {
+    .group-chip-control .group-chip-input:hover {
+      border: 0;
+      outline: none;
+
+    }
   }
 
   .group-chip-input::placeholder {
@@ -629,11 +642,19 @@
     cursor: pointer;
   }
 
-  .group-chip-option:hover,
   .group-chip-option.active {
     background: var(--accent-soft);
     color: var(--accent);
     filter: none;
+  }
+
+  @media (hover: hover) {
+    .group-chip-option:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+      filter: none;
+
+    }
   }
 
   .group-chip-option-name {

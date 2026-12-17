@@ -460,18 +460,30 @@
 }
 
 .recurring-card:focus-within .recurring-row-action,
-.recurring-card[data-editing="true"] .recurring-row-action,
-.recurring-card:hover .recurring-row-action {
+.recurring-card[data-editing="true"] .recurring-row-action {
   opacity: 0.55;
   pointer-events: auto;
 }
 
-.recurring-row:hover .recurring-row-action,
+@media (hover: hover) {
+  .recurring-card:hover .recurring-row-action {
+    opacity: 0.55;
+    pointer-events: auto;
+  }
+}
+
 .recurring-row:focus-within .recurring-row-action,
 .recurring-row.is-editing-task .recurring-row-action,
 .recurring-row-action:focus-visible {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .recurring-row:hover .recurring-row-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -897,9 +909,8 @@
   .recurring-table,
   .recurring-table > thead,
   .recurring-table > tbody,
-  .recurring-table > tbody > tr,
-  .recurring-table > tbody > tr > th,
-  .recurring-table > tbody > tr > td {
+  .recurring-table > tbody > tr:not(.recurring-row),
+  .recurring-table > tbody > tr:not(.recurring-row) > td {
     display: block;
   }
 
@@ -908,7 +919,11 @@
   }
 
   .recurring-table > tbody > tr.recurring-row {
-    padding: 10px 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 3px 8px;
+    padding: 8px 10px;
     border-block-end: 1px solid var(--border);
   }
 
@@ -934,9 +949,11 @@
     border-block-end: 0;
   }
 
-  .recurring-table > tbody > tr > th,
-  .recurring-table > tbody > tr > td {
-    padding: 4px 0;
+  .recurring-table > tbody > tr.recurring-row > th,
+  .recurring-table > tbody > tr.recurring-row > td {
+    display: block;
+    min-inline-size: 0;
+    padding: 0;
     border: 0;
   }
 
@@ -945,48 +962,76 @@
     padding: 0;
   }
 
-  .recurring-schedule-cell::before {
-    content: var(--label-schedule);
-    display: block;
-    margin-block-end: 2px;
-    color: var(--muted);
-    font-size: var(--text-2xs);
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
+  .recurring-table > tbody > tr.recurring-row > th.recurring-task-cell {
+    grid-column: 1;
+    grid-row: 1;
   }
 
-  .recurring-assignee-cell::before {
-    content: var(--label-assignee);
-    display: block;
-    margin-block-end: 2px;
-    color: var(--muted);
-    font-size: var(--text-2xs);
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-  }
-
-  .recurring-status-cell::before {
-    content: var(--label-status);
-    display: block;
-    margin-block-end: 2px;
-    color: var(--muted);
-    font-size: var(--text-2xs);
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-  }
-
-  .recurring-table > tbody > tr > td.recurring-tools-cell {
-    display: block;
+  .recurring-table > tbody > tr.recurring-row > td.recurring-tools-cell {
+    grid-column: 2;
+    grid-row: 1;
     width: auto;
     min-inline-size: 0;
-    padding: 6px 0 0;
+    align-self: start;
+  }
+
+  .recurring-table > tbody > tr.recurring-row > td.recurring-status-cell {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-inline-start: 30px;
+  }
+
+  .recurring-table > tbody > tr.recurring-row > td.recurring-schedule-cell {
+    grid-column: 1;
+    grid-row: 3;
+    padding-inline-start: 30px;
+  }
+
+  .recurring-table > tbody > tr.recurring-row > td.recurring-assignee-cell {
+    grid-column: 2;
+    grid-row: 3;
+    justify-self: end;
+  }
+
+  .recurring-row .recurring-cell-stack {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
+  }
+
+  .recurring-schedule-text {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 400;
+  }
+
+  .recurring-mode-tag {
+    font-size: var(--text-2xs);
+  }
+
+  .recurring-assignee-name,
+  .recurring-member-link {
+    font-size: var(--text-xs);
+  }
+
+  .recurring-avatar {
+    inline-size: 16px;
+    block-size: 16px;
+    font-size: 9px;
+  }
+
+  .recurring-rotation-meta {
+    display: none;
+  }
+
+  .recurring-row.is-expanded .recurring-rotation-meta,
+  .recurring-row.is-editing-task .recurring-rotation-meta {
+    display: inline;
   }
 
   .recurring-row-actions {
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
 
   .recurring-form-grid {
@@ -1000,16 +1045,38 @@
 }
 
 @media (pointer: coarse) {
+  .recurring-check-btn,
+  .recurring-icon-btn {
+    position: relative;
+  }
+
   .recurring-check-btn {
-    inline-size: 32px;
-    block-size: 32px;
-    min-inline-size: 32px;
-    min-block-size: 32px;
+    inline-size: 22px;
+    block-size: 22px;
+    min-inline-size: 22px;
+    min-block-size: 22px;
+  }
+
+  .recurring-check-btn::after {
+    content: "";
+    position: absolute;
+    inset: -11px;
   }
 
   .recurring-icon-btn {
-    min-inline-size: 36px;
-    min-block-size: 36px;
+    min-inline-size: 26px;
+    min-block-size: 26px;
+  }
+
+  .recurring-icon-btn::after {
+    content: "";
+    position: absolute;
+    inset-block: -9px;
+    inset-inline: -4px;
+  }
+
+  .recurring-row-actions {
+    gap: 8px;
   }
 
   .recurring-day-btn {

@@ -9,9 +9,11 @@
   cursor: pointer;
 }
 
-.table-add-column:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .table-add-column:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .data-table-shell {
@@ -175,14 +177,21 @@
   transition: background 120ms ease;
 }
 
-.table-column-resizer:hover,
-.table-column-resizer:hover:not(:disabled) {
-  filter: none;
+@media (hover: hover) {
+  .table-column-resizer:hover,
+  .table-column-resizer:hover:not(:disabled) {
+    filter: none;
+  }
 }
 
-.table-column-resizer:hover::after,
 .table-column-resizer.active::after {
   background: var(--accent);
+}
+
+@media (hover: hover) {
+  .table-column-resizer:hover::after {
+    background: var(--accent);
+  }
 }
 
 .data-table thead th:last-child .table-column-resizer {
@@ -301,9 +310,11 @@
   cursor: pointer;
 }
 
-.table-column-button:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .table-column-button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .table-column-button:focus-visible {
@@ -359,8 +370,10 @@ div.table-column-button {
   cursor: default;
 }
 
-div.table-column-button:hover {
-  background: transparent;
+@media (hover: hover) {
+  div.table-column-button:hover {
+    background: transparent;
+  }
 }
 
 .table-cell {
@@ -382,8 +395,10 @@ div.table-column-button:hover {
   cursor: help;
 }
 
-.table-cell.read-only.is-redacted:not(.is-editing):hover {
-  background: transparent;
+@media (hover: hover) {
+  .table-cell.read-only.is-redacted:not(.is-editing):hover {
+    background: transparent;
+  }
 }
 
 .table-cell.type-mismatch:not(.is-editing) {
@@ -413,9 +428,14 @@ div.table-column-button:hover {
   visibility: hidden;
 }
 
-.table-cell:not(.is-editing):hover,
 .table-cell:not(.is-editing):focus {
   background: var(--hover);
+}
+
+@media (hover: hover) {
+  .table-cell:not(.is-editing):hover {
+    background: var(--hover);
+  }
 }
 
 .table-cell:focus {
@@ -621,9 +641,14 @@ div.table-column-button:hover {
   }
 }
 
-.data-table tbody tr:hover .row-action,
 .data-table tbody .row-action:focus-visible {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .data-table tbody tr:hover .row-action {
+    opacity: 1;
+  }
 }
 
 .data-table tbody tr.dragging td {
@@ -705,20 +730,30 @@ div.table-column-button:hover {
   }
 }
 
-.table-row-drag-outside:hover {
-  opacity: 1;
+@media (hover: hover) {
+  .table-row-drag-outside:hover {
+    opacity: 1;
+  }
 }
 
-.data-table tbody tr:hover .table-row-drag,
 .data-table tbody tr.dragging .table-row-drag,
 .table-row-drag:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
 
-.table-row-drag:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .data-table tbody tr:hover .table-row-drag {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: hover) {
+  .table-row-drag:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .table-row-drag:active {
@@ -813,10 +848,15 @@ div.table-column-button:hover {
   transition: opacity 0.12s ease;
 }
 
-.table-cell:hover .table-cell-link-action,
 .table-cell:focus-within .table-cell-link-action,
 .table-cell.is-editing.has-link-action .table-cell-link-action {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .table-cell:hover .table-cell-link-action {
+    opacity: 1;
+  }
 }
 
 .table-cell.is-editing.has-link-action .table-cell-editor {
@@ -828,9 +868,11 @@ div.table-column-button:hover {
   transform: none;
 }
 
-.table-cell-link-action:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .table-cell-link-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .table-cell-setup {
@@ -897,9 +939,11 @@ div.table-column-button:hover {
   font-size: var(--text-sm);
 }
 
-.table-ghost-add:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .table-ghost-add:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .table-column-editor {
@@ -1054,9 +1098,11 @@ div.table-column-button:hover {
   cursor: pointer;
 }
 
-.table-row-link-list button:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .table-row-link-list button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .link-block {
@@ -1089,9 +1135,11 @@ div.table-column-button:hover {
   cursor: pointer;
 }
 
-.linked-page-card:hover {
-  background: var(--hover);
-  border-color: var(--border-strong);
+@media (hover: hover) {
+  .linked-page-card:hover {
+    background: var(--hover);
+    border-color: var(--border-strong);
+  }
 }
 
 .linked-page-body {
@@ -1138,9 +1186,11 @@ div.table-column-button:hover {
   cursor: pointer;
 }
 
-.link-change:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .link-change:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .link-select {

@@ -344,10 +344,12 @@
     background-color 120ms ease;
 }
 
-.theme-swatch-pill:hover:not(:disabled):not(.selected) {
-  border-color: var(--accent);
-  background: var(--hover);
-  filter: none;
+@media (hover: hover) {
+  .theme-swatch-pill:hover:not(:disabled):not(.selected) {
+    border-color: var(--accent);
+    background: var(--hover);
+    filter: none;
+  }
 }
 
 .theme-swatch-pill.selected {

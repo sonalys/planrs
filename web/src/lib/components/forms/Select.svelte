@@ -136,8 +136,11 @@
     transition: border-color 120ms ease;
   }
 
-  .select-control select:hover:not(:disabled):not(:focus) {
-    border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+  @media (hover: hover) {
+    .select-control select:hover:not(:disabled):not(:focus) {
+      border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+
+    }
   }
 
   .select-control select::-ms-expand {
@@ -223,8 +226,11 @@
       border-end-end-radius: var(--radius-menu-end, 4px);
     }
 
-    .select-control option:hover:not(:disabled) {
-      background: var(--hover);
+    @media (hover: hover) {
+      .select-control option:hover:not(:disabled) {
+        background: var(--hover);
+
+      }
     }
 
     .select-control option:checked {

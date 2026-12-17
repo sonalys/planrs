@@ -289,14 +289,16 @@
   box-sizing: border-box;
 }
 
-.flow-field input[type="text"]:hover:not(:disabled):not(:focus),
-.flow-field input[type="url"]:hover:not(:disabled):not(:focus),
-.flow-field input[type="number"]:hover:not(:disabled):not(:focus),
-.flow-field input[type="date"]:hover:not(:disabled):not(:focus),
-.flow-field input[type="time"]:hover:not(:disabled):not(:focus),
-.flow-field select:hover:not(:disabled):not(:focus),
-.flow-field textarea:hover:not(:disabled):not(:focus) {
-  border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+@media (hover: hover) {
+  .flow-field input[type="text"]:hover:not(:disabled):not(:focus),
+  .flow-field input[type="url"]:hover:not(:disabled):not(:focus),
+  .flow-field input[type="number"]:hover:not(:disabled):not(:focus),
+  .flow-field input[type="date"]:hover:not(:disabled):not(:focus),
+  .flow-field input[type="time"]:hover:not(:disabled):not(:focus),
+  .flow-field select:hover:not(:disabled):not(:focus),
+  .flow-field textarea:hover:not(:disabled):not(:focus) {
+    border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+  }
 }
 
 .flow-field .select-control,
@@ -379,9 +381,11 @@
   cursor: text;
 }
 
-.flow-template-editor-wrap:not(.is-disabled)
+@media (hover: hover) {
+  .flow-template-editor-wrap:not(.is-disabled)
   .flow-template-editor:hover:not(:focus-within) {
-  border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+    border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+  }
 }
 
 .flow-template-editor-wrap.is-disabled .flow-template-editor {
@@ -460,8 +464,10 @@
   cursor: pointer;
 }
 
-.flow-template-chip-remove:hover {
-  background: color-mix(in oklab, currentColor 14%, transparent);
+@media (hover: hover) {
+  .flow-template-chip-remove:hover {
+    background: color-mix(in oklab, currentColor 14%, transparent);
+  }
 }
 
 .flow-template-chip-remove:focus-visible {
@@ -528,9 +534,14 @@
   cursor: pointer;
 }
 
-.flow-template-option:hover,
 .flow-template-option.is-active {
   background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+}
+
+@media (hover: hover) {
+  .flow-template-option:hover {
+    background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  }
 }
 
 .flow-template-option:focus-visible {
@@ -586,9 +597,11 @@
   cursor: pointer;
 }
 
-.flow-template-quick-chip:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .flow-template-quick-chip:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
 }
 
 .flow-template-quick-chip.is-missing {

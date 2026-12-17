@@ -251,9 +251,12 @@
     cursor: pointer;
   }
 
-  .canvas-view-choose:hover {
-    background: var(--hover);
-    color: var(--text);
+  @media (hover: hover) {
+    .canvas-view-choose:hover {
+      background: var(--hover);
+      color: var(--text);
+
+    }
   }
 
   .canvas-view-message {
@@ -311,9 +314,15 @@
     cursor: pointer;
   }
 
-  .canvas-view-change:hover,
   .canvas-view-change:focus-visible {
     color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .canvas-view-change:hover {
+      color: var(--text);
+
+    }
   }
 
   @media (pointer: coarse) {

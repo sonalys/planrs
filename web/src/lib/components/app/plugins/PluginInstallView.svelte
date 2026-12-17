@@ -2046,10 +2046,17 @@
     font: inherit;
   }
 
-  .verified-chip-btn:hover,
   .verified-chip-btn[aria-expanded="true"] {
     background: transparent;
     filter: brightness(1.08);
+  }
+
+  @media (hover: hover) {
+    .verified-chip-btn:hover {
+      background: transparent;
+      filter: brightness(1.08);
+
+    }
   }
 
   .verified-chip-btn:focus-visible {
@@ -2098,10 +2105,13 @@
     flex-shrink: 0;
   }
 
-  .sig-popover-close:hover {
-    background: var(--hover);
-    color: var(--text);
-    filter: none;
+  @media (hover: hover) {
+    .sig-popover-close:hover {
+      background: var(--hover);
+      color: var(--text);
+      filter: none;
+
+    }
   }
 
   .sig-popover-close:focus-visible {
@@ -2137,10 +2147,13 @@
     font: inherit;
   }
 
-  .card-disclosure-btn:hover {
-    background: transparent;
-    filter: none;
-    color: var(--accent);
+  @media (hover: hover) {
+    .card-disclosure-btn:hover {
+      background: transparent;
+      filter: none;
+      color: var(--accent);
+
+    }
   }
 
   .card-disclosure-btn:focus-visible {

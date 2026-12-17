@@ -616,8 +616,10 @@
   transform: rotate(45deg);
 }
 
-.invitation-group > summary:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .invitation-group > summary:hover {
+    color: var(--text);
+  }
 }
 
 .invitation-group > .invitation-list {

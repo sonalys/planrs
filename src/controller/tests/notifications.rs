@@ -2450,3 +2450,214 @@ async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_po
             .any(|record| record.title == "Task due: Legacy task")
     );
 }
+
+#[tokio::test]
+async fn complete_recurring_endpoint_persists_completion_and_enforces_access() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (viewer_id, viewer_token) = server.session("viewer", "member").await;
+    let doc = server
+        .document(json!({ "name": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(viewer_id),
+            "document",
+            &doc.id.to_string(),
+            "viewer",
+        )
+        .await;
+
+    let mut crdt = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let initial_sv = crdt.state_vector();
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let task_id = "0190a000-0000-7000-8000-000000000951";
+    crdt.add_blocks(&[
+        crate::crdt::NewBlock {
+            block: json!({ "id": "rec-block-complete", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": task_id,
+                "type": "recurring_task",
+                "title": "Water plants",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-block-complete".to_string()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&initial_sv))
+        .await
+        .unwrap();
+
+    let app = app_with_state(server.state.clone());
+
+    let verify_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "candidates": [
+                        { "document_id": doc.id.to_string(), "task_id": task_id }
+                    ]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(verify_res.status(), StatusCode::OK);
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(verify_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        verify_json["results"][0]["task_title"],
+        json!("Water plants")
+    );
+    let initial_occ = verify_json["results"][0]["occurrence_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let initial_due = verify_json["results"][0]["next_due_at_ms"]
+        .as_i64()
+        .unwrap();
+
+    let complete_body = json!({
+        "document_id": doc.id.to_string(),
+        "task_id": task_id,
+        "occurrence_key": initial_occ,
+    })
+    .to_string();
+
+    let unauth_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(complete_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
+    let viewer_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={viewer_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(complete_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(viewer_res.status(), StatusCode::FORBIDDEN);
+
+    let alice_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(complete_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(alice_res.status(), StatusCode::OK);
+    let alice_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(alice_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(alice_json["completed"], json!(true));
+    assert_eq!(alice_json["already_completed"], json!(false));
+    assert_eq!(alice_json["title"], json!("Water plants"));
+    let next_due = alice_json["next_due_at_ms"].as_i64().unwrap();
+    assert!(next_due > initial_due);
+    assert_ne!(
+        alice_json["occurrence_key"].as_str(),
+        Some(initial_occ.as_str())
+    );
+
+    let dup_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(complete_body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dup_res.status(), StatusCode::OK);
+    let dup_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(dup_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(dup_json["completed"], json!(true));
+    assert_eq!(dup_json["already_completed"], json!(true));
+    assert_eq!(dup_json["next_due_at_ms"].as_i64(), Some(next_due));
+
+    let reloaded = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let completions = reloaded
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0]["type"], json!("recurring_completion"));
+    assert_eq!(completions[0]["count"], json!(1));
+    assert_eq!(completions[0]["completedBy"], json!(alice_id.to_string()));
+    assert!(completions[0]["scheduledFor"].is_string());
+}

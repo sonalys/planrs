@@ -379,6 +379,7 @@ class PlanrsBridgePlugin : Plugin() {
                         put("serverOrigin", origin)
                     }
                     WidgetSnapshotStore.saveRawJson(context, payload.toString())
+                    RecurringCheckWorker.scheduleFromStored(context)
                 }
                 WidgetSnapshotStore.refreshAllWidgets(context)
                 call.resolve()

@@ -337,8 +337,11 @@
     cursor: pointer;
   }
 
-  .search-picker-trigger:hover {
-    border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  @media (hover: hover) {
+    .search-picker-trigger:hover {
+      border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+
+    }
   }
 
   .search-picker-input {
@@ -424,9 +427,12 @@
     border-end-end-radius: var(--radius-menu-end-md, 5px);
   }
 
-  .search-picker-menu button:hover {
-    background: var(--accent-soft);
-    color: var(--accent);
+  @media (hover: hover) {
+    .search-picker-menu button:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+
+    }
   }
 
   .search-picker-menu button:focus-visible {

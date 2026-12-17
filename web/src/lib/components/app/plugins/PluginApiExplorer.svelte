@@ -464,8 +464,11 @@
     transition: border-color 120ms ease;
   }
 
-  .api-search-wrap:hover:not(:focus-within) {
-    border-color: var(--border-strong);
+  @media (hover: hover) {
+    .api-search-wrap:hover:not(:focus-within) {
+      border-color: var(--border-strong);
+
+    }
   }
 
   .api-search-wrap:focus-within {
@@ -522,9 +525,12 @@
     transition: border-color 120ms ease;
   }
 
-  .api-sort-control
+  @media (hover: hover) {
+    .api-sort-control
     :global(.select-control select:hover:not(:disabled):not(:focus)) {
-    border-color: var(--border-strong);
+      border-color: var(--border-strong);
+
+    }
   }
 
   .api-gated-note,
@@ -564,9 +570,15 @@
     transition: border-color 120ms ease;
   }
 
-  .api-card[data-open="true"],
-  .api-card:has(.api-card-head:hover) {
+  .api-card[data-open="true"] {
     border-color: var(--border-strong);
+  }
+
+  @media (hover: hover) {
+    .api-card:has(.api-card-head:hover) {
+      border-color: var(--border-strong);
+
+    }
   }
 
   .api-card-head {
@@ -585,13 +597,19 @@
     font: inherit;
   }
 
-  .api-card-head:hover {
-    background: transparent;
-    filter: none;
+  @media (hover: hover) {
+    .api-card-head:hover {
+      background: transparent;
+      filter: none;
+
+    }
   }
 
-  .api-card-head:hover .api-card-sig {
-    color: var(--accent);
+  @media (hover: hover) {
+    .api-card-head:hover .api-card-sig {
+      color: var(--accent);
+
+    }
   }
 
   .api-card-head:focus-visible {

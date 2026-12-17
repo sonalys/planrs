@@ -134,10 +134,13 @@
     flex: 1 1 auto;
   }
 
-  .segmented-btn:hover:not(:disabled):not([aria-pressed="true"]) {
-    color: var(--text);
-    background: var(--hover);
-    filter: none;
+  @media (hover: hover) {
+    .segmented-btn:hover:not(:disabled):not([aria-pressed="true"]) {
+      color: var(--text);
+      background: var(--hover);
+      filter: none;
+
+    }
   }
 
   .segmented-btn.accent-opt {
@@ -151,8 +154,11 @@
     font-weight: 600;
   }
 
-  .segmented-btn[aria-pressed="true"]:hover:not(:disabled) {
-    filter: none;
+  @media (hover: hover) {
+    .segmented-btn[aria-pressed="true"]:hover:not(:disabled) {
+      filter: none;
+
+    }
   }
 
   .segmented-btn:focus-visible {

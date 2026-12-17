@@ -254,8 +254,10 @@ button.automation-day[aria-pressed="true"] {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
-button.automation-day[aria-pressed="true"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+@media (hover: hover) {
+  button.automation-day[aria-pressed="true"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
 }
 
 @media (forced-colors: active) {
@@ -377,9 +379,11 @@ button.automation-add {
   font-size: var(--text-md);
 }
 
-button.automation-add:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  button.automation-add:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .automation-hint {
@@ -804,8 +808,10 @@ button.automation-add:hover:not(:disabled) {
   cursor: default;
 }
 
-.value-tree-item:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .value-tree-item:hover {
+    background: var(--hover);
+  }
 }
 
 .value-tree-item[aria-selected="true"] {

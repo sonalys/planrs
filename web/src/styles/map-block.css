@@ -901,9 +901,11 @@
   cursor: pointer;
 }
 
-.map-display-close:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .map-display-close:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .map-display-close:focus-visible {
@@ -966,9 +968,11 @@
   cursor: pointer;
 }
 
-.map-display-basemap-btn:hover {
-  border-color: var(--border-strong);
-  background: var(--hover);
+@media (hover: hover) {
+  .map-display-basemap-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--hover);
+  }
 }
 
 .map-display-basemap-btn.active {
@@ -1062,8 +1066,10 @@
   cursor: pointer;
 }
 
-.map-display-segment:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .map-display-segment:hover {
+    color: var(--text);
+  }
 }
 
 .map-display-segment.active {
@@ -1096,8 +1102,10 @@
   cursor: pointer;
 }
 
-.map-display-toggle:hover:not(:disabled) {
-  background: var(--hover);
+@media (hover: hover) {
+  .map-display-toggle:hover:not(:disabled) {
+    background: var(--hover);
+  }
 }
 
 .map-display-toggle:disabled {
@@ -1182,10 +1190,12 @@
   cursor: pointer;
 }
 
-.map-display-reset:hover {
-  border-color: var(--border-strong);
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .map-display-reset:hover {
+    border-color: var(--border-strong);
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
 .map-card .maplibregl-ctrl-scale {
@@ -1406,9 +1416,14 @@
   color: var(--canvas-muted);
 }
 
-.map-card-external-link,
-.map-card-external-link:hover {
+.map-card-external-link {
   text-decoration: none;
+}
+
+@media (hover: hover) {
+  .map-card-external-link:hover {
+    text-decoration: none;
+  }
 }
 
 @media (hover: hover) {

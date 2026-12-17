@@ -1077,11 +1077,13 @@
   background: var(--canvas-island);
 }
 
-.canvas-tool:hover,
-.canvas-expand:hover,
-.canvas-width:hover,
-.canvas-data-link:hover {
-  background: var(--canvas-island-hover);
+@media (hover: hover) {
+  .canvas-tool:hover,
+  .canvas-expand:hover,
+  .canvas-width:hover,
+  .canvas-data-link:hover {
+    background: var(--canvas-island-hover);
+  }
 }
 
 .canvas-tool.active,
@@ -1317,10 +1319,12 @@
   opacity: 0.75;
 }
 
-.canvas-block-bar:hover {
-  background:
-    linear-gradient(var(--hover), var(--hover)), var(--block-fill, transparent);
-  color: var(--text);
+@media (hover: hover) {
+  .canvas-block-bar:hover {
+    background:
+      linear-gradient(var(--hover), var(--hover)), var(--block-fill, transparent);
+    color: var(--text);
+  }
 }
 
 .canvas-surface.dragging .canvas-block-bar,
@@ -1344,8 +1348,10 @@
   opacity: 0.55;
 }
 
-.canvas-block-bar:hover .canvas-block-grip {
-  opacity: 1;
+@media (hover: hover) {
+  .canvas-block-bar:hover .canvas-block-grip {
+    opacity: 1;
+  }
 }
 
 .canvas-root.read-only .canvas-block-grip {
@@ -1438,9 +1444,11 @@
   color: var(--canvas-muted);
 }
 
-.canvas-panel .canvas-panel-close:hover {
-  background: var(--canvas-island-hover);
-  color: var(--canvas-ink);
+@media (hover: hover) {
+  .canvas-panel .canvas-panel-close:hover {
+    background: var(--canvas-island-hover);
+    color: var(--canvas-ink);
+  }
 }
 
 .canvas-tabs {
@@ -1600,8 +1608,10 @@
   border-radius: 6px;
 }
 
-.canvas-panel button.canvas-scale-reset:hover:not(:disabled) {
-  background: var(--canvas-island-hover);
+@media (hover: hover) {
+  .canvas-panel button.canvas-scale-reset:hover:not(:disabled) {
+    background: var(--canvas-island-hover);
+  }
 }
 
 .canvas-panel button.canvas-scale-reset:disabled {
@@ -2061,8 +2071,10 @@
   background: var(--canvas-line);
 }
 
-.canvas-height-handle:hover::after {
-  background: var(--canvas-accent);
+@media (hover: hover) {
+  .canvas-height-handle:hover::after {
+    background: var(--canvas-accent);
+  }
 }
 
 .canvas-link-form {

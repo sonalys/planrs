@@ -34,6 +34,8 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
       taskId: task.taskId,
       title: task.title,
       dueAtMs: task.dueAtMs,
+      occurrenceKey: task.occurrenceKey,
+      dedupKey: task.dedupKey,
       url: task.url,
     }))
 
