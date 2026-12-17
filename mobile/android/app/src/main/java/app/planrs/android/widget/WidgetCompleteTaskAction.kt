@@ -74,6 +74,15 @@ class WidgetCompleteTaskAction : ActionCallback {
         }
         DueTasksWidget().updateAll(context)
 
+        val offlineCompleteBanner = if (!isUndo && existingTask?.rotatesToOther == true) {
+            val nextWho = existingTask.nextAssigneeName.ifBlank { "other" }
+            "Offline · Next: $nextWho · Tap to undo"
+        } else if (isUndo) {
+            "Undo saved offline · Will sync when online"
+        } else {
+            "Saved offline · Will sync when online"
+        }
+
         val origin = ServerOriginStore.getOrigin(context)
         val cookie = origin?.let { RecurringCheckWorker.sessionCookieFor(it) }
         if (origin == null || cookie.isNullOrBlank()) {
@@ -82,7 +91,11 @@ class WidgetCompleteTaskAction : ActionCallback {
                 docId = docId,
                 taskId = taskId,
                 kind = opKind,
-                statusMessage = "Saved offline · Open planrs to sync",
+                statusMessage = if (!isUndo && existingTask?.rotatesToOther == true) {
+                    offlineCompleteBanner
+                } else {
+                    "Saved offline · Open planrs to sync"
+                },
                 nowMs = System.currentTimeMillis()
             )
             DueTasksWidget().updateAll(context)
@@ -159,7 +172,7 @@ class WidgetCompleteTaskAction : ActionCallback {
                 docId = docId,
                 taskId = taskId,
                 kind = opKind,
-                statusMessage = "Saved offline · Will sync when online",
+                statusMessage = offlineCompleteBanner,
                 nowMs = System.currentTimeMillis()
             )
             RecurringCheckWorker.enqueuePendingSync(context)
@@ -175,7 +188,7 @@ class WidgetCompleteTaskAction : ActionCallback {
                 docId = docId,
                 taskId = taskId,
                 kind = opKind,
-                statusMessage = "Saved offline · Will sync when online",
+                statusMessage = offlineCompleteBanner,
                 nowMs = System.currentTimeMillis()
             )
             RecurringCheckWorker.enqueuePendingSync(context)
@@ -196,14 +209,37 @@ class WidgetCompleteTaskAction : ActionCallback {
         } else {
             json.optString("completion_id", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
         }
+        val scheduleSummary = json.optString("schedule_summary", "").takeIf { it.isNotBlank() && it != "null" }
+        val scheduleMode = json.optString("schedule_mode", "").takeIf { it.isNotBlank() && it != "null" }
+        val rotationMode = json.optString("rotation_mode", "").takeIf { it.isNotBlank() && it != "null" }
+        val responseAssigneeName = json.optString("assignee_name", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val responseNextAssigneeName = json.optString("next_assignee_name", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val responseRotatesToOther = if (json.has("rotates_to_other")) json.optBoolean("rotates_to_other", false) else null
+        val poolArr = json.optJSONArray("assignee_pool")
+        val responsePool: List<String>? = if (json.has("assignee_pool")) {
+            buildList<String> {
+                if (poolArr != null) {
+                    for (i in 0 until minOf(poolArr.length(), 8)) {
+                        val name = poolArr.optString(i, "").trim()
+                        if (name.isNotEmpty() && name != "null") add(name)
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        val responsePoolCount = if (json.has("assignee_pool_count")) {
+            json.optInt("assignee_pool_count", responsePool?.size ?: 0).coerceAtLeast(0)
+        } else {
+            null
+        }
         val displayTitle = nextTitle ?: taskTitle.ifBlank { "Task" }
 
         val schedule = PlanrsPushStore.readRecurringSchedule(context)
         if (schedule != null) {
             val updatedItems = schedule.items.mapNotNull { item ->
                 if (item.docId == docId && item.taskId == taskId) {
-                    val keepDone = !isUndo && nextStatus == "done"
-                    if ((assignedToUser || keepDone) && nextDueAtMs != null) {
+                    if (assignedToUser && nextDueAtMs != null) {
                         item.copy(
                             title = displayTitle,
                             dueAtMs = nextDueAtMs,
@@ -211,7 +247,15 @@ class WidgetCompleteTaskAction : ActionCallback {
                             dedupKey = nextDedupKey ?: item.dedupKey,
                             status = nextStatus,
                             completedCount = nextCompletedCount,
-                            lastCompletionId = nextCompletionId
+                            lastCompletionId = nextCompletionId,
+                            scheduleSummary = scheduleSummary ?: item.scheduleSummary,
+                            scheduleMode = scheduleMode ?: item.scheduleMode,
+                            rotationMode = rotationMode ?: item.rotationMode,
+                            assigneeName = if (json.has("assignee_name")) responseAssigneeName else item.assigneeName,
+                            nextAssigneeName = if (json.has("next_assignee_name")) responseNextAssigneeName else item.nextAssigneeName,
+                            rotatesToOther = responseRotatesToOther ?: item.rotatesToOther,
+                            assigneePool = responsePool ?: item.assigneePool,
+                            assigneePoolCount = responsePoolCount ?: item.assigneePoolCount
                         )
                     } else {
                         null
@@ -240,13 +284,26 @@ class WidgetCompleteTaskAction : ActionCallback {
                 completedCount = nextCompletedCount,
                 lastCompletionId = nextCompletionId,
                 statusMessage = "Undone · $displayTitle",
+                scheduleSummary = scheduleSummary,
+                scheduleMode = scheduleMode,
+                rotationMode = rotationMode,
+                assigneeName = if (json.has("assignee_name")) responseAssigneeName else null,
+                nextAssigneeName = if (json.has("next_assignee_name")) responseNextAssigneeName else null,
+                rotatesToOther = responseRotatesToOther,
+                assigneePool = responsePool,
+                assigneePoolCount = responsePoolCount,
                 nowMs = finishedMs
             )
         } else {
-            val doneMsg = if (nextDueAtMs != null && nextDueAtMs > finishedMs) {
-                "Done · $displayTitle · Next ${formatReminderDueLabel(nextDueAtMs, finishedMs)}"
-            } else {
-                "Done · $displayTitle"
+            val doneMsg = when {
+                !assignedToUser && responseAssigneeName.isNotEmpty() ->
+                    "Done · $displayTitle · Next: $responseAssigneeName"
+                !assignedToUser ->
+                    "Done · $displayTitle · Rotated"
+                nextDueAtMs != null && nextDueAtMs > finishedMs ->
+                    "Done · $displayTitle · Next ${formatReminderDueLabel(nextDueAtMs, finishedMs)}"
+                else ->
+                    "Done · $displayTitle"
             }
             WidgetSnapshotStore.applyTaskCompletionToDisk(
                 context = context,
@@ -261,6 +318,14 @@ class WidgetCompleteTaskAction : ActionCallback {
                 completedCount = nextCompletedCount,
                 completionId = nextCompletionId,
                 statusMessage = doneMsg,
+                scheduleSummary = scheduleSummary,
+                scheduleMode = scheduleMode,
+                rotationMode = rotationMode,
+                assigneeName = if (json.has("assignee_name")) responseAssigneeName else null,
+                nextAssigneeName = if (json.has("next_assignee_name")) responseNextAssigneeName else null,
+                rotatesToOther = responseRotatesToOther,
+                assigneePool = responsePool,
+                assigneePoolCount = responsePoolCount,
                 nowMs = finishedMs
             )
         }

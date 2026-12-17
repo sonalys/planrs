@@ -42,6 +42,14 @@ data class WidgetDueTask(
     val status: String = "",
     val completedCount: Long = 0L,
     val lastCompletionId: String = "",
+    val scheduleSummary: String = "",
+    val scheduleMode: String = "",
+    val rotationMode: String = "",
+    val assigneeName: String = "",
+    val nextAssigneeName: String = "",
+    val rotatesToOther: Boolean = false,
+    val assigneePool: List<String> = emptyList(),
+    val assigneePoolCount: Int = 0,
     val isCompleting: Boolean = false,
     val completingAtMs: Long = 0L,
     val pendingAction: PendingTaskOpKind? = null
@@ -100,6 +108,12 @@ object WidgetSnapshotStore {
         }
     }
 
+    fun isTaskOverdue(task: WidgetDueTask, nowMs: Long): Boolean {
+        if (isTaskChecked(task, nowMs)) return false
+        if (task.status == "overdue") return true
+        return task.dueAtMs > 0L && nowMs - task.dueAtMs >= 60_000L
+    }
+
     fun isTaskDueNow(task: WidgetDueTask, nowMs: Long): Boolean {
         if (isTaskChecked(task, nowMs)) return false
         return task.dueAtMs in 1..nowMs || task.status == "due" || task.status == "overdue"
@@ -110,9 +124,10 @@ object WidgetSnapshotStore {
             compareBy<WidgetDueTask>(
                 { task ->
                     when {
-                        isTaskChecked(task, nowMs) -> 2
-                        isTaskDueNow(task, nowMs) -> 0
-                        else -> 1
+                        isTaskChecked(task, nowMs) -> 3
+                        isTaskOverdue(task, nowMs) -> 0
+                        isTaskDueNow(task, nowMs) -> 1
+                        else -> 2
                     }
                 },
                 { it.dueAtMs },
@@ -181,6 +196,14 @@ object WidgetSnapshotStore {
                         status = item.optString("status", ""),
                         completedCount = item.optLong("completedCount", 0L),
                         lastCompletionId = item.optString("lastCompletionId", ""),
+                        scheduleSummary = cleanJsonString(item.optString("scheduleSummary", "")),
+                        scheduleMode = cleanJsonString(item.optString("scheduleMode", "")),
+                        rotationMode = cleanJsonString(item.optString("rotationMode", "")),
+                        assigneeName = cleanJsonString(item.optString("assigneeName", "")),
+                        nextAssigneeName = cleanJsonString(item.optString("nextAssigneeName", "")),
+                        rotatesToOther = item.optBoolean("rotatesToOther", false),
+                        assigneePool = parseStringList(item.optJSONArray("assigneePool")),
+                        assigneePoolCount = item.optInt("assigneePoolCount", 0).coerceAtLeast(0),
                         isCompleting = item.optBoolean("isCompleting", false),
                         completingAtMs = item.optLong("completingAtMs", 0L),
                         pendingAction = pendingRaw?.let { PendingTaskOpKind.parse(it) }
@@ -264,6 +287,30 @@ object WidgetSnapshotStore {
                     }
                     if (task.lastCompletionId.isNotEmpty()) {
                         put("lastCompletionId", task.lastCompletionId)
+                    }
+                    if (task.scheduleSummary.isNotEmpty()) {
+                        put("scheduleSummary", task.scheduleSummary)
+                    }
+                    if (task.scheduleMode.isNotEmpty()) {
+                        put("scheduleMode", task.scheduleMode)
+                    }
+                    if (task.rotationMode.isNotEmpty()) {
+                        put("rotationMode", task.rotationMode)
+                    }
+                    if (task.assigneeName.isNotEmpty()) {
+                        put("assigneeName", task.assigneeName)
+                    }
+                    if (task.nextAssigneeName.isNotEmpty()) {
+                        put("nextAssigneeName", task.nextAssigneeName)
+                    }
+                    if (task.rotatesToOther) {
+                        put("rotatesToOther", true)
+                    }
+                    if (task.assigneePool.isNotEmpty()) {
+                        put("assigneePool", JSONArray(task.assigneePool))
+                    }
+                    if (task.assigneePoolCount > 0) {
+                        put("assigneePoolCount", task.assigneePoolCount)
                     }
                     if (task.isCompleting) {
                         put("isCompleting", true)
@@ -430,11 +477,15 @@ object WidgetSnapshotStore {
     fun applyPendingOverlays(
         snapshot: WidgetSnapshot,
         pending: List<PendingTaskOp>,
-        nowMs: Long
+        nowMs: Long,
+        previousTasks: List<WidgetDueTask> = emptyList()
     ): WidgetSnapshot {
         val opByTask = pending.associateBy { it.docId to it.taskId }
+        val presentKeys = HashSet<Pair<String, String>>(snapshot.dueTasks.size)
         val nextTasks = snapshot.dueTasks.map { task ->
-            val pendingOp = opByTask[task.docId to task.taskId]
+            val key = task.docId to task.taskId
+            presentKeys.add(key)
+            val pendingOp = opByTask[key]
             val stillCompleting = task.isCompleting &&
                 (task.completingAtMs <= 0L || nowMs - task.completingAtMs < STALE_COMPLETING_MS)
             when {
@@ -453,6 +504,22 @@ object WidgetSnapshotStore {
                 )
                 else -> task
             }
+        }.toMutableList()
+        if (pending.isNotEmpty() && previousTasks.isNotEmpty()) {
+            val prevByKey = previousTasks.associateBy { it.docId to it.taskId }
+            for (op in pending) {
+                val key = op.docId to op.taskId
+                if (presentKeys.contains(key)) continue
+                val prev = prevByKey[key] ?: continue
+                presentKeys.add(key)
+                nextTasks.add(
+                    prev.copy(
+                        isCompleting = false,
+                        completingAtMs = 0L,
+                        pendingAction = op.kind
+                    )
+                )
+            }
         }
         val activeStatus = if (
             snapshot.statusMessage.isNotEmpty() &&
@@ -464,7 +531,7 @@ object WidgetSnapshotStore {
             ""
         }
         return snapshot.copy(
-            dueTasks = sortTasksForWidget(nextTasks, nowMs),
+            dueTasks = sortTasksForWidget(nextTasks, nowMs).take(MAX_ITEMS),
             statusMessage = activeStatus,
             statusMessageAtMs = if (activeStatus.isEmpty()) 0L else snapshot.statusMessageAtMs
         )
@@ -530,15 +597,22 @@ object WidgetSnapshotStore {
         nextStatus: String = "done",
         completedCount: Long = 0L,
         completionId: String = "",
-        statusMessage: String = ""
+        statusMessage: String = "",
+        scheduleSummary: String? = null,
+        scheduleMode: String? = null,
+        rotationMode: String? = null,
+        assigneeName: String? = null,
+        nextAssigneeName: String? = null,
+        rotatesToOther: Boolean? = null,
+        assigneePool: List<String>? = null,
+        assigneePoolCount: Int? = null
     ): WidgetSnapshot {
         val nextDue = snapshot.dueTasks.mapNotNull { task ->
             if (task.docId == docId && task.taskId == taskId) {
                 val effectiveStatus = nextStatus.ifBlank {
                     if (nextDueAtMs != null && nextDueAtMs > nowMs) "done" else "due"
                 }
-                val keepDoneForCycle = effectiveStatus == "done" && (nextDueAtMs == null || nextDueAtMs > nowMs)
-                if ((assignedToUser || keepDoneForCycle) && (nextDueAtMs != null && nextDueAtMs > 0L)) {
+                if (assignedToUser && nextDueAtMs != null && nextDueAtMs > 0L) {
                     task.copy(
                         title = title?.takeIf { it.isNotBlank() } ?: task.title,
                         dueAtMs = nextDueAtMs,
@@ -547,6 +621,14 @@ object WidgetSnapshotStore {
                         status = effectiveStatus,
                         completedCount = if (completedCount > 0L) completedCount else task.completedCount + 1L,
                         lastCompletionId = completionId.ifBlank { task.lastCompletionId },
+                        scheduleSummary = scheduleSummary?.takeIf { it.isNotBlank() } ?: task.scheduleSummary,
+                        scheduleMode = scheduleMode?.takeIf { it.isNotBlank() } ?: task.scheduleMode,
+                        rotationMode = rotationMode?.takeIf { it.isNotBlank() } ?: task.rotationMode,
+                        assigneeName = assigneeName ?: task.assigneeName,
+                        nextAssigneeName = nextAssigneeName ?: task.nextAssigneeName,
+                        rotatesToOther = rotatesToOther ?: task.rotatesToOther,
+                        assigneePool = assigneePool ?: task.assigneePool,
+                        assigneePoolCount = assigneePoolCount ?: task.assigneePoolCount,
                         isCompleting = false,
                         completingAtMs = 0L,
                         pendingAction = null
@@ -579,7 +661,15 @@ object WidgetSnapshotStore {
         nextStatus: String = "due",
         completedCount: Long = 0L,
         lastCompletionId: String = "",
-        statusMessage: String = ""
+        statusMessage: String = "",
+        scheduleSummary: String? = null,
+        scheduleMode: String? = null,
+        rotationMode: String? = null,
+        assigneeName: String? = null,
+        nextAssigneeName: String? = null,
+        rotatesToOther: Boolean? = null,
+        assigneePool: List<String>? = null,
+        assigneePoolCount: Int? = null
     ): WidgetSnapshot {
         val nextDue = snapshot.dueTasks.mapNotNull { task ->
             if (task.docId == docId && task.taskId == taskId) {
@@ -592,6 +682,14 @@ object WidgetSnapshotStore {
                         status = nextStatus.ifBlank { if (nextDueAtMs <= nowMs) "overdue" else "upcoming" },
                         completedCount = completedCount,
                         lastCompletionId = lastCompletionId,
+                        scheduleSummary = scheduleSummary?.takeIf { it.isNotBlank() } ?: task.scheduleSummary,
+                        scheduleMode = scheduleMode?.takeIf { it.isNotBlank() } ?: task.scheduleMode,
+                        rotationMode = rotationMode?.takeIf { it.isNotBlank() } ?: task.rotationMode,
+                        assigneeName = assigneeName ?: task.assigneeName,
+                        nextAssigneeName = nextAssigneeName ?: task.nextAssigneeName,
+                        rotatesToOther = rotatesToOther ?: task.rotatesToOther,
+                        assigneePool = assigneePool ?: task.assigneePool,
+                        assigneePoolCount = assigneePoolCount ?: task.assigneePoolCount,
                         isCompleting = false,
                         completingAtMs = 0L,
                         pendingAction = null
@@ -648,13 +746,14 @@ object WidgetSnapshotStore {
                 existing.statusMessageAtMs > 0L &&
                 nowMs - existing.statusMessageAtMs <= STATUS_BANNER_TTL_MS
             val merged = applyPendingOverlays(
-                parsed.copy(
+                snapshot = parsed.copy(
                     dueTasks = mergedDueTasks,
                     statusMessage = if (keepBanner) existing.statusMessage else "",
                     statusMessageAtMs = if (keepBanner) existing.statusMessageAtMs else 0L
                 ),
-                pending,
-                nowMs
+                pending = pending,
+                nowMs = nowMs,
+                previousTasks = existing?.dueTasks.orEmpty()
             )
             saveRawJsonToFile(snapshotFile(context), serialize(merged))
         }
@@ -763,6 +862,14 @@ object WidgetSnapshotStore {
         completedCount: Long = 0L,
         completionId: String = "",
         statusMessage: String = "",
+        scheduleSummary: String? = null,
+        scheduleMode: String? = null,
+        rotationMode: String? = null,
+        assigneeName: String? = null,
+        nextAssigneeName: String? = null,
+        rotatesToOther: Boolean? = null,
+        assigneePool: List<String>? = null,
+        assigneePoolCount: Int? = null,
         nowMs: Long = System.currentTimeMillis()
     ) {
         synchronized(storeLock) {
@@ -785,7 +892,15 @@ object WidgetSnapshotStore {
                 nextStatus = nextStatus,
                 completedCount = completedCount,
                 completionId = completionId,
-                statusMessage = statusMessage
+                statusMessage = statusMessage,
+                scheduleSummary = scheduleSummary,
+                scheduleMode = scheduleMode,
+                rotationMode = rotationMode,
+                assigneeName = assigneeName,
+                nextAssigneeName = nextAssigneeName,
+                rotatesToOther = rotatesToOther,
+                assigneePool = assigneePool,
+                assigneePoolCount = assigneePoolCount
             )
             saveRawJsonToFile(snapshotFile(context), serialize(updated))
         }
@@ -804,6 +919,14 @@ object WidgetSnapshotStore {
         completedCount: Long = 0L,
         lastCompletionId: String = "",
         statusMessage: String = "",
+        scheduleSummary: String? = null,
+        scheduleMode: String? = null,
+        rotationMode: String? = null,
+        assigneeName: String? = null,
+        nextAssigneeName: String? = null,
+        rotatesToOther: Boolean? = null,
+        assigneePool: List<String>? = null,
+        assigneePoolCount: Int? = null,
         nowMs: Long = System.currentTimeMillis()
     ) {
         synchronized(storeLock) {
@@ -826,7 +949,15 @@ object WidgetSnapshotStore {
                 nextStatus = nextStatus,
                 completedCount = completedCount,
                 lastCompletionId = lastCompletionId,
-                statusMessage = statusMessage
+                statusMessage = statusMessage,
+                scheduleSummary = scheduleSummary,
+                scheduleMode = scheduleMode,
+                rotationMode = rotationMode,
+                assigneeName = assigneeName,
+                nextAssigneeName = nextAssigneeName,
+                rotatesToOther = rotatesToOther,
+                assigneePool = assigneePool,
+                assigneePoolCount = assigneePoolCount
             )
             saveRawJsonToFile(snapshotFile(context), serialize(updated))
         }
@@ -869,6 +1000,14 @@ object WidgetSnapshotStore {
                         status = it.status,
                         completedCount = it.completedCount,
                         lastCompletionId = it.lastCompletionId,
+                        scheduleSummary = it.scheduleSummary,
+                        scheduleMode = it.scheduleMode,
+                        rotationMode = it.rotationMode,
+                        assigneeName = it.assigneeName,
+                        nextAssigneeName = it.nextAssigneeName,
+                        rotatesToOther = it.rotatesToOther,
+                        assigneePool = it.assigneePool,
+                        assigneePoolCount = it.assigneePoolCount,
                         isCompleting = false,
                         completingAtMs = 0L,
                         pendingAction = null
@@ -911,9 +1050,29 @@ object WidgetSnapshotStore {
                 statusMessage = effectiveMessage,
                 statusMessageAtMs = effectiveMessageAt
             )
-            val merged = applyPendingOverlays(base, pending, nowMs)
+            val merged = applyPendingOverlays(
+                snapshot = base,
+                pending = pending,
+                nowMs = nowMs,
+                previousTasks = existing?.dueTasks.orEmpty()
+            )
             saveRawJsonToFile(snapshotFile(context), serialize(merged))
         }
+    }
+
+    private fun cleanJsonString(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.isEmpty() || trimmed == "null") "" else trimmed
+    }
+
+    private fun parseStringList(array: JSONArray?): List<String> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until minOf(array.length(), 8)) {
+            val value = cleanJsonString(array.optString(i, ""))
+            if (value.isNotEmpty()) out.add(value)
+        }
+        return out
     }
 
     fun clear(context: Context) {

@@ -384,6 +384,10 @@ describe('notifications store', () => {
       taskId: futureTaskId,
       title: 'Weekly sync',
       dueAtMs: Date.parse('2026-12-15T10:30:00.000Z'),
+      scheduleSummary: 'Every 2 hours',
+      scheduleMode: 'fixed',
+      rotationMode: 'unassigned',
+      rotatesToOther: false,
     })
   })
 

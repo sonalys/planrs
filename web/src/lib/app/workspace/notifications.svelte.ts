@@ -23,6 +23,7 @@ import { tryDocumentId, tryUuid } from '@/lib/models/ids'
 import {
   evaluateRecurringTask,
   normalizeRecurringTask,
+  recurringScheduleSummary,
 } from '@/lib/models/page/recurring'
 import type { CoreBlock, Snapshot } from '@/lib/models/types'
 import {
@@ -48,6 +49,7 @@ import {
 import { canReadReference } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import {
   type PendingNotificationReadRef,
@@ -78,6 +80,7 @@ import {
   closeSelectedPage,
   pageDocumentState,
 } from '@/lib/app/page/pageDocument.svelte'
+import { membersState } from './members.svelte'
 import { closeSettings } from './settings.svelte'
 import { closeTrash } from './trash.svelte'
 
@@ -1092,6 +1095,26 @@ export function collectScheduledRecurringTasksFromSnapshot(
   const inside = snapshot.inside
   if (!Array.isArray(blocks) || !inside || !currentUserId) return []
   const parsedDocId = tryDocumentId(docId)
+  const snapshotTitle =
+    typeof snapshot.properties?.title === 'string' &&
+    snapshot.properties.title.trim() !== ''
+      ? snapshot.properties.title.trim()
+      : parsedDocId && documentsState.documentsById.has(parsedDocId)
+        ? pageTitle(parsedDocId)
+        : undefined
+  const userNameById = new Map<string, string>()
+  for (const member of membersState.userDirectory) {
+    const trimmed = member.username.trim()
+    if (trimmed !== '') {
+      userNameById.set(member.id, trimmed)
+    }
+  }
+  if (authState.session?.username?.trim()) {
+    userNameById.set(
+      authState.session.user_id,
+      authState.session.username.trim(),
+    )
+  }
   const out: ScheduledRecurringTask[] = []
   for (const block of blocks) {
     if (block?.type !== 'recurring') continue
@@ -1107,16 +1130,19 @@ export function collectScheduledRecurringTasksFromSnapshot(
         nextRecurringOccurrence,
       )
       if (evaluated.dueAtMs === null) continue
-      const completedBySelf =
-        evaluated.status === 'done' &&
-        evaluated.lastCompletion?.completedBy === currentUserId
       if (
         evaluated.currentAssignee &&
-        evaluated.currentAssignee !== currentUserId &&
-        !completedBySelf
+        evaluated.currentAssignee !== currentUserId
       ) {
         continue
       }
+      const userStatus =
+        evaluated.status === 'done' &&
+        task.rotationMode !== 'unassigned' &&
+        evaluated.lastCompletion?.completedBy &&
+        evaluated.lastCompletion.completedBy !== currentUserId
+          ? 'upcoming'
+          : evaluated.status
       const occurrenceKey = `count:${evaluated.nextCount}@${evaluated.dueAtMs}`
       const taskTitle = task.title || 'Recurring task'
       const title = `Task due: ${taskTitle}`
@@ -1124,6 +1150,26 @@ export function collectScheduledRecurringTasksFromSnapshot(
       const url = parsedDocId
         ? `/${routeHash(null, parsedDocId, task.id)}`
         : `/${notificationsRouteHash()}`
+      const assigneeName = evaluated.currentAssignee
+        ? userNameById.get(evaluated.currentAssignee)
+        : undefined
+      const nextAssigneeName = evaluated.nextAssignee
+        ? userNameById.get(evaluated.nextAssignee)
+        : undefined
+      const rotatesToOther =
+        task.rotationMode !== 'unassigned' &&
+        evaluated.nextAssignee !== null &&
+        evaluated.nextAssignee !== currentUserId
+      const assigneePool: string[] = []
+      const seenPool = new Set<string>()
+      for (const memberId of evaluated.eligibleAssignees) {
+        const name = userNameById.get(memberId)
+        if (name && !seenPool.has(name)) {
+          seenPool.add(name)
+          assigneePool.push(name)
+          if (assigneePool.length >= 4) break
+        }
+      }
       out.push({
         docId,
         taskId: task.id,
@@ -1132,11 +1178,20 @@ export function collectScheduledRecurringTasksFromSnapshot(
         occurrenceKey,
         dedupKey,
         url,
-        status: evaluated.status,
+        ...(snapshotTitle ? { documentTitle: snapshotTitle } : {}),
+        status: userStatus,
         completedCount: evaluated.completedCount,
         ...(evaluated.lastCompletion?.id
           ? { lastCompletionId: evaluated.lastCompletion.id }
           : {}),
+        scheduleSummary: recurringScheduleSummary(task.schedule),
+        scheduleMode: task.scheduleMode,
+        rotationMode: task.rotationMode,
+        ...(assigneeName ? { assigneeName } : {}),
+        ...(nextAssigneeName ? { nextAssigneeName } : {}),
+        rotatesToOther,
+        ...(assigneePool.length > 0 ? { assigneePool } : {}),
+        assigneePoolCount: evaluated.eligibleAssignees.length,
       })
     }
   }
@@ -1328,6 +1383,25 @@ export async function checkDueRecurringTasksWithSync(
           completedCount: task.completed_count,
           ...(task.last_completion_id
             ? { lastCompletionId: task.last_completion_id }
+            : {}),
+          ...(task.schedule_summary
+            ? { scheduleSummary: task.schedule_summary }
+            : {}),
+          ...(task.schedule_mode ? { scheduleMode: task.schedule_mode } : {}),
+          ...(task.rotation_mode ? { rotationMode: task.rotation_mode } : {}),
+          ...(task.assignee_name ? { assigneeName: task.assignee_name } : {}),
+          ...(task.next_assignee_name
+            ? { nextAssigneeName: task.next_assignee_name }
+            : {}),
+          ...(task.rotates_to_other !== undefined
+            ? { rotatesToOther: task.rotates_to_other }
+            : {}),
+          ...(Array.isArray(task.assignee_pool) && task.assignee_pool.length > 0
+            ? { assigneePool: task.assignee_pool }
+            : {}),
+          ...(typeof task.assignee_pool_count === 'number' &&
+          task.assignee_pool_count > 0
+            ? { assigneePoolCount: task.assignee_pool_count }
             : {}),
         }
         const list = scheduledByDoc.get(task.document_id) ?? []

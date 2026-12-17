@@ -47,6 +47,8 @@ pub struct RecurringTaskRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecurringTaskIndexMetadata {
     pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub schedule_summary: String,
     pub schedule_mode: String,
     pub rotation_mode: String,
     pub pool_mode: String,
@@ -89,6 +91,7 @@ impl RecurringTaskIndexMetadata {
         }
         Self {
             title: task.title.clone(),
+            schedule_summary: format_recurring_schedule_summary(&task.schedule),
             schedule_mode: task.schedule_mode.clone(),
             rotation_mode: task.rotation_mode.clone(),
             pool_mode: task.pool_mode.clone(),
@@ -113,6 +116,7 @@ pub struct RecurringTaskEvaluation {
     pub status: &'static str,
     pub assignee: Option<String>,
     pub next_assignee: Option<String>,
+    pub eligible_assignees: Vec<String>,
     pub due_at_ms: Option<i64>,
     pub due_at: String,
     pub trigger_due_at_ms: Option<i64>,
@@ -120,9 +124,139 @@ pub struct RecurringTaskEvaluation {
     pub next_count: u64,
     pub last_completed_by: Option<String>,
     pub last_completed_at: String,
+    pub schedule_summary: String,
     pub schedule_mode: String,
     pub rotation_mode: String,
     pub rotate_after: u64,
+}
+
+fn weekday_short(day: u8) -> &'static str {
+    match day {
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        6 => "Sat",
+        _ => "Sun",
+    }
+}
+
+fn parse_cron_weekdays(raw: &str) -> Option<Vec<u8>> {
+    let mut days = BTreeSet::new();
+    for part in raw.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            return None;
+        }
+        if let Some((start_raw, end_raw)) = token.split_once('-') {
+            let start: u8 = start_raw.trim().parse().ok()?;
+            let end: u8 = end_raw.trim().parse().ok()?;
+            if start > 7 || end > 7 || start > end {
+                return None;
+            }
+            for d in start..=end {
+                days.insert(if d == 7 { 0 } else { d });
+            }
+        } else {
+            let d: u8 = token.parse().ok()?;
+            if d > 7 {
+                return None;
+            }
+            days.insert(if d == 7 { 0 } else { d });
+        }
+    }
+    if days.is_empty() {
+        return None;
+    }
+    let ordered: Vec<u8> = [1, 2, 3, 4, 5, 6, 0]
+        .into_iter()
+        .filter(|d| days.contains(d))
+        .collect();
+    Some(ordered)
+}
+
+#[must_use]
+pub fn format_recurring_schedule_summary(schedule: &Schedule) -> String {
+    const WEEK_MINUTES: u32 = 10_080;
+    const DAY_MINUTES: u32 = 1_440;
+    if let Some(minutes) = schedule.every_minutes {
+        if minutes.is_multiple_of(WEEK_MINUTES) {
+            let weeks = minutes / WEEK_MINUTES;
+            return if weeks == 1 {
+                "Every week".to_owned()
+            } else {
+                format!("Every {weeks} weeks")
+            };
+        }
+        if minutes.is_multiple_of(DAY_MINUTES) {
+            let days = minutes / DAY_MINUTES;
+            return if days == 1 {
+                "Every day".to_owned()
+            } else {
+                format!("Every {days} days")
+            };
+        }
+        if minutes.is_multiple_of(60) {
+            let hours = minutes / 60;
+            return if hours == 1 {
+                "Every hour".to_owned()
+            } else {
+                format!("Every {hours} hours")
+            };
+        }
+        return if minutes == 1 {
+            "Every minute".to_owned()
+        } else {
+            format!("Every {minutes} min")
+        };
+    }
+    if let Some(cron) = schedule.cron.as_deref() {
+        let trimmed = cron.trim();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() == 5
+            && let (Ok(minute), Ok(hour)) = (parts[0].parse::<u8>(), parts[1].parse::<u8>())
+            && minute < 60
+            && hour < 24
+            && parts[3] == "*"
+        {
+            let time = format!("{hour:02}:{minute:02}");
+            let dom = parts[2];
+            let dow = parts[4];
+            if dom == "*" && dow == "*" {
+                return format!("Daily · {time}");
+            }
+            if dom == "*"
+                && let Some(days) = parse_cron_weekdays(dow)
+            {
+                let label = if days == [1, 2, 3, 4, 5] {
+                    "Weekdays".to_owned()
+                } else if days.len() == 7 {
+                    "Daily".to_owned()
+                } else {
+                    days.into_iter()
+                        .map(weekday_short)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                return format!("{label} · {time}");
+            }
+            if dow == "*" {
+                if dom.eq_ignore_ascii_case("L") {
+                    return format!("Last day monthly · {time}");
+                }
+                if let Ok(day) = dom.parse::<u8>()
+                    && (1..=31).contains(&day)
+                {
+                    return format!("Monthly (day {day}) · {time}");
+                }
+            }
+        }
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    "Scheduled".to_owned()
 }
 
 #[must_use]
@@ -391,7 +525,7 @@ fn resolve_assignees_from_parts<'a>(
     completed_count: u64,
     completion_actors: impl Iterator<Item = &'a str>,
     writable_user_ids: Option<&[String]>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Vec<String>) {
     let pool = resolve_eligible_assignees_from_parts(
         rotation_mode,
         pool_mode,
@@ -399,7 +533,7 @@ fn resolve_assignees_from_parts<'a>(
         writable_user_ids,
     );
     if rotation_mode == "unassigned" || pool.is_empty() {
-        return (None, None);
+        return (None, None, Vec::new());
     }
     let rotate_after = rotate_after.max(1);
     if rotation_mode == "rotate" {
@@ -428,20 +562,21 @@ fn resolve_assignees_from_parts<'a>(
             } else {
                 queue.get(1).or_else(|| queue.first()).cloned()
             };
-            return (current, next);
+            return (current, next, queue);
         }
         let len = pool.len() as u64;
         let slot = completed_count / rotate_after;
         let next_slot = (completed_count + 1) / rotate_after;
-        let current = usize::try_from(slot % len)
-            .ok()
-            .and_then(|i| pool.get(i))
-            .cloned();
+        let start = usize::try_from(slot % len).unwrap_or(0);
+        let current = pool.get(start).cloned();
         let next = usize::try_from(next_slot % len)
             .ok()
             .and_then(|i| pool.get(i))
             .cloned();
-        return (current, next);
+        let mut ordered = Vec::with_capacity(pool.len());
+        ordered.extend_from_slice(&pool[start..]);
+        ordered.extend_from_slice(&pool[..start]);
+        return (current, next, ordered);
     }
     let len = pool.len() as u64;
     let slot = completed_count / rotate_after;
@@ -454,14 +589,14 @@ fn resolve_assignees_from_parts<'a>(
             .and_then(|i| pool.get(i))
             .cloned()
     };
-    (pick(slot), pick(next_slot))
+    (pick(slot), pick(next_slot), pool)
 }
 
 fn resolve_assignees(
     task: &RecurringTaskRecord,
     completed_count: u64,
     writable_user_ids: Option<&[String]>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Vec<String>) {
     resolve_assignees_from_parts(
         &task.id,
         &task.rotation_mode,
@@ -488,7 +623,7 @@ pub fn evaluate_indexed_recurring_task(
 ) -> RecurringTaskEvaluation {
     const MINUTE_MS: i64 = 60_000;
     let next_count = meta.completed_count + 1;
-    let (assignee, next_assignee) = resolve_assignees_from_parts(
+    let (assignee, next_assignee, eligible_assignees) = resolve_assignees_from_parts(
         task_id,
         &meta.rotation_mode,
         &meta.pool_mode,
@@ -532,6 +667,7 @@ pub fn evaluate_indexed_recurring_task(
         status,
         assignee,
         next_assignee,
+        eligible_assignees,
         due_at_ms,
         due_at,
         trigger_due_at_ms: Some(fire_at_ms),
@@ -539,6 +675,7 @@ pub fn evaluate_indexed_recurring_task(
         next_count,
         last_completed_by: meta.last_completed_by.clone(),
         last_completed_at: String::new(),
+        schedule_summary: meta.schedule_summary.clone(),
         schedule_mode: meta.schedule_mode.clone(),
         rotation_mode: meta.rotation_mode.clone(),
         rotate_after: meta.rotate_after,
@@ -559,7 +696,8 @@ pub fn evaluate_recurring_task(
     let last_completion = task.completions.last();
     let completed_count = last_completion.map_or(0, |entry| entry.count);
     let next_count = completed_count + 1;
-    let (assignee, next_assignee) = resolve_assignees(task, completed_count, writable_user_ids);
+    let (assignee, next_assignee, eligible_assignees) =
+        resolve_assignees(task, completed_count, writable_user_ids);
     let last_completed_by = last_completion.map(|entry| entry.completed_by.clone());
     let last_completed_at = last_completion.map_or_default(|entry| entry.completed_at.clone());
 
@@ -630,6 +768,7 @@ pub fn evaluate_recurring_task(
         status,
         assignee,
         next_assignee,
+        eligible_assignees,
         due_at_ms,
         due_at,
         trigger_due_at_ms,
@@ -637,6 +776,7 @@ pub fn evaluate_recurring_task(
         next_count,
         last_completed_by,
         last_completed_at,
+        schedule_summary: format_recurring_schedule_summary(&task.schedule),
         schedule_mode: task.schedule_mode.clone(),
         rotation_mode: task.rotation_mode.clone(),
         rotate_after: task.rotate_after,

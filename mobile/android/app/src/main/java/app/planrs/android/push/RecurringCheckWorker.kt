@@ -58,23 +58,29 @@ class RecurringCheckWorker(
         }
 
         var flushedCount = 0
+        var lastRotatedNextName = ""
+        var lastRotatedTitle = ""
         for (op in pendingOps) {
-            when (flushPendingOp(context, origin, cookie, op)) {
-                FlushOutcome.SYNCED -> {
+            when (val outcome = flushPendingOp(context, origin, cookie, op)) {
+                is FlushOutcome.Synced -> {
                     WidgetSnapshotStore.removePendingOp(context, op.docId, op.taskId)
                     if (op.kind == PendingTaskOpKind.COMPLETE && op.dedupKey.isNotEmpty()) {
                         NotificationHelper.dismissByTag(context, op.dedupKey)
                     }
+                    if (op.kind == PendingTaskOpKind.COMPLETE && !outcome.assignedToUser && outcome.nextAssigneeName.isNotEmpty()) {
+                        lastRotatedNextName = outcome.nextAssigneeName
+                        lastRotatedTitle = outcome.title.ifBlank { op.title }
+                    }
                     flushedCount += 1
                 }
-                FlushOutcome.DROP -> {
+                FlushOutcome.Drop -> {
                     WidgetSnapshotStore.removePendingOp(context, op.docId, op.taskId)
                 }
-                FlushOutcome.UNAUTHORIZED -> {
+                FlushOutcome.Unauthorized -> {
                     handleSignedOut(context)
                     return Result.success()
                 }
-                FlushOutcome.RETRY -> {
+                FlushOutcome.Retry -> {
                     notifyOfflineFallback(context, dueCandidates)
                     WidgetSnapshotStore.refreshAllWidgets(context)
                     scheduleNextDueOneShot(context, items, nowMs)
@@ -146,6 +152,32 @@ class RecurringCheckWorker(
                     val lastCompletionId = entry.optString("last_completion_id", "")
                         .takeIf { it.isNotBlank() && it != "null" }
                         .orEmpty()
+                    val scheduleSummary = entry.optString("schedule_summary", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        .orEmpty()
+                    val scheduleMode = entry.optString("schedule_mode", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        .orEmpty()
+                    val rotationMode = entry.optString("rotation_mode", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        .orEmpty()
+                    val assigneeName = entry.optString("assignee_name", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        .orEmpty()
+                    val nextAssigneeName = entry.optString("next_assignee_name", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        .orEmpty()
+                    val rotatesToOther = entry.optBoolean("rotates_to_other", false)
+                    val poolArr = entry.optJSONArray("assignee_pool")
+                    val assigneePool = buildList {
+                        if (poolArr != null) {
+                            for (p in 0 until minOf(poolArr.length(), 8)) {
+                                val name = poolArr.optString(p, "").trim()
+                                if (name.isNotEmpty() && name != "null") add(name)
+                            }
+                        }
+                    }
+                    val assigneePoolCount = entry.optInt("assignee_pool_count", assigneePool.size).coerceAtLeast(0)
                     val notifTitle = entry.optString("notification_title", "")
                         .takeIf { it.isNotBlank() && it != "null" }
                     val notifBody = entry.optString("notification_body", "")
@@ -180,7 +212,15 @@ class RecurringCheckWorker(
                             documentTitle = docTitle,
                             status = status,
                             completedCount = completedCount,
-                            lastCompletionId = lastCompletionId
+                            lastCompletionId = lastCompletionId,
+                            scheduleSummary = scheduleSummary,
+                            scheduleMode = scheduleMode,
+                            rotationMode = rotationMode,
+                            assigneeName = assigneeName,
+                            nextAssigneeName = nextAssigneeName,
+                            rotatesToOther = rotatesToOther,
+                            assigneePool = assigneePool,
+                            assigneePoolCount = assigneePoolCount
                         )
                     )
                 }
@@ -195,10 +235,18 @@ class RecurringCheckWorker(
                     PlanrsPushStore.serializeSchedule(nextSchedule)
                 )
 
-                val syncBanner = if (flushedCount > 0) {
-                    "Synced $flushedCount offline ${if (flushedCount == 1) "change" else "changes"}"
-                } else {
-                    ""
+                val syncBanner = when {
+                    flushedCount == 1 && lastRotatedNextName.isNotEmpty() -> {
+                        if (lastRotatedTitle.isNotEmpty()) {
+                            "Synced · $lastRotatedTitle · Next: $lastRotatedNextName"
+                        } else {
+                            "Synced · Next: $lastRotatedNextName"
+                        }
+                    }
+                    flushedCount > 0 -> {
+                        "Synced $flushedCount offline ${if (flushedCount == 1) "change" else "changes"}"
+                    }
+                    else -> ""
                 }
                 WidgetSnapshotStore.mergeBackgroundCheck(
                     context = context,
@@ -220,11 +268,15 @@ class RecurringCheckWorker(
         }
     }
 
-    private enum class FlushOutcome {
-        SYNCED,
-        DROP,
-        UNAUTHORIZED,
-        RETRY
+    private sealed class FlushOutcome {
+        data class Synced(
+            val assignedToUser: Boolean = true,
+            val nextAssigneeName: String = "",
+            val title: String = ""
+        ) : FlushOutcome()
+        data object Drop : FlushOutcome()
+        data object Unauthorized : FlushOutcome()
+        data object Retry : FlushOutcome()
     }
 
     private fun flushPendingOp(
@@ -269,14 +321,30 @@ class RecurringCheckWorker(
         return try {
             httpClient.newCall(request).execute().use { response ->
                 when (response.code) {
-                    in 200..299 -> FlushOutcome.SYNCED
-                    401 -> FlushOutcome.UNAUTHORIZED
-                    400, 403, 404 -> FlushOutcome.DROP
-                    else -> FlushOutcome.RETRY
+                    in 200..299 -> {
+                        val raw = response.body?.string().orEmpty()
+                        val parsed = try {
+                            if (raw.isNotBlank()) JSONObject(raw) else null
+                        } catch (_: Exception) {
+                            null
+                        }
+                        FlushOutcome.Synced(
+                            assignedToUser = parsed?.optBoolean("assigned_to_user", true) ?: true,
+                            nextAssigneeName = parsed?.optString("assignee_name", "")
+                                ?.takeIf { it.isNotBlank() && it != "null" }
+                                .orEmpty(),
+                            title = parsed?.optString("title", "")
+                                ?.takeIf { it.isNotBlank() && it != "null" }
+                                .orEmpty()
+                        )
+                    }
+                    401 -> FlushOutcome.Unauthorized
+                    400, 403, 404 -> FlushOutcome.Drop
+                    else -> FlushOutcome.Retry
                 }
             }
         } catch (_: Exception) {
-            FlushOutcome.RETRY
+            FlushOutcome.Retry
         }
     }
 
@@ -309,7 +377,15 @@ class RecurringCheckWorker(
                         documentTitle = task.documentTitle,
                         status = task.status,
                         completedCount = task.completedCount,
-                        lastCompletionId = task.lastCompletionId
+                        lastCompletionId = task.lastCompletionId,
+                        scheduleSummary = task.scheduleSummary,
+                        scheduleMode = task.scheduleMode,
+                        rotationMode = task.rotationMode,
+                        assigneeName = task.assigneeName,
+                        nextAssigneeName = task.nextAssigneeName,
+                        rotatesToOther = task.rotatesToOther,
+                        assigneePool = task.assigneePool,
+                        assigneePoolCount = task.assigneePoolCount
                     )
                 )
             }
