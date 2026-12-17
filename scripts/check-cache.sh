@@ -237,6 +237,7 @@ check_key() {
           Cargo.toml \
           Makefile \
           Dockerfile \
+          .dockerignore \
           .gitea/workflows/ci.yml \
           scripts/worktree-target.sh \
           scripts/worktree-env.sh \
@@ -486,10 +487,10 @@ affected_checks() {
       scripts/agent-otel.test.sh | scripts/agent-debugger.mjs)
         add_checks script-test
         ;;
-      Dockerfile | .gitea/*)
+      Dockerfile | .dockerignore | .gitea/*)
         add_checks script-test
         ;;
-      *.md | docs/* | .dockerignore | .gitignore | .gitattributes | plugins/*)
+      *.md | docs/* | .gitignore | .gitattributes | plugins/*)
         ;;
       *)
         add_checks "${ALL_CHECKS[@]}"

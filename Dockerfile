@@ -1,21 +1,6 @@
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.100-bookworm AS rust-manifests
 
 WORKDIR /app
-RUN binaryen_version=133 \
-    && arch="$(dpkg --print-architecture)" \
-    && case "$arch" in \
-        amd64) binaryen_arch=x86_64; binaryen_sha=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 ;; \
-        arm64) binaryen_arch=aarch64; binaryen_sha=89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8 ;; \
-        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
-    esac \
-    && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${binaryen_version}/binaryen-version_${binaryen_version}-${binaryen_arch}-linux.tar.gz" \
-        -o /tmp/binaryen.tar.gz \
-    && printf '%s  /tmp/binaryen.tar.gz\n' "$binaryen_sha" | sha256sum -c - \
-    && tar -xzf /tmp/binaryen.tar.gz --strip-components=2 -C /usr/local/bin \
-        "binaryen-version_${binaryen_version}/bin/wasm-opt" \
-    && rm -f /tmp/binaryen.tar.gz \
-    && rustup target add wasm32-unknown-unknown \
-    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 COPY Cargo.toml Cargo.lock ./
 COPY crates/authz/Cargo.toml ./crates/authz/Cargo.toml
 COPY crates/planrs-api/Cargo.toml ./crates/planrs-api/Cargo.toml
@@ -45,24 +30,77 @@ RUN mkdir -p src \
                 planrs-link-preview planrs-local-graphql planrs-net \
                 planrs-plugins planrs-richtext planrs-themes planrs-wasm; do \
          printf '' > "crates/$c/src/lib.rs"; \
-       done \
-    && cargo build --release --locked --bin planrs \
-    && cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
+       done
+
+FROM rust-manifests AS builder
+
+RUN cargo build --release --locked --bin planrs \
     && for p in planrs authz planrs-api planrs-auth planrs-automation planrs-crdt \
                 planrs-link-preview planrs-net planrs-plugins planrs-richtext planrs-themes; do \
          cargo clean --release -p "$p"; \
        done \
-    && for p in authz planrs-api planrs-auth planrs-automation planrs-crdt \
-                planrs-local-graphql planrs-richtext planrs-wasm; do \
-         cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
-       done \
-    && rm -rf src crates/*/src
-COPY crates ./crates
+    && rm -rf src \
+         crates/authz/src crates/planrs-api/src crates/planrs-auth/src \
+         crates/planrs-automation/src crates/planrs-crdt/src \
+         crates/planrs-link-preview/src crates/planrs-net/src \
+         crates/planrs-plugins/src crates/planrs-richtext/src \
+         crates/planrs-themes/src
+
+COPY crates/authz/src ./crates/authz/src
+COPY crates/planrs-api/src ./crates/planrs-api/src
+COPY crates/planrs-auth/src ./crates/planrs-auth/src
+COPY crates/planrs-automation/src ./crates/planrs-automation/src
+COPY crates/planrs-crdt/src ./crates/planrs-crdt/src
+COPY crates/planrs-link-preview/src ./crates/planrs-link-preview/src
+COPY crates/planrs-net/src ./crates/planrs-net/src
+COPY crates/planrs-plugins/src ./crates/planrs-plugins/src
+COPY crates/planrs-richtext/src ./crates/planrs-richtext/src
+COPY crates/planrs-themes/src ./crates/planrs-themes/src
 COPY migrations ./migrations
 COPY src ./src
 COPY wit ./wit
 
 RUN cargo build --release --locked --bin planrs
+
+FROM rust:1.100-bookworm AS wasm
+
+WORKDIR /app
+RUN binaryen_version=133 \
+    && arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) binaryen_arch=x86_64; binaryen_sha=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 ;; \
+        arm64) binaryen_arch=aarch64; binaryen_sha=89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8 ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${binaryen_version}/binaryen-version_${binaryen_version}-${binaryen_arch}-linux.tar.gz" \
+        -o /tmp/binaryen.tar.gz \
+    && printf '%s  /tmp/binaryen.tar.gz\n' "$binaryen_sha" | sha256sum -c - \
+    && tar -xzf /tmp/binaryen.tar.gz --strip-components=2 -C /usr/local/bin \
+        "binaryen-version_${binaryen_version}/bin/wasm-opt" \
+    && rm -f /tmp/binaryen.tar.gz \
+    && rustup target add wasm32-unknown-unknown \
+    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+COPY --from=rust-manifests /app/ ./
+RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
+    && for p in authz planrs-api planrs-auth planrs-automation planrs-crdt \
+                planrs-local-graphql planrs-richtext planrs-wasm; do \
+         cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
+       done \
+    && rm -rf crates/authz/src crates/planrs-api/src crates/planrs-auth/src \
+         crates/planrs-automation/src crates/planrs-crdt/src \
+         crates/planrs-local-graphql/src crates/planrs-richtext/src \
+         crates/planrs-wasm/src
+
+COPY crates/authz/src ./crates/authz/src
+COPY crates/planrs-api/src ./crates/planrs-api/src
+COPY crates/planrs-auth/src ./crates/planrs-auth/src
+COPY crates/planrs-automation/src ./crates/planrs-automation/src
+COPY crates/planrs-crdt/src ./crates/planrs-crdt/src
+COPY crates/planrs-local-graphql/src ./crates/planrs-local-graphql/src
+COPY crates/planrs-richtext/src ./crates/planrs-richtext/src
+COPY crates/planrs-wasm/src ./crates/planrs-wasm/src
+
 RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && wasm-bindgen --target web --typescript \
         --out-name planrs \
@@ -76,7 +114,9 @@ RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-u
         --enable-reference-types \
         --enable-multivalue \
         /wasm/planrs_bg.wasm -o /wasm/planrs_bg.opt.wasm \
-    && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm
+    && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm \
+    && chmod 644 /wasm/* \
+    && touch -d '@0' /wasm/*
 
 FROM oven/bun:1 AS web
 
@@ -84,10 +124,23 @@ WORKDIR /web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile --prefer-offline
 
-COPY web/ ./
-COPY --from=builder /wasm ./src/wasm
-RUN bun -e "import { readFileSync } from 'node:fs'; import init, { WasmCrdtDocument } from './src/wasm/planrs.js'; await init({ module_or_path: readFileSync('./src/wasm/planrs_bg.wasm') }); new WasmCrdtDocument().free();" \
-    && bun run build
+COPY web/index.html web/svelte.config.js web/vite.config.ts web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json web/tsconfig.scripts.json ./
+COPY web/scripts/devSessionCookie.ts ./scripts/devSessionCookie.ts
+COPY web/public ./public
+COPY web/src ./src
+COPY --from=wasm /wasm ./src/wasm
+
+ARG PLANRS_BUILD_VERSION=""
+RUN set -eu; \
+    bun -e "import { readFileSync } from 'node:fs'; import init, { WasmCrdtDocument } from './src/wasm/planrs.js'; await init({ module_or_path: readFileSync('./src/wasm/planrs_bg.wasm') }); new WasmCrdtDocument().free();"; \
+    version="${PLANRS_BUILD_VERSION}"; \
+    if [ -z "$version" ]; then \
+        find . -path ./node_modules -prune -o -type f -print0 > /tmp/web-inputs.lst; \
+        LC_ALL=C sort -z /tmp/web-inputs.lst | xargs -0 sha256sum > /tmp/web-inputs.sha; \
+        version="$(sha256sum /tmp/web-inputs.sha | cut -c1-16)"; \
+        rm -f /tmp/web-inputs.lst /tmp/web-inputs.sha; \
+    fi; \
+    PLANRS_BUILD_VERSION="$version" bun run build
 
 FROM eclipse-temurin:21-jdk-noble AS android
 
@@ -175,10 +228,10 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY --from=builder /app/target/release/planrs /usr/local/bin/planrs
-COPY --from=web /web/dist /app/web
-COPY --from=android /android-dist /app/android
 RUN mkdir -p /app/data/blobs /app/android && chown -R 10001:10001 /app/data /app/android
+COPY --from=android --chown=10001:10001 /android-dist /app/android
+COPY --from=web /web/dist /app/web
+COPY --from=builder /app/target/release/planrs /usr/local/bin/planrs
 
 ENV RUST_LOG=info \
     PLANRS_WEB_DIR=/app/web \
