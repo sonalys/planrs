@@ -147,13 +147,15 @@ export function computeFloatingCoords(
     )
   }
 
-  const effectiveHeight = Math.min(panelHeight, availableHeight)
+  const MIN_ANCHORED_HEIGHT = 180
   let left = anchorRect.left
   let top = anchorRect.bottom + gap
   let flippedBlock = false
   let flippedInline = false
+  let resolvedMaxHeight = availableHeight
 
   if (placement === 'right-start' || placement === 'left-start') {
+    const effectiveHeight = Math.min(panelHeight, availableHeight)
     const tryRight = anchorRect.right + gap
     const tryLeft = anchorRect.left - effectiveWidth - gap
     if (placement === 'right-start') {
@@ -176,26 +178,69 @@ export function computeFloatingCoords(
       top = anchorRect.bottom - effectiveHeight
       flippedBlock = true
     }
+    top = Math.max(minTop, Math.min(top, maxBottom - effectiveHeight))
   } else {
     const wantsTop = placement.startsWith('top-')
     const belowTop = anchorRect.bottom + gap
-    const aboveTop = anchorRect.top - effectiveHeight - gap
+    const clampedBelowTop = Math.max(minTop, belowTop)
+    const spaceBelow = Math.max(0, maxBottom - clampedBelowTop)
+    const clampedAboveBottom = Math.min(maxBottom, anchorRect.top - gap)
+    const spaceAbove = Math.max(0, clampedAboveBottom - minTop)
 
     if (wantsTop) {
-      if (aboveTop >= minTop || belowTop + effectiveHeight > maxBottom) {
-        top = aboveTop
-      } else {
-        top = belowTop
+      if (panelHeight <= spaceAbove) {
+        top = clampedAboveBottom - panelHeight
+        resolvedMaxHeight = spaceAbove
+      } else if (panelHeight <= spaceBelow) {
+        top = clampedBelowTop
         flippedBlock = true
+        resolvedMaxHeight = spaceBelow
+      } else if (
+        spaceAbove >= MIN_ANCHORED_HEIGHT &&
+        spaceAbove >= spaceBelow
+      ) {
+        resolvedMaxHeight = spaceAbove
+        top = clampedAboveBottom - Math.min(panelHeight, resolvedMaxHeight)
+      } else if (spaceBelow >= MIN_ANCHORED_HEIGHT) {
+        flippedBlock = true
+        resolvedMaxHeight = spaceBelow
+        top = clampedBelowTop
+      } else {
+        const effectiveHeight = Math.min(panelHeight, availableHeight)
+        top = Math.max(
+          minTop,
+          Math.min(anchorRect.top - effectiveHeight - gap, maxBottom - effectiveHeight),
+        )
       }
     } else {
-      if (belowTop + effectiveHeight <= maxBottom || aboveTop < minTop) {
-        top = belowTop
-      } else {
-        top = aboveTop
+      if (panelHeight <= spaceBelow) {
+        top = clampedBelowTop
+        resolvedMaxHeight = spaceBelow
+      } else if (panelHeight <= spaceAbove) {
+        top = clampedAboveBottom - panelHeight
         flippedBlock = true
+        resolvedMaxHeight = spaceAbove
+      } else if (
+        spaceBelow >= MIN_ANCHORED_HEIGHT &&
+        spaceBelow >= spaceAbove
+      ) {
+        resolvedMaxHeight = spaceBelow
+        top = clampedBelowTop
+      } else if (spaceAbove >= MIN_ANCHORED_HEIGHT) {
+        flippedBlock = true
+        resolvedMaxHeight = spaceAbove
+        top = clampedAboveBottom - Math.min(panelHeight, resolvedMaxHeight)
+      } else {
+        const effectiveHeight = Math.min(panelHeight, availableHeight)
+        top = Math.max(
+          minTop,
+          Math.min(belowTop, maxBottom - effectiveHeight),
+        )
       }
     }
+
+    const clampedHeight = Math.min(panelHeight, resolvedMaxHeight)
+    top = Math.max(minTop, Math.min(top, maxBottom - clampedHeight))
 
     if (placement.endsWith('-end')) {
       const endLeft = anchorRect.right - effectiveWidth
@@ -221,12 +266,11 @@ export function computeFloatingCoords(
   }
 
   left = Math.max(minLeft, Math.min(left, maxRight - effectiveWidth))
-  top = Math.max(minTop, Math.min(top, maxBottom - effectiveHeight))
 
   return {
     left: Math.round(left),
     top: Math.round(top),
-    maxHeight: Math.max(80, Math.floor(availableHeight)),
+    maxHeight: Math.max(80, Math.floor(resolvedMaxHeight)),
     maxWidth: Math.max(120, Math.floor(availableWidth)),
     ...(explicitWidth !== undefined
       ? { width: Math.round(explicitWidth) }

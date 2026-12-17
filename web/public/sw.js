@@ -353,13 +353,40 @@ async function cacheFirst(cache, request) {
   return response
 }
 
+async function cacheFirstHead(cache, request) {
+  const pathname = new URL(request.url).pathname
+  const cached = await cache.match(request.url, MATCH_OPTIONS)
+  if (cached) {
+    if (isValidAssetResponse(pathname, cached)) {
+      return new Response(null, {
+        status: cached.status,
+        statusText: cached.statusText,
+        headers: cached.headers,
+      })
+    }
+    await cache.delete(request.url, MATCH_OPTIONS)
+  }
+  return fetch(request)
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event
-  if (request.method !== 'GET') return
+  if (request.method !== 'GET' && request.method !== 'HEAD') return
 
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/api/') || url.pathname === ASSET_MANIFEST) {
+    return
+  }
+
+  if (request.method === 'HEAD') {
+    if (!url.pathname.startsWith('/assets/')) return
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(CACHE_NAME)
+        return cacheFirstHead(cache, request)
+      })(),
+    )
     return
   }
 
