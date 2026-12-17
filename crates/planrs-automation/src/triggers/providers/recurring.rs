@@ -249,10 +249,13 @@ fn recurring_due_notification_spec(
     block_id: &str,
     task: &RecurringTaskRecord,
     eval: &RecurringTaskEvaluation,
+    writers_known: bool,
 ) -> Option<TriggerNotificationSpec> {
     let recipient_user_ids = if let Some(assignee) = eval.assignee.as_ref() {
         vec![assignee.clone()]
-    } else if task.rotation_mode == "unassigned" {
+    } else if task.rotation_mode == "unassigned"
+        || (!writers_known && (task.pool_mode == "exclude" || task.assignees.is_empty()))
+    {
         Vec::new()
     } else {
         return None;
@@ -317,7 +320,8 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         let recurrence = TriggerRecurrence::StateGated;
         let missed_policy = MissedFirePolicy::SuppressPastOnLearn;
         let locality = ExecutionLocality::ServerOnly;
-        let notification = recurring_due_notification_spec(&block.id, &task, &eval);
+        let notification =
+            recurring_due_notification_spec(&block.id, &task, &eval, ctx.writers.is_some());
         let spec_hash = compute_spec_hash(
             &owner,
             RECURRING_TASK_DUE_KIND,
@@ -364,7 +368,8 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         {
             return None;
         }
-        let notification = recurring_due_notification_spec(&block.id, &task, &eval);
+        let notification =
+            recurring_due_notification_spec(&block.id, &task, &eval, ctx.writers.is_some());
         Some(FiredTriggerPayload {
             trigger_kind: RECURRING_TASK_DUE_KIND.to_owned(),
             owner_kind: TriggerOwnerKind::Block,

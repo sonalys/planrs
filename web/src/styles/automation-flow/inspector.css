@@ -20,6 +20,11 @@
   user-select: text;
 }
 
+.flow-inspector:focus,
+.flow-inspector:focus-visible {
+  outline: none;
+}
+
 .flow-inspector input,
 .flow-inspector textarea,
 .flow-inspector select,

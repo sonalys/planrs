@@ -846,6 +846,10 @@ async fn run_and_record(
     }
     Some((stored, failed))
 }
+fn should_dispatch_trigger_notification(item: &crate::ports::repository::ClaimedTrigger) -> bool {
+    item.notification.is_some() || item.trigger_kind == planrs_automation::RECURRING_TASK_DUE_KIND
+}
+
 #[cfg(test)]
 pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) -> Ticked {
     let catalog = tick_catalog(state).await;
@@ -874,7 +878,11 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
         }
     };
     let mut trigger_work = Vec::new();
+    let mut trigger_notifications = Vec::new();
     for item in due_triggers {
+        if should_dispatch_trigger_notification(&item) {
+            trigger_notifications.push(item.clone());
+        }
         let shared = Arc::new((
             item.owner_kind,
             item.owner_id,
@@ -886,6 +894,9 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
         for auto in item.automations {
             trigger_work.push((auto, Arc::clone(&shared)));
         }
+    }
+    for item in &trigger_notifications {
+        super::notifications::dispatch_trigger_notification(state, item).await;
     }
     let mut ticked = Ticked {
         claimed: due.len() + trigger_work.len(),
@@ -1263,7 +1274,7 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                         );
                     }
                     for item in due_triggers {
-                        if item.notification.is_some() {
+                        if should_dispatch_trigger_notification(&item) {
                             let state = Arc::clone(&state);
                             let item_for_notify = item.clone();
                             active_runs.spawn(async move {

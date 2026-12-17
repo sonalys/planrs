@@ -487,3 +487,125 @@ fn unified_trigger_catalog_includes_blocks_and_wasm_plugins() {
     assert_eq!(trig.config_params.len(), 1);
     assert_eq!(trig.config_params[0].name, "url");
 }
+
+#[test]
+fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown() {
+    use crate::RECURRING_TASK_DUE_KIND;
+
+    let mut doc = DocumentTriggerView::default();
+    let rec_id = "rec-container-1".to_owned();
+    let all_editors_id = "task-all-editors".to_owned();
+    let exclude_pool_id = "task-exclude-pool".to_owned();
+    let alice = "0190a000-0000-7000-8000-000000000001".to_owned();
+    let bob = "0190a000-0000-7000-8000-000000000002".to_owned();
+
+    doc.blocks.insert(
+        rec_id.clone(),
+        BlockRecord {
+            id: rec_id.clone(),
+            block_type: "recurring".to_owned(),
+            parent_id: None,
+            data: Map::new(),
+            fields: BTreeMap::new(),
+        },
+    );
+    doc.children.insert(
+        rec_id.clone(),
+        vec![all_editors_id.clone(), exclude_pool_id.clone()],
+    );
+    let make_task_fields = |title: &str, rotation_mode: &str, pool_mode: &str, assignees: Value| {
+        BTreeMap::from([
+            ("title".to_owned(), json!(title)),
+            ("schedule".to_owned(), json!({ "every_minutes": 60 })),
+            ("scheduleMode".to_owned(), json!("fixed")),
+            ("rotationMode".to_owned(), json!(rotation_mode)),
+            ("poolMode".to_owned(), json!(pool_mode)),
+            ("assignees".to_owned(), assignees),
+            ("createdAt".to_owned(), json!("2026-12-17T08:00:00Z")),
+        ])
+    };
+    doc.blocks.insert(
+        all_editors_id.clone(),
+        BlockRecord {
+            id: all_editors_id.clone(),
+            block_type: "recurring_task".to_owned(),
+            parent_id: Some(rec_id.clone()),
+            data: Map::new(),
+            fields: make_task_fields("Water plants", "rotate", "include", json!([])),
+        },
+    );
+    doc.blocks.insert(
+        exclude_pool_id.clone(),
+        BlockRecord {
+            id: exclude_pool_id.clone(),
+            block_type: "recurring_task".to_owned(),
+            parent_id: Some(rec_id),
+            data: Map::new(),
+            fields: make_task_fields("Check mail", "random", "exclude", json!([alice])),
+        },
+    );
+
+    let registry = TriggerRegistry::global();
+    let unknown_writers = registry.derive_document_triggers(
+        &doc,
+        &TriggerDerivationContext {
+            now_ms: 0,
+            document_id: None,
+            writers: None,
+            external_properties: None,
+        },
+    );
+    assert_eq!(unknown_writers.triggers.len(), 2);
+    for trigger in &unknown_writers.triggers {
+        assert_eq!(trigger.trigger_kind, RECURRING_TASK_DUE_KIND);
+        let spec = trigger
+            .notification
+            .as_ref()
+            .expect("writer-pool recurring trigger should retain notification spec");
+        assert!(spec.recipient_user_ids.is_empty());
+        assert!(spec.title.starts_with("Task due: "));
+    }
+
+    let empty_writers: [String; 0] = [];
+    let no_writers = registry.derive_document_triggers(
+        &doc,
+        &TriggerDerivationContext {
+            now_ms: 0,
+            document_id: None,
+            writers: Some(&empty_writers),
+            external_properties: None,
+        },
+    );
+    assert_eq!(no_writers.triggers.len(), 2);
+    assert!(
+        no_writers
+            .triggers
+            .iter()
+            .all(|trigger| trigger.notification.is_none())
+    );
+
+    let live_writers = [alice.clone(), bob.clone()];
+    let resolved = registry.derive_document_triggers(
+        &doc,
+        &TriggerDerivationContext {
+            now_ms: 0,
+            document_id: None,
+            writers: Some(&live_writers),
+            external_properties: None,
+        },
+    );
+    let all_editors_spec = resolved
+        .triggers
+        .iter()
+        .find(|trigger| trigger.owner.id == all_editors_id)
+        .and_then(|trigger| trigger.notification.as_ref())
+        .unwrap();
+    assert_eq!(all_editors_spec.recipient_user_ids, vec![alice]);
+    let exclude_spec = resolved
+        .triggers
+        .iter()
+        .find(|trigger| trigger.owner.id == exclude_pool_id)
+        .and_then(|trigger| trigger.notification.as_ref())
+        .unwrap();
+    assert_eq!(exclude_spec.recipient_user_ids, vec![bob]);
+}

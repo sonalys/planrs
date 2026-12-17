@@ -242,6 +242,11 @@
   box-shadow: var(--sidebar-shadow);
 }
 
+.sidebar:focus,
+.sidebar:focus-visible {
+  outline: none;
+}
+
 .sidebar-resizer {
   position: absolute;
   top: 0;

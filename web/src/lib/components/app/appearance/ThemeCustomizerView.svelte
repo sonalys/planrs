@@ -228,6 +228,7 @@
     if (!draft) return;
     const next = cloneDraft(draft);
     const tokens = ensureVariantTokens(next, editScheme);
+    const prevPage = tokens["--page"];
     tokens[token] = value;
     if (token === "--accent") {
       tokens["--on-accent"] = pickReadableForeground(value);
@@ -238,6 +239,15 @@
     if (token === "--page") {
       tokens["--main-bg"] = value;
       tokens["--main-bg-opaque"] = value;
+      tokens["--topbar-bg-opaque"] = value;
+      if (
+        !tokens["--topbar-bg"] ||
+        tokens["--topbar-bg"] === prevPage ||
+        !tokens["--topbar-backdrop"] ||
+        tokens["--topbar-backdrop"] === "none"
+      ) {
+        tokens["--topbar-bg"] = value;
+      }
     }
     if (token === "--sidebar") {
       tokens["--sidebar-bg"] = value;
@@ -283,6 +293,8 @@
     tokens["--card-backdrop"] = backdrop;
     tokens["--popover-backdrop"] = backdrop;
     tokens["--dialog-backdrop"] = backdrop;
+    tokens["--topbar-bg-opaque"] =
+      tokens["--page"] ?? (isLight ? "#ffffff" : "#252525");
     if (backdrop === "none") {
       tokens["--sidebar-bg"] =
         tokens["--sidebar"] ?? (isLight ? "#f7f7f5" : "#1d1d1d");

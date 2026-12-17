@@ -1087,14 +1087,10 @@
 }
 
 .canvas-panel:focus,
-.canvas-menu:focus {
-  outline: none;
-}
-
 .canvas-panel:focus-visible,
+.canvas-menu:focus,
 .canvas-menu:focus-visible {
-  outline: 2px solid var(--canvas-accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .floating-menu.canvas-menu {

@@ -440,6 +440,67 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
         ?.content,
     ).toBe('#ffffff')
   })
+  it('replaces the theme-color meta node when color changes and keeps apple status bar style synced', () => {
+    document.head.innerHTML =
+      '<link rel="manifest" href="/manifest.webmanifest" /><meta name="apple-mobile-web-app-status-bar-style" content="default" /><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" /><meta name="color-scheme" content="light dark" />'
+    const initialLightMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    const appleMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-status-bar-style"]',
+    )
+
+    setThemePreference('dark')
+    const darkMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    expect(darkMeta).not.toBeNull()
+    expect(darkMeta).not.toBe(initialLightMeta)
+    expect(darkMeta?.getAttribute('media')).toBeNull()
+    expect(darkMeta?.content).toBe('#252525')
+    expect(appleMeta?.content).toBe('black-translucent')
+
+    setThemePreference('dark')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]'),
+    ).toBe(darkMeta)
+
+    setThemePreference('light')
+    const lightMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    expect(lightMeta).not.toBeNull()
+    expect(lightMeta).not.toBe(darkMeta)
+    expect(lightMeta?.content).toBe('#ffffff')
+    expect(appleMeta?.content).toBe('default')
+
+    const customMidnight: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.apple-bar-dark',
+      name: 'Midnight',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: {
+        dark: {
+          tokens: {
+            '--bg': '#0c111b',
+            '--page': '#121826',
+            '--topbar-bg-opaque': '#121826',
+          },
+        },
+      },
+    }
+    setThemePreview(customMidnight)
+    const midnightMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    expect(midnightMeta).not.toBe(lightMeta)
+    expect(midnightMeta?.content).toBe('#121826')
+    expect(appleMeta?.content).toBe('black-translucent')
+
+    clearThemePreview()
+    expect(appleMeta?.content).toBe('default')
+  })
   it('guards concurrent appearance updates against out-of-order responses', async () => {
     vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
       workspace_default_id: null,

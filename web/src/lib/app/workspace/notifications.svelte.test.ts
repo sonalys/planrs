@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   cacheNotificationCursor,
   cacheServerNotifications,
+  queueNotificationRead,
   readOfflineNotifications,
   readQueuedNotificationReads,
 } from '@/lib/api/offline'
@@ -10,12 +11,14 @@ import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   clearPushMetaDb,
   readPendingNotificationReads,
+  writeRecurringSchedule,
 } from '@/lib/app/core/pushMetaDb'
 import * as pushNotifications from '@/lib/app/core/pushNotifications.svelte'
 import * as routing from '@/lib/app/core/routing.svelte'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import {
+  checkDueRecurringTasksWithSync,
   clearNotificationsState,
   collectDueRecurringNotificationsFromSnapshot,
   collectScheduledRecurringTasksFromSnapshot,
@@ -30,6 +33,8 @@ import {
   openMobileNotificationTarget,
   performNotificationAction,
   recordOfflineAutomationNotifications,
+  startOfflineNotificationScanner,
+  stopOfflineNotificationScanner,
   syncNotificationsFromStorage,
   toggleNotificationsPopover,
 } from './notifications.svelte'
@@ -729,5 +734,175 @@ describe('notifications store', () => {
         kind: 'mention',
       }),
     ).toBe(true)
+  })
+
+  it('avoids duplicate OS notifications when server push is subscribed or verify-due overlaps unread notifications', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = true
+    const showSpy = vi
+      .spyOn(pushNotifications, 'showMobileNotification')
+      .mockResolvedValue(true)
+    const loadSpy = vi.spyOn(workspace, 'myNotifications').mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      read_cursor: null,
+    })
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(
+      document,
+      'visibilityState',
+    )
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    })
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    try {
+      pushNotifications.pushState.subscribed = true
+      handleLiveNotificationEvent({
+        notification: {
+          id: '0190a000-0000-7000-8000-000000000701',
+          kind: 'recurring_task_due',
+          title: 'Task due: Feed cat',
+          body: 'Feed cat is due.',
+          document_id: DOC_ID,
+          action: { kind: 'redirect', document_id: DOC_ID },
+          dedup_key: `recurring:${DOC_ID}:Task due: Feed cat:count:1@1000`,
+          created_at: '2026-12-16T10:00:00.000Z',
+        },
+      })
+      expect(showSpy).not.toHaveBeenCalled()
+
+      const taskId = newSectionId()
+      const dueAtMs = Date.parse('2026-12-16T10:00:00.000Z')
+      const dedupKey = `recurring:${DOC_ID}:Task due: Take bins out:count:1@${dueAtMs}`
+      await writeRecurringSchedule({
+        userId: ALICE_ID,
+        updatedAt: dueAtMs - 60_000,
+        items: [
+          {
+            docId: DOC_ID,
+            taskId,
+            title: 'Take bins out',
+            dueAtMs,
+            occurrenceKey: `count:1@${dueAtMs}`,
+            dedupKey,
+            url: `/#/p/${DOC_ID}/b/${taskId}`,
+          },
+        ],
+      })
+      const verifySpy = vi
+        .spyOn(pushNotifications, 'verifyDueRecurringTasks')
+        .mockResolvedValue({
+          status: 'ok',
+          checkedAtMs: dueAtMs + 5_000,
+          results: [
+            {
+              document_id: DOC_ID,
+              task_id: taskId,
+              due: true,
+              occurrence_key: `count:1@${dueAtMs}`,
+              next_due_at_ms: dueAtMs,
+              dedup_key: dedupKey,
+              title: 'Task due: Take bins out',
+              body: 'Take bins out is due.',
+              url: `/#/p/${DOC_ID}/b/${taskId}`,
+            },
+          ],
+          unreadNotifications: [
+            {
+              id: '0190a000-0000-7000-8000-000000000702',
+              kind: 'recurring_task_due',
+              title: 'Task due: Take bins out',
+              body: 'Take bins out is due.',
+              tag: dedupKey,
+              url: `/#/p/${DOC_ID}/b/${taskId}`,
+              document_id: DOC_ID,
+              block_id: taskId,
+              created_at: new Date(dueAtMs).toISOString(),
+            },
+          ],
+        })
+
+      startOfflineNotificationScanner()
+      await vi.waitFor(() => {
+        expect(verifySpy).toHaveBeenCalled()
+      })
+      expect(showSpy).not.toHaveBeenCalled()
+      expect(notificationsState.offlineItems).toEqual([])
+      expect(loadSpy).toHaveBeenCalled()
+
+      pushNotifications.pushState.subscribed = false
+      await checkDueRecurringTasksWithSync(dueAtMs + 10_000)
+      expect(showSpy).toHaveBeenCalledTimes(1)
+      expect(showSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: '0190a000-0000-7000-8000-000000000702',
+          tag: dedupKey,
+        }),
+        expect.any(Function),
+      )
+      expect(notificationsState.offlineItems).toEqual([])
+
+      showSpy.mockClear()
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      })
+      hasFocusSpy.mockReturnValue(true)
+      await checkDueRecurringTasksWithSync(dueAtMs + 15_000)
+      expect(showSpy).not.toHaveBeenCalled()
+    } finally {
+      stopOfflineNotificationScanner()
+      pushNotifications.pushState.subscribed = false
+      hasFocusSpy.mockRestore()
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      }
+      await clearPushMetaDb()
+    }
+  })
+
+  it('falls back to /api/push/read when GraphQL markMyNotificationRead only queues locally while online', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = true
+    const fallbackId = '0190a000-0000-7000-8000-000000000801'
+    handleLiveNotificationEvent({
+      notification: {
+        id: fallbackId,
+        kind: 'mention',
+        title: 'Local queue fallback test',
+        body: 'Should propagate via REST',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        dedup_key: 'mention:local-queue-fallback',
+        created_at: '2026-12-16T12:00:00.000Z',
+      },
+    })
+    vi.spyOn(workspace, 'markMyNotificationRead').mockImplementationOnce(
+      async (id) => {
+        queueNotificationRead(id)
+        const item = notificationsState.serverItems.find(
+          (entry) => entry.id === id,
+        )
+        return item ? { ...item, read_at: '2026-12-16T12:01:00.000Z' } : null
+      },
+    )
+    const pushReadSpy = vi
+      .spyOn(pushNotifications, 'markPushNotificationReadOnServer')
+      .mockResolvedValueOnce(true)
+
+    await markNotificationRead(notificationsState.serverItems[0])
+    expect(pushReadSpy).toHaveBeenCalledWith(
+      fallbackId,
+      'mention:local-queue-fallback',
+      expect.objectContaining({
+        kind: 'mention',
+        title: 'Local queue fallback test',
+        documentId: DOC_ID,
+      }),
+    )
+    expect(readQueuedNotificationReads()).toEqual([])
+    expect(notificationsState.cursorSyncPending).toBe(false)
+    await clearPushMetaDb()
   })
 })

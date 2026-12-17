@@ -124,7 +124,8 @@
   color: var(--text);
 }
 
-.floating-menu:focus {
+.floating-menu:focus,
+.floating-menu:focus-visible {
   outline: none;
 }
 

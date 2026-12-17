@@ -690,4 +690,68 @@ describe('pushNotifications', () => {
       created_at: '2026-12-16T10:00:00.000Z',
     })
   })
+
+  it('prevents concurrent duplicate notifications, respects tray display, and remembers PUSH_RECEIVED tags', async () => {
+    const browser = installMockPushBrowser({ permission: 'granted' })
+    const concurrentInput = {
+      title: 'Task due: Take vitamins',
+      body: 'Take vitamins is due.',
+      tag: 'recurring:doc-1:Task due: Take vitamins:count:1@2000',
+      url: '/#/p/doc-1/b/task-1',
+      id: 'notif-2',
+      kind: 'recurring_task_due',
+    }
+
+    const [first, second] = await Promise.all([
+      showMobileNotification(concurrentInput),
+      showMobileNotification(concurrentInput),
+    ])
+    expect(first).toBe(true)
+    expect(second).toBe(false)
+    expect(browser.showNotification).toHaveBeenCalledOnce()
+    expect(browser.showNotification).toHaveBeenCalledWith(
+      'Task due: Take vitamins',
+      expect.objectContaining({
+        tag: concurrentInput.tag,
+        renotify: false,
+      }),
+    )
+
+    const trayTag = 'recurring:doc-1:Task due: Already in tray:count:1@3000'
+    const getNotifications = vi.fn(async () => [{ tag: trayTag, data: { tag: trayTag } }])
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        ...(navigator.serviceWorker as unknown as Record<string, unknown>),
+        getRegistration: vi.fn(async () => ({
+          active: { state: 'activated' },
+          showNotification: browser.showNotification,
+          getNotifications,
+        })),
+      },
+    })
+    expect(
+      await showMobileNotification({
+        ...concurrentInput,
+        tag: trayTag,
+      }),
+    ).toBe(false)
+    expect(getNotifications).toHaveBeenCalledWith({ tag: trayTag })
+    expect(browser.showNotification).toHaveBeenCalledOnce()
+
+    const pushTag = 'recurring:doc-1:Task due: Pushed by SW:count:1@4000'
+    const stop = installServiceWorkerNotificationBridge(vi.fn(), vi.fn())
+    browser.emitSwMessage({
+      type: 'PUSH_RECEIVED',
+      notification: { tag: pushTag },
+    })
+    expect(
+      await showMobileNotification({
+        ...concurrentInput,
+        tag: pushTag,
+      }),
+    ).toBe(false)
+    expect(browser.showNotification).toHaveBeenCalledOnce()
+    stop()
+  })
 })

@@ -459,6 +459,11 @@ button.automation-add:hover:not(:disabled) {
   margin: 0;
 }
 
+.automation-summary:focus,
+.automation-summary:focus-visible {
+  outline: none;
+}
+
 .automation-summary ul {
   margin: 4px 0 0;
   padding-inline-start: 18px;

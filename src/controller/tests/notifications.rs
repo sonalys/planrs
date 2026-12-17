@@ -2136,3 +2136,314 @@ async fn push_read_persists_untracked_due_recurring_notification_and_syncs_acros
     assert_eq!(mention_read_b["notification"]["id"], json!(mention_id));
     assert!(mention_read_b["notification"]["read_at"].is_string());
 }
+
+#[tokio::test]
+async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_pools() {
+    use crate::controller::automations::run_due_automations;
+    use crate::controller::push::drain_pending_pushes;
+    use crate::controller::router::{AppState, Dependencies};
+    use crate::ports::repository::{NotificationKind, PushSubscriptionInput};
+    use crate::services::web_push::{
+        PushDeliveryOutcome, PushError, PushRequest, WebPushRuntime, WebPushTransport,
+    };
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ring::{
+        agreement::{ECDH_P256, EphemeralPrivateKey},
+        rand::{SecureRandom as _, SystemRandom},
+    };
+    use std::sync::Mutex;
+
+    struct RecordingPushTransport {
+        requests: Mutex<Vec<PushRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl WebPushTransport for RecordingPushTransport {
+        async fn send(&self, request: PushRequest) -> Result<PushDeliveryOutcome, PushError> {
+            self.requests.lock().unwrap().push(request);
+            Ok(PushDeliveryOutcome::Delivered)
+        }
+    }
+
+    let transport = Arc::new(RecordingPushTransport {
+        requests: Mutex::new(Vec::new()),
+    });
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let state = Arc::new(AppState::with_web_push(
+        Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: sessions.clone(),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: detached_batch_writer(),
+            oidc: None,
+            blob_store: test_blob_store(),
+            link_previews: None,
+            plugins: None,
+            themes: None,
+            pool_demand: None,
+        },
+        Arc::new(WebPushRuntime::with_transport(transport.clone(), true)),
+    ));
+
+    let alice = User::new("alice".to_string(), "hash".to_string()).with_groups(["member"]);
+    let bob = User::new("bob".to_string(), "hash".to_string()).with_groups(["member"]);
+    let charlie = User::new("charlie".to_string(), "hash".to_string()).with_groups(["member"]);
+    users.create_user(&alice).await.unwrap();
+    users.create_user(&bob).await.unwrap();
+    users.create_user(&charlie).await.unwrap();
+
+    let rng = SystemRandom::new();
+    let register_sub = |uid: UserId, label: &str| {
+        let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let pub_key = URL_SAFE_NO_PAD.encode(priv_key.compute_public_key().unwrap().as_ref());
+        let mut auth = [0u8; 16];
+        rng.fill(&mut auth).unwrap();
+        let auth_b64 = URL_SAFE_NO_PAD.encode(auth);
+        let endpoint = format!("https://fcm.googleapis.com/fcm/send/{label}");
+        let users = users.clone();
+        async move {
+            users
+                .upsert_push_subscription(&PushSubscriptionInput {
+                    user_id: uid,
+                    endpoint: endpoint.clone(),
+                    p256dh: pub_key,
+                    auth: auth_b64,
+                    user_agent: "test-browser".to_string(),
+                })
+                .await
+                .unwrap();
+            endpoint
+        }
+    };
+    let alice_endpoint = register_sub(alice.id, "alice-sub").await;
+    let bob_endpoint = register_sub(bob.id, "bob-sub").await;
+    let charlie_endpoint = register_sub(charlie.id, "charlie-sub").await;
+
+    let mut sorted_editors = [
+        (alice.id, alice_endpoint.clone()),
+        (bob.id, bob_endpoint.clone()),
+    ];
+    sorted_editors.sort_by_key(|(id, _)| id.to_string());
+    let (first_editor_id, first_editor_endpoint) = sorted_editors[0].clone();
+    let (second_editor_id, second_editor_endpoint) = sorted_editors[1].clone();
+
+    let doc = documents
+        .create_document(&json!({
+            "name": "Chores",
+            "folder": PROJECTS_FOLDER,
+            "content_type": "page"
+        }))
+        .await
+        .unwrap();
+    access
+        .set_relation(
+            &SubjectId::user(alice.id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    access
+        .set_relation(
+            &SubjectId::user(bob.id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let mut crdt = documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let initial_sv = crdt.state_vector();
+    let base_time = Utc::now();
+    let created_at = base_time.to_rfc3339();
+    let all_editors_task_id = "0190a000-0000-7000-8000-000000000a01";
+    let exclude_task_id = "0190a000-0000-7000-8000-000000000a02";
+    let completed_task_id = "0190a000-0000-7000-8000-000000000a03";
+    let legacy_null_task_id = "0190a000-0000-7000-8000-000000000a04";
+    crdt.add_blocks(&[
+        crate::crdt::NewBlock {
+            block: json!({ "id": "rec-bg-1", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": all_editors_task_id,
+                "type": "recurring_task",
+                "title": "Water plants",
+                "schedule": { "every_minutes": 10 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-bg-1".to_string()),
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": exclude_task_id,
+                "type": "recurring_task",
+                "title": "Take out trash",
+                "schedule": { "every_minutes": 10 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "exclude",
+                "assignees": [first_editor_id.to_string()],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-bg-1".to_string()),
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": completed_task_id,
+                "type": "recurring_task",
+                "title": "Feed cat",
+                "schedule": { "every_minutes": 10 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-bg-1".to_string()),
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": legacy_null_task_id,
+                "type": "recurring_task",
+                "title": "Legacy task",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-bg-1".to_string()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    documents
+        .append_update(doc.id, alice.id, &crdt.encode_state_since(&initial_sv))
+        .await
+        .unwrap();
+
+    let after_create_sv = crdt.state_vector();
+    let due_at_10m = base_time + chrono::Duration::minutes(10);
+    crdt.add_blocks(&[crate::crdt::NewBlock {
+        block: json!({
+            "id": "0190a000-0000-7000-8000-000000000a99",
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": first_editor_id.to_string(),
+            "completedAt": (base_time + chrono::Duration::minutes(5)).to_rfc3339(),
+            "scheduledFor": due_at_10m.to_rfc3339(),
+        }),
+        parent: Some(completed_task_id.to_string()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    documents
+        .append_update(doc.id, alice.id, &crdt.encode_state_since(&after_create_sv))
+        .await
+        .unwrap();
+
+    let fire_time = base_time + chrono::Duration::minutes(12);
+    run_due_automations(&state, fire_time).await;
+    drain_pending_pushes(&state).await;
+
+    let first_notifs = users
+        .list_user_notifications(first_editor_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(first_notifs.len(), 1);
+    assert_eq!(first_notifs[0].title, "Task due: Water plants");
+    assert_eq!(first_notifs[0].kind, NotificationKind::RecurringTaskDue);
+
+    let second_notifs = users
+        .list_user_notifications(second_editor_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(second_notifs.len(), 1);
+    assert_eq!(second_notifs[0].title, "Task due: Take out trash");
+    assert_eq!(second_notifs[0].kind, NotificationKind::RecurringTaskDue);
+
+    let charlie_notifs = users
+        .list_user_notifications(charlie.id, None, 10)
+        .await
+        .unwrap();
+    assert!(charlie_notifs.is_empty());
+
+    let pushed_endpoints: Vec<String> = transport
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|req| req.endpoint.clone())
+        .collect();
+    assert_eq!(pushed_endpoints.len(), 2);
+    assert!(pushed_endpoints.contains(&first_editor_endpoint));
+    assert!(pushed_endpoints.contains(&second_editor_endpoint));
+    assert!(!pushed_endpoints.contains(&charlie_endpoint));
+
+    transport.requests.lock().unwrap().clear();
+    let legacy_due_ms = base_time.timestamp_millis() + 60 * 60 * 1000;
+    let legacy_fire_at = chrono::DateTime::from_timestamp_millis(legacy_due_ms).unwrap();
+    let legacy_claimed = ClaimedTrigger {
+        document_id: doc.id,
+        owner_kind: TriggerOwnerKind::Block,
+        owner_id: legacy_null_task_id.to_string(),
+        trigger_kind: planrs_automation::RECURRING_TASK_DUE_KIND.to_string(),
+        slot_key: String::new(),
+        parent_block_id: Some("rec-bg-1".to_string()),
+        fire_at: legacy_fire_at,
+        occurrence_key: Some(format!("count:1@{legacy_due_ms}")),
+        dependencies: Vec::new(),
+        notification: None,
+        automations: Vec::new(),
+    };
+    dispatch_trigger_notification(&state, &legacy_claimed).await;
+    drain_pending_pushes(&state).await;
+
+    let legacy_pushed: Vec<String> = transport
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|req| req.endpoint.clone())
+        .collect();
+    assert_eq!(legacy_pushed, vec![first_editor_endpoint]);
+    let first_notifs_after = users
+        .list_user_notifications(first_editor_id, None, 10)
+        .await
+        .unwrap();
+    assert!(
+        first_notifs_after
+            .iter()
+            .any(|record| record.title == "Task due: Legacy task")
+    );
+}

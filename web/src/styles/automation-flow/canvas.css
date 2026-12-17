@@ -294,6 +294,11 @@
   white-space: nowrap;
 }
 
+.flow-sr-heading:focus,
+.flow-sr-heading:focus-visible {
+  outline: none;
+}
+
 .flow-editor-root button.small,
 .flow-inspector button.secondary,
 .flow-inspector button:not(.flow-wire-target-btn):has(svg) {
@@ -667,9 +672,9 @@
   font-size: var(--text-sm);
 }
 
+.flow-validation-banner:focus,
 .flow-validation-banner:focus-visible {
-  outline: 2px solid var(--bad);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .flow-validation-banner strong {

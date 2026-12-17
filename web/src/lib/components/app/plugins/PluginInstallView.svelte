@@ -1776,14 +1776,9 @@
     line-height: 1.25;
   }
 
-  .detail-title-row h4:focus {
-    outline: none;
-  }
-
+  .detail-title-row h4:focus,
   .detail-title-row h4:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-    border-radius: 4px;
+    outline: none;
   }
 
   .detail-meta-line {
@@ -2412,6 +2407,11 @@
 
   .plugin-save-error {
     margin: 0;
+  }
+
+  .plugin-save-error:focus,
+  .plugin-save-error:focus-visible {
+    outline: none;
   }
 
   .plugin-save-error p,

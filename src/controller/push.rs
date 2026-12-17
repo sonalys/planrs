@@ -815,7 +815,7 @@ pub(super) async fn verify_due_recurring(
     }))
 }
 
-fn find_and_evaluate_task(
+pub(crate) fn find_and_evaluate_task(
     snapshot: &crate::crdt::CrdtSnapshot,
     task_id: &str,
     now_ms: i64,

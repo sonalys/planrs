@@ -12,6 +12,7 @@ pub use descriptor::{
     BlockTriggerCatalog, BlockTriggerDescriptor, PluginTriggerSourceDescriptor, SubscriptionScope,
     TriggerCatalog, TriggerConfigParam, TriggerKindDescriptor,
 };
+pub use providers::RECURRING_TASK_DUE_KIND;
 pub use reconcile::{
     DependencyRefreshResult, ExistingTriggerState, ReconciledTriggerWrite, TriggerReconcilePlan,
     advance_after_fire, apply_missed_policy_on_restore, reconcile_dependency_refresh,

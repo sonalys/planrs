@@ -593,6 +593,114 @@ pub(crate) async fn dispatch_document_notifications(
 }
 
 pub(crate) async fn dispatch_trigger_notification(state: &AppState, item: &ClaimedTrigger) {
+    if item.trigger_kind == planrs_automation::RECURRING_TASK_DUE_KIND {
+        dispatch_recurring_trigger_notification(state, item).await;
+        return;
+    }
+    dispatch_spec_trigger_notification(state, item).await;
+}
+
+async fn dispatch_recurring_trigger_notification(state: &AppState, item: &ClaimedTrigger) {
+    let Ok(Some(summary)) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(item.document_id)
+        .await
+    else {
+        return;
+    };
+    if summary.deleted_at.is_some() {
+        return;
+    }
+    let Ok(Some(loaded)) = state
+        .dependencies
+        .document_repository
+        .load_document(item.document_id)
+        .await
+    else {
+        return;
+    };
+    let Ok(snapshot) = loaded.document().snapshot() else {
+        return;
+    };
+    let writers = document_writers_for_summary(state, &summary)
+        .await
+        .unwrap_or_default();
+    let writer_ids: Vec<String> = writers.iter().map(ToString::to_string).collect();
+    let eval_now_ms = chrono::Utc::now()
+        .timestamp_millis()
+        .max(item.fire_at.timestamp_millis());
+    let Some((rotation_mode, eval)) =
+        super::push::find_and_evaluate_task(&snapshot, &item.owner_id, eval_now_ms, &writer_ids)
+    else {
+        let has_recurring_blocks = snapshot.blocks.iter().any(|block| {
+            block.get("type").and_then(serde_json::Value::as_str) == Some("recurring")
+        });
+        if !has_recurring_blocks && item.notification.is_some() {
+            dispatch_spec_trigger_notification(state, item).await;
+        }
+        return;
+    };
+    let Some(due_ms) = eval.trigger_due_at_ms else {
+        return;
+    };
+    let occ = format!("count:{}@{due_ms}", eval.next_count);
+    if item
+        .occurrence_key
+        .as_deref()
+        .is_some_and(|expected| expected != occ)
+    {
+        return;
+    }
+    if due_ms > eval_now_ms {
+        return;
+    }
+    let recipients: Vec<UserId> = if let Some(assignee) = eval.assignee.as_deref() {
+        UserId::parse(assignee)
+            .ok()
+            .filter(|uid| writers.contains(uid))
+            .into_iter()
+            .collect()
+    } else if rotation_mode == "unassigned" {
+        writers
+    } else {
+        Vec::new()
+    };
+    if recipients.is_empty() {
+        return;
+    }
+    let doc_id_str = item.document_id.to_string();
+    let title = format!("Task due: {}", eval.title);
+    let body = if eval.due_at.is_empty() {
+        format!("{} is now due.", eval.title)
+    } else {
+        format!("{} is due at {}.", eval.title, eval.due_at)
+    };
+    let dedup_key = format!("recurring:{doc_id_str}:{title}:{occ}");
+    let created_at = chrono::DateTime::from_timestamp_millis(due_ms).unwrap_or(item.fire_at);
+    let mut entries = Vec::with_capacity(recipients.len());
+    for uid in recipients {
+        entries.push(NewUserNotification {
+            user_id: uid,
+            kind: NotificationKind::RecurringTaskDue,
+            title: title.clone(),
+            body: body.clone(),
+            actor_id: None,
+            document_id: Some(item.document_id),
+            action: NotificationAction::Redirect {
+                document_id: doc_id_str.clone(),
+                block_id: Some(item.owner_id.clone()),
+                property: None,
+                label: None,
+            },
+            dedup_key: Some(dedup_key.clone()),
+            created_at: Some(created_at),
+        });
+    }
+    persist_and_broadcast(state, &entries).await;
+}
+
+async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrigger) {
     let Some(spec) = item.notification.as_ref() else {
         return;
     };
