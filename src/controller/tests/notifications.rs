@@ -2928,9 +2928,22 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     assert_eq!(alice_tasks[0]["document_title"], json!("Home Chores"));
     assert_eq!(alice_tasks[0]["due"], json!(true));
     assert_eq!(alice_tasks[0]["status"], json!("overdue"));
+    assert_eq!(alice_tasks[0]["schedule_summary"], json!("Every hour"));
+    assert_eq!(alice_tasks[0]["schedule_mode"], json!("fixed"));
+    assert_eq!(alice_tasks[0]["rotation_mode"], json!("unassigned"));
+    assert_eq!(alice_tasks[0]["rotates_to_other"], json!(false));
+    assert_eq!(alice_tasks[0]["assignee_pool_count"], json!(0));
+    assert_eq!(alice_tasks[1]["schedule_summary"], json!("Every hour"));
+    assert_eq!(alice_tasks[1]["rotation_mode"], json!("rotate"));
+    assert_eq!(alice_tasks[1]["assignee_name"], json!("alice"));
+    assert_eq!(alice_tasks[1]["next_assignee_name"], json!("bob"));
+    assert_eq!(alice_tasks[1]["rotates_to_other"], json!(true));
+    assert_eq!(alice_tasks[1]["assignee_pool"], json!(["alice", "bob"]));
+    assert_eq!(alice_tasks[1]["assignee_pool_count"], json!(2));
     assert_eq!(alice_tasks[2]["document_title"], json!("Office Tasks"));
     assert_eq!(alice_tasks[2]["due"], json!(false));
     assert_eq!(alice_tasks[2]["status"], json!("upcoming"));
+    assert_eq!(alice_tasks[2]["schedule_summary"], json!("Every day"));
 
     let viewer_res = tower::ServiceExt::oneshot(
         app.clone(),
@@ -2948,6 +2961,48 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
         serde_json::from_slice(&to_bytes(viewer_res.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert!(viewer_json["tasks"].as_array().unwrap().is_empty());
+
+    let unassigned_occ = alice_tasks[0]["occurrence_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unassigned_complete_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "document_id": doc_a.id.to_string(),
+                    "task_id": task_unassigned_due,
+                    "occurrence_key": unassigned_occ,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unassigned_complete_res.status(), StatusCode::OK);
+    let unassigned_complete_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(unassigned_complete_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(unassigned_complete_json["completed"], json!(true));
+    assert_eq!(unassigned_complete_json["assigned_to_user"], json!(true));
+    assert_eq!(unassigned_complete_json["status"], json!("done"));
+    assert_eq!(
+        unassigned_complete_json["schedule_summary"],
+        json!("Every hour")
+    );
+    let unassigned_completion_id = unassigned_complete_json["completion_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let rotate_occ = alice_tasks[1]["occurrence_key"]
         .as_str()
@@ -2984,6 +3039,11 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     assert_eq!(complete_json["completed"], json!(true));
     assert_eq!(complete_json["already_completed"], json!(false));
     assert_eq!(complete_json["assigned_to_user"], json!(false));
+    assert_eq!(complete_json["assignee_name"], json!("bob"));
+    assert_eq!(complete_json["next_assignee_name"], json!("alice"));
+    assert_eq!(complete_json["assignee_pool"], json!(["bob", "alice"]));
+    assert_eq!(complete_json["assignee_pool_count"], json!(2));
+    assert_eq!(complete_json["schedule_summary"], json!("Every hour"));
     assert_eq!(complete_json["completed_count"], json!(1));
     let completion_id = complete_json["completion_id"].as_str().unwrap().to_owned();
 
@@ -3003,9 +3063,8 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     assert_eq!(documents.document_loads(), loads_after_complete);
     let bob_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(bob_res.into_body(), usize::MAX).await.unwrap()).unwrap();
-    let bob_task_ids: Vec<&str> = bob_json["tasks"]
-        .as_array()
-        .unwrap()
+    let bob_tasks = bob_json["tasks"].as_array().unwrap();
+    let bob_task_ids: Vec<&str> = bob_tasks
         .iter()
         .map(|entry| entry["task_id"].as_str().unwrap())
         .collect();
@@ -3013,6 +3072,14 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     assert!(bob_task_ids.contains(&task_bob_only));
     assert!(bob_task_ids.contains(&task_unassigned_due));
     assert!(bob_task_ids.contains(&task_upcoming));
+    let bob_rotated = bob_tasks
+        .iter()
+        .find(|entry| entry["task_id"] == json!(task_alice_rotate))
+        .unwrap();
+    assert_eq!(bob_rotated["status"], json!("upcoming"));
+    assert_eq!(bob_rotated["assignee_name"], json!("bob"));
+    assert_eq!(bob_rotated["next_assignee_name"], json!("alice"));
+    assert_eq!(bob_rotated["rotates_to_other"], json!(true));
 
     let alice_after_res = tower::ServiceExt::oneshot(
         app.clone(),
@@ -3034,13 +3101,22 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     )
     .unwrap();
     let alice_after_tasks = alice_after_json["tasks"].as_array().unwrap();
+    assert!(
+        !alice_after_tasks
+            .iter()
+            .any(|entry| entry["task_id"] == json!(task_alice_rotate)),
+        "rotated-away task drops from alice's list once online sync confirms bob is next"
+    );
     let done_task = alice_after_tasks
         .iter()
-        .find(|entry| entry["task_id"] == json!(task_alice_rotate))
-        .expect("completed task stays visible as done until due again");
+        .find(|entry| entry["task_id"] == json!(task_unassigned_due))
+        .expect("task still assigned to user stays visible as done until due again");
     assert_eq!(done_task["status"], json!("done"));
     assert_eq!(done_task["completed_count"], json!(1));
-    assert_eq!(done_task["last_completion_id"], json!(completion_id));
+    assert_eq!(
+        done_task["last_completion_id"],
+        json!(unassigned_completion_id)
+    );
 
     let viewer_undo = tower::ServiceExt::oneshot(
         app.clone(),
@@ -3087,6 +3163,9 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     assert_eq!(undo_json["undone"], json!(true));
     assert_eq!(undo_json["already_undone"], json!(false));
     assert_eq!(undo_json["assigned_to_user"], json!(true));
+    assert_eq!(undo_json["assignee_name"], json!("alice"));
+    assert_eq!(undo_json["next_assignee_name"], json!("bob"));
+    assert_eq!(undo_json["rotates_to_other"], json!(true));
     assert_eq!(undo_json["status"], json!("overdue"));
     assert_eq!(undo_json["completed_count"], json!(0));
     assert_eq!(undo_json["last_completion_id"], json!(null));

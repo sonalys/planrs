@@ -637,9 +637,77 @@ struct UserRecurringTask {
     dedup_key: String,
     completed_count: u64,
     last_completion_id: Option<String>,
+    #[serde(flatten)]
+    display: RecurringDisplayMeta,
     notification_title: String,
     notification_body: String,
     url: String,
+}
+
+#[derive(Serialize)]
+struct RecurringDisplayMeta {
+    schedule_summary: String,
+    schedule_mode: String,
+    rotation_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignee_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_assignee_name: Option<String>,
+    rotates_to_other: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    assignee_pool: Vec<String>,
+    assignee_pool_count: usize,
+}
+
+fn build_user_name_map(users: &[crate::ports::repository::UserSummary]) -> HashMap<String, String> {
+    users
+        .iter()
+        .map(|u| (u.id.to_string(), u.username.clone()))
+        .collect()
+}
+
+fn build_recurring_display_meta(
+    eval: &planrs_automation::RecurringTaskEvaluation,
+    rotation_mode: &str,
+    user_id_str: &str,
+    usernames: &HashMap<String, String>,
+) -> RecurringDisplayMeta {
+    let assignee_name = eval
+        .assignee
+        .as_deref()
+        .and_then(|id| usernames.get(id).cloned());
+    let next_assignee_name = eval
+        .next_assignee
+        .as_deref()
+        .and_then(|id| usernames.get(id).cloned());
+    let rotates_to_other = rotation_mode != "unassigned"
+        && eval
+            .next_assignee
+            .as_deref()
+            .is_some_and(|next_id| next_id != user_id_str);
+    let assignee_pool_count = eval.eligible_assignees.len();
+    let mut assignee_pool = Vec::new();
+    let mut seen_names = HashSet::new();
+    for id in &eval.eligible_assignees {
+        if let Some(name) = usernames.get(id)
+            && seen_names.insert(name.as_str())
+        {
+            assignee_pool.push(name.clone());
+            if assignee_pool.len() >= 4 {
+                break;
+            }
+        }
+    }
+    RecurringDisplayMeta {
+        schedule_summary: eval.schedule_summary.clone(),
+        schedule_mode: eval.schedule_mode.clone(),
+        rotation_mode: rotation_mode.to_owned(),
+        assignee_name,
+        next_assignee_name,
+        rotates_to_other,
+        assignee_pool,
+        assignee_pool_count,
+    }
 }
 
 fn build_unread_push_notifications(
@@ -769,6 +837,7 @@ pub(super) async fn list_user_recurring_tasks(
     }
 
     let mut cached_users: Option<Vec<crate::ports::repository::UserSummary>> = None;
+    let mut user_names: Option<HashMap<String, String>> = None;
     let mut cached_writers: HashMap<DocumentId, Vec<String>> = HashMap::new();
     let mut fallback_snapshots: HashMap<DocumentId, Option<crate::crdt::CrdtSnapshot>> =
         HashMap::new();
@@ -786,8 +855,7 @@ pub(super) async fn list_user_recurring_tasks(
             .and_then(|value| serde_json::from_value(value).ok());
 
         let evaluated = if let Some(meta) = meta {
-            let completed_by_self = meta.last_completed_by.as_deref() == Some(user_id_str.as_str());
-            if meta.rotation_mode != "unassigned" && !completed_by_self {
+            if meta.rotation_mode != "unassigned" {
                 if meta.pool_mode == "include"
                     && !meta.assignees.is_empty()
                     && !meta.assignees.iter().any(|id| id == &user_id_str)
@@ -900,14 +968,36 @@ pub(super) async fn list_user_recurring_tasks(
             Some(assignee) => assignee == user_id_str,
             None => rotation_mode == "unassigned",
         };
-        let completed_by_user_this_cycle = eval.status == "done"
-            && eval.last_completed_by.as_deref() == Some(user_id_str.as_str());
-        if !assigned_to_user && !completed_by_user_this_cycle {
+        if !assigned_to_user {
             continue;
         }
         let Some(due_ms) = eval.trigger_due_at_ms else {
             continue;
         };
+        if (eval.assignee.is_some()
+            || eval.next_assignee.is_some()
+            || !eval.eligible_assignees.is_empty())
+            && user_names.is_none()
+        {
+            if cached_users.is_none() {
+                cached_users = Some(
+                    state
+                        .dependencies
+                        .user_repository
+                        .list_users()
+                        .await
+                        .map_err(internal_error)?,
+                );
+            }
+            user_names = Some(build_user_name_map(cached_users.as_deref().unwrap_or(&[])));
+        }
+        let empty_names = HashMap::new();
+        let display = build_recurring_display_meta(
+            &eval,
+            &rotation_mode,
+            &user_id_str,
+            user_names.as_ref().unwrap_or(&empty_names),
+        );
         let doc_str = entry.document.id.to_string();
         let document_title = summary
             .properties
@@ -930,18 +1020,30 @@ pub(super) async fn list_user_recurring_tasks(
         let due =
             !already_acknowledged && matches!(eval.status, "due" | "overdue") && due_ms <= now_ms;
         let url = format_redirect_url(&doc_str, Some(&entry.task_id));
+        let user_status = if eval.status == "done"
+            && rotation_mode != "unassigned"
+            && eval
+                .last_completed_by
+                .as_deref()
+                .is_some_and(|actor| actor != user_id_str)
+        {
+            "upcoming"
+        } else {
+            eval.status
+        };
         tasks.push(UserRecurringTask {
             document_id: doc_str,
             document_title,
             task_id: entry.task_id,
             title: eval.title,
-            status: eval.status.to_owned(),
+            status: user_status.to_owned(),
             due,
             due_at_ms: due_ms,
             occurrence_key,
             dedup_key,
             completed_count: eval.completed_count,
             last_completion_id,
+            display,
             notification_title,
             notification_body,
             url,
@@ -1160,6 +1262,8 @@ pub(super) struct CompleteRecurringResponse {
     dedup_key: Option<String>,
     completed_count: u64,
     completion_id: Option<String>,
+    #[serde(flatten)]
+    display: RecurringDisplayMeta,
     url: String,
 }
 
@@ -1207,7 +1311,14 @@ pub(super) async fn complete_recurring_task(
     let now_ms = Utc::now().timestamp_millis();
     let doc_str = doc_id.to_string();
     let url = format_redirect_url(&doc_str, Some(&task_id));
-    let writers = document_writers_for_summary(&state, &summary)
+    let all_users = state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await
+        .map_err(internal_error)?;
+    let user_names = build_user_name_map(&all_users);
+    let writers = document_writers_for_summary_with_users(&state, &summary, &all_users)
         .await
         .map_err(internal_error)?;
     let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
@@ -1244,6 +1355,12 @@ pub(super) async fn complete_recurring_task(
             None => current_rotation_mode == "unassigned",
         };
         let completion_id = find_task_last_completion_id(&snapshot, &task_id);
+        let display = build_recurring_display_meta(
+            &current_eval,
+            &current_rotation_mode,
+            &user_id_str,
+            &user_names,
+        );
         return Ok(Json(CompleteRecurringResponse {
             completed: true,
             already_completed: true,
@@ -1257,6 +1374,7 @@ pub(super) async fn complete_recurring_task(
             dedup_key,
             completed_count: current_eval.completed_count,
             completion_id,
+            display,
             url,
         }));
     }
@@ -1327,6 +1445,17 @@ pub(super) async fn complete_recurring_task(
             Some(assignee) => assignee == user_id_str,
             None => rotation_mode == "unassigned",
         });
+    let display = next_evaluated.as_ref().map_or_else(
+        || {
+            build_recurring_display_meta(
+                &current_eval,
+                &current_rotation_mode,
+                &user_id_str,
+                &user_names,
+            )
+        },
+        |(rot_mode, eval)| build_recurring_display_meta(eval, rot_mode, &user_id_str, &user_names),
+    );
     let next_eval = next_evaluated.map(|(_, eval)| eval);
     let next_due_at_ms = next_eval.as_ref().and_then(|eval| eval.trigger_due_at_ms);
     let next_occurrence_key = next_eval.as_ref().and_then(|eval| {
@@ -1362,6 +1491,7 @@ pub(super) async fn complete_recurring_task(
         dedup_key: next_dedup_key,
         completed_count: next_completed_count,
         completion_id,
+        display,
         url,
     }))
 }
@@ -1390,6 +1520,8 @@ pub(super) struct UndoRecurringResponse {
     dedup_key: Option<String>,
     completed_count: u64,
     last_completion_id: Option<String>,
+    #[serde(flatten)]
+    display: RecurringDisplayMeta,
     url: String,
 }
 
@@ -1437,7 +1569,14 @@ pub(super) async fn undo_recurring_task(
     let now_ms = Utc::now().timestamp_millis();
     let doc_str = doc_id.to_string();
     let url = format_redirect_url(&doc_str, Some(&task_id));
-    let writers = document_writers_for_summary(&state, &summary)
+    let all_users = state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await
+        .map_err(internal_error)?;
+    let user_names = build_user_name_map(&all_users);
+    let writers = document_writers_for_summary_with_users(&state, &summary, &all_users)
         .await
         .map_err(internal_error)?;
     let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
@@ -1504,6 +1643,12 @@ pub(super) async fn undo_recurring_task(
             None => current_rotation_mode == "unassigned",
         };
         let last_completion_id = find_task_last_completion_id(&snapshot, &task_id);
+        let display = build_recurring_display_meta(
+            &current_eval,
+            &current_rotation_mode,
+            &user_id_str,
+            &user_names,
+        );
         return Ok(Json(UndoRecurringResponse {
             undone: true,
             already_undone: true,
@@ -1517,6 +1662,7 @@ pub(super) async fn undo_recurring_task(
             dedup_key,
             completed_count: current_eval.completed_count,
             last_completion_id,
+            display,
             url,
         }));
     }
@@ -1539,6 +1685,17 @@ pub(super) async fn undo_recurring_task(
             Some(assignee) => assignee == user_id_str,
             None => rotation_mode == "unassigned",
         });
+    let display = next_evaluated.as_ref().map_or_else(
+        || {
+            build_recurring_display_meta(
+                &current_eval,
+                &current_rotation_mode,
+                &user_id_str,
+                &user_names,
+            )
+        },
+        |(rot_mode, eval)| build_recurring_display_meta(eval, rot_mode, &user_id_str, &user_names),
+    );
     let next_eval = next_evaluated.map(|(_, eval)| eval);
     let next_due_at_ms = next_eval.as_ref().and_then(|eval| eval.trigger_due_at_ms);
     let next_occurrence_key = next_eval.as_ref().and_then(|eval| {
@@ -1570,6 +1727,7 @@ pub(super) async fn undo_recurring_task(
         dedup_key: next_dedup_key,
         completed_count: next_completed_count,
         last_completion_id,
+        display,
         url,
     }))
 }

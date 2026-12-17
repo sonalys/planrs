@@ -57,6 +57,14 @@ export interface AndroidRecurringTaskItem {
   status?: string
   completedCount?: number
   lastCompletionId?: string
+  scheduleSummary?: string
+  scheduleMode?: string
+  rotationMode?: string
+  assigneeName?: string
+  nextAssigneeName?: string
+  rotatesToOther?: boolean
+  assigneePool?: string[]
+  assigneePoolCount?: number
 }
 
 export interface AndroidRecurringSchedulePayload {
@@ -77,6 +85,14 @@ export interface AndroidWidgetDueTask {
   status?: string
   completedCount?: number
   lastCompletionId?: string
+  scheduleSummary?: string
+  scheduleMode?: string
+  rotationMode?: string
+  assigneeName?: string
+  nextAssigneeName?: string
+  rotatesToOther?: boolean
+  assigneePool?: string[]
+  assigneePoolCount?: number
 }
 
 export interface AndroidWidgetPinnedPage {

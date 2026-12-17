@@ -33,6 +33,14 @@ class WidgetSnapshotStoreTest {
                         status = "done",
                         completedCount = 2L,
                         lastCompletionId = "comp-2",
+                        scheduleSummary = "Every day",
+                        scheduleMode = "fixed",
+                        rotationMode = "rotate",
+                        assigneeName = "alice",
+                        nextAssigneeName = "bob",
+                        rotatesToOther = true,
+                        assigneePool = listOf("alice", "bob", "carol"),
+                        assigneePoolCount = 3,
                         isCompleting = true,
                         completingAtMs = 1_797_520_001_000L,
                         pendingAction = PendingTaskOpKind.COMPLETE
@@ -107,11 +115,12 @@ class WidgetSnapshotStoreTest {
             nextDedupKey = "d1-next",
             title = "Water plants",
             nowMs = nowMs,
-            assignedToUser = false,
+            assignedToUser = true,
             nextStatus = "done",
             completedCount = 1L,
             completionId = "comp-1",
-            statusMessage = "Done · Water plants"
+            statusMessage = "Done · Water plants",
+            scheduleSummary = "Every hour"
         )
         assertEquals(nowMs, completed.updatedAtMs)
         assertEquals(listOf("task-2", "task-1"), completed.dueTasks.map { it.taskId })
@@ -119,6 +128,7 @@ class WidgetSnapshotStoreTest {
         assertEquals("done", doneTask.status)
         assertEquals("comp-1", doneTask.lastCompletionId)
         assertEquals(1L, doneTask.completedCount)
+        assertEquals("Every hour", doneTask.scheduleSummary)
         assertTrue(WidgetSnapshotStore.isTaskChecked(doneTask, nowMs))
         assertFalse(WidgetSnapshotStore.isTaskChecked(doneTask, 5_000_000L))
 
@@ -140,6 +150,190 @@ class WidgetSnapshotStoreTest {
         assertEquals(listOf("task-1", "task-2"), undone.dueTasks.map { it.taskId })
         assertFalse(WidgetSnapshotStore.isTaskChecked(undone.dueTasks[0], nowMs + 1_000L))
         assertEquals("overdue", undone.dueTasks[0].status)
+    }
+
+    @Test
+    fun rotatingTaskHeldCompletedOfflineUntilSyncConfirmsReassignment() {
+        val nowMs = 3_000_000L
+        val rotatingTask = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "task-rotate",
+            title = "Take out trash",
+            dueAtMs = nowMs - 300_000L,
+            url = "/#/p/doc-1/b/task-rotate",
+            occurrenceKey = "count:1@2700000",
+            dedupKey = "d-rot",
+            documentTitle = "Home Chores",
+            status = "overdue",
+            scheduleSummary = "Every week",
+            scheduleMode = "fixed",
+            rotationMode = "rotate",
+            assigneeName = "alice",
+            nextAssigneeName = "bob",
+            rotatesToOther = true,
+            assigneePool = listOf("alice", "bob", "carol"),
+            assigneePoolCount = 4
+        )
+        val otherTask = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "task-keep",
+            title = "Water plants",
+            dueAtMs = nowMs + 7_200_000L,
+            url = "/#/p/doc-1/b/task-keep",
+            status = "upcoming",
+            rotationMode = "unassigned"
+        )
+        val initial = WidgetSnapshot(
+            serverOrigin = "https://notes.example.com",
+            updatedAtMs = nowMs,
+            unreadCount = 0,
+            dueTasks = listOf(rotatingTask, otherTask),
+            pinnedPages = emptyList(),
+            recentNotifications = emptyList()
+        )
+
+        val offlineHeld = WidgetSnapshotStore.markTaskPendingOffline(
+            snapshot = initial,
+            docId = "doc-1",
+            taskId = "task-rotate",
+            kind = PendingTaskOpKind.COMPLETE,
+            statusMessage = "Offline · Next: bob · Tap to undo",
+            nowMs = nowMs
+        )
+        assertEquals(listOf("task-keep", "task-rotate"), offlineHeld.dueTasks.map { it.taskId })
+        val heldTask = offlineHeld.dueTasks[1]
+        assertTrue(WidgetSnapshotStore.isTaskChecked(heldTask, nowMs))
+        assertEquals(WidgetTaskVisualState.PENDING_COMPLETE, classifyTaskVisualState(heldTask, nowMs))
+        assertEquals("Offline", formatTaskStatusBadge(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
+        assertEquals("Next: bob · Tap to undo", formatTaskScheduleLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
+        assertEquals("Pool: alice, bob, carol +1 · Home Chores", formatTaskMetaLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE))
+
+        val pendingOps = listOf(
+            PendingTaskOp(
+                kind = PendingTaskOpKind.COMPLETE,
+                docId = "doc-1",
+                taskId = "task-rotate",
+                title = "Take out trash",
+                occurrenceKey = "count:1@2700000",
+                dedupKey = "d-rot",
+                createdAtMs = nowMs
+            )
+        )
+        val partialWithoutRotating = initial.copy(dueTasks = listOf(otherTask))
+        val preservedOffline = WidgetSnapshotStore.applyPendingOverlays(
+            snapshot = partialWithoutRotating,
+            pending = pendingOps,
+            nowMs = nowMs + 5_000L,
+            previousTasks = offlineHeld.dueTasks
+        )
+        assertEquals(listOf("task-keep", "task-rotate"), preservedOffline.dueTasks.map { it.taskId })
+        assertEquals(PendingTaskOpKind.COMPLETE, preservedOffline.dueTasks[1].pendingAction)
+
+        val confirmedRotatedOnline = WidgetSnapshotStore.applyTaskCompletion(
+            snapshot = initial,
+            docId = "doc-1",
+            taskId = "task-rotate",
+            nextDueAtMs = nowMs + 86_400_000L,
+            nextOccurrenceKey = "count:2@89400000",
+            nextDedupKey = "d-rot-2",
+            title = "Take out trash",
+            nowMs = nowMs,
+            assignedToUser = false,
+            nextStatus = "done",
+            completedCount = 1L,
+            completionId = "comp-rot-1",
+            statusMessage = "Done · Take out trash · Next: bob"
+        )
+        assertEquals(listOf("task-keep"), confirmedRotatedOnline.dueTasks.map { it.taskId })
+        assertEquals("Done · Take out trash · Next: bob", confirmedRotatedOnline.statusMessage)
+    }
+
+    @Test
+    fun formatsWebParityBadgesSchedulesAndAssigneeMetaLines() {
+        val nowMs = 1_797_530_000_000L
+        val overdueRotating = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "t-1",
+            title = "Cleaning",
+            dueAtMs = nowMs - 5L * 60_000L,
+            url = "/#/p/doc-1/b/t-1",
+            documentTitle = "Home",
+            status = "overdue",
+            scheduleSummary = "Every minute",
+            scheduleMode = "after_completion",
+            rotationMode = "rotate",
+            assigneeName = "alice",
+            nextAssigneeName = "bob",
+            rotatesToOther = true,
+            assigneePool = listOf("alice", "bob"),
+            assigneePoolCount = 2
+        )
+        assertEquals(WidgetTaskVisualState.OVERDUE, classifyTaskVisualState(overdueRotating, nowMs))
+        assertEquals("Overdue", formatTaskStatusBadge(overdueRotating, WidgetTaskVisualState.OVERDUE, false, nowMs))
+        val overdueSchedule = formatTaskScheduleLine(overdueRotating, WidgetTaskVisualState.OVERDUE, false, nowMs)
+        assertTrue(overdueSchedule.startsWith("5m ago · "))
+        assertTrue(overdueSchedule.endsWith(" · Every minute"))
+        assertEquals(
+            "Next: bob · Pool: alice, bob · After done · Home",
+            formatTaskMetaLine(overdueRotating, WidgetTaskVisualState.OVERDUE)
+        )
+
+        val upcomingRandom = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "t-2",
+            title = "Deploy check",
+            dueAtMs = nowMs + 2L * 3_600_000L,
+            url = "/#/p/doc-1/b/t-2",
+            documentTitle = "Ops",
+            status = "upcoming",
+            scheduleSummary = "Daily · 09:00",
+            scheduleMode = "fixed",
+            rotationMode = "random",
+            assigneePool = listOf("alice", "bob", "carol", "dave"),
+            assigneePoolCount = 5
+        )
+        assertEquals(WidgetTaskVisualState.UPCOMING, classifyTaskVisualState(upcomingRandom, nowMs))
+        assertEquals("In 2h", formatTaskStatusBadge(upcomingRandom, WidgetTaskVisualState.UPCOMING, false, nowMs))
+        assertEquals(
+            "Random · alice, bob, carol +2 · Ops",
+            formatTaskMetaLine(upcomingRandom, WidgetTaskVisualState.UPCOMING)
+        )
+
+        val doneUnassigned = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "t-3",
+            title = "Water plants",
+            dueAtMs = nowMs + 24L * 3_600_000L,
+            url = "/#/p/doc-1/b/t-3",
+            documentTitle = "Home",
+            status = "done",
+            scheduleSummary = "Every day",
+            rotationMode = "unassigned"
+        )
+        assertEquals(WidgetTaskVisualState.DONE, classifyTaskVisualState(doneUnassigned, nowMs))
+        assertEquals("Done", formatTaskStatusBadge(doneUnassigned, WidgetTaskVisualState.DONE, false, nowMs))
+        assertEquals(
+            "Tap to undo · Anyone · Home",
+            formatTaskMetaLine(doneUnassigned, WidgetTaskVisualState.DONE)
+        )
+
+        val fixedSingle = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "t-4",
+            title = "Review inbox",
+            dueAtMs = nowMs,
+            url = "/#/p/doc-1/b/t-4",
+            documentTitle = "Work",
+            status = "due",
+            scheduleSummary = "Every day",
+            rotationMode = "rotate",
+            assigneeName = "alice",
+            assigneePool = listOf("alice"),
+            assigneePoolCount = 1
+        )
+        assertEquals(WidgetTaskVisualState.DUE_NOW, classifyTaskVisualState(fixedSingle, nowMs))
+        assertEquals("Due now", formatTaskStatusBadge(fixedSingle, WidgetTaskVisualState.DUE_NOW, false, nowMs))
+        assertEquals("alice · Fixed · Work", formatTaskMetaLine(fixedSingle, WidgetTaskVisualState.DUE_NOW))
     }
 
     @Test

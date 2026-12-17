@@ -45,6 +45,23 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
       ...(task.lastCompletionId
         ? { lastCompletionId: task.lastCompletionId }
         : {}),
+      ...(task.scheduleSummary
+        ? { scheduleSummary: task.scheduleSummary }
+        : {}),
+      ...(task.scheduleMode ? { scheduleMode: task.scheduleMode } : {}),
+      ...(task.rotationMode ? { rotationMode: task.rotationMode } : {}),
+      ...(task.assigneeName ? { assigneeName: task.assigneeName } : {}),
+      ...(task.nextAssigneeName
+        ? { nextAssigneeName: task.nextAssigneeName }
+        : {}),
+      ...(task.rotatesToOther ? { rotatesToOther: true } : {}),
+      ...(task.assigneePool && task.assigneePool.length > 0
+        ? { assigneePool: task.assigneePool }
+        : {}),
+      ...(typeof task.assigneePoolCount === 'number' &&
+      task.assigneePoolCount > 0
+        ? { assigneePoolCount: task.assigneePoolCount }
+        : {}),
     }))
 
   const pinnedPages: AndroidWidgetSnapshot['pinnedPages'] = []

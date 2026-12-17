@@ -15,7 +15,15 @@ data class RecurringScheduleItem(
     val documentTitle: String = "",
     val status: String = "",
     val completedCount: Long = 0L,
-    val lastCompletionId: String = ""
+    val lastCompletionId: String = "",
+    val scheduleSummary: String = "",
+    val scheduleMode: String = "",
+    val rotationMode: String = "",
+    val assigneeName: String = "",
+    val nextAssigneeName: String = "",
+    val rotatesToOther: Boolean = false,
+    val assigneePool: List<String> = emptyList(),
+    val assigneePoolCount: Int = 0
 )
 
 data class StoredRecurringSchedule(
@@ -99,7 +107,15 @@ object PlanrsPushStore {
                         documentTitle = item.optString("documentTitle", ""),
                         status = item.optString("status", ""),
                         completedCount = item.optLong("completedCount", 0L),
-                        lastCompletionId = item.optString("lastCompletionId", "")
+                        lastCompletionId = item.optString("lastCompletionId", ""),
+                        scheduleSummary = item.optString("scheduleSummary", ""),
+                        scheduleMode = item.optString("scheduleMode", ""),
+                        rotationMode = item.optString("rotationMode", ""),
+                        assigneeName = cleanJsonString(item.optString("assigneeName", "")),
+                        nextAssigneeName = cleanJsonString(item.optString("nextAssigneeName", "")),
+                        rotatesToOther = item.optBoolean("rotatesToOther", false),
+                        assigneePool = parseStringList(item.optJSONArray("assigneePool")),
+                        assigneePoolCount = item.optInt("assigneePoolCount", 0).coerceAtLeast(0)
                     )
                 )
             }
@@ -133,6 +149,30 @@ object PlanrsPushStore {
                     if (item.lastCompletionId.isNotEmpty()) {
                         put("lastCompletionId", item.lastCompletionId)
                     }
+                    if (item.scheduleSummary.isNotEmpty()) {
+                        put("scheduleSummary", item.scheduleSummary)
+                    }
+                    if (item.scheduleMode.isNotEmpty()) {
+                        put("scheduleMode", item.scheduleMode)
+                    }
+                    if (item.rotationMode.isNotEmpty()) {
+                        put("rotationMode", item.rotationMode)
+                    }
+                    if (item.assigneeName.isNotEmpty()) {
+                        put("assigneeName", item.assigneeName)
+                    }
+                    if (item.nextAssigneeName.isNotEmpty()) {
+                        put("nextAssigneeName", item.nextAssigneeName)
+                    }
+                    if (item.rotatesToOther) {
+                        put("rotatesToOther", true)
+                    }
+                    if (item.assigneePool.isNotEmpty()) {
+                        put("assigneePool", JSONArray(item.assigneePool))
+                    }
+                    if (item.assigneePoolCount > 0) {
+                        put("assigneePoolCount", item.assigneePoolCount)
+                    }
                 }
             )
         }
@@ -141,6 +181,21 @@ object PlanrsPushStore {
             put("updatedAt", schedule.updatedAt)
             put("items", items)
         }.toString()
+    }
+
+    private fun cleanJsonString(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.isEmpty() || trimmed == "null") "" else trimmed
+    }
+
+    private fun parseStringList(array: JSONArray?): List<String> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until minOf(array.length(), 8)) {
+            val value = cleanJsonString(array.optString(i, ""))
+            if (value.isNotEmpty()) out.add(value)
+        }
+        return out
     }
 
     fun readNotifiedTags(context: Context, nowMs: Long = System.currentTimeMillis()): MutableMap<String, Long> {

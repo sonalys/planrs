@@ -735,6 +735,8 @@ fn indexed_recurring_metadata_matches_full_evaluation() {
             assert_eq!(indexed.status, direct.status);
             assert_eq!(indexed.assignee, direct.assignee);
             assert_eq!(indexed.next_assignee, direct.next_assignee);
+            assert_eq!(indexed.eligible_assignees, direct.eligible_assignees);
+            assert_eq!(indexed.schedule_summary, direct.schedule_summary);
             assert_eq!(indexed.due_at_ms, direct.due_at_ms);
             assert_eq!(indexed.due_at, direct.due_at);
             assert_eq!(indexed.trigger_due_at_ms, direct.trigger_due_at_ms);

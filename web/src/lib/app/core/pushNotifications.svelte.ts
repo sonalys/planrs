@@ -67,6 +67,14 @@ export interface UserRecurringTaskItem {
   dedup_key: string
   completed_count: number
   last_completion_id: string | null
+  schedule_summary?: string
+  schedule_mode?: string
+  rotation_mode?: string
+  assignee_name?: string | null
+  next_assignee_name?: string | null
+  rotates_to_other?: boolean
+  assignee_pool?: string[]
+  assignee_pool_count?: number
   notification_title: string
   notification_body: string
   url: string

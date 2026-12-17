@@ -20,6 +20,14 @@ export interface ScheduledRecurringTask {
   status?: string
   completedCount?: number
   lastCompletionId?: string
+  scheduleSummary?: string
+  scheduleMode?: string
+  rotationMode?: string
+  assigneeName?: string
+  nextAssigneeName?: string
+  rotatesToOther?: boolean
+  assigneePool?: string[]
+  assigneePoolCount?: number
 }
 
 export interface StoredRecurringSchedule {
