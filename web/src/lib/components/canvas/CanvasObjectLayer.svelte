@@ -494,14 +494,20 @@
     >
       {@render shapeArt(object)}
       {#if editing?.id === object.id}
-        <textarea
-          class="canvas-text-editor"
-          aria-label="Object text"
-          value={editing?.value ?? ""}
-          oninput={(event) => onEditInput(event.currentTarget.value)}
-          use:focusEditor
-          onkeydown={onEditorKeydown}
-          onblur={() => onCommitEditing()}></textarea>
+        <div
+          class="canvas-text-editor-wrap"
+          data-replicated-value={editing.value}
+        >
+          <textarea
+            class="canvas-text-editor"
+            aria-label="Object text"
+            rows="1"
+            value={editing.value}
+            oninput={(event) => onEditInput(event.currentTarget.value)}
+            use:focusEditor
+            onkeydown={onEditorKeydown}
+            onblur={() => onCommitEditing()}></textarea>
+        </div>
       {:else if object.textValue !== undefined}
                 <div class="canvas-object-value" data-canvas-value>
           <PropertyValueDisplay

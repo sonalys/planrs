@@ -1858,3 +1858,396 @@ describe('CanvasBlock usability in Chromium', () => {
     )
   })
 })
+
+describe('CanvasBlock inline text editor alignment and placement', () => {
+  function renderCanvas(objects: CanvasObject[]) {
+    block += 1
+    const onchange = vi.fn()
+    const oncreate = vi.fn(async () => null)
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-align-${block}`,
+        objects,
+        height: 420,
+        canWrite: true,
+        oncreate,
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
+    if (!surface) throw new Error('canvas surface missing')
+    return { ...view, surface, onchange, oncreate }
+  }
+
+  it('positions the inline editor over the displayed text across all horizontal and vertical alignments', async () => {
+    await page.viewport(1280, 800)
+    const cases: Array<{
+      label: string
+      spec: Partial<CanvasObject>
+    }> = [
+      {
+        label: 'rectangle center/middle',
+        spec: {
+          shape: 'rectangle',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 120,
+          text: 'Hello',
+          text_align: 'center',
+          text_valign: 'middle',
+        },
+      },
+      {
+        label: 'rectangle left/top',
+        spec: {
+          shape: 'rectangle',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 120,
+          text: 'Hello',
+          text_align: 'left',
+          text_valign: 'top',
+        },
+      },
+      {
+        label: 'rectangle right/bottom',
+        spec: {
+          shape: 'rectangle',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 120,
+          text: 'Hello',
+          text_align: 'right',
+          text_valign: 'bottom',
+        },
+      },
+      {
+        label: 'rectangle right/middle multiline',
+        spec: {
+          shape: 'rectangle',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 140,
+          text: 'First line\nSecond',
+          text_align: 'right',
+          text_valign: 'middle',
+        },
+      },
+      {
+        label: 'diamond center/middle',
+        spec: {
+          shape: 'diamond',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 140,
+          text: 'Decision',
+          text_align: 'center',
+          text_valign: 'middle',
+        },
+      },
+      {
+        label: 'diamond right/bottom',
+        spec: {
+          shape: 'diamond',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 140,
+          text: 'Go',
+          text_align: 'right',
+          text_valign: 'bottom',
+        },
+      },
+      {
+        label: 'ellipse left/bottom',
+        spec: {
+          shape: 'ellipse',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 120,
+          text: 'Note',
+          text_align: 'left',
+          text_valign: 'bottom',
+        },
+      },
+      {
+        label: 'text-shape left/top',
+        spec: {
+          shape: 'text',
+          x: 80,
+          y: 80,
+          width: 56,
+          height: 28,
+          text: 'Hello',
+          fill: 'transparent',
+          stroke_width: 0,
+          text_align: 'left',
+          text_valign: 'top',
+        },
+      },
+      {
+        label: 'text-shape center/middle',
+        spec: {
+          shape: 'text',
+          x: 100,
+          y: 80,
+          width: 56,
+          height: 28,
+          text: 'Hello',
+          fill: 'transparent',
+          stroke_width: 0,
+          text_align: 'center',
+          text_valign: 'middle',
+        },
+      },
+      {
+        label: 'text-shape right/bottom',
+        spec: {
+          shape: 'text',
+          x: 120,
+          y: 80,
+          width: 56,
+          height: 28,
+          text: 'Hello',
+          fill: 'transparent',
+          stroke_width: 0,
+          text_align: 'right',
+          text_valign: 'bottom',
+        },
+      },
+    ]
+
+    for (const entry of cases) {
+      const { container, surface, unmount: unmountView } = renderCanvas([
+        shape(first, entry.spec),
+      ])
+      const objEl = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${first}"]`,
+      )
+      const textEl = objEl?.querySelector<HTMLElement>('.canvas-object-text')
+      if (!objEl || !textEl) throw new Error(`${entry.label}: text missing`)
+      const displayRect = textEl.getBoundingClientRect()
+      const objRect = objEl.getBoundingClientRect()
+      const surfaceRect = surface.getBoundingClientRect()
+
+      await userEvent.dblClick(surface, {
+        position: {
+          x: objRect.left + objRect.width / 2 - surfaceRect.left,
+          y: objRect.top + objRect.height / 2 - surfaceRect.top,
+        },
+      })
+      const editor = await expect
+        .poll(() =>
+          container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
+        )
+        .not.toBeNull()
+        .then(() =>
+          container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
+        )
+      if (!editor) throw new Error(`${entry.label}: editor missing`)
+      const editorRect = editor.getBoundingClientRect()
+      const editorStyle = getComputedStyle(editor)
+
+      expect(editorStyle.textAlign, entry.label).toBe(
+        entry.spec.text_align ?? 'center',
+      )
+      expect(
+        Math.abs(editorRect.top - displayRect.top),
+        `${entry.label} top: editor=${editorRect.top} display=${displayRect.top}`,
+      ).toBeLessThanOrEqual(2)
+      expect(
+        Math.abs(editorRect.bottom - displayRect.bottom),
+        `${entry.label} bottom: editor=${editorRect.bottom} display=${displayRect.bottom}`,
+      ).toBeLessThanOrEqual(2)
+      if (entry.spec.shape === 'text') {
+        expect(
+          Math.abs(editorRect.left - displayRect.left),
+          `${entry.label} left: editor=${editorRect.left} display=${displayRect.left}`,
+        ).toBeLessThanOrEqual(2)
+        expect(
+          Math.abs(editorRect.right - displayRect.right),
+          `${entry.label} right: editor=${editorRect.right} display=${displayRect.right}`,
+        ).toBeLessThanOrEqual(2)
+      }
+      unmountView()
+    }
+  })
+
+  it('anchors empty shapes and live typing growth according to horizontal and vertical alignment', async () => {
+    await page.viewport(1280, 800)
+
+    for (const entry of [
+      { align: 'left' as const, valign: 'top' as const },
+      { align: 'center' as const, valign: 'middle' as const },
+      { align: 'right' as const, valign: 'bottom' as const },
+    ]) {
+      const { container, surface, unmount: unmountView } = renderCanvas([
+        shape(first, {
+          shape: 'rectangle',
+          x: 40,
+          y: 40,
+          width: 200,
+          height: 120,
+          text: '',
+          text_align: entry.align,
+          text_valign: entry.valign,
+        }),
+      ])
+      const objEl = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${first}"]`,
+      )
+      if (!objEl) throw new Error('empty rectangle missing')
+      const objRect = objEl.getBoundingClientRect()
+      const surfaceRect = surface.getBoundingClientRect()
+
+      await userEvent.dblClick(surface, {
+        position: {
+          x: objRect.left + objRect.width / 2 - surfaceRect.left,
+          y: objRect.top + objRect.height / 2 - surfaceRect.top,
+        },
+      })
+      const editor = await expect
+        .poll(() =>
+          container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
+        )
+        .not.toBeNull()
+        .then(() =>
+          container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
+        )
+      if (!editor) throw new Error('empty rectangle editor missing')
+
+      const initialRect = editor.getBoundingClientRect()
+      expect(getComputedStyle(editor).textAlign).toBe(entry.align)
+      expect(initialRect.height).toBeGreaterThanOrEqual(24)
+      expect(initialRect.height).toBeLessThanOrEqual(34)
+      if (entry.valign === 'top') {
+        expect(Math.abs(initialRect.top - objRect.top)).toBeLessThanOrEqual(2)
+      } else if (entry.valign === 'middle') {
+        const editorMidY = initialRect.top + initialRect.height / 2
+        const objMidY = objRect.top + objRect.height / 2
+        expect(Math.abs(editorMidY - objMidY)).toBeLessThanOrEqual(2)
+      } else {
+        expect(
+          Math.abs(initialRect.bottom - objRect.bottom),
+        ).toBeLessThanOrEqual(2)
+      }
+
+      await userEvent.type(editor, 'Line one{Enter}Line two')
+      const grownRect = editor.getBoundingClientRect()
+      expect(grownRect.height).toBeGreaterThan(initialRect.height + 14)
+      if (entry.valign === 'top') {
+        expect(Math.abs(grownRect.top - objRect.top)).toBeLessThanOrEqual(2)
+      } else if (entry.valign === 'middle') {
+        const editorMidY = grownRect.top + grownRect.height / 2
+        const objMidY = objRect.top + objRect.height / 2
+        expect(Math.abs(editorMidY - objMidY)).toBeLessThanOrEqual(2)
+      } else {
+        expect(Math.abs(grownRect.bottom - objRect.bottom)).toBeLessThanOrEqual(
+          2,
+        )
+      }
+
+      await userEvent.type(
+        editor,
+        '{Enter}Line three{Enter}Line four{Enter}Line five{Enter}Line six{Enter}Line seven',
+      )
+      const cappedRect = editor.getBoundingClientRect()
+      expect(cappedRect.height).toBeLessThanOrEqual(objRect.height + 1)
+      unmountView()
+    }
+
+    for (const entry of [
+      { align: 'left' as const, valign: 'top' as const },
+      { align: 'center' as const, valign: 'middle' as const },
+      { align: 'right' as const, valign: 'bottom' as const },
+    ]) {
+      const { container, surface, unmount: unmountView } = renderCanvas([
+        shape(first, {
+          shape: 'text',
+          x: 240,
+          y: 160,
+          width: 48,
+          height: 28,
+          text: 'Hi',
+          fill: 'transparent',
+          stroke_width: 0,
+          text_align: entry.align,
+          text_valign: entry.valign,
+        }),
+      ])
+      const objEl = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${first}"]`,
+      )
+      const textEl = objEl?.querySelector<HTMLElement>('.canvas-object-text')
+      if (!objEl || !textEl) throw new Error('text shape missing')
+      const displayRect = textEl.getBoundingClientRect()
+      const objRect = objEl.getBoundingClientRect()
+      const surfaceRect = surface.getBoundingClientRect()
+
+      await userEvent.dblClick(surface, {
+        position: {
+          x: objRect.left + objRect.width / 2 - surfaceRect.left,
+          y: objRect.top + objRect.height / 2 - surfaceRect.top,
+        },
+      })
+      const editor = await expect
+        .poll(() =>
+          container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
+        )
+        .not.toBeNull()
+        .then(() =>
+          container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
+        )
+      if (!editor) throw new Error('text shape editor missing')
+
+      await userEvent.type(editor, 'Much longer text line{Enter}Second line')
+      const grownRect = editor.getBoundingClientRect()
+      expect(grownRect.width).toBeGreaterThan(displayRect.width + 60)
+      expect(grownRect.height).toBeGreaterThan(displayRect.height + 14)
+
+      if (entry.align === 'left') {
+        expect(Math.abs(grownRect.left - displayRect.left)).toBeLessThanOrEqual(
+          2,
+        )
+      } else if (entry.align === 'center') {
+        const editorMidX = grownRect.left + grownRect.width / 2
+        const displayMidX = displayRect.left + displayRect.width / 2
+        expect(Math.abs(editorMidX - displayMidX)).toBeLessThanOrEqual(2)
+      } else {
+        expect(
+          Math.abs(grownRect.right - displayRect.right),
+        ).toBeLessThanOrEqual(2)
+      }
+
+      if (entry.valign === 'top') {
+        expect(Math.abs(grownRect.top - displayRect.top)).toBeLessThanOrEqual(2)
+      } else if (entry.valign === 'middle') {
+        const editorMidY = grownRect.top + grownRect.height / 2
+        const displayMidY = displayRect.top + displayRect.height / 2
+        expect(Math.abs(editorMidY - displayMidY)).toBeLessThanOrEqual(2)
+      } else {
+        expect(
+          Math.abs(grownRect.bottom - displayRect.bottom),
+        ).toBeLessThanOrEqual(2)
+      }
+      unmountView()
+    }
+  })
+})
