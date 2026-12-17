@@ -201,6 +201,8 @@
 
     popoverMode?: "auto" | "manual";
 
+    positioning?: "auto" | "js";
+
     topLayer?: boolean;
 
     blockContextMenu?: boolean;
@@ -242,6 +244,7 @@
     ariaLabelledBy,
     ariaDescribedBy,
     popoverMode = "auto",
+    positioning = "auto",
     topLayer = true,
     blockContextMenu = false,
     element = $bindable<HTMLDivElement | null>(null),
@@ -374,13 +377,28 @@
     }
   }
 
+  function isVisualViewportConstrained(): boolean {
+    if (typeof window === "undefined") return false;
+    const vv = window.visualViewport;
+    if (!vv) return false;
+    return (
+      vv.height < window.innerHeight - 24 ||
+      vv.width < window.innerWidth - 24 ||
+      Math.abs(vv.offsetTop) > 1 ||
+      Math.abs(vv.offsetLeft) > 1 ||
+      (vv.scale ?? 1) > 1.01
+    );
+  }
+
   function isCssAnchored(): boolean {
     if (
+      positioning === "js" ||
       !usePopover ||
       !supportsAnchor() ||
       bounds ||
       anchorRect ||
-      frozenAnchorRect
+      frozenAnchorRect ||
+      isVisualViewportConstrained()
     ) {
       return false;
     }
@@ -745,11 +763,25 @@
 
     const onViewportChange = () => {
       syncAnchorAvailability();
+      if (!isActive || !menuEl || frozenAnchorRect) return;
+      const currentlyCss = menuEl.dataset.floatingAnchored === "css";
+      const wantsCss = isCssAnchored();
+      if (currentlyCss !== wantsCss) {
+        if (!prepareCssAnchor()) {
+          setupJsPositioning();
+        }
+      } else if (!currentlyCss) {
+        jsPlacement?.refresh();
+      }
     };
+    const visualViewport =
+      typeof window !== "undefined" ? window.visualViewport : null;
     if (initialAnchorEl) {
       window.addEventListener("scroll", onViewportChange, true);
-      window.addEventListener("resize", onViewportChange);
     }
+    window.addEventListener("resize", onViewportChange);
+    visualViewport?.addEventListener("resize", onViewportChange);
+    visualViewport?.addEventListener("scroll", onViewportChange);
 
     const finishOpen = () => {
       if (cancelled || !isActive) return;
@@ -863,8 +895,10 @@
       anchorMutationObserver?.disconnect();
       if (initialAnchorEl) {
         window.removeEventListener("scroll", onViewportChange, true);
-        window.removeEventListener("resize", onViewportChange);
       }
+      window.removeEventListener("resize", onViewportChange);
+      visualViewport?.removeEventListener("resize", onViewportChange);
+      visualViewport?.removeEventListener("scroll", onViewportChange);
       window.removeEventListener("pointerdown", onPointerDown, true);
       el.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("keydown", onWindowKeydown, true);

@@ -76,7 +76,9 @@ export function prefetchOfflineViews(): void {
   for (const route of OFFLINE_PREFETCH_ROUTES) {
     if (!route.loaded) void route.preload()
   }
-  void import('@/lib/components/common/EmojiPicker.svelte').catch(() => {})
+  void import('@/lib/components/common/EmojiPicker.svelte')
+    .then((mod) => mod.preloadEmojiData?.())
+    .catch(() => {})
 }
 
 export function retryFailedLazyRoutes(): void {

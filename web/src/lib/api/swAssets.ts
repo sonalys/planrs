@@ -14,7 +14,6 @@ export const REQUIRED_SHELL_FILES = [
 const PRECACHE_EXTENSION =
   /\.(m?js|css|wasm|json|svg|png|jpe?g|gif|webp|woff2?)$/
 const PRECOMPRESS_EXTENSION = /\.(m?js|css|wasm|json|webmanifest|svg|html)$/
-const OPTIONAL_DATA_ASSET = /(^|\/)data-[^/]+\.json$/
 
 export interface OfflineAssetManifest {
   version: string
@@ -31,10 +30,6 @@ function isPrecompressedSidecar(fileName: string): boolean {
   return fileName.endsWith('.br') || fileName.endsWith('.gz')
 }
 
-function isOptionalRuntimeAsset(fileName: string): boolean {
-  return OPTIONAL_DATA_ASSET.test(fileName)
-}
-
 function isPrecacheAsset(fileName: string): boolean {
   if (isPrecompressedSidecar(fileName)) return false
   if (
@@ -45,7 +40,6 @@ function isPrecacheAsset(fileName: string): boolean {
   ) {
     return false
   }
-  if (isOptionalRuntimeAsset(fileName)) return false
   return PRECACHE_EXTENSION.test(fileName)
 }
 
@@ -58,15 +52,12 @@ export function buildOfflineAssetManifest(
 
   for (const rawName of fileNames) {
     const cleaned = rawName.replaceAll('\\', '/').replace(/^\/+/, '')
-    if (isOptionalRuntimeAsset(cleaned) && !isPrecompressedSidecar(cleaned)) {
-      optionalAssets.push(normalizeAssetPath(cleaned))
-    } else if (isPrecacheAsset(cleaned)) {
+    if (isPrecacheAsset(cleaned)) {
       assets.push(normalizeAssetPath(cleaned))
     }
   }
 
   assets.sort()
-  optionalAssets.sort()
   return { version, assets, optionalAssets }
 }
 

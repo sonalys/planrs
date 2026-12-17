@@ -1,7 +1,39 @@
+<script lang="ts" module>
+  import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
+
+  type EmojiPickerDatabase = {
+    ready?: () => Promise<void>;
+    _lazyUpdate?: Promise<unknown>;
+  };
+
+  let emojiPreloadPromise: Promise<void> | null = null;
+
+  export function preloadEmojiData(): Promise<void> {
+    if (emojiPreloadPromise) return emojiPreloadPromise;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return Promise.resolve();
+    }
+    emojiPreloadPromise = (async () => {
+      if (typeof indexedDB !== "undefined") {
+        const { default: Database } = await import(
+          "emoji-picker-element/database"
+        );
+        const db = new Database({ dataSource: emojiDataUrl });
+        await db.ready();
+        await (db as EmojiPickerDatabase)._lazyUpdate?.catch(() => {});
+      } else if (typeof fetch === "function") {
+        await fetch(emojiDataUrl);
+      }
+    })().catch(() => {
+      emojiPreloadPromise = null;
+    });
+    return emojiPreloadPromise;
+  }
+</script>
+
 <script lang="ts">
   import { tick } from "svelte";
   import Picker from "emoji-picker-element/picker";
-  import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
   import FloatingMenu from "./FloatingMenu.svelte";
 
   interface Props {
@@ -74,8 +106,6 @@
     if (!container) return;
     disposed = false;
     const picker = new Picker({ dataSource: emojiDataUrl });
-    picker.style.width = "min(336px, calc(100vw - 16px))";
-    picker.style.height = "min(380px, calc(100vh - 56px))";
     if (picker.shadowRoot && typeof document !== "undefined") {
       const skinStyle = document.createElement("style");
       skinStyle.textContent =
@@ -118,15 +148,24 @@
       if (disposed) return true;
       const input = picker.shadowRoot?.querySelector<HTMLInputElement>("input");
       if (!input) return false;
-      input.focus();
+      input.focus({ preventScroll: true });
       return true;
     };
     void tick().then(() => {
+      const pickerDb = (
+        picker as unknown as { database?: EmojiPickerDatabase }
+      ).database;
+      void pickerDb
+        ?.ready?.()
+        .then(() => pickerDb._lazyUpdate?.catch(() => {}))
+        .catch(() => {});
       if (focusSearch()) return;
       focusFrame = requestAnimationFrame(() => {
         focusFrame = 0;
         if (focusSearch()) return;
-        if (!disposed) (removeButton ?? popover)?.focus();
+        if (!disposed) {
+          (removeButton ?? popover)?.focus({ preventScroll: true });
+        }
       });
     });
 
@@ -148,7 +187,9 @@
       {anchor}
       point={anchor ? null : { x, y }}
       placement="bottom-start"
+      positioning="js"
       gap={anchor ? 6 : 0}
+      margin={8}
       mode="dialog"
       initialFocus="none"
       restoreFocus="none"

@@ -176,7 +176,7 @@ function bootServiceWorker(options: {
 }
 
 describe('swAssets build helpers', () => {
-  it('excludes .br/.gz sidecars, sw.js, sw-assets.json, and separates emoji data-*.json into optionalAssets', () => {
+  it('excludes .br/.gz sidecars, sw.js, and sw-assets.json while precaching emoji data-*.json for offline use', () => {
     const manifest = buildOfflineAssetManifest(
       [
         'index.html',
@@ -202,12 +202,13 @@ describe('swAssets build helpers', () => {
       version: 'v-42',
       assets: [
         '/assets/App-123.js',
+        '/assets/data-BF1r6TM-.json',
         '/assets/icon.svg',
         '/assets/index-css.css',
         '/assets/maplibre-gl-worker-abc.mjs',
         '/assets/planrs_bg-abc.wasm',
       ],
-      optionalAssets: ['/assets/data-BF1r6TM-.json'],
+      optionalAssets: [],
     })
   })
 
@@ -273,6 +274,49 @@ describe('public/sw.js lifecycle and cache pruning', () => {
     expect(cache?.entries.has('https://planrs.test/assets/data-v1.json')).toBe(
       false,
     )
+  })
+  it('serves cached /assets/* HEAD and GET requests offline for emoji dataset updates', async () => {
+    const cachedJson = new Response('[{"unicode":"🚀"}]', {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        ETag: '"emoji-v1"',
+      },
+    })
+    const shellCache = createFakeCache({
+      '/assets/data-v1.json': cachedJson,
+    })
+    const sw = bootServiceWorker({
+      version: 'v1',
+      activeWorker: true,
+      initialCaches: { 'planrs-shell-v2': shellCache },
+      manifest: {
+        version: 'v1',
+        assets: ['/assets/App-v1.js', '/assets/data-v1.json'],
+      },
+      fetchOverride() {
+        return Promise.reject(new TypeError('offline'))
+      },
+    })
+
+    const headResponse = await sw.dispatch('fetch', {
+      request: new Request('https://planrs.test/assets/data-v1.json', {
+        method: 'HEAD',
+      }),
+    })
+    expect(headResponse?.status).toBe(200)
+    expect(headResponse?.headers.get('etag')).toBe('"emoji-v1"')
+    expect(headResponse?.headers.get('content-type')).toBe('application/json')
+    expect(await headResponse?.text()).toBe('')
+
+    const getResponse = await sw.dispatch('fetch', {
+      request: new Request('https://planrs.test/assets/data-v1.json', {
+        method: 'GET',
+      }),
+    })
+    expect(getResponse?.status).toBe(200)
+    expect(await getResponse?.text()).toBe('[{"unicode":"🚀"}]')
+    expect(sw.fetchFn).not.toHaveBeenCalled()
   })
   it('stays waiting during replacement install, responds to SKIP_WAITING, and prunes stale /assets/* on activate', async () => {
     const existingShellCache = createFakeCache({

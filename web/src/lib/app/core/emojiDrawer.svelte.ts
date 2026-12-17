@@ -88,11 +88,18 @@ export function createEmojiDrawer(): EmojiDrawer {
     fallbackOpener = fallback
     lastOpener = null
     lastFallback = null
-    const maxX = window.innerWidth - PICKER_WIDTH - PICKER_MARGIN
-    const maxY = window.innerHeight - PICKER_HEIGHT - PICKER_MARGIN
+    const vv = window.visualViewport
+    const viewportLeft = vv?.offsetLeft ?? 0
+    const viewportTop = vv?.offsetTop ?? 0
+    const viewportWidth = vv?.width ?? window.innerWidth
+    const viewportHeight = vv?.height ?? window.innerHeight
+    const minX = viewportLeft + PICKER_MARGIN
+    const minY = viewportTop + PICKER_MARGIN
+    const maxX = viewportLeft + viewportWidth - PICKER_WIDTH - PICKER_MARGIN
+    const maxY = viewportTop + viewportHeight - PICKER_HEIGHT - PICKER_MARGIN
     open = {
-      x: Math.max(PICKER_MARGIN, Math.min(x, maxX)),
-      y: Math.max(PICKER_MARGIN, Math.min(y, maxY)),
+      x: Math.max(minX, Math.min(x, maxX)),
+      y: Math.max(minY, Math.min(y, maxY)),
       ...(anchorElement ? { anchor: anchorElement } : {}),
       target,
     }

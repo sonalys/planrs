@@ -45,6 +45,56 @@ describe('computeFloatingCoords', () => {
     expect(rightEdge.top).toBe(52)
   })
 
+  it('keeps tall popovers anchored and shrunk inside a mobile visual viewport when keyboard pops', () => {
+    const keyboardViewport = {
+      left: 0,
+      top: 0,
+      width: 390,
+      height: 390,
+      minTop: 48,
+    }
+    const belowTopAnchor = computeFloatingCoords(
+      { left: 16, right: 52, top: 64, bottom: 100, width: 36, height: 36 },
+      336,
+      420,
+      keyboardViewport,
+      { placement: 'bottom-start', gap: 6, margin: 8 },
+    )
+    expect(belowTopAnchor.top).toBe(106)
+    expect(belowTopAnchor.maxHeight).toBe(276)
+    expect(belowTopAnchor.top + belowTopAnchor.maxHeight).toBeLessThanOrEqual(
+      382,
+    )
+    expect(belowTopAnchor.flippedBlock).toBe(false)
+
+    const aboveNearKeyboard = computeFloatingCoords(
+      { left: 260, right: 300, top: 320, bottom: 352, width: 40, height: 32 },
+      336,
+      420,
+      keyboardViewport,
+      { placement: 'bottom-start', gap: 6, margin: 8 },
+    )
+    expect(aboveNearKeyboard.flippedBlock).toBe(true)
+    expect(aboveNearKeyboard.top).toBe(48)
+    expect(aboveNearKeyboard.maxHeight).toBe(266)
+    expect(aboveNearKeyboard.top + aboveNearKeyboard.maxHeight).toBeLessThanOrEqual(
+      314,
+    )
+
+    const pannedBehindKeyboard = computeFloatingCoords(
+      { left: 20, right: 60, top: 600, bottom: 632, width: 40, height: 32 },
+      336,
+      420,
+      { left: 0, top: 120, width: 390, height: 340, minTop: 128 },
+      { placement: 'bottom-start', gap: 6, margin: 8 },
+    )
+    expect(pannedBehindKeyboard.top).toBe(128)
+    expect(pannedBehindKeyboard.maxHeight).toBe(324)
+    expect(
+      pannedBehindKeyboard.top + pannedBehindKeyboard.maxHeight,
+    ).toBeLessThanOrEqual(452)
+  })
+
   it('keeps last valid anchor coordinates when the anchor hides or disconnects', () => {
     const anchor = document.createElement('button')
     const panel = document.createElement('div')

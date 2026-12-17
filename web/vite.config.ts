@@ -162,6 +162,7 @@ const PREBUNDLED_DEPENDENCIES = [
   '@tiptap/pm/state',
   '@tiptap/pm/transform',
   '@tiptap/pm/view',
+  'emoji-picker-element/database',
   'emoji-picker-element/picker',
 ]
 

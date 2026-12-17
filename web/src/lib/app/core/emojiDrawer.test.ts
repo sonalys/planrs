@@ -57,6 +57,32 @@ describe('createEmojiDrawer', () => {
     expect(drawer.open?.x).toBe(8)
     expect(drawer.open?.y).toBe(8)
   })
+
+  it('clamps openAt coordinates inside visualViewport when a mobile keyboard shifts or shrinks the viewport', () => {
+    const prevVv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        offsetLeft: 0,
+        offsetTop: 110,
+        width: 390,
+        height: 360,
+        scale: 1,
+      },
+    })
+    try {
+      const drawer = createEmojiDrawer()
+      drawer.openAt(360, 620, { kind: 'folder', folderId: 'folder-1' })
+      expect(drawer.open?.x).toBe(46)
+      expect(drawer.open?.y).toBe(118)
+    } finally {
+      if (prevVv) {
+        Object.defineProperty(window, 'visualViewport', prevVv)
+      } else {
+        delete (window as { visualViewport?: unknown }).visualViewport
+      }
+    }
+  })
   it('restores focus to the opener on close and take', () => {
     const drawer = createEmojiDrawer()
     const opener = document.createElement('button')

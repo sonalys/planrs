@@ -1,7 +1,7 @@
 import { render } from '@testing-library/svelte'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import EmojiPicker from './EmojiPicker.svelte'
+import EmojiPicker, { preloadEmojiData } from './EmojiPicker.svelte'
 import FloatingMenuHarness from '@/test/FloatingMenuHarness.svelte'
 
 describe('FloatingMenu browser behavior', () => {
@@ -341,5 +341,253 @@ describe('FloatingMenu browser behavior', () => {
     expect(Math.abs(afterRemove.top - beforeRemove.top)).toBeLessThanOrEqual(4)
 
     unmount()
+  })
+
+  it('re-anchors and flex-shrinks EmojiPicker inside visualViewport when a mobile keyboard pops and pans', async () => {
+    await page.viewport(390, 844)
+    const vvTarget = new EventTarget()
+    const vvState = {
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: 390,
+      height: 844,
+      scale: 1,
+      addEventListener: vvTarget.addEventListener.bind(vvTarget),
+      removeEventListener: vvTarget.removeEventListener.bind(vvTarget),
+      dispatchEvent: vvTarget.dispatchEvent.bind(vvTarget),
+    }
+    const prevVv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: vvState,
+    })
+
+    const topbar = document.createElement('header')
+    topbar.className = 'topbar'
+    topbar.style.cssText =
+      'position: fixed; top: 0; left: 0; right: 0; height: 44px;'
+    const anchor = document.createElement('button')
+    anchor.type = 'button'
+    anchor.textContent = '😀'
+    anchor.style.cssText =
+      'position: fixed; left: 16px; top: 64px; width: 36px; height: 36px;'
+    document.body.append(topbar, anchor)
+
+    try {
+      const { unmount } = render(EmojiPicker, {
+        props: {
+          anchor,
+          x: 16,
+          y: 106,
+          showRemove: true,
+          onpick: vi.fn(),
+          onclose: vi.fn(),
+        },
+      })
+
+      const popover = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLElement>('.emoji-picker-popover')
+        if (!el?.matches(':popover-open')) throw new Error('emoji popover missing')
+        return el
+      })
+      const removeBtn = popover.querySelector<HTMLButtonElement>(
+        '.emoji-picker-remove',
+      )
+      if (!removeBtn) throw new Error('remove button missing')
+
+      const openRect = popover.getBoundingClientRect()
+      expect(openRect.top).toBeGreaterThanOrEqual(100)
+      expect(openRect.height).toBeGreaterThanOrEqual(380)
+
+      vvState.height = 380
+      vvTarget.dispatchEvent(new Event('resize'))
+
+      await vi.waitFor(() => {
+        const r = popover.getBoundingClientRect()
+        expect(r.top).toBeGreaterThanOrEqual(105)
+        expect(r.bottom).toBeLessThanOrEqual(373)
+        expect(r.left).toBeGreaterThanOrEqual(8)
+        expect(r.right).toBeLessThanOrEqual(382)
+      })
+      const shrunkRect = popover.getBoundingClientRect()
+      const removeRect = removeBtn.getBoundingClientRect()
+      expect(removeRect.height).toBeGreaterThan(20)
+      expect(removeRect.bottom).toBeLessThanOrEqual(shrunkRect.bottom + 1)
+
+      anchor.style.top = '310px'
+      vvTarget.dispatchEvent(new Event('scroll'))
+      await vi.waitFor(() => {
+        const r = popover.getBoundingClientRect()
+        expect(r.top).toBeGreaterThanOrEqual(48)
+        expect(r.bottom).toBeLessThanOrEqual(310)
+      })
+
+      anchor.style.top = '620px'
+      vvState.offsetTop = 120
+      vvState.height = 340
+      vvTarget.dispatchEvent(new Event('resize'))
+      vvTarget.dispatchEvent(new Event('scroll'))
+      await vi.waitFor(() => {
+        const r = popover.getBoundingClientRect()
+        expect(r.top).toBeGreaterThanOrEqual(128)
+        expect(r.bottom).toBeLessThanOrEqual(453)
+      })
+      const pannedRemoveRect = removeBtn.getBoundingClientRect()
+      expect(pannedRemoveRect.bottom).toBeLessThanOrEqual(
+        popover.getBoundingClientRect().bottom + 1,
+      )
+
+      anchor.style.top = '64px'
+      vvState.offsetTop = 0
+      vvState.height = 844
+      vvTarget.dispatchEvent(new Event('resize'))
+      await vi.waitFor(() => {
+        const r = popover.getBoundingClientRect()
+        expect(r.top).toBeGreaterThanOrEqual(105)
+        expect(r.height).toBeGreaterThanOrEqual(380)
+      })
+
+      unmount()
+    } finally {
+      topbar.remove()
+      anchor.remove()
+      if (prevVv) {
+        Object.defineProperty(window, 'visualViewport', prevVv)
+      } else {
+        delete (window as { visualViewport?: unknown }).visualViewport
+      }
+    }
+  })
+
+  it('switches a CSS-anchored FloatingMenu to visualViewport JS positioning when a mobile keyboard opens', async () => {
+    await page.viewport(390, 844)
+    const vvTarget = new EventTarget()
+    const vvState = {
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: 390,
+      height: 844,
+      scale: 1,
+      addEventListener: vvTarget.addEventListener.bind(vvTarget),
+      removeEventListener: vvTarget.removeEventListener.bind(vvTarget),
+      dispatchEvent: vvTarget.dispatchEvent.bind(vvTarget),
+    }
+    const prevVv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: vvState,
+    })
+
+    try {
+      const { unmount } = render(FloatingMenuHarness, {
+        props: {
+          placement: 'bottom-start',
+          triggerStyle: 'position: fixed; left: 20px; top: 360px;',
+        },
+      })
+      const trigger = document.querySelector<HTMLButtonElement>('button')
+      if (!trigger) throw new Error('trigger missing')
+      await userEvent.click(trigger)
+      const menu = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLElement>(
+          '[data-floating-menu-root]',
+        )
+        if (!el?.matches(':popover-open')) throw new Error('menu not open')
+        return el
+      })
+      expect(menu.dataset.floatingAnchored).toBe('css')
+
+      vvState.height = 380
+      vvTarget.dispatchEvent(new Event('resize'))
+      await vi.waitFor(() => {
+        expect(menu.dataset.floatingAnchored).toBe('js')
+        expect(menu.getBoundingClientRect().bottom).toBeLessThanOrEqual(373)
+      })
+
+      unmount()
+    } finally {
+      if (prevVv) {
+        Object.defineProperty(window, 'visualViewport', prevVv)
+      } else {
+        delete (window as { visualViewport?: unknown }).visualViewport
+      }
+    }
+  })
+
+  it('renders and searches emojis offline once emoji data has been preloaded', async () => {
+    await page.viewport(900, 700)
+    await preloadEmojiData()
+
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockRejectedValue(new TypeError('offline'))
+    const rejections: unknown[] = []
+    const onRejection = (event: PromiseRejectionEvent) => {
+      rejections.push(event.reason)
+    }
+    window.addEventListener('unhandledrejection', onRejection)
+
+    const anchor = document.createElement('button')
+    anchor.type = 'button'
+    anchor.textContent = 'Pick emoji'
+    anchor.style.cssText = 'position: fixed; left: 40px; top: 40px;'
+    document.body.append(anchor)
+
+    try {
+      const { unmount } = render(EmojiPicker, {
+        props: {
+          anchor,
+          x: 40,
+          y: 80,
+          showRemove: false,
+          onpick: vi.fn(),
+          onclose: vi.fn(),
+        },
+      })
+
+      const pickerEl = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLElement>(
+          '.emoji-picker-popover emoji-picker',
+        )
+        if (!el?.shadowRoot) throw new Error('emoji-picker shadowRoot missing')
+        return el
+      })
+
+      await vi.waitFor(
+        () => {
+          const buttons =
+            pickerEl.shadowRoot?.querySelectorAll('button.emoji') ?? []
+          expect(buttons.length).toBeGreaterThan(10)
+        },
+        { timeout: 5000 },
+      )
+
+      const message = pickerEl.shadowRoot?.querySelector<HTMLElement>('.message')
+      expect(message?.classList.contains('gone')).toBe(true)
+
+      const search =
+        pickerEl.shadowRoot?.querySelector<HTMLInputElement>('input.search')
+      if (!search) throw new Error('search input missing')
+      search.value = 'rocket'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+
+      await vi.waitFor(
+        () => {
+          const buttons = [
+            ...(pickerEl.shadowRoot?.querySelectorAll('button.emoji') ?? []),
+          ]
+          expect(buttons.some((b) => b.textContent?.includes('🚀'))).toBe(true)
+        },
+        { timeout: 5000 },
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(rejections).toEqual([])
+      unmount()
+    } finally {
+      window.removeEventListener('unhandledrejection', onRejection)
+      fetchSpy.mockRestore()
+      anchor.remove()
+    }
   })
 })
