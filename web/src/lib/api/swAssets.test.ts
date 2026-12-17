@@ -1060,4 +1060,140 @@ describe('public/sw.js lifecycle and cache pruning', () => {
     expect(res?.status).toBe(200)
     expect(await res?.text()).toBe(cachedManifest)
   })
+
+  it('deduplicates concurrent recurring checks and suppresses periodicsync after web push delivery', async () => {
+    const { clearPushMetaDb, writeRecurringSchedule } = await import(
+      '@/lib/app/core/pushMetaDb'
+    )
+    await clearPushMetaDb()
+    const tag = 'recurring:doc-9:Task due: Check smoke alarm:count:1@1000'
+    await writeRecurringSchedule({
+      userId: 'user-1',
+      updatedAt: 1000,
+      items: [
+        {
+          docId: 'doc-9',
+          taskId: 'task-9',
+          title: 'Check smoke alarm',
+          dueAtMs: 1000,
+          occurrenceKey: 'count:1@1000',
+          dedupKey: tag,
+          url: '/#/p/doc-9/b/task-9',
+        },
+      ],
+    })
+    const sw = bootServiceWorker({
+      version: 'v7',
+      activeWorker: true,
+      manifest: { version: 'v7', assets: [] },
+      fetchOverride(url) {
+        if (url === '/api/push/verify-due') {
+          return new Response(
+            JSON.stringify({
+              checked_at_ms: Date.now(),
+              results: [
+                {
+                  document_id: 'doc-9',
+                  task_id: 'task-9',
+                  due: true,
+                  occurrence_key: 'count:1@1000',
+                  next_due_at_ms: 1000,
+                  dedup_key: tag,
+                  title: 'Task due: Check smoke alarm',
+                  body: 'Check smoke alarm is due.',
+                  url: '/#/p/doc-9/b/task-9',
+                },
+              ],
+              unread_notifications: [
+                {
+                  id: 'notif-9',
+                  kind: 'recurring_task_due',
+                  title: 'Task due: Check smoke alarm',
+                  body: 'Check smoke alarm is due.',
+                  tag,
+                  url: '/#/p/doc-9/b/task-9',
+                  document_id: 'doc-9',
+                  block_id: 'task-9',
+                  created_at: new Date(1000).toISOString(),
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return undefined
+      },
+    })
+
+    await Promise.all([
+      sw.dispatch('periodicsync', { tag: 'planrs-recurring-check' }),
+      sw.dispatch('periodicsync', { tag: 'planrs-recurring-check' }),
+    ])
+    expect(sw.showNotification).toHaveBeenCalledOnce()
+
+    await clearPushMetaDb()
+    const pushTag = 'recurring:doc-10:Task due: Replace filter:count:1@1000'
+    await writeRecurringSchedule({
+      userId: 'user-1',
+      updatedAt: 1000,
+      items: [
+        {
+          docId: 'doc-10',
+          taskId: 'task-10',
+          title: 'Replace filter',
+          dueAtMs: 1000,
+          occurrenceKey: 'count:1@1000',
+          dedupKey: pushTag,
+          url: '/#/p/doc-10/b/task-10',
+        },
+      ],
+    })
+    const pushFirstSw = bootServiceWorker({
+      version: 'v7',
+      activeWorker: true,
+      manifest: { version: 'v7', assets: [] },
+      fetchOverride(url) {
+        if (url === '/api/push/verify-due') {
+          return new Response(
+            JSON.stringify({
+              checked_at_ms: Date.now(),
+              results: [
+                {
+                  document_id: 'doc-10',
+                  task_id: 'task-10',
+                  due: true,
+                  occurrence_key: 'count:1@1000',
+                  next_due_at_ms: 1000,
+                  dedup_key: pushTag,
+                  title: 'Task due: Replace filter',
+                  body: 'Replace filter is due.',
+                  url: '/#/p/doc-10/b/task-10',
+                },
+              ],
+              unread_notifications: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return undefined
+      },
+    })
+    await pushFirstSw.dispatch('push', {
+      data: {
+        json: () => ({
+          id: 'notif-10',
+          kind: 'recurring_task_due',
+          title: 'Task due: Replace filter',
+          body: 'Replace filter is due.',
+          tag: pushTag,
+          url: '/#/p/doc-10/b/task-10',
+        }),
+      },
+    })
+    await pushFirstSw.dispatch('periodicsync', {
+      tag: 'planrs-recurring-check',
+    })
+    expect(pushFirstSw.showNotification).toHaveBeenCalledOnce()
+    await clearPushMetaDb()
+  })
 })

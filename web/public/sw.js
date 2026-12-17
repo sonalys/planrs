@@ -558,6 +558,9 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       const payload = parsePushPayload(event.data)
+      if (payload.kind !== 'test' && payload.tag) {
+        await markTagsNotified([payload.tag]).catch(() => {})
+      }
       const { focused, clients } = await hasVisibleFocusedClient()
       if (payload.kind !== 'test') {
         for (const client of clients) {
@@ -585,9 +588,6 @@ self.addEventListener('push', (event) => {
             },
           })
         }
-      }
-      if (payload.kind !== 'test') {
-        await markTagsNotified([payload.tag]).catch(() => {})
       }
     })(),
   )
@@ -761,7 +761,20 @@ async function fetchWithTimeout(url, init, timeoutMs) {
   }
 }
 
-async function checkDueRecurringTasks(nowMs = Date.now()) {
+let inFlightRecurringCheck = null
+
+function checkDueRecurringTasks(nowMs = Date.now()) {
+  if (inFlightRecurringCheck) return inFlightRecurringCheck
+  const run = runCheckDueRecurringTasks(nowMs).finally(() => {
+    if (inFlightRecurringCheck === run) {
+      inFlightRecurringCheck = null
+    }
+  })
+  inFlightRecurringCheck = run
+  return run
+}
+
+async function runCheckDueRecurringTasks(nowMs = Date.now()) {
   const schedule = await readPushMeta(SCHEDULE_KEY)
   const validItems = Array.isArray(schedule?.items)
     ? schedule.items.filter(
@@ -952,9 +965,25 @@ async function checkDueRecurringTasks(nowMs = Date.now()) {
   }
 
   if (toNotify.length === 0) return
-  const tags = []
+  const tags = toNotify.map((item) => item.tag)
+  await markTagsNotified(tags, nowMs)
+  const { focused } = await hasVisibleFocusedClient()
+  if (focused) return
   for (const item of toNotify) {
-    tags.push(item.tag)
+    if (
+      item.tag &&
+      typeof self.registration?.getNotifications === 'function'
+    ) {
+      try {
+        const displayed = await self.registration.getNotifications({
+          tag: item.tag,
+        })
+        const alreadyDisplayed = displayed.some(
+          (entry) => entry.tag === item.tag || entry.data?.tag === item.tag,
+        )
+        if (alreadyDisplayed) continue
+      } catch {}
+    }
     if (typeof self.registration?.showNotification === 'function') {
       await self.registration.showNotification(item.title, {
         body: item.body,
@@ -974,7 +1003,6 @@ async function checkDueRecurringTasks(nowMs = Date.now()) {
       })
     }
   }
-  await markTagsNotified(tags, nowMs)
 }
 
 self.addEventListener('periodicsync', (event) => {

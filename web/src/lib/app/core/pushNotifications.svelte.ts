@@ -97,6 +97,7 @@ class PushNotificationsState {
 export const pushState = new PushNotificationsState()
 
 const inMemoryNotifiedTags = new Set<string>()
+const inFlightNotifiedTags = new Set<string>()
 let cachedVapidPublicKey: string | null = null
 let promptSeenThisSession = false
 let inFlightSync: Promise<void> | null = null
@@ -819,6 +820,7 @@ export async function cleanupPushOnSignOut(): Promise<void> {
     await unregisterPeriodicRecurringSync(registration)
   } catch {}
   inMemoryNotifiedTags.clear()
+  inFlightNotifiedTags.clear()
   inFlightSync = null
   pushState.subscribed = false
   pushState.firstOpenPromptVisible = false
@@ -918,21 +920,48 @@ export async function showMobileNotification(
   }
   const tag = input.tag.trim()
   if (tag) {
-    if (inMemoryNotifiedTags.has(tag)) return false
-    const storedTags = await readNotifiedTags()
-    if (storedTags[tag]) {
-      inMemoryNotifiedTags.add(tag)
+    if (inMemoryNotifiedTags.has(tag) || inFlightNotifiedTags.has(tag)) {
       return false
     }
+    inFlightNotifiedTags.add(tag)
   }
-  const registration = await getActiveRegistration()
   try {
+    if (tag) {
+      const storedTags = await readNotifiedTags()
+      if (storedTags[tag]) {
+        inMemoryNotifiedTags.add(tag)
+        return false
+      }
+    }
+    const registration = await getActiveRegistration()
+    if (
+      tag &&
+      registration &&
+      typeof registration.getNotifications === 'function'
+    ) {
+      try {
+        const displayed = await registration.getNotifications({ tag })
+        const alreadyDisplayed = displayed.some((item) => {
+          const dataTag =
+            item.data && typeof item.data === 'object'
+              ? (item.data as { tag?: unknown }).tag
+              : null
+          return item.tag === tag || dataTag === tag
+        })
+        if (alreadyDisplayed) {
+          inMemoryNotifiedTags.add(tag)
+          await markTagNotified(tag)
+          return false
+        }
+      } catch {}
+    }
     if (registration && typeof registration.showNotification === 'function') {
       await registration.showNotification(input.title, {
         body: input.body,
         icon: '/icon-192.png',
         badge: '/icon-192.png',
         tag: tag || undefined,
+        renotify: false,
         data: {
           url: input.url,
           id: input.id ?? null,
@@ -964,6 +993,10 @@ export async function showMobileNotification(
     return true
   } catch {
     return false
+  } finally {
+    if (tag) {
+      inFlightNotifiedTags.delete(tag)
+    }
   }
 }
 
@@ -1025,7 +1058,13 @@ export function installServiceWorkerNotificationBridge(
   }
   const listener = (event: MessageEvent) => {
     const data = event.data as
-      | { type?: string; url?: unknown; id?: unknown; tag?: unknown }
+      | {
+          type?: string
+          url?: unknown
+          id?: unknown
+          tag?: unknown
+          notification?: { tag?: unknown }
+        }
       | undefined
     if (!data || typeof data !== 'object') return
     if (data.type === 'OPEN_NOTIFICATION' && typeof data.url === 'string') {
@@ -1037,6 +1076,13 @@ export function installServiceWorkerNotificationBridge(
           : null,
       )
     } else if (data.type === 'PUSH_RECEIVED') {
+      const pushTag =
+        typeof data.notification?.tag === 'string'
+          ? data.notification.tag.trim()
+          : ''
+      if (pushTag) {
+        inMemoryNotifiedTags.add(pushTag)
+      }
       onPushReceived?.()
     }
   }
@@ -1048,6 +1094,7 @@ export function installServiceWorkerNotificationBridge(
 
 export function resetPushStateForTests(): void {
   inMemoryNotifiedTags.clear()
+  inFlightNotifiedTags.clear()
   cachedVapidPublicKey = null
   promptSeenThisSession = false
   inFlightSync = null

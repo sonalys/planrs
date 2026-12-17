@@ -2225,7 +2225,7 @@ async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_po
     let bob_endpoint = register_sub(bob.id, "bob-sub").await;
     let charlie_endpoint = register_sub(charlie.id, "charlie-sub").await;
 
-    let mut sorted_editors = vec![
+    let mut sorted_editors = [
         (alice.id, alice_endpoint.clone()),
         (bob.id, bob_endpoint.clone()),
     ];

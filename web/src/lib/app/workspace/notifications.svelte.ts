@@ -568,7 +568,8 @@ export function handleLiveNotificationEvent(payload: {
     if (
       !previouslySeen &&
       isUnreadNotification(merged) &&
-      isNotificationWindowUnfocused()
+      isNotificationWindowUnfocused() &&
+      !hasActiveServerPush()
     ) {
       void showMobileNotification(
         {
@@ -1157,10 +1158,8 @@ function clearWakeupTimer(): void {
   }
 }
 
-function isHiddenWithServerPush(): boolean {
+function hasActiveServerPush(): boolean {
   return (
-    typeof document !== 'undefined' &&
-    document.visibilityState === 'hidden' &&
     pushState.subscribed &&
     connectionState.networkOnline &&
     (typeof navigator === 'undefined' || navigator.onLine !== false)
@@ -1172,7 +1171,7 @@ function rescheduleNextRecurringWakeup(nowMs = Date.now()): void {
   if (!scannerActive || !authState.session || typeof window === 'undefined') {
     return
   }
-  if (isHiddenWithServerPush()) return
+  if (hasActiveServerPush() && isNotificationWindowUnfocused()) return
   const items = flattenedScheduledTasks()
   if (items.length === 0) return
   let earliestFuture: number | null = null
@@ -1266,6 +1265,26 @@ export async function checkDueRecurringTasksWithSync(
 
     if (outcome.status === 'ok') {
       lastScheduleSyncAtMs = nowMs
+      const unreadServerTags = new Set(
+        outcome.unreadNotifications
+          .map((entry) => entry.tag.trim())
+          .filter(Boolean),
+      )
+      const unreadServerDueKeys = new Set<string>()
+      for (const entry of outcome.unreadNotifications) {
+        if (
+          entry.kind === 'recurring_task_due' &&
+          entry.document_id &&
+          entry.block_id
+        ) {
+          const createdMs = Date.parse(entry.created_at)
+          if (Number.isFinite(createdMs)) {
+            unreadServerDueKeys.add(
+              `${entry.document_id}:${entry.block_id}:${createdMs}`,
+            )
+          }
+        }
+      }
       const byKey = new Map(
         outcome.results.map((entry) => [
           `${entry.document_id}:${entry.task_id}`,
@@ -1293,7 +1312,13 @@ export async function checkDueRecurringTasksWithSync(
               occurrenceKey: verified.occurrence_key ?? item.occurrenceKey,
               dedupKey,
             }
-            if (!isScheduledTaskHandledLocally(updatedItem)) {
+            const coveredByServerUnread =
+              unreadServerTags.has(dedupKey) ||
+              unreadServerDueKeys.has(`${item.docId}:${item.taskId}:${dueMs}`)
+            if (
+              !coveredByServerUnread &&
+              !isScheduledTaskHandledLocally(updatedItem)
+            ) {
               toNotify.push({
                 docId: item.docId,
                 taskId: item.taskId,
@@ -1323,9 +1348,21 @@ export async function checkDueRecurringTasksWithSync(
       if (scheduleChanged || periodicRefreshDue) {
         await persistRecurringSchedule(currentUserId)
       }
+      const hasUnknownServerUnread = outcome.unreadNotifications.some(
+        (entry) =>
+          !notificationsState.serverItems.some(
+            (existing) =>
+              existing.id === entry.id ||
+              (entry.tag !== '' && existing.dedup_key === entry.tag),
+          ),
+      )
+      if (hasUnknownServerUnread) {
+        void loadNotifications()
+      }
       if (
         outcome.unreadNotifications.length > 0 &&
-        isNotificationWindowUnfocused()
+        isNotificationWindowUnfocused() &&
+        !hasActiveServerPush()
       ) {
         for (const entry of outcome.unreadNotifications) {
           void showMobileNotification(
@@ -1363,6 +1400,9 @@ export async function checkDueRecurringTasksWithSync(
 
     if (toNotify.length === 0) return
 
+    const shouldNotifyOs =
+      isNotificationWindowUnfocused() &&
+      (outcome.status === 'unreachable' || !hasActiveServerPush())
     const offlineAdded: UserNotification[] = []
     for (const item of toNotify) {
       const alreadyInServer = notificationsState.serverItems.some(
@@ -1386,22 +1426,24 @@ export async function checkDueRecurringTasksWithSync(
           created_at: item.dueIso,
         })
       }
-      void showMobileNotification(
-        {
-          title: item.title,
-          body: item.body,
-          tag: item.dedupKey,
-          url: item.url,
-          id: null,
-          kind: 'recurring_task_due',
-          documentId: item.docId,
-          blockId: item.taskId,
-          createdAt: item.dueIso,
-        },
-        (url, id, tag) => {
-          void openMobileNotificationTarget(url, id, tag)
-        },
-      )
+      if (shouldNotifyOs) {
+        void showMobileNotification(
+          {
+            title: item.title,
+            body: item.body,
+            tag: item.dedupKey,
+            url: item.url,
+            id: null,
+            kind: 'recurring_task_due',
+            documentId: item.docId,
+            blockId: item.taskId,
+            createdAt: item.dueIso,
+          },
+          (url, id, tag) => {
+            void openMobileNotificationTarget(url, id, tag)
+          },
+        )
+      }
     }
     appendOfflineNotifications(offlineAdded)
   } finally {
@@ -1675,24 +1717,26 @@ export async function scanOfflineDueRecurringTasks(
       }
     }
     appendOfflineNotifications(found)
-    for (const item of found) {
-      if (!isUnreadNotification(item)) continue
-      void showMobileNotification(
-        {
-          title: item.title,
-          body: item.body,
-          tag: item.dedup_key ?? item.id,
-          url: notificationActionUrl(item),
-          id: null,
-          kind: item.kind,
-          documentId: item.document_id,
-          blockId: item.action.block_id ?? null,
-          createdAt: item.created_at,
-        },
-        (url, id, tag) => {
-          void openMobileNotificationTarget(url, id, tag)
-        },
-      )
+    if (isNotificationWindowUnfocused()) {
+      for (const item of found) {
+        if (!isUnreadNotification(item)) continue
+        void showMobileNotification(
+          {
+            title: item.title,
+            body: item.body,
+            tag: item.dedup_key ?? item.id,
+            url: notificationActionUrl(item),
+            id: null,
+            kind: item.kind,
+            documentId: item.document_id,
+            blockId: item.action.block_id ?? null,
+            createdAt: item.created_at,
+          },
+          (url, id, tag) => {
+            void openMobileNotificationTarget(url, id, tag)
+          },
+        )
+      }
     }
   } finally {
     scanning = false

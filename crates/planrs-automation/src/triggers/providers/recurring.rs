@@ -253,9 +253,9 @@ fn recurring_due_notification_spec(
 ) -> Option<TriggerNotificationSpec> {
     let recipient_user_ids = if let Some(assignee) = eval.assignee.as_ref() {
         vec![assignee.clone()]
-    } else if task.rotation_mode == "unassigned" {
-        Vec::new()
-    } else if !writers_known && (task.pool_mode == "exclude" || task.assignees.is_empty()) {
+    } else if task.rotation_mode == "unassigned"
+        || (!writers_known && (task.pool_mode == "exclude" || task.assignees.is_empty()))
+    {
         Vec::new()
     } else {
         return None;
