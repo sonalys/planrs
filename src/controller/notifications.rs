@@ -670,13 +670,9 @@ async fn dispatch_recurring_trigger_notification(state: &AppState, item: &Claime
         return;
     }
     let doc_id_str = item.document_id.to_string();
-    let title = format!("Task due: {}", eval.title);
-    let body = if eval.due_at.is_empty() {
-        format!("{} is now due.", eval.title)
-    } else {
-        format!("{} is due at {}.", eval.title, eval.due_at)
-    };
-    let dedup_key = format!("recurring:{doc_id_str}:{title}:{occ}");
+    let title = planrs_automation::RECURRING_REMINDER_TITLE.to_owned();
+    let body = planrs_automation::format_recurring_due_body(&eval.title);
+    let dedup_key = format!("recurring:{doc_id_str}:Task due: {}:{occ}", eval.title);
     let created_at = chrono::DateTime::from_timestamp_millis(due_ms).unwrap_or(item.fire_at);
     let mut entries = Vec::with_capacity(recipients.len());
     for uid in recipients {
@@ -743,7 +739,12 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
     }
     let doc_id_str = item.document_id.to_string();
     let occ = item.occurrence_key.as_deref().unwrap_or("");
-    let dedup_key = format!("recurring:{doc_id_str}:{}:{occ}", spec.title);
+    let dedup_subject = if spec.title == planrs_automation::RECURRING_REMINDER_TITLE {
+        spec.body.as_str()
+    } else {
+        spec.title.as_str()
+    };
+    let dedup_key = format!("recurring:{doc_id_str}:{dedup_subject}:{occ}");
     let mut entries = Vec::with_capacity(recipients.len());
     for uid in recipients {
         entries.push(NewUserNotification {

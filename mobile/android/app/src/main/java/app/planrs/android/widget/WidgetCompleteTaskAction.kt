@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.updateAll
 import app.planrs.android.ServerOriginStore
 import app.planrs.android.push.NotificationHelper
 import app.planrs.android.push.PlanrsPushStore
@@ -46,7 +45,7 @@ class WidgetCompleteTaskAction : ActionCallback {
             nowMs = nowMs
         )
         if (cancelledLocally) {
-            DueTasksWidget().updateAll(context)
+            WidgetSnapshotStore.refreshDueTasksWidgets(context)
             return
         }
 
@@ -72,7 +71,7 @@ class WidgetCompleteTaskAction : ActionCallback {
         if (!isUndo && effectiveDedup.isNotEmpty()) {
             NotificationHelper.dismissByTag(context, effectiveDedup)
         }
-        DueTasksWidget().updateAll(context)
+        WidgetSnapshotStore.refreshDueTasksWidgets(context)
 
         val offlineCompleteBanner = if (!isUndo && existingTask?.rotatesToOther == true) {
             val nextWho = existingTask.nextAssigneeName.ifBlank { "other" }
@@ -98,7 +97,7 @@ class WidgetCompleteTaskAction : ActionCallback {
                 },
                 nowMs = System.currentTimeMillis()
             )
-            DueTasksWidget().updateAll(context)
+            WidgetSnapshotStore.refreshDueTasksWidgets(context)
             return
         }
 
@@ -163,7 +162,7 @@ class WidgetCompleteTaskAction : ActionCallback {
                 statusMessage = msg,
                 nowMs = System.currentTimeMillis()
             )
-            DueTasksWidget().updateAll(context)
+            WidgetSnapshotStore.refreshDueTasksWidgets(context)
             return
         }
         if (statusCode !in 200..299) {
@@ -176,7 +175,7 @@ class WidgetCompleteTaskAction : ActionCallback {
                 nowMs = System.currentTimeMillis()
             )
             RecurringCheckWorker.enqueuePendingSync(context)
-            DueTasksWidget().updateAll(context)
+            WidgetSnapshotStore.refreshDueTasksWidgets(context)
             return
         }
 
@@ -192,7 +191,7 @@ class WidgetCompleteTaskAction : ActionCallback {
                 nowMs = System.currentTimeMillis()
             )
             RecurringCheckWorker.enqueuePendingSync(context)
-            DueTasksWidget().updateAll(context)
+            WidgetSnapshotStore.refreshDueTasksWidgets(context)
             return
         }
 

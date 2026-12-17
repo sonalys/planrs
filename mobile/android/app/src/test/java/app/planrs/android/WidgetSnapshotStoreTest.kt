@@ -337,6 +337,69 @@ class WidgetSnapshotStoreTest {
     }
 
     @Test
+    fun formatsRecurringReminderBodyCleanly() {
+        assertEquals("Task Reminder", RecurringCheckWorker.RECURRING_REMINDER_TITLE)
+        assertEquals("Cleaning task is due", RecurringCheckWorker.formatRecurringDueBody("Cleaning"))
+        assertEquals("Water plants task is due", RecurringCheckWorker.formatRecurringDueBody("Water plants"))
+        assertEquals("Legacy task is due", RecurringCheckWorker.formatRecurringDueBody("Legacy task"))
+        assertEquals("Recurring task is due", RecurringCheckWorker.formatRecurringDueBody("   "))
+    }
+
+    @Test
+    fun diskWritesIncrementRevisionFlowForLiveGlanceRecomposition() {
+        val dir = Files.createTempDirectory("planrs-widget-rev-test").toFile()
+        try {
+            val file = File(dir, "widget_snapshot.json")
+            val before = WidgetSnapshotStore.revisionFlow.value
+            val snap = WidgetSnapshot(
+                serverOrigin = "https://notes.example.com",
+                updatedAtMs = 1_000L,
+                unreadCount = 0,
+                dueTasks = emptyList(),
+                pinnedPages = emptyList(),
+                recentNotifications = emptyList()
+            )
+            WidgetSnapshotStore.saveRawJsonToFile(file, WidgetSnapshotStore.serialize(snap))
+            val afterSave = WidgetSnapshotStore.revisionFlow.value
+            assertTrue(afterSave > before)
+
+            val opsFile = File(dir, "widget_pending_ops.json")
+            WidgetSnapshotStore.savePendingOpsToFile(opsFile, emptyList())
+            assertTrue(WidgetSnapshotStore.revisionFlow.value > afterSave)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncingStateRoundTripsAndExpiresAfterStaleTimeout() {
+        val startedAt = 10_000L
+        val snap = WidgetSnapshot(
+            serverOrigin = "https://notes.example.com",
+            updatedAtMs = startedAt,
+            unreadCount = 0,
+            dueTasks = emptyList(),
+            pinnedPages = emptyList(),
+            recentNotifications = emptyList(),
+            isSyncing = true,
+            syncingAtMs = startedAt
+        )
+        val parsed = WidgetSnapshotStore.parseJson(WidgetSnapshotStore.serialize(snap))
+        assertEquals(snap, parsed)
+
+        val stillSyncing = WidgetSnapshotStore.applyPendingOverlays(snap, emptyList(), startedAt + 5_000L)
+        assertTrue(stillSyncing.isSyncing)
+
+        val expired = WidgetSnapshotStore.applyPendingOverlays(
+            snap,
+            emptyList(),
+            startedAt + WidgetSnapshotStore.STALE_SYNCING_MS
+        )
+        assertFalse(expired.isSyncing)
+        assertEquals(0L, expired.syncingAtMs)
+    }
+
+    @Test
     fun pendingOfflineOpsRoundTripAndOverlayCheckedState() {
         val dir = Files.createTempDirectory("planrs-pending-ops-test").toFile()
         try {

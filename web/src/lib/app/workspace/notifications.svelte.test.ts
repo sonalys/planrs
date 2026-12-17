@@ -123,7 +123,8 @@ describe('notifications store', () => {
     expect(items[0]).toMatchObject({
       kind: 'recurring_task_due',
       source: 'offline',
-      title: 'Task due: Water plants',
+      title: 'Task Reminder',
+      body: 'Water plants task is due',
       document_id: DOC_ID,
       action: {
         kind: 'redirect',

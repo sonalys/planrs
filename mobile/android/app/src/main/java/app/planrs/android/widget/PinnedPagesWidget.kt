@@ -3,6 +3,8 @@ package app.planrs.android.widget
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -17,6 +19,7 @@ import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
@@ -38,14 +41,18 @@ class PinnedPagesWidgetReceiver : GlanceAppWidgetReceiver() {
 
 class PinnedPagesWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetSnapshotStore.read(context)
-        val hasSession = RecurringCheckWorker.hasSessionCookie(context)
         provideContent {
+            val stateRevision = currentState(WidgetSnapshotStore.KEY_WIDGET_REVISION) ?: 0L
+            val liveRevision by WidgetSnapshotStore.revisionFlow.collectAsState()
+            val renderVersion = maxOf(stateRevision, liveRevision)
+            val snapshot = WidgetSnapshotStore.read(context)
+            val hasSession = RecurringCheckWorker.hasSessionCookie(context)
             GlanceTheme {
                 PinnedPagesWidgetContent(
                     context = context,
                     snapshot = snapshot,
-                    hasSession = hasSession
+                    hasSession = hasSession,
+                    renderVersion = renderVersion
                 )
             }
         }
@@ -56,7 +63,8 @@ class PinnedPagesWidget : GlanceAppWidget() {
 private fun PinnedPagesWidgetContent(
     context: Context,
     snapshot: WidgetSnapshot?,
-    hasSession: Boolean
+    hasSession: Boolean,
+    renderVersion: Long
 ) {
     val openHome = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -117,7 +125,7 @@ private fun PinnedPagesWidgetContent(
             }
         } else {
             LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                items(snapshot.pinnedPages, itemId = { it.docId.hashCode().toLong() }) { page ->
+                items(snapshot.pinnedPages, itemId = { "$renderVersion:${it.docId}".hashCode().toLong() }) { page ->
                     val intent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
                         putExtra(MainActivity.EXTRA_ROUTE, page.url)

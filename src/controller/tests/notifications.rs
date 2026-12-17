@@ -1271,9 +1271,10 @@ async fn verify_due_recurring_confirms_due_tasks_and_suppresses_completed_ones()
         serde_json::from_slice(&to_bytes(alice_res.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(alice_json["results"][0]["due"], json!(true));
+    assert_eq!(alice_json["results"][0]["title"], json!("Task Reminder"));
     assert_eq!(
-        alice_json["results"][0]["title"],
-        json!("Task due: Water plants")
+        alice_json["results"][0]["body"],
+        json!("Water plants task is due")
     );
 
     let bob_res = tower::ServiceExt::oneshot(
@@ -2384,7 +2385,8 @@ async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_po
         .await
         .unwrap();
     assert_eq!(first_notifs.len(), 1);
-    assert_eq!(first_notifs[0].title, "Task due: Water plants");
+    assert_eq!(first_notifs[0].title, "Task Reminder");
+    assert_eq!(first_notifs[0].body, "Water plants task is due");
     assert_eq!(first_notifs[0].kind, NotificationKind::RecurringTaskDue);
 
     let second_notifs = users
@@ -2392,7 +2394,8 @@ async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_po
         .await
         .unwrap();
     assert_eq!(second_notifs.len(), 1);
-    assert_eq!(second_notifs[0].title, "Task due: Take out trash");
+    assert_eq!(second_notifs[0].title, "Task Reminder");
+    assert_eq!(second_notifs[0].body, "Take out trash task is due");
     assert_eq!(second_notifs[0].kind, NotificationKind::RecurringTaskDue);
 
     let charlie_notifs = users
@@ -2445,9 +2448,9 @@ async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_po
         .await
         .unwrap();
     assert!(
-        first_notifs_after
-            .iter()
-            .any(|record| record.title == "Task due: Legacy task")
+        first_notifs_after.iter().any(|record| {
+            record.title == "Task Reminder" && record.body == "Legacy task is due"
+        })
     );
 }
 
@@ -2928,6 +2931,11 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
     assert_eq!(alice_tasks[0]["document_title"], json!("Home Chores"));
     assert_eq!(alice_tasks[0]["due"], json!(true));
     assert_eq!(alice_tasks[0]["status"], json!("overdue"));
+    assert_eq!(alice_tasks[0]["notification_title"], json!("Task Reminder"));
+    assert_eq!(
+        alice_tasks[0]["notification_body"],
+        json!("Water plants task is due")
+    );
     assert_eq!(alice_tasks[0]["schedule_summary"], json!("Every hour"));
     assert_eq!(alice_tasks[0]["schedule_mode"], json!("fixed"));
     assert_eq!(alice_tasks[0]["rotation_mode"], json!("unassigned"));

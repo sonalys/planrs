@@ -568,8 +568,21 @@ fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown
             .as_ref()
             .expect("writer-pool recurring trigger should retain notification spec");
         assert!(spec.recipient_user_ids.is_empty());
-        assert!(spec.title.starts_with("Task due: "));
+        assert_eq!(spec.title, crate::RECURRING_REMINDER_TITLE);
+        assert!(spec.body.ends_with(" task is due"));
     }
+    assert_eq!(
+        crate::format_recurring_due_body("Cleaning"),
+        "Cleaning task is due"
+    );
+    assert_eq!(
+        crate::format_recurring_due_body("Legacy task"),
+        "Legacy task is due"
+    );
+    assert_eq!(
+        crate::format_recurring_due_body(""),
+        "Recurring task is due"
+    );
 
     let empty_writers: [String; 0] = [];
     let no_writers = registry.derive_document_triggers(

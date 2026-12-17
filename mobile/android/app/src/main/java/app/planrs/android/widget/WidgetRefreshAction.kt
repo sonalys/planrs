@@ -4,8 +4,9 @@ import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.updateAll
 import app.planrs.android.push.RecurringCheckWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class WidgetRefreshAction : ActionCallback {
     override suspend fun onAction(
@@ -13,8 +14,15 @@ class WidgetRefreshAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
-        WidgetSnapshotStore.setStatusMessage(context, "Syncing…")
-        DueTasksWidget().updateAll(context)
-        RecurringCheckWorker.enqueueImmediateRefresh(context)
+        WidgetSnapshotStore.setSyncing(context, true)
+        WidgetSnapshotStore.refreshDueTasksWidgets(context)
+        try {
+            withContext(Dispatchers.IO) {
+                RecurringCheckWorker.syncNow(context)
+            }
+        } finally {
+            WidgetSnapshotStore.setSyncing(context, false)
+            WidgetSnapshotStore.refreshDueTasksWidgets(context)
+        }
     }
 }

@@ -261,12 +261,8 @@ fn recurring_due_notification_spec(
         return None;
     };
     Some(TriggerNotificationSpec {
-        title: format!("Task due: {}", task.title),
-        body: if eval.due_at.is_empty() {
-            format!("{} is now due.", task.title)
-        } else {
-            format!("{} is due at {}.", task.title, eval.due_at)
-        },
+        title: crate::recurring::RECURRING_REMINDER_TITLE.to_owned(),
+        body: crate::recurring::format_recurring_due_body(&task.title),
         recipient_user_ids,
         urgency: Some("high".to_owned()),
         tag: Some(format!("recurring:{block_id}")),

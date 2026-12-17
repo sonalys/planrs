@@ -41,7 +41,7 @@ object NotificationHelper {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channels = listOf(
             NotificationChannel(CHANNEL_MENTIONS, "Mentions & Replies", NotificationManager.IMPORTANCE_HIGH),
-            NotificationChannel(CHANNEL_RECURRING, "Due Tasks", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CHANNEL_RECURRING, "Task Reminders", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(CHANNEL_AUTOMATIONS, "Automations", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(CHANNEL_GENERAL, "General", NotificationManager.IMPORTANCE_DEFAULT)
         )
