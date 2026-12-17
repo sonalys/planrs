@@ -4,7 +4,6 @@ mod store;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use planrs_plugins::Transport;
 use planrs_themes::{
     ThemeManifest, ThemeProblem, default_theme_manifest, parse_and_validate_theme,
     validate_manifest, validate_option_values,
@@ -16,14 +15,14 @@ use crate::ports::{
     error::RepositoryError,
     themes::{ThemeRepository, ThemeSelection, UserAppearanceRecord},
 };
+use crate::services::repositories::Repositories;
 
 pub use self::dto::{
-    AddThemeIndexRequest, AvailableThemeUpdateView, CatalogThemeView, InspectThemeRequest,
-    InspectThemeUpdateRequest, InspectThemeUpdateView, InspectThemeView, InstallThemeRequest,
-    PatchOption, ThemeCatalogView, ThemeIndexView, ThemeInstallationView, ThemeInstallationsView,
-    ThemeStoreIndexView, ThemeStoreInstalledView, ThemeStoreThemeView, ThemeStoreVersionView,
-    ThemeStoreView, UpdateAppearanceRequest, UpdateThemeRequest, UpgradeThemeRequest,
-    UserAppearanceView,
+    AvailableThemeUpdateView, CatalogThemeView, InspectThemeRequest, InspectThemeUpdateRequest,
+    InspectThemeUpdateView, InspectThemeView, InstallThemeRequest, PatchOption, ThemeCatalogView,
+    ThemeInstallationView, ThemeInstallationsView, ThemeStoreInstalledView,
+    ThemeStoreRepositoryView, ThemeStoreThemeView, ThemeStoreVersionView, ThemeStoreView,
+    UpdateAppearanceRequest, UpdateThemeRequest, UpgradeThemeRequest, UserAppearanceView,
 };
 pub(super) const MAX_NAME_CHARS: usize = 80;
 const MAX_THEME_OPTIONS_BYTES: usize = 16 * 1024;
@@ -114,31 +113,20 @@ impl ThemeError {
 
 impl From<RepositoryError> for ThemeError {
     fn from(error: RepositoryError) -> Self {
-        match error {
-            RepositoryError::ThemeIndexTaken => {
-                Self::single("url", "This theme store source is already added.")
-            }
-            other => Self::Storage(other),
-        }
+        Self::Storage(error)
     }
 }
 pub struct Themes {
     pub(super) repository: Arc<dyn ThemeRepository>,
-    pub(super) transport: Arc<dyn Transport>,
-    pub(super) file_indexes: bool,
+    pub(super) repositories: Arc<Repositories>,
 }
 
 impl Themes {
     #[must_use]
-    pub fn new(
-        repository: Arc<dyn ThemeRepository>,
-        transport: Arc<dyn Transport>,
-        file_indexes: bool,
-    ) -> Self {
+    pub fn new(repository: Arc<dyn ThemeRepository>, repositories: Arc<Repositories>) -> Self {
         Self {
             repository,
-            transport,
-            file_indexes,
+            repositories,
         }
     }
     pub async fn catalog(&self, signed_in: bool) -> Result<ThemeCatalogView, ThemeError> {

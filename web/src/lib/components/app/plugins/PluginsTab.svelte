@@ -1,6 +1,6 @@
 <script lang="ts">
   import "@/styles/settings.css";
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import Chip from "@/lib/components/common/Chip.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import TabList, {
@@ -16,30 +16,26 @@
   } from "./PluginInstallView.svelte";
   import PluginInstalledCard from "./PluginInstalledCard.svelte";
   import PluginStoreCard from "./PluginStoreCard.svelte";
-  import { FieldErrors } from "./fieldErrors.svelte";
   import type {
     AvailableUpdate,
     Installation,
-    PluginIndex,
-    StoreIndex,
     StorePlugin,
+    StoreRepository,
   } from "@/lib/api/plugins";
-  import { dialogsState } from "@/lib/app/core/dialogs.svelte";
   import type { PluginsRoute, PluginsSubTab } from "@/lib/navigation/router";
   import {
-    addIndex,
     capabilityLabel,
     emptyStorage,
     installationStatus,
     loadPluginsPage,
     loadStore,
     pluginsState,
-    removeIndex,
     removeInstallation,
     renameInstallation,
     restartBackground,
     setEnabled,
   } from "@/lib/app/plugins/plugins.svelte";
+  import { repositoriesState } from "@/lib/app/repositories/repositories.svelte";
 
   interface Props {
     online?: boolean;
@@ -49,9 +45,15 @@
       route: PluginsRoute,
       options?: { replace?: boolean },
     ) => void;
+    onManageRepositories?: () => void;
   }
 
-  let { online = true, pluginsRoute, onSelectPluginsRoute }: Props = $props();
+  let {
+    online = true,
+    pluginsRoute,
+    onSelectPluginsRoute,
+    onManageRepositories,
+  }: Props = $props();
 
   const backHost = getViewBackHost();
   const detailBackId = Symbol("plugins:detail-back");
@@ -94,12 +96,8 @@
   let tabList = $state<ReturnType<typeof TabList<SubTab>> | null>(null);
   let installView = $state<ReturnType<typeof PluginInstallView> | null>(null);
   let pluginsHeading = $state<HTMLHeadingElement | null>(null);
-  let indexUrlInput = $state<HTMLInputElement | null>(null);
   let refreshBtn: HTMLButtonElement | null = null;
-  const sourceRemoveButtons = new Map<string, HTMLButtonElement>();
   let restoreFocusAfterRefreshHidden = false;
-  let pendingSourceFocusIndex: number | null = null;
-  let mounted = true;
   let returnAfterInstall = $state<PluginsRoute | null>(null);
 
   let chosenVersion = $state<Record<string, string>>({});
@@ -109,9 +107,6 @@
   let searchQuery = $state("");
   let storeInstallFilter = $state<StoreInstallFilter>("all");
   let selectedCapability = $state<string>("all");
-  let indexUrl = $state("");
-  let indexProblem = $state("");
-  const indexErrors = new FieldErrors();
 
   const timeFormatter = new Intl.DateTimeFormat(undefined, {
     timeStyle: "short",
@@ -133,19 +128,19 @@
 
   const installTarget = $derived.by<PluginInstallTarget | null>(() => {
     if (installRoute && pluginsState.store) {
-      const index = pluginsState.store.find(
-        (entry) => entry.id === installRoute.indexId,
+      const repo = pluginsState.store.find(
+        (entry) => entry.id === installRoute.repositoryId,
       );
-      const plugin = index?.plugins.find(
+      const plugin = repo?.plugins.find(
         (entry) => entry.id === installRoute.pluginId,
       );
       const hasVersion = plugin?.versions.some(
         (ver) => ver.version === installRoute.version,
       );
-      if (index && plugin && hasVersion) {
+      if (repo && plugin && hasVersion) {
         return {
           kind: "install",
-          indexId: index.id,
+          repositoryId: repo.id,
           plugin,
           version: installRoute.version,
         };
@@ -233,8 +228,8 @@
       });
     }
   });
-  const hasStoreSources = $derived(
-    pluginsState.indexes.length > 0 || (pluginsState.store?.length ?? 0) > 0,
+  const hasRepositories = $derived(
+    repositoriesState.items.length > 0 || (pluginsState.store?.length ?? 0) > 0,
   );
 
   const refreshBusy = $derived(
@@ -243,7 +238,7 @@
   const refreshDisabled = $derived(refreshBusy || !online);
   $effect.pre(() => {
     if (
-      !hasStoreSources &&
+      !hasRepositories &&
       refreshBtn &&
       document.activeElement === refreshBtn
     ) {
@@ -252,7 +247,7 @@
   });
 
   $effect(() => {
-    if (hasStoreSources || !restoreFocusAfterRefreshHidden) return;
+    if (hasRepositories || !restoreFocusAfterRefreshHidden) return;
     restoreFocusAfterRefreshHidden = false;
     if (tabList) {
       tabList.focusTab(activeTab);
@@ -260,43 +255,21 @@
       pluginsHeading?.focus();
     }
   });
-  $effect(() => {
-    if (dialogsState.confirmDialog !== null || pendingSourceFocusIndex === null)
-      return;
-    const removedAt = pendingSourceFocusIndex;
-    pendingSourceFocusIndex = null;
-    void tick().then(() => {
-      if (
-        !mounted ||
-        dialogsState.confirmDialog !== null ||
-        activeTab !== "sources"
-      )
-        return;
-      const nextIndex =
-        pluginsState.indexes[removedAt] ??
-        pluginsState.indexes[removedAt - 1] ??
-        null;
-      const target = nextIndex
-        ? sourceRemoveButtons.get(nextIndex.id)
-        : indexUrlInput;
-      if (target?.isConnected) target.focus();
-    });
-  });
   const storeUnloaded = $derived(
     pluginsState.store === null ||
-      (pluginsState.store.length === 0 && pluginsState.indexes.length > 0),
+      (pluginsState.store.length === 0 && repositoriesState.items.length > 0),
   );
 
-  const sourceErrorCount = $derived(
-    pluginsState.indexes.filter((entry) => Boolean(entry.last_error)).length,
+  const repositoryErrorCount = $derived(
+    repositoriesState.items.filter((entry) => Boolean(entry.last_error)).length,
   );
 
   const updateCheckedCleanly = $derived(
     !pluginsState.storeLoading &&
       pluginsState.lastCheckedAt !== null &&
       !pluginsState.storeError &&
-      pluginsState.indexes.length > 0 &&
-      sourceErrorCount === 0,
+      repositoriesState.items.length > 0 &&
+      repositoryErrorCount === 0,
   );
 
   const checkedTimeLabel = $derived(
@@ -387,11 +360,12 @@
     });
   });
   function pluginUpdatesFor(
-    indexId: string,
+    repositoryId: string,
     pluginId: string,
   ): AvailableUpdate[] {
     return pluginsState.updates.filter(
-      (update) => update.index_id === indexId && update.plugin_id === pluginId,
+      (update) =>
+        update.repository_id === repositoryId && update.plugin_id === pluginId,
     );
   }
 
@@ -483,10 +457,10 @@
     });
   });
 
-  const visibleStoreIndexes = $derived(
+  const visibleStoreRepositories = $derived(
     hasActiveStoreFilters
       ? filteredStore.filter(
-          (index) => Boolean(index.error) || index.plugins.length > 0,
+          (repo) => Boolean(repo.error) || repo.plugins.length > 0,
         )
       : filteredStore,
   );
@@ -577,41 +551,23 @@
       id: `${uid}-tab-store`,
       count: totalStorePlugins,
     },
-    {
-      value: "sources",
-      label: "Sources",
-      id: `${uid}-tab-sources`,
-      count: pluginsState.indexes.length,
-      chips:
-        sourceErrorCount > 0
-          ? [
-              {
-                label: `${sourceErrorCount} ${sourceErrorCount === 1 ? "error" : "errors"}`,
-                tone: "bad",
-                title: "Sources with errors",
-                tabular: true,
-              },
-            ]
-          : undefined,
-    },
   ]);
 
   const selectedStoreEntry = $derived.by(() => {
     const inst = selectedInstallation;
     if (!inst || !pluginsState.store) return null;
-    for (const index of pluginsState.store) {
-      const match = index.plugins.find(
+    for (const repo of pluginsState.store) {
+      const match = repo.plugins.find(
         (plugin) => plugin.id === inst.plugin_id,
       );
       const latest = match?.versions.at(-1)?.version;
       if (match && latest) {
-        return { indexId: index.id, plugin: match, version: latest };
+        return { repositoryId: repo.id, plugin: match, version: latest };
       }
     }
     return null;
   });
   onMount(() => {
-    mounted = true;
     if (
       online &&
       !pluginsState.off &&
@@ -620,9 +576,6 @@
     ) {
       void loadStore();
     }
-    return () => {
-      mounted = false;
-    };
   });
 
   let wasOffline = false;
@@ -652,34 +605,18 @@
     };
   }
 
-  function registerSourceRemoveButton(indexId: string) {
-    return (node: HTMLButtonElement) => {
-      sourceRemoveButtons.set(indexId, node);
-      return () => {
-        if (sourceRemoveButtons.get(indexId) === node)
-          sourceRemoveButtons.delete(indexId);
-      };
-    };
-  }
-
   function handleRefresh(): void {
     if (refreshDisabled) return;
     void loadPluginsPage();
   }
 
-  function handleRemoveIndex(index: PluginIndex, rowIndex: number): void {
-    removeIndex(index, () => {
-      pendingSourceFocusIndex = rowIndex;
-    });
+  function versionKey(repo: StoreRepository, plugin: StorePlugin): string {
+    return `${repo.id}/${plugin.id}`;
   }
 
-  function versionKey(index: StoreIndex, plugin: StorePlugin): string {
-    return `${index.id}/${plugin.id}`;
-  }
-
-  function versionOf(index: StoreIndex, plugin: StorePlugin): string {
+  function versionOf(repo: StoreRepository, plugin: StorePlugin): string {
     return (
-      chosenVersion[versionKey(index, plugin)] ??
+      chosenVersion[versionKey(repo, plugin)] ??
       plugin.versions.at(-1)?.version ??
       ""
     );
@@ -732,7 +669,7 @@
   }
 
   function openInstall(
-    indexId: string,
+    repositoryId: string,
     plugin: StorePlugin,
     version: string,
     returnTo: PluginsRoute = { tab: "store" },
@@ -740,7 +677,7 @@
     returnAfterInstall = returnTo;
     navigatePlugins({
       tab: "store",
-      install: { indexId, pluginId: plugin.id, version },
+      install: { repositoryId, pluginId: plugin.id, version },
     });
   }
 
@@ -755,20 +692,6 @@
 
   function handleBeforeMatch(tab: SubTab): void {
     navigatePlugins({ tab }, { replace: true });
-  }
-
-  async function submitIndex(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    const form = event.currentTarget as HTMLFormElement;
-    indexProblem = "";
-    if (!indexErrors.check(form)) return;
-    const problem = await addIndex(indexUrl);
-    if (problem) {
-      indexProblem = problem;
-      return;
-    }
-    indexUrl = "";
-    indexErrors.clear();
   }
 
   async function toggle(
@@ -823,24 +746,35 @@
       <div class="plugins-toolbar-copy">
         <h3 bind:this={pluginsHeading} tabindex="-1">Plugins</h3>
         <p class="muted small">
-          Install and manage signed WebAssembly plugins from store indexes.
+          Install and manage signed WebAssembly plugins from repositories.
         </p>
       </div>
-      {#if hasStoreSources}
-                <button
-          {@attach registerRefreshButton}
-          type="button"
-          class="secondary small refresh-btn"
-          aria-disabled={refreshDisabled ? "true" : undefined}
-          aria-busy={refreshBusy ? "true" : undefined}
-          onclick={handleRefresh}
-        >
-          <Icon name="refresh" size={14} />
-          <span>
-            {refreshBusy ? "Checking indexes and updates" : "Refresh"}
-          </span>
-        </button>
-      {/if}
+      <div class="plugins-toolbar-actions">
+        {#if onManageRepositories}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={onManageRepositories}
+          >
+            Manage repositories
+          </button>
+        {/if}
+        {#if hasRepositories}
+          <button
+            {@attach registerRefreshButton}
+            type="button"
+            class="secondary small refresh-btn"
+            aria-disabled={refreshDisabled ? "true" : undefined}
+            aria-busy={refreshBusy ? "true" : undefined}
+            onclick={handleRefresh}
+          >
+            <Icon name="refresh" size={14} />
+            <span>
+              {refreshBusy ? "Checking repositories and updates" : "Refresh"}
+            </span>
+          </button>
+        {/if}
+      </div>
     </header>
 
     {#if pluginsState.error && (online || pluginsState.loaded || pluginsState.installations.length > 0)}
@@ -853,7 +787,7 @@
     {#if installTarget}
       {@const installKey =
         installTarget.kind === "install"
-          ? `install:${installTarget.indexId}:${installTarget.plugin.id}:${installTarget.version}`
+          ? `install:${installTarget.repositoryId}:${installTarget.plugin.id}:${installTarget.version}`
           : `update:${installTarget.installation.id}:${installTarget.update.latest_version}`}
       {#key installKey}
         <PluginInstallView
@@ -871,7 +805,7 @@
                   {
                     tab: "store",
                     install: {
-                      indexId: installTarget.indexId,
+                      repositoryId: installTarget.repositoryId,
                       pluginId: installTarget.plugin.id,
                       version: nextVersion,
                     },
@@ -918,7 +852,7 @@
         onInstallAnother={() => {
           if (selectedStoreEntry) {
             openInstall(
-              selectedStoreEntry.indexId,
+              selectedStoreEntry.repositoryId,
               selectedStoreEntry.plugin,
               selectedStoreEntry.version,
               { tab: "installed", id: selectedInstallation.id },
@@ -1020,33 +954,33 @@
             {/each}
           </ul>
         </section>
-      {:else if pluginsState.storeLoading && hasStoreSources}
+      {:else if pluginsState.storeLoading && hasRepositories}
         <div class="update-status-strip" data-state="checking">
           <Icon name="refresh" size={14} />
-          <span class="small">Checking store indexes for plugin updates</span>
+          <span class="small">Checking repositories for plugin updates</span>
         </div>
-      {:else if pluginsState.installations.length > 0 && pluginsState.indexes.length === 0 && pluginsState.lastCheckedAt !== null}
+      {:else if pluginsState.installations.length > 0 && repositoriesState.items.length === 0 && pluginsState.lastCheckedAt !== null}
         <div class="update-status-strip" data-state="no-sources">
           <Icon name="alert-circle" size={14} />
           <span class="small">
-            Add a store index in Sources to check installed plugins for updates.
+            Add a repository in Settings to check installed plugins for updates.
           </span>
-          {#if activeTab !== "sources"}
+          {#if onManageRepositories}
             <button
               type="button"
               class="secondary small"
-              onclick={() => selectTab("sources", true)}
+              onclick={onManageRepositories}
             >
-              Add source
+              Manage repositories
             </button>
           {/if}
         </div>
-      {:else if pluginsState.installations.length > 0 && pluginsState.lastCheckedAt !== null && (sourceErrorCount > 0 || pluginsState.storeError)}
+      {:else if pluginsState.installations.length > 0 && pluginsState.lastCheckedAt !== null && (repositoryErrorCount > 0 || pluginsState.storeError)}
         <div class="update-status-strip" data-state="partial">
           <Icon name="alert-triangle" size={14} />
           <span class="small">
-            No updates found in reachable sources, but some store indexes failed
-            to load.
+            No updates found in reachable repositories, but some repositories
+            failed to load.
             {#if checkedTimeLabel}
               <span class="muted"> · Checked {checkedTimeLabel}</span>
             {/if}
@@ -1084,7 +1018,7 @@
                 </h4>
                 <p class="muted small">
                   {!online
-                    ? "Reconnect to the server to view installed plugins, browse the store, and manage sources."
+                    ? "Reconnect to the server to view installed plugins and browse the store."
                     : "Check your connection to the server and try again."}
                 </p>
                 <div class="empty-state-actions">
@@ -1105,15 +1039,15 @@
                 </div>
                 <h4>No plugins installed yet</h4>
                 <p class="muted small">
-                  {#if hasStoreSources}
+                  {#if hasRepositories}
                     Browse the store to install a signed plugin.
                   {:else}
-                    Add a store index URL in Sources to browse and install
+                    Add a repository URL in Settings to browse and install
                     signed plugins.
                   {/if}
                 </p>
                 <div class="empty-state-actions">
-                  {#if hasStoreSources}
+                  {#if hasRepositories}
                     <button
                       type="button"
                       class="small"
@@ -1121,13 +1055,13 @@
                     >
                       Browse store
                     </button>
-                  {:else}
+                  {:else if onManageRepositories}
                     <button
                       type="button"
                       class="small"
-                      onclick={() => selectTab("sources", true)}
+                      onclick={onManageRepositories}
                     >
-                      Add store source
+                      Manage repositories
                     </button>
                   {/if}
                 </div>
@@ -1230,7 +1164,7 @@
 
             {#if pluginsState.storeLoading && storeUnloaded}
               <p class="muted small" role="status">
-                Loading plugin store indexes
+                Loading plugin repositories
               </p>
             {:else if storeUnloaded && (!online || pluginsState.storeError)}
               <div class="card settings-card empty-state-card">
@@ -1244,7 +1178,7 @@
                 </h4>
                 <p class="muted small">
                   {!online
-                    ? "Reconnect to the server to browse store sources and check for updates."
+                    ? "Reconnect to the server to browse repositories and check for updates."
                     : "Check your connection to the server and try again."}
                 </p>
                 <div class="empty-state-actions">
@@ -1263,23 +1197,25 @@
                 <div class="empty-state-icon">
                   <Icon name="plugin" size={28} />
                 </div>
-                <h4>No plugin store sources added</h4>
+                <h4>No repositories configured</h4>
                 <p class="muted small">
-                  Paste a store index URL to browse plugins. Each plugin is
-                  verified using its own developer signing key.
+                  Add a repository URL in Settings to browse plugins. Each
+                  plugin is verified using its own developer signing key.
                 </p>
-                <div class="empty-state-actions">
-                  <button
-                    type="button"
-                    class="small"
-                    onclick={() => selectTab("sources", true)}
-                  >
-                    Add store source
-                  </button>
-                </div>
+                {#if onManageRepositories}
+                  <div class="empty-state-actions">
+                    <button
+                      type="button"
+                      class="small"
+                      onclick={onManageRepositories}
+                    >
+                      Manage repositories
+                    </button>
+                  </div>
+                {/if}
               </div>
             {:else}
-                            <search class="filter-bar" aria-label="Filter store plugins">
+              <search class="filter-bar" aria-label="Filter store plugins">
                 <div class="search-input-wrap">
                   <Icon name="search" size={15} />
                   <label for={`${uid}-store-search`} class="visually-hidden">
@@ -1319,9 +1255,9 @@
                 <div class="card settings-card filter-empty-state">
                   <p class="muted small">
                     {#if storeInstallFilter === "not-installed" && searchQuery.trim() === "" && selectedCapability === "all"}
-                      All plugins in your store sources are already installed.
+                      All plugins in your repositories are already installed.
                     {:else if storeInstallFilter === "installed" && searchQuery.trim() === "" && selectedCapability === "all"}
-                      None of the plugins in your store sources are installed
+                      None of the plugins in your repositories are installed
                       yet.
                     {:else if storeInstallFilter === "updates" && searchQuery.trim() === "" && selectedCapability === "all"}
                       No store plugins have updates available.
@@ -1341,47 +1277,49 @@
                 </div>
               {/if}
 
-              {#each visibleStoreIndexes as index (index.id)}
+              {#each visibleStoreRepositories as repo (repo.id)}
                 <section
                   class="store-index-section"
-                  aria-label={index.name || index.url}
+                  aria-label={repo.name || repo.url}
                 >
                   <header class="store-index-head">
                     <div>
-                      <h4>{index.name || index.url}</h4>
-                      {#if index.description}
-                        <p class="muted small">{index.description}</p>
+                      <h4>{repo.name || repo.url}</h4>
+                      {#if repo.description}
+                        <p class="muted small">{repo.description}</p>
                       {/if}
                     </div>
-                    <span class="muted small store-index-url">{index.url}</span>
+                    <span class="muted small store-index-url">{repo.url}</span>
                   </header>
 
-                  {#if index.error}
+                  {#if repo.error}
                     <p class="error small store-index-error" role="alert">
-                      This index could not be read: {index.error}
+                      {repo.error}
                     </p>
-                  {:else if index.plugins.length === 0 && !hasActiveStoreFilters}
-                    <p class="settings-empty">This index lists no plugins.</p>
-                  {:else if index.plugins.length > 0}
+                  {:else if repo.plugins.length === 0 && !hasActiveStoreFilters}
+                    <p class="settings-empty">
+                      This repository lists no plugins.
+                    </p>
+                  {:else if repo.plugins.length > 0}
                     <ul class="store-grid">
-                      {#each index.plugins as plugin (plugin.id)}
-                        {@const key = versionKey(index, plugin)}
+                      {#each repo.plugins as plugin (plugin.id)}
+                        {@const key = versionKey(repo, plugin)}
                         {@const pluginUpdates = pluginUpdatesFor(
-                          index.id,
+                          repo.id,
                           plugin.id,
                         )}
                         <PluginStoreCard
                           {plugin}
-                          selectedVersion={versionOf(index, plugin)}
+                          selectedVersion={versionOf(repo, plugin)}
                           updates={pluginUpdates}
                           updateChecked={updateCheckedCleanly}
                           {online}
                           onSelectVersion={(ver) => (chosenVersion[key] = ver)}
                           onInstall={() =>
                             openInstall(
-                              index.id,
+                              repo.id,
                               plugin,
-                              versionOf(index, plugin),
+                              versionOf(repo, plugin),
                             )}
                           onManage={() => manageFromStore(plugin)}
                           onReviewUpdate={(update) => openUpdateByInfo(update)}
@@ -1392,163 +1330,6 @@
                 </section>
               {/each}
             {/if}
-          </div>
-        </div>
-
-        <div
-          role="tabpanel"
-          aria-labelledby={`${uid}-tab-sources`}
-          hidden={activeTab !== "sources" ? "until-found" : undefined}
-          onbeforematch={() => handleBeforeMatch("sources")}
-        >
-          <div class="plugin-panel-body">
-            <section
-              class="card settings-card"
-              aria-labelledby={`${uid}-add-source`}
-            >
-              <form
-                class="plugin-source-form"
-                aria-labelledby={`${uid}-add-source`}
-                novalidate
-                onsubmit={(event) => void submitIndex(event)}
-                {@attach indexErrors.attach}
-              >
-                <div>
-                  <h4 id={`${uid}-add-source`}>Add a store index</h4>
-                  <p class="muted small">
-                    Paste the URL of a plugin store index. Each plugin is signed
-                    by its own developer key and verified when you install or
-                    update it.
-                  </p>
-                </div>
-                <div class="source-input-row">
-                  <div class="plugin-field source-url-field">
-                    <label for={`${uid}-index-url`}>Store index URL</label>
-                    <input
-                      bind:this={indexUrlInput}
-                      id={`${uid}-index-url`}
-                      name="url"
-                      type="url"
-                      data-label="the store index URL"
-                      required
-                      autocomplete="off"
-                      autocapitalize="none"
-                      autocorrect="off"
-                      spellcheck="false"
-                      enterkeyhint="done"
-                      placeholder="https://plugins.example.com/index.json"
-                      bind:value={indexUrl}
-                      aria-invalid={indexErrors.shown.url ? "true" : "false"}
-                      aria-describedby={indexErrors.shown.url
-                        ? `${uid}-index-url-error`
-                        : undefined}
-                    />
-                    {#if indexErrors.shown.url}
-                      <p id={`${uid}-index-url-error`} class="error small">
-                        <span class="visually-hidden">
-                          Error:
-                        </span>{" "}{indexErrors.shown.url}
-                      </p>
-                    {/if}
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={pluginsState.busy === "index" || !online}
-                  >
-                    {pluginsState.busy === "index" ? "Adding" : "Add index"}
-                  </button>
-                </div>
-                {#if indexProblem}
-                  <p class="error small" role="alert">
-                    The index was not added: {indexProblem}
-                  </p>
-                {/if}
-                <p class="visually-hidden" aria-live="polite">
-                  {indexErrors.announcement}
-                </p>
-              </form>
-            </section>
-
-            <section
-              class="card settings-card"
-              aria-labelledby={`${uid}-sources-list`}
-            >
-              <div class="settings-card-head">
-                <h4 id={`${uid}-sources-list`}>Added store indexes</h4>
-              </div>
-              {#if !pluginsState.loaded && pluginsState.indexes.length === 0 && (!online || pluginsState.error)}
-                <div class="empty-state-card">
-                  <div class="empty-state-icon">
-                    <Icon name="plugin" size={28} />
-                  </div>
-                  <h4>
-                    {!online
-                      ? "Plugin sources need a connection"
-                      : "Could not load plugin sources"}
-                  </h4>
-                  <p class="muted small">
-                    {!online
-                      ? "Reconnect to the server to view and manage store indexes."
-                      : "Check your connection to the server and try again."}
-                  </p>
-                  <div class="empty-state-actions">
-                    <button
-                      type="button"
-                      class="small"
-                      disabled={!online || pluginsState.loading}
-                      onclick={() => void loadPluginsPage()}
-                    >
-                      Try again
-                    </button>
-                  </div>
-                </div>
-              {:else if pluginsState.indexes.length === 0}
-                <p class="settings-empty">No store indexes added yet.</p>
-              {:else}
-                <ul class="source-list">
-                  {#each pluginsState.indexes as index, rowIndex (index.id)}
-                    {@const loadedIndex = pluginsState.store?.find(
-                      (entry) => entry.id === index.id,
-                    )}
-                    <li class="source-row">
-                      <div class="source-row-info">
-                        <div class="source-row-title">
-                          <strong>{index.name || index.url}</strong>
-                          {#if loadedIndex && !loadedIndex.error}
-                            <Chip size="sm" tabular>
-                              {loadedIndex.plugins.length}
-                              {loadedIndex.plugins.length === 1
-                                ? "plugin"
-                                : "plugins"}
-                            </Chip>
-                          {/if}
-                        </div>
-                        {#if index.name}
-                          <span class="muted small source-url-text">
-                            {index.url}
-                          </span>
-                        {/if}
-                        {#if index.last_error}
-                          <p class="error small">
-                            It could not be read: {index.last_error}
-                          </p>
-                        {/if}
-                      </div>
-                      <button
-                        {@attach registerSourceRemoveButton(index.id)}
-                        type="button"
-                        class="secondary small danger-text"
-                        onclick={() => handleRemoveIndex(index, rowIndex)}
-                      >
-                        Remove{" "}<span class="visually-hidden">
-                          the index {index.name || index.url}
-                        </span>
-                      </button>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-            </section>
           </div>
         </div>
       </div>
@@ -1582,6 +1363,13 @@
 
   .plugins-toolbar-copy p {
     margin: 0.2rem 0 0;
+  }
+
+  .plugins-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
   }
 
   .refresh-btn {
@@ -1852,98 +1640,6 @@
     margin: 0;
     padding: 0;
     list-style: none;
-  }
-
-  .plugin-source-form {
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-  }
-
-  .plugin-source-form h4,
-  .plugin-source-form p {
-    margin: 0;
-  }
-
-  .plugin-source-form p {
-    margin-block-start: 0.2rem;
-  }
-
-  .source-input-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: 0.55rem;
-  }
-
-  .source-url-field {
-    flex: 1 1 18rem;
-  }
-
-  .plugin-field {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .plugin-field label {
-    font-size: var(--text-sm, 0.875rem);
-    font-weight: 500;
-  }
-
-  .plugin-field p {
-    margin: 0;
-  }
-
-  .source-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .source-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 1rem;
-    padding-block-start: 0.6rem;
-    border-block-start: 1px solid var(--border);
-  }
-
-  .source-row:first-child {
-    padding-block-start: 0;
-    border-block-start: 0;
-  }
-
-  .source-row-info {
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-    min-inline-size: 0;
-    flex: 1;
-  }
-
-  .source-row-title {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem;
-  }
-
-  .source-url-text {
-    overflow-wrap: anywhere;
-  }
-
-  .source-row p {
-    margin: 0.15rem 0 0;
-  }
-
-  .danger-text {
-    color: var(--bad);
   }
 
   @media (prefers-reduced-motion: reduce) {

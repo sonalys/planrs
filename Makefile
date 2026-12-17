@@ -231,9 +231,9 @@ preview-down: ## Stop this checkout's preview and remove everything it started
 
 preview-session: ## Sign in to the running preview, add the demo when empty, print target URL
 	@bash scripts/agent-session.sh --demo
-PLUGIN_TOOL := cargo run -q -p planrs-plugins --bin planrs-plugin --
+PLUGIN_TOOL := bash scripts/cargo run -q -p planrs-plugins --bin planrs-plugin --
 
-plugins: ## Build the example and fixture plugins, pack and sign them, and update the example indexes
+plugins: ## Build the example and fixture plugins, pack and sign them, and update repository/index.json
 	cd plugins/weather && cargo build --release --target wasm32-wasip2 --target-dir target
 	cd plugins/healthcheck && cargo build --release --target wasm32-wasip2 --target-dir target
 	cd plugins/fixture && cargo build --release --target wasm32-wasip2 --target-dir target
@@ -248,34 +248,28 @@ plugins: ## Build the example and fixture plugins, pack and sign them, and updat
 		--manifest plugins/fixture/planrs-plugin.toml --wit plugins/fixture/wit --out plugins/fixture/dist/fixture.wasm
 	$(PLUGIN_TOOL) pack --component plugins/fixture-background/target/wasm32-wasip2/release/planrs_fixture_background_plugin.wasm \
 		--manifest plugins/fixture-background/planrs-plugin.toml --wit plugins/fixture-background/wit --out plugins/fixture-background/dist/fixture-background.wasm
-	$(PLUGIN_TOOL) index-add --index plugins/index/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
-		--url weather-0.1.0.wasm --name "planrs examples" --description "Example plugins for planrs development and testing."
-	$(PLUGIN_TOOL) index-add --index plugins/index/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
-		--url healthcheck-0.1.0.wasm --name "planrs examples" --description "Example plugins for planrs development and testing."
-	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
-		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
-	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
-		--url ../index/healthcheck-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
+	$(PLUGIN_TOOL) index-add --index repository/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
+		--url ../plugins/index/weather-0.1.0.wasm --name "planrs" --description "Official planrs repository of plugins and themes."
+	$(PLUGIN_TOOL) index-add --index repository/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
+		--url ../plugins/index/healthcheck-0.1.0.wasm --name "planrs" --description "Official planrs repository of plugins and themes."
 PLUGIN_SIGNING_KEY ?= $(HOME)/.config/planrs/plugin-developer-signing-key.txt
 
-plugins-publish: ## Sign the example plugins with the maintainer's developer key and update plugins/published/index.json
+plugins-publish: ## Sign the example plugins with the maintainer's developer key and update repository/index.json
 	@test -r "$(PLUGIN_SIGNING_KEY)" || { echo "No signing key at $(PLUGIN_SIGNING_KEY) (set PLUGIN_SIGNING_KEY)."; exit 1; }
 	$(PLUGIN_TOOL) sign --plugin-file plugins/index/weather-0.1.0.wasm --key "$(PLUGIN_SIGNING_KEY)"
 	$(PLUGIN_TOOL) sign --plugin-file plugins/index/healthcheck-0.1.0.wasm --key "$(PLUGIN_SIGNING_KEY)"
-	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
-		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
-	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
-		--url ../index/healthcheck-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
+	$(PLUGIN_TOOL) index-add --index repository/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
+		--url ../plugins/index/weather-0.1.0.wasm --name "planrs" --description "Official planrs repository of plugins and themes."
+	$(PLUGIN_TOOL) index-add --index repository/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
+		--url ../plugins/index/healthcheck-0.1.0.wasm --name "planrs" --description "Official planrs repository of plugins and themes."
 
 THEME_TOOL := bash scripts/cargo run -q -p planrs-themes --bin planrs-theme --
 
-themes: ## Validate, sign, and index the example themes into themes/index and themes/published
+themes: ## Validate, sign, and index the example themes into repository/index.json
 	$(THEME_TOOL) validate themes/apple-glass/theme.json
 	cp themes/apple-glass/theme.json themes/index/apple-glass-1.0.0.planrstheme.json
 	$(THEME_TOOL) sign --theme-file themes/index/apple-glass-1.0.0.planrstheme.json --key themes/index/dev-signing-key.txt
-	$(THEME_TOOL) index-add --index themes/index/index.json --theme-file themes/index/apple-glass-1.0.0.planrstheme.json \
-		--url apple-glass-1.0.0.planrstheme.json --name "planrs examples" --description "Example themes for planrs development and testing."
-	$(THEME_TOOL) index-add --index themes/published/index.json --theme-file themes/index/apple-glass-1.0.0.planrstheme.json \
-		--url ../index/apple-glass-1.0.0.planrstheme.json --name "planrs examples" --description "Published example themes for planrs."
+	$(THEME_TOOL) index-add --index repository/index.json --theme-file themes/index/apple-glass-1.0.0.planrstheme.json \
+		--url ../themes/index/apple-glass-1.0.0.planrstheme.json --name "planrs" --description "Official planrs repository of plugins and themes."
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

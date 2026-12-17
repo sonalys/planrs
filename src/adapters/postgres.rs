@@ -5,6 +5,7 @@ mod documents;
 mod listener;
 mod plugins;
 mod pool;
+mod repositories;
 mod rows;
 mod search_debounce;
 #[cfg(test)]

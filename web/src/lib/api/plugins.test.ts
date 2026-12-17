@@ -85,14 +85,14 @@ describe('plugins API client', () => {
   it('keeps the server message and mapped HTTP status of other GraphQL failures', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => gqlErr('the index cannot be read', 'BAD_REQUEST')),
+      vi.fn(async () => gqlErr('the plugin cannot be read', 'BAD_REQUEST')),
     )
     const error = await pluginsApi
-      .addIndex('https://x.test/index.json')
+      .installations()
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ApiError)
     expect(error).not.toBeInstanceOf(PluginProblemsError)
-    expect((error as ApiError).message).toBe('the index cannot be read')
+    expect((error as ApiError).message).toBe('the plugin cannot be read')
     expect((error as ApiError).status).toBe(400)
   })
 
@@ -152,38 +152,15 @@ describe('plugins API client', () => {
     })
   })
 
-  it('reads the index list as an array or under indexes', async () => {
-    const index = { id: 'x', url: 'https://x.test/index.json' }
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => gqlOk({ adminPluginIndexes: JSON.stringify([index]) })),
-    )
-    expect(await pluginsApi.indexes()).toEqual([index])
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        gqlOk({ adminPluginIndexes: JSON.stringify({ indexes: [index] }) }),
-      ),
-    )
-    expect(await pluginsApi.indexes()).toEqual([index])
-  })
-  it('posts URL-only indexes, reads store updates, and calls inspectUpdate and upgrade', async () => {
+  it('reads store repositories and updates, and calls inspectUpdate and upgrade', async () => {
     const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
       const { query } = JSON.parse(String(init?.body)) as { query: string }
-      if (query.includes('addPluginIndex')) {
-        return gqlOk({
-          addPluginIndex: JSON.stringify({
-            id: 'idx-1',
-            url: 'https://s.test/index.json',
-          }),
-        })
-      }
       if (query.includes('adminPluginStore')) {
         return gqlOk({
           adminPluginStore: JSON.stringify({
-            indexes: [
+            repositories: [
               {
-                id: 'idx-1',
+                id: 'repo-1',
                 url: 'https://s.test/index.json',
                 name: 'Store',
                 error: null,
@@ -197,8 +174,8 @@ describe('plugins API client', () => {
                 plugin_id: 'acme.weather',
                 current_version: '0.1.0',
                 latest_version: '0.2.0',
-                index_id: 'idx-1',
-                index_name: 'Store',
+                repository_id: 'repo-1',
+                repository_name: 'Store',
                 major_bump: false,
                 host_changed: false,
                 host_unsupported: false,
@@ -234,31 +211,24 @@ describe('plugins API client', () => {
     })
     vi.stubGlobal('fetch', fetch)
 
-    await pluginsApi.addIndex('https://s.test/index.json')
-    expect(
-      JSON.parse(String(parseCall(fetch.mock.calls[0]).variables.inputJson)),
-    ).toEqual({
-      url: 'https://s.test/index.json',
-    })
-
     const store = await pluginsApi.store()
-    expect(store.indexes).toHaveLength(1)
+    expect(store.repositories).toHaveLength(1)
     expect(store.updates).toHaveLength(1)
 
-    const preview = await pluginsApi.inspectUpdate('inst-1', 'idx-1', '0.2.0')
+    const preview = await pluginsApi.inspectUpdate('inst-1', 'repo-1', '0.2.0')
     expect(preview.signature_verified).toBe(true)
     expect(preview.compatibility?.has_breaking).toBe(true)
 
     await pluginsApi.upgrade('inst-1', {
-      index_id: 'idx-1',
+      repository_id: 'repo-1',
       version: '0.2.0',
       acknowledge_breaking: true,
     })
-    const upgradeCall = parseCall(fetch.mock.calls[3])
+    const upgradeCall = parseCall(fetch.mock.calls[2])
     expect(upgradeCall.query).toContain('upgradePlugin')
     expect(upgradeCall.variables.id).toBe('inst-1')
     expect(JSON.parse(String(upgradeCall.variables.inputJson))).toEqual({
-      index_id: 'idx-1',
+      repository_id: 'repo-1',
       version: '0.2.0',
       acknowledge_breaking: true,
     })

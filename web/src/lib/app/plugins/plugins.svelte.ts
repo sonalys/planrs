@@ -13,20 +13,24 @@ import {
   LIMIT_MINIMA,
   type Limits,
   type LogLine,
-  type PluginIndex,
   type PluginManifest,
   type PluginSetting,
   PluginProblemsError,
   PluginsOffError,
   type SandboxRequest,
   type SettingValue,
-  type StoreIndex,
+  type StoreRepository,
   type UpdateInspection,
   type UpgradeRequest,
   pluginsApi,
 } from '@/lib/api/plugins'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
+import {
+  loadRepositories,
+  onRepositoriesChanged,
+  syncRepositoriesStatus,
+} from '@/lib/app/repositories/repositories.svelte'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
 
 const PLUGINS_OFFLINE_MESSAGE = 'Plugins need a connection.'
@@ -54,8 +58,7 @@ class PluginsState {
 
   secretKey = $state(false)
   installations = $state<Installation[]>([])
-  indexes = $state<PluginIndex[]>([])
-  store = $state<StoreIndex[] | null>(null)
+  store = $state<StoreRepository[] | null>(null)
   updates = $state<AvailableUpdate[]>([])
   storeLoading = $state(false)
   storeError = $state('')
@@ -68,6 +71,31 @@ class PluginsState {
 export const pluginsState = new PluginsState()
 
 let storeGeneration = 0
+
+onRepositoriesChanged((event) => {
+  storeGeneration += 1
+  if (event.kind === 'added') {
+    if (pluginsState.store?.length === 0) {
+      pluginsState.store = null
+    }
+    if (!pluginsState.off && (pluginsState.loaded || pluginsState.store !== null)) {
+      void loadStore()
+    }
+  } else {
+    pluginsState.storeLoading = false
+    if (pluginsState.store) {
+      pluginsState.store = pluginsState.store.filter(
+        (entry) => entry.id !== event.id,
+      )
+    }
+    pluginsState.updates = pluginsState.updates.filter(
+      (entry) => entry.repository_id !== event.id,
+    )
+    if (!pluginsState.off && pluginsState.loaded && (pluginsState.store?.length ?? 0) > 0) {
+      void loadStore()
+    }
+  }
+})
 
 function failed(error: unknown): void {
   if (error instanceof PluginsOffError) {
@@ -85,14 +113,13 @@ export async function loadPlugins(): Promise<void> {
   pluginsState.loading = true
   pluginsState.error = ''
   try {
-    const [list, indexes] = await Promise.all([
+    const [list] = await Promise.all([
       pluginsApi.installations(),
-      pluginsApi.indexes(),
+      loadRepositories(),
     ])
     pluginsState.off = false
     pluginsState.secretKey = list.secret_key
     pluginsState.installations = list.installations
-    pluginsState.indexes = indexes
     pluginsState.loaded = true
   } catch (error) {
     failed(error)
@@ -112,19 +139,10 @@ export async function loadStore(): Promise<void> {
   try {
     const response = await pluginsApi.store()
     if (generation !== storeGeneration) return
-    pluginsState.store = response.indexes
+    pluginsState.store = response.repositories
     pluginsState.updates = response.updates
     pluginsState.lastCheckedAt = Date.now()
-    const byId = new Map(response.indexes.map((entry) => [entry.id, entry]))
-    pluginsState.indexes = pluginsState.indexes.map((index) => {
-      const fresh = byId.get(index.id)
-      if (!fresh) return index
-      return {
-        ...index,
-        name: fresh.name || index.name,
-        last_error: fresh.error,
-      }
-    })
+    syncRepositoriesStatus(response.repositories)
   } catch (error) {
     if (generation !== storeGeneration) return
     if (error instanceof PluginsOffError) pluginsState.off = true
@@ -138,57 +156,6 @@ export async function loadStore(): Promise<void> {
 
 export async function loadPluginsPage(): Promise<void> {
   await Promise.all([loadPlugins(), loadStore()])
-}
-
-export async function addIndex(url: string): Promise<string | null> {
-  pluginsState.busy = 'index'
-  try {
-    const index = await pluginsApi.addIndex(url.trim())
-    storeGeneration += 1
-    pluginsState.indexes = [...pluginsState.indexes, index]
-    if (pluginsState.store?.length === 0) {
-      pluginsState.store = null
-    }
-    pluginsState.notice = `Added store source ${index.name || index.url}.`
-    void loadStore()
-    return null
-  } catch (error) {
-    if (error instanceof PluginProblemsError) return error.message
-    return messageOf(error)
-  } finally {
-    pluginsState.busy = null
-  }
-}
-
-export function removeIndex(index: PluginIndex, onRemoved?: () => void): void {
-  requestConfirm({
-    title: 'Remove this store source?',
-    message: `The store stops listing the plugins of ${index.name || index.url}. Plugins installed from it stay installed.`,
-    confirmLabel: 'Remove source',
-    action: async () => {
-      try {
-        await pluginsApi.removeIndex(index.id)
-        storeGeneration += 1
-        pluginsState.storeLoading = false
-        pluginsState.indexes = pluginsState.indexes.filter(
-          (entry) => entry.id !== index.id,
-        )
-        if (pluginsState.store) {
-          pluginsState.store = pluginsState.store.filter(
-            (entry) => entry.id !== index.id,
-          )
-        }
-        pluginsState.updates = pluginsState.updates.filter(
-          (entry) => entry.index_id !== index.id,
-        )
-        pluginsState.notice = `Removed store source ${index.name || index.url}.`
-        onRemoved?.()
-        void loadStore()
-      } catch (error) {
-        failed(error)
-      }
-    },
-  })
 }
 
 function replace(installation: Installation): void {
@@ -360,20 +327,20 @@ export async function renameInstallation(
 }
 
 export function inspectVersion(
-  indexId: string,
+  repositoryId: string,
   pluginId: string,
   version: string,
   expectedPublicKey?: string,
 ): Promise<Inspection> {
-  return pluginsApi.inspect(indexId, pluginId, version, expectedPublicKey)
+  return pluginsApi.inspect(repositoryId, pluginId, version, expectedPublicKey)
 }
 
 export function inspectUpdateVersion(
   id: string,
-  indexId: string,
+  repositoryId: string,
   version: string,
 ): Promise<UpdateInspection> {
-  return pluginsApi.inspectUpdate(id, indexId, version)
+  return pluginsApi.inspectUpdate(id, repositoryId, version)
 }
 
 const SAFE_BUNDLED_ICON =

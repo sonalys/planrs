@@ -38,7 +38,7 @@
     settingsOpen?: boolean;
 
     storeEntry: {
-      indexId: string;
+      repositoryId: string;
       plugin: StorePlugin;
       version: string;
     } | null;
@@ -482,10 +482,10 @@
             <strong>
               Update available: v{update.current_version} → v{update.latest_version}
             </strong>
-            <span class="muted small"> · from {update.index_name}</span>
+            <span class="muted small"> · from {update.repository_name}</span>
             {#if update.key_mismatch}
               <p class="small">
-                Developer signing key mismatch detected in {update.index_name}.
+                Developer signing key mismatch detected in {update.repository_name}.
                 Updating is blocked.
               </p>
             {:else if update.host_unsupported}

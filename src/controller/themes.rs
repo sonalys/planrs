@@ -3,8 +3,8 @@ use super::groups::require_admin;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::services::themes::{
-    AddThemeIndexRequest, InspectThemeRequest, InspectThemeUpdateRequest, InstallThemeRequest,
-    ThemeError, Themes, UpdateThemeRequest, UpgradeThemeRequest,
+    InspectThemeRequest, InspectThemeUpdateRequest, InstallThemeRequest, ThemeError, Themes,
+    UpdateThemeRequest, UpgradeThemeRequest,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -27,7 +27,7 @@ async fn administered<'a>(
 pub(super) fn theme_error(error: ThemeError) -> ApiOpError {
     match error {
         ThemeError::NotFound => {
-            ApiOpError::NotFound("There is no such theme installation or store source.".to_string())
+            ApiOpError::NotFound("There is no such theme installation or repository.".to_string())
         }
         ThemeError::Invalid(problems) => {
             let message = problems
@@ -85,44 +85,12 @@ pub(super) async fn admin_themes_op(
     to_json(themes.installations().await)
 }
 
-pub(super) async fn admin_theme_indexes_op(
-    state: &AppState,
-    user: Option<&AuthenticatedUser>,
-) -> Result<String, ApiOpError> {
-    let (themes, _) = administered(state, user).await?;
-    to_json(themes.indexes().await)
-}
-
 pub(super) async fn admin_theme_store_op(
     state: &AppState,
     user: Option<&AuthenticatedUser>,
 ) -> Result<String, ApiOpError> {
     let (themes, _) = administered(state, user).await?;
     to_json(themes.store().await)
-}
-
-pub(super) async fn add_theme_index_op(
-    state: &AppState,
-    user: Option<&AuthenticatedUser>,
-    url: String,
-) -> Result<String, ApiOpError> {
-    let (themes, admin) = administered(state, user).await?;
-    to_json(
-        themes
-            .add_index(AddThemeIndexRequest { url }, Some(*admin.user_id))
-            .await,
-    )
-}
-
-pub(super) async fn remove_theme_index_op(
-    state: &AppState,
-    user: Option<&AuthenticatedUser>,
-    raw_id: &str,
-) -> Result<bool, ApiOpError> {
-    let (themes, _) = administered(state, user).await?;
-    let id = parse_uuid(raw_id)?;
-    themes.remove_index(id).await.map_err(theme_error)?;
-    Ok(true)
 }
 
 pub(super) async fn inspect_theme_op(

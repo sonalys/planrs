@@ -13,17 +13,18 @@ use super::invitations::{
 };
 use super::link_previews::{LinkPreviewImageResult, LinkPreviewResult, preview_link_op};
 use super::plugins::{
-    add_plugin_index_op, admin_plugin_indexes_op, admin_plugin_logs_op, admin_plugin_store_op,
-    admin_plugins_op, clear_plugin_storage_op, inspect_plugin_op, inspect_plugin_update_op,
-    install_plugin_op, plugin_error, remove_plugin_index_op, remove_plugin_op,
+    admin_plugin_logs_op, admin_plugin_store_op, admin_plugins_op, clear_plugin_storage_op,
+    inspect_plugin_op, inspect_plugin_update_op, install_plugin_op, plugin_error, remove_plugin_op,
     restart_plugin_background_op, update_plugin_op, upgrade_plugin_op,
+};
+use super::repositories::{
+    add_repository_op, admin_repositories_op, admin_repositories_status_op, remove_repository_op,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, AuthenticatedUserProfile, SessionHash};
 use super::themes::{
-    add_theme_index_op, admin_theme_indexes_op, admin_theme_store_op, admin_themes_op,
-    inspect_theme_op, inspect_theme_update_op, install_theme_op, remove_theme_index_op,
-    remove_theme_op, theme_error, update_theme_op, upgrade_theme_op,
+    admin_theme_store_op, admin_themes_op, inspect_theme_op, inspect_theme_update_op,
+    install_theme_op, remove_theme_op, theme_error, update_theme_op, upgrade_theme_op,
 };
 use super::users::{create_user_op, delete_user_op, update_user_op};
 use super::ws_session::publish_outcome;
@@ -707,13 +708,18 @@ impl GraphqlQuery {
             .map(|items| items.into_iter().map(graphql_invitation).collect())
             .map_err(graphql_op_error)
     }
-    async fn admin_plugins(context: &GraphqlContext) -> FieldResult<String> {
-        admin_plugins_op(&context.state, context.user.as_ref())
+    async fn admin_repositories(context: &GraphqlContext) -> FieldResult<String> {
+        admin_repositories_op(&context.state, context.user.as_ref())
             .await
             .map_err(graphql_op_error)
     }
-    async fn admin_plugin_indexes(context: &GraphqlContext) -> FieldResult<String> {
-        admin_plugin_indexes_op(&context.state, context.user.as_ref())
+    async fn admin_repositories_status(context: &GraphqlContext) -> FieldResult<String> {
+        admin_repositories_status_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
+    }
+    async fn admin_plugins(context: &GraphqlContext) -> FieldResult<String> {
+        admin_plugins_op(&context.state, context.user.as_ref())
             .await
             .map_err(graphql_op_error)
     }
@@ -744,11 +750,6 @@ impl GraphqlQuery {
     }
     async fn admin_themes(context: &GraphqlContext) -> FieldResult<String> {
         admin_themes_op(&context.state, context.user.as_ref())
-            .await
-            .map_err(graphql_op_error)
-    }
-    async fn admin_theme_indexes(context: &GraphqlContext) -> FieldResult<String> {
-        admin_theme_indexes_op(&context.state, context.user.as_ref())
             .await
             .map_err(graphql_op_error)
     }
@@ -1953,13 +1954,13 @@ impl GraphqlMutation {
             .map(graphql_link_preview)
             .map_err(graphql_op_error)
     }
-    async fn add_plugin_index(context: &GraphqlContext, input_json: String) -> FieldResult<String> {
-        add_plugin_index_op(&context.state, context.user.as_ref(), &input_json)
+    async fn add_repository(context: &GraphqlContext, url: String) -> FieldResult<String> {
+        add_repository_op(&context.state, context.user.as_ref(), url)
             .await
             .map_err(graphql_op_error)
     }
-    async fn remove_plugin_index(context: &GraphqlContext, id: String) -> FieldResult<bool> {
-        remove_plugin_index_op(&context.state, context.user.as_ref(), &id)
+    async fn remove_repository(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        remove_repository_op(&context.state, context.user.as_ref(), &id)
             .await
             .map_err(graphql_op_error)
     }
@@ -2015,16 +2016,6 @@ impl GraphqlMutation {
     }
     async fn clear_plugin_storage(context: &GraphqlContext, id: String) -> FieldResult<bool> {
         clear_plugin_storage_op(&context.state, context.user.as_ref(), &id)
-            .await
-            .map_err(graphql_op_error)
-    }
-    async fn add_theme_index(context: &GraphqlContext, url: String) -> FieldResult<String> {
-        add_theme_index_op(&context.state, context.user.as_ref(), url)
-            .await
-            .map_err(graphql_op_error)
-    }
-    async fn remove_theme_index(context: &GraphqlContext, id: String) -> FieldResult<bool> {
-        remove_theme_index_op(&context.state, context.user.as_ref(), &id)
             .await
             .map_err(graphql_op_error)
     }

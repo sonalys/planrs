@@ -43,7 +43,7 @@ mkdir -p "$main_wt/scripts" "$main_wt/docs/specs" \
   "$main_wt/src/controller" "$main_wt/crates/planrs-api/src" \
   "$main_wt/crates/planrs-api/tests" "$main_wt/crates/planrs-plugins/src" \
   "$main_wt/crates/planrs-wasm/src" \
-  "$main_wt/plugins/index" "$main_wt/plugins/published" \
+  "$main_wt/plugins/index" "$main_wt/repository" \
   "$main_wt/web/src/lib/api" "$main_wt/web/src/lib/editor" "$main_wt/web/src/test" "$main_wt/web/scripts" "$main_wt/fixtures/rich-text/v1"
 cp "$repo_root/scripts/check-cache.sh" \
   "$repo_root/scripts/worktree-target.sh" \
@@ -67,7 +67,7 @@ printf 'pub fn plugins() {}\n' >"$main_wt/crates/planrs-plugins/src/lib.rs"
 printf 'pub fn wasm() {}\n' >"$main_wt/crates/planrs-wasm/src/lib.rs"
 printf '# Web\n' >"$main_wt/web/README.md"
 printf '# Plugin Index\n' >"$main_wt/plugins/index/README.md"
-printf '# Published Plugins\n' >"$main_wt/plugins/published/README.md"
+printf '{"version":1,"name":"planrs"}\n' >"$main_wt/repository/index.json"
 printf '{"name":"web"}\n' >"$main_wt/web/package.json"
 printf 'lock\n' >"$main_wt/web/bun.lock"
 printf 'export const a = 1\n' >"$main_wt/web/src/app.ts"

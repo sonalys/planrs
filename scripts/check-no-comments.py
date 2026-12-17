@@ -18,11 +18,10 @@ SKIP_PREFIXES = (
     "web/patches/",
     "web/storybook-static/",
     "plugins/index/",
-    "plugins/published/",
     "plugins/fixture/dist/",
     "plugins/fixture-background/dist/",
     "themes/index/",
-    "themes/published/",
+    "repository/",
 )
 
 JS_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}

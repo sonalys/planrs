@@ -17,6 +17,10 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
+import {
+  repositoriesState,
+  resetRepositoriesState,
+} from '@/lib/app/repositories/repositories.svelte'
 import { pwaState, resetPwaStateForTests } from '@/lib/app/core/pwa.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import {
@@ -230,7 +234,7 @@ describe('SettingsPage', () => {
     expect(screen.queryByText('Rotated Page')).toBeNull()
     expect(screen.getByText('Pinned Page')).toBeVisible()
   })
-  it.each(['users', 'plugins'] as const)(
+  it.each(['users', 'plugins', 'repositories'] as const)(
     'falls back to the Account tab instead of an empty panel when a non-admin lands on %s',
     (adminTab) => {
       setup({
@@ -577,7 +581,7 @@ describe('SettingsPage', () => {
     pluginsState.loading = false
     pluginsState.storeLoading = false
     pluginsState.store = []
-    pluginsState.indexes = []
+    resetRepositoriesState()
     pluginsState.updates = []
     pluginsState.installations = [
       {
@@ -657,7 +661,7 @@ describe('SettingsPage', () => {
     pluginsState.loading = false
     pluginsState.loaded = true
     pluginsState.storeLoading = false
-    pluginsState.indexes = []
+    resetRepositoriesState()
     pluginsState.updates = []
     pluginsState.installations = []
     pluginsState.store = [
@@ -717,7 +721,7 @@ describe('SettingsPage', () => {
         id: '0190a000-0000-7000-8000-000000009955',
         name: 'Apple Glass',
         theme_name: 'Apple Glass',
-        index_id: null,
+        repository_id: null,
         theme_id: 'planrs-examples.apple-glass',
         summary: 'Liquid Glass',
         version: '1.0.0',
@@ -775,6 +779,43 @@ describe('SettingsPage', () => {
       resetThemesAdminState()
     }
   })
+  it('renders Repositories tab for admins and wires Manage repositories from Plugins and Appearance stores', async () => {
+    const user = userEvent.setup()
+    repositoriesState.loaded = true
+    repositoriesState.items = [
+      {
+        id: 'repo-1',
+        url: 'https://raw.githubusercontent.com/sonalys/planrs/main/repository/index.json',
+        name: 'planrs',
+        last_error: null,
+      },
+    ]
+    repositoriesState.statuses = {
+      'repo-1': {
+        id: 'repo-1',
+        url: 'https://raw.githubusercontent.com/sonalys/planrs/main/repository/index.json',
+        name: 'planrs',
+        description: 'Official planrs repository.',
+        last_error: null,
+        plugin_count: 2,
+        theme_count: 1,
+      },
+    }
+    try {
+      const { onSelectTab } = setup({
+        isAdmin: true,
+        settingsTab: 'repositories',
+      })
+      expect(
+        screen.getByRole('tab', { name: 'Repositories', selected: true }),
+      ).toBeVisible()
+      expect(screen.getByText('planrs')).toBeVisible()
+      await user.click(screen.getByRole('tab', { name: 'Plugins' }))
+      expect(onSelectTab).toHaveBeenCalledWith('plugins')
+    } finally {
+      resetRepositoriesState()
+    }
+  })
   it('renders Settings in ViewLayout with a single h1 and sequential h2 tab heading', () => {
     setup({ isAdmin: true, settingsTab: 'offline' })
     expect(
@@ -789,7 +830,7 @@ describe('SettingsPage', () => {
     pluginsState.off = false
     pluginsState.loading = false
     pluginsState.loaded = true
-    pluginsState.indexes = []
+    resetRepositoriesState()
     pluginsState.updates = []
     pluginsState.store = []
     pluginsState.installations = [
@@ -801,7 +842,7 @@ describe('SettingsPage', () => {
         summary: 'Monitors endpoint health.',
         version: '0.1.0',
         sha256: 'abc123',
-        index_id: null,
+        repository_id: null,
         enabled: true,
         disabled_reason: null,
         load_error: null,

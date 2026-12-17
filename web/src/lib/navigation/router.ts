@@ -12,6 +12,7 @@ export type SettingsTab =
   | 'users'
   | 'offline'
   | 'plugins'
+  | 'repositories'
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'account',
@@ -19,12 +20,13 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   'users',
   'offline',
   'plugins',
+  'repositories',
 ]
 
-export type AppearanceSubTab = 'themes' | 'customize' | 'store' | 'sources'
+export type AppearanceSubTab = 'themes' | 'customize' | 'store'
 
 interface ThemeInstallRoute {
-  indexId: string
+  repositoryId: string
   themeId: string
   version: string
 }
@@ -33,12 +35,11 @@ export type AppearanceRoute =
   | { tab: 'themes'; id?: string; update?: boolean }
   | { tab: 'customize' }
   | { tab: 'store'; install?: ThemeInstallRoute }
-  | { tab: 'sources' }
 
-export type PluginsSubTab = 'installed' | 'store' | 'sources'
+export type PluginsSubTab = 'installed' | 'store'
 
 interface PluginInstallRoute {
-  indexId: string
+  repositoryId: string
   pluginId: string
   version: string
 }
@@ -46,7 +47,6 @@ interface PluginInstallRoute {
 export type PluginsRoute =
   | { tab: 'installed'; id?: string; settings?: boolean; update?: boolean }
   | { tab: 'store'; install?: PluginInstallRoute }
-  | { tab: 'sources' }
 
 function isSettingsTab(value: string): value is SettingsTab {
   return (SETTINGS_TABS as readonly string[]).includes(value)
@@ -143,12 +143,7 @@ export function parseRoute(hash: string): AppRoute | null {
     if (normalized === 'appearance') {
       const sub = safeDecode(segments[1])
       if (segments.length === 2) {
-        if (
-          sub === 'themes' ||
-          sub === 'customize' ||
-          sub === 'store' ||
-          sub === 'sources'
-        ) {
+        if (sub === 'themes' || sub === 'customize' || sub === 'store') {
           return {
             folderKey: null,
             pageId: null,
@@ -164,19 +159,22 @@ export function parseRoute(hash: string): AppRoute | null {
         segments.length === 6 &&
         safeDecode(segments[2]) === 'install'
       ) {
-        const [, , , rawIndexId, rawThemeId, rawVersion] = segments
-        if (rawIndexId === '' || rawThemeId === '' || rawVersion === '')
+        const [, , , rawRepositoryId, rawThemeId, rawVersion] = segments
+        if (rawRepositoryId === '' || rawThemeId === '' || rawVersion === '')
           return null
-        const indexId = safeDecode(rawIndexId)
+        const repositoryId = safeDecode(rawRepositoryId)
         const themeId = safeDecode(rawThemeId)
         const version = safeDecode(rawVersion)
-        if (!indexId || !themeId || !version) return null
+        if (!repositoryId || !themeId || !version) return null
         return {
           folderKey: null,
           pageId: null,
           focus: null,
           settingsTab: 'appearance',
-          appearance: { tab: 'store', install: { indexId, themeId, version } },
+          appearance: {
+            tab: 'store',
+            install: { repositoryId, themeId, version },
+          },
         }
       }
       const fourth = segments.length === 4 ? safeDecode(segments[3]) : null
@@ -205,7 +203,7 @@ export function parseRoute(hash: string): AppRoute | null {
     if (normalized !== 'plugins') return null
     const sub = safeDecode(segments[1])
     if (segments.length === 2) {
-      if (sub === 'installed' || sub === 'store' || sub === 'sources') {
+      if (sub === 'installed' || sub === 'store') {
         return {
           folderKey: null,
           pageId: null,
@@ -221,19 +219,22 @@ export function parseRoute(hash: string): AppRoute | null {
       segments.length === 6 &&
       safeDecode(segments[2]) === 'install'
     ) {
-      const [, , , rawIndexId, rawPluginId, rawVersion] = segments
-      if (rawIndexId === '' || rawPluginId === '' || rawVersion === '')
+      const [, , , rawRepositoryId, rawPluginId, rawVersion] = segments
+      if (rawRepositoryId === '' || rawPluginId === '' || rawVersion === '')
         return null
-      const indexId = safeDecode(rawIndexId)
+      const repositoryId = safeDecode(rawRepositoryId)
       const pluginId = safeDecode(rawPluginId)
       const version = safeDecode(rawVersion)
-      if (!indexId || !pluginId || !version) return null
+      if (!repositoryId || !pluginId || !version) return null
       return {
         folderKey: null,
         pageId: null,
         focus: null,
         settingsTab: 'plugins',
-        plugins: { tab: 'store', install: { indexId, pluginId, version } },
+        plugins: {
+          tab: 'store',
+          install: { repositoryId, pluginId, version },
+        },
       }
     }
     const fourth = segments.length === 4 ? safeDecode(segments[3]) : null
@@ -389,8 +390,8 @@ export function settingsRouteHash(
       return appearance.update ? `${base}/update` : base
     }
     if (appearance.tab === 'store' && appearance.install) {
-      const { indexId, themeId, version } = appearance.install
-      return `#/settings/appearance/store/install/${encodeURIComponent(indexId)}/${encodeURIComponent(themeId)}/${encodeURIComponent(version)}`
+      const { repositoryId, themeId, version } = appearance.install
+      return `#/settings/appearance/store/install/${encodeURIComponent(repositoryId)}/${encodeURIComponent(themeId)}/${encodeURIComponent(version)}`
     }
     return `#/settings/appearance/${appearance.tab}`
   }
@@ -402,8 +403,8 @@ export function settingsRouteHash(
       return plugins.settings ? `${base}/settings` : base
     }
     if (plugins.tab === 'store' && plugins.install) {
-      const { indexId, pluginId, version } = plugins.install
-      return `#/settings/plugins/store/install/${encodeURIComponent(indexId)}/${encodeURIComponent(pluginId)}/${encodeURIComponent(version)}`
+      const { repositoryId, pluginId, version } = plugins.install
+      return `#/settings/plugins/store/install/${encodeURIComponent(repositoryId)}/${encodeURIComponent(pluginId)}/${encodeURIComponent(version)}`
     }
     return `#/settings/plugins/${plugins.tab}`
   }

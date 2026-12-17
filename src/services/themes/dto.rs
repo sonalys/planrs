@@ -9,16 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::ports::themes::{ThemeIndexRecord, ThemeInstallation, ThemeSelection};
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AddThemeIndexRequest {
-    pub url: String,
-}
+use crate::ports::themes::{ThemeInstallation, ThemeSelection};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectThemeRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub theme_id: String,
     pub version: String,
     #[serde(default)]
@@ -27,7 +22,7 @@ pub struct InspectThemeRequest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InstallThemeRequest {
     #[serde(default)]
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     #[serde(default)]
     pub theme_id: Option<String>,
     #[serde(default)]
@@ -60,13 +55,13 @@ pub struct UpdateThemeRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectThemeUpdateRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub version: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpgradeThemeRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub version: String,
     #[serde(default)]
     pub acknowledge_breaking: bool,
@@ -103,27 +98,6 @@ pub struct UpdateAppearanceRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ThemeIndexView {
-    pub id: Uuid,
-    pub url: String,
-    pub name: String,
-    pub added_at: DateTime<Utc>,
-    pub last_error: Option<String>,
-}
-
-impl From<ThemeIndexRecord> for ThemeIndexView {
-    fn from(record: ThemeIndexRecord) -> Self {
-        Self {
-            id: record.id,
-            url: record.url,
-            name: record.name,
-            added_at: record.added_at,
-            last_error: record.last_error,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct ThemeInstallationsView {
     pub installations: Vec<ThemeInstallationView>,
 }
@@ -133,7 +107,7 @@ pub struct ThemeInstallationView {
     pub id: Uuid,
     pub name: String,
     pub theme_name: String,
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     pub theme_id: String,
     pub summary: String,
     pub version: String,
@@ -165,7 +139,7 @@ impl From<ThemeInstallation> for ThemeInstallationView {
             id: inst.id,
             name: inst.name,
             theme_name: inst.manifest.name.clone(),
-            index_id: inst.index_id,
+            repository_id: inst.repository_id,
             theme_id: inst.theme_id,
             summary: inst.manifest.summary.clone(),
             version: inst.version,
@@ -189,12 +163,12 @@ impl From<ThemeInstallation> for ThemeInstallationView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ThemeStoreView {
-    pub indexes: Vec<ThemeStoreIndexView>,
+    pub repositories: Vec<ThemeStoreRepositoryView>,
     pub updates: Vec<AvailableThemeUpdateView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ThemeStoreIndexView {
+pub struct ThemeStoreRepositoryView {
     pub id: Uuid,
     pub url: String,
     pub name: String,
@@ -247,8 +221,8 @@ pub struct AvailableThemeUpdateView {
     pub theme_id: String,
     pub current_version: String,
     pub latest_version: String,
-    pub index_id: Uuid,
-    pub index_name: String,
+    pub repository_id: Uuid,
+    pub repository_name: String,
     pub major_bump: bool,
     pub schema_changed: bool,
     pub schema_unsupported: bool,

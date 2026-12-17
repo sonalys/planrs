@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
 use planrs::ports::error::RepositoryError;
+use planrs::ports::repositories::{
+    DEFAULT_REPOSITORY_ID, DEFAULT_REPOSITORY_NAME, DEFAULT_REPOSITORY_URL, StoreRepositoryRecord,
+    StoreRepositoryStore,
+};
 use planrs::ports::repository::{User, UserRepository};
 use planrs::ports::themes::{
     NewThemeInstallation, ThemeInstallationPatch, ThemeRepository, ThemeSelection,
@@ -44,25 +48,33 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         let user = User::new("theme-owner".to_owned(), "hash".to_owned());
         repo.create_user(&user).await.unwrap();
 
-        let idx = repo
-            .add_index(
-                Uuid::now_v7(),
-                "https://themes.test/index.json",
-                "Test Store",
-                Some(*user.id),
-            )
-            .await
-            .unwrap();
-        assert_eq!(repo.list_indexes().await.unwrap().len(), 1);
+        let preinstalled = repo.list_repositories().await.unwrap();
+        assert_eq!(preinstalled.len(), 1);
+        assert_eq!(preinstalled[0].id, DEFAULT_REPOSITORY_ID);
+        assert_eq!(preinstalled[0].url, DEFAULT_REPOSITORY_URL);
+        assert_eq!(preinstalled[0].name, DEFAULT_REPOSITORY_NAME);
+
+        let repo_record = StoreRepositoryRecord {
+            id: Uuid::now_v7(),
+            url: "https://themes.test/index.json".to_owned(),
+            name: "Test Store".to_owned(),
+            added_by: Some(*user.id),
+            added_at: chrono::Utc::now(),
+            last_error: None,
+        };
+        repo.add_repository(&repo_record).await.unwrap();
+        assert_eq!(repo.list_repositories().await.unwrap().len(), 2);
         let dup = repo
-            .add_index(
-                Uuid::now_v7(),
-                "https://themes.test/index.json",
-                "Duplicate",
-                Some(*user.id),
-            )
+            .add_repository(&StoreRepositoryRecord {
+                id: Uuid::now_v7(),
+                url: "https://themes.test/index.json".to_owned(),
+                name: "Duplicate".to_owned(),
+                added_by: Some(*user.id),
+                added_at: chrono::Utc::now(),
+                last_error: None,
+            })
             .await;
-        assert!(matches!(dup, Err(RepositoryError::ThemeIndexTaken)));
+        assert!(matches!(dup, Err(RepositoryError::RepositoryTaken)));
 
         let m1 = manifest("planrs-test.one", "One");
         let bytes1 = serde_json::to_vec(&m1).unwrap();
@@ -75,7 +87,7 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         let inst1 = repo
             .create_installation(NewThemeInstallation {
                 id: Uuid::now_v7(),
-                index_id: Some(idx.id),
+                repository_id: Some(repo_record.id),
                 theme_id: m1.id.clone(),
                 name: "One".to_owned(),
                 version: "1.0.0".to_owned(),
@@ -94,7 +106,7 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         let inst2 = repo
             .create_installation(NewThemeInstallation {
                 id: Uuid::now_v7(),
-                index_id: Some(idx.id),
+                repository_id: Some(repo_record.id),
                 theme_id: m2.id.clone(),
                 name: "Two".to_owned(),
                 version: "1.0.0".to_owned(),
@@ -174,7 +186,7 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         let upgraded = repo
             .upgrade_installation(UpgradeThemeInstallation {
                 id: inst2.id,
-                index_id: Some(idx.id),
+                repository_id: Some(repo_record.id),
                 version: "2.0.0".to_owned(),
                 artifact_sha256: sha2_v2.clone(),
                 artifact_bytes: bytes2_v2.clone(),
@@ -186,9 +198,16 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         assert_eq!(upgraded.version, "2.0.0");
         assert_eq!(upgraded.revision, updated.revision + 1);
         assert_eq!(repo.get_artifact(&sha2_v2).await.unwrap(), Some(bytes2_v2));
-        assert!(repo.delete_index(idx.id).await.unwrap());
-        let after_idx_del = repo.get_installation(inst1.id).await.unwrap().unwrap();
-        assert_eq!(after_idx_del.index_id, None);
+        assert!(repo.delete_repository(repo_record.id).await.unwrap());
+        let after_repo_del = repo.get_installation(inst1.id).await.unwrap().unwrap();
+        assert_eq!(after_repo_del.repository_id, None);
+        assert!(repo.delete_repository(DEFAULT_REPOSITORY_ID).await.unwrap());
+        assert!(repo.list_repositories().await.unwrap().is_empty());
+        database.repository.migrate().await.unwrap();
+        assert!(
+            repo.list_repositories().await.unwrap().is_empty(),
+            "removed default repository must stay deleted across migrations"
+        );
         let saved = repo
             .save_user_appearance(&UserAppearanceRecord {
                 user_id: *user.id,

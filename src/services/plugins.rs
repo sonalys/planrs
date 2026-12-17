@@ -12,11 +12,11 @@ pub use self::background::{
     PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig, TriggerDispatcher,
 };
 pub use self::dto::{
-    AddIndexRequest, AvailableUpdateView, BackgroundStatusView, CallContext, IndexView,
-    InspectRequest, InspectUpdateRequest, InspectUpdateView, InspectView, InstallRequest,
-    InstallationView, InstallationsView, LimitsRequest, LoadSummary, LogsRequest, PluginError,
-    Problem, StorageView, StoreIndexView, StoreInstalledView, StorePluginView, StoreVersionView,
-    StoreView, UpdateRequest, UpgradeRequest,
+    AvailableUpdateView, BackgroundStatusView, CallContext, InspectRequest, InspectUpdateRequest,
+    InspectUpdateView, InspectView, InstallRequest, InstallationView, InstallationsView,
+    LimitsRequest, LoadSummary, LogsRequest, PluginError, Problem, StorageView, StoreInstalledView,
+    StorePluginView, StoreRepositoryView, StoreVersionView, StoreView, UpdateRequest,
+    UpgradeRequest,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -40,6 +40,7 @@ use crate::ports::{
         DisabledReason, Installation, NewLogLine, PluginRepository, StorageChange, StoredLoadError,
     },
 };
+use crate::services::repositories::Repositories;
 pub const LOG_TARGET: &str = "planrs::plugin";
 pub const LOAD_CONCURRENCY: usize = 4;
 pub const MAX_LOG_PAGE: usize = 500;
@@ -58,9 +59,9 @@ impl From<RepositoryError> for LoadFailure {
 pub struct Plugins {
     runtime: Runtime,
     repository: Arc<dyn PluginRepository>,
+    repositories: Arc<Repositories>,
     transport: Arc<dyn Transport>,
     secret_key: Option<SecretKey>,
-    file_indexes: bool,
     publish_catalog: bool,
     catalog: RwLock<Arc<PluginCatalog>>,
     loaded: RwLock<HashMap<Uuid, Arc<Loaded>>>,
@@ -71,7 +72,7 @@ impl std::fmt::Debug for Plugins {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Plugins")
-            .field("file_indexes", &self.file_indexes)
+            .field("repositories", &self.repositories)
             .field("secret_key", &self.secret_key.is_some())
             .finish_non_exhaustive()
     }
@@ -80,16 +81,16 @@ impl std::fmt::Debug for Plugins {
 impl Plugins {
     pub fn new(
         repository: Arc<dyn PluginRepository>,
+        repositories: Arc<Repositories>,
         transport: Arc<dyn Transport>,
         secret_key: Option<SecretKey>,
-        file_indexes: bool,
     ) -> Result<Self, RuntimeError> {
         Ok(Self {
             runtime: Runtime::new()?,
             repository,
+            repositories,
             transport,
             secret_key,
-            file_indexes,
             publish_catalog: true,
             catalog: RwLock::default(),
             loaded: RwLock::new(HashMap::new()),

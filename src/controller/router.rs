@@ -47,6 +47,7 @@ pub struct Dependencies {
     pub oidc: Option<Arc<crate::services::oidc::OidcProvider>>,
     pub blob_store: Arc<dyn ports::blob_store::BlobStore>,
     pub link_previews: Option<Arc<dyn ports::link_preview::LinkPreviewFetcher>>,
+    pub repositories: Option<Arc<crate::services::repositories::Repositories>>,
     pub plugins: Option<Arc<crate::services::plugins::Plugins>>,
     pub themes: Option<Arc<crate::services::themes::Themes>>,
     pub pool_demand: Option<Arc<dyn ports::pool_demand::PoolDemand>>,

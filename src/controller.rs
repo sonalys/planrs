@@ -13,6 +13,7 @@ pub(crate) mod notifications;
 mod oidc;
 mod plugins;
 pub(crate) mod push;
+mod repositories;
 pub mod router;
 mod session;
 mod setup;

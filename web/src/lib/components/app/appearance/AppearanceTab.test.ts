@@ -11,9 +11,6 @@ vi.mock('@/lib/api/themes', async (importOriginal) => {
       getMyAppearance: vi.fn(),
       updateMyAppearance: vi.fn(),
       installations: vi.fn(),
-      indexes: vi.fn(),
-      addIndex: vi.fn(),
-      removeIndex: vi.fn(),
       store: vi.fn(),
       inspect: vi.fn(),
       install: vi.fn(),
@@ -36,6 +33,7 @@ import {
   resetThemeStateForSignOut,
   themeState,
 } from '@/lib/app/core/theme.svelte'
+import { resetRepositoriesState } from '@/lib/app/repositories/repositories.svelte'
 import { themesAdminState } from '@/lib/app/themes/themes.svelte'
 import type { CatalogTheme } from '@/lib/models/theme/schema'
 
@@ -108,8 +106,8 @@ let updateAppearanceSpy: ReturnType<typeof vi.spyOn>
 beforeEach(async () => {
   localStorage.clear()
   resetThemeStateForSignOut()
+  resetRepositoriesState()
   themesAdminState.installations = []
-  themesAdminState.indexes = []
   themesAdminState.store = null
   themesAdminState.updates = []
   themesAdminState.error = ''
@@ -177,31 +175,32 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       theme_options: { [SAMPLE_THEME.id]: { frost: 'subtle' } },
     })
   })
-  it('shows Store and Sources sub-tabs for administrators and adds a URL-only source', async () => {
+  it('shows Store sub-tab without Sources for administrators and links to Repositories settings', async () => {
     const user = userEvent.setup()
-    vi.mocked(themesApi.addIndex).mockResolvedValue({
-      id: 'idx-1',
-      url: 'https://themes.test/index.json',
-      name: 'Official Themes',
-      added_at: '2026-12-12T00:00:00Z',
-      last_error: null,
+    const onManageRepositories = vi.fn()
+    vi.mocked(themesApi.store).mockResolvedValue({
+      repositories: [],
+      updates: [],
     })
-    vi.mocked(themesApi.store).mockResolvedValue({ indexes: [], updates: [] })
 
-    render(AppearanceTab, { isAdmin: true, online: true })
+    render(AppearanceTab, {
+      isAdmin: true,
+      online: true,
+      onManageRepositories,
+    })
 
     expect(screen.getByRole('tab', { name: 'Store' })).toBeVisible()
-    expect(screen.getByRole('tab', { name: 'Sources' })).toBeVisible()
+    expect(screen.queryByRole('tab', { name: 'Sources' })).toBeNull()
 
-    await user.click(screen.getByRole('tab', { name: 'Sources' }))
-    const input = screen.getByLabelText('Theme store source URL')
-    await user.type(input, 'https://themes.test/index.json')
-    await user.click(screen.getByRole('button', { name: 'Add source' }))
-
-    expect(themesApi.addIndex).toHaveBeenCalledWith(
-      'https://themes.test/index.json',
-    )
-    expect(screen.getByText('Official Themes')).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Store' }))
+    expect(
+      screen.getByRole('heading', { name: 'No repositories configured' }),
+    ).toBeVisible()
+    const manageButtons = screen.getAllByRole('button', {
+      name: 'Manage repositories',
+    })
+    await user.click(manageButtons[0])
+    expect(onManageRepositories).toHaveBeenCalledTimes(1)
   })
   it('lets a member fork Default in Theme Studio, preview live, and save a personal custom theme', async () => {
     const user = userEvent.setup()
@@ -241,7 +240,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       props: {
         target: {
           kind: 'install',
-          indexId: 'idx-1',
+          repositoryId: 'repo-1',
           theme: {
             id: SAMPLE_THEME.theme_id,
             name: SAMPLE_THEME.name,
@@ -305,7 +304,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     vi.mocked(themesApi.upgrade).mockResolvedValue({
       ...SAMPLE_THEME,
       theme_name: SAMPLE_THEME.name,
-      index_id: 'idx-1',
+      repository_id: 'repo-1',
       sha256: 'cafebabe00002222',
       public_key: 'pub',
       public_key_fingerprint: 'aa:bb',
@@ -323,7 +322,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
           installation: {
             ...SAMPLE_THEME,
             theme_name: SAMPLE_THEME.name,
-            index_id: 'idx-1',
+            repository_id: 'repo-1',
             sha256: 'abc',
             public_key: 'pub',
             public_key_fingerprint: 'aa:bb',
@@ -337,8 +336,8 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
             theme_id: SAMPLE_THEME.theme_id,
             current_version: '1.0.0',
             latest_version: '2.0.0',
-            index_id: 'idx-1',
-            index_name: 'Official',
+            repository_id: 'repo-1',
+            repository_name: 'Official',
             major_bump: true,
             schema_changed: false,
             schema_unsupported: false,
@@ -362,7 +361,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(submitBtn).toBeEnabled()
     await user.click(submitBtn)
     expect(themesApi.upgrade).toHaveBeenCalledWith(SAMPLE_THEME.id, {
-      index_id: 'idx-1',
+      repository_id: 'repo-1',
       version: '2.0.0',
       acknowledge_breaking: true,
     })
@@ -373,7 +372,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     const baseInst = {
       ...SAMPLE_THEME,
       theme_name: SAMPLE_THEME.name,
-      index_id: 'idx-1',
+      repository_id: 'repo-1',
       sha256: 'abc1234567890',
       public_key: 'pub',
       public_key_fingerprint: 'aa:bb',

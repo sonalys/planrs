@@ -12,6 +12,10 @@ import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 import { loadMembers, membersState } from './members.svelte'
 import { loadOfflineStorage, offlineState } from '@/lib/app/core/offline.svelte'
 import { loadPluginsPage, pluginsState } from '@/lib/app/plugins/plugins.svelte'
+import {
+  loadRepositoriesPage,
+  repositoriesState,
+} from '@/lib/app/repositories/repositories.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import {
   clearThemePreview,
@@ -38,7 +42,7 @@ function normalizeAppearanceRoute(
 ): AppearanceRoute {
   const next: AppearanceRoute = route ?? { tab: 'themes' }
   if (!authState.isAdmin) {
-    if (next.tab === 'store' || next.tab === 'sources') {
+    if (next.tab === 'store') {
       return { tab: 'themes' }
     }
     if (next.tab === 'themes' && (next.id || next.update)) {
@@ -58,7 +62,8 @@ export function setSettingsTab(
     clearThemePreview()
   }
   settingsState.settingsTab =
-    (tab === 'users' || tab === 'plugins') && !authState.isAdmin
+    (tab === 'users' || tab === 'plugins' || tab === 'repositories') &&
+    !authState.isAdmin
       ? 'account'
       : tab
   offlineState.offlineStorageError = ''
@@ -67,6 +72,10 @@ export function setSettingsTab(
     void loadOfflineStorage()
   } else if (settingsState.settingsTab === 'users') {
     loadMembers()
+  } else if (settingsState.settingsTab === 'repositories') {
+    if (prevTab !== 'repositories' || !repositoriesState.loaded) {
+      void loadRepositoriesPage()
+    }
   } else if (settingsState.settingsTab === 'plugins') {
     settingsState.pluginsRoute = plugins ?? { tab: 'installed' }
     if (prevTab !== 'plugins' || !pluginsState.loaded) {
@@ -144,7 +153,8 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
     accessState.accessControl !== null &&
     !authState.isAdmin &&
     (settingsState.settingsTab === 'users' ||
-      settingsState.settingsTab === 'plugins')
+      settingsState.settingsTab === 'plugins' ||
+      settingsState.settingsTab === 'repositories')
       ? 'account'
       : settingsState.settingsTab
   if (effectiveTab === 'account') {
@@ -174,6 +184,15 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
       },
     ]
   }
+  if (effectiveTab === 'repositories') {
+    return [
+      {
+        id: 'settings:repositories',
+        label: 'Repositories',
+        onSelect: () => setSettingsTab('repositories'),
+      },
+    ]
+  }
   if (effectiveTab === 'appearance') {
     const crumbs: LifecycleBreadcrumb[] = [
       {
@@ -196,10 +215,10 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
         onSelect: () => setAppearanceRoute({ tab: 'store' }),
       })
       if (route.install) {
-        const storeIndex = themesAdminState.store?.find(
-          (entry) => entry.id === route.install?.indexId,
+        const storeRepo = themesAdminState.store?.find(
+          (entry) => entry.id === route.install?.repositoryId,
         )
-        const storeTheme = storeIndex?.themes.find(
+        const storeTheme = storeRepo?.themes.find(
           (entry) => entry.id === route.install?.themeId,
         )
         crumbs.push({
@@ -207,12 +226,6 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
           label: `Install ${storeTheme?.name ?? route.install.themeId}`,
         })
       }
-    } else if (route.tab === 'sources') {
-      crumbs.push({
-        id: 'settings:appearance:sources',
-        label: 'Sources',
-        onSelect: () => setAppearanceRoute({ tab: 'sources' }),
-      })
     } else if (route.id) {
       const themeId = route.id
       const match = themesAdminState.installations.find(
@@ -250,10 +263,10 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
       onSelect: () => setPluginsRoute({ tab: 'store' }),
     })
     if (route.install) {
-      const storeIndex = pluginsState.store?.find(
-        (entry) => entry.id === route.install?.indexId,
+      const storeRepo = pluginsState.store?.find(
+        (entry) => entry.id === route.install?.repositoryId,
       )
-      const storePlugin = storeIndex?.plugins.find(
+      const storePlugin = storeRepo?.plugins.find(
         (entry) => entry.id === route.install?.pluginId,
       )
       crumbs.push({
@@ -261,12 +274,6 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
         label: `Install ${storePlugin?.name ?? route.install.pluginId}`,
       })
     }
-  } else if (route.tab === 'sources') {
-    crumbs.push({
-      id: 'settings:plugins:sources',
-      label: 'Sources',
-      onSelect: () => setPluginsRoute({ tab: 'sources' }),
-    })
   } else if (route.id) {
     const installationId = route.id
     const match = pluginsState.installations.find(

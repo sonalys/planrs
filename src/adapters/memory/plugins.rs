@@ -15,14 +15,13 @@ use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     plugins::{
         BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, InstallationState,
-        LogQuery, NewLogLine, PluginIndexRecord, PluginRepository, SecretChange, StorageChange,
-        StoredLoadError, StoredLogLine, storage_bytes,
+        LogQuery, NewLogLine, PluginRepository, SecretChange, StorageChange, StoredLoadError,
+        StoredLogLine, storage_bytes,
     },
 };
 
 #[derive(Default)]
 struct Tables {
-    indexes: Vec<PluginIndexRecord>,
     artifacts: HashMap<String, Vec<u8>>,
     installations: Vec<Installation>,
     secrets: BTreeMap<(Uuid, String), Sealed>,
@@ -88,57 +87,6 @@ impl InMemoryPluginRepository {
 
 #[async_trait::async_trait]
 impl PluginRepository for InMemoryPluginRepository {
-    async fn list_indexes(&self) -> RepositoryResult<Vec<PluginIndexRecord>> {
-        Ok(self.tables.lock().unwrap().indexes.clone())
-    }
-
-    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<PluginIndexRecord>> {
-        Ok(self
-            .tables
-            .lock()
-            .unwrap()
-            .indexes
-            .iter()
-            .find(|index| index.id == id)
-            .cloned())
-    }
-
-    async fn add_index(&self, index: &PluginIndexRecord) -> RepositoryResult<()> {
-        let mut tables = self.tables.lock().unwrap();
-        if tables.indexes.iter().any(|kept| kept.url == index.url) {
-            return Err(RepositoryError::PluginIndexTaken);
-        }
-        tables.indexes.push(index.clone());
-        Ok(())
-    }
-
-    async fn set_index_status(
-        &self,
-        id: Uuid,
-        name: &str,
-        last_error: Option<&str>,
-    ) -> RepositoryResult<()> {
-        let mut tables = self.tables.lock().unwrap();
-        if let Some(index) = tables.indexes.iter_mut().find(|index| index.id == id) {
-            name.clone_into(&mut index.name);
-            index.last_error = last_error.map(str::to_owned);
-        }
-        Ok(())
-    }
-
-    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool> {
-        let mut tables = self.tables.lock().unwrap();
-        let before = tables.indexes.len();
-        tables.indexes.retain(|index| index.id != id);
-        let removed = tables.indexes.len() < before;
-        for installation in &mut tables.installations {
-            if installation.index_id == Some(id) {
-                installation.index_id = None;
-            }
-        }
-        Ok(removed)
-    }
-
     async fn put_artifact(&self, sha256: &str, bytes: &[u8]) -> RepositoryResult<()> {
         self.tables
             .lock()
@@ -272,7 +220,7 @@ impl PluginRepository for InMemoryPluginRepository {
         let Some(kept) = tables.installation_mut(installation.id) else {
             return Ok(None);
         };
-        kept.index_id = installation.index_id;
+        kept.repository_id = installation.repository_id;
         kept.version.clone_from(&installation.version);
         kept.sha256.clone_from(&installation.sha256);
         kept.manifest.clone_from(&installation.manifest);

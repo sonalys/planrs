@@ -11,8 +11,7 @@ use uuid::Uuid;
 use crate::ports::{
     error::RepositoryError,
     plugins::{
-        BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, PluginIndexRecord,
-        StoredLoadError,
+        BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, StoredLoadError,
     },
 };
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,12 +38,8 @@ pub enum PluginError {
     Storage(#[from] RepositoryError),
 }
 #[derive(Debug, Clone, Deserialize)]
-pub struct AddIndexRequest {
-    pub url: String,
-}
-#[derive(Debug, Clone, Deserialize)]
 pub struct InspectRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub plugin_id: String,
     pub version: String,
     #[serde(default)]
@@ -52,7 +47,7 @@ pub struct InspectRequest {
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectUpdateRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub version: String,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -92,7 +87,7 @@ fn enabled_by_default() -> bool {
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct InstallRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub plugin_id: String,
     pub version: String,
     #[serde(default)]
@@ -127,7 +122,7 @@ pub struct UpdateRequest {
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpgradeRequest {
-    pub index_id: Uuid,
+    pub repository_id: Uuid,
     pub version: String,
     #[serde(default)]
     pub settings: Option<Map<String, Value>>,
@@ -172,7 +167,7 @@ pub struct InstallationView {
     pub id: Uuid,
     pub name: String,
     pub plugin_name: String,
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     pub plugin_id: String,
     pub summary: String,
     pub version: String,
@@ -251,7 +246,7 @@ impl InstallationView {
             id: installation.id,
             name: installation.name,
             plugin_name: installation.manifest.plugin.name.clone(),
-            index_id: installation.index_id,
+            repository_id: installation.repository_id,
             plugin_id: installation.plugin_id,
             summary: installation.manifest.plugin.summary.clone(),
             version: installation.version,
@@ -293,26 +288,6 @@ pub struct InstallationsView {
     pub installations: Vec<InstallationView>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IndexView {
-    pub id: Uuid,
-    pub url: String,
-    pub name: String,
-    pub added_at: DateTime<Utc>,
-    pub last_error: Option<String>,
-}
-
-impl From<PluginIndexRecord> for IndexView {
-    fn from(record: PluginIndexRecord) -> Self {
-        Self {
-            id: record.id,
-            url: record.url,
-            name: record.name,
-            added_at: record.added_at,
-            last_error: record.last_error,
-        }
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreVersionView {
     pub version: String,
     pub sha256: String,
@@ -341,7 +316,7 @@ pub struct StorePluginView {
     pub installed: Vec<StoreInstalledView>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StoreIndexView {
+pub struct StoreRepositoryView {
     pub id: Uuid,
     pub url: String,
     pub name: String,
@@ -357,8 +332,8 @@ pub struct AvailableUpdateView {
     pub plugin_id: String,
     pub current_version: String,
     pub latest_version: String,
-    pub index_id: Uuid,
-    pub index_name: String,
+    pub repository_id: Uuid,
+    pub repository_name: String,
     pub major_bump: bool,
     pub host_changed: bool,
     pub host_unsupported: bool,
@@ -366,7 +341,7 @@ pub struct AvailableUpdateView {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreView {
-    pub indexes: Vec<StoreIndexView>,
+    pub repositories: Vec<StoreRepositoryView>,
     pub updates: Vec<AvailableUpdateView>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -231,6 +231,7 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
         version: 1,
         name: "Store".to_owned(),
         description: String::new(),
+        plugins: Vec::new(),
         themes: vec![good_theme.clone()],
     };
     assert!(ThemeIndex::from_json(&bad_hp.to_json()).is_err());
@@ -244,6 +245,7 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
         version: 1,
         name: "Store".to_owned(),
         description: String::new(),
+        plugins: Vec::new(),
         themes: vec![dup_ver_theme],
     };
     assert!(ThemeIndex::from_json(&dup_ver_idx.to_json()).is_err());
@@ -299,6 +301,7 @@ fn signs_verifies_indexes_and_detects_breaking_upgrades() {
         version: 1,
         name: "Test Store".to_owned(),
         description: String::new(),
+        plugins: Vec::new(),
         themes: vec![IndexTheme {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
@@ -379,24 +382,37 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
     );
 
     let expected_sha = sha256_hex(&artifact_bytes);
-    for rel in ["themes/index/index.json", "themes/published/index.json"] {
-        let index_bytes = std::fs::read(repo_root.join(rel)).unwrap();
-        let index = ThemeIndex::from_json(&index_bytes).unwrap();
-        let theme = index
-            .themes
-            .iter()
-            .find(|t| t.id == "planrs-examples.apple-glass")
-            .unwrap_or_else(|| panic!("{rel} missing planrs-examples.apple-glass"));
-        assert_eq!(theme.public_key, manifest.public_key);
-        let ver = theme
-            .versions
-            .iter()
-            .find(|v| v.version == manifest.version)
-            .unwrap();
-        assert_eq!(ver.sha256, expected_sha);
-        assert_eq!(ver.size, artifact_bytes.len() as u64);
-        verify_artifact(&artifact_bytes, &ver.signature, &theme.public_key).unwrap();
-    }
+    let rel = "repository/index.json";
+    let index_bytes = std::fs::read(repo_root.join(rel)).unwrap();
+    let index = ThemeIndex::from_json(&index_bytes).unwrap();
+    assert!(!index.plugins.is_empty());
+    let theme = index
+        .themes
+        .iter()
+        .find(|t| t.id == "planrs-examples.apple-glass")
+        .unwrap_or_else(|| panic!("{rel} missing planrs-examples.apple-glass"));
+    assert_eq!(theme.public_key, manifest.public_key);
+    let ver = theme
+        .versions
+        .iter()
+        .find(|v| v.version == manifest.version)
+        .unwrap();
+    assert_eq!(
+        ver.url,
+        "../themes/index/apple-glass-1.0.0.planrstheme.json"
+    );
+    assert_eq!(ver.sha256, expected_sha);
+    assert_eq!(ver.size, artifact_bytes.len() as u64);
+    verify_artifact(&artifact_bytes, &ver.signature, &theme.public_key).unwrap();
+    assert_eq!(
+        resolve_artifact_url(
+            "https://raw.githubusercontent.com/sonalys/planrs/main/repository/index.json",
+            &ver.url
+        )
+        .unwrap()
+        .as_str(),
+        "https://raw.githubusercontent.com/sonalys/planrs/main/themes/index/apple-glass-1.0.0.planrstheme.json"
+    );
     let all_map_tokens = [
         "--map-style",
         "--map-bg",

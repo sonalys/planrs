@@ -12,6 +12,7 @@
   import SettingsOfflineTab, {
     type OfflineStorageRow,
   } from "@/lib/components/app/settings/SettingsOfflineTab.svelte";
+  import SettingsRepositoriesTab from "@/lib/components/app/settings/SettingsRepositoriesTab.svelte";
   import type { OfflinePagePolicy } from "@/lib/storage/jsonCache";
   import type {
     AppearanceRoute,
@@ -166,7 +167,10 @@
 
   const uid = $props.id();
   const effectiveTab = $derived<SettingsTab>(
-    !isAdmin && (settingsTab === "users" || settingsTab === "plugins")
+    !isAdmin &&
+      (settingsTab === "users" ||
+        settingsTab === "plugins" ||
+        settingsTab === "repositories")
       ? "account"
       : settingsTab,
   );
@@ -180,7 +184,9 @@
           ? `${uid}-tab-offline`
           : effectiveTab === "plugins"
             ? `${uid}-tab-plugins`
-            : `${uid}-tab-users`,
+            : effectiveTab === "repositories"
+              ? `${uid}-tab-repositories`
+              : `${uid}-tab-users`,
   );
 
   const activeTabLabel = $derived(
@@ -192,7 +198,9 @@
           ? "Offline"
           : effectiveTab === "plugins"
             ? "Plugins"
-            : "Members",
+            : effectiveTab === "repositories"
+              ? "Repositories"
+              : "Members",
   );
 
   const tabItems = $derived.by<readonly TabItem<SettingsTab>[]>(() => {
@@ -205,6 +213,11 @@
       items.push(
         { value: "users", label: "Members", id: `${uid}-tab-users` },
         { value: "plugins", label: "Plugins", id: `${uid}-tab-plugins` },
+        {
+          value: "repositories",
+          label: "Repositories",
+          id: `${uid}-tab-repositories`,
+        },
       );
     }
     return items;
@@ -271,6 +284,9 @@
       online={networkOnline}
       {appearanceRoute}
       {onSelectAppearanceRoute}
+      onManageRepositories={isAdmin
+        ? () => onSelectTab("repositories")
+        : undefined}
     />
   {:else if effectiveTab === "offline"}
     <SettingsOfflineTab
@@ -293,7 +309,14 @@
       {onConfirmClearOfflinePages}
     />
   {:else if effectiveTab === "plugins" && isAdmin}
-    <PluginsTab online={networkOnline} {pluginsRoute} {onSelectPluginsRoute} />
+    <PluginsTab
+      online={networkOnline}
+      {pluginsRoute}
+      {onSelectPluginsRoute}
+      onManageRepositories={() => onSelectTab("repositories")}
+    />
+  {:else if effectiveTab === "repositories" && isAdmin}
+    <SettingsRepositoriesTab online={networkOnline} />
   {:else if isAdmin}
     <SettingsInvitationsTab
       {groupOptions}

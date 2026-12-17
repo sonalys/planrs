@@ -9,17 +9,28 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     pluginsApi: {
       ...actual.pluginsApi,
       installations: vi.fn(),
-      indexes: vi.fn(),
       update: vi.fn(),
       logs: vi.fn(),
       store: vi.fn(),
-      addIndex: vi.fn(),
-      removeIndex: vi.fn(),
       inspect: vi.fn(),
       install: vi.fn(),
       inspectUpdate: vi.fn(),
       upgrade: vi.fn(),
       restartBackground: vi.fn(),
+    },
+  }
+})
+vi.mock('@/lib/api/repositories', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/api/repositories')>()
+  return {
+    ...actual,
+    repositoriesApi: {
+      ...actual.repositoriesApi,
+      list: vi.fn(),
+      status: vi.fn(),
+      add: vi.fn(),
+      remove: vi.fn(),
     },
   }
 })
@@ -33,8 +44,15 @@ import {
   type StoreResponse,
   pluginsApi,
 } from '@/lib/api/plugins'
+import { repositoriesApi } from '@/lib/api/repositories'
 import { closeConfirm, runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { LOG_POLL_MS, pluginsState } from '@/lib/app/plugins/plugins.svelte'
+import {
+  addRepository,
+  removeRepository,
+  repositoriesState,
+  resetRepositoriesState,
+} from '@/lib/app/repositories/repositories.svelte'
 import PluginsTab from './PluginsTab.svelte'
 
 const SAMPLE_SVG_ICON =
@@ -101,9 +119,9 @@ describe('the Plugins tab', () => {
     pluginsState.storeLoading = false
     pluginsState.storeError = ''
     pluginsState.lastCheckedAt = null
-    pluginsState.indexes = []
     pluginsState.store = null
     pluginsState.updates = []
+    resetRepositoriesState()
     pluginsState.installations = [
       installation({
         id: 'a',
@@ -134,19 +152,25 @@ describe('the Plugins tab', () => {
       }),
     ]
     vi.mocked(pluginsApi.installations).mockReset()
-    vi.mocked(pluginsApi.indexes).mockReset()
     vi.mocked(pluginsApi.update).mockReset()
     vi.mocked(pluginsApi.logs).mockReset()
     vi.mocked(pluginsApi.logs).mockResolvedValue([])
     vi.mocked(pluginsApi.store).mockReset()
-    vi.mocked(pluginsApi.addIndex).mockReset()
-    vi.mocked(pluginsApi.removeIndex).mockReset()
     vi.mocked(pluginsApi.inspect).mockReset()
     vi.mocked(pluginsApi.install).mockReset()
     vi.mocked(pluginsApi.inspectUpdate).mockReset()
     vi.mocked(pluginsApi.upgrade).mockReset()
     vi.mocked(pluginsApi.restartBackground).mockReset()
-    vi.mocked(pluginsApi.store).mockResolvedValue({ indexes: [], updates: [] })
+    vi.mocked(repositoriesApi.list).mockReset()
+    vi.mocked(repositoriesApi.status).mockReset()
+    vi.mocked(repositoriesApi.add).mockReset()
+    vi.mocked(repositoriesApi.remove).mockReset()
+    vi.mocked(pluginsApi.store).mockResolvedValue({
+      repositories: [],
+      updates: [],
+    })
+    vi.mocked(repositoriesApi.list).mockResolvedValue([])
+    vi.mocked(repositoriesApi.status).mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -289,21 +313,21 @@ describe('the Plugins tab', () => {
     await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 3)
     expect(vi.mocked(pluginsApi.logs).mock.calls.length).toBe(calls)
   })
-  it('auto-loads indexes, surfaces updates clearly, filters installed and store apps, and replaces Install another with Manage/Review update', async () => {
+  it('auto-loads repositories, surfaces updates clearly, filters installed and store apps, and replaces Install another with Manage/Review update', async () => {
     const user = userEvent.setup()
-    pluginsState.indexes = [
+    repositoriesState.items = [
       {
         id: 'idx',
-        url: 'https://plugins.example.com/index.json',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         last_error: null,
       },
     ]
     vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [
+      repositories: [
         {
           id: 'idx',
-          url: 'https://plugins.example.com/index.json',
+          url: 'https://plugins.example.com/repository/index.json',
           name: 'Examples',
           error: null,
           plugins: [
@@ -341,8 +365,8 @@ describe('the Plugins tab', () => {
         },
         {
           id: 'bad',
-          url: 'https://bad.example.com/index.json',
-          error: 'the index cannot be read: 404',
+          url: 'https://bad.example.com/repository/index.json',
+          error: 'the repository cannot be read: 404',
           plugins: [],
         },
       ],
@@ -353,8 +377,8 @@ describe('the Plugins tab', () => {
           plugin_id: 'planrs-examples.weather',
           current_version: '0.1.0',
           latest_version: '2.0.0',
-          index_id: 'idx',
-          index_name: 'Examples',
+          repository_id: 'idx',
+          repository_name: 'Examples',
           major_bump: true,
           host_changed: false,
           host_unsupported: false,
@@ -363,6 +387,7 @@ describe('the Plugins tab', () => {
       ],
     })
     render(PluginsTab, {})
+    expect(screen.queryByRole('tab', { name: /Sources/ })).toBeNull()
     await waitFor(() => expect(pluginsApi.store).toHaveBeenCalledTimes(1))
     expect(
       await screen.findByText(/1 plugin update available/),
@@ -422,7 +447,7 @@ describe('the Plugins tab', () => {
     expect(versionSelect).toHaveValue('1.1.0')
     expect(versionSelect.closest('.select-control')).not.toBeNull()
     expect(
-      screen.getByText(/could not be read: the index cannot be read: 404/),
+      screen.getByText('the repository cannot be read: 404'),
     ).toBeInTheDocument()
     const storeStatusGroup = screen.getByRole('group', {
       name: 'Filter store plugins by install status',
@@ -461,21 +486,21 @@ describe('the Plugins tab', () => {
       await screen.findByRole('region', { name: "Lines of Weather's log" }),
     ).toBeInTheDocument()
   })
-  it('shows Latest chips without an all-up-to-date banner once store indexes are checked with zero updates', async () => {
+  it('shows Latest chips without an all-up-to-date banner once repositories are checked with zero updates', async () => {
     const user = userEvent.setup()
-    pluginsState.indexes = [
+    repositoriesState.items = [
       {
         id: 'idx',
-        url: 'https://plugins.example.com/index.json',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         last_error: null,
       },
     ]
     vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [
+      repositories: [
         {
           id: 'idx',
-          url: 'https://plugins.example.com/index.json',
+          url: 'https://plugins.example.com/repository/index.json',
           name: 'Examples',
           error: null,
           plugins: [],
@@ -504,37 +529,15 @@ describe('the Plugins tab', () => {
     expect(within(hero).queryByText('93e4:015a:ae89:02ad')).toBeNull()
     expect(within(hero).queryByText(/Revision/i)).toBeNull()
   })
-  it('adds a store index using only its URL and shows source read errors', async () => {
+  it('omits the Sources tab and invokes onManageRepositories from the toolbar button', async () => {
     const user = userEvent.setup()
-    pluginsState.indexes = [
-      {
-        id: 'idx',
-        url: 'https://plugins.example.com/index.json',
-        name: 'Examples',
-        added_at: '2026-12-04T10:00:00Z',
-        last_error: 'the index cannot be read: 500',
-      },
-    ]
-    vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce({
-      id: 'idx-new',
-      url: 'https://store.example.com/index.json',
-      name: 'Community Store',
-      last_error: null,
-    })
-
-    render(PluginsTab, {})
-    await user.click(screen.getByRole('tab', { name: /Sources/ }))
-    expect(screen.queryByLabelText(/Public key/i)).toBeNull()
-    const urlInput = screen.getByLabelText('Store index URL')
-    await user.type(urlInput, 'https://store.example.com/index.json')
-    await user.click(screen.getByRole('button', { name: 'Add index' }))
-
-    expect(pluginsApi.addIndex).toHaveBeenCalledWith(
-      'https://store.example.com/index.json',
+    const onManageRepositories = vi.fn()
+    render(PluginsTab, { onManageRepositories })
+    expect(screen.queryByRole('tab', { name: /Sources/ })).toBeNull()
+    await user.click(
+      screen.getByRole('button', { name: 'Manage repositories' }),
     )
-    expect(
-      screen.getByText('It could not be read: the index cannot be read: 500'),
-    ).toBeInTheDocument()
+    expect(onManageRepositories).toHaveBeenCalledTimes(1)
   })
   it('says when plugins are turned off on the server', () => {
     pluginsState.off = true
@@ -948,19 +951,19 @@ describe('the Plugins tab', () => {
   it('opens install and update review as full-page screens, navigates to detail on install, and canonicalizes unavailable targets', async () => {
     const user = userEvent.setup()
     pluginsState.loaded = true
-    pluginsState.indexes = [
+    repositoriesState.items = [
       {
         id: 'idx',
-        url: 'https://plugins.example.com/index.json',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         last_error: null,
       },
     ]
     const storeResponse = {
-      indexes: [
+      repositories: [
         {
           id: 'idx',
-          url: 'https://plugins.example.com/index.json',
+          url: 'https://plugins.example.com/repository/index.json',
           name: 'Examples',
           error: null,
           plugins: [
@@ -1072,7 +1075,7 @@ describe('the Plugins tab', () => {
       pluginsRoute: {
         tab: 'store',
         install: {
-          indexId: 'idx',
+          repositoryId: 'idx',
           pluginId: 'missing.plugin',
           version: '1.0.0',
         },
@@ -1117,7 +1120,7 @@ describe('the Plugins tab', () => {
     vi.mocked(pluginsApi.installations).mockRejectedValueOnce(
       new ApiError(502, 'Could not reach the server (HTTP 502).'),
     )
-    vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([])
+    vi.mocked(repositoriesApi.list).mockResolvedValueOnce([])
     vi.mocked(pluginsApi.store).mockRejectedValueOnce(
       new ApiError(502, 'Could not reach the server (HTTP 502).'),
     )
@@ -1137,34 +1140,20 @@ describe('the Plugins tab', () => {
       screen.getByRole('heading', { name: 'Plugin store needs a connection' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
-
-    await rerender({ online: false, pluginsRoute: { tab: 'sources' } })
-    expect(
-      screen.getByRole('heading', { name: 'Plugin sources need a connection' }),
-    ).toBeInTheDocument()
-    expect(screen.queryByText('No store indexes added yet.')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
-
-    await rerender({ online: true, pluginsRoute: { tab: 'sources' } })
-    expect(
-      await screen.findByRole('heading', {
-        name: 'Could not load plugin sources',
-      }),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
   })
-  it('omits Browse store while loading and when no store source is available, keeping direct Store navigation intact', async () => {
+  it('omits Browse store while loading and when no repository is available, keeping direct Store navigation intact', async () => {
     const user = userEvent.setup()
     pluginsState.installations = []
-    pluginsState.indexes = []
     pluginsState.store = null
     pluginsState.loaded = false
     pluginsState.loading = true
     const onSelectPluginsRoute = vi.fn()
+    const onManageRepositories = vi.fn()
 
     const { rerender } = render(PluginsTab, {
       pluginsRoute: { tab: 'installed' },
       onSelectPluginsRoute,
+      onManageRepositories,
     })
     const installedPanel = () =>
       screen.getByRole('tabpanel', { name: /^Installed/ })
@@ -1176,7 +1165,7 @@ describe('the Plugins tab', () => {
     ).toBeNull()
     expect(
       within(installedPanel()).queryByRole('button', {
-        name: /Add.*store source/i,
+        name: /Manage repositories/i,
       }),
     ).toBeNull()
     pluginsState.loading = false
@@ -1192,42 +1181,41 @@ describe('the Plugins tab', () => {
     pluginsState.loaded = true
     pluginsState.storeLoading = false
     pluginsState.store = []
-    const addSourceBtn = await within(installedPanel()).findByRole('button', {
-      name: 'Add store source',
+    const manageReposBtn = await within(installedPanel()).findByRole('button', {
+      name: 'Manage repositories',
     })
-    expect(addSourceBtn).not.toHaveClass('secondary')
+    expect(manageReposBtn).not.toHaveClass('secondary')
     expect(
       within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
     ).toBeNull()
     expect(
       within(installedPanel()).getByText(
-        'Add a store index URL in Sources to browse and install signed plugins.',
+        'Add a repository URL in Settings to browse and install signed plugins.',
       ),
     ).toBeInTheDocument()
 
-    await user.click(addSourceBtn)
-    expect(onSelectPluginsRoute).toHaveBeenCalledWith(
-      { tab: 'sources' },
-      undefined,
-    )
+    await user.click(manageReposBtn)
+    expect(onManageRepositories).toHaveBeenCalledTimes(1)
     await rerender({
       pluginsRoute: { tab: 'store' },
       onSelectPluginsRoute,
+      onManageRepositories,
     })
     const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
     expect(
       within(storePanel).getByRole('heading', {
-        name: 'No plugin store sources added',
+        name: 'No repositories configured',
       }),
     ).toBeInTheDocument()
-    expect(
-      within(storePanel).getByRole('button', { name: 'Add store source' }),
-    ).toBeInTheDocument()
+    const storeManageBtn = within(storePanel).getByRole('button', {
+      name: 'Manage repositories',
+    })
+    await user.click(storeManageBtn)
+    expect(onManageRepositories).toHaveBeenCalledTimes(2)
   })
-  it('shows Browse store once a store source is added and hides it again when the last source is removed', async () => {
+  it('shows Browse store once a repository is added and hides it again when the last repository is removed', async () => {
     const user = userEvent.setup()
     pluginsState.installations = []
-    pluginsState.indexes = []
     pluginsState.store = []
     pluginsState.loaded = true
     pluginsState.loading = false
@@ -1235,12 +1223,13 @@ describe('the Plugins tab', () => {
     const pendingStore: { resolve: (value: StoreResponse) => void } = {
       resolve: () => {},
     }
-    vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce({
-      id: 'idx-1',
-      url: 'https://plugins.example.com/index.json',
+    const repo = {
+      id: 'repo-1',
+      url: 'https://plugins.example.com/repository/index.json',
       name: 'Examples',
       last_error: null,
-    })
+    }
+    vi.mocked(repositoriesApi.add).mockResolvedValueOnce(repo)
     vi.mocked(pluginsApi.store).mockImplementationOnce(
       () =>
         new Promise<StoreResponse>((resolve) => {
@@ -1248,31 +1237,26 @@ describe('the Plugins tab', () => {
         }),
     )
 
-    render(PluginsTab, {})
+    render(PluginsTab, { onManageRepositories: vi.fn() })
     const installedPanel = () =>
       screen.getByRole('tabpanel', { name: /^Installed/ })
     expect(
       within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
     ).toBeNull()
-    await user.click(
-      await within(installedPanel()).findByRole('button', {
-        name: 'Add store source',
+    expect(
+      within(installedPanel()).getByRole('button', {
+        name: 'Manage repositories',
       }),
-    )
-    await user.type(
-      screen.getByLabelText('Store index URL'),
-      'https://plugins.example.com/index.json',
-    )
-    await user.click(screen.getByRole('button', { name: 'Add index' }))
-    await waitFor(() => expect(pluginsApi.addIndex).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('tab', { name: /Installed/ }))
+    ).toBeInTheDocument()
+
+    expect(await addRepository(repo.url)).toBeNull()
     const browseBtn = await within(installedPanel()).findByRole('button', {
       name: 'Browse store',
     })
     expect(browseBtn).not.toHaveClass('secondary')
     expect(
       within(installedPanel()).queryByRole('button', {
-        name: /Add.*store source/i,
+        name: 'Manage repositories',
       }),
     ).toBeNull()
     expect(
@@ -1283,18 +1267,18 @@ describe('the Plugins tab', () => {
     await user.click(browseBtn)
     const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
     expect(
-      within(storePanel).getByText('Loading plugin store indexes'),
+      within(storePanel).getByText('Loading plugin repositories'),
     ).toBeInTheDocument()
     expect(
       within(storePanel).queryByRole('heading', {
-        name: 'No plugin store sources added',
+        name: 'No repositories configured',
       }),
     ).toBeNull()
     pendingStore.resolve({
-      indexes: [
+      repositories: [
         {
-          id: 'idx-1',
-          url: 'https://plugins.example.com/index.json',
+          id: 'repo-1',
+          url: repo.url,
           name: 'Examples',
           error: null,
           plugins: [],
@@ -1303,33 +1287,26 @@ describe('the Plugins tab', () => {
       updates: [],
     })
     expect(
-      await within(storePanel).findByText('This index lists no plugins.'),
+      await within(storePanel).findByText('This repository lists no plugins.'),
     ).toBeInTheDocument()
-    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [],
-      updates: [],
-    })
-    await user.click(screen.getByRole('tab', { name: /Sources/ }))
-    await user.click(
-      screen.getByRole('button', { name: /Remove the index Examples/ }),
-    )
+
+    vi.mocked(repositoriesApi.remove).mockResolvedValueOnce(undefined)
+    removeRepository(repo)
     await runConfirm()
 
     await user.click(screen.getByRole('tab', { name: /Installed/ }))
     expect(
       await within(installedPanel()).findByRole('button', {
-        name: 'Add store source',
+        name: 'Manage repositories',
       }),
     ).toBeInTheDocument()
     expect(
       within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
     ).toBeNull()
   })
-  it('shows retry cards instead of empty-source or loading states when fetches fail', async () => {
+  it('shows retry cards instead of empty-repository or loading states when fetches fail', async () => {
     const user = userEvent.setup()
     pluginsState.installations = []
-    pluginsState.indexes = []
     pluginsState.store = null
     pluginsState.loaded = false
     pluginsState.loading = false
@@ -1354,9 +1331,9 @@ describe('the Plugins tab', () => {
     pluginsState.error = ''
     pluginsState.storeLoading = false
     pluginsState.store = []
-    vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce({
-      id: 'idx-err',
-      url: 'https://plugins.example.com/index.json',
+    vi.mocked(repositoriesApi.add).mockResolvedValueOnce({
+      id: 'repo-err',
+      url: 'https://plugins.example.com/repository/index.json',
       name: 'Examples',
       last_error: null,
     })
@@ -1364,19 +1341,9 @@ describe('the Plugins tab', () => {
       new ApiError(502, 'Could not reach the server (HTTP 502).'),
     )
 
-    await user.click(
-      await within(installedPanel()).findByRole('button', {
-        name: 'Add store source',
-      }),
-    )
-    await user.type(
-      screen.getByLabelText('Store index URL'),
-      'https://plugins.example.com/index.json',
-    )
-    await user.click(screen.getByRole('button', { name: 'Add index' }))
-    await waitFor(() => expect(pluginsApi.addIndex).toHaveBeenCalledTimes(1))
-
-    await user.click(screen.getByRole('tab', { name: /Installed/ }))
+    expect(
+      await addRepository('https://plugins.example.com/repository/index.json'),
+    ).toBeNull()
     const browseBtn = await within(installedPanel()).findByRole('button', {
       name: 'Browse store',
     })
@@ -1390,15 +1357,14 @@ describe('the Plugins tab', () => {
     ).toBeInTheDocument()
     expect(
       within(storePanel).queryByRole('heading', {
-        name: 'No plugin store sources added',
+        name: 'No repositories configured',
       }),
     ).toBeNull()
     expect(
       within(storePanel).getByRole('button', { name: 'Try again' }),
     ).toBeEnabled()
   })
-  it('hides Refresh and the store-checking strip while loading and whenever no store source is available', async () => {
-    pluginsState.indexes = []
+  it('hides Refresh and the store-checking strip while loading and whenever no repository is available', async () => {
     pluginsState.store = null
     pluginsState.loaded = false
     pluginsState.loading = true
@@ -1409,11 +1375,11 @@ describe('the Plugins tab', () => {
     })
     expect(
       screen.queryByRole('button', {
-        name: /Refresh|Checking indexes and updates/i,
+        name: /Refresh|Checking repositories and updates/i,
       }),
     ).toBeNull()
     expect(
-      screen.queryByText('Checking store indexes for plugin updates'),
+      screen.queryByText('Checking repositories for plugin updates'),
     ).toBeNull()
     pluginsState.loaded = true
     pluginsState.loading = false
@@ -1429,16 +1395,13 @@ describe('the Plugins tab', () => {
     await rerender({ pluginsRoute: { tab: 'store' } })
     expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
 
-    await rerender({ pluginsRoute: { tab: 'sources' } })
-    expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
     pluginsState.installations = []
     await rerender({ pluginsRoute: { tab: 'installed' } })
     expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
   })
-  it('shows Refresh once a store source exists, hides it after removing the last source, and restores focus', async () => {
+  it('shows Refresh once a repository exists and hides it again after removing the last repository', async () => {
     const user = userEvent.setup()
     pluginsState.installations = []
-    pluginsState.indexes = []
     pluginsState.store = []
     pluginsState.loaded = true
     pluginsState.loading = false
@@ -1446,25 +1409,13 @@ describe('the Plugins tab', () => {
     const pendingFirstStore: { resolve: (value: StoreResponse) => void } = {
       resolve: () => {},
     }
-    vi.mocked(pluginsApi.addIndex)
-      .mockResolvedValueOnce({
-        id: 'idx-1',
-        url: 'https://plugins.example.com/index.json',
-        name: 'Examples',
-        last_error: null,
-      })
-      .mockResolvedValueOnce({
-        id: 'idx-2',
-        url: 'https://extra.example.com/index.json',
-        name: 'Extra',
-        last_error: null,
-      })
-      .mockResolvedValueOnce({
-        id: 'idx-3',
-        url: 'https://third.example.com/index.json',
-        name: 'Third',
-        last_error: null,
-      })
+    const repo = {
+      id: 'repo-1',
+      url: 'https://plugins.example.com/repository/index.json',
+      name: 'Examples',
+      last_error: null,
+    }
+    vi.mocked(repositoriesApi.add).mockResolvedValueOnce(repo)
     vi.mocked(pluginsApi.store).mockImplementationOnce(
       () =>
         new Promise<StoreResponse>((resolve) => {
@@ -1474,18 +1425,15 @@ describe('the Plugins tab', () => {
 
     const { rerender } = render(PluginsTab, {})
     expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
-    await user.click(screen.getByRole('tab', { name: /Sources/ }))
-    const urlInput = screen.getByLabelText('Store index URL')
-    await user.type(urlInput, 'https://plugins.example.com/index.json')
-    await user.click(screen.getByRole('button', { name: 'Add index' }))
 
+    expect(await addRepository(repo.url)).toBeNull()
     const checkingBtn = await screen.findByRole('button', {
-      name: 'Checking indexes and updates',
+      name: 'Checking repositories and updates',
     })
     expect(checkingBtn).toHaveAttribute('aria-disabled', 'true')
     expect(checkingBtn).toHaveAttribute('aria-busy', 'true')
     expect(
-      screen.getByText('Checking store indexes for plugin updates'),
+      screen.getByText('Checking repositories for plugin updates'),
     ).toBeInTheDocument()
     const storeCallsWhileBusy = vi.mocked(pluginsApi.store).mock.calls.length
     checkingBtn.focus()
@@ -1498,10 +1446,10 @@ describe('the Plugins tab', () => {
     )
 
     pendingFirstStore.resolve({
-      indexes: [
+      repositories: [
         {
-          id: 'idx-1',
-          url: 'https://plugins.example.com/index.json',
+          id: 'repo-1',
+          url: repo.url,
           name: 'Examples',
           error: null,
           plugins: [],
@@ -1526,14 +1474,7 @@ describe('the Plugins tab', () => {
       secret_key: false,
       installations: [],
     })
-    vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([
-      {
-        id: 'idx-1',
-        url: 'https://plugins.example.com/index.json',
-        name: 'Examples',
-        last_error: null,
-      },
-    ])
+    vi.mocked(repositoriesApi.list).mockResolvedValueOnce([repo])
     vi.mocked(pluginsApi.store).mockImplementationOnce(
       () =>
         new Promise<StoreResponse>((resolve) => {
@@ -1545,9 +1486,9 @@ describe('the Plugins tab', () => {
     await waitFor(() =>
       expect(pluginsApi.installations).toHaveBeenCalledTimes(1),
     )
-    expect(pluginsApi.indexes).toHaveBeenCalledTimes(1)
+    expect(repositoriesApi.list).toHaveBeenCalledTimes(1)
     const inFlightRefreshBtn = screen.getByRole('button', {
-      name: 'Checking indexes and updates',
+      name: 'Checking repositories and updates',
     })
     expect(inFlightRefreshBtn).toHaveFocus()
     expect(inFlightRefreshBtn).toHaveAttribute('aria-disabled', 'true')
@@ -1555,10 +1496,10 @@ describe('the Plugins tab', () => {
     await user.keyboard('{Enter} ')
     expect(pluginsApi.installations).toHaveBeenCalledTimes(1)
     pendingRefreshStore.resolve({
-      indexes: [
+      repositories: [
         {
-          id: 'idx-1',
-          url: 'https://plugins.example.com/index.json',
+          id: 'repo-1',
+          url: repo.url,
           name: 'Examples',
           error: null,
           plugins: [],
@@ -1568,153 +1509,41 @@ describe('the Plugins tab', () => {
     })
     await screen.findByRole('button', { name: 'Refresh' })
     expect(refreshBtn).toHaveFocus()
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [
-        {
-          id: 'idx-1',
-          url: 'https://plugins.example.com/index.json',
-          name: 'Examples',
-          error: null,
-          plugins: [],
-        },
-        {
-          id: 'idx-2',
-          url: 'https://extra.example.com/index.json',
-          name: 'Extra',
-          error: null,
-          plugins: [],
-        },
-      ],
-      updates: [],
-    })
-    await user.type(urlInput, 'https://extra.example.com/index.json')
-    await user.click(screen.getByRole('button', { name: 'Add index' }))
-    expect(
-      await screen.findByRole('button', { name: /Remove the index Extra/ }),
-    ).toBeInTheDocument()
 
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [
-        {
-          id: 'idx-1',
-          url: 'https://plugins.example.com/index.json',
-          name: 'Examples',
-          error: null,
-          plugins: [],
-        },
-        {
-          id: 'idx-2',
-          url: 'https://extra.example.com/index.json',
-          name: 'Extra',
-          error: null,
-          plugins: [],
-        },
-        {
-          id: 'idx-3',
-          url: 'https://third.example.com/index.json',
-          name: 'Third',
-          error: null,
-          plugins: [],
-        },
-      ],
-      updates: [],
-    })
-    await user.type(urlInput, 'https://third.example.com/index.json')
-    await user.click(screen.getByRole('button', { name: 'Add index' }))
-    expect(
-      await screen.findByRole('button', { name: /Remove the index Third/ }),
-    ).toBeInTheDocument()
-    await user.click(
-      screen.getByRole('button', { name: /Remove the index Examples/ }),
-    )
+    removeRepository(repo)
     closeConfirm()
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
-    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [
-        {
-          id: 'idx-1',
-          url: 'https://plugins.example.com/index.json',
-          name: 'Examples',
-          error: null,
-          plugins: [],
-        },
-        {
-          id: 'idx-2',
-          url: 'https://extra.example.com/index.json',
-          name: 'Extra',
-          error: null,
-          plugins: [],
-        },
-      ],
-      updates: [],
-    })
-    await user.click(
-      screen.getByRole('button', { name: /Remove the index Third/ }),
-    )
-    await runConfirm()
-    const extraRemoveBtn = screen.getByRole('button', {
-      name: /Remove the index Extra/,
-    })
-    await waitFor(() => expect(extraRemoveBtn).toHaveFocus())
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
-    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [
-        {
-          id: 'idx-2',
-          url: 'https://extra.example.com/index.json',
-          name: 'Extra',
-          error: null,
-          plugins: [],
-        },
-      ],
-      updates: [],
-    })
-    await user.click(
-      screen.getByRole('button', { name: /Remove the index Examples/ }),
-    )
-    await runConfirm()
-    const remainingRemoveBtn = screen.getByRole('button', {
-      name: /Remove the index Extra/,
-    })
-    await waitFor(() => expect(remainingRemoveBtn).toHaveFocus())
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
-    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [],
-      updates: [],
-    })
-    await user.click(remainingRemoveBtn)
+
+    vi.mocked(repositoriesApi.remove).mockResolvedValueOnce(undefined)
+    removeRepository(repo)
     await runConfirm()
 
     await waitFor(() => {
       expect(
         screen.queryByRole('button', {
-          name: /Refresh|Checking indexes and updates/i,
+          name: /Refresh|Checking repositories and updates/i,
         }),
       ).toBeNull()
     })
     expect(
-      screen.queryByText('Checking store indexes for plugin updates'),
+      screen.queryByText('Checking repositories for plugin updates'),
     ).toBeNull()
-    await waitFor(() => expect(urlInput).toHaveFocus())
   })
   it('moves focus to the active tab or Plugins heading when a focused Refresh button disappears', async () => {
     const user = userEvent.setup()
     pluginsState.loaded = true
-    pluginsState.indexes = [
+    repositoriesState.items = [
       {
-        id: 'idx-1',
-        url: 'https://plugins.example.com/index.json',
+        id: 'repo-1',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         last_error: null,
       },
     ]
     pluginsState.store = [
       {
-        id: 'idx-1',
-        url: 'https://plugins.example.com/index.json',
+        id: 'repo-1',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         error: null,
         plugins: [],
@@ -1732,9 +1561,9 @@ describe('the Plugins tab', () => {
       secret_key: false,
       installations: pluginsState.installations,
     })
-    vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([])
+    vi.mocked(repositoriesApi.list).mockResolvedValueOnce([])
     vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-      indexes: [],
+      repositories: [],
       updates: [],
     })
 
@@ -1743,18 +1572,18 @@ describe('the Plugins tab', () => {
       expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
     })
     expect(screen.getByRole('tab', { name: /^Installed/ })).toHaveFocus()
-    pluginsState.indexes = [
+    repositoriesState.items = [
       {
-        id: 'idx-1',
-        url: 'https://plugins.example.com/index.json',
+        id: 'repo-1',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         last_error: null,
       },
     ]
     pluginsState.store = [
       {
-        id: 'idx-1',
-        url: 'https://plugins.example.com/index.json',
+        id: 'repo-1',
+        url: 'https://plugins.example.com/repository/index.json',
         name: 'Examples',
         error: null,
         plugins: [],
@@ -1767,7 +1596,7 @@ describe('the Plugins tab', () => {
     detailRefreshBtn.focus()
     expect(detailRefreshBtn).toHaveFocus()
 
-    pluginsState.indexes = []
+    repositoriesState.items = []
     pluginsState.store = []
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()

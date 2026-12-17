@@ -25,13 +25,18 @@ use crate::{
     adapters::memory::{
         InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
         InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
-        InMemoryUserRepository, themes::InMemoryThemeRepository,
+        InMemoryUserRepository, plugins::InMemoryPluginRepository,
+        repositories::InMemoryStoreRepositoryStore, themes::InMemoryThemeRepository,
     },
     ports::{
         repository::{SessionRepository, User, UserRepository},
         themes::{ThemeRepository, ThemeSelection, UserAppearanceRecord},
     },
-    services::{plugins::tests::FakeTransport, themes::Themes},
+    services::{
+        plugins::{Plugins, tests::FakeTransport},
+        repositories::Repositories,
+        themes::Themes,
+    },
 };
 
 const STORE_INDEX_URL: &str = "https://themes.test/index.json";
@@ -152,6 +157,7 @@ fn signed_index_bytes(
         version: INDEX_VERSION,
         name: "Test Theme Store".to_owned(),
         description: "Signed test themes".to_owned(),
+        plugins: Vec::new(),
         themes: vec![IndexTheme {
             id: "planrs-test.frost".to_owned(),
             name: "Frost".to_owned(),
@@ -183,7 +189,11 @@ struct Workspace {
 }
 
 impl Workspace {
-    async fn new(file_indexes: bool) -> Self {
+    async fn new(file_repositories: bool) -> Self {
+        Self::with_plugins(file_repositories, false).await
+    }
+
+    async fn with_plugins(file_repositories: bool, plugins_on: bool) -> Self {
         let (signing_key, public_key) = generate_keypair();
         let v1_manifest = sample_manifest("1.0.0", Some(&public_key), true);
         let v1_bytes = serde_json::to_vec(&v1_manifest).unwrap();
@@ -198,12 +208,30 @@ impl Workspace {
             ),
         );
 
-        let themes_repo = Arc::new(InMemoryThemeRepository::new());
-        let themes = Arc::new(Themes::new(
-            themes_repo.clone(),
+        let repositories = Arc::new(Repositories::new(
+            Arc::new(InMemoryStoreRepositoryStore::new()),
             transport.clone(),
-            file_indexes,
+            file_repositories,
         ));
+        let themes_repo = Arc::new(InMemoryThemeRepository::new());
+        let themes = Arc::new(Themes::new(themes_repo.clone(), repositories.clone()));
+        let plugins = plugins_on.then(|| {
+            Arc::new(
+                Plugins::new(
+                    Arc::new(InMemoryPluginRepository::new()),
+                    repositories.clone(),
+                    transport.clone(),
+                    Some(
+                        planrs_plugins::SecretKey::parse(
+                            &planrs_plugins::SecretKey::generate_base64(),
+                        )
+                        .unwrap(),
+                    ),
+                )
+                .unwrap()
+                .publishing_catalog(false),
+            )
+        });
 
         let users = Arc::new(InMemoryUserRepository::new());
         let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -222,7 +250,8 @@ impl Workspace {
             oidc: None,
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
-            plugins: None,
+            repositories: Some(repositories),
+            plugins,
             themes: Some(themes),
             pool_demand: None,
         }));
@@ -309,18 +338,32 @@ impl Workspace {
                 StatusCode::CREATED,
                 Kind::JsonString,
             ),
-            (Method::GET, "/api/admin/themes/indexes") => (
-                "query { adminThemeIndexes }".to_string(),
+            (Method::GET, "/api/admin/repositories") => (
+                "query { adminRepositories }".to_string(),
                 json!({}),
-                "adminThemeIndexes",
+                "adminRepositories",
                 StatusCode::OK,
                 Kind::JsonString,
             ),
-            (Method::POST, "/api/admin/themes/indexes") => (
-                "mutation($url: String!) { addThemeIndex(url: $url) }".to_string(),
+            (Method::GET, "/api/admin/repositories/status") => (
+                "query { adminRepositoriesStatus }".to_string(),
+                json!({}),
+                "adminRepositoriesStatus",
+                StatusCode::OK,
+                Kind::JsonString,
+            ),
+            (Method::POST, "/api/admin/repositories") => (
+                "mutation($url: String!) { addRepository(url: $url) }".to_string(),
                 json!({ "url": body_val["url"].as_str().unwrap_or("") }),
-                "addThemeIndex",
+                "addRepository",
                 StatusCode::CREATED,
+                Kind::JsonString,
+            ),
+            (Method::GET, "/api/admin/plugins/store") => (
+                "query { adminPluginStore }".to_string(),
+                json!({}),
+                "adminPluginStore",
+                StatusCode::OK,
                 Kind::JsonString,
             ),
             (Method::GET, "/api/admin/themes/store") => (
@@ -337,12 +380,12 @@ impl Workspace {
                 StatusCode::OK,
                 Kind::JsonString,
             ),
-            (Method::DELETE, p) if p.starts_with("/api/admin/themes/indexes/") => {
-                let id = p.trim_start_matches("/api/admin/themes/indexes/");
+            (Method::DELETE, p) if p.starts_with("/api/admin/repositories/") => {
+                let id = p.trim_start_matches("/api/admin/repositories/");
                 (
-                    "mutation($id: String!) { removeThemeIndex(id: $id) }".to_string(),
+                    "mutation($id: String!) { removeRepository(id: $id) }".to_string(),
                     json!({ "id": id }),
-                    "removeThemeIndex",
+                    "removeRepository",
                     StatusCode::NO_CONTENT,
                     Kind::NoContent,
                 )
@@ -508,11 +551,11 @@ impl Workspace {
         self.send(method, uri, Some(&self.member), body).await
     }
 
-    async fn add_store_index(&self) -> String {
+    async fn add_store_repository(&self) -> String {
         let res = self
             .admin(
                 Method::POST,
-                "/api/admin/themes/indexes",
+                "/api/admin/repositories",
                 Some(json!({ "url": STORE_INDEX_URL })),
             )
             .await;
@@ -521,14 +564,15 @@ impl Workspace {
     }
 }
 #[tokio::test]
-async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
+async fn admin_theme_routes_enforce_admin_role_and_gate_file_repositories() {
     let ws = Workspace::new(false).await;
     let fake_id = Uuid::now_v7();
     for (method, uri) in [
         (Method::GET, "/api/admin/themes".to_owned()),
         (Method::POST, "/api/admin/themes".to_owned()),
-        (Method::GET, "/api/admin/themes/indexes".to_owned()),
-        (Method::POST, "/api/admin/themes/indexes".to_owned()),
+        (Method::GET, "/api/admin/repositories".to_owned()),
+        (Method::GET, "/api/admin/repositories/status".to_owned()),
+        (Method::POST, "/api/admin/repositories".to_owned()),
         (Method::GET, "/api/admin/themes/store".to_owned()),
         (Method::POST, "/api/admin/themes/inspect".to_owned()),
         (Method::PATCH, format!("/api/admin/themes/{fake_id}")),
@@ -544,7 +588,7 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     for (method, uri) in [
         (Method::PATCH, "/api/admin/themes/not-a-uuid"),
         (Method::DELETE, "/api/admin/themes/not-a-uuid"),
-        (Method::DELETE, "/api/admin/themes/indexes/not-a-uuid"),
+        (Method::DELETE, "/api/admin/repositories/not-a-uuid"),
         (Method::POST, "/api/admin/themes/not-a-uuid/inspect-update"),
         (Method::POST, "/api/admin/themes/not-a-uuid/upgrade"),
     ] {
@@ -562,7 +606,7 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     let plain_http = ws
         .admin(
             Method::POST,
-            "/api/admin/themes/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": "http://themes.test/index.json" })),
         )
         .await;
@@ -585,7 +629,7 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     let rejected = ws
         .admin(
             Method::POST,
-            "/api/admin/themes/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": file_url })),
         )
         .await;
@@ -606,7 +650,7 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     let added = ws_file
         .admin(
             Method::POST,
-            "/api/admin/themes/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": file_url })),
         )
         .await;
@@ -614,13 +658,83 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     assert_eq!(added.status, StatusCode::CREATED, "{}", added.text);
 }
 #[tokio::test]
-async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_to_end() {
+async fn unified_repository_serves_both_plugins_and_themes_and_removal_clears_both_stores() {
+    let ws = Workspace::with_plugins(true, true).await;
+    let url = format!(
+        "file://{}/repository/index.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let added = ws
+        .admin(
+            Method::POST,
+            "/api/admin/repositories",
+            Some(json!({ "url": url })),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.text);
+    let repo_id = added.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(added.json()["name"], "planrs");
+
+    let status = ws
+        .admin(Method::GET, "/api/admin/repositories/status", None)
+        .await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.text);
+    assert_eq!(status.json().as_array().unwrap().len(), 1);
+    assert!(status.json()[0]["plugin_count"].as_u64().unwrap() >= 2);
+    assert!(status.json()[0]["theme_count"].as_u64().unwrap() >= 1);
+
+    let plugin_store = ws
+        .admin(Method::GET, "/api/admin/plugins/store", None)
+        .await;
+    assert_eq!(plugin_store.status, StatusCode::OK, "{}", plugin_store.text);
+    assert_eq!(
+        plugin_store.json()["repositories"][0]["id"],
+        repo_id.as_str()
+    );
+    assert!(
+        !plugin_store.json()["repositories"][0]["plugins"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let theme_store = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
+    assert_eq!(theme_store.status, StatusCode::OK, "{}", theme_store.text);
+    assert_eq!(
+        theme_store.json()["repositories"][0]["id"],
+        repo_id.as_str()
+    );
+    assert!(
+        !theme_store.json()["repositories"][0]["themes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let removed = ws
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/repositories/{repo_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+
+    let plugin_store_after = ws
+        .admin(Method::GET, "/api/admin/plugins/store", None)
+        .await;
+    assert_eq!(plugin_store_after.json()["repositories"], json!([]));
+    let theme_store_after = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
+    assert_eq!(theme_store_after.json()["repositories"], json!([]));
+}
+#[tokio::test]
+async fn store_inspect_install_signature_pin_default_and_repository_removal_work_end_to_end() {
     let ws = Workspace::new(false).await;
-    let index_id = ws.add_store_index().await;
+    let repository_id = ws.add_store_repository().await;
     let dup = ws
         .admin(
             Method::POST,
-            "/api/admin/themes/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": STORE_INDEX_URL })),
         )
         .await;
@@ -628,7 +742,7 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     let store = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
     assert_eq!(store.status, StatusCode::OK, "{}", store.text);
     assert_eq!(
-        store.json()["indexes"][0]["themes"][0]["id"],
+        store.json()["repositories"][0]["themes"][0]["id"],
         "planrs-test.frost"
     );
     let (_, other_pub) = generate_keypair();
@@ -637,7 +751,7 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
             Method::POST,
             "/api/admin/themes/inspect",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "theme_id": "planrs-test.frost",
                 "version": "1.0.0",
                 "expected_public_key": other_pub,
@@ -657,7 +771,7 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
             Method::POST,
             "/api/admin/themes/inspect",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "theme_id": "planrs-test.frost",
                 "version": "1.0.0",
             })),
@@ -677,7 +791,7 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
             Method::POST,
             "/api/admin/themes/inspect",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "theme_id": "planrs-test.frost",
                 "version": "1.0.0",
                 "expected_public_key": ws.public_key,
@@ -692,7 +806,7 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
             Method::POST,
             "/api/admin/themes",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "theme_id": "planrs-test.frost",
                 "version": "1.0.0",
                 "name": "Frost Glass",
@@ -735,14 +849,14 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.text);
     assert_eq!(disabled.json()["enabled"], false);
     assert_eq!(disabled.json()["is_workspace_default"], false);
-    let del_index = ws
+    let del_repo = ws
         .admin(
             Method::DELETE,
-            &format!("/api/admin/themes/indexes/{index_id}"),
+            &format!("/api/admin/repositories/{repository_id}"),
             None,
         )
         .await;
-    assert_eq!(del_index.status, StatusCode::NO_CONTENT);
+    assert_eq!(del_repo.status, StatusCode::NO_CONTENT);
     let listed_after = ws.admin(Method::GET, "/api/admin/themes", None).await;
     assert_eq!(
         listed_after.json()["installations"]
@@ -755,13 +869,13 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
 #[tokio::test]
 async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
     let ws = Workspace::new(false).await;
-    let index_id = ws.add_store_index().await;
+    let repository_id = ws.add_store_repository().await;
     let installed = ws
         .admin(
             Method::POST,
             "/api/admin/themes",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "theme_id": "planrs-test.frost",
                 "version": "1.0.0",
             })),
@@ -792,7 +906,7 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .admin(
             Method::POST,
             &format!("/api/admin/themes/{inst_id}/upgrade"),
-            Some(json!({ "index_id": index_id, "version": "1.1.0" })),
+            Some(json!({ "repository_id": repository_id, "version": "1.1.0" })),
         )
         .await;
     assert_eq!(ok_1_1.status, StatusCode::OK, "{}", ok_1_1.text);
@@ -801,7 +915,7 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .admin(
             Method::POST,
             &format!("/api/admin/themes/{inst_id}/inspect-update"),
-            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+            Some(json!({ "repository_id": repository_id, "version": "2.0.0" })),
         )
         .await;
     assert_eq!(inspect_v2.status, StatusCode::OK, "{}", inspect_v2.text);
@@ -810,7 +924,7 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .admin(
             Method::POST,
             &format!("/api/admin/themes/{inst_id}/upgrade"),
-            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+            Some(json!({ "repository_id": repository_id, "version": "2.0.0" })),
         )
         .await;
     assert_eq!(refused_v2.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -819,7 +933,7 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
             Method::POST,
             &format!("/api/admin/themes/{inst_id}/upgrade"),
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "version": "2.0.0",
                 "acknowledge_breaking": true,
             })),
@@ -840,7 +954,7 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
             Method::POST,
             &format!("/api/admin/themes/{inst_id}/upgrade"),
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "version": "2.1.0",
                 "acknowledge_breaking": true,
             })),

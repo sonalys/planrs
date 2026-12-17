@@ -8,14 +8,19 @@ import {
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
 import { refreshThemeCatalog } from '@/lib/app/core/theme.svelte'
+import {
+  loadRepositories,
+  onRepositoriesChanged,
+  repositoriesState,
+  syncRepositoriesStatus,
+} from '@/lib/app/repositories/repositories.svelte'
 import type {
   AvailableThemeUpdate,
-  ThemeIndex,
   ThemeInspection,
   ThemeInstallation,
   ThemeManifest,
   ThemeProblem,
-  ThemeStoreIndex,
+  ThemeStoreRepository,
   ThemeUpdateInspection,
 } from '@/lib/models/theme/schema'
 
@@ -46,8 +51,7 @@ class ThemesAdminState {
   error = $state('')
   notice = $state('')
   installations = $state<ThemeInstallation[]>([])
-  indexes = $state<ThemeIndex[]>([])
-  store = $state<ThemeStoreIndex[] | null>(null)
+  store = $state<ThemeStoreRepository[] | null>(null)
   updates = $state<AvailableThemeUpdate[]>([])
   storeLoading = $state(false)
   storeError = $state('')
@@ -58,6 +62,34 @@ class ThemesAdminState {
 export const themesAdminState = new ThemesAdminState()
 
 let storeGeneration = 0
+
+onRepositoriesChanged((event) => {
+  storeGeneration += 1
+  if (event.kind === 'added') {
+    if (themesAdminState.store?.length === 0) {
+      themesAdminState.store = null
+    }
+    if (themesAdminState.loaded || themesAdminState.store !== null) {
+      void loadThemeStore()
+    }
+  } else {
+    themesAdminState.storeLoading = false
+    if (themesAdminState.store) {
+      themesAdminState.store = themesAdminState.store.filter(
+        (entry) => entry.id !== event.id,
+      )
+    }
+    themesAdminState.updates = themesAdminState.updates.filter(
+      (entry) => entry.repository_id !== event.id,
+    )
+    if (repositoriesState.items.length === 0) {
+      themesAdminState.store = []
+      themesAdminState.updates = []
+    } else if (themesAdminState.loaded) {
+      void loadThemeStore()
+    }
+  }
+})
 
 function replaceInstallation(installation: ThemeInstallation): void {
   const index = themesAdminState.installations.findIndex(
@@ -87,12 +119,11 @@ export async function loadThemesAdmin(): Promise<void> {
   themesAdminState.loading = true
   themesAdminState.error = ''
   try {
-    const [list, indexes] = await Promise.all([
+    const [list] = await Promise.all([
       themesApi.installations(),
-      themesApi.indexes(),
+      loadRepositories(),
     ])
     themesAdminState.installations = list.installations
-    themesAdminState.indexes = indexes
     themesAdminState.loaded = true
   } catch (error) {
     themesAdminState.error = messageOf(error)
@@ -112,19 +143,10 @@ export async function loadThemeStore(): Promise<void> {
   try {
     const response = await themesApi.store()
     if (generation !== storeGeneration) return
-    themesAdminState.store = response.indexes
+    themesAdminState.store = response.repositories
     themesAdminState.updates = response.updates
     themesAdminState.lastCheckedAt = Date.now()
-    const byId = new Map(response.indexes.map((entry) => [entry.id, entry]))
-    themesAdminState.indexes = themesAdminState.indexes.map((index) => {
-      const fresh = byId.get(index.id)
-      if (!fresh) return index
-      return {
-        ...index,
-        name: fresh.name || index.name,
-        last_error: fresh.error,
-      }
-    })
+    syncRepositoriesStatus(response.repositories)
   } catch (error) {
     if (generation !== storeGeneration) return
     themesAdminState.storeError = messageOf(error)
@@ -139,66 +161,8 @@ export async function loadThemesAdminPage(): Promise<void> {
   await Promise.all([loadThemesAdmin(), loadThemeStore()])
 }
 
-export async function addThemeIndex(url: string): Promise<string | null> {
-  themesAdminState.busy = 'index'
-  try {
-    const index = await themesApi.addIndex(url.trim())
-    storeGeneration += 1
-    themesAdminState.indexes = [...themesAdminState.indexes, index]
-    if (themesAdminState.store?.length === 0) {
-      themesAdminState.store = null
-    }
-    themesAdminState.notice = `Added theme source ${index.name || index.url}.`
-    void loadThemeStore()
-    return null
-  } catch (error) {
-    return messageOf(error)
-  } finally {
-    themesAdminState.busy = null
-  }
-}
-
-export function removeThemeIndex(
-  index: ThemeIndex,
-  onRemoved?: () => void,
-): void {
-  requestConfirm({
-    title: 'Remove this theme store source?',
-    message: `The store stops listing themes from ${index.name || index.url}. Themes already installed from it remain installed.`,
-    confirmLabel: 'Remove source',
-    action: async () => {
-      try {
-        await themesApi.removeIndex(index.id)
-        storeGeneration += 1
-        themesAdminState.storeLoading = false
-        themesAdminState.indexes = themesAdminState.indexes.filter(
-          (entry) => entry.id !== index.id,
-        )
-        if (themesAdminState.store) {
-          themesAdminState.store = themesAdminState.store.filter(
-            (entry) => entry.id !== index.id,
-          )
-        }
-        themesAdminState.updates = themesAdminState.updates.filter(
-          (entry) => entry.index_id !== index.id,
-        )
-        themesAdminState.notice = `Removed theme source ${index.name || index.url}.`
-        onRemoved?.()
-        if (themesAdminState.indexes.length > 0) {
-          void loadThemeStore()
-        } else {
-          themesAdminState.store = []
-          themesAdminState.updates = []
-        }
-      } catch (error) {
-        themesAdminState.error = messageOf(error)
-      }
-    },
-  })
-}
-
 export function inspectThemeVersion(payload: {
-  index_id: string
+  repository_id: string
   theme_id: string
   version: string
   expected_public_key?: string
@@ -208,7 +172,7 @@ export function inspectThemeVersion(payload: {
 
 export function inspectThemeUpdate(
   id: string,
-  payload: { index_id: string; version: string },
+  payload: { repository_id: string; version: string },
 ): Promise<ThemeUpdateInspection> {
   return themesApi.inspectUpdate(id, payload)
 }
@@ -223,7 +187,7 @@ export async function installTheme(
     replaceInstallation(installed)
     themesAdminState.notice = `Installed theme ${installed.name}.`
     void refreshThemeCatalog()
-    if (themesAdminState.indexes.length > 0) void loadThemeStore()
+    if (repositoriesState.items.length > 0) void loadThemeStore()
     return { ok: true, value: installed }
   } catch (error) {
     if (error instanceof ThemeProblemsError) {
@@ -282,7 +246,7 @@ export async function updateThemeInstallation(
 export async function upgradeThemeInstallation(
   id: string,
   payload: {
-    index_id: string
+    repository_id: string
     version: string
     acknowledge_breaking?: boolean
   },
@@ -330,7 +294,7 @@ export function removeThemeInstallation(
         themesAdminState.notice = `Removed theme ${installation.name}.`
         onRemoved?.()
         void refreshThemeCatalog()
-        if (themesAdminState.indexes.length > 0) void loadThemeStore()
+        if (repositoriesState.items.length > 0) void loadThemeStore()
       } catch (error) {
         themesAdminState.error = messageOf(error)
       } finally {
@@ -347,7 +311,6 @@ export function resetThemesAdminState(): void {
   themesAdminState.error = ''
   themesAdminState.notice = ''
   themesAdminState.installations = []
-  themesAdminState.indexes = []
   themesAdminState.store = null
   themesAdminState.updates = []
   themesAdminState.storeLoading = false

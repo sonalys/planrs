@@ -158,7 +158,7 @@ interface LoadError {
 
 export interface Installation {
   id: string
-  index_id?: string | null
+  repository_id?: string | null
   plugin_id: string
 
   name: string
@@ -187,15 +187,6 @@ export interface Installation {
   background: BackgroundStatusView | null
   created_at: string
   updated_at: string
-}
-
-export interface PluginIndex {
-  id: string
-  url: string
-  name?: string | null
-  added_at?: string
-
-  last_error?: string | null
 }
 
 interface StoreVersion {
@@ -227,7 +218,7 @@ export interface StorePlugin {
   installed: StoreInstalledPlugin[]
 }
 
-export interface StoreIndex {
+export interface StoreRepository {
   id: string
   url: string
   name?: string | null
@@ -243,8 +234,8 @@ export interface AvailableUpdate {
   plugin_id: string
   current_version: string
   latest_version: string
-  index_id: string
-  index_name: string
+  repository_id: string
+  repository_name: string
   major_bump: boolean
   host_changed: boolean
   host_unsupported: boolean
@@ -252,7 +243,7 @@ export interface AvailableUpdate {
 }
 
 export interface StoreResponse {
-  indexes: StoreIndex[]
+  repositories: StoreRepository[]
   updates: AvailableUpdate[]
 }
 
@@ -297,7 +288,7 @@ export interface UpdateInspection extends Inspection {
 }
 
 export interface InstallRequest {
-  index_id: string
+  repository_id: string
   plugin_id: string
   version: string
 
@@ -320,7 +311,7 @@ export interface InstallationPatch {
 }
 
 export interface UpgradeRequest {
-  index_id: string
+  repository_id: string
   version: string
   settings?: Record<string, SettingValue>
   secrets?: Record<string, string | null>
@@ -427,36 +418,6 @@ export const pluginsApi = {
     }
   },
 
-  async indexes(): Promise<PluginIndex[]> {
-    const data = await pluginGraphql<{ adminPluginIndexes: string }>(
-      `query AdminPluginIndexes { adminPluginIndexes }`,
-    )
-    const answer = parsePluginJson<
-      PluginIndex[] | { indexes?: PluginIndex[] } | null
-    >(data.adminPluginIndexes)
-    if (Array.isArray(answer)) return answer
-    return Array.isArray(answer?.indexes) ? answer.indexes : []
-  },
-
-  async addIndex(url: string): Promise<PluginIndex> {
-    const data = await pluginGraphql<{ addPluginIndex: string }>(
-      `mutation AddPluginIndex($inputJson: String!) {
-        addPluginIndex(inputJson: $inputJson)
-      }`,
-      { inputJson: JSON.stringify({ url }) },
-    )
-    return parsePluginJson<PluginIndex>(data.addPluginIndex)
-  },
-
-  async removeIndex(id: string): Promise<void> {
-    await pluginGraphql<{ removePluginIndex: boolean }>(
-      `mutation RemovePluginIndex($id: String!) {
-        removePluginIndex(id: $id)
-      }`,
-      { id },
-    )
-  },
-
   async store(): Promise<StoreResponse> {
     const data = await pluginGraphql<{ adminPluginStore: string }>(
       `query AdminPluginStore { adminPluginStore }`,
@@ -465,19 +426,21 @@ export const pluginsApi = {
       data.adminPluginStore,
     )
     return {
-      indexes: Array.isArray(answer?.indexes) ? answer.indexes : [],
+      repositories: Array.isArray(answer?.repositories)
+        ? answer.repositories
+        : [],
       updates: Array.isArray(answer?.updates) ? answer.updates : [],
     }
   },
 
   async inspect(
-    indexId: string,
+    repositoryId: string,
     pluginId: string,
     version: string,
     expectedPublicKey?: string,
   ): Promise<Inspection> {
     const payload: Record<string, string> = {
-      index_id: indexId,
+      repository_id: repositoryId,
       plugin_id: pluginId,
       version,
     }
@@ -508,14 +471,17 @@ export const pluginsApi = {
 
   async inspectUpdate(
     id: string,
-    indexId: string,
+    repositoryId: string,
     version: string,
   ): Promise<UpdateInspection> {
     const data = await pluginGraphql<{ inspectPluginUpdate: string }>(
       `mutation InspectPluginUpdate($id: String!, $inputJson: String!) {
         inspectPluginUpdate(id: $id, inputJson: $inputJson)
       }`,
-      { id, inputJson: JSON.stringify({ index_id: indexId, version }) },
+      {
+        id,
+        inputJson: JSON.stringify({ repository_id: repositoryId, version }),
+      },
     )
     const answer = parsePluginJson<Partial<UpdateInspection>>(
       data.inspectPluginUpdate,

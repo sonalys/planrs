@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::manifest::{validate_capability, validate_icon_data_uri};
-pub const INDEX_VERSION: u32 = 2;
+pub const INDEX_VERSION: u32 = 1;
 pub const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Index {
@@ -16,8 +16,10 @@ pub struct Index {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<IndexPlugin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<serde_json::Value>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexPlugin {
@@ -58,13 +60,13 @@ pub enum IndexError {
     Signature,
     #[error("The signature does not verify with this developer's public key.")]
     NotVerified,
-    #[error("The index is larger than {MAX_INDEX_BYTES} bytes.")]
+    #[error("The repository is larger than {MAX_INDEX_BYTES} bytes.")]
     TooLarge,
-    #[error("The index cannot be read: {0}")]
+    #[error("The repository cannot be read: {0}")]
     Json(String),
-    #[error("The index is in format {0}; this server reads format {INDEX_VERSION}.")]
+    #[error("The repository is in format {0}; this server reads format {INDEX_VERSION}.")]
     Version(u32),
-    #[error("The index entry for `{0}` is not valid: {1}")]
+    #[error("The repository entry for `{0}` is not valid: {1}")]
     InvalidPlugin(String, String),
     #[error("The URL `{0}` cannot be used: {1}")]
     Url(String, &'static str),
@@ -80,7 +82,14 @@ impl Index {
         if index.version != INDEX_VERSION {
             return Err(IndexError::Version(index.version));
         }
+        let mut seen_ids = std::collections::BTreeSet::new();
         for plugin in &index.plugins {
+            if !seen_ids.insert(plugin.id.as_str()) {
+                return Err(IndexError::InvalidPlugin(
+                    plugin.id.clone(),
+                    "Duplicate plugin ID in repository.".to_owned(),
+                ));
+            }
             if verifying_key(&plugin.public_key).is_err() {
                 return Err(IndexError::InvalidPlugin(
                     plugin.id.clone(),
@@ -97,7 +106,14 @@ impl Index {
                     return Err(IndexError::InvalidPlugin(plugin.id.clone(), why));
                 }
             }
+            let mut seen_versions = std::collections::BTreeSet::new();
             for version in &plugin.versions {
+                if !seen_versions.insert(version.version.as_str()) {
+                    return Err(IndexError::InvalidPlugin(
+                        plugin.id.clone(),
+                        format!("duplicate version {}", version.version),
+                    ));
+                }
                 if decode_signature(&version.signature).is_err() {
                     return Err(IndexError::InvalidPlugin(
                         plugin.id.clone(),
@@ -192,7 +208,7 @@ pub fn resolve_artifact_url(index_url: &str, version_url: &str) -> Result<Url, I
         (_, "https") | ("file", "file") => Ok(artifact),
         (_, "file") => Err(IndexError::Url(
             version_url.to_owned(),
-            "only an index read from a file may name a file.",
+            "only a repository read from a file may name a file.",
         )),
         _ => Err(IndexError::Url(
             version_url.to_owned(),

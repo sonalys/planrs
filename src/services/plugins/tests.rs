@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::adapters::memory::plugins::InMemoryPluginRepository;
+use crate::adapters::memory::repositories::InMemoryStoreRepositoryStore;
+use crate::services::repositories::{
+    AddRepositoryRequest, Repositories, RepositoryProblem, RepositoryServiceError, RepositoryView,
+};
 pub(crate) const FIXTURE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/fixture/dist/fixture.wasm"
@@ -122,6 +126,7 @@ fn fixture_index(sha256: &str) -> Index {
                 signature,
             }],
         }],
+        themes: Vec::new(),
     }
 }
 fn repack_fixture(manifest_toml: &str) -> Vec<u8> {
@@ -141,22 +146,34 @@ fn repack_fixture(manifest_toml: &str) -> Vec<u8> {
 
 struct World {
     plugins: Plugins,
+    repositories: Arc<Repositories>,
     repository: Arc<InMemoryPluginRepository>,
     transport: Arc<FakeTransport>,
     secret_key: Option<String>,
 }
 
 impl World {
-    fn new(with_secret_key: bool, file_indexes: bool) -> Self {
+    fn new(with_secret_key: bool, file_repositories: bool) -> Self {
         let transport = Arc::new(FakeTransport::default());
         let index = index_bytes(&sha256_hex(FIXTURE));
         transport.put(INDEX_URL, index);
         transport.put(FIXTURE_URL, FIXTURE);
         let secret_key = with_secret_key.then(SecretKey::generate_base64);
         let repository = Arc::new(InMemoryPluginRepository::new());
-        let plugins = Self::server(&repository, &transport, secret_key.as_deref(), file_indexes);
+        let repositories = Arc::new(Repositories::new(
+            Arc::new(InMemoryStoreRepositoryStore::new()),
+            transport.clone(),
+            file_repositories,
+        ));
+        let plugins = Self::server(
+            &repository,
+            &repositories,
+            &transport,
+            secret_key.as_deref(),
+        );
         Self {
             plugins,
+            repositories,
             repository,
             transport,
             secret_key,
@@ -169,15 +186,15 @@ impl World {
     }
     fn server(
         repository: &Arc<InMemoryPluginRepository>,
+        repositories: &Arc<Repositories>,
         transport: &Arc<FakeTransport>,
         secret_key: Option<&str>,
-        file_indexes: bool,
     ) -> Plugins {
         Plugins::new(
             repository.clone(),
+            repositories.clone(),
             transport.clone(),
             secret_key.map(|key| SecretKey::from_base64(key).unwrap()),
-            file_indexes,
         )
         .unwrap()
         .publishing_catalog(false)
@@ -186,16 +203,16 @@ impl World {
     fn restart(&self) -> Plugins {
         Self::server(
             &self.repository,
+            &self.repositories,
             &self.transport,
             self.secret_key.as_deref(),
-            false,
         )
     }
 
-    async fn add_index(&self) -> IndexView {
-        self.plugins
-            .add_index(
-                AddIndexRequest {
+    async fn add_repository(&self) -> RepositoryView {
+        self.repositories
+            .add(
+                AddRepositoryRequest {
                     url: INDEX_URL.to_owned(),
                 },
                 None,
@@ -205,12 +222,12 @@ impl World {
     }
     async fn install(
         &self,
-        index: &IndexView,
+        repo: &RepositoryView,
         name: &str,
         extra: Value,
     ) -> Result<InstallationView, PluginError> {
         let mut request = json!({
-            "index_id": index.id,
+            "repository_id": repo.id,
             "plugin_id": "planrs-test.fixture",
             "version": "0.1.0",
             "name": name,
@@ -223,10 +240,10 @@ impl World {
             .await
     }
 
-    async fn installed(&self, name: &str) -> (IndexView, InstallationView) {
-        let index = self.add_index().await;
-        let installation = self.install(&index, name, json!({})).await.unwrap();
-        (index, installation)
+    async fn installed(&self, name: &str) -> (RepositoryView, InstallationView) {
+        let repo = self.add_repository().await;
+        let installation = self.install(&repo, name, json!({})).await.unwrap();
+        (repo, installation)
     }
 
     async fn log(&self, id: Uuid) -> Vec<StoredLogLine> {
@@ -248,63 +265,81 @@ fn fields(error: PluginError) -> Vec<String> {
         .collect()
 }
 
+fn repo_problems(error: RepositoryServiceError) -> Vec<RepositoryProblem> {
+    match error {
+        RepositoryServiceError::Invalid(problems) => problems,
+        other => panic!("expected repository problems, got {other:?}"),
+    }
+}
+
+fn repo_fields(error: RepositoryServiceError) -> Vec<String> {
+    repo_problems(error)
+        .into_iter()
+        .map(|problem| problem.field)
+        .collect()
+}
+
 fn none() -> CallContext {
     CallContext::default()
 }
 #[tokio::test]
-async fn an_index_is_added_by_url_only_when_it_is_valid_format_v2() {
+async fn a_repository_is_added_by_url_only_when_it_is_valid_format_v1() {
     let world = World::new(true, false);
     let add = |url: &str| {
-        world.plugins.add_index(
-            AddIndexRequest {
+        world.repositories.add(
+            AddRepositoryRequest {
                 url: url.to_owned(),
             },
             None,
         )
     };
-    assert_eq!(fields(add("not a url").await.unwrap_err()), ["url"]);
+    assert_eq!(repo_fields(add("not a url").await.unwrap_err()), ["url"]);
     world.transport.put(
-        "https://plugins.test/v1.json",
-        br#"{"version":1,"name":"Legacy","plugins":[]}"#.to_vec(),
+        "https://plugins.test/v2.json",
+        br#"{"version":2,"name":"Legacy","plugins":[]}"#.to_vec(),
     );
-    let legacy_err = problems(add("https://plugins.test/v1.json").await.unwrap_err());
+    let legacy_err = repo_problems(add("https://plugins.test/v2.json").await.unwrap_err());
     assert_eq!(legacy_err[0].field, "url");
-    assert!(legacy_err[0].message.contains("format 1"), "{legacy_err:?}");
+    assert!(legacy_err[0].message.contains("format 2"), "{legacy_err:?}");
     world
         .transport
         .put("https://plugins.test/broken.json", b"{".to_vec());
     assert_eq!(
-        fields(add("https://plugins.test/broken.json").await.unwrap_err()),
+        repo_fields(add("https://plugins.test/broken.json").await.unwrap_err()),
         ["url"]
     );
 
     let added = add(INDEX_URL).await.unwrap();
     assert_eq!(added.name, "Test plugins");
-    assert_eq!(world.plugins.indexes().await.unwrap(), [added]);
-    assert_eq!(fields(add(INDEX_URL).await.unwrap_err()), ["url"]);
+    assert_eq!(world.repositories.list().await.unwrap(), [added]);
+    assert_eq!(repo_fields(add(INDEX_URL).await.unwrap_err()), ["url"]);
 }
 #[tokio::test]
-async fn a_file_index_is_read_only_when_allowed() {
+async fn a_file_repository_is_read_only_when_allowed() {
     let url = format!(
-        "file://{}/plugins/index/index.json",
+        "file://{}/repository/index.json",
         env!("CARGO_MANIFEST_DIR")
     );
-    let request = || AddIndexRequest { url: url.clone() };
+    let request = || AddRepositoryRequest { url: url.clone() };
     let off = World::new(true, false);
-    let refused = problems(off.plugins.add_index(request(), None).await.unwrap_err());
+    let refused = repo_problems(off.repositories.add(request(), None).await.unwrap_err());
     assert_eq!(refused[0].field, "url");
     assert!(
-        refused[0].message.contains("PLANRS_PLUGIN_FILE_INDEXES"),
+        refused[0].message.contains("PLANRS_FILE_REPOSITORIES"),
         "{refused:?}"
     );
 
     let on = World::new(true, true);
-    let index = on.plugins.add_index(request(), None).await.unwrap();
-    assert_eq!(index.name, "planrs examples");
+    let repo = on.repositories.add(request(), None).await.unwrap();
+    assert_eq!(repo.name, "planrs");
+    let status = on.repositories.status().await.unwrap();
+    assert_eq!(status.len(), 1);
+    assert!(status[0].plugin_count >= 2);
+    assert!(status[0].theme_count >= 1);
     let inspected = on
         .plugins
         .inspect(InspectRequest {
-            index_id: index.id,
+            repository_id: repo.id,
             plugin_id: "planrs-examples.weather".to_owned(),
             version: "0.1.0".to_owned(),
             expected_public_key: Some(EXAMPLE_KEY.to_owned()),
@@ -324,11 +359,11 @@ async fn a_file_index_is_read_only_when_allowed() {
 #[tokio::test]
 async fn the_store_lists_each_plugin_and_its_installations() {
     let world = World::new(true, false);
-    let (index, installation) = world.installed("Fixture").await;
+    let (repo, installation) = world.installed("Fixture").await;
 
     let store = world.plugins.store().await.unwrap();
-    assert_eq!(store.indexes.len(), 1);
-    let listed = &store.indexes[0];
+    assert_eq!(store.repositories.len(), 1);
+    let listed = &store.repositories[0];
     assert_eq!(listed.error, None);
     assert_eq!(listed.plugins[0].id, "planrs-test.fixture");
     assert_eq!(
@@ -342,20 +377,24 @@ async fn the_store_lists_each_plugin_and_its_installations() {
 
     world.transport.remove(INDEX_URL);
     let store = world.plugins.store().await.unwrap();
-    let error = store.indexes[0].error.clone().unwrap();
+    let error = store.repositories[0].error.clone().unwrap();
     assert!(error.contains("404"), "{error}");
-    assert!(store.indexes[0].plugins.is_empty());
+    assert!(store.repositories[0].plugins.is_empty());
 
-    world.plugins.remove_index(index.id).await.unwrap();
+    world.repositories.remove(repo.id).await.unwrap();
     let kept = world.plugins.installations().await.unwrap().installations;
-    assert_eq!(kept.len(), 1, "removing an index keeps its installations");
+    assert_eq!(
+        kept.len(),
+        1,
+        "removing a repository keeps its installations"
+    );
 }
 #[tokio::test]
 async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
     let world = World::new(true, false);
-    let index = world.add_index().await;
+    let repo = world.add_repository().await;
     let request = || InspectRequest {
-        index_id: index.id,
+        repository_id: repo.id,
         plugin_id: "planrs-test.fixture".to_owned(),
         version: "0.1.0".to_owned(),
         expected_public_key: None,
@@ -374,14 +413,14 @@ async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
     );
     assert_eq!(world.repository.artifact_count(), 1, "kept on the server");
     let other = World::new(true, false);
-    let index = other.add_index().await;
+    let repo = other.add_repository().await;
     let mut changed = FIXTURE.to_vec();
     changed.push(0);
     other.transport.put(FIXTURE_URL, changed);
     let refused = other
         .plugins
         .inspect(InspectRequest {
-            index_id: index.id,
+            repository_id: repo.id,
             plugin_id: "planrs-test.fixture".to_owned(),
             version: "0.1.0".to_owned(),
             expected_public_key: None,
@@ -392,7 +431,7 @@ async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
     assert!(refused.problems[0].contains("SHA-256"), "{refused:?}");
     assert_eq!(other.repository.artifact_count(), 0);
     let error = other
-        .install(&index, "fixture", json!({}))
+        .install(&repo, "fixture", json!({}))
         .await
         .unwrap_err();
     assert_eq!(fields(error), ["plugin"]);
@@ -439,11 +478,11 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
     for case in cases {
         let world = World::new(true, false);
         world.serve_index(case.change);
-        let index = world.add_index().await;
+        let repo = world.add_repository().await;
         let refused = world
             .plugins
             .inspect(InspectRequest {
-                index_id: index.id,
+                repository_id: repo.id,
                 plugin_id: case.plugin_id.to_owned(),
                 version: case.version.to_owned(),
                 expected_public_key: None,
@@ -461,7 +500,7 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
         assert_eq!(world.repository.artifact_count(), 0);
         let error = world
             .install(
-                &index,
+                &repo,
                 "fixture",
                 json!({ "plugin_id": case.plugin_id, "version": case.version }),
             )
@@ -474,14 +513,14 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
     world.installed("fixture").await;
 }
 #[tokio::test]
-async fn an_index_url_with_a_query_is_fetched_directly() {
+async fn a_repository_url_with_a_query_is_fetched_directly() {
     let world = World::new(true, false);
     let url = format!("{INDEX_URL}?token=abc");
     let index = index_bytes(&sha256_hex(FIXTURE));
     world.transport.put(&url, index);
     let added = world
-        .plugins
-        .add_index(AddIndexRequest { url: url.clone() }, None)
+        .repositories
+        .add(AddRepositoryRequest { url: url.clone() }, None)
         .await
         .unwrap();
     assert_eq!(added.name, "Test plugins");
@@ -490,12 +529,12 @@ async fn an_index_url_with_a_query_is_fetched_directly() {
 #[tokio::test]
 async fn installing_checks_the_display_name_settings_and_grants_and_renaming_preserves_revision() {
     let world = World::new(true, false);
-    let index = world.add_index().await;
+    let index = world.add_repository().await;
     let defaulted = world
         .plugins
         .install(
             serde_json::from_value(json!({
-                "index_id": index.id,
+                "repository_id": index.id,
                 "plugin_id": "planrs-test.fixture",
                 "version": "0.1.0",
             }))
@@ -642,7 +681,7 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
 #[tokio::test]
 async fn secrets_are_encrypted_never_answered_and_hidden_in_logs() {
     let world = World::new(true, false);
-    let index = world.add_index().await;
+    let index = world.add_repository().await;
     let installed = world
         .install(&index, "fixture", json!({ "secrets": { "token": SECRET } }))
         .await
@@ -693,7 +732,7 @@ async fn secrets_are_encrypted_never_answered_and_hidden_in_logs() {
     );
 
     let keyless = World::new(false, false);
-    let index = keyless.add_index().await;
+    let index = keyless.add_repository().await;
     let error = keyless
         .install(&index, "fixture", json!({ "secrets": { "token": SECRET } }))
         .await
@@ -1100,12 +1139,12 @@ async fn removing_an_installation_removes_its_store_and_log() {
 #[tokio::test]
 async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_install() {
     let world = World::new(true, false);
-    let index = world.add_index().await;
+    let index = world.add_repository().await;
     let (_, wrong_pub) = generate_keypair();
     let mismatch = world
         .plugins
         .inspect(InspectRequest {
-            index_id: index.id,
+            repository_id: index.id,
             plugin_id: "planrs-test.fixture".to_owned(),
             version: "0.1.0".to_owned(),
             expected_public_key: Some(wrong_pub.clone()),
@@ -1134,7 +1173,7 @@ async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_instal
     let refused = world
         .plugins
         .inspect(InspectRequest {
-            index_id: index.id,
+            repository_id: index.id,
             plugin_id: "planrs-test.fixture".to_owned(),
             version: "0.1.0".to_owned(),
             expected_public_key: None,
@@ -1197,7 +1236,7 @@ required = true
         .inspect_update(
             installed.id,
             InspectUpdateRequest {
-                index_id: index.id,
+                repository_id: index.id,
                 version: "2.0.0".to_owned(),
             },
         )
@@ -1224,7 +1263,7 @@ required = true
         .upgrade(
             installed.id,
             UpgradeRequest {
-                index_id: index.id,
+                repository_id: index.id,
                 version: "2.0.0".to_owned(),
                 settings: Some(json!({ "region": "eu" }).as_object().unwrap().clone()),
                 secrets: None,
@@ -1261,7 +1300,7 @@ required = true
         .inspect_update(
             installed.id,
             InspectUpdateRequest {
-                index_id: index.id,
+                repository_id: index.id,
                 version: "2.0.0".to_owned(),
             },
         )
@@ -1287,7 +1326,7 @@ required = true
         .upgrade(
             installed.id,
             UpgradeRequest {
-                index_id: index.id,
+                repository_id: index.id,
                 version: "2.0.0".to_owned(),
                 settings: Some(json!({ "region": "eu" }).as_object().unwrap().clone()),
                 secrets: None,
@@ -1380,6 +1419,7 @@ pub(crate) fn background_index_bytes() -> Vec<u8> {
                 signature: sig,
             }],
         }],
+        themes: Vec::new(),
     }
     .to_json()
 }
@@ -1395,27 +1435,37 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
         "https://plugins.test/fixture-background.wasm",
         FIXTURE_BACKGROUND,
     );
+    let repositories = Arc::new(Repositories::new(
+        Arc::new(InMemoryStoreRepositoryStore::new()),
+        transport.clone(),
+        false,
+    ));
 
     let key = SecretKey::parse(&SecretKey::generate_base64()).unwrap();
     let node_a = Arc::new(
         Plugins::new(
             repository.clone(),
+            repositories.clone(),
             transport.clone(),
             Some(key.clone()),
-            false,
         )
         .unwrap()
         .publishing_catalog(false),
     );
     let node_b = Arc::new(
-        Plugins::new(repository.clone(), transport, Some(key), false)
-            .unwrap()
-            .publishing_catalog(false),
+        Plugins::new(
+            repository.clone(),
+            repositories.clone(),
+            transport,
+            Some(key),
+        )
+        .unwrap()
+        .publishing_catalog(false),
     );
 
-    let index = node_a
-        .add_index(
-            AddIndexRequest {
+    let repo = repositories
+        .add(
+            AddRepositoryRequest {
                 url: INDEX_URL.to_owned(),
             },
             None,
@@ -1426,7 +1476,7 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
     let installed = node_a
         .install(
             InstallRequest {
-                index_id: index.id,
+                repository_id: repo.id,
                 plugin_id: "planrs-test.fixture-background".to_owned(),
                 version: "0.1.0".to_owned(),
                 name: Some("Background Monitor".to_owned()),
@@ -1635,12 +1685,12 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
             }],
         });
     });
-    let index = world.add_index().await;
+    let index = world.add_repository().await;
     let err = world
         .plugins
         .install(
             InstallRequest {
-                index_id: index.id,
+                repository_id: index.id,
                 plugin_id: "planrs-examples.healthcheck".to_owned(),
                 version: "0.1.0".to_owned(),
                 name: Some("Healthcheck".to_owned()),
@@ -1679,7 +1729,7 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
         .plugins
         .install(
             InstallRequest {
-                index_id: index.id,
+                repository_id: index.id,
                 plugin_id: "planrs-examples.healthcheck".to_owned(),
                 version: "0.1.0".to_owned(),
                 name: Some("Healthcheck".to_owned()),

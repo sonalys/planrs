@@ -20,15 +20,21 @@ use super::session::AuthenticatedUser;
 use super::tests::test_state_with_plugins;
 use super::ws_session::{Persisted, persist_update};
 use crate::{
-    adapters::memory::{InMemoryDocumentRepository, plugins::InMemoryPluginRepository},
+    adapters::memory::{
+        InMemoryDocumentRepository, plugins::InMemoryPluginRepository,
+        repositories::InMemoryStoreRepositoryStore,
+    },
     crdt::{AutomationResult, CrdtDocument},
     ports::{
         plugins::StoredLogLine,
         repository::{AutomationSchedule, DocumentId, DueAutomation, SubjectId, User, UserId},
     },
-    services::plugins::{
-        AddIndexRequest, InstallRequest, LogsRequest, Plugins, UpdateRequest,
-        tests::{FIXTURE, FakeTransport, INDEX_URL, index_bytes},
+    services::{
+        plugins::{
+            InstallRequest, LogsRequest, Plugins, UpdateRequest,
+            tests::{FIXTURE, FakeTransport, INDEX_URL, index_bytes},
+        },
+        repositories::{AddRepositoryRequest, Repositories},
     },
 };
 use planrs_automation::plugins::PluginCatalog;
@@ -794,21 +800,26 @@ async fn installed() -> Installed {
     let index = index_bytes(&sha256_hex(FIXTURE));
     transport.put(INDEX_URL, index);
     transport.put("https://plugins.test/fixture.wasm", FIXTURE);
+    let repositories = Arc::new(Repositories::new(
+        Arc::new(InMemoryStoreRepositoryStore::new()),
+        transport.clone(),
+        true,
+    ));
     let plugins = Arc::new(
         Plugins::new(
             Arc::new(InMemoryPluginRepository::new()),
+            repositories.clone(),
             transport.clone(),
             Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
-            true,
         )
         .unwrap()
         .publishing_catalog(false),
     );
-    let example = plugins
-        .add_index(
-            AddIndexRequest {
+    let example = repositories
+        .add(
+            AddRepositoryRequest {
                 url: format!(
-                    "file://{}/plugins/index/index.json",
+                    "file://{}/repository/index.json",
                     env!("CARGO_MANIFEST_DIR")
                 ),
             },
@@ -816,18 +827,18 @@ async fn installed() -> Installed {
         )
         .await
         .unwrap();
-    let tests = plugins
-        .add_index(
-            AddIndexRequest {
+    let tests = repositories
+        .add(
+            AddRepositoryRequest {
                 url: INDEX_URL.to_owned(),
             },
             None,
         )
         .await
         .unwrap();
-    let request = |index: Uuid, plugin: &str, name: &str| -> InstallRequest {
+    let request = |repo: Uuid, plugin: &str, name: &str| -> InstallRequest {
         serde_json::from_value(json!({
-            "index_id": index,
+            "repository_id": repo,
             "plugin_id": plugin,
             "version": "0.1.0",
             "name": name,
@@ -1233,7 +1244,9 @@ impl planrs_plugins::Transport for GateTransport {
     }
 }
 
-async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTransport>, Uuid) {
+async fn installed_with_gate(
+    bodies: Vec<String>,
+) -> (Arc<Plugins>, Arc<Repositories>, Arc<GateTransport>, Uuid) {
     let fallback = Arc::new(FakeTransport::default());
     let index = index_bytes(&sha256_hex(FIXTURE));
     fallback.put(INDEX_URL, index);
@@ -1247,21 +1260,26 @@ async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTran
         call_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         bodies: Arc::new(std::sync::Mutex::new(bodies.into())),
     });
+    let repositories = Arc::new(Repositories::new(
+        Arc::new(InMemoryStoreRepositoryStore::new()),
+        gate.clone(),
+        true,
+    ));
     let plugins = Arc::new(
         Plugins::new(
             Arc::new(InMemoryPluginRepository::new()),
+            repositories.clone(),
             gate.clone(),
             Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
-            true,
         )
         .unwrap()
         .publishing_catalog(false),
     );
-    let example = plugins
-        .add_index(
-            AddIndexRequest {
+    let example = repositories
+        .add(
+            AddRepositoryRequest {
                 url: format!(
-                    "file://{}/plugins/index/index.json",
+                    "file://{}/repository/index.json",
                     env!("CARGO_MANIFEST_DIR")
                 ),
             },
@@ -1272,7 +1290,7 @@ async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTran
     let weather = plugins
         .install(
             serde_json::from_value(json!({
-                "index_id": example.id,
+                "repository_id": example.id,
                 "plugin_id": "planrs-examples.weather",
                 "version": "0.1.0",
                 "name": "Weather",
@@ -1283,7 +1301,7 @@ async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTran
         )
         .await
         .unwrap();
-    (plugins, gate, weather.id)
+    (plugins, repositories, gate, weather.id)
 }
 
 fn weather_with_concurrency(weather_id: Uuid, policy: &str) -> Value {
@@ -1293,7 +1311,7 @@ fn weather_with_concurrency(weather_id: Uuid, policy: &str) -> Value {
 }
 #[tokio::test]
 async fn server_concurrency_single_queues_overlapping_runs_fifo() {
-    let (plugins, gate, weather_id) = installed_with_gate(vec![
+    let (plugins, _repositories, gate, weather_id) = installed_with_gate(vec![
         OPEN_METEO.to_owned(),
         OPEN_METEO.replace("21.5", "24.5"),
     ])
@@ -1342,7 +1360,7 @@ async fn server_concurrency_single_queues_overlapping_runs_fifo() {
 }
 #[tokio::test]
 async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() {
-    let (plugins, gate, weather_id) = installed_with_gate(vec![
+    let (plugins, _repositories, gate, weather_id) = installed_with_gate(vec![
         format!("HOLD{OPEN_METEO}"),
         format!("HOLD{}", OPEN_METEO.replace("21.5", "28.0")),
     ])
@@ -1381,7 +1399,7 @@ async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() 
 }
 #[tokio::test]
 async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_stale_writes() {
-    let (plugins, gate, weather_id) = installed_with_gate(vec![
+    let (plugins, _repositories, gate, weather_id) = installed_with_gate(vec![
         OPEN_METEO.replace("21.5", "11.0"),
         OPEN_METEO.replace("21.5", "33.5"),
     ])
@@ -1913,10 +1931,11 @@ async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plug
     use planrs_automation::{
         TraceOrigin, TraceStatus, TraceStepKind, TraceStepStatus, TraceTriggerKind,
     };
-    let (plugins, gate, weather_id) = installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
-    let tests_index = plugins
-        .add_index(
-            AddIndexRequest {
+    let (plugins, repositories, gate, weather_id) =
+        installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+    let tests_repo = repositories
+        .add(
+            AddRepositoryRequest {
                 url: INDEX_URL.to_owned(),
             },
             None,
@@ -1926,7 +1945,7 @@ async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plug
     let fixture = plugins
         .install(
             serde_json::from_value(json!({
-                "index_id": tests_index.id,
+                "repository_id": tests_repo.id,
                 "plugin_id": "planrs-test.fixture",
                 "version": "0.1.0",
                 "name": "Fixture",
@@ -2069,7 +2088,8 @@ async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plug
 async fn server_plugin_call_records_real_measured_latency_in_trace() {
     use planrs_automation::{TraceOrigin, TraceStatus};
 
-    let (plugins, gate, weather_id) = installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+    let (plugins, _repositories, gate, weather_id) =
+        installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
     let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
     let author = workspace.member("ann", Some("editor")).await;
     workspace.home(author).await;

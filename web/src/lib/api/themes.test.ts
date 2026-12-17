@@ -55,26 +55,9 @@ describe('themes API client', () => {
           adminThemes: JSON.stringify({ installations: [{ id: 'th-1' }] }),
         })
       }
-      if (query.includes('adminThemeIndexes')) {
-        return gqlOk({
-          adminThemeIndexes: JSON.stringify([
-            { id: 'idx-1', url: 'https://t.test/index.json' },
-          ]),
-        })
-      }
-      if (query.includes('addThemeIndex')) {
-        return gqlOk({
-          addThemeIndex: JSON.stringify({
-            id: 'idx-1',
-            url: 'https://t.test/index.json',
-          }),
-        })
-      }
-      if (query.includes('removeThemeIndex'))
-        return gqlOk({ removeThemeIndex: true })
       if (query.includes('adminThemeStore')) {
         return gqlOk({
-          adminThemeStore: JSON.stringify({ indexes: [], updates: [] }),
+          adminThemeStore: JSON.stringify({ repositories: [], updates: [] }),
         })
       }
       if (query.includes('inspectThemeUpdate')) {
@@ -123,16 +106,11 @@ describe('themes API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     expect((await themesApi.installations()).installations).toHaveLength(1)
-    expect(await themesApi.indexes()).toHaveLength(1)
-    expect((await themesApi.addIndex('https://t.test/index.json')).id).toBe(
-      'idx-1',
-    )
-    await themesApi.removeIndex('idx-1')
-    expect(await themesApi.store()).toEqual({ indexes: [], updates: [] })
+    expect(await themesApi.store()).toEqual({ repositories: [], updates: [] })
     expect(
       (
         await themesApi.inspect({
-          index_id: 'idx-1',
+          repository_id: 'repo-1',
           theme_id: 'acme.ocean',
           version: '1.0.0',
         })
@@ -146,7 +124,7 @@ describe('themes API client', () => {
     expect(
       (
         await themesApi.inspectUpdate('th-1', {
-          index_id: 'idx-1',
+          repository_id: 'repo-1',
           version: '2.0.0',
         })
       ).signature_verified,
@@ -154,14 +132,14 @@ describe('themes API client', () => {
     expect(
       (
         await themesApi.upgrade('th-1', {
-          index_id: 'idx-1',
+          repository_id: 'repo-1',
           version: '2.0.0',
           acknowledge_breaking: true,
         })
       ).id,
     ).toBe('th-1')
 
-    expect(fetchMock).toHaveBeenCalledTimes(11)
+    expect(fetchMock).toHaveBeenCalledTimes(8)
     for (const call of fetchMock.mock.calls) {
       expect(parseCall(call).path).toBe('/api/graphql')
     }

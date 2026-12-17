@@ -6,22 +6,17 @@ use planrs_plugins::{IndexError, read_manifest, sha256_hex};
 
 use super::common::WEATHER;
 
-const INDEX: &[u8] = include_bytes!(concat!(
+const REPOSITORY_INDEX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../plugins/index/index.json"
+    "/../../repository/index.json"
 ));
 const WEATHER_SIG: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../plugins/index/weather-0.1.0.wasm.sig"
 ));
 const DEV_PUBLIC_KEY: &str = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=";
-
-const PUBLISHED_INDEX: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../plugins/published/index.json"
-));
 const PUBLISHED_URL: &str =
-    "https://raw.githubusercontent.com/sonalys/planrs/main/plugins/published/index.json";
+    "https://raw.githubusercontent.com/sonalys/planrs/main/repository/index.json";
 #[test]
 fn an_artifact_signature_verifies_only_with_its_developer_key_and_exact_bytes() {
     let (secret, public) = generate_keypair();
@@ -53,10 +48,10 @@ fn an_artifact_signature_verifies_only_with_its_developer_key_and_exact_bytes() 
 }
 #[test]
 fn a_legacy_or_invalid_index_is_refused() {
-    let legacy = r#"{"version":1,"name":"Old","plugins":[]}"#;
+    let legacy = r#"{"version":2,"name":"Old","plugins":[]}"#;
     assert_eq!(
         Index::from_json(legacy.as_bytes()),
-        Err(IndexError::Version(1))
+        Err(IndexError::Version(2))
     );
 
     let future = r#"{"version":3,"name":"Later","plugins":[]}"#;
@@ -68,7 +63,7 @@ fn a_legacy_or_invalid_index_is_refused() {
     assert!(matches!(Index::from_json(b"{"), Err(IndexError::Json(_))));
     let (_, public) = generate_keypair();
     let bad_icon = format!(
-        r#"{{"version":2,"name":"Bad","plugins":[{{"id":"a.b","name":"B","public_key":"{public}","icon":"https://evil.example/icon.png","versions":[]}}]}}"#
+        r#"{{"version":1,"name":"Bad","plugins":[{{"id":"a.b","name":"B","public_key":"{public}","icon":"https://evil.example/icon.png","versions":[]}}]}}"#
     );
     assert!(matches!(
         Index::from_json(bad_icon.as_bytes()),
@@ -76,8 +71,10 @@ fn a_legacy_or_invalid_index_is_refused() {
     ));
 }
 #[test]
-fn the_example_index_parses_and_verifies_the_weather_developer_signature_and_icon() {
-    let index = Index::from_json(INDEX).unwrap();
+fn the_example_repository_parses_and_verifies_the_weather_developer_signature_and_icon() {
+    let index = Index::from_json(REPOSITORY_INDEX).unwrap();
+    assert_eq!(index.version, 1);
+    assert!(!index.themes.is_empty());
     let (plugin, version) = index.version("planrs-examples.weather", "0.1.0").unwrap();
     assert_eq!(plugin.name, "Weather");
     assert_eq!(plugin.public_key, DEV_PUBLIC_KEY);
@@ -88,7 +85,7 @@ fn the_example_index_parses_and_verifies_the_weather_developer_signature_and_ico
             .as_deref()
             .is_some_and(|icon| icon.starts_with("data:image/svg+xml;base64,"))
     );
-    assert_eq!(version.url, "weather-0.1.0.wasm");
+    assert_eq!(version.url, "../plugins/index/weather-0.1.0.wasm");
     assert_eq!(version.host, "planrs:plugin@0.1.0");
     assert_eq!(version.sha256, sha256_hex(WEATHER));
     assert_eq!(version.size, WEATHER.len() as u64);
@@ -99,15 +96,6 @@ fn the_example_index_parses_and_verifies_the_weather_developer_signature_and_ico
     assert_eq!(manifest.plugin.public_key, plugin.public_key);
     assert_eq!(manifest.plugin.icon, plugin.icon);
     assert_ne!(version.sha256, sha256_hex(&WEATHER[1..]));
-}
-#[test]
-fn the_published_index_verifies_and_names_the_weather_file_over_https() {
-    let index = Index::from_json(PUBLISHED_INDEX).unwrap();
-    let (plugin, version) = index.version("planrs-examples.weather", "0.1.0").unwrap();
-    assert_eq!(plugin.public_key, DEV_PUBLIC_KEY);
-    verify_artifact(WEATHER, &version.signature, &plugin.public_key).unwrap();
-    assert_eq!(version.sha256, sha256_hex(WEATHER));
-    assert_eq!(version.size, WEATHER.len() as u64);
     assert_eq!(
         resolve_artifact_url(PUBLISHED_URL, &version.url)
             .unwrap()

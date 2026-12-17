@@ -203,8 +203,8 @@ check_key() {
         hash_pathspecs \
           Cargo.toml Cargo.lock .cargo clippy.toml \
           src crates tests migrations wit fixtures \
-          plugins/index plugins/published plugins/fixture/dist \
-          themes \
+          plugins/index plugins/fixture/dist \
+          themes repository \
           web/src/lib/api/wire.vectors.json
         ;;
       clippy-wasm)
@@ -222,8 +222,8 @@ check_key() {
         hash_pathspecs \
           Cargo.toml Cargo.lock .cargo scripts/cargo-test-parallel.sh \
           src crates tests migrations wit fixtures \
-          plugins/index plugins/published plugins/fixture/dist \
-          themes \
+          plugins/index plugins/fixture/dist \
+          themes repository \
           web/src/lib/api/wire.vectors.json
         ;;
       install-test)
@@ -380,8 +380,8 @@ affected_checks() {
   is_comment_checked_file() {
     local f=$1
     case "$f" in
-      fixtures/* | web/patches/* | web/src/wasm/* | plugins/index/* | plugins/published/* | \
-      plugins/fixture/dist/* | plugins/fixture-background/dist/* | themes/index/* | themes/published/*)
+      fixtures/* | web/patches/* | web/src/wasm/* | plugins/index/* | \
+      plugins/fixture/dist/* | plugins/fixture-background/dist/* | themes/index/* | repository/*)
         return 1
         ;;
       *.rs | *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.mts | *.cts | \
@@ -450,8 +450,8 @@ affected_checks() {
       src/* | crates/*/tests/* | \
       crates/planrs-plugins/* | crates/planrs-themes/* | crates/planrs-link-preview/* | crates/planrs-net/* | \
       migrations/* | wit/* | tests/* | \
-      plugins/index/* | plugins/published/* | plugins/fixture/dist/* | \
-      themes/apple-glass/* | themes/index/* | themes/published/*)
+      plugins/index/* | plugins/fixture/dist/* | \
+      themes/apple-glass/* | themes/index/* | repository/*)
         add_checks fmt-check clippy machete test
         ;;
       Cargo.toml)
