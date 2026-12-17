@@ -20,6 +20,7 @@
   import { OFFLINE_DOCUMENT_LIMIT_OPTIONS } from "@/lib/storage/jsonCache";
 
   interface Props {
+    networkOnline: boolean;
     offlineStorageLoading: boolean;
     offlineStoragePageCount: number;
     offlineStorageBytes: number;
@@ -39,6 +40,7 @@
   }
 
   let {
+    networkOnline,
     offlineStorageLoading,
     offlineStoragePageCount,
     offlineStorageBytes,
@@ -85,6 +87,12 @@
     </button>
   </div>
   <div class="settings-rows">
+    <div class="settings-row">
+      <span>Connection</span>
+      <span class="settings-status" class:online={networkOnline}>
+        {networkOnline ? "Online" : "Offline — edits sync later"}
+      </span>
+    </div>
     <div class="settings-row">
       <span>Pages cached</span>
       <strong>{offlineStoragePageCount}</strong>

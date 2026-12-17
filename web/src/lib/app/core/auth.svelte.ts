@@ -110,9 +110,8 @@ class AuthState {
       : null,
   )
   isAdmin = $derived(accessState.accessControl?.isAdmin() ?? false)
-  ownProfileAccount = $derived<AccountControls | null>(
-    this.session &&
-      isOwnProfile(this.session.user_id, routingState.profileUserId)
+  selfAccount = $derived<AccountControls | null>(
+    this.session
       ? {
           groups: normalizedGroups(this.session.groups),
           online: connectionState.networkOnline,
@@ -121,6 +120,10 @@ class AuthState {
             coreLifecycle.saveProfilePassword(password),
         }
       : null,
+  )
+  ownProfile = $derived(
+    this.session !== null &&
+      isOwnProfile(this.session.user_id, routingState.profileUserId),
   )
   isGuest = $derived(this.publicMode && !this.session)
   signInShown = $derived(

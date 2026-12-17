@@ -102,6 +102,7 @@ const SELF_SUBJECT_ID: &str = "self";
 const PUBLIC_SUBJECT_ID: &str = "public";
 const GROUP_SUBJECT_PREFIX: &str = "group:";
 const WORKSPACE_INDEX: &str = "workspace-index";
+pub const USER_PROFILE_CONTENT_TYPE: &str = "user-profile";
 pub const BLOB_CONTENT_TYPE: &str = "blob";
 pub const BLOB_PENDING: &str = "pending";
 pub const BLOB_STORED: &str = "stored";
@@ -777,10 +778,13 @@ impl AccessControl {
         let mut context = Vec::new();
         let id = document.id.to_string();
         let is_index = is_workspace_index(document);
+        let is_profile = is_user_profile(document);
         let isolated = self.isolated_documents.contains(&document.id);
-        let inherits = !is_index && !isolated;
+        let inherits = !is_index && !is_profile && !isolated;
         let stored_is_index = stored.is_some_and(is_workspace_index);
-        let stored_inherits = stored.is_some() && !stored_is_index && !isolated;
+        let stored_is_profile = stored.is_some_and(is_user_profile);
+        let stored_inherits =
+            stored.is_some() && !stored_is_index && !stored_is_profile && !isolated;
         if inherits && let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
             let stored_folder = stored_inherits
                 .then(|| {
@@ -850,6 +854,13 @@ impl AccessControl {
                     format!("{}:{id}", object::DOCUMENT),
                 ));
             }
+            if is_profile && !stored_is_profile {
+                context.push(RelationshipTuple::new(
+                    self_subject().to_string_form(),
+                    relation::VIEWER,
+                    format!("{}:{id}", object::DOCUMENT),
+                ));
+            }
             if is_legacy_checklist(document) && !stored.is_some_and(is_legacy_checklist) {
                 context.push(RelationshipTuple::new(
                     self_subject().to_string_form(),
@@ -864,6 +875,10 @@ impl AccessControl {
 
 fn is_workspace_index(document: &DocumentMeta) -> bool {
     document.content_type == WORKSPACE_INDEX
+}
+
+fn is_user_profile(document: &DocumentMeta) -> bool {
+    document.content_type == USER_PROFILE_CONTENT_TYPE
 }
 
 fn is_legacy_checklist(document: &DocumentMeta) -> bool {
@@ -1051,7 +1066,15 @@ fn build_engine(
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
         }
-        if is_workspace_index(document) {
+        if !principal_info.is_public() && is_user_profile(document) {
+            special_documents.insert(document.id);
+            store.insert(AuthzTuple::new(
+                self_actor.clone(),
+                relation::VIEWER,
+                AuthzObject::new(object::DOCUMENT, &id),
+            ));
+        }
+        if is_workspace_index(document) || is_user_profile(document) {
             special_documents.insert(document.id);
             continue;
         }
@@ -1342,7 +1365,8 @@ mod tests {
 
     use super::{
         ADMIN_GROUP, AccessControl, AccessLevel, AccessRelation, DocumentMeta, MAX_ANCESTORS,
-        MEMBER_GROUP, WORKSPACE_FOLDER, WORKSPACE_SYSTEM, object, relation,
+        MEMBER_GROUP, USER_PROFILE_CONTENT_TYPE, WORKSPACE_FOLDER, WORKSPACE_SYSTEM, object,
+        relation,
     };
 
     #[test]
@@ -1394,5 +1418,53 @@ mod tests {
         assert_eq!(control.document_access(&doc_24), AccessLevel::Write);
         assert!(control.can_read_document_id(doc_24.id));
         assert!(control.can_read_document_id(doc_25.id));
+    }
+
+    #[test]
+    fn user_profile_document_is_writable_only_by_owner_and_readable_by_authenticated_members() {
+        let profile_id = DocumentId::new();
+        let profile = DocumentMeta {
+            id: profile_id,
+            content_type: USER_PROFILE_CONTENT_TYPE.to_string(),
+            folder: Some(WORKSPACE_FOLDER.to_string()),
+            parent: None,
+            referrers: Vec::new(),
+        };
+        let owner_rel = AccessRelation {
+            subject_id: SubjectId::user(planrs_api::UserId::new()),
+            object_type: object::DOCUMENT.to_string(),
+            object_id: ObjectId::document(profile_id),
+            relation: relation::OWNER.to_string(),
+        };
+        let admin_rel = AccessRelation {
+            subject_id: SubjectId::group(ADMIN_GROUP),
+            object_type: object::SYSTEM.to_string(),
+            object_id: ObjectId::parse(WORKSPACE_SYSTEM),
+            relation: relation::ADMIN.to_string(),
+        };
+
+        let owner_control = AccessControl::new(
+            &[MEMBER_GROUP.to_string()],
+            vec![owner_rel],
+            vec![profile.clone()],
+        );
+        assert_eq!(owner_control.document_access(&profile), AccessLevel::Write);
+
+        let member_control = AccessControl::new(
+            &[MEMBER_GROUP.to_string()],
+            Vec::new(),
+            vec![profile.clone()],
+        );
+        assert_eq!(member_control.document_access(&profile), AccessLevel::Read);
+
+        let admin_control = AccessControl::new(
+            &[ADMIN_GROUP.to_string(), MEMBER_GROUP.to_string()],
+            vec![admin_rel],
+            vec![profile.clone()],
+        );
+        assert_eq!(admin_control.document_access(&profile), AccessLevel::Read);
+
+        let public_control = AccessControl::public(Vec::new(), vec![profile.clone()]);
+        assert_eq!(public_control.document_access(&profile), AccessLevel::None);
     }
 }

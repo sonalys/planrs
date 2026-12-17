@@ -592,7 +592,7 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
     try {
       settingsState.settingsOpen = true
       for (const [tab, expectedLabel] of [
-        ['user', 'User'],
+        ['account', 'Account'],
         ['appearance', 'Appearance'],
         ['offline', 'Offline'],
         ['users', 'Members'],
@@ -613,10 +613,10 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       }
       settingsState.settingsTab = 'offline'
       routingState.breadcrumbItems[0]?.onSelect?.()
-      expect(settingsState.settingsTab).toBe('user')
+      expect(settingsState.settingsTab).toBe('account')
     } finally {
       settingsState.settingsOpen = false
-      settingsState.settingsTab = 'user'
+      settingsState.settingsTab = 'account'
       dispose()
     }
   })

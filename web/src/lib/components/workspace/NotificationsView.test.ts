@@ -104,4 +104,64 @@ describe('NotificationsView', () => {
     )
     expect(onLoadMore).toHaveBeenCalledTimes(1)
   })
+
+  it('shows Notifications push controls for enabling, testing, and disabling alerts', async () => {
+    const onEnable = vi.fn()
+    const onDisable = vi.fn()
+    const onSendTest = vi.fn()
+
+    const { rerender } = render(
+      NotificationsView,
+      props({
+        pushNotifications: {
+          supported: true,
+          iosRequiresInstall: false,
+          serverEnabled: true,
+          permission: 'default',
+          subscribed: false,
+          busy: false,
+          testBusy: false,
+          notice: '',
+          error: '',
+          onEnable,
+          onDisable,
+          onSendTest,
+        },
+      }),
+    )
+
+    expect(screen.queryByText(/Mobile notifications/i)).toBeNull()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Notifications' }),
+    ).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Enable' }))
+    expect(onEnable).toHaveBeenCalledTimes(1)
+
+    await rerender(
+      props({
+        pushNotifications: {
+          supported: true,
+          iosRequiresInstall: false,
+          serverEnabled: true,
+          permission: 'granted',
+          subscribed: true,
+          busy: false,
+          testBusy: false,
+          notice: 'Test notification sent.',
+          error: '',
+          onEnable,
+          onDisable,
+          onSendTest,
+        },
+      }),
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Test notification sent.',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Send test' }))
+    expect(onSendTest).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Disable' }))
+    expect(onDisable).toHaveBeenCalledTimes(1)
+  })
 })

@@ -360,6 +360,29 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     )
     setThemePreview(
       DEFAULT_THEME_MANIFEST,
+      { accent: 'rose' },
+      'dark',
+    )
+    const neutralRoseColor =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content ?? ''
+    expect(neutralRoseColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(neutralRoseColor).not.toBe('#252525')
+    const topbar = shell.querySelector<HTMLElement>('.topbar')
+    if (!topbar) throw new Error('topbar missing')
+    expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
+      getComputedStyle(topbar).backgroundColor,
+    )
+    expect(
+      document
+        .querySelector<HTMLLinkElement>('link[rel="manifest"]')
+        ?.getAttribute('href'),
+    ).toBe(
+      `/manifest.webmanifest?theme_color=${encodeURIComponent(neutralRoseColor)}&background_color=${encodeURIComponent(neutralRoseColor)}`,
+    )
+
+    setThemePreview(
+      DEFAULT_THEME_MANIFEST,
       { accent: 'hue:210', surface_tint: 'subtle' },
       'dark',
     )
@@ -370,17 +393,19 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     const subtleDarkColor = subtleMeta?.content ?? ''
     expect(subtleDarkColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(subtleDarkColor).not.toBe('#252525')
-    const topbar = shell.querySelector<HTMLElement>('.topbar')
-    if (!topbar) throw new Error('topbar missing')
     expect(getComputedStyle(topbar).backgroundColor).not.toBe('rgb(37, 37, 37)')
     expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
       getComputedStyle(topbar).backgroundColor,
     )
-    expect(manifestLink.getAttribute('href')).toBe(
+    expect(
+      document
+        .querySelector<HTMLLinkElement>('link[rel="manifest"]')
+        ?.getAttribute('href'),
+    ).toBe(
       `/manifest.webmanifest?theme_color=${encodeURIComponent(subtleDarkColor)}&background_color=${encodeURIComponent(subtleDarkColor)}`,
     )
 
-    manifestLink.remove()
+    document.querySelector('link[rel="manifest"].theme-browser-fixture')?.remove()
     await page.viewport(1280, 800)
   })
 })

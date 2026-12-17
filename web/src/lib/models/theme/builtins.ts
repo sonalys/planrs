@@ -318,9 +318,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--sidebar-bg': 'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
             '--sidebar-bg-opaque':
               'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
-            '--topbar-bg': 'color-mix(in oklab, var(--accent) 3%, #ffffff)',
+            '--topbar-bg': 'color-mix(in oklab, var(--accent) 6%, #ffffff)',
             '--topbar-bg-opaque':
-              'color-mix(in oklab, var(--accent) 3%, #ffffff)',
+              'color-mix(in oklab, var(--accent) 6%, #ffffff)',
             '--surface': 'color-mix(in oklab, var(--accent) 4%, #fafaf8)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 4%, #fafaf8)',
             '--card-bg-opaque':
@@ -349,9 +349,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--sidebar-bg': 'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
             '--sidebar-bg-opaque':
               'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
-            '--topbar-bg': 'color-mix(in oklab, var(--accent) 5%, #252525)',
+            '--topbar-bg': 'color-mix(in oklab, var(--accent) 8%, #252525)',
             '--topbar-bg-opaque':
-              'color-mix(in oklab, var(--accent) 5%, #252525)',
+              'color-mix(in oklab, var(--accent) 8%, #252525)',
             '--surface': 'color-mix(in oklab, var(--accent) 5%, #2b2b29)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 5%, #2b2b29)',
             '--card-bg-opaque':
@@ -388,9 +388,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--main-bg': 'color-mix(in oklab, var(--accent) 2%, #ffffff)',
             '--main-bg-opaque':
               'color-mix(in oklab, var(--accent) 2%, #ffffff)',
-            '--topbar-bg': 'color-mix(in oklab, var(--accent) 4%, #ffffff)',
+            '--topbar-bg': 'color-mix(in oklab, var(--accent) 10%, #ffffff)',
             '--topbar-bg-opaque':
-              'color-mix(in oklab, var(--accent) 4%, #ffffff)',
+              'color-mix(in oklab, var(--accent) 10%, #ffffff)',
             '--surface': 'color-mix(in oklab, var(--accent) 8%, #fafaf8)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 8%, #fafaf8)',
             '--card-bg-opaque':
@@ -429,9 +429,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--main-bg': 'color-mix(in oklab, var(--accent) 7%, #252525)',
             '--main-bg-opaque':
               'color-mix(in oklab, var(--accent) 7%, #252525)',
-            '--topbar-bg': 'color-mix(in oklab, var(--accent) 9%, #252525)',
+            '--topbar-bg': 'color-mix(in oklab, var(--accent) 10%, #252525)',
             '--topbar-bg-opaque':
-              'color-mix(in oklab, var(--accent) 9%, #252525)',
+              'color-mix(in oklab, var(--accent) 10%, #252525)',
             '--surface': 'color-mix(in oklab, var(--accent) 10%, #2b2b29)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 10%, #2b2b29)',
             '--card-bg-opaque':

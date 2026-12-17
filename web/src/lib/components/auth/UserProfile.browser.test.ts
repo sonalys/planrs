@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
 import { page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
 import UserProfile from './UserProfile.svelte'
@@ -24,10 +25,10 @@ function summary(suffix: string, title: string): DocumentSummary {
 }
 
 describe('UserProfile layout and keyboard focus in a real browser', () => {
-  it('keeps right-column panel gaps locked at 28px when Recent activity is tall and shows a focus-visible ring', async () => {
+  it('places the profile document in the left column, stacks activity panels in the right column, and shows a focus-visible ring', async () => {
     await page.viewport(1280, 900)
     const activityItems: UserActivityEntry[] = Array.from(
-      { length: 12 },
+      { length: 4 },
       (_, index) => ({
         document: summary(
           String(index + 10).padStart(2, '0'),
@@ -42,11 +43,17 @@ describe('UserProfile layout and keyboard focus in a real browser', () => {
       items: [{ document: commentDoc, commented_at: '2026-12-12T09:05:00Z' }],
       next_cursor: null,
     }
+    const documentContent = createRawSnippet(() => ({
+      render: () =>
+        '<section aria-label="Profile document" style="min-height: 240px;"><p>My profile notes</p></section>',
+    }))
 
     render(UserProfile, {
       userId: alice,
       username: 'alice',
       displayName: 'Alice Lovelace',
+      isSelf: true,
+      documentContent,
       onOpenDocument: vi.fn(),
       workspace: {
         userActivity: vi.fn(async () => ({
@@ -65,25 +72,28 @@ describe('UserProfile layout and keyboard focus in a real browser', () => {
       },
     })
 
+    const docSection = screen.getByRole('region', { name: 'Profile document' })
+    const activity = screen.getByRole('region', { name: 'Recent activity' })
     const created = screen.getByRole('region', { name: 'Created' })
     const tagged = screen.getByRole('region', { name: 'Tagged in' })
     const commented = screen.getByRole('region', { name: 'Commented on' })
     const entry = await within(commented).findByRole('button', {
       name: /Architecture thread/,
     })
-    await screen.findByRole('button', { name: /Edited page 12/ })
+    await screen.findByRole('button', { name: /Edited page 4/ })
 
+    const docRect = docSection.getBoundingClientRect()
+    const activityRect = activity.getBoundingClientRect()
     const createdRect = created.getBoundingClientRect()
     const taggedRect = tagged.getBoundingClientRect()
     const commentedRect = commented.getBoundingClientRect()
-    const activityRect = screen
-      .getByRole('region', { name: 'Recent activity' })
-      .getBoundingClientRect()
-    expect(createdRect.left).toBeGreaterThan(activityRect.right - 1)
-    expect(taggedRect.top - createdRect.bottom).toBeGreaterThanOrEqual(24)
-    expect(taggedRect.top - createdRect.bottom).toBeLessThanOrEqual(34)
-    expect(commentedRect.top - taggedRect.bottom).toBeGreaterThanOrEqual(24)
-    expect(commentedRect.top - taggedRect.bottom).toBeLessThanOrEqual(34)
+    expect(activityRect.left).toBeGreaterThan(docRect.right - 1)
+    expect(createdRect.top - activityRect.bottom).toBeGreaterThanOrEqual(20)
+    expect(createdRect.top - activityRect.bottom).toBeLessThanOrEqual(30)
+    expect(taggedRect.top - createdRect.bottom).toBeGreaterThanOrEqual(20)
+    expect(taggedRect.top - createdRect.bottom).toBeLessThanOrEqual(30)
+    expect(commentedRect.top - taggedRect.bottom).toBeGreaterThanOrEqual(20)
+    expect(commentedRect.top - taggedRect.bottom).toBeLessThanOrEqual(30)
     await userEvent.tab()
     let guard = 0
     while (document.activeElement !== entry && guard < 25) {

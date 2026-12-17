@@ -153,6 +153,8 @@ pub(super) fn restore_stored_document(raw: RawStoredDocument) -> RepositoryResul
     let mut document = CrdtDocument::restore(&raw.snapshot, &updates)
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     let is_workspace_index = raw.content_type.as_deref() == Some("workspace-index");
+    let skip_notifications = is_workspace_index
+        || raw.content_type.as_deref() == Some(crate::auth::USER_PROFILE_CONTENT_TYPE);
     document
         .declare_from_row(
             raw.pages_by_id,
@@ -169,6 +171,7 @@ pub(super) fn restore_stored_document(raw: RawStoredDocument) -> RepositoryResul
         newest_update_at,
         clients: client_owners(&raw.crdt_clients),
         is_workspace_index,
+        skip_notifications,
     })
 }
 fn client_owners(stored: &Value) -> ClientOwners {

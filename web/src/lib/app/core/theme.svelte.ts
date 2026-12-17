@@ -134,16 +134,20 @@ function applyAppleStatusBarStyle(color: string | null): void {
 }
 
 function applyManifestThemeColors(color: string | null): void {
-  if (typeof document === 'undefined') return
+  if (typeof document === 'undefined' || !document.head) return
   const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
   if (!link) return
   const nextHref =
     color && HEX_COLOR_RE.test(color)
       ? `/manifest.webmanifest?theme_color=${encodeURIComponent(color.toLowerCase())}&background_color=${encodeURIComponent(color.toLowerCase())}`
       : '/manifest.webmanifest'
-  if (link.getAttribute('href') !== nextHref) {
-    link.setAttribute('href', nextHref)
+  if (link.getAttribute('href') === nextHref) return
+  const next = document.createElement('link')
+  for (const attr of link.attributes) {
+    if (attr.name !== 'href') next.setAttribute(attr.name, attr.value)
   }
+  next.setAttribute('href', nextHref)
+  link.replaceWith(next)
 }
 
 function applyThemeColorMeta(color: string | null): void {

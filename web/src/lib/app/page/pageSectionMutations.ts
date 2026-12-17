@@ -427,7 +427,7 @@ function jsonContentHasMeaningfulContent(node: unknown): boolean {
   return false
 }
 
-function isSectionContentEmpty(section: PageSectionEntry): boolean {
+export function isSectionContentEmpty(section: PageSectionEntry): boolean {
   const crdt = pageDocumentState.crdt
   if (crdt) {
     const content = sectionContentFromCrdt(

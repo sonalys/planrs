@@ -7,6 +7,21 @@
     UserNotification,
   } from '@/lib/models/workspace/notifications'
 
+  export interface PushNotificationsControl {
+    supported: boolean
+    iosRequiresInstall: boolean
+    serverEnabled: boolean | null
+    permission: NotificationPermission | 'unsupported'
+    subscribed: boolean
+    busy: boolean
+    testBusy: boolean
+    notice: string
+    error: string
+    onEnable: () => void
+    onDisable: () => void
+    onSendTest: () => void
+  }
+
   interface Props {
     items: readonly UserNotification[]
     unreadCount: number
@@ -21,9 +36,7 @@
     onMarkAllRead: () => void
     onRefresh: () => void
     onLoadMore: () => void
-    mobileAlertsAvailable?: boolean
-    mobileAlertsBusy?: boolean
-    onEnableMobileAlerts?: () => void
+    pushNotifications?: PushNotificationsControl | null
   }
 
   let {
@@ -40,10 +53,11 @@
     onMarkAllRead,
     onRefresh,
     onLoadMore,
-    mobileAlertsAvailable = false,
-    mobileAlertsBusy = false,
-    onEnableMobileAlerts,
+    pushNotifications = null,
   }: Props = $props()
+
+  const uid = $props.id()
+  const pushHeadingId = `${uid}-push-title`
 
   const FILTER_OPTIONS: ReadonlyArray<{
     id: NotificationFilter
@@ -123,17 +137,6 @@
         Sync pending
       </span>
     {/if}
-    {#if mobileAlertsAvailable && onEnableMobileAlerts}
-      <button
-        type="button"
-        class="secondary small button-with-icon"
-        disabled={mobileAlertsBusy}
-        onclick={onEnableMobileAlerts}
-      >
-        <Icon name="bell" size={13} />
-        {mobileAlertsBusy ? 'Enabling…' : 'Enable mobile alerts'}
-      </button>
-    {/if}
     <button
       type="button"
       class="secondary small button-with-icon"
@@ -157,6 +160,71 @@
   <div class="visually-hidden" aria-live="polite" aria-atomic="true">
     {announcement}
   </div>
+
+  {#if pushNotifications && (pushNotifications.supported || pushNotifications.iosRequiresInstall)}
+    <section
+      class="card notifications-push-card"
+      aria-labelledby={pushHeadingId}
+    >
+      <div class="notifications-push-head">
+        <div class="notifications-push-copy">
+          <h2 id={pushHeadingId}>Notifications</h2>
+          <p class="muted small">
+            {#if pushNotifications.iosRequiresInstall}
+              Add planrs to your Home Screen to enable notifications on iOS.
+            {:else if pushNotifications.serverEnabled === false}
+              Push notifications are disabled on this server.
+            {:else if pushNotifications.permission === 'denied'}
+              Notifications are blocked in your browser settings for this site.
+            {:else if pushNotifications.subscribed}
+              This device receives notifications for mentions, replies, automations, and due recurring tasks.
+            {:else}
+              Get notified on this device even when planrs is in the background.
+            {/if}
+          </p>
+        </div>
+        {#if pushNotifications.supported && pushNotifications.serverEnabled !== false && pushNotifications.permission !== 'denied'}
+          {#if pushNotifications.subscribed}
+            <div class="notifications-push-actions">
+              <button
+                type="button"
+                class="secondary small"
+                onclick={pushNotifications.onSendTest}
+                disabled={pushNotifications.busy || pushNotifications.testBusy}
+              >
+                {pushNotifications.testBusy ? 'Sending…' : 'Send test'}
+              </button>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={pushNotifications.onDisable}
+                disabled={pushNotifications.busy || pushNotifications.testBusy}
+              >
+                {pushNotifications.busy ? 'Updating…' : 'Disable'}
+              </button>
+            </div>
+          {:else}
+            <button
+              type="button"
+              class="secondary small"
+              onclick={pushNotifications.onEnable}
+              disabled={pushNotifications.busy}
+            >
+              {pushNotifications.busy ? 'Enabling…' : 'Enable'}
+            </button>
+          {/if}
+        {/if}
+      </div>
+      {#if pushNotifications.notice}
+        <p class="notifications-push-notice small" role="status">
+          {pushNotifications.notice}
+        </p>
+      {/if}
+      {#if pushNotifications.error}
+        <p class="error small" role="alert">{pushNotifications.error}</p>
+      {/if}
+    </section>
+  {/if}
 
   <div
     class="notifications-filters"

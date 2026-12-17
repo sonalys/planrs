@@ -474,15 +474,15 @@ export function buildSearchableSettings(
   if (options.signedIn) {
     items.push(
       {
-        id: 'setting:user',
+        id: 'setting:account',
         kind: 'setting',
         category: 'settings',
-        title: 'User settings',
-        subtitle: 'Account, password, and session',
+        title: 'Account settings',
+        subtitle: 'Username, password, groups, and session',
         icon: 'user',
-        keywords: 'account profile username password sign out security settings',
+        keywords: 'account user profile username password sign out security settings',
         score: 0,
-        action: { kind: 'settings', tab: 'user' },
+        action: { kind: 'settings', tab: 'account' },
       },
       {
         id: 'setting:appearance',

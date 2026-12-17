@@ -239,6 +239,10 @@ pub trait DocumentRepository: Sync + Send {
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> RepositoryResult<Vec<DocumentComment>>;
+    async fn get_user_profile_document(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Option<DocumentSummary>>;
     async fn update_document_properties(
         &self,
         id: DocumentId,

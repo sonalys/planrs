@@ -283,6 +283,34 @@ self.addEventListener('activate', (event) => {
   )
 })
 
+const MANIFEST_HEX_RE = /^#[0-9a-f]{6}$/i
+
+async function manifestWithQueryColors(response, url) {
+  const themeColor = url.searchParams.get('theme_color')?.trim() ?? ''
+  const backgroundColor = url.searchParams.get('background_color')?.trim() ?? ''
+  const validTheme = MANIFEST_HEX_RE.test(themeColor)
+    ? themeColor.toLowerCase()
+    : null
+  const validBg = MANIFEST_HEX_RE.test(backgroundColor)
+    ? backgroundColor.toLowerCase()
+    : null
+  if (!validTheme && !validBg) return response
+  try {
+    const manifest = await response.clone().json()
+    if (!manifest || typeof manifest !== 'object') return response
+    if (validTheme) manifest.theme_color = validTheme
+    if (validBg) manifest.background_color = validBg
+    return new Response(JSON.stringify(manifest), {
+      status: 200,
+      headers: {
+        'content-type': 'application/manifest+json; charset=utf-8',
+      },
+    })
+  } catch {
+    return response
+  }
+}
+
 async function networkFirst(cache, request, fallbackUrl) {
   const pathname = new URL(request.url).pathname
   const isNavigate = request.mode === 'navigate'
@@ -345,7 +373,12 @@ self.addEventListener('fetch', (event) => {
         return cacheFirst(cache, request)
       }
       if (url.pathname === '/manifest.webmanifest') {
-        return networkFirst(cache, request, '/manifest.webmanifest')
+        const response = await networkFirst(
+          cache,
+          request,
+          '/manifest.webmanifest',
+        )
+        return manifestWithQueryColors(response, url)
       }
       return networkFirst(cache, request)
     })(),

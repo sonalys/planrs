@@ -151,13 +151,31 @@ export function resolveThemeTokens(
 } {
   const merged: Record<string, string> = {}
 
-  const applyMap = (source?: Record<string, string> | null) => {
+  let accentSetByOption = false
+  let topbarOpaqueSetAfterAccent = false
+  let topbarBgSetAfterAccent = false
+
+  const applyMap = (
+    source?: Record<string, string> | null,
+    fromOption = false,
+  ) => {
     if (!source) return
     for (const [key, value] of Object.entries(source)) {
       if (typeof value !== 'string') continue
       const trimmed = value.trim()
       if (validateThemeTokenValue(key, trimmed) === null) {
         merged[key] = trimmed
+        if (fromOption) {
+          if (key === '--accent') {
+            accentSetByOption = true
+            topbarOpaqueSetAfterAccent = false
+            topbarBgSetAfterAccent = false
+          } else if (accentSetByOption && key === '--topbar-bg-opaque') {
+            topbarOpaqueSetAfterAccent = true
+          } else if (accentSetByOption && key === '--topbar-bg') {
+            topbarBgSetAfterAccent = true
+          }
+        }
       }
     }
   }
@@ -176,40 +194,47 @@ export function resolveThemeTokens(
         opt.choices?.find((entry) => entry.value === value) ??
         opt.choices?.find((entry) => entry.value === opt.default)
       if (!choice) continue
-      applyMap(choice.tokens)
-      applyMap(scheme === 'light' ? choice.light_tokens : choice.dark_tokens)
+      applyMap(choice.tokens, true)
+      applyMap(
+        scheme === 'light' ? choice.light_tokens : choice.dark_tokens,
+        true,
+      )
     } else if (opt.kind === 'hue') {
       const value = typeof raw === 'string' ? raw.trim() : String(opt.default)
       const preset = opt.choices?.find((entry) => entry.value === value)
       if (preset) {
-        applyMap(preset.tokens)
-        applyMap(scheme === 'light' ? preset.light_tokens : preset.dark_tokens)
+        applyMap(preset.tokens, true)
+        applyMap(
+          scheme === 'light' ? preset.light_tokens : preset.dark_tokens,
+          true,
+        )
       } else {
         const deg = parseHueOptionValue(value)
         if (deg !== null) {
-          applyMap(accentTokensForHue(deg, scheme))
+          applyMap(accentTokensForHue(deg, scheme), true)
         } else {
           const fallbackPreset = opt.choices?.find(
             (entry) => entry.value === opt.default,
           )
           if (fallbackPreset) {
-            applyMap(fallbackPreset.tokens)
+            applyMap(fallbackPreset.tokens, true)
             applyMap(
               scheme === 'light'
                 ? fallbackPreset.light_tokens
                 : fallbackPreset.dark_tokens,
+              true,
             )
           } else if (typeof opt.default === 'string') {
             const fallbackDeg = parseHueOptionValue(opt.default)
             if (fallbackDeg !== null) {
-              applyMap(accentTokensForHue(fallbackDeg, scheme))
+              applyMap(accentTokensForHue(fallbackDeg, scheme), true)
             }
           }
         }
       }
     } else if (opt.kind === 'boolean') {
       const value = typeof raw === 'boolean' ? raw : Boolean(opt.default)
-      applyMap(value ? opt.true_tokens : opt.false_tokens)
+      applyMap(value ? opt.true_tokens : opt.false_tokens, true)
     } else if (opt.kind === 'color') {
       const color = typeof raw === 'string' ? raw.trim() : String(opt.default)
       const targets =
@@ -219,10 +244,51 @@ export function resolveThemeTokens(
       for (const target of targets) {
         if (validateThemeTokenValue(target, color) === null) {
           merged[target] = color
+          if (target === '--accent') {
+            accentSetByOption = true
+            topbarOpaqueSetAfterAccent = false
+            topbarBgSetAfterAccent = false
+          } else if (accentSetByOption && target === '--topbar-bg-opaque') {
+            topbarOpaqueSetAfterAccent = true
+          } else if (accentSetByOption && target === '--topbar-bg') {
+            topbarBgSetAfterAccent = true
+          }
         }
       }
       if (targets.includes('--accent') && !targets.includes('--on-accent')) {
         merged['--on-accent'] = pickReadableForeground(color)
+      }
+    }
+  }
+
+  const defaultWorkspaceHex =
+    scheme === 'dark' ? DEFAULT_DARK_THEME_COLOR : DEFAULT_LIGHT_THEME_COLOR
+  const defaultShellHex =
+    scheme === 'dark'
+      ? DEFAULT_DARK_SHELL_THEME_COLOR
+      : DEFAULT_LIGHT_SHELL_THEME_COLOR
+
+  const hasExplicitTopbar = '--topbar-bg-opaque' in merged
+  if (
+    accentSetByOption &&
+    !topbarOpaqueSetAfterAccent &&
+    (optionsOnly || hasExplicitTopbar)
+  ) {
+    const tintPct = scheme === 'dark' ? 8 : 6
+    const baseOpaque = merged['--topbar-bg-opaque'] ?? defaultWorkspaceHex
+    if (!baseOpaque.includes('var(--accent)')) {
+      const tintedOpaque = `color-mix(in oklab, var(--accent) ${tintPct}%, ${baseOpaque})`
+      merged['--topbar-bg-opaque'] = tintedOpaque
+      if (!topbarBgSetAfterAccent) {
+        const existingTopbarBg = merged['--topbar-bg']
+        if (!existingTopbarBg) {
+          merged['--topbar-bg'] = tintedOpaque
+        } else if (
+          !existingTopbarBg.includes('var(--topbar-bg-opaque)') &&
+          !existingTopbarBg.includes('var(--accent)')
+        ) {
+          merged['--topbar-bg'] = `color-mix(in oklab, var(--accent) ${tintPct}%, ${existingTopbarBg})`
+        }
       }
     }
   }
@@ -238,13 +304,6 @@ export function resolveThemeTokens(
       rootTokens[key] = value
     }
   }
-
-  const defaultWorkspaceHex =
-    scheme === 'dark' ? DEFAULT_DARK_THEME_COLOR : DEFAULT_LIGHT_THEME_COLOR
-  const defaultShellHex =
-    scheme === 'dark'
-      ? DEFAULT_DARK_SHELL_THEME_COLOR
-      : DEFAULT_LIGHT_SHELL_THEME_COLOR
   const workspaceKeys = optionsOnly
     ? [
         '--topbar-bg-opaque',

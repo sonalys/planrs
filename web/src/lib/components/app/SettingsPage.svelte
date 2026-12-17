@@ -29,11 +29,13 @@
     ADMIN_GROUP,
     invitationStatus,
     MEMBER_GROUP,
+    type AccountControls,
     type UserEditState,
   } from "@/lib/models/workspace/users";
 
   interface Props {
     session: WhoAmI | null;
+    account?: AccountControls | null;
     isAdmin: boolean;
     networkOnline: boolean;
     displayUsername: () => string;
@@ -104,6 +106,7 @@
 
   let {
     session,
+    account = null,
     isAdmin,
     networkOnline,
     displayUsername,
@@ -164,13 +167,13 @@
   const uid = $props.id();
   const effectiveTab = $derived<SettingsTab>(
     !isAdmin && (settingsTab === "users" || settingsTab === "plugins")
-      ? "user"
+      ? "account"
       : settingsTab,
   );
 
   const activeTabId = $derived(
-    effectiveTab === "user"
-      ? `${uid}-tab-user`
+    effectiveTab === "account"
+      ? `${uid}-tab-account`
       : effectiveTab === "appearance"
         ? `${uid}-tab-appearance`
         : effectiveTab === "offline"
@@ -181,8 +184,8 @@
   );
 
   const activeTabLabel = $derived(
-    effectiveTab === "user"
-      ? "User"
+    effectiveTab === "account"
+      ? "Account"
       : effectiveTab === "appearance"
         ? "Appearance"
         : effectiveTab === "offline"
@@ -194,7 +197,7 @@
 
   const tabItems = $derived.by<readonly TabItem<SettingsTab>[]>(() => {
     const items: TabItem<SettingsTab>[] = [
-      { value: "user", label: "User", id: `${uid}-tab-user` },
+      { value: "account", label: "Account", id: `${uid}-tab-account` },
       { value: "appearance", label: "Appearance", id: `${uid}-tab-appearance` },
       { value: "offline", label: "Offline", id: `${uid}-tab-offline` },
     ];
@@ -251,16 +254,15 @@
 
   <h2 class="visually-hidden">{activeTabLabel} settings</h2>
 
-  {#if effectiveTab === "user" && session}
+  {#if effectiveTab === "account" && session}
     <SettingsGeneralTab
       {session}
-      {isAdmin}
+      {account}
       {networkOnline}
       {displayUsername}
       {signingOut}
       {signOutError}
       {onOpenUserProfile}
-      {onSelectTab}
       {onSignOut}
     />
   {:else if effectiveTab === "appearance"}
@@ -272,6 +274,7 @@
     />
   {:else if effectiveTab === "offline"}
     <SettingsOfflineTab
+      {networkOnline}
       {offlineStorageLoading}
       {offlineStoragePageCount}
       {offlineStorageBytes}

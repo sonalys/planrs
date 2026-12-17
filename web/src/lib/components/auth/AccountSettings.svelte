@@ -161,8 +161,7 @@
 
 <section class="account" aria-labelledby={`${uid}-title`}>
   <header class="account-head">
-    <h2 id={`${uid}-title`}>Account</h2>
-    <span class="account-head-note">Only you can see this</span>
+    <h3 id={`${uid}-title`}>Account</h3>
   </header>
 
   <div class="account-card">
@@ -445,7 +444,7 @@
 
 <style>
   .account {
-    margin-bottom: 34px;
+    margin-bottom: 0;
   }
 
   .account-head {
@@ -456,7 +455,7 @@
     padding-bottom: 8px;
   }
 
-  .account-head h2 {
+  .account-head h3 {
     margin: 0;
     color: var(--muted);
     font-size: 11px;
@@ -465,16 +464,12 @@
     text-transform: uppercase;
   }
 
-  .account-head-note {
-    color: var(--muted);
-    font-size: 11px;
-  }
-
   .account-card {
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-xl, 12px);
-    background: var(--surface);
+    border: 1px solid var(--card-border, var(--border));
+    border-radius: var(--radius-card, 12px);
+    background: var(--card-bg, var(--surface));
+    box-shadow: var(--card-shadow);
   }
 
   .account-row + .account-row {

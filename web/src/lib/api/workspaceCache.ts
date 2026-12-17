@@ -234,6 +234,10 @@ export interface WorkspaceSocket {
     limit: number,
   ): Promise<Page<UserCommentEntry>>
 
+  userProfileDocument(userId: UserId): Promise<DocumentSummary | null>
+
+  ensureUserProfileDocument(userId?: UserId): Promise<DocumentSummary>
+
   listUploadedBlobs(
     options?: UploadedBlobsQueryOptions,
     ownerId?: string | null,
@@ -541,7 +545,12 @@ export function fromBase64(value: string): Uint8Array {
   return outIndex === outLen ? out : out.subarray(0, outIndex)
 }
 
-const STRUCTURAL_PROPERTIES = new Set(['content_type', 'folder', 'parent'])
+const STRUCTURAL_PROPERTIES = new Set([
+  'content_type',
+  'folder',
+  'parent',
+  'owner_user_id',
+])
 
 function withContentProperties(
   id: string,
@@ -1275,6 +1284,23 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
           ? `${last.commented_at}|${last.document.id}`
           : null,
     }
+  }
+
+  async userProfileDocument(userId: UserId): Promise<DocumentSummary | null> {
+    return readJson<DocumentSummary | null>(`profileDocument:${userId}`, null)
+  }
+
+  async ensureUserProfileDocument(userId?: UserId): Promise<DocumentSummary> {
+    if (userId) {
+      const cached = readJson<DocumentSummary | null>(
+        `profileDocument:${userId}`,
+        null,
+      )
+      if (cached) return cached
+    }
+    throw new OfflineUnavailableError(
+      'Starting your profile page needs a connection.',
+    )
   }
 
   async listUploadedBlobs(

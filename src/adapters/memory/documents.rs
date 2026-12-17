@@ -1141,14 +1141,16 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
-        let is_workspace_index = document
+        let content_type = document
             .properties
             .get("content_type")
-            .and_then(Value::as_str)
-            == Some("workspace-index");
+            .and_then(Value::as_str);
+        let is_workspace_index = content_type == Some("workspace-index");
+        let skip_notifications =
+            is_workspace_index || content_type == Some(crate::auth::USER_PROFILE_CONTENT_TYPE);
         let mut crdt = document.restored(id, self.pages_by_id)?;
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
-        let before_notifications = (!is_workspace_index).then(|| crdt.notification_snapshot());
+        let before_notifications = (!skip_notifications).then(|| crdt.notification_snapshot());
         let (claims, delta) = {
             crate::services::validation::ValidationPool::global()
                 .validate_update(update.to_vec())
@@ -1226,17 +1228,19 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
-        let is_workspace_index = document
+        let content_type = document
             .properties
             .get("content_type")
-            .and_then(Value::as_str)
-            == Some("workspace-index");
+            .and_then(Value::as_str);
+        let is_workspace_index = content_type == Some("workspace-index");
+        let skip_notifications =
+            is_workspace_index || content_type == Some(crate::auth::USER_PROFILE_CONTENT_TYPE);
         let mut crdt = match document.live.take() {
             Some(crdt) => crdt,
             None => document.restored(id, self.pages_by_id)?,
         };
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
-        let before_notifications = (!is_workspace_index).then(|| crdt.notification_snapshot());
+        let before_notifications = (!skip_notifications).then(|| crdt.notification_snapshot());
         let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
             (Ok(()), Some(delta)) => delta,
             (Ok(()), None) => {
@@ -1545,7 +1549,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let documents = self.documents.lock().await;
         let mut results = documents
             .iter()
-            .filter(|(_, document)| document.deleted_at.is_none())
+            .filter(|(_, document)| {
+                document.deleted_at.is_none()
+                    && document
+                        .properties
+                        .get("content_type")
+                        .and_then(Value::as_str)
+                        != Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+            })
             .filter_map(|(id, document)| {
                 let mentioned_at = *document.mentions.get(&member)?;
                 before
@@ -1572,7 +1583,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let documents = self.documents.lock().await;
         let mut results = documents
             .iter()
-            .filter(|(_, document)| document.deleted_at.is_none())
+            .filter(|(_, document)| {
+                document.deleted_at.is_none()
+                    && document
+                        .properties
+                        .get("content_type")
+                        .and_then(Value::as_str)
+                        != Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+            })
             .filter_map(|(id, document)| {
                 let commented_at = *document.commenters.get(&member)?;
                 before
@@ -1588,6 +1606,28 @@ impl DocumentRepository for InMemoryDocumentRepository {
         });
         results.truncate(row_limit(limit));
         Ok(results)
+    }
+
+    async fn get_user_profile_document(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Option<DocumentSummary>> {
+        let owner = user_id.to_string();
+        let documents = self.documents.lock().await;
+        Ok(documents.iter().find_map(|(id, document)| {
+            (document.deleted_at.is_none()
+                && document
+                    .properties
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+                && document
+                    .properties
+                    .get("owner_user_id")
+                    .and_then(Value::as_str)
+                    == Some(owner.as_str()))
+            .then(|| document.summary(*id))
+        }))
     }
 
     async fn update_document_properties(
@@ -2716,9 +2756,29 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
             .collect();
         let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
         let mut positions = HashMap::new();
+        let mut claimed_profile_owners: HashSet<String> = HashSet::new();
         for (index, entry) in entries.iter().enumerate() {
             if documents.contains_key(&entry.id) || positions.contains_key(&entry.id) {
                 return Err(DocumentBatchError::IdTaken(entry.id));
+            }
+            if entry.properties.get("content_type").and_then(Value::as_str)
+                == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+                && let Some(owner) = entry
+                    .properties
+                    .get("owner_user_id")
+                    .and_then(Value::as_str)
+            {
+                let already_exists = !claimed_profile_owners.insert(owner.to_string())
+                    || documents.values().any(|doc| {
+                        doc.deleted_at.is_none()
+                            && doc.properties.get("content_type").and_then(Value::as_str)
+                                == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+                            && doc.properties.get("owner_user_id").and_then(Value::as_str)
+                                == Some(owner)
+                    });
+                if already_exists {
+                    return Err(DocumentBatchError::IdTaken(entry.id));
+                }
             }
             let plan = match entry.source {
                 None => plan_batch_document_with_schemas(

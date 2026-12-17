@@ -143,7 +143,8 @@
   selectedFolderIds={sidebarSelectionState.selectedFolderIds}
   selectedId={settingsState.settingsOpen ||
   trashState.trashOpen ||
-  notificationsState.pageOpen
+  notificationsState.pageOpen ||
+  Boolean(routingState.profileUserId)
     ? null
     : routingState.selectedId}
   selectedPageIds={sidebarSelectionState.selectedPageIds}

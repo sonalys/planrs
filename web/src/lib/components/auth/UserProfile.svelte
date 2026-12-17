@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import type { DocumentId, UserId } from "@/lib/models/ids";
   import type {
     DocumentSummary,
@@ -7,20 +7,15 @@
     UserCommentEntry,
     UserMentionEntry,
   } from "@/lib/models/types";
-  import type { AccountControls } from "@/lib/models/workspace/users";
   import type { WorkspaceSocket } from "@/lib/api/workspaceSocket";
   import Chip from "@/lib/components/common/Chip.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import ViewLayout from "@/lib/components/common/ViewLayout.svelte";
-  import AccountSettings from "./AccountSettings.svelte";
 
   interface Props {
     userId: UserId;
-
     username: string;
-
     displayName?: string;
-
     avatarUrl?: string | null;
     color?: string;
     workspace: Pick<
@@ -28,12 +23,10 @@
       "userActivity" | "userDocuments" | "userMentions" | "userComments"
     >;
     onOpenDocument: (id: DocumentId) => void;
-
     onBack?: () => void;
-
     backTitle?: string;
-
-    account?: AccountControls | null;
+    isSelf?: boolean;
+    documentContent?: Snippet;
   }
 
   let {
@@ -46,7 +39,8 @@
     onOpenDocument,
     onBack,
     backTitle = "Back to workspace",
-    account = null,
+    isSelf = false,
+    documentContent,
   }: Props = $props();
 
   let shownName = $derived(displayName.trim() || username);
@@ -218,6 +212,7 @@
 </script>
 
 <ViewLayout
+  class="user-profile-view"
   width="wide"
   title={shownName}
   back={onBack ? { title: backTitle, action: onBack } : null}
@@ -233,7 +228,7 @@
   {/snippet}
 
   {#snippet titleAside()}
-    {#if account}
+    {#if isSelf}
       <Chip size="sm" uppercase>You</Chip>
     {/if}
   {/snippet}
@@ -243,90 +238,86 @@
       <p class="user-profile-username muted">@{username.trim()}</p>
     {/if}
     <p class="user-profile-summary muted small">
-      {account
-        ? "Your account, your recent edits, the pages you created, where you are tagged, and where you commented."
-        : "Recent edits, pages this member created, where they are tagged, and where they commented."}
+      {isSelf
+        ? "Your profile page, recent edits, created pages, tags, and comments."
+        : "Profile page, recent edits, created pages, tags, and comments."}
     </p>
   {/snippet}
 
-  {#if account}
-    <AccountSettings
-      {username}
-      groups={account.groups}
-      online={account.online}
-      onSaveUsername={account.onSaveUsername}
-      onSavePassword={account.onSavePassword}
-    />
-  {/if}
-
   <div class="user-profile-grid">
-    <section class="profile-panel" aria-labelledby="user-activity-title">
-      <header class="profile-panel-head">
-        <h2 id="user-activity-title">Recent activity</h2>
-        {#if activity.length > 0}
-          <Chip size="sm" tabular>{activity.length}</Chip>
-        {/if}
-      </header>
-      {#if loadingActivity}
-        <p class="muted small">Loading activity…</p>
-      {:else if activityError}
-        <div class="profile-error">
-          <p class="error small" role="alert">{activityError}</p>
-          <button
-            type="button"
-            class="secondary small"
-            aria-label="Retry loading recent activity"
-            onclick={() => void loadActivity(null, false)}
-          >
-            Retry
-          </button>
-        </div>
-      {:else if activity.length === 0}
-        <p class="profile-empty muted">
-          {account
-            ? "You have no recent edits yet."
-            : "No recent edits by this member."}
-        </p>
-      {:else}
-        <ul class="profile-list" role="list">
-          {#each activity as entry (entry.document.id)}
-            <li>
-              <button
-                type="button"
-                class="profile-entry"
-                onclick={() => onOpenDocument(entry.document.id)}
-              >
-                <span class="profile-entry-title">
-                  {documentTitle(entry.document)}
-                </span>
-                <span class="profile-entry-meta">
-                  {entry.activity_count}
-                  {entry.activity_count === 1 ? "update" : "updates"}
-                </span>
-                <span
-                  class="profile-entry-time"
-                  title={absoluteTime(entry.last_activity_at)}
-                >
-                  {relativeTime(entry.last_activity_at)}
-                </span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-        {#if activityCursor}
-          <button
-            type="button"
-            class="secondary small profile-more"
-            disabled={loadingMoreActivity}
-            onclick={() => void loadActivity(activityCursor, true)}
-          >
-            {loadingMoreActivity ? "Loading…" : "Load more activity"}
-          </button>
-        {/if}
+    <div class="profile-document-column">
+      {#if documentContent}
+        {@render documentContent()}
       {/if}
-    </section>
+    </div>
 
-    <div class="profile-side">
+    <aside class="profile-activity-column" aria-label="Activity">
+      <section class="profile-panel" aria-labelledby="user-activity-title">
+        <header class="profile-panel-head">
+          <h2 id="user-activity-title">Recent activity</h2>
+          {#if activity.length > 0}
+            <Chip size="sm" tabular>{activity.length}</Chip>
+          {/if}
+        </header>
+        {#if loadingActivity}
+          <p class="muted small">Loading activity…</p>
+        {:else if activityError}
+          <div class="profile-error">
+            <p class="error small" role="alert">{activityError}</p>
+            <button
+              type="button"
+              class="secondary small"
+              aria-label="Retry loading recent activity"
+              onclick={() => void loadActivity(null, false)}
+            >
+              Retry
+            </button>
+          </div>
+        {:else if activity.length === 0}
+          <p class="profile-empty muted">
+            {isSelf
+              ? "You have no recent edits yet."
+              : "No recent edits by this member."}
+          </p>
+        {:else}
+          <ul class="profile-list" role="list">
+            {#each activity as entry (entry.document.id)}
+              <li>
+                <button
+                  type="button"
+                  class="profile-entry"
+                  onclick={() => onOpenDocument(entry.document.id)}
+                >
+                  <span class="profile-entry-title">
+                    {documentTitle(entry.document)}
+                  </span>
+                  <span class="profile-entry-meta">
+                    {entry.activity_count}
+                    {entry.activity_count === 1 ? "update" : "updates"}
+                  </span>
+                  <span
+                    class="profile-entry-time"
+                    title={absoluteTime(entry.last_activity_at)}
+                  >
+                    {relativeTime(entry.last_activity_at)}
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+          {#if activityCursor}
+            <button
+              type="button"
+              class="secondary small profile-more"
+              disabled={loadingMoreActivity}
+              onclick={() => void loadActivity(activityCursor, true)}
+            >
+              {loadingMoreActivity ? "Loading…" : "Load more activity"}
+            </button>
+          {/if}
+        {/if}
+      </section>
+
       <section class="profile-panel" aria-labelledby="user-created-title">
         <header class="profile-panel-head">
           <h2 id="user-created-title">Created</h2>
@@ -350,7 +341,7 @@
           </div>
         {:else if created.length === 0}
           <p class="profile-empty muted">
-            {account
+            {isSelf
               ? "You have not created any pages yet."
               : "No pages created by this member."}
           </p>
@@ -413,12 +404,12 @@
           </div>
         {:else if mentions.length === 0}
           <p class="profile-empty muted">
-            {account
+            {isSelf
               ? "No pages you can read tag you yet."
               : "No pages you can read tag this member."}
           </p>
         {:else}
-                    <ul class="profile-list" role="list">
+          <ul class="profile-list" role="list">
             {#each mentions as entry (entry.document.id)}
               <li>
                 <button
@@ -477,12 +468,12 @@
           </div>
         {:else if comments.length === 0}
           <p class="profile-empty muted">
-            {account
+            {isSelf
               ? "No pages you can read have your comments yet."
               : "No pages you can read have comments by this member."}
           </p>
         {:else}
-                    <ul class="profile-list" role="list">
+          <ul class="profile-list" role="list">
             {#each comments as entry (entry.document.id)}
               <li>
                 <button
@@ -517,17 +508,21 @@
           {/if}
         {/if}
       </section>
-    </div>
+    </aside>
   </div>
 </ViewLayout>
 
 <style>
+  :global(.user-profile-view .view-layout[data-width="wide"]) {
+    --view-max-width: 1160px;
+  }
+
   .user-profile-avatar {
     display: grid;
     place-items: center;
     flex: none;
-    width: 56px;
-    height: 56px;
+    inline-size: 56px;
+    block-size: 56px;
     overflow: hidden;
     border-radius: 50%;
     color: #fff;
@@ -538,39 +533,45 @@
   }
 
   .user-profile-username {
-    margin: 2px 0 0;
+    margin-block: 2px 0;
+    margin-inline: 0;
     overflow-wrap: anywhere;
     font-size: 13px;
   }
 
   .user-profile-summary {
-    margin: 2px 0 0;
+    margin-block: 2px 0;
+    margin-inline: 0;
   }
 
   .user-profile-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-    gap: 28px;
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+    gap: 36px;
     align-items: start;
   }
 
-  .profile-side {
+  .profile-document-column {
+    min-inline-size: 0;
+  }
+
+  .profile-activity-column {
     display: flex;
     flex-direction: column;
-    gap: 28px;
-    min-width: 0;
+    gap: 24px;
+    min-inline-size: 0;
   }
 
   .profile-panel {
-    min-width: 0;
+    min-inline-size: 0;
   }
 
   .profile-panel-head {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-bottom: 7px;
-    border-bottom: 1px solid var(--border);
+    padding-block-end: 7px;
+    border-block-end: 1px solid var(--border);
   }
 
   .profile-panel-head h2 {
@@ -584,7 +585,8 @@
 
   .profile-list {
     margin: 0;
-    padding: 4px 0 0;
+    padding-block: 4px 0;
+    padding-inline: 0;
     list-style: none;
   }
 
@@ -595,15 +597,17 @@
       "title time"
       "meta time";
     gap: 2px 12px;
-    width: 100%;
-    padding: 7px 8px;
-    margin: 0 0 1px;
+    inline-size: 100%;
+    padding-block: 7px;
+    padding-inline: 8px;
+    margin-block: 0 1px;
+    margin-inline: 0;
     border: 0;
     border-radius: 6px;
     background: transparent;
     color: var(--text);
     font: inherit;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
   }
 
@@ -619,7 +623,7 @@
 
   .profile-entry-title {
     grid-area: title;
-    min-width: 0;
+    min-inline-size: 0;
     overflow: hidden;
     font-size: 13px;
     font-weight: 500;
@@ -642,7 +646,8 @@
   }
 
   .profile-empty {
-    padding: 12px 8px;
+    padding-block: 12px;
+    padding-inline: 8px;
     font-size: 13px;
   }
 
@@ -659,16 +664,17 @@
   }
 
   .profile-more {
-    margin: 10px 8px 0;
+    margin-block: 10px 0;
+    margin-inline: 8px;
   }
 
-  @container view-layout (inline-size <= 760px) {
+  @container view-layout (inline-size <= 820px) {
     .user-profile-grid {
       grid-template-columns: minmax(0, 1fr);
-      gap: 24px;
+      gap: 28px;
     }
 
-    .profile-side {
+    .profile-activity-column {
       gap: 24px;
     }
   }

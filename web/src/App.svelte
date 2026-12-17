@@ -94,9 +94,11 @@
   } from '@/lib/app/core/offline.svelte'
   import { syncAppBadge } from '@/lib/app/core/pwa.svelte'
   import {
+    disablePushNotifications,
     dismissFirstOpenPushPrompt,
     enablePushNotifications,
     pushState,
+    sendTestPushNotification,
   } from '@/lib/app/core/pushNotifications.svelte'
   import {
     isUnreadNotification,
@@ -235,6 +237,7 @@
     retryFailedLazyRoutes,
   } from '@/lib/components/app/lazyRoutes'
   import PageView from '@/lib/components/app/PageView.svelte'
+  import UserProfileDocument from '@/lib/components/app/UserProfileDocument.svelte'
   import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
   import SignInScreen from '@/lib/components/auth/SignInScreen.svelte'
   import NoticeStack from '@/lib/components/app/NoticeStack.svelte'
@@ -597,6 +600,7 @@
       {#if SettingsPage}
         <SettingsPage
           session={authState.session}
+          account={authState.selfAccount}
           isAdmin={authState.isAdmin}
           networkOnline={connectionState.networkOnline}
           {displayUsername}
@@ -707,12 +711,20 @@
           onMarkAllRead={() => void markAllNotificationsRead()}
           onRefresh={() => void loadNotifications()}
           onLoadMore={() => void loadMoreNotifications()}
-          mobileAlertsAvailable={pushState.supported &&
-            pushState.serverEnabled !== false &&
-            !pushState.subscribed &&
-            pushState.permission !== 'denied'}
-          mobileAlertsBusy={pushState.busy}
-          onEnableMobileAlerts={() => void handleEnableNotifications()}
+          pushNotifications={{
+            supported: pushState.supported,
+            iosRequiresInstall: pushState.iosRequiresInstall,
+            serverEnabled: pushState.serverEnabled,
+            permission: pushState.permission,
+            subscribed: pushState.subscribed,
+            busy: pushState.busy,
+            testBusy: pushState.testBusy,
+            notice: pushState.notice,
+            error: pushState.error,
+            onEnable: () => void enablePushNotifications(),
+            onDisable: () => void disablePushNotifications(),
+            onSendTest: () => void sendTestPushNotification(),
+          }}
         />
       {:else if lazyNotificationsView.failed}
         <LazyRouteFallback
@@ -722,28 +734,40 @@
         />
       {/if}
     {:else if routingState.profileUserId}
-      {@const ownProfile = authState.ownProfileAccount !== null}
+      {@const profileUserId = routingState.profileUserId}
+      {@const ownProfile = authState.ownProfile}
+      {@const profileUsername = ownProfile
+        ? authState.session?.username?.trim() || profileUserId
+        : userUsername(profileUserId)}
+      {@const profileDisplayName = ownProfile
+        ? displayUsername()
+        : userLabel(profileUserId)}
+      {@const profileShownName = profileDisplayName.trim() || profileUsername}
       {@const UserProfile = lazyUserProfile.get()}
       {#if UserProfile}
-        {#key routingState.profileUserId}
+        {#key profileUserId}
           <UserProfile
-            userId={routingState.profileUserId}
-            username={ownProfile
-              ? authState.session?.username?.trim() || routingState.profileUserId
-              : userUsername(routingState.profileUserId)}
-            displayName={ownProfile
-              ? displayUsername()
-              : userLabel(routingState.profileUserId)}
+            userId={profileUserId}
+            username={profileUsername}
+            displayName={profileDisplayName}
             avatarUrl={ownProfile
               ? authState.session?.avatar_url
-              : directoryUser(routingState.profileUserId)?.avatar_url}
-            color={avatarColor(routingState.profileUserId)}
+              : directoryUser(profileUserId)?.avatar_url}
+            color={avatarColor(profileUserId)}
             workspace={workspace}
             onOpenDocument={(id) => void openDocumentReference(id)}
             onBack={() => void closeUserProfile()}
             backTitle={profileBackTitle()}
-            account={authState.ownProfileAccount}
-          />
+            isSelf={ownProfile}
+          >
+            {#snippet documentContent()}
+              <UserProfileDocument
+                userId={profileUserId}
+                shownName={profileShownName}
+                isSelf={ownProfile}
+              />
+            {/snippet}
+          </UserProfile>
         {/key}
       {:else if lazyUserProfile.failed}
         <LazyRouteFallback

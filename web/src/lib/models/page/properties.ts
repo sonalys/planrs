@@ -48,6 +48,7 @@ export const STRUCTURAL_PROPERTY_KEYS = new Set([
   'content_type',
   'folder',
   'parent',
+  'owner_user_id',
 ])
 
 const SOURCE_PROPERTY_KEY = 'source'

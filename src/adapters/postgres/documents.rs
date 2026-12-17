@@ -1055,7 +1055,9 @@ macro_rules! projected_properties {
             $row,
             "->'folder', 'parent', ",
             $row,
-            "->'parent')), ",
+            "->'parent', 'owner_user_id', ",
+            $row,
+            "->'owner_user_id')), ",
             $row,
             ")"
         )
@@ -3817,6 +3819,7 @@ impl DocumentRepository for PostgresRepository {
                AND ($2::timestamptz IS NULL \
                     OR (mention.mentioned_at, mention.document_id) < ($2::timestamptz, $3::uuid)) \
                AND document.deleted_at IS NULL \
+               AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
              ORDER BY mention.mentioned_at DESC, mention.document_id DESC LIMIT $4",
         )
         .bind(member.as_uuid())
@@ -3859,6 +3862,7 @@ impl DocumentRepository for PostgresRepository {
                AND ($2::timestamptz IS NULL \
                     OR (comment.commented_at, comment.document_id) < ($2::timestamptz, $3::uuid)) \
                AND document.deleted_at IS NULL \
+               AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
              ORDER BY comment.commented_at DESC, comment.document_id DESC LIMIT $4",
         )
         .bind(member.as_uuid())
@@ -3879,6 +3883,29 @@ impl DocumentRepository for PostgresRepository {
                 })
             })
             .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_user_profile_document(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Option<DocumentSummary>> {
+        let row = sqlx::query(
+            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+             FROM documents \
+             WHERE deleted_at IS NULL \
+               AND properties->>'content_type' = 'user-profile' \
+               AND properties->>'owner_user_id' = $1 \
+             LIMIT 1",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load user profile document",
+        ))?;
+
+        row.as_ref().map(document_summary_from_row).transpose()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

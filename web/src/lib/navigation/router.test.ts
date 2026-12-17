@@ -92,12 +92,13 @@ describe('settings routes', () => {
     }
   })
 
-  it('defaults bare settings links to the user tab', () => {
-    expect(parseRoute('#/settings')?.settingsTab).toBe('user')
-    expect(parseRoute('#/settings/')?.settingsTab).toBe('user')
+  it('defaults bare settings links to the account tab', () => {
+    expect(parseRoute('#/settings')?.settingsTab).toBe('account')
+    expect(parseRoute('#/settings/')?.settingsTab).toBe('account')
   })
 
-  it('accepts the members alias and rejects unknown tabs', () => {
+  it('accepts the user and members aliases and rejects unknown tabs', () => {
+    expect(parseRoute('#/settings/user')?.settingsTab).toBe('account')
     expect(parseRoute('#/settings/members')?.settingsTab).toBe('users')
     expect(parseRoute('#/settings/unknown')).toBeNull()
   })

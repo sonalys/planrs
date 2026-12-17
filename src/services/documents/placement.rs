@@ -1,7 +1,7 @@
 use crate::{
     auth::{
         AccessControl, AccessLevel, AccessRelation, BLOB_CONTENT_TYPE, BLOB_PENDING, DocumentMeta,
-        MAX_ANCESTORS, MAX_BLOB_REFERRERS,
+        MAX_ANCESTORS, MAX_BLOB_REFERRERS, USER_PROFILE_CONTENT_TYPE,
     },
     controller::{
         access::{
@@ -235,6 +235,9 @@ pub(super) async fn validate_document_placement_among(
         .get("content_type")
         .and_then(Value::as_str)
         .unwrap_or("");
+    if content_type == USER_PROFILE_CONTENT_TYPE || object.contains_key("owner_user_id") {
+        return Err(ServiceError::Forbidden);
+    }
     if content_type == BLOB_CONTENT_TYPE {
         if cloning {
             return Err(ServiceError::BadRequest(
@@ -359,7 +362,10 @@ async fn is_ancestor_or_self(
     Ok(false)
 }
 fn is_system_content_type(content_type: &str) -> bool {
-    matches!(content_type, "workspace-index" | "access-index")
+    matches!(
+        content_type,
+        "workspace-index" | "access-index" | USER_PROFILE_CONTENT_TYPE
+    )
 }
 pub(super) async fn validate_structural_update(
     state: &AppState,
@@ -367,6 +373,24 @@ pub(super) async fn validate_structural_update(
     current: &DocumentSummary,
     patch: &serde_json::Map<String, Value>,
 ) -> Result<(), ServiceError> {
+    let is_profile = current
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(USER_PROFILE_CONTENT_TYPE);
+    if is_profile
+        && (patch.contains_key("content_type")
+            || patch.contains_key("folder")
+            || patch.contains_key("parent")
+            || patch.contains_key("owner_user_id"))
+    {
+        return Err(ServiceError::Forbidden);
+    }
+    if patch.contains_key("owner_user_id")
+        || patch.get("content_type").and_then(Value::as_str) == Some(USER_PROFILE_CONTENT_TYPE)
+    {
+        return Err(ServiceError::Forbidden);
+    }
     if !crate::crdt::STRUCTURAL_PROPERTY_KEYS
         .iter()
         .any(|key| patch.contains_key(*key))

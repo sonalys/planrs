@@ -1058,7 +1058,11 @@ describe('public/sw.js lifecycle and cache pruning', () => {
       ),
     })
     expect(res?.status).toBe(200)
-    expect(await res?.text()).toBe(cachedManifest)
+    expect(await res?.json()).toEqual({
+      name: 'planrs',
+      theme_color: '#252525',
+      background_color: '#252525',
+    })
   })
 
   it('deduplicates concurrent recurring checks and suppresses periodicsync after web push delivery', async () => {

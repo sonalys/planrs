@@ -14,21 +14,24 @@ use self::placement::{
 use super::planning::{clone_properties, normalize_folder_property};
 use super::property_schemas::{reconcile_document_with_folder_schema, resolve_folder_schema};
 use crate::{
-    auth::DocumentMeta,
+    auth::{DocumentMeta, USER_PROFILE_CONTENT_TYPE},
     controller::{
         access::{
             AccessPrincipal, can_create_in_folder, can_write_folder, document_access,
-            document_access_by_id, document_access_control, document_with_access,
-            effective_relations, normalize_folder_key,
+            document_access_control, document_with_access, effective_relations,
+            normalize_folder_key,
         },
         error::{ServiceError, service_backend},
         events::{publish_document_access_change, publish_subject_relations},
         router::AppState,
     },
-    ports::repository::{DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentSummary},
+    crdt::{CrdtDocument, SectionType},
+    ports::repository::{
+        DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentSummary, UserId,
+    },
 };
-use serde_json::Value;
-use std::collections::HashSet;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
 async fn publish_affected_access_changes(state: &AppState, affected: Vec<DocumentId>) {
     let mut notified = HashSet::with_capacity(affected.len());
     for id in &affected {
@@ -461,11 +464,19 @@ pub(crate) async fn delete_document_service(
     principal: &AccessPrincipal,
     document_id: DocumentId,
 ) -> Result<bool, ServiceError> {
-    match document_access_by_id(state, principal, document_id).await {
-        Ok(Some(access)) if access.can_write() => {}
-        Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+    let summary = match document_with_access(state, principal, document_id).await {
+        Ok(Some((summary, access))) if access.can_write() => summary,
+        Ok(Some((_, access))) if access.can_read() => return Err(ServiceError::Forbidden),
         Ok(Some(_) | None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
+    };
+    if summary
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(USER_PROFILE_CONTENT_TYPE)
+    {
+        return Err(ServiceError::Forbidden);
     }
     let affected = state
         .dependencies
@@ -582,4 +593,105 @@ pub(crate) async fn restore_document_service(
     );
     publish_affected_access_changes(state, affected).await;
     Ok(restored)
+}
+
+#[tracing::instrument(name = "workspace.get_user_profile_document", skip_all)]
+pub(crate) async fn get_user_profile_document_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    user_id: UserId,
+) -> Result<Option<DocumentSummary>, ServiceError> {
+    if principal.is_public() {
+        return Err(ServiceError::Forbidden);
+    }
+    state
+        .dependencies
+        .document_repository
+        .get_user_profile_document(user_id)
+        .await
+        .map_err(service_backend)
+}
+
+#[tracing::instrument(name = "workspace.ensure_user_profile_document", skip_all)]
+pub(crate) async fn ensure_user_profile_document_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> Result<DocumentSummary, ServiceError> {
+    let Some(actor_id) = principal.subject_id.user_id() else {
+        return Err(ServiceError::Forbidden);
+    };
+    if let Some(existing) = state
+        .dependencies
+        .document_repository
+        .get_user_profile_document(actor_id)
+        .await
+        .map_err(service_backend)?
+    {
+        return Ok(existing);
+    }
+    let mut initial = CrdtDocument::new();
+    initial
+        .define_shape(
+            "page".to_string(),
+            BTreeMap::from([
+                ("checklist".to_string(), SectionType::Array),
+                ("scratch".to_string(), SectionType::String),
+            ]),
+        )
+        .map_err(|error| {
+            tracing::error!(
+                error = %error,
+                "Failed to initialize user profile document shape"
+            );
+            ServiceError::Backend
+        })?;
+    let entry = DocumentBatchEntry {
+        id: DocumentId::new(),
+        source: None,
+        properties: json!({
+            "content_type": USER_PROFILE_CONTENT_TYPE,
+            "owner_user_id": actor_id.to_string(),
+        }),
+        update: Some(initial.encode_state()),
+        relations: vec![(principal.subject_id.clone(), "owner".to_string())],
+        uploaded_blob: None,
+    };
+    let document = match state
+        .dependencies
+        .document_batch_writer
+        .apply_document_batch(actor_id, std::slice::from_ref(&entry))
+        .await
+    {
+        Ok(documents) => documents.into_iter().next().ok_or(ServiceError::Backend)?,
+        Err(DocumentBatchError::IdTaken(_)) => state
+            .dependencies
+            .document_repository
+            .get_user_profile_document(actor_id)
+            .await
+            .map_err(service_backend)?
+            .ok_or(ServiceError::Backend)?,
+        Err(DocumentBatchError::InvalidUpdate { message, .. }) => {
+            return Err(ServiceError::BadRequest(message));
+        }
+        Err(DocumentBatchError::Storage(error)) => return Err(service_backend(error)),
+        Err(error @ DocumentBatchError::SourceMissing(_)) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to create user profile document"
+            );
+            return Err(ServiceError::Backend);
+        }
+    };
+    principal.invalidate_relations();
+    publish_subject_relations(state, &principal.subject_id)
+        .await
+        .map_err(service_backend)?;
+    tracing::info!(
+        target: "audit",
+        event = "document.profile_created",
+        actor_id = %principal.subject_id,
+        document_id = %document.id,
+        "Created user profile document"
+    );
+    Ok(document)
 }

@@ -26,7 +26,7 @@ import { trashState } from './trash.svelte'
 
 class SettingsState {
   settingsOpen = $state(false)
-  settingsTab = $state<SettingsTab>('user')
+  settingsTab = $state<SettingsTab>('account')
   pluginsRoute = $state<PluginsRoute>({ tab: 'installed' })
   appearanceRoute = $state<AppearanceRoute>({ tab: 'themes' })
 }
@@ -58,7 +58,9 @@ export function setSettingsTab(
     clearThemePreview()
   }
   settingsState.settingsTab =
-    (tab === 'users' || tab === 'plugins') && !authState.isAdmin ? 'user' : tab
+    (tab === 'users' || tab === 'plugins') && !authState.isAdmin
+      ? 'account'
+      : tab
   offlineState.offlineStorageError = ''
   offlineState.offlineStorageNotice = ''
   if (settingsState.settingsTab === 'offline') {
@@ -143,14 +145,14 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
     !authState.isAdmin &&
     (settingsState.settingsTab === 'users' ||
       settingsState.settingsTab === 'plugins')
-      ? 'user'
+      ? 'account'
       : settingsState.settingsTab
-  if (effectiveTab === 'user') {
+  if (effectiveTab === 'account') {
     return [
       {
-        id: 'settings:user',
-        label: 'User',
-        onSelect: () => setSettingsTab('user'),
+        id: 'settings:account',
+        label: 'Account',
+        onSelect: () => setSettingsTab('account'),
       },
     ]
   }
@@ -287,7 +289,7 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
 }
 
 export function openSettings(
-  tab: SettingsTab = 'user',
+  tab: SettingsTab = 'account',
   plugins?: PluginsRoute | null,
   appearance?: AppearanceRoute | null,
 ): void {

@@ -333,7 +333,7 @@ pub(super) async fn send_test_push(
         "title": "planrs test notification",
         "body": "Push notifications are working on this device.",
         "tag": format!("test:{}", Uuid::now_v7()),
-        "url": "/#/settings/user",
+        "url": "/#/notifications",
         "document_id": null,
         "block_id": null,
         "created_at": now.to_rfc3339(),

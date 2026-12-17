@@ -154,7 +154,7 @@ impl CrdtDocument {
         id: &str,
         content_type: Option<&str>,
     ) -> Result<(), CrdtError> {
-        if pages_by_id && content_type == Some("page") {
+        if pages_by_id && matches!(content_type, Some("page" | "user-profile")) {
             self.declare_page(id)?;
         }
         self.set_page_id(&id.to_ascii_lowercase());
