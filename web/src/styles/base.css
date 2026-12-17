@@ -105,6 +105,7 @@ body {
   height: 100%;
   background: var(--shell-bg);
   overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {

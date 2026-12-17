@@ -41,6 +41,40 @@ describe('EmojiPicker', () => {
       expect(picker?.shadowRoot?.activeElement).toBe(search)
     })
   })
+  it('focuses the dialog instead of the search input on coarse pointers so mobile keyboards stay closed', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+
+    try {
+      render(EmojiPicker, {
+        x: 16,
+        y: 24,
+        onpick: vi.fn(),
+        onclose: vi.fn(),
+      })
+
+      const dialog = screen.getByRole('dialog', { name: 'Choose an emoji' })
+      const picker = document.querySelector('fake-emoji-picker')
+      const search = picker?.shadowRoot?.querySelector('input')
+      expect(search).toBeInstanceOf(HTMLInputElement)
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(dialog)
+      })
+      expect(picker?.shadowRoot?.activeElement).not.toBe(search)
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
   it('offers a Remove emoji action that emits an empty emoji string', async () => {
     const onpick = vi.fn()
     render(EmojiPicker, {
