@@ -622,4 +622,189 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
       [...textSection!.querySelectorAll('p')].map((p) => p.textContent),
     ).toEqual(['After'])
   })
+  it('inserts /canvas via slash menu + Enter after a widget block without selecting page text', async () => {
+    let blocks: PageSectionEntry[] = []
+    const commentsId = newSectionId()
+    const { container } = render(PageStructureHarness, {
+      sections: [
+        { id: commentsId, type: 'comments', comments: {} },
+        text('<p></p>'),
+      ],
+      lists: {},
+      pageCanWrite: true,
+      realCanvas: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-page-section="${commentsId}"] .comments-composer`),
+      ).not.toBeNull(),
+    )
+    const emptyParagraph = await waitFor(() => {
+      const paragraph = container.querySelector<HTMLElement>(
+        '[data-flow-editor] [data-section-kind="text"] p',
+      )
+      if (!paragraph) throw new Error('empty paragraph missing')
+      return paragraph
+    })
+
+    await userEvent.click(emptyParagraph)
+    await waitFor(() => {
+      const sel = window.getSelection()
+      expect(sel?.rangeCount).toBeGreaterThan(0)
+      expect(emptyParagraph.contains(sel?.anchorNode ?? null)).toBe(true)
+    })
+    await userEvent.keyboard('/canvas')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+
+    const canvasSection = await waitFor(() => {
+      const found = blocks.find((b) => b.type === 'canvas')
+      if (!found) throw new Error('canvas block not inserted')
+      return found
+    })
+
+    const surface = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-page-section="${canvasSection.id}"] .canvas-surface`,
+      )
+      if (!el) throw new Error('canvas surface missing')
+      return el
+    })
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    const selection = window.getSelection()
+    expect(
+      selection === null || selection.rangeCount === 0 || selection.isCollapsed,
+    ).toBe(true)
+    expect(selection?.toString() ?? '').toBe('')
+  })
+  it('inserts /canvas via slash menu + Enter on a blank page without selecting the canvas', async () => {
+    let blocks: PageSectionEntry[] = []
+    const { container } = render(PageStructureHarness, {
+      sections: [text('<p></p>')],
+      lists: {},
+      pageCanWrite: true,
+      realCanvas: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+
+    const emptyParagraph = await waitFor(() => {
+      const paragraph = container.querySelector<HTMLElement>(
+        '[data-flow-editor] [data-section-kind="text"] p',
+      )
+      if (!paragraph) throw new Error('empty paragraph missing')
+      return paragraph
+    })
+
+    await userEvent.click(emptyParagraph)
+    await waitFor(() => {
+      const sel = window.getSelection()
+      expect(sel?.rangeCount).toBeGreaterThan(0)
+      expect(emptyParagraph.contains(sel?.anchorNode ?? null)).toBe(true)
+    })
+    await userEvent.keyboard('/canvas')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+
+    const canvasSection = await waitFor(() => {
+      const found = blocks.find((b) => b.type === 'canvas')
+      if (!found) throw new Error('canvas block not inserted')
+      return found
+    })
+
+    const surface = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-page-section="${canvasSection.id}"] .canvas-surface`,
+      )
+      if (!el) throw new Error('canvas surface missing')
+      return el
+    })
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    const selection = window.getSelection()
+    expect(
+      selection === null || selection.rangeCount === 0 || selection.isCollapsed,
+    ).toBe(true)
+  })
+  it('inserts /map via slash menu + Enter after a widget block without selecting page text', async () => {
+    let blocks: PageSectionEntry[] = []
+    const commentsId = newSectionId()
+    const { container } = render(PageStructureHarness, {
+      sections: [
+        { id: commentsId, type: 'comments', comments: {} },
+        text('<p></p>'),
+      ],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+
+    await waitFor(() =>
+      expect(
+        container.querySelector(
+          `[data-page-section="${commentsId}"] .comments-composer`,
+        ),
+      ).not.toBeNull(),
+    )
+    const emptyParagraph = await waitFor(() => {
+      const paragraph = container.querySelector<HTMLElement>(
+        '[data-flow-editor] [data-section-kind="text"] p',
+      )
+      if (!paragraph) throw new Error('empty paragraph missing')
+      return paragraph
+    })
+
+    await userEvent.click(emptyParagraph)
+    await waitFor(() => {
+      const sel = window.getSelection()
+      expect(sel?.rangeCount).toBeGreaterThan(0)
+      expect(emptyParagraph.contains(sel?.anchorNode ?? null)).toBe(true)
+    })
+    await userEvent.keyboard('/map')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+
+    const mapSection = await waitFor(() => {
+      const found = blocks.find((b) => b.type === 'map')
+      if (!found) throw new Error('map block not inserted')
+      return found
+    })
+
+    const surface = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-page-section="${mapSection.id}"] .map-surface`,
+      )
+      if (!el) throw new Error('map surface missing')
+      return el
+    })
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    const selection = window.getSelection()
+    expect(
+      selection === null || selection.rangeCount === 0 || selection.isCollapsed,
+    ).toBe(true)
+  })
 })
