@@ -11,7 +11,11 @@ data class RecurringScheduleItem(
     val dueAtMs: Long,
     val occurrenceKey: String,
     val dedupKey: String,
-    val url: String
+    val url: String,
+    val documentTitle: String = "",
+    val status: String = "",
+    val completedCount: Long = 0L,
+    val lastCompletionId: String = ""
 )
 
 data class StoredRecurringSchedule(
@@ -91,7 +95,11 @@ object PlanrsPushStore {
                         dueAtMs = item.optLong("dueAtMs", 0L),
                         occurrenceKey = item.optString("occurrenceKey", ""),
                         dedupKey = dedupKey,
-                        url = item.optString("url", "/#/notifications")
+                        url = item.optString("url", "/#/notifications"),
+                        documentTitle = item.optString("documentTitle", ""),
+                        status = item.optString("status", ""),
+                        completedCount = item.optLong("completedCount", 0L),
+                        lastCompletionId = item.optString("lastCompletionId", "")
                     )
                 )
             }
@@ -113,6 +121,18 @@ object PlanrsPushStore {
                     put("occurrenceKey", item.occurrenceKey)
                     put("dedupKey", item.dedupKey)
                     put("url", item.url)
+                    if (item.documentTitle.isNotEmpty()) {
+                        put("documentTitle", item.documentTitle)
+                    }
+                    if (item.status.isNotEmpty()) {
+                        put("status", item.status)
+                    }
+                    if (item.completedCount > 0L) {
+                        put("completedCount", item.completedCount)
+                    }
+                    if (item.lastCompletionId.isNotEmpty()) {
+                        put("lastCompletionId", item.lastCompletionId)
+                    }
                 }
             )
         }

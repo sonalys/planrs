@@ -53,6 +53,10 @@ export interface AndroidRecurringTaskItem {
   occurrenceKey: string
   dedupKey: string
   url: string
+  documentTitle?: string
+  status?: string
+  completedCount?: number
+  lastCompletionId?: string
 }
 
 export interface AndroidRecurringSchedulePayload {
@@ -69,6 +73,10 @@ export interface AndroidWidgetDueTask {
   occurrenceKey?: string
   dedupKey?: string
   url: string
+  documentTitle?: string
+  status?: string
+  completedCount?: number
+  lastCompletionId?: string
 }
 
 export interface AndroidWidgetPinnedPage {
@@ -153,6 +161,7 @@ interface PlanrsAndroidPlugin {
   consumePendingNotificationOpen?: () => Promise<AndroidNotificationOpenPayload | null>
   updateWidgetSnapshot?: (options: {
     snapshot: AndroidWidgetSnapshot | null
+    preserveDueTasks?: boolean
   }) => Promise<void>
   downloadAndInstallApk?: (options: {
     versionCode: number
@@ -347,11 +356,15 @@ export async function consumePendingAndroidNotificationOpen(): Promise<AndroidNo
 
 export async function updateAndroidWidgetSnapshot(
   snapshot: AndroidWidgetSnapshot | null,
+  options?: { preserveDueTasks?: boolean },
 ): Promise<void> {
   const plugin = getPlugin()
   if (!plugin?.updateWidgetSnapshot) return
   try {
-    await plugin.updateWidgetSnapshot({ snapshot })
+    await plugin.updateWidgetSnapshot({
+      snapshot,
+      ...(options?.preserveDueTasks ? { preserveDueTasks: true } : {}),
+    })
   } catch {}
 }
 

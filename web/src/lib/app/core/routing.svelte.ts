@@ -552,6 +552,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     await selectPage(route.pageId)
   }
   if (!coreLifecycle.isPageInitialLoaded()) return false
+  layoutState.mobileSidebarOpen = false
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   const pageFolderMap = coreLifecycle.getPageFolderMap()
@@ -604,6 +605,69 @@ export async function returnToPublicMode(): Promise<boolean> {
     return entered
   } finally {
     routeApplying = false
+  }
+}
+
+let queuedRouteHash: string | null = null
+
+export async function openRouteHash(rawUrlOrHash: string): Promise<boolean> {
+  const trimmed = rawUrlOrHash.trim()
+  const nextHash = trimmed.startsWith('/#/')
+    ? trimmed.slice(1)
+    : trimmed.startsWith('#/')
+      ? trimmed
+      : ''
+  if (!nextHash) return false
+  const parsed = parseRoute(nextHash)
+  if (!parsed) return false
+
+  layoutState.mobileSidebarOpen = false
+  if (authState.booting || !routingState.initialRouteDone) {
+    routingState.pendingRoute = parsed
+    routingState.focusedSectionKey = parsed.pageId ? parsed.focus : null
+    if (location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash)
+    }
+    routingState.lastAppliedHash = nextHash
+    if (!parsed.settingsTab) cacheRoute(nextHash)
+    return true
+  }
+
+  if (routeApplying) {
+    queuedRouteHash = nextHash
+    return true
+  }
+
+  if (!authState.session && !authState.publicMode) {
+    if (location.hash !== nextHash) {
+      location.hash = nextHash
+    } else {
+      await handleHashChange()
+    }
+    return true
+  }
+
+  routeApplying = true
+  try {
+    await applyRoute(parsed)
+    if (!authState.session && !authState.publicMode) {
+      routingState.lastAppliedHash = location.hash
+      return false
+    }
+    const appliedHash = currentRouteHash()
+    if (appliedHash !== location.hash) {
+      window.history.replaceState(null, '', appliedHash)
+    }
+    routingState.lastAppliedHash = appliedHash
+    if (!coreLifecycle.isSettingsOpen()) cacheRoute(appliedHash)
+    return true
+  } finally {
+    routeApplying = false
+    const queued = queuedRouteHash
+    queuedRouteHash = null
+    if (queued) {
+      void openRouteHash(queued)
+    }
   }
 }
 

@@ -260,6 +260,7 @@ impl TriggerProvider for PollTriggerProvider {
             occurrence_key.as_deref(),
             &dependencies,
             None,
+            None,
         );
         vec![DerivedTrigger {
             owner,
@@ -272,6 +273,7 @@ impl TriggerProvider for PollTriggerProvider {
             occurrence_key,
             dependencies,
             notification: None,
+            metadata: None,
             spec_hash,
         }]
     }

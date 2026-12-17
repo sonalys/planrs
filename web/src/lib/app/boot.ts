@@ -23,6 +23,7 @@ import { selectAllScope } from '@/lib/collab/textSelection'
 import { suppressInternalDrag } from '@/lib/drag/internalDrag'
 import { installTouchDrag } from '@/lib/drag/touchDrag'
 import { setClipboardWarningHandler } from '@/lib/editor/clipboardCommands'
+import { installScrollSelectionDismiss } from '@/lib/editor/scrollSelectionDismiss'
 import type { WhoAmI } from '@/lib/models/types'
 import { stopScrollTracking } from '@/lib/navigation/focusNavigation'
 import {
@@ -397,6 +398,7 @@ export function startApp() {
   }
   const uninstallTouchDrag = installTouchDrag()
   const uninstallCaretActivation = installCaretActivationGuard()
+  const uninstallScrollSelectionDismiss = installScrollSelectionDismiss()
   const onlineListener = () => {
     handleBrowserOnline()
     if (!authState.session) {
@@ -759,6 +761,7 @@ export function startApp() {
     unwatchSignOut()
     uninstallTouchDrag()
     uninstallCaretActivation()
+    uninstallScrollSelectionDismiss()
     window.removeEventListener('online', onlineListener)
     window.removeEventListener('offline', offlineListener)
     window.removeEventListener('hashchange', hashListener)

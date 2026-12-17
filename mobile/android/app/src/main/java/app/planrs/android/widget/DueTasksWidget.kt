@@ -3,6 +3,7 @@ package app.planrs.android.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +53,9 @@ class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         RecurringCheckWorker.scheduleFromStored(context)
+        if (RecurringCheckWorker.hasSessionCookie(context)) {
+            RecurringCheckWorker.enqueueImmediateRefresh(context)
+        }
     }
 
     override fun onUpdate(
@@ -62,7 +66,16 @@ class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
         RecurringCheckWorker.scheduleFromStored(context)
         val snapshot = WidgetSnapshotStore.read(context)
-        if (RecurringCheckWorker.shouldRefreshOnWidgetUpdate(snapshot, System.currentTimeMillis())) {
+        val hasSession = RecurringCheckWorker.hasSessionCookie(context)
+        val hasPendingOps = WidgetSnapshotStore.readPendingOps(context).isNotEmpty()
+        if (
+            RecurringCheckWorker.shouldRefreshOnWidgetUpdate(
+                snapshot = snapshot,
+                nowMs = System.currentTimeMillis(),
+                hasSessionCookie = hasSession,
+                hasPendingOps = hasPendingOps
+            )
+        ) {
             RecurringCheckWorker.enqueueImmediateRefresh(context)
         }
     }
@@ -70,10 +83,23 @@ class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
 
 class DueTasksWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetSnapshotStore.read(context)
+        val nowMs = System.currentTimeMillis()
+        val pendingOps = WidgetSnapshotStore.readPendingOps(context)
+        val rawSnapshot = WidgetSnapshotStore.read(context)
+        val snapshot = rawSnapshot?.let { WidgetSnapshotStore.applyPendingOverlays(it, pendingOps, nowMs) }
+        val hasSession = RecurringCheckWorker.hasSessionCookie(context)
+        if (snapshot == null && hasSession) {
+            RecurringCheckWorker.enqueueImmediateRefresh(context)
+        }
         provideContent {
             GlanceTheme {
-                DueTasksWidgetContent(context = context, snapshot = snapshot)
+                DueTasksWidgetContent(
+                    context = context,
+                    snapshot = snapshot,
+                    hasSession = hasSession,
+                    pendingOpsCount = pendingOps.size,
+                    nowMs = nowMs
+                )
             }
         }
     }
@@ -82,13 +108,26 @@ class DueTasksWidget : GlanceAppWidget() {
 @Composable
 private fun DueTasksWidgetContent(
     context: Context,
-    snapshot: WidgetSnapshot?
+    snapshot: WidgetSnapshot?,
+    hasSession: Boolean,
+    pendingOpsCount: Int,
+    nowMs: Long
 ) {
     val openHome = openRouteIntent(context, "/#/")
     val openNotifications = openRouteIntent(context, "/#/notifications")
-    val nowMs = System.currentTimeMillis()
-    val dueCount = snapshot?.dueTasks?.size ?: 0
-    val overdueCount = snapshot?.dueTasks?.count { it.dueAtMs in 1..nowMs && !it.isCompleting } ?: 0
+    val sortedTasks = snapshot?.let { WidgetSnapshotStore.sortTasksForWidget(it.dueTasks, nowMs) }.orEmpty()
+    val dueNowCount = sortedTasks.count { WidgetSnapshotStore.isTaskDueNow(it, nowMs) }
+    val overdueCount = sortedTasks.count {
+        !WidgetSnapshotStore.isTaskChecked(it, nowMs) && it.dueAtMs in 1..nowMs
+    }
+    val activeBanner = snapshot
+        ?.statusMessage
+        ?.takeIf {
+            it.isNotBlank() &&
+                snapshot.statusMessageAtMs > 0L &&
+                nowMs - snapshot.statusMessageAtMs <= WidgetSnapshotStore.STATUS_BANNER_TTL_MS
+        }
+        .orEmpty()
 
     Column(
         modifier = GlanceModifier
@@ -115,10 +154,10 @@ private fun DueTasksWidgetContent(
                         fontWeight = FontWeight.Bold
                     )
                 )
-                if (dueCount > 0) {
+                if (dueNowCount > 0) {
                     Spacer(modifier = GlanceModifier.width(6.dp))
                     Text(
-                        text = dueCount.toString(),
+                        text = dueNowCount.toString(),
                         style = TextStyle(
                             color = if (overdueCount > 0) {
                                 GlanceTheme.colors.error
@@ -130,6 +169,26 @@ private fun DueTasksWidgetContent(
                         )
                     )
                 }
+            }
+            if (pendingOpsCount > 0) {
+                Box(
+                    modifier = GlanceModifier
+                        .background(GlanceTheme.colors.secondaryContainer)
+                        .cornerRadius(10.dp)
+                        .clickable(actionRunCallback<WidgetRefreshAction>())
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$pendingOpsCount offline",
+                        style = TextStyle(
+                            color = GlanceTheme.colors.onSecondaryContainer,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                }
+                Spacer(modifier = GlanceModifier.width(4.dp))
             }
             if (snapshot != null && snapshot.unreadCount > 0) {
                 Box(
@@ -153,8 +212,8 @@ private fun DueTasksWidgetContent(
             }
             Box(
                 modifier = GlanceModifier
-                    .size(30.dp)
-                    .cornerRadius(15.dp)
+                    .size(34.dp)
+                    .cornerRadius(17.dp)
                     .clickable(actionRunCallback<WidgetRefreshAction>()),
                 contentAlignment = Alignment.Center
             ) {
@@ -174,25 +233,44 @@ private fun DueTasksWidgetContent(
                 .height(1.dp)
                 .background(GlanceTheme.colors.surfaceVariant)
         ) {}
+
+        if (activeBanner.isNotEmpty()) {
+            Spacer(modifier = GlanceModifier.height(4.dp))
+            Text(
+                text = activeBanner,
+                maxLines = 1,
+                style = TextStyle(
+                    color = GlanceTheme.colors.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+        }
         Spacer(modifier = GlanceModifier.height(4.dp))
 
         if (snapshot == null) {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .clickable(actionStartActivity(openHome)),
+                    .clickable(
+                        if (hasSession) {
+                            actionRunCallback<WidgetRefreshAction>()
+                        } else {
+                            actionStartActivity(openHome)
+                        }
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Sign in to planrs",
+                    text = if (hasSession) "Syncing tasks…" else "Sign in to planrs",
                     style = TextStyle(
                         color = GlanceTheme.colors.onSurfaceVariant,
                         fontSize = 13.sp
                     )
                 )
             }
-        } else if (snapshot.dueTasks.isEmpty() && snapshot.recentNotifications.isEmpty()) {
+        } else if (sortedTasks.isEmpty() && snapshot.recentNotifications.isEmpty()) {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
@@ -212,33 +290,51 @@ private fun DueTasksWidgetContent(
         } else {
             LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
                 itemsIndexed(
-                    items = snapshot.dueTasks,
-                    itemId = { _, item -> "${item.docId}:${item.taskId}".hashCode().toLong() }
+                    items = sortedTasks,
+                    itemId = { _, item ->
+                        val checked = WidgetSnapshotStore.isTaskChecked(item, nowMs)
+                        "${item.docId}:${item.taskId}:${item.occurrenceKey}:$checked:${item.completedCount}:${item.pendingAction}".hashCode().toLong()
+                    }
                 ) { index, task ->
-                    val isOverdue = task.dueAtMs in 1..nowMs && !task.isCompleting
-                    val isToday = !isOverdue && isSameCalendarDay(task.dueAtMs, nowMs)
-                    val toggleIcon = if (task.isCompleting) {
+                    val isChecked = WidgetSnapshotStore.isTaskChecked(task, nowMs)
+                    val isDueNow = WidgetSnapshotStore.isTaskDueNow(task, nowMs)
+                    val isOverdue = !isChecked && task.dueAtMs in 1..nowMs
+                    val isToday = !isChecked && !isOverdue && isSameCalendarDay(task.dueAtMs, nowMs)
+                    val isBusy = task.isCompleting &&
+                        (task.completingAtMs <= 0L || nowMs - task.completingAtMs < WidgetSnapshotStore.STALE_COMPLETING_MS)
+                    val toggleIcon = if (isChecked) {
                         R.drawable.widget_checkbox_checked
                     } else {
                         R.drawable.widget_checkbox_unchecked
                     }
                     val toggleTint = when {
-                        task.isCompleting -> GlanceTheme.colors.primary
+                        isChecked -> GlanceTheme.colors.primary
                         isOverdue -> GlanceTheme.colors.error
+                        isDueNow || isToday -> GlanceTheme.colors.primary
                         else -> GlanceTheme.colors.outline
                     }
-                    val canToggle = task.docId.isNotBlank() && task.taskId.isNotBlank() && !task.isCompleting
+                    val canToggle = task.docId.isNotBlank() && task.taskId.isNotBlank() && !isBusy
+                    val clickAction = if (isChecked) {
+                        WidgetCompleteTaskAction.ACTION_UNDO
+                    } else {
+                        WidgetCompleteTaskAction.ACTION_COMPLETE
+                    }
+                    val toggleDescription = if (isChecked) {
+                        "Undo ${task.title}"
+                    } else {
+                        "Complete ${task.title}"
+                    }
                     Column(modifier = GlanceModifier.fillMaxWidth()) {
                         Row(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = GlanceModifier
-                                    .size(34.dp)
-                                    .cornerRadius(17.dp)
+                                    .size(44.dp)
+                                    .cornerRadius(22.dp)
                                     .then(
                                         if (canToggle) {
                                             GlanceModifier.clickable(
@@ -247,7 +343,10 @@ private fun DueTasksWidgetContent(
                                                         WidgetCompleteTaskAction.KEY_DOC_ID to task.docId,
                                                         WidgetCompleteTaskAction.KEY_TASK_ID to task.taskId,
                                                         WidgetCompleteTaskAction.KEY_OCCURRENCE_KEY to task.occurrenceKey,
-                                                        WidgetCompleteTaskAction.KEY_DEDUP_KEY to task.dedupKey
+                                                        WidgetCompleteTaskAction.KEY_DEDUP_KEY to task.dedupKey,
+                                                        WidgetCompleteTaskAction.KEY_COMPLETION_ID to task.lastCompletionId,
+                                                        WidgetCompleteTaskAction.KEY_COMPLETED_COUNT to task.completedCount,
+                                                        WidgetCompleteTaskAction.KEY_ACTION to clickAction
                                                     )
                                                 )
                                             )
@@ -259,45 +358,46 @@ private fun DueTasksWidgetContent(
                             ) {
                                 Image(
                                     provider = ImageProvider(toggleIcon),
-                                    contentDescription = "Complete ${task.title}",
-                                    modifier = GlanceModifier.size(21.dp),
+                                    contentDescription = toggleDescription,
+                                    modifier = GlanceModifier.size(22.dp),
                                     colorFilter = ColorFilter.tint(toggleTint)
                                 )
                             }
-                            Spacer(modifier = GlanceModifier.width(6.dp))
+                            Spacer(modifier = GlanceModifier.width(4.dp))
                             Column(
                                 modifier = GlanceModifier
                                     .defaultWeight()
+                                    .padding(vertical = 4.dp)
                                     .clickable(actionStartActivity(openRouteIntent(context, task.url)))
                             ) {
                                 Text(
                                     text = task.title,
                                     maxLines = 1,
                                     style = TextStyle(
-                                        color = if (task.isCompleting) {
+                                        color = if (isChecked) {
                                             GlanceTheme.colors.onSurfaceVariant
                                         } else {
                                             GlanceTheme.colors.onSurface
                                         },
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        textDecoration = if (task.isCompleting) {
+                                        fontWeight = if (isChecked) FontWeight.Normal else FontWeight.Medium,
+                                        textDecoration = if (isChecked) {
                                             TextDecoration.LineThrough
                                         } else {
                                             TextDecoration.None
                                         }
                                     )
                                 )
-                                val dueLabel = formatReminderDueLabel(task.dueAtMs, nowMs)
-                                if (dueLabel.isNotEmpty()) {
+                                val subtitle = formatTaskSubtitle(task, isChecked, isBusy, nowMs)
+                                if (subtitle.isNotEmpty()) {
                                     Text(
-                                        text = dueLabel,
+                                        text = subtitle,
                                         maxLines = 1,
                                         style = TextStyle(
                                             color = when {
-                                                task.isCompleting -> GlanceTheme.colors.onSurfaceVariant
+                                                isChecked -> GlanceTheme.colors.onSurfaceVariant
                                                 isOverdue -> GlanceTheme.colors.error
-                                                isToday -> GlanceTheme.colors.primary
+                                                isDueNow || isToday -> GlanceTheme.colors.primary
                                                 else -> GlanceTheme.colors.onSurfaceVariant
                                             },
                                             fontSize = 11.sp,
@@ -307,18 +407,18 @@ private fun DueTasksWidgetContent(
                                 }
                             }
                         }
-                        if (index < snapshot.dueTasks.lastIndex) {
+                        if (index < sortedTasks.lastIndex) {
                             Box(
                                 modifier = GlanceModifier
                                     .fillMaxWidth()
-                                    .padding(start = 40.dp)
+                                    .padding(start = 48.dp)
                                     .height(1.dp)
                                     .background(GlanceTheme.colors.surfaceVariant)
                             ) {}
                         }
                     }
                 }
-                if (snapshot.dueTasks.isEmpty()) {
+                if (sortedTasks.isEmpty()) {
                     itemsIndexed(
                         items = snapshot.recentNotifications,
                         itemId = { _, item -> item.id.hashCode().toLong() }
@@ -366,8 +466,44 @@ private fun DueTasksWidgetContent(
     }
 }
 
+private fun formatTaskSubtitle(
+    task: WidgetDueTask,
+    isChecked: Boolean,
+    isBusy: Boolean,
+    nowMs: Long
+): String {
+    val pageSuffix = if (task.documentTitle.isNotBlank()) " · ${task.documentTitle}" else ""
+    if (isBusy) {
+        return if (isChecked) "Completing…$pageSuffix" else "Undoing…$pageSuffix"
+    }
+    if (task.pendingAction == PendingTaskOpKind.COMPLETE) {
+        return "Done · Pending sync$pageSuffix"
+    }
+    if (task.pendingAction == PendingTaskOpKind.UNDO) {
+        return "Undone · Pending sync$pageSuffix"
+    }
+    if (isChecked) {
+        val nextLabel = formatReminderDueLabel(task.dueAtMs, nowMs)
+        return if (nextLabel.isNotEmpty()) {
+            "Done · Next $nextLabel$pageSuffix"
+        } else {
+            "Done$pageSuffix"
+        }
+    }
+    val dueLabel = formatReminderDueLabel(task.dueAtMs, nowMs)
+    return if (dueLabel.isNotEmpty()) {
+        "$dueLabel$pageSuffix"
+    } else if (task.documentTitle.isNotBlank()) {
+        task.documentTitle
+    } else {
+        ""
+    }
+}
+
 private fun openRouteIntent(context: Context, route: String): Intent {
     return Intent(context, MainActivity::class.java).apply {
+        action = MainActivity.ACTION_OPEN_ROUTE
+        data = Uri.parse("planrs://open?route=${Uri.encode(route)}")
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
         putExtra(MainActivity.EXTRA_ROUTE, route)
     }

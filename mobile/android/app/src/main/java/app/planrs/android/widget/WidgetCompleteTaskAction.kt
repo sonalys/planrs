@@ -1,7 +1,6 @@
 package app.planrs.android.widget
 
 import android.content.Context
-import android.webkit.CookieManager
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
@@ -29,42 +28,101 @@ class WidgetCompleteTaskAction : ActionCallback {
         val taskId = parameters[KEY_TASK_ID]?.trim().orEmpty()
         val occurrenceKey = parameters[KEY_OCCURRENCE_KEY]?.trim().orEmpty()
         val dedupKey = parameters[KEY_DEDUP_KEY]?.trim().orEmpty()
+        val completionId = parameters[KEY_COMPLETION_ID]?.trim().orEmpty()
+        val completedCount = parameters[KEY_COMPLETED_COUNT] ?: 0L
+        val actionMode = parameters[KEY_ACTION]?.trim().orEmpty()
         if (docId.isEmpty() || taskId.isEmpty()) return
 
-        val origin = ServerOriginStore.getOrigin(context) ?: return
-        val cookie = try {
-            CookieManager.getInstance().getCookie(origin)
-        } catch (_: Exception) {
-            null
-        }
-        if (cookie.isNullOrBlank()) {
+        val isUndo = actionMode == ACTION_UNDO
+        val nowMs = System.currentTimeMillis()
+
+        val cancelledOpKind = if (isUndo) PendingTaskOpKind.COMPLETE else PendingTaskOpKind.UNDO
+        val cancelledLocally = WidgetSnapshotStore.cancelLocalPendingOp(
+            context = context,
+            docId = docId,
+            taskId = taskId,
+            expectedKind = cancelledOpKind,
+            statusMessage = if (isUndo) "Undid offline completion" else "Restored completion",
+            nowMs = nowMs
+        )
+        if (cancelledLocally) {
             DueTasksWidget().updateAll(context)
             return
         }
 
-        WidgetSnapshotStore.setTaskCompleting(context, docId, taskId, true)
+        val opKind = if (isUndo) PendingTaskOpKind.UNDO else PendingTaskOpKind.COMPLETE
+        val existingTask = WidgetSnapshotStore.beginTaskOpOnDisk(
+            context = context,
+            kind = opKind,
+            docId = docId,
+            taskId = taskId,
+            title = "",
+            occurrenceKey = occurrenceKey,
+            dedupKey = dedupKey,
+            completionId = completionId,
+            completedCount = completedCount,
+            nowMs = nowMs
+        )
+        val taskTitle = existingTask?.title.orEmpty()
+        val effectiveOcc = existingTask?.occurrenceKey?.takeIf { it.isNotBlank() } ?: occurrenceKey
+        val effectiveDedup = existingTask?.dedupKey?.takeIf { it.isNotBlank() } ?: dedupKey
+        val effectiveCompletionId = existingTask?.lastCompletionId?.takeIf { it.isNotBlank() } ?: completionId
+        val effectiveCount = existingTask?.completedCount?.takeIf { it > 0L } ?: completedCount
+
+        if (!isUndo && effectiveDedup.isNotEmpty()) {
+            NotificationHelper.dismissByTag(context, effectiveDedup)
+        }
         DueTasksWidget().updateAll(context)
 
-        val body = JSONObject().apply {
-            put("document_id", docId)
-            put("task_id", taskId)
-            if (occurrenceKey.isNotEmpty()) {
-                put("occurrence_key", occurrenceKey)
+        val origin = ServerOriginStore.getOrigin(context)
+        val cookie = origin?.let { RecurringCheckWorker.sessionCookieFor(it) }
+        if (origin == null || cookie.isNullOrBlank()) {
+            WidgetSnapshotStore.markTaskPendingOfflineToDisk(
+                context = context,
+                docId = docId,
+                taskId = taskId,
+                kind = opKind,
+                statusMessage = "Saved offline · Open planrs to sync",
+                nowMs = System.currentTimeMillis()
+            )
+            DueTasksWidget().updateAll(context)
+            return
+        }
+
+        val (endpoint, payload) = if (isUndo) {
+            val body = JSONObject().apply {
+                put("document_id", docId)
+                put("task_id", taskId)
+                if (effectiveCompletionId.isNotEmpty()) {
+                    put("completion_id", effectiveCompletionId)
+                }
+                if (effectiveCount > 0L) {
+                    put("completed_count", effectiveCount)
+                }
             }
-        }.toString()
+            Pair("$origin/api/push/undo-recurring", body)
+        } else {
+            val body = JSONObject().apply {
+                put("document_id", docId)
+                put("task_id", taskId)
+                if (effectiveOcc.isNotEmpty()) {
+                    put("occurrence_key", effectiveOcc)
+                }
+                put("completed_at_ms", nowMs)
+            }
+            Pair("$origin/api/push/complete-recurring", body)
+        }
 
         val request = Request.Builder()
-            .url("$origin/api/push/complete-recurring")
+            .url(endpoint)
             .header("Cookie", cookie)
-            .post(body.toRequestBody("application/json".toMediaType()))
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
         val outcome = withContext(Dispatchers.IO) {
             try {
                 httpClient.newCall(request).execute().use { response ->
-                    val code = response.code
-                    val raw = response.body?.string().orEmpty()
-                    Pair(code, raw)
+                    Pair(response.code, response.body?.string().orEmpty())
                 }
             } catch (_: Exception) {
                 Pair(-1, "")
@@ -72,15 +130,39 @@ class WidgetCompleteTaskAction : ActionCallback {
         }
 
         val (statusCode, rawBody) = outcome
-        if (statusCode == 401 || statusCode == 403) {
+        if (statusCode == 401) {
             PlanrsPushStore.saveRecurringSchedule(context, null)
             WidgetSnapshotStore.clear(context)
             RecurringCheckWorker.cancelAll(context)
             WidgetSnapshotStore.refreshAllWidgets(context)
             return
         }
+        if (statusCode == 400 || statusCode == 403 || statusCode == 404) {
+            val msg = when (statusCode) {
+                403 -> "Read-only task"
+                404 -> "Task no longer exists"
+                else -> "Couldn't update task"
+            }
+            WidgetSnapshotStore.revertTaskOpToDisk(
+                context = context,
+                docId = docId,
+                taskId = taskId,
+                statusMessage = msg,
+                nowMs = System.currentTimeMillis()
+            )
+            DueTasksWidget().updateAll(context)
+            return
+        }
         if (statusCode !in 200..299) {
-            WidgetSnapshotStore.setTaskCompleting(context, docId, taskId, false)
+            WidgetSnapshotStore.markTaskPendingOfflineToDisk(
+                context = context,
+                docId = docId,
+                taskId = taskId,
+                kind = opKind,
+                statusMessage = "Saved offline · Will sync when online",
+                nowMs = System.currentTimeMillis()
+            )
+            RecurringCheckWorker.enqueuePendingSync(context)
             DueTasksWidget().updateAll(context)
             return
         }
@@ -88,31 +170,48 @@ class WidgetCompleteTaskAction : ActionCallback {
         val json = try {
             JSONObject(rawBody)
         } catch (_: Exception) {
-            WidgetSnapshotStore.setTaskCompleting(context, docId, taskId, false)
+            WidgetSnapshotStore.markTaskPendingOfflineToDisk(
+                context = context,
+                docId = docId,
+                taskId = taskId,
+                kind = opKind,
+                statusMessage = "Saved offline · Will sync when online",
+                nowMs = System.currentTimeMillis()
+            )
+            RecurringCheckWorker.enqueuePendingSync(context)
             DueTasksWidget().updateAll(context)
             return
         }
 
-        val nowMs = System.currentTimeMillis()
+        val finishedMs = System.currentTimeMillis()
         val nextDueAtMs = json.optLong("next_due_at_ms", -1L).takeIf { it > 0L }
         val nextOccurrenceKey = json.optString("occurrence_key", "").takeIf { it.isNotBlank() && it != "null" }
         val nextDedupKey = json.optString("dedup_key", "").takeIf { it.isNotBlank() && it != "null" }
         val nextTitle = json.optString("title", "").takeIf { it.isNotBlank() && it != "null" }
-
-        if (dedupKey.isNotEmpty()) {
-            NotificationHelper.dismissByTag(context, dedupKey)
+        val nextStatus = json.optString("status", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val assignedToUser = json.optBoolean("assigned_to_user", true)
+        val nextCompletedCount = json.optLong("completed_count", 0L)
+        val nextCompletionId = if (isUndo) {
+            json.optString("last_completion_id", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        } else {
+            json.optString("completion_id", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
         }
+        val displayTitle = nextTitle ?: taskTitle.ifBlank { "Task" }
 
         val schedule = PlanrsPushStore.readRecurringSchedule(context)
         if (schedule != null) {
             val updatedItems = schedule.items.mapNotNull { item ->
                 if (item.docId == docId && item.taskId == taskId) {
-                    if (nextDueAtMs != null) {
+                    val keepDone = !isUndo && nextStatus == "done"
+                    if ((assignedToUser || keepDone) && nextDueAtMs != null) {
                         item.copy(
-                            title = nextTitle ?: item.title,
+                            title = displayTitle,
                             dueAtMs = nextDueAtMs,
                             occurrenceKey = nextOccurrenceKey ?: "",
-                            dedupKey = nextDedupKey ?: item.dedupKey
+                            dedupKey = nextDedupKey ?: item.dedupKey,
+                            status = nextStatus,
+                            completedCount = nextCompletedCount,
+                            lastCompletionId = nextCompletionId
                         )
                     } else {
                         null
@@ -123,29 +222,63 @@ class WidgetCompleteTaskAction : ActionCallback {
             }
             PlanrsPushStore.saveRecurringSchedule(
                 context,
-                PlanrsPushStore.serializeSchedule(schedule.copy(updatedAt = nowMs, items = updatedItems))
+                PlanrsPushStore.serializeSchedule(schedule.copy(updatedAt = finishedMs, items = updatedItems))
             )
         }
 
-        WidgetSnapshotStore.applyTaskCompletionToDisk(
-            context = context,
-            docId = docId,
-            taskId = taskId,
-            nextDueAtMs = nextDueAtMs,
-            nextOccurrenceKey = nextOccurrenceKey,
-            nextDedupKey = nextDedupKey,
-            title = nextTitle,
-            nowMs = nowMs
-        )
+        if (isUndo) {
+            WidgetSnapshotStore.applyTaskUndoToDisk(
+                context = context,
+                docId = docId,
+                taskId = taskId,
+                nextDueAtMs = nextDueAtMs,
+                nextOccurrenceKey = nextOccurrenceKey,
+                nextDedupKey = nextDedupKey,
+                title = nextTitle,
+                assignedToUser = assignedToUser,
+                nextStatus = nextStatus,
+                completedCount = nextCompletedCount,
+                lastCompletionId = nextCompletionId,
+                statusMessage = "Undone · $displayTitle",
+                nowMs = finishedMs
+            )
+        } else {
+            val doneMsg = if (nextDueAtMs != null && nextDueAtMs > finishedMs) {
+                "Done · $displayTitle · Next ${formatReminderDueLabel(nextDueAtMs, finishedMs)}"
+            } else {
+                "Done · $displayTitle"
+            }
+            WidgetSnapshotStore.applyTaskCompletionToDisk(
+                context = context,
+                docId = docId,
+                taskId = taskId,
+                nextDueAtMs = nextDueAtMs,
+                nextOccurrenceKey = nextOccurrenceKey,
+                nextDedupKey = nextDedupKey,
+                title = nextTitle,
+                assignedToUser = assignedToUser,
+                nextStatus = nextStatus,
+                completedCount = nextCompletedCount,
+                completionId = nextCompletionId,
+                statusMessage = doneMsg,
+                nowMs = finishedMs
+            )
+        }
         RecurringCheckWorker.scheduleFromStored(context)
         WidgetSnapshotStore.refreshAllWidgets(context)
     }
 
     companion object {
+        const val ACTION_COMPLETE = "complete"
+        const val ACTION_UNDO = "undo"
+
         val KEY_DOC_ID = ActionParameters.Key<String>("doc_id")
         val KEY_TASK_ID = ActionParameters.Key<String>("task_id")
         val KEY_OCCURRENCE_KEY = ActionParameters.Key<String>("occurrence_key")
         val KEY_DEDUP_KEY = ActionParameters.Key<String>("dedup_key")
+        val KEY_COMPLETION_ID = ActionParameters.Key<String>("completion_id")
+        val KEY_COMPLETED_COUNT = ActionParameters.Key<Long>("completed_count")
+        val KEY_ACTION = ActionParameters.Key<String>("action")
 
         private val httpClient = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)

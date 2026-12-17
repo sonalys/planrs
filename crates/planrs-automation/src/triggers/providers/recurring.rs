@@ -5,8 +5,8 @@ use serde_json::{Map, Value, json};
 use crate::dsl::Type;
 use crate::model::recurring_due_payload_type;
 use crate::recurring::{
-    RecurringTaskEvaluation, RecurringTaskRecord, evaluate_recurring_task,
-    format_recurring_history, parse_recurring_task_block,
+    RecurringTaskEvaluation, RecurringTaskIndexMetadata, RecurringTaskRecord,
+    evaluate_recurring_task, format_recurring_history, parse_recurring_task_block,
 };
 use crate::triggers::descriptor::{
     BlockTriggerDescriptor, SubscriptionScope, TriggerKindDescriptor,
@@ -322,6 +322,8 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         let locality = ExecutionLocality::ServerOnly;
         let notification =
             recurring_due_notification_spec(&block.id, &task, &eval, ctx.writers.is_some());
+        let metadata =
+            serde_json::to_value(RecurringTaskIndexMetadata::from_task(&task, &eval)).ok();
         let spec_hash = compute_spec_hash(
             &owner,
             RECURRING_TASK_DUE_KIND,
@@ -333,6 +335,7 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
             occurrence_key.as_deref(),
             &[],
             notification.as_ref(),
+            metadata.as_ref(),
         );
         vec![DerivedTrigger {
             owner,
@@ -345,6 +348,7 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
             occurrence_key,
             dependencies: Vec::new(),
             notification,
+            metadata,
             spec_hash,
         }]
     }

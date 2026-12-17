@@ -11,7 +11,7 @@ import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
 import { offlineState } from '@/lib/app/core/offline.svelte'
 import { notificationsState } from './notifications.svelte'
 
-const MAX_WIDGET_DUE_TASKS = 12
+const MAX_WIDGET_DUE_TASKS = 24
 const MAX_WIDGET_PINNED_PAGES = 12
 const MAX_WIDGET_NOTIFICATIONS = 8
 const WIDGET_SYNC_DEBOUNCE_MS = 1_000
@@ -37,6 +37,14 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
       occurrenceKey: task.occurrenceKey,
       dedupKey: task.dedupKey,
       url: task.url,
+      ...(task.documentTitle ? { documentTitle: task.documentTitle } : {}),
+      ...(task.status ? { status: task.status } : {}),
+      ...(typeof task.completedCount === 'number' && task.completedCount > 0
+        ? { completedCount: task.completedCount }
+        : {}),
+      ...(task.lastCompletionId
+        ? { lastCompletionId: task.lastCompletionId }
+        : {}),
     }))
 
   const pinnedPages: AndroidWidgetSnapshot['pinnedPages'] = []
@@ -91,11 +99,15 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
 
 export function syncAndroidWidgets(): void {
   if (!isAndroidNative()) return
+  if (authState.booting) return
+  if (!authState.session && authState.bootError) return
   const snapshot = buildWidgetSnapshot()
+  const preserveDueTasks = !notificationsState.scheduleLoaded
   const signature = snapshot
     ? JSON.stringify({
+        preserveDueTasks,
         unreadCount: snapshot.unreadCount,
-        dueTasks: snapshot.dueTasks,
+        dueTasks: preserveDueTasks ? null : snapshot.dueTasks,
         pinnedPages: snapshot.pinnedPages,
         recentNotifications: snapshot.recentNotifications,
       })
@@ -113,7 +125,7 @@ export function syncAndroidWidgets(): void {
   }
   widgetSyncTimer = setTimeout(() => {
     widgetSyncTimer = null
-    void updateAndroidWidgetSnapshot(snapshot)
+    void updateAndroidWidgetSnapshot(snapshot, { preserveDueTasks })
   }, WIDGET_SYNC_DEBOUNCE_MS)
 }
 

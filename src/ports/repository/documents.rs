@@ -312,6 +312,13 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         limit: i64,
     ) -> RepositoryResult<Vec<ClaimedTrigger>>;
+    async fn list_recurring_task_triggers(
+        &self,
+        limit: i64,
+    ) -> RepositoryResult<Vec<IndexedRecurringTaskTrigger>> {
+        let _ = limit;
+        Ok(Vec::new())
+    }
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64>;
     async fn run_scheduled_automation(
         &self,
@@ -422,6 +429,16 @@ pub struct ClaimedTrigger {
     pub dependencies: Vec<ClaimedTriggerDependency>,
     pub notification: Option<TriggerNotificationSpec>,
     pub automations: Vec<DueAutomation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct IndexedRecurringTaskTrigger {
+    pub document: DocumentSummary,
+    pub task_id: String,
+    pub parent_block_id: Option<String>,
+    pub fire_at: DateTime<Utc>,
+    pub occurrence_key: Option<String>,
+    pub metadata: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

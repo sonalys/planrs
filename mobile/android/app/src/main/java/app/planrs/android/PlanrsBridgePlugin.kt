@@ -348,6 +348,10 @@ class PlanrsBridgePlugin : Plugin() {
     fun syncRecurringSchedule(call: PluginCall) {
         withPinnedOrigin(call) {
             val scheduleObj = call.getObject("schedule")
+            try {
+                CookieManager.getInstance().flush()
+            } catch (_: Exception) {
+            }
             PlanrsPushStore.saveRecurringSchedule(context, scheduleObj?.toString())
             RecurringCheckWorker.scheduleFromStored(context)
             call.resolve()
@@ -371,15 +375,26 @@ class PlanrsBridgePlugin : Plugin() {
         withPinnedOrigin(call) {
             val origin = currentPinnedOrigin().orEmpty()
             val snapshotObj = call.getObject("snapshot")
+            val preserveDueTasks = call.getBoolean("preserveDueTasks", false) ?: false
             scope.launch {
                 if (snapshotObj == null) {
                     WidgetSnapshotStore.clear(context)
                 } else {
-                    val payload = JSONObject(snapshotObj.toString()).apply {
-                        put("serverOrigin", origin)
+                    try {
+                        CookieManager.getInstance().flush()
+                    } catch (_: Exception) {
                     }
-                    WidgetSnapshotStore.saveRawJson(context, payload.toString())
+                    val payload = JSONObject(snapshotObj.toString())
+                    WidgetSnapshotStore.saveFromApp(
+                        context = context,
+                        origin = origin,
+                        rawObj = payload,
+                        preserveDueTasks = preserveDueTasks
+                    )
                     RecurringCheckWorker.scheduleFromStored(context)
+                    if (WidgetSnapshotStore.readPendingOps(context).isNotEmpty()) {
+                        RecurringCheckWorker.enqueuePendingSync(context)
+                    }
                 }
                 WidgetSnapshotStore.refreshAllWidgets(context)
                 call.resolve()

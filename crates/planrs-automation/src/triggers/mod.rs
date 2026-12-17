@@ -252,6 +252,8 @@ pub struct DerivedTrigger {
     pub dependencies: Vec<TriggerDependency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification: Option<TriggerNotificationSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
     pub spec_hash: String,
 }
 
@@ -278,6 +280,7 @@ impl DerivedTrigger {
             self.occurrence_key.as_deref(),
             &self.dependencies,
             self.notification.as_ref(),
+            self.metadata.as_ref(),
         );
     }
 }
@@ -298,6 +301,7 @@ pub fn compute_spec_hash(
     occurrence_key: Option<&str>,
     dependencies: &[TriggerDependency],
     notification: Option<&TriggerNotificationSpec>,
+    metadata: Option<&Value>,
 ) -> String {
     let canonical = serde_json::json!({
         "owner": owner,
@@ -310,6 +314,7 @@ pub fn compute_spec_hash(
         "occurrence_key": occurrence_key,
         "dependencies": dependencies,
         "notification": notification,
+        "metadata": metadata,
     });
     let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
     let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
@@ -76,6 +77,8 @@ object NotificationHelper {
 
         val sanitizedUrl = sanitizeNotificationUrl(url)
         val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_ROUTE
+            data = Uri.parse("planrs://open?route=${Uri.encode(sanitizedUrl)}&tag=${Uri.encode(cleanTag)}")
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
             putExtra(MainActivity.EXTRA_ROUTE, sanitizedUrl)
             putExtra(MainActivity.EXTRA_FROM_NOTIFICATION, true)

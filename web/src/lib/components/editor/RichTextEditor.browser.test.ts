@@ -2,6 +2,7 @@ import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
+import { installScrollSelectionDismiss } from '@/lib/editor/scrollSelectionDismiss'
 import { userId as toUserId } from '@/lib/models/ids'
 import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import RichTextEditor from './RichTextEditor.svelte'
@@ -357,6 +358,178 @@ describe('RichTextEditor bubble menu', () => {
           pointerType: 'mouse',
         }),
       )
+    }
+  })
+
+  it('dismisses the toolbar and clears DOM selection when scrolling away from selected text', async () => {
+    const scroller = document.createElement('div')
+    scroller.style.height = '140px'
+    scroller.style.overflowY = 'auto'
+    scroller.style.position = 'relative'
+    document.body.append(scroller)
+    const paragraphs = Array.from(
+      { length: 24 },
+      (_, index) => `<p>Scrollable paragraph ${index + 1} content</p>`,
+    ).join('')
+    try {
+      const result = render(RichTextEditor, {
+        value: paragraphs,
+        onchange: () => {},
+      })
+      scroller.append(result.container)
+      const editor = result.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      if (!editor) throw new Error('editor missing')
+      await waitFor(() =>
+        expect(editor.textContent).toContain('Scrollable paragraph 24'),
+      )
+      editor.focus()
+      const firstText = editor.querySelectorAll('p')[0]?.firstChild
+      if (!firstText) throw new Error('first paragraph missing')
+      selectText(firstText, 0, 10)
+      await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+      await waitFor(() =>
+        expect(attachedToolbars()[0]?.style.visibility).toBe('visible'),
+      )
+
+      scroller.scrollTop = 480
+      scroller.dispatchEvent(new Event('scroll'))
+
+      await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
+      const selection = window.getSelection()
+      expect(
+        !selection || selection.rangeCount === 0 || selection.isCollapsed,
+      ).toBe(true)
+      expect(scroller.scrollTop).toBeGreaterThanOrEqual(400)
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  it('dismisses a mobile-docked toolbar and selection on scroll away, but ignores scrolling inside the toolbar', async () => {
+    const scroller = document.createElement('div')
+    scroller.style.height = '140px'
+    scroller.style.overflowY = 'auto'
+    document.body.append(scroller)
+    const paragraphs = Array.from(
+      { length: 24 },
+      (_, index) => `<p>Touch scroll paragraph ${index + 1} content</p>`,
+    ).join('')
+    try {
+      const result = render(RichTextEditor, {
+        value: paragraphs,
+        onchange: () => {},
+      })
+      scroller.append(result.container)
+      const editor = result.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      if (!editor) throw new Error('editor missing')
+      await waitFor(() =>
+        expect(editor.textContent).toContain('Touch scroll paragraph 24'),
+      )
+      editor.focus()
+      editor.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerType: 'touch',
+          pointerId: 11,
+        }),
+      )
+      const firstText = editor.querySelectorAll('p')[0]?.firstChild
+      if (!firstText) throw new Error('first paragraph missing')
+      selectText(firstText, 0, 12)
+      document.dispatchEvent(
+        new PointerEvent('pointercancel', {
+          bubbles: true,
+          pointerType: 'touch',
+          pointerId: 11,
+        }),
+      )
+      const toolbar = await waitFor(() => {
+        const el = attachedToolbars()[0]
+        if (!el) throw new Error('docked toolbar missing')
+        expect(el.style.visibility).toBe('visible')
+        expect(el.dataset.mobileDocked).toBe('true')
+        return el
+      })
+
+      toolbar.dispatchEvent(new Event('scroll'))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(attachedToolbars()).toHaveLength(1)
+      expect(window.getSelection()?.toString()).toContain('Touch scroll')
+
+      scroller.scrollTop = 480
+      scroller.dispatchEvent(new Event('scroll'))
+
+      await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
+      const selection = window.getSelection()
+      expect(
+        !selection || selection.rangeCount === 0 || selection.isCollapsed,
+      ).toBe(true)
+      expect(scroller.scrollTop).toBeGreaterThanOrEqual(400)
+    } finally {
+      scroller.remove()
+      window.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      )
+    }
+  })
+
+  it('clears read-only selection when its scroll container moves it out of view', async () => {
+    const uninstall = installScrollSelectionDismiss()
+    const scroller = document.createElement('div')
+    scroller.style.height = '140px'
+    scroller.style.overflowY = 'auto'
+    const siblingScroller = document.createElement('div')
+    siblingScroller.style.height = '80px'
+    siblingScroller.style.overflowY = 'auto'
+    siblingScroller.innerHTML = '<div style="height: 300px">sidebar</div>'
+    document.body.append(scroller, siblingScroller)
+    const paragraphs = Array.from(
+      { length: 24 },
+      (_, index) => `<p>Readonly paragraph ${index + 1} content</p>`,
+    ).join('')
+    try {
+      const result = render(RichTextEditor, {
+        value: paragraphs,
+        readOnly: true,
+        onchange: () => {},
+      })
+      scroller.append(result.container)
+      const editor = result.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      if (!editor) throw new Error('editor missing')
+      await waitFor(() =>
+        expect(editor.textContent).toContain('Readonly paragraph 24'),
+      )
+      const firstText = editor.querySelectorAll('p')[0]?.firstChild
+      if (!firstText) throw new Error('first paragraph missing')
+      selectText(firstText, 0, 8)
+      expect(window.getSelection()?.toString()).toBe('Readonly')
+
+      siblingScroller.scrollTop = 120
+      siblingScroller.dispatchEvent(new Event('scroll'))
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+      expect(window.getSelection()?.toString()).toBe('Readonly')
+
+      scroller.scrollTop = 480
+      scroller.dispatchEvent(new Event('scroll'))
+      await waitFor(() => {
+        const selection = window.getSelection()
+        expect(
+          !selection || selection.rangeCount === 0 || selection.isCollapsed,
+        ).toBe(true)
+      })
+    } finally {
+      uninstall()
+      scroller.remove()
+      siblingScroller.remove()
     }
   })
 })

@@ -166,7 +166,6 @@ export function createChecklistDomPool(
     { item: ChecklistItemState; writable: boolean }
   >()
   const shownRows = new WeakMap<HTMLLIElement, ShownRow>()
-  const rowPresses = new WeakMap<HTMLElement, { x: number; y: number }>()
 
   let slots: Array<{ element: HTMLLIElement; index: number }> = []
   let renderedKeys = ''
@@ -518,53 +517,6 @@ export function createChecklistDomPool(
     return slot
   }
 
-  function handleRowPointerDown(event: PointerEvent): void {
-    if (event.button !== 0) return
-    const row = event.currentTarget
-    if (!(row instanceof HTMLElement)) return
-    rowPresses.set(row, { x: event.clientX, y: event.clientY })
-  }
-
-  function handleRowClick(event: MouseEvent, item: ChecklistItemState): void {
-    const row = event.currentTarget
-    if (!(row instanceof HTMLElement)) return
-    const press = rowPresses.get(row)
-    rowPresses.delete(row)
-    const target = event.target
-    if (
-      target instanceof Element &&
-      target.closest('button, a, input, [data-checklist-handle]')
-    ) {
-      return
-    }
-    if (event.detail === 0 || !itemEditable(item)) {
-      return
-    }
-    if (
-      press &&
-      Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4
-    ) {
-      return
-    }
-    for (const action of row.querySelectorAll<HTMLElement>(
-      '[data-row-action]',
-    )) {
-      const rect = action.getBoundingClientRect()
-      if (
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom
-      ) {
-        continue
-      }
-      event.preventDefault()
-      event.stopPropagation()
-      if (action.dataset.rowAction === 'remove') host.onRemove(item)
-      return
-    }
-  }
-
   function reorderKeydown(event: KeyboardEvent, key: string): void {
     if (
       !event.altKey ||
@@ -656,11 +608,6 @@ export function createChecklistDomPool(
       host.onDragStart(event, item.key)
     })
     li.addEventListener('dragend', () => host.onDragEnd())
-    li.addEventListener('pointerdown', handleRowPointerDown)
-    li.addEventListener('click', (event) => {
-      const current = itemForKey(item.key) ?? item
-      handleRowClick(event, current)
-    })
     li.addEventListener('keydown', (event) => reorderKeydown(event, item.key))
   }
 

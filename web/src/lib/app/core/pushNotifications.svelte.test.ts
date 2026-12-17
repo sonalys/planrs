@@ -9,6 +9,7 @@ import {
   disablePushNotifications,
   dismissFirstOpenPushPrompt,
   enablePushNotifications,
+  fetchUserRecurringTasks,
   installServiceWorkerNotificationBridge,
   markPushNotificationReadOnServer,
   PUSH_PROMPT_SEEN_KEY,
@@ -18,7 +19,6 @@ import {
   showMobileNotification,
   syncExistingPushSubscription,
   syncPeriodicRecurringCheck,
-  verifyDueRecurringTasks,
 } from './pushNotifications.svelte'
 
 const originalFetch = globalThis.fetch
@@ -260,54 +260,56 @@ describe('pushNotifications', () => {
     stop()
   })
 
-  it('classifies verify-due responses into ok, unauthorized, and unreachable', async () => {
+  it('classifies recurring-tasks responses into ok, unauthorized, and unreachable', async () => {
     globalThis.fetch = vi.fn(async () =>
       new Response(
         JSON.stringify({
           checked_at_ms: 5000,
-          results: [
+          tasks: [
             {
               document_id: 'doc-1',
+              document_title: 'Chores',
               task_id: 'task-1',
+              title: 'A',
+              status: 'overdue',
               due: true,
+              due_at_ms: 4000,
               occurrence_key: 'count:1@4000',
-              next_due_at_ms: 4000,
               dedup_key: 'recurring:doc-1:Task due: A:count:1@4000',
-              title: 'Task due: A',
-              body: 'A is due.',
+              completed_count: 0,
+              last_completion_id: null,
+              notification_title: 'Task due: A',
+              notification_body: 'A is due.',
               url: '/#/p/doc-1/b/task-1',
             },
           ],
+          unread_notifications: [],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
     ) as unknown as typeof fetch
 
-    const ok = await verifyDueRecurringTasks([
-      { document_id: 'doc-1', task_id: 'task-1' },
-    ])
+    const ok = await fetchUserRecurringTasks()
     expect(ok.status).toBe('ok')
     if (ok.status === 'ok') {
-      expect(ok.results[0]?.due).toBe(true)
+      expect(ok.tasks[0]?.due).toBe(true)
+      expect(ok.tasks[0]?.document_title).toBe('Chores')
     }
 
     globalThis.fetch = vi.fn(async () =>
       new Response(null, { status: 401 }),
     ) as unknown as typeof fetch
-    expect(
-      await verifyDueRecurringTasks([
-        { document_id: 'doc-1', task_id: 'task-1' },
-      ]),
-    ).toEqual({ status: 'unauthorized' })
+    expect(await fetchUserRecurringTasks()).toEqual({ status: 'unauthorized' })
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(null, { status: 403 }),
+    ) as unknown as typeof fetch
+    expect(await fetchUserRecurringTasks()).toEqual({ status: 'unreachable' })
 
     globalThis.fetch = vi.fn(async () => {
       throw new TypeError('offline')
     }) as unknown as typeof fetch
-    expect(
-      await verifyDueRecurringTasks([
-        { document_id: 'doc-1', task_id: 'task-1' },
-      ]),
-    ).toEqual({ status: 'unreachable' })
+    expect(await fetchUserRecurringTasks()).toEqual({ status: 'unreachable' })
   })
 
   it('shows the first-open notification prompt automatically once and requests permission synchronously before network calls', async () => {

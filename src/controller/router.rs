@@ -9,8 +9,8 @@ use super::hub::Topics;
 use super::invitations::{accept_invitation, get_invitation};
 use super::oidc::{oidc_callback, oidc_exchange, oidc_login, sign_in_methods};
 use super::push::{
-    complete_recurring_task, mark_push_notification_read, push_config, send_test_push,
-    subscribe_push, unsubscribe_push, verify_due_recurring,
+    complete_recurring_task, list_user_recurring_tasks, mark_push_notification_read, push_config,
+    send_test_push, subscribe_push, undo_recurring_task, unsubscribe_push, verify_due_recurring,
 };
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
@@ -156,8 +156,10 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
             "/push/subscriptions",
             post(subscribe_push).delete(unsubscribe_push),
         )
+        .route("/push/recurring-tasks", get(list_user_recurring_tasks))
         .route("/push/verify-due", post(verify_due_recurring))
         .route("/push/complete-recurring", post(complete_recurring_task))
+        .route("/push/undo-recurring", post(undo_recurring_task))
         .route("/push/read", post(mark_push_notification_read))
         .route("/push/test", post(send_test_push))
         .route("/graphql", post(execute_graphql_http))

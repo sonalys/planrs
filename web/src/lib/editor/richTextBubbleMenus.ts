@@ -20,3 +20,9 @@ export function showExclusiveRichTextBubbleMenu(
     if (other !== controller) other.hide()
   }
 }
+
+export function hideAllRichTextBubbleMenus(): void {
+  for (const controller of controllers) {
+    controller.hide()
+  }
+}
