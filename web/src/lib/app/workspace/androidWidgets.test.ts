@@ -113,5 +113,20 @@ describe('syncAndroidWidgets', () => {
       }),
       { preserveDueTasks: false },
     )
+    expect(updateSpy.mock.calls[1]?.[0]?.theme).toEqual(
+      expect.objectContaining({
+        name: 'Default',
+        preference: 'system',
+        lockedScheme: null,
+        light: expect.objectContaining({
+          surface: '#ffffff',
+          bad: '#b42318',
+        }),
+        dark: expect.objectContaining({
+          surface: '#252525',
+          bad: '#ff9b91',
+        }),
+      }),
+    )
   })
 })

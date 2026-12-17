@@ -503,4 +503,158 @@ class WidgetSnapshotStoreTest {
         val staleSnapshot = freshSnapshot.copy(updatedAtMs = now - thirtyMin)
         assertTrue(RecurringCheckWorker.shouldRefreshOnWidgetUpdate(staleSnapshot, now))
     }
+
+    @Test
+    fun parsesAndRoundTripsAppThemeJsonWithFallbacks() {
+        val dir = Files.createTempDirectory("planrs-widget-theme-test").toFile()
+        try {
+            val file = File(dir, "widget_app_theme.json")
+            val json = """
+                {
+                  "name": "Nordic",
+                  "preference": "dark",
+                  "lockedScheme": "dark",
+                  "light": {
+                    "surface": "#f4f6fb",
+                    "rowSurface": "#eceff4",
+                    "text": "#2e3440",
+                    "muted": "#4c566a",
+                    "border": "#d8dee9",
+                    "accent": "#5e81ac",
+                    "accentBg": "#e5ecf5",
+                    "good": "#2f7d4d",
+                    "goodBg": "#e3f2e8",
+                    "warn": "#a06d12",
+                    "warnBg": "#fbf1dc",
+                    "bad": "#bf616a",
+                    "badBg": "#f9e5e7"
+                  },
+                  "dark": {
+                    "surface": "#2e3440",
+                    "rowSurface": "#3b4252",
+                    "text": "#eceff4",
+                    "muted": "#d8dee9",
+                    "border": "#4c566a",
+                    "accent": "#88c0d0",
+                    "accentBg": "#283944",
+                    "good": "#a3be8c",
+                    "goodBg": "#263628",
+                    "warn": "#ebcb8b",
+                    "warnBg": "#3c3424",
+                    "bad": "#bf616a",
+                    "badBg": "#3d2327"
+                  }
+                }
+            """.trimIndent()
+
+            val revBefore = WidgetSnapshotStore.revisionFlow.value
+            WidgetThemeStore.saveAppThemeJsonToFile(file, json)
+            assertTrue(WidgetSnapshotStore.revisionFlow.value > revBefore)
+
+            val loaded = WidgetThemeStore.readAppThemeFromFile(file)
+            assertNotNull(loaded)
+            assertEquals("Nordic", loaded!!.name)
+            assertEquals("dark", loaded.preference)
+            assertEquals("dark", loaded.lockedScheme)
+            assertEquals(0xFFF4F6FB.toInt(), loaded.light.surface)
+            assertEquals(0xFF2E3440.toInt(), loaded.dark.surface)
+            assertEquals(0xFF88C0D0.toInt(), loaded.dark.accent)
+
+            assertEquals(0xFF112233.toInt(), WidgetThemeStore.parseHexColorArgb("#112233", 0))
+            assertEquals(0x80112233.toInt(), WidgetThemeStore.parseHexColorArgb("#80112233", 0))
+            assertEquals(0xFFABCDEF.toInt(), WidgetThemeStore.parseHexColorArgb("bad", 0xFFABCDEF.toInt()))
+            assertEquals(0xFF808080.toInt(), WidgetThemeStore.blendArgb(0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0.5f))
+
+            val partial = WidgetThemeStore.parseAppThemeJson("""{"name": "", "preference": "weird", "light": {"surface": "oops"}}""")
+            assertNotNull(partial)
+            assertEquals("Default", partial!!.name)
+            assertEquals("system", partial.preference)
+            assertNull(partial.lockedScheme)
+            assertEquals(WidgetThemeStore.DEFAULT_APP_LIGHT.surface, partial.light.surface)
+            assertEquals(WidgetThemeStore.DEFAULT_APP_DARK, partial.dark)
+
+            assertNull(WidgetThemeStore.parseAppThemeJson("not-json"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolvesAllWidgetThemeAndAppearanceCombinations() {
+        val customLight = WidgetThemeStore.DEFAULT_APP_LIGHT.copy(
+            surface = 0xFFFAF0E6.toInt(),
+            text = 0xFF1A1412.toInt(),
+            accent = 0xFF8844CC.toInt()
+        )
+        val customDark = WidgetThemeStore.DEFAULT_APP_DARK.copy(
+            surface = 0xFF121620.toInt(),
+            text = 0xFFF2F5FA.toInt(),
+            accent = 0xFFBB88FF.toInt()
+        )
+        val systemTheme = AppWidgetTheme(
+            name = "Custom",
+            preference = "system",
+            lockedScheme = null,
+            light = customLight,
+            dark = customDark
+        )
+
+        val followSystem = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = true, appearance = WidgetAppearance.SYSTEM),
+            systemTheme
+        )
+        assertFalse(followSystem.useMaterialSurface)
+        assertEquals(customLight.surface, followSystem.surface.day)
+        assertEquals(customDark.surface, followSystem.surface.night)
+        assertEquals(customLight.accent, followSystem.accent.day)
+        assertEquals(customDark.accent, followSystem.accent.night)
+
+        val darkLockedAppTheme = systemTheme.copy(lockedScheme = "dark")
+        val followLockedDark = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = true, appearance = WidgetAppearance.SYSTEM),
+            darkLockedAppTheme
+        )
+        assertEquals(customDark.surface, followLockedDark.surface.day)
+        assertEquals(customDark.surface, followLockedDark.surface.night)
+
+        val followForcedLightOverridesDarkLock = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = true, appearance = WidgetAppearance.LIGHT),
+            darkLockedAppTheme
+        )
+        assertFalse(followForcedLightOverridesDarkLock.useMaterialSurface)
+        assertEquals(customLight.surface, followForcedLightOverridesDarkLock.surface.day)
+        assertEquals(customLight.surface, followForcedLightOverridesDarkLock.surface.night)
+
+        val followForcedDark = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = true, appearance = WidgetAppearance.DARK),
+            systemTheme.copy(preference = "light")
+        )
+        assertFalse(followForcedDark.useMaterialSurface)
+        assertEquals(customDark.surface, followForcedDark.surface.day)
+        assertEquals(customDark.surface, followForcedDark.surface.night)
+
+        val independentSystem = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = false, appearance = WidgetAppearance.SYSTEM),
+            darkLockedAppTheme
+        )
+        assertTrue(independentSystem.useMaterialSurface)
+        assertEquals(WidgetThemeStore.STANDARD_LIGHT.surface, independentSystem.surface.day)
+        assertEquals(WidgetThemeStore.STANDARD_DARK.surface, independentSystem.surface.night)
+
+        val independentLight = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = false, appearance = WidgetAppearance.LIGHT),
+            darkLockedAppTheme
+        )
+        assertFalse(independentLight.useMaterialSurface)
+        assertEquals(WidgetThemeStore.STANDARD_LIGHT.surface, independentLight.surface.day)
+        assertEquals(WidgetThemeStore.STANDARD_LIGHT.surface, independentLight.surface.night)
+
+        val independentDark = WidgetThemeStore.resolveTheme(
+            WidgetThemeConfig(followAppTheme = false, appearance = WidgetAppearance.DARK),
+            systemTheme
+        )
+        assertFalse(independentDark.useMaterialSurface)
+        assertEquals(WidgetThemeStore.STANDARD_DARK.surface, independentDark.surface.day)
+        assertEquals(WidgetThemeStore.STANDARD_DARK.surface, independentDark.surface.night)
+    }
 }

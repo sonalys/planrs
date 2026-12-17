@@ -7,7 +7,6 @@ import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
@@ -20,7 +19,7 @@ import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.CircularProgressIndicator
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
@@ -29,7 +28,6 @@ import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.itemsIndexed
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
-import androidx.glance.color.ColorProvider
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -64,31 +62,13 @@ internal enum class WidgetTaskVisualState {
     PENDING_UNDO
 }
 
-private object WidgetPalette {
-    val overdueCardBg = ColorProvider(day = Color(0xFFFDF2F2), night = Color(0xFF311E1C))
-    val overdueBadgeBg = ColorProvider(day = Color(0xFFFDE8E7), night = Color(0xFF471C17))
-    val overdueFg = ColorProvider(day = Color(0xFFB42318), night = Color(0xFFFF9B91))
-
-    val dueCardBg = ColorProvider(day = Color(0xFFFEF7E5), night = Color(0xFF302815))
-    val dueBadgeBg = ColorProvider(day = Color(0xFFFDF1D8), night = Color(0xFF423314))
-    val dueFg = ColorProvider(day = Color(0xFF8C580A), night = Color(0xFFF0C374))
-
-    val doneCardBg = ColorProvider(day = Color(0xFFF2FAF5), night = Color(0xFF1D2B24))
-    val doneBadgeBg = ColorProvider(day = Color(0xFFE5F5EC), night = Color(0xFF123226))
-    val doneFg = ColorProvider(day = Color(0xFF0F7B4F), night = Color(0xFF7CD8A7))
-
-    val pendingBadgeBg = ColorProvider(day = Color(0xFFE7F0FB), night = Color(0xFF1F2D40))
-    val pendingFg = ColorProvider(day = Color(0xFF1A6FC7), night = Color(0xFF6EA8FF))
-
-    val upcomingCardBg = ColorProvider(day = Color(0xFFF6F6F3), night = Color(0xFF2B2B29))
-    val upcomingBadgeBg = ColorProvider(day = Color(0xFFE9E9E4), night = Color(0xFF383835))
-    val upcomingFg = ColorProvider(day = Color(0xFF676662), night = Color(0xFFA1A19E))
-    val checkboxOutline = ColorProvider(day = Color(0xFF9C9B96), night = Color(0xFF7A7A75))
-    val rowDivider = ColorProvider(day = Color(0xFFE5E5E1), night = Color(0xFF363633))
-}
-
 class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = DueTasksWidget()
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetThemeStore.deleteConfigs(context, appWidgetIds)
+    }
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
@@ -123,6 +103,11 @@ class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
 
 class DueTasksWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val appWidgetId = try {
+            GlanceAppWidgetManager(context).getAppWidgetId(id)
+        } catch (_: Exception) {
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        }
         val initialSnapshot = WidgetSnapshotStore.read(context)
         val initialHasSession = RecurringCheckWorker.hasSessionCookie(context)
         if (initialSnapshot == null && initialHasSession) {
@@ -139,6 +124,9 @@ class DueTasksWidget : GlanceAppWidget() {
                 WidgetSnapshotStore.applyPendingOverlays(it, pendingOps, nowMs)
             }
             val hasSession = RecurringCheckWorker.hasSessionCookie(context)
+            val themeConfig = WidgetThemeStore.readConfig(context, appWidgetId)
+            val appTheme = WidgetThemeStore.readAppTheme(context)
+            val theme = WidgetThemeStore.resolveTheme(themeConfig, appTheme)
             GlanceTheme {
                 DueTasksWidgetContent(
                     context = context,
@@ -146,7 +134,8 @@ class DueTasksWidget : GlanceAppWidget() {
                     hasSession = hasSession,
                     pendingOpsCount = pendingOps.size,
                     renderVersion = renderVersion,
-                    nowMs = nowMs
+                    nowMs = nowMs,
+                    theme = theme
                 )
             }
         }
@@ -160,7 +149,8 @@ private fun DueTasksWidgetContent(
     hasSession: Boolean,
     pendingOpsCount: Int,
     renderVersion: Long,
-    nowMs: Long
+    nowMs: Long,
+    theme: ResolvedWidgetTheme
 ) {
     val openHome = openRouteIntent(context, "/#/")
     val sortedTasks = snapshot?.let { WidgetSnapshotStore.sortTasksForWidget(it.dueTasks, nowMs) }.orEmpty()
@@ -169,10 +159,31 @@ private fun DueTasksWidgetContent(
         snapshot.syncingAtMs > 0L &&
         nowMs - snapshot.syncingAtMs < WidgetSnapshotStore.STALE_SYNCING_MS
 
+    val surfaceBg = if (theme.useMaterialSurface) GlanceTheme.colors.surface else theme.surface.toColorProvider()
+    val primaryText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurface else theme.text.toColorProvider()
+    val mutedText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurfaceVariant else theme.muted.toColorProvider()
+    val accentColor = if (theme.useMaterialSurface) GlanceTheme.colors.primary else theme.accent.toColorProvider()
+    val rowDivider = theme.divider.toColorProvider()
+    val overdueRowBg = theme.overdueRowBg.toColorProvider()
+    val overdueBadgeBg = theme.overdueBadgeBg.toColorProvider()
+    val overdueFg = theme.overdueFg.toColorProvider()
+    val dueRowBg = theme.dueRowBg.toColorProvider()
+    val dueBadgeBg = theme.dueBadgeBg.toColorProvider()
+    val dueFg = theme.dueFg.toColorProvider()
+    val doneRowBg = theme.doneRowBg.toColorProvider()
+    val doneBadgeBg = theme.doneBadgeBg.toColorProvider()
+    val doneFg = theme.doneFg.toColorProvider()
+    val pendingBadgeBg = theme.pendingBadgeBg.toColorProvider()
+    val pendingFg = theme.pendingFg.toColorProvider()
+    val upcomingRowBg = theme.upcomingRowBg.toColorProvider()
+    val upcomingBadgeBg = theme.upcomingBadgeBg.toColorProvider()
+    val upcomingFg = theme.upcomingFg.toColorProvider()
+    val checkboxOutline = theme.checkboxOutline.toColorProvider()
+
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(GlanceTheme.colors.surface)
+            .background(surfaceBg)
             .cornerRadius(22.dp)
             .padding(top = 10.dp, bottom = 6.dp)
     ) {
@@ -191,7 +202,7 @@ private fun DueTasksWidgetContent(
                 Text(
                     text = "Tasks",
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurface,
+                        color = primaryText,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -200,7 +211,7 @@ private fun DueTasksWidgetContent(
             if (pendingOpsCount > 0) {
                 Box(
                     modifier = GlanceModifier
-                        .background(WidgetPalette.pendingBadgeBg)
+                        .background(pendingBadgeBg)
                         .cornerRadius(8.dp)
                         .clickable(actionRunCallback<WidgetRefreshAction>())
                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -210,7 +221,7 @@ private fun DueTasksWidgetContent(
                         text = "$pendingOpsCount offline",
                         maxLines = 1,
                         style = TextStyle(
-                            color = WidgetPalette.pendingFg,
+                            color = pendingFg,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -234,14 +245,14 @@ private fun DueTasksWidgetContent(
                 if (isSyncing) {
                     CircularProgressIndicator(
                         modifier = GlanceModifier.size(18.dp),
-                        color = GlanceTheme.colors.primary
+                        color = accentColor
                     )
                 } else {
                     Image(
                         provider = ImageProvider(R.drawable.widget_ic_refresh),
                         contentDescription = "Refresh tasks",
                         modifier = GlanceModifier.size(18.dp),
-                        colorFilter = ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant)
+                        colorFilter = ColorFilter.tint(mutedText)
                     )
                 }
             }
@@ -252,7 +263,7 @@ private fun DueTasksWidgetContent(
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(WidgetPalette.rowDivider)
+                .background(rowDivider)
         ) {}
 
         if (snapshot == null) {
@@ -273,7 +284,7 @@ private fun DueTasksWidgetContent(
                 Text(
                     text = if (hasSession) "Syncing tasks…" else "Sign in to planrs",
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurfaceVariant,
+                        color = mutedText,
                         fontSize = 13.sp
                     )
                 )
@@ -290,7 +301,7 @@ private fun DueTasksWidgetContent(
                 Text(
                     text = "All caught up",
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurfaceVariant,
+                        color = mutedText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -312,24 +323,24 @@ private fun DueTasksWidgetContent(
                     val isBusy = task.isCompleting &&
                         (task.completingAtMs <= 0L || nowMs - task.completingAtMs < WidgetSnapshotStore.STALE_COMPLETING_MS)
                     val cardBg = when (state) {
-                        WidgetTaskVisualState.OVERDUE -> WidgetPalette.overdueCardBg
-                        WidgetTaskVisualState.DUE_NOW, WidgetTaskVisualState.PENDING_UNDO -> WidgetPalette.dueCardBg
-                        WidgetTaskVisualState.DONE, WidgetTaskVisualState.PENDING_COMPLETE -> WidgetPalette.doneCardBg
-                        WidgetTaskVisualState.UPCOMING -> WidgetPalette.upcomingCardBg
+                        WidgetTaskVisualState.OVERDUE -> overdueRowBg
+                        WidgetTaskVisualState.DUE_NOW, WidgetTaskVisualState.PENDING_UNDO -> dueRowBg
+                        WidgetTaskVisualState.DONE, WidgetTaskVisualState.PENDING_COMPLETE -> doneRowBg
+                        WidgetTaskVisualState.UPCOMING -> upcomingRowBg
                     }
                     val badgeBg = when (state) {
-                        WidgetTaskVisualState.OVERDUE -> WidgetPalette.overdueBadgeBg
-                        WidgetTaskVisualState.DUE_NOW -> WidgetPalette.dueBadgeBg
-                        WidgetTaskVisualState.DONE -> WidgetPalette.doneBadgeBg
-                        WidgetTaskVisualState.PENDING_COMPLETE, WidgetTaskVisualState.PENDING_UNDO -> WidgetPalette.pendingBadgeBg
-                        WidgetTaskVisualState.UPCOMING -> WidgetPalette.upcomingBadgeBg
+                        WidgetTaskVisualState.OVERDUE -> overdueBadgeBg
+                        WidgetTaskVisualState.DUE_NOW -> dueBadgeBg
+                        WidgetTaskVisualState.DONE -> doneBadgeBg
+                        WidgetTaskVisualState.PENDING_COMPLETE, WidgetTaskVisualState.PENDING_UNDO -> pendingBadgeBg
+                        WidgetTaskVisualState.UPCOMING -> upcomingBadgeBg
                     }
                     val badgeFg = when (state) {
-                        WidgetTaskVisualState.OVERDUE -> WidgetPalette.overdueFg
-                        WidgetTaskVisualState.DUE_NOW -> WidgetPalette.dueFg
-                        WidgetTaskVisualState.DONE -> WidgetPalette.doneFg
-                        WidgetTaskVisualState.PENDING_COMPLETE, WidgetTaskVisualState.PENDING_UNDO -> WidgetPalette.pendingFg
-                        WidgetTaskVisualState.UPCOMING -> WidgetPalette.upcomingFg
+                        WidgetTaskVisualState.OVERDUE -> overdueFg
+                        WidgetTaskVisualState.DUE_NOW -> dueFg
+                        WidgetTaskVisualState.DONE -> doneFg
+                        WidgetTaskVisualState.PENDING_COMPLETE, WidgetTaskVisualState.PENDING_UNDO -> pendingFg
+                        WidgetTaskVisualState.UPCOMING -> upcomingFg
                     }
                     val toggleIcon = if (isChecked) {
                         R.drawable.widget_checkbox_checked
@@ -337,12 +348,12 @@ private fun DueTasksWidgetContent(
                         R.drawable.widget_checkbox_unchecked
                     }
                     val toggleTint = when (state) {
-                        WidgetTaskVisualState.OVERDUE -> WidgetPalette.overdueFg
-                        WidgetTaskVisualState.DUE_NOW -> WidgetPalette.dueFg
-                        WidgetTaskVisualState.DONE -> WidgetPalette.doneFg
-                        WidgetTaskVisualState.PENDING_COMPLETE -> WidgetPalette.pendingFg
-                        WidgetTaskVisualState.PENDING_UNDO -> WidgetPalette.pendingFg
-                        WidgetTaskVisualState.UPCOMING -> WidgetPalette.checkboxOutline
+                        WidgetTaskVisualState.OVERDUE -> overdueFg
+                        WidgetTaskVisualState.DUE_NOW -> dueFg
+                        WidgetTaskVisualState.DONE -> doneFg
+                        WidgetTaskVisualState.PENDING_COMPLETE -> pendingFg
+                        WidgetTaskVisualState.PENDING_UNDO -> pendingFg
+                        WidgetTaskVisualState.UPCOMING -> checkboxOutline
                     }
                     val canToggle = task.docId.isNotBlank() && task.taskId.isNotBlank() && !isBusy
                     val clickAction = if (isChecked) {
@@ -416,9 +427,9 @@ private fun DueTasksWidgetContent(
                                         modifier = GlanceModifier.defaultWeight(),
                                         style = TextStyle(
                                             color = if (isChecked) {
-                                                GlanceTheme.colors.onSurfaceVariant
+                                                mutedText
                                             } else {
-                                                GlanceTheme.colors.onSurface
+                                                primaryText
                                             },
                                             fontSize = 13.sp,
                                             fontWeight = if (isChecked) FontWeight.Normal else FontWeight.Bold,
@@ -457,12 +468,12 @@ private fun DueTasksWidgetContent(
                                         maxLines = 1,
                                         style = TextStyle(
                                             color = when (state) {
-                                                WidgetTaskVisualState.OVERDUE -> WidgetPalette.overdueFg
-                                                WidgetTaskVisualState.DUE_NOW -> WidgetPalette.dueFg
+                                                WidgetTaskVisualState.OVERDUE -> overdueFg
+                                                WidgetTaskVisualState.DUE_NOW -> dueFg
                                                 WidgetTaskVisualState.PENDING_COMPLETE,
-                                                WidgetTaskVisualState.PENDING_UNDO -> WidgetPalette.pendingFg
-                                                WidgetTaskVisualState.DONE -> WidgetPalette.doneFg
-                                                WidgetTaskVisualState.UPCOMING -> GlanceTheme.colors.onSurfaceVariant
+                                                WidgetTaskVisualState.PENDING_UNDO -> pendingFg
+                                                WidgetTaskVisualState.DONE -> doneFg
+                                                WidgetTaskVisualState.UPCOMING -> mutedText
                                             },
                                             fontSize = 11.sp,
                                             fontWeight = if (state == WidgetTaskVisualState.OVERDUE || state == WidgetTaskVisualState.DUE_NOW) {
@@ -479,7 +490,7 @@ private fun DueTasksWidgetContent(
                                         text = metaLine,
                                         maxLines = 1,
                                         style = TextStyle(
-                                            color = GlanceTheme.colors.onSurfaceVariant,
+                                            color = mutedText,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Normal
                                         )
@@ -492,7 +503,7 @@ private fun DueTasksWidgetContent(
                                 modifier = GlanceModifier
                                     .fillMaxWidth()
                                     .height(1.dp)
-                                    .background(WidgetPalette.rowDivider)
+                                    .background(rowDivider)
                             ) {}
                         }
                     }
@@ -506,7 +517,7 @@ private fun DueTasksWidgetContent(
                             Column(
                                 modifier = GlanceModifier
                                     .fillMaxWidth()
-                                    .background(WidgetPalette.upcomingCardBg)
+                                    .background(upcomingRowBg)
                                     .padding(horizontal = 12.dp, vertical = 7.dp)
                                     .clickable(actionStartActivity(openRouteIntent(context, notif.url)))
                             ) {
@@ -514,7 +525,7 @@ private fun DueTasksWidgetContent(
                                     text = notif.title,
                                     maxLines = 1,
                                     style = TextStyle(
-                                        color = GlanceTheme.colors.onSurface,
+                                        color = primaryText,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -524,7 +535,7 @@ private fun DueTasksWidgetContent(
                                         text = notif.body,
                                         maxLines = 1,
                                         style = TextStyle(
-                                            color = GlanceTheme.colors.onSurfaceVariant,
+                                            color = mutedText,
                                             fontSize = 11.sp
                                         )
                                     )
@@ -535,7 +546,7 @@ private fun DueTasksWidgetContent(
                                     modifier = GlanceModifier
                                         .fillMaxWidth()
                                         .height(1.dp)
-                                        .background(WidgetPalette.rowDivider)
+                                        .background(rowDivider)
                                 ) {}
                             }
                         }

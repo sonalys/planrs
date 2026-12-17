@@ -1,14 +1,17 @@
 import { tryDocumentId } from '@/lib/models/ids'
+import { resolveWidgetThemeColors } from '@/lib/models/theme/compiler'
 import { isNotificationRead } from '@/lib/models/workspace/notifications'
 import { routeHash } from '@/lib/navigation/router'
 import {
   type AndroidWidgetSnapshot,
+  type AndroidWidgetTheme,
   isAndroidNative,
   updateAndroidWidgetSnapshot,
 } from '@/lib/utils/androidBridge'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
 import { offlineState } from '@/lib/app/core/offline.svelte'
+import { themeState } from '@/lib/app/core/theme.svelte'
 import { notificationsState } from './notifications.svelte'
 
 const MAX_WIDGET_DUE_TASKS = 24
@@ -22,6 +25,22 @@ let lastSerializedSignature = ''
 function pageIconOf(properties: Record<string, unknown> | undefined): string | null {
   const icon = properties?.icon
   return typeof icon === 'string' && icon.trim() !== '' ? icon.trim() : null
+}
+
+function buildWidgetTheme(): AndroidWidgetTheme {
+  const manifest = themeState.persistedActiveManifest
+  const options = themeState.persistedActiveOptions
+  const lockedScheme =
+    manifest && (manifest.schemes === 'light' || manifest.schemes === 'dark')
+      ? manifest.schemes
+      : null
+  return {
+    name: themeState.activeName || 'Default',
+    preference: themeState.preference,
+    lockedScheme,
+    light: resolveWidgetThemeColors(manifest, 'light', options),
+    dark: resolveWidgetThemeColors(manifest, 'dark', options),
+  }
 }
 
 function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
@@ -111,6 +130,7 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
     dueTasks,
     pinnedPages,
     recentNotifications,
+    theme: buildWidgetTheme(),
   }
 }
 
@@ -127,6 +147,7 @@ export function syncAndroidWidgets(): void {
         dueTasks: preserveDueTasks ? null : snapshot.dueTasks,
         pinnedPages: snapshot.pinnedPages,
         recentNotifications: snapshot.recentNotifications,
+        theme: snapshot.theme,
       })
     : 'null'
   if (signature === lastSerializedSignature) return

@@ -3,6 +3,7 @@
     <string name="app_name">planrs</string>
     <string name="title_activity_main">planrs</string>
     <string name="title_server_setup">Connect to planrs</string>
+    <string name="title_widget_configure">Widget appearance</string>
     <string name="package_name">app.planrs.android</string>
     <string name="custom_url_scheme">planrs</string>
     <string name="widget_due_tasks_label">planrs Tasks</string>
