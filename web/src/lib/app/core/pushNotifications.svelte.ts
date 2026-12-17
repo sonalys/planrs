@@ -956,7 +956,7 @@ export async function showMobileNotification(
       } catch {}
     }
     if (registration && typeof registration.showNotification === 'function') {
-      await registration.showNotification(input.title, {
+      const options: NotificationOptions & { renotify?: boolean } = {
         body: input.body,
         icon: '/icon-192.png',
         badge: '/icon-192.png',
@@ -971,7 +971,8 @@ export async function showMobileNotification(
           block_id: input.blockId ?? null,
           created_at: input.createdAt ?? null,
         },
-      })
+      }
+      await registration.showNotification(input.title, options)
     } else {
       const notif = new Notification(input.title, {
         body: input.body,
