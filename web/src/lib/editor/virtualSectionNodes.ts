@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { AllSelection, Plugin, PluginKey } from '@tiptap/pm/state'
 import type { NodeViewConstructor } from '@tiptap/pm/view'
 import { OFFERED_HEADING_LEVELS } from './formatConstraints'
 import {
@@ -214,6 +214,14 @@ export function createFlowSectionNodeView<Context>(
   }
 }
 
+function isWidgetOnlyDoc(doc: ProseMirrorNode): boolean {
+  if (doc.childCount === 0) return false
+  for (let index = 0; index < doc.childCount; index += 1) {
+    if (doc.child(index).type.name !== WIDGET_NODE) return false
+  }
+  return true
+}
+
 export function createFlowSectionGuardPlugin(hasContext: boolean): Plugin {
   const key = new PluginKey('flowSectionGuard')
   const isSectionLike = (node: ProseMirrorNode): boolean =>
@@ -307,6 +315,31 @@ export function createFlowSectionGuardPlugin(hasContext: boolean): Plugin {
       }
       return sameSections(before, after)
     },
+    view: () => ({
+      update: (view, prevState) => {
+        if (view.state.doc === prevState.doc) return
+        if (!(view.state.selection instanceof AllSelection)) return
+        if (!isWidgetOnlyDoc(view.state.doc)) return
+        const ownerDoc = view.dom.ownerDocument
+        const editorFocused = ownerDoc.activeElement === view.dom
+        const domSelection = ownerDoc.getSelection()
+        if (
+          domSelection &&
+          domSelection.rangeCount > 0 &&
+          !domSelection.isCollapsed &&
+          ((domSelection.anchorNode === view.dom &&
+            domSelection.focusNode === view.dom) ||
+            (editorFocused &&
+              view.dom.contains(domSelection.anchorNode) &&
+              view.dom.contains(domSelection.focusNode)))
+        ) {
+          domSelection.removeAllRanges()
+        }
+        if (editorFocused) {
+          view.dom.blur()
+        }
+      },
+    }),
   })
 }
 
