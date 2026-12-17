@@ -114,6 +114,7 @@ class RecurringCheckWorker(
                 }
             }
 
+            val fetchStartedAtMs = System.currentTimeMillis()
             val request = Request.Builder()
                 .url("$origin/api/push/recurring-tasks?limit=$MAX_FETCH_TASKS")
                 .header("Cookie", cookie)
@@ -273,12 +274,14 @@ class RecurringCheckWorker(
                         }
                         else -> ""
                     }
+                    val finishedMs = System.currentTimeMillis()
                     WidgetSnapshotStore.mergeBackgroundCheck(
                         context = context,
                         origin = origin,
                         updatedTasks = updatedItems,
                         unreadArray = unread,
-                        nowMs = checkedAtMs,
+                        nowMs = finishedMs,
+                        fetchStartedAtMs = fetchStartedAtMs,
                         statusMessage = syncBanner
                     )
                     WidgetSnapshotStore.refreshAllWidgets(context)

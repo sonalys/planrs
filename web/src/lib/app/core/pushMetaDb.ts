@@ -28,6 +28,7 @@ export interface ScheduledRecurringTask {
   rotatesToOther?: boolean
   assigneePool?: string[]
   assigneePoolCount?: number
+  syncedAtMs?: number
 }
 
 export interface StoredRecurringSchedule {

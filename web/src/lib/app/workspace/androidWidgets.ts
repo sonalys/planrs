@@ -21,6 +21,7 @@ const WIDGET_SYNC_DEBOUNCE_MS = 1_000
 
 let widgetSyncTimer: ReturnType<typeof setTimeout> | null = null
 let lastSerializedSignature = ''
+let lastSyncedDueTasksSignature = ''
 
 function pageIconOf(properties: Record<string, unknown> | undefined): string | null {
   const icon = properties?.icon
@@ -81,6 +82,9 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
       task.assigneePoolCount > 0
         ? { assigneePoolCount: task.assigneePoolCount }
         : {}),
+      ...(typeof task.syncedAtMs === 'number' && task.syncedAtMs > 0
+        ? { syncedAtMs: task.syncedAtMs }
+        : {}),
     }))
 
   const pinnedPages: AndroidWidgetSnapshot['pinnedPages'] = []
@@ -126,6 +130,9 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
 
   return {
     updatedAtMs: Date.now(),
+    ...(notificationsState.scheduleUpdatedAtMs > 0
+      ? { dueTasksUpdatedAtMs: notificationsState.scheduleUpdatedAtMs }
+      : {}),
     unreadCount: notificationsState.unreadCount,
     dueTasks,
     pinnedPages,
@@ -139,12 +146,25 @@ export function syncAndroidWidgets(): void {
   if (authState.booting) return
   if (!authState.session && authState.bootError) return
   const snapshot = buildWidgetSnapshot()
-  const preserveDueTasks = !notificationsState.scheduleLoaded
+  const dueTasksSignature =
+    snapshot && notificationsState.scheduleLoaded
+      ? JSON.stringify({
+          dueTasksUpdatedAtMs: snapshot.dueTasksUpdatedAtMs ?? 0,
+          dueTasks: snapshot.dueTasks,
+        })
+      : ''
+  const preserveDueTasks =
+    !notificationsState.scheduleLoaded ||
+    (lastSyncedDueTasksSignature !== '' &&
+      dueTasksSignature === lastSyncedDueTasksSignature)
   const signature = snapshot
     ? JSON.stringify({
-        preserveDueTasks,
+        scheduleLoaded: notificationsState.scheduleLoaded,
         unreadCount: snapshot.unreadCount,
-        dueTasks: preserveDueTasks ? null : snapshot.dueTasks,
+        dueTasks: notificationsState.scheduleLoaded ? snapshot.dueTasks : null,
+        dueTasksUpdatedAtMs: notificationsState.scheduleLoaded
+          ? (snapshot.dueTasksUpdatedAtMs ?? 0)
+          : null,
         pinnedPages: snapshot.pinnedPages,
         recentNotifications: snapshot.recentNotifications,
         theme: snapshot.theme,
@@ -158,11 +178,15 @@ export function syncAndroidWidgets(): void {
     widgetSyncTimer = null
   }
   if (!snapshot) {
+    lastSyncedDueTasksSignature = ''
     void updateAndroidWidgetSnapshot(null)
     return
   }
   widgetSyncTimer = setTimeout(() => {
     widgetSyncTimer = null
+    if (!preserveDueTasks) {
+      lastSyncedDueTasksSignature = dueTasksSignature
+    }
     void updateAndroidWidgetSnapshot(snapshot, { preserveDueTasks })
   }, WIDGET_SYNC_DEBOUNCE_MS)
 }
@@ -173,4 +197,5 @@ export function stopAndroidWidgetSync(): void {
     widgetSyncTimer = null
   }
   lastSerializedSignature = ''
+  lastSyncedDueTasksSignature = ''
 }

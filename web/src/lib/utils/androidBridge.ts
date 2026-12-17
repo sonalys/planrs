@@ -65,6 +65,7 @@ export interface AndroidRecurringTaskItem {
   rotatesToOther?: boolean
   assigneePool?: string[]
   assigneePoolCount?: number
+  syncedAtMs?: number
 }
 
 export interface AndroidRecurringSchedulePayload {
@@ -93,6 +94,7 @@ export interface AndroidWidgetDueTask {
   rotatesToOther?: boolean
   assigneePool?: string[]
   assigneePoolCount?: number
+  syncedAtMs?: number
 }
 
 export interface AndroidWidgetPinnedPage {
@@ -135,6 +137,7 @@ export interface AndroidWidgetTheme {
 
 export interface AndroidWidgetSnapshot {
   updatedAtMs: number
+  dueTasksUpdatedAtMs?: number
   unreadCount: number
   dueTasks: AndroidWidgetDueTask[]
   pinnedPages: AndroidWidgetPinnedPage[]

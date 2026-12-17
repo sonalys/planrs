@@ -59,7 +59,8 @@ data class WidgetDueTask(
     val assigneePoolCount: Int = 0,
     val isCompleting: Boolean = false,
     val completingAtMs: Long = 0L,
-    val pendingAction: PendingTaskOpKind? = null
+    val pendingAction: PendingTaskOpKind? = null,
+    val syncedAtMs: Long = 0L
 )
 
 data class WidgetPinnedPage(
@@ -86,7 +87,15 @@ data class WidgetSnapshot(
     val statusMessage: String = "",
     val statusMessageAtMs: Long = 0L,
     val isSyncing: Boolean = false,
-    val syncingAtMs: Long = 0L
+    val syncingAtMs: Long = 0L,
+    val dueTasksUpdatedAtMs: Long = 0L,
+    val dismissedTasks: Map<String, Long> = emptyMap()
+)
+
+data class MergedDueTasksResult(
+    val tasks: List<WidgetDueTask>,
+    val dueTasksUpdatedAtMs: Long,
+    val dismissedTasks: Map<String, Long>
 )
 
 object WidgetSnapshotStore {
@@ -98,6 +107,7 @@ object WidgetSnapshotStore {
     const val STALE_COMPLETING_MS = 15_000L
     const val STALE_SYNCING_MS = 12_000L
     const val STATUS_BANNER_TTL_MS = 60_000L
+    const val DISMISSED_TASK_TTL_MS = 5L * 60_000L
     val KEY_WIDGET_REVISION = longPreferencesKey("widget_revision")
 
     private val storeLock = Any()
@@ -198,6 +208,19 @@ object WidgetSnapshotStore {
             val statusMessageAtMs = obj.optLong("statusMessageAtMs", 0L)
             val isSyncing = obj.optBoolean("isSyncing", false)
             val syncingAtMs = obj.optLong("syncingAtMs", 0L)
+            val dueTasksUpdatedAtMs = obj.optLong("dueTasksUpdatedAtMs", 0L).coerceAtLeast(0L)
+            val dismissedObj = obj.optJSONObject("dismissedTasks")
+            val dismissedTasks = mutableMapOf<String, Long>()
+            if (dismissedObj != null) {
+                val keys = dismissedObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val ts = dismissedObj.optLong(key, 0L)
+                    if (key.isNotBlank() && ts > 0L) {
+                        dismissedTasks[key] = ts
+                    }
+                }
+            }
 
             val dueArr = obj.optJSONArray("dueTasks") ?: JSONArray()
             val dueTasks = mutableListOf<WidgetDueTask>()
@@ -229,7 +252,8 @@ object WidgetSnapshotStore {
                         assigneePoolCount = item.optInt("assigneePoolCount", 0).coerceAtLeast(0),
                         isCompleting = item.optBoolean("isCompleting", false),
                         completingAtMs = item.optLong("completingAtMs", 0L),
-                        pendingAction = pendingRaw?.let { PendingTaskOpKind.parse(it) }
+                        pendingAction = pendingRaw?.let { PendingTaskOpKind.parse(it) },
+                        syncedAtMs = item.optLong("syncedAtMs", 0L).coerceAtLeast(0L)
                     )
                 )
             }
@@ -278,7 +302,9 @@ object WidgetSnapshotStore {
                 statusMessage = statusMessage,
                 statusMessageAtMs = statusMessageAtMs,
                 isSyncing = isSyncing,
-                syncingAtMs = syncingAtMs
+                syncingAtMs = syncingAtMs,
+                dueTasksUpdatedAtMs = dueTasksUpdatedAtMs,
+                dismissedTasks = dismissedTasks
             )
         } catch (_: Exception) {
             null
@@ -346,6 +372,9 @@ object WidgetSnapshotStore {
                     if (task.pendingAction != null) {
                         put("pendingAction", task.pendingAction.name)
                     }
+                    if (task.syncedAtMs > 0L) {
+                        put("syncedAtMs", task.syncedAtMs)
+                    }
                 }
             )
         }
@@ -385,6 +414,20 @@ object WidgetSnapshotStore {
             if (snapshot.isSyncing) {
                 put("isSyncing", true)
                 put("syncingAtMs", snapshot.syncingAtMs)
+            }
+            if (snapshot.dueTasksUpdatedAtMs > 0L) {
+                put("dueTasksUpdatedAtMs", snapshot.dueTasksUpdatedAtMs)
+            }
+            if (snapshot.dismissedTasks.isNotEmpty()) {
+                val dismissedJson = JSONObject()
+                for ((key, ts) in snapshot.dismissedTasks) {
+                    if (key.isNotBlank() && ts > 0L) {
+                        dismissedJson.put(key, ts)
+                    }
+                }
+                if (dismissedJson.length() > 0) {
+                    put("dismissedTasks", dismissedJson)
+                }
             }
         }.toString()
     }
@@ -624,6 +667,86 @@ object WidgetSnapshotStore {
         )
     }
 
+    internal fun taskKey(docId: String, taskId: String): String = "$docId:$taskId"
+
+    fun mergeIncomingDueTasks(
+        existing: WidgetSnapshot?,
+        incomingTasks: List<WidgetDueTask>,
+        incomingUpdatedAtMs: Long,
+        preserveDueTasks: Boolean,
+        nowMs: Long
+    ): MergedDueTasksResult {
+        val activeDismissed = existing?.dismissedTasks
+            ?.filterValues { removedAt -> removedAt > 0L && nowMs - removedAt <= DISMISSED_TASK_TTL_MS }
+            ?.toMutableMap()
+            ?: mutableMapOf()
+        if (preserveDueTasks && existing != null) {
+            return MergedDueTasksResult(
+                tasks = existing.dueTasks,
+                dueTasksUpdatedAtMs = existing.dueTasksUpdatedAtMs,
+                dismissedTasks = activeDismissed
+            )
+        }
+        val existingByKey = existing?.dueTasks?.associateBy { it.docId to it.taskId }.orEmpty()
+        val seenKeys = HashSet<Pair<String, String>>(incomingTasks.size)
+        val merged = mutableListOf<WidgetDueTask>()
+        for (incoming in incomingTasks) {
+            val pair = incoming.docId to incoming.taskId
+            seenKeys.add(pair)
+            val keyStr = taskKey(incoming.docId, incoming.taskId)
+            val incomingTs = if (incoming.syncedAtMs > 0L) incoming.syncedAtMs else incomingUpdatedAtMs
+            val prev = existingByKey[pair]
+            if (prev != null && prev.syncedAtMs > 0L && (incomingTs <= 0L || incomingTs < prev.syncedAtMs)) {
+                merged.add(prev)
+                continue
+            }
+            if (prev == null) {
+                val dismissedAt = activeDismissed[keyStr]
+                if (dismissedAt != null && (incomingTs <= 0L || incomingTs < dismissedAt)) {
+                    continue
+                }
+            }
+            if (incomingTs > 0L) {
+                val dismissedAt = activeDismissed[keyStr]
+                if (dismissedAt != null && incomingTs >= dismissedAt) {
+                    activeDismissed.remove(keyStr)
+                }
+            }
+            val keepCompleting = prev != null &&
+                prev.isCompleting &&
+                prev.occurrenceKey == incoming.occurrenceKey &&
+                prev.completingAtMs > 0L &&
+                nowMs - prev.completingAtMs < STALE_COMPLETING_MS
+            val effectiveTs = maxOf(incomingTs, 0L)
+            merged.add(
+                if (keepCompleting) {
+                    incoming.copy(
+                        syncedAtMs = effectiveTs,
+                        isCompleting = true,
+                        completingAtMs = prev.completingAtMs
+                    )
+                } else {
+                    incoming.copy(syncedAtMs = effectiveTs)
+                }
+            )
+        }
+        if (existing != null) {
+            for (prev in existing.dueTasks) {
+                val pair = prev.docId to prev.taskId
+                if (seenKeys.contains(pair)) continue
+                if (prev.syncedAtMs > 0L && (incomingUpdatedAtMs <= 0L || prev.syncedAtMs > incomingUpdatedAtMs)) {
+                    merged.add(prev)
+                }
+            }
+        }
+        val nextUpdatedAt = maxOf(existing?.dueTasksUpdatedAtMs ?: 0L, incomingUpdatedAtMs)
+        return MergedDueTasksResult(
+            tasks = merged,
+            dueTasksUpdatedAtMs = nextUpdatedAt,
+            dismissedTasks = activeDismissed
+        )
+    }
+
     fun applyTaskCompletion(
         snapshot: WidgetSnapshot,
         docId: String,
@@ -647,12 +770,18 @@ object WidgetSnapshotStore {
         assigneePool: List<String>? = null,
         assigneePoolCount: Int? = null
     ): WidgetSnapshot {
+        val nextDismissed = snapshot.dismissedTasks
+            .filterValues { removedAt -> removedAt > 0L && nowMs - removedAt <= DISMISSED_TASK_TTL_MS }
+            .toMutableMap()
+        val keyStr = taskKey(docId, taskId)
+        var keptTarget = false
         val nextDue = snapshot.dueTasks.mapNotNull { task ->
             if (task.docId == docId && task.taskId == taskId) {
                 val effectiveStatus = nextStatus.ifBlank {
                     if (nextDueAtMs != null && nextDueAtMs > nowMs) "done" else "due"
                 }
                 if (assignedToUser && nextDueAtMs != null && nextDueAtMs > 0L) {
+                    keptTarget = true
                     task.copy(
                         title = title?.takeIf { it.isNotBlank() } ?: task.title,
                         dueAtMs = nextDueAtMs,
@@ -671,7 +800,8 @@ object WidgetSnapshotStore {
                         assigneePoolCount = assigneePoolCount ?: task.assigneePoolCount,
                         isCompleting = false,
                         completingAtMs = 0L,
-                        pendingAction = null
+                        pendingAction = null,
+                        syncedAtMs = nowMs
                     )
                 } else {
                     null
@@ -680,11 +810,18 @@ object WidgetSnapshotStore {
                 task
             }
         }
+        if (keptTarget) {
+            nextDismissed.remove(keyStr)
+        } else {
+            nextDismissed[keyStr] = nowMs
+        }
         return snapshot.copy(
             updatedAtMs = nowMs,
             dueTasks = sortTasksForWidget(nextDue, nowMs).take(MAX_ITEMS),
             statusMessage = statusMessage,
-            statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L
+            statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L,
+            dueTasksUpdatedAtMs = maxOf(snapshot.dueTasksUpdatedAtMs, nowMs),
+            dismissedTasks = nextDismissed
         )
     }
 
@@ -711,9 +848,15 @@ object WidgetSnapshotStore {
         assigneePool: List<String>? = null,
         assigneePoolCount: Int? = null
     ): WidgetSnapshot {
+        val nextDismissed = snapshot.dismissedTasks
+            .filterValues { removedAt -> removedAt > 0L && nowMs - removedAt <= DISMISSED_TASK_TTL_MS }
+            .toMutableMap()
+        val keyStr = taskKey(docId, taskId)
+        var keptTarget = false
         val nextDue = snapshot.dueTasks.mapNotNull { task ->
             if (task.docId == docId && task.taskId == taskId) {
                 if (assignedToUser && nextDueAtMs != null && nextDueAtMs > 0L) {
+                    keptTarget = true
                     task.copy(
                         title = title?.takeIf { it.isNotBlank() } ?: task.title,
                         dueAtMs = nextDueAtMs,
@@ -732,7 +875,8 @@ object WidgetSnapshotStore {
                         assigneePoolCount = assigneePoolCount ?: task.assigneePoolCount,
                         isCompleting = false,
                         completingAtMs = 0L,
-                        pendingAction = null
+                        pendingAction = null,
+                        syncedAtMs = nowMs
                     )
                 } else {
                     null
@@ -741,11 +885,18 @@ object WidgetSnapshotStore {
                 task
             }
         }
+        if (keptTarget) {
+            nextDismissed.remove(keyStr)
+        } else {
+            nextDismissed[keyStr] = nowMs
+        }
         return snapshot.copy(
             updatedAtMs = nowMs,
             dueTasks = sortTasksForWidget(nextDue, nowMs).take(MAX_ITEMS),
             statusMessage = statusMessage,
-            statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L
+            statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L,
+            dueTasksUpdatedAtMs = maxOf(snapshot.dueTasksUpdatedAtMs, nowMs),
+            dismissedTasks = nextDismissed
         )
     }
 
@@ -767,33 +918,24 @@ object WidgetSnapshotStore {
             val parsed = parseJson(payload.toString()) ?: return
             val existing = readFromFile(snapshotFile(context))
             val pending = readPendingOpsFromFile(pendingOpsFile(context))
-            val mergedDueTasks = if (preserveDueTasks && existing != null) {
-                existing.dueTasks
-            } else {
-                val existingByKey = existing?.dueTasks?.associateBy { it.docId to it.taskId }.orEmpty()
-                parsed.dueTasks.map { incoming ->
-                    val prev = existingByKey[incoming.docId to incoming.taskId]
-                    val keepCompleting = prev != null &&
-                        prev.isCompleting &&
-                        prev.occurrenceKey == incoming.occurrenceKey &&
-                        prev.completingAtMs > 0L &&
-                        nowMs - prev.completingAtMs < STALE_COMPLETING_MS
-                    if (keepCompleting) {
-                        incoming.copy(isCompleting = true, completingAtMs = prev.completingAtMs)
-                    } else {
-                        incoming
-                    }
-                }
-            }
+            val mergedDue = mergeIncomingDueTasks(
+                existing = existing,
+                incomingTasks = parsed.dueTasks,
+                incomingUpdatedAtMs = parsed.dueTasksUpdatedAtMs,
+                preserveDueTasks = preserveDueTasks,
+                nowMs = nowMs
+            )
             val keepBanner = existing != null &&
                 existing.statusMessage.isNotEmpty() &&
                 existing.statusMessageAtMs > 0L &&
                 nowMs - existing.statusMessageAtMs <= STATUS_BANNER_TTL_MS
             val merged = applyPendingOverlays(
                 snapshot = parsed.copy(
-                    dueTasks = mergedDueTasks,
+                    dueTasks = mergedDue.tasks,
                     statusMessage = if (keepBanner) existing.statusMessage else "",
-                    statusMessageAtMs = if (keepBanner) existing.statusMessageAtMs else 0L
+                    statusMessageAtMs = if (keepBanner) existing.statusMessageAtMs else 0L,
+                    dueTasksUpdatedAtMs = mergedDue.dueTasksUpdatedAtMs,
+                    dismissedTasks = mergedDue.dismissedTasks
                 ),
                 pending = pending,
                 nowMs = nowMs,
@@ -1035,12 +1177,13 @@ object WidgetSnapshotStore {
         updatedTasks: List<RecurringScheduleItem>,
         unreadArray: JSONArray,
         nowMs: Long = System.currentTimeMillis(),
+        fetchStartedAtMs: Long = nowMs,
         statusMessage: String? = null
     ) {
         synchronized(storeLock) {
             val existing = readFromFile(snapshotFile(context))
             val pending = readPendingOpsFromFile(pendingOpsFile(context))
-            val nextDue = updatedTasks
+            val incomingDue = updatedTasks
                 .take(MAX_ITEMS)
                 .map {
                     WidgetDueTask(
@@ -1065,9 +1208,17 @@ object WidgetSnapshotStore {
                         assigneePoolCount = it.assigneePoolCount,
                         isCompleting = false,
                         completingAtMs = 0L,
-                        pendingAction = null
+                        pendingAction = null,
+                        syncedAtMs = fetchStartedAtMs
                     )
                 }
+            val mergedDue = mergeIncomingDueTasks(
+                existing = existing,
+                incomingTasks = incomingDue,
+                incomingUpdatedAtMs = fetchStartedAtMs,
+                preserveDueTasks = false,
+                nowMs = nowMs
+            )
             val nextNotifs = mutableListOf<WidgetNotification>()
             for (i in 0 until minOf(unreadArray.length(), MAX_ITEMS)) {
                 val item = unreadArray.optJSONObject(i) ?: continue
@@ -1099,13 +1250,15 @@ object WidgetSnapshotStore {
                 serverOrigin = origin.ifBlank { existing?.serverOrigin.orEmpty() },
                 updatedAtMs = nowMs,
                 unreadCount = unreadArray.length(),
-                dueTasks = nextDue,
+                dueTasks = mergedDue.tasks,
                 pinnedPages = existing?.pinnedPages.orEmpty(),
                 recentNotifications = nextNotifs,
                 statusMessage = effectiveMessage,
                 statusMessageAtMs = effectiveMessageAt,
                 isSyncing = false,
-                syncingAtMs = 0L
+                syncingAtMs = 0L,
+                dueTasksUpdatedAtMs = mergedDue.dueTasksUpdatedAtMs,
+                dismissedTasks = mergedDue.dismissedTasks
             )
             val merged = applyPendingOverlays(
                 snapshot = base,
