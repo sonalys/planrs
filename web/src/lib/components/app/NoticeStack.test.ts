@@ -305,4 +305,35 @@ describe('NoticeStack', () => {
     expect(items()).toHaveLength(0)
     expect(screen.getByTestId('notification-prompt')).toHaveTextContent('no')
   })
+  it('shows a standing Android APK update banner with live status announcement and action controls', async () => {
+    const onAndroidUpdate = vi.fn()
+    render(NoticeStackHarness, {
+      initialAndroidUpdateAvailable: true,
+      androidUpdateMessage: 'Android app update v0.2.0 is available.',
+      androidUpdateActionLabel: 'Update',
+      onAndroidUpdate,
+    })
+    await settle()
+
+    expect(items()).toHaveLength(1)
+    expect(items()[0]).toHaveTextContent(
+      'Android app update v0.2.0 is available.',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Android app update v0.2.0 is available. Actions available.',
+    )
+
+    const updateButton = within(items()[0]).getByRole('button', {
+      name: 'Update',
+    })
+    await fireEvent.click(updateButton)
+    expect(onAndroidUpdate).toHaveBeenCalledOnce()
+
+    await fireEvent.click(dismissButtons()[0])
+    await settle()
+    expect(items()).toHaveLength(0)
+    expect(screen.getByTestId('android-update-available')).toHaveTextContent(
+      'no',
+    )
+  })
 })

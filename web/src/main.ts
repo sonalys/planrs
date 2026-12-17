@@ -2,7 +2,10 @@ import '@/lib/api/legacyCacheBoot'
 import { mount } from 'svelte'
 import './app.css'
 import { resetLegacyWorkspaceCaches } from '@/lib/api/offline'
-import { watchServiceWorkerRegistration } from '@/lib/app/core/appUpdate.svelte'
+import {
+  prepareAppUpdateBeforeWasm,
+  watchServiceWorkerRegistration,
+} from '@/lib/app/core/appUpdate.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import {
   pushState,
@@ -18,7 +21,12 @@ if (
     .then(({ installDevTelemetry }) => installDevTelemetry())
     .catch(() => {})
 }
-void import('@/lib/api/wasm').then(({ initWasm }) => initWasm()).catch(() => {})
+void prepareAppUpdateBeforeWasm()
+  .then((updating) => {
+    if (updating) return
+    return import('@/lib/api/wasm').then(({ initWasm }) => initWasm())
+  })
+  .catch(() => {})
 
 await resetLegacyWorkspaceCaches()
 

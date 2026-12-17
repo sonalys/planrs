@@ -23,6 +23,7 @@
     androidUpdateAvailable?: boolean;
     androidUpdateMessage?: string;
     androidUpdateActionLabel?: string;
+    androidUpdateActionDisabled?: boolean;
     onAndroidUpdate?: () => void;
     onDismissAndroidUpdate?: () => void;
     mobileInstallAvailable?: boolean;
@@ -43,6 +44,7 @@
     androidUpdateAvailable = false,
     androidUpdateMessage = "",
     androidUpdateActionLabel = "Update",
+    androidUpdateActionDisabled = false,
     onAndroidUpdate,
     onDismissAndroidUpdate,
     mobileInstallAvailable = false,
@@ -69,6 +71,7 @@
     timed: boolean;
     action?: {
       label: string;
+      disabled?: boolean;
       onclick: () => void;
     };
     dismiss: () => void;
@@ -128,7 +131,11 @@
             leaving: false,
             timed: false,
             action: onAndroidUpdate
-              ? { label: androidUpdateActionLabel, onclick: onAndroidUpdate }
+              ? {
+                  label: androidUpdateActionLabel,
+                  disabled: androidUpdateActionDisabled,
+                  onclick: onAndroidUpdate,
+                }
               : undefined,
             dismiss: () => onDismissAndroidUpdate?.(),
           },
@@ -184,6 +191,8 @@
 
   let updateAnnounced = false;
   let updateAnnouncementId = 0;
+  let androidUpdateAnnounced = false;
+  let androidUpdateAnnouncementId = 0;
   let pushPromptAnnounced = false;
   let pushPromptAnnouncementId = 0;
 
@@ -195,6 +204,19 @@
       updateAnnounced = false;
       clearStatus(updateAnnouncementId);
       updateAnnouncementId = 0;
+    }
+  });
+
+  $effect(() => {
+    if (androidUpdateAvailable && !androidUpdateAnnounced) {
+      androidUpdateAnnounced = true;
+      androidUpdateAnnouncementId = announceStatus(
+        `${androidUpdateMessage || UPDATE_NOTICE_MESSAGE} Actions available.`,
+      );
+    } else if (!androidUpdateAvailable && androidUpdateAnnounced) {
+      androidUpdateAnnounced = false;
+      clearStatus(androidUpdateAnnouncementId);
+      androidUpdateAnnouncementId = 0;
     }
   });
 
@@ -375,6 +397,7 @@
           <button
             type="button"
             class="notice-action"
+            disabled={item.action.disabled}
             onclick={item.action.onclick}
           >
             {item.action.label}

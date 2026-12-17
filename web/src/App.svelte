@@ -12,6 +12,8 @@
   } from '@/lib/app/core/appUpdate.svelte'
   import {
     androidAppState,
+    androidUpdateActionBusy,
+    androidUpdateActionLabel,
     androidUpdateNoticeMessage,
     dismissAndroidApkUpdate,
     installAndroidApkUpdate,
@@ -529,9 +531,8 @@
         androidAppState.updateAvailable &&
         !androidAppState.updateDismissed}
       androidUpdateMessage={androidUpdateNoticeMessage()}
-      androidUpdateActionLabel={androidAppState.updateStatus === "downloading"
-        ? `${androidAppState.updatePercent}%`
-        : "Update"}
+      androidUpdateActionLabel={androidUpdateActionLabel()}
+      androidUpdateActionDisabled={androidUpdateActionBusy()}
       onAndroidUpdate={() => void installAndroidApkUpdate()}
       onDismissAndroidUpdate={dismissAndroidApkUpdate}
       {mobileInstallAvailable}

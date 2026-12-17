@@ -5,6 +5,7 @@ import {
   checkForAppUpdate,
   dismissAppUpdate,
   PERIODIC_CHECK_INTERVAL_MS,
+  prepareAppUpdateBeforeWasm,
   resetAppUpdateStateForTests,
   SKIP_WAITING_FALLBACK_MS,
   startAppUpdateWatcher,
@@ -119,7 +120,11 @@ describe('appUpdate detector', () => {
     installSwContainer(null)
     let serverVersion = 'build-1'
     const fetchFn = vi.fn(async () => manifestResponse(serverVersion))
-    stop = startAppUpdateWatcher({ buildVersion: 'build-1', fetchFn })
+    stop = startAppUpdateWatcher({
+      buildVersion: 'build-1',
+      fetchFn,
+      isWasmLoaded: () => true,
+    })
     vi.advanceTimersByTime(VISIBILITY_CHECK_THROTTLE_MS)
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.waitFor(() =>
@@ -167,7 +172,12 @@ describe('appUpdate detector', () => {
     installSwContainer({})
     const fetchFn = vi.fn(async () => manifestResponse('build-2'))
     const reload = vi.fn()
-    stop = startAppUpdateWatcher({ buildVersion: 'build-1', fetchFn, reload })
+    stop = startAppUpdateWatcher({
+      buildVersion: 'build-1',
+      fetchFn,
+      reload,
+      isWasmLoaded: () => true,
+    })
 
     const installing = new MockEventTarget()
     const registration = mockRegistration({ installing })
@@ -181,12 +191,101 @@ describe('appUpdate detector', () => {
     registration.waiting = installing
     installing.dispatchEvent(new Event('statechange'))
 
-    expect(appUpdateState.available).toBe(true)
-    await Promise.resolve()
+    await vi.waitFor(() => expect(appUpdateState.available).toBe(true))
     dismissAppUpdate()
     expect(appUpdateState.available).toBe(false)
     await checkForAppUpdate(true)
     expect(appUpdateState.available).toBe(false)
+  })
+  it('automatically applies a newer build before WASM loads instead of showing a banner', async () => {
+    const swContainer = installSwContainer({})
+    const waiting = new MockEventTarget()
+    const registration = mockRegistration({ waiting })
+    swContainer.getRegistration.mockResolvedValue(registration)
+    const fetchFn = vi.fn(async () => manifestResponse('build-2'))
+    const reload = vi.fn()
+
+    const updating = await prepareAppUpdateBeforeWasm({
+      buildVersion: 'build-1',
+      fetchFn,
+      reload,
+      isWasmLoaded: () => false,
+    })
+
+    expect(updating).toBe(true)
+    expect(appUpdateState.available).toBe(false)
+    expect(waiting.posted).toEqual([{ type: 'SKIP_WAITING' }])
+    expect(reload).not.toHaveBeenCalled()
+
+    swContainer.dispatchEvent(new Event('controllerchange'))
+    expect(reload).toHaveBeenCalledOnce()
+  })
+  it('falls back to the update banner if auto-update for the same target version was already attempted', async () => {
+    installSwContainer(null)
+    sessionStorage.setItem('planrs:auto-update-attempted', 'build-1->build-2')
+    const fetchFn = vi.fn(async () => manifestResponse('build-2'))
+    const reload = vi.fn()
+
+    const updating = await prepareAppUpdateBeforeWasm({
+      buildVersion: 'build-1',
+      fetchFn,
+      reload,
+      isWasmLoaded: () => false,
+    })
+
+    expect(updating).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+    expect(appUpdateState.available).toBe(true)
+  })
+  it('silently activates a matching waiting service worker without reloading or popping an update banner', async () => {
+    const swContainer = installSwContainer({})
+    const waiting = new MockEventTarget()
+    const registration = mockRegistration({ waiting })
+    swContainer.getRegistration.mockResolvedValue(registration)
+    const fetchFn = vi.fn(async () => manifestResponse('build-2'))
+    const reload = vi.fn()
+
+    const updating = await prepareAppUpdateBeforeWasm({
+      buildVersion: 'build-2',
+      fetchFn,
+      reload,
+      isWasmLoaded: () => false,
+    })
+
+    expect(updating).toBe(false)
+    expect(waiting.posted).toEqual([{ type: 'SKIP_WAITING' }])
+    expect(reload).not.toHaveBeenCalled()
+    expect(appUpdateState.available).toBe(false)
+  })
+  it('unblocks WASM loading after startup timeout but still auto-applies if manifest resolves before WASM finishes', async () => {
+    installSwContainer(null)
+    let resolveFetch!: (res: Response) => void
+    const fetchFn = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve
+        }),
+    )
+    const reload = vi.fn()
+    let wasmLoaded = false
+
+    const pending = prepareAppUpdateBeforeWasm({
+      buildVersion: 'build-1',
+      fetchFn,
+      reload,
+      startupCheckTimeoutMs: 500,
+      isWasmLoaded: () => wasmLoaded,
+    })
+
+    vi.advanceTimersByTime(500)
+    expect(await pending).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+
+    resolveFetch(manifestResponse('build-2'))
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(appUpdateState.available).toBe(false)
+    wasmLoaded = true
+    expect(wasmLoaded).toBe(true)
   })
   it('does not surface a first-time service worker install when no controller exists', () => {
     installSwContainer(null)
@@ -200,7 +299,11 @@ describe('appUpdate detector', () => {
   it('posts SKIP_WAITING and reloads once on controllerchange, or after the fallback timeout', () => {
     const swContainer = installSwContainer({})
     const reload = vi.fn()
-    stop = startAppUpdateWatcher({ buildVersion: 'build-1', reload })
+    stop = startAppUpdateWatcher({
+      buildVersion: 'build-1',
+      reload,
+      isWasmLoaded: () => true,
+    })
 
     const waiting = new MockEventTarget()
     const registration = mockRegistration({ waiting })
@@ -220,7 +323,11 @@ describe('appUpdate detector', () => {
   it('reloads via the fallback timeout when controllerchange never arrives', () => {
     installSwContainer({})
     const reload = vi.fn()
-    stop = startAppUpdateWatcher({ buildVersion: 'build-1', reload })
+    stop = startAppUpdateWatcher({
+      buildVersion: 'build-1',
+      reload,
+      isWasmLoaded: () => true,
+    })
 
     const waiting = new MockEventTarget()
     const registration = mockRegistration({ waiting })
@@ -236,7 +343,11 @@ describe('appUpdate detector', () => {
   it('reloads directly when no waiting service worker is present', () => {
     installSwContainer(null)
     const reload = vi.fn()
-    stop = startAppUpdateWatcher({ buildVersion: 'build-1', reload })
+    stop = startAppUpdateWatcher({
+      buildVersion: 'build-1',
+      reload,
+      isWasmLoaded: () => true,
+    })
 
     applyAppUpdate()
     expect(reload).toHaveBeenCalledOnce()
@@ -245,7 +356,11 @@ describe('appUpdate detector', () => {
     const controller = new MockEventTarget()
     installSwContainer(controller)
     const fetchFn = vi.fn(async () => manifestResponse('build-1'))
-    stop = startAppUpdateWatcher({ buildVersion: 'build-1', fetchFn })
+    stop = startAppUpdateWatcher({
+      buildVersion: 'build-1',
+      fetchFn,
+      isWasmLoaded: () => true,
+    })
 
     const registration = mockRegistration()
     watchServiceWorkerRegistration(
