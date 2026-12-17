@@ -1,4 +1,10 @@
 <script lang="ts" module>
+  import {
+    createTouchReleaseGuard,
+    ensureActiveTouchTracking,
+    readActiveTouchPointerIds,
+  } from "@/lib/utils/activeTouchPointers";
+
   export type FloatingCloseReason =
     | "escape"
     | "outside"
@@ -65,6 +71,7 @@
   }
 
   function ensureSecondaryPointerTracking(): void {
+    ensureActiveTouchTracking();
     if (secondaryTrackingInstalled || typeof window === "undefined") return;
     secondaryTrackingInstalled = true;
     window.addEventListener(
@@ -264,6 +271,8 @@
   let isActive = false;
   let openedByNativeToggle = false;
   let readyForFocusClose = false;
+  let touchHoldManual = $state(false);
+  let isTouchReleaseGuarded = () => false;
   type AnchorBox = Pick<
     DOMRect,
     "left" | "right" | "top" | "bottom" | "width" | "height"
@@ -279,6 +288,9 @@
   const isControlled = $derived(open !== undefined);
   const isOpen = $derived(open ?? true);
   const usePopover = $derived(topLayer && supportsPopover());
+  const effectivePopoverMode = $derived(
+    touchHoldManual ? "manual" : popoverMode,
+  );
   const effectiveInitialFocus = $derived(
     initialFocus ?? (mode === "menu" ? "container" : "none"),
   );
@@ -687,6 +699,7 @@
       isActive = false;
       openedByNativeToggle = false;
       readyForFocusClose = false;
+      isTouchReleaseGuarded = () => false;
       lastAnchorRect = null;
       frozenAnchorRect = null;
       popFromStack();
@@ -695,12 +708,31 @@
       releaseAnchorName();
       releaseMarkedAnchor();
       hideNativePopover();
+      touchHoldManual = false;
       return;
     }
 
     isActive = true;
     readyForFocusClose = false;
     frozenAnchorRect = null;
+    const openingTouchIds = readActiveTouchPointerIds();
+    const useTouchHoldManual =
+      usePopover &&
+      popoverMode === "auto" &&
+      !openedByNativeToggle &&
+      openingTouchIds.size > 0;
+    const activePopoverMode = useTouchHoldManual ? "manual" : popoverMode;
+    if (useTouchHoldManual) {
+      touchHoldManual = true;
+      if (el.getAttribute("popover") !== "manual") {
+        el.setAttribute("popover", "manual");
+      }
+    } else {
+      touchHoldManual = false;
+      if (usePopover && el.getAttribute("popover") !== popoverMode) {
+        el.setAttribute("popover", popoverMode);
+      }
+    }
     const initialAnchorEl = untrack(() => resolveAnchorElement());
     markAnchorOpen(initialAnchorEl);
     lastAnchorRect =
@@ -823,6 +855,9 @@
       finishOpen();
     }
 
+    const touchReleaseGuard = createTouchReleaseGuard(openingTouchIds);
+    isTouchReleaseGuarded = touchReleaseGuard.isGuarded;
+
     const onPointerDown = (event: PointerEvent) => {
       if (!isActive || !closeOnOutsidePress) return;
       const target = event.target as Node | null;
@@ -833,7 +868,7 @@
       if (anchorEl?.contains(target)) {
         if (
           usePopover &&
-          popoverMode === "auto" &&
+          activePopoverMode === "auto" &&
           !anchorEl.hasAttribute("popovertarget") &&
           !anchorEl.hasAttribute("commandfor")
         ) {
@@ -872,6 +907,12 @@
         return;
       const target = event.target as Node | null;
       if (isOwnedNode(target)) return;
+      if (touchReleaseGuard.isGuarded()) {
+        const containerFocusTarget =
+          mode === "menu" && menuGroupEl ? menuGroupEl : el;
+        containerFocusTarget.focus({ preventScroll: true });
+        return;
+      }
       requestClose("blur");
     };
 
@@ -882,6 +923,8 @@
 
     return () => {
       cancelled = true;
+      touchReleaseGuard.clear();
+      isTouchReleaseGuarded = () => false;
       if (pendingSecondaryOpen) {
         secondaryReleaseCallbacks.delete(pendingSecondaryOpen);
         pendingSecondaryOpen = null;
@@ -908,11 +951,18 @@
       releaseAnchorName();
       releaseMarkedAnchor();
       hideNativePopover();
+      if (useTouchHoldManual) {
+        touchHoldManual = false;
+        if (el.getAttribute("popover") !== popoverMode) {
+          el.setAttribute("popover", popoverMode);
+        }
+      }
     };
   });
 
   onDestroy(() => {
     isActive = false;
+    isTouchReleaseGuarded = () => false;
     lastAnchorRect = null;
     frozenAnchorRect = null;
     popFromStack();
@@ -973,7 +1023,7 @@
   }
 
   function handleFocusOut(event: FocusEvent): void {
-    if (!isActive || !closeOnBlur) return;
+    if (!isActive || !closeOnBlur || isTouchReleaseGuarded()) return;
     const next = event.relatedTarget as Node | null;
     if (next !== null) {
       if (isOwnedNode(next)) return;
@@ -981,7 +1031,7 @@
       return;
     }
     void tick().then(() => {
-      if (!isActive || !closeOnBlur) return;
+      if (!isActive || !closeOnBlur || isTouchReleaseGuarded()) return;
       const active = document.activeElement;
       if (active && active !== document.body && !isOwnedNode(active)) {
         requestClose("blur");
@@ -1050,7 +1100,9 @@
   data-floating-menu-root=""
   data-floating-mode={mode}
   data-floating-placement={effectivePlacement}
-  popover={topLayer && (usePopover || isControlled) ? popoverMode : undefined}
+  popover={topLayer && (usePopover || isControlled)
+    ? effectivePopoverMode
+    : undefined}
   hidden={!usePopover && !isOpen ? true : undefined}
   style:display={!usePopover && isControlled && isOpen ? "flex" : undefined}
   role={containerRole}

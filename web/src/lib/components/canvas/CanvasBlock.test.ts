@@ -1378,7 +1378,12 @@ describe('CanvasBlock', () => {
       type: string,
       x: number,
       y: number,
-      init: { button?: number; pointerType?: string } = {},
+      init: {
+        button?: number
+        pointerType?: string
+        pointerId?: number
+        isPrimary?: boolean
+      } = {},
     ) =>
       fireEvent(
         target,
@@ -1390,7 +1395,15 @@ describe('CanvasBlock', () => {
             clientY: y,
             button: init.button ?? 0,
           }),
-          { pointerType: init.pointerType ?? 'mouse' },
+          {
+            pointerType: init.pointerType ?? 'mouse',
+            ...(init.pointerId !== undefined
+              ? { pointerId: init.pointerId }
+              : {}),
+            ...(init.isPrimary !== undefined
+              ? { isPrimary: init.isPrimary }
+              : {}),
+          },
         ),
       )
     return { ...view, arrow, dot, press }
@@ -1433,6 +1446,44 @@ describe('CanvasBlock', () => {
       expect(onchange).toHaveBeenCalledExactlyOnceWith([
         { id: arrow, values: { points: [{ x: 330, y: 220 }] } },
       ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('suppresses trailing contextmenu and touchend after touch-hold opens the canvas menu', async () => {
+    vi.useFakeTimers()
+    try {
+      const { dot, press, surface } = await bentArrow()
+      await press(dot(0), 'pointerdown', 250, 220, {
+        pointerType: 'touch',
+        pointerId: 12,
+        isPrimary: true,
+      })
+      vi.advanceTimersByTime(600)
+      await tick()
+      expect(screen.getByRole('menu')).toBeTruthy()
+
+      const trailingMenu = new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 250,
+        clientY: 220,
+      })
+      surface.dispatchEvent(trailingMenu)
+      expect(trailingMenu.defaultPrevented).toBe(true)
+
+      await press(surface, 'pointerup', 250, 220, {
+        pointerType: 'touch',
+        pointerId: 12,
+        isPrimary: true,
+      })
+      const touchEnd = new Event('touchend', {
+        bubbles: true,
+        cancelable: true,
+      })
+      surface.dispatchEvent(touchEnd)
+      expect(touchEnd.defaultPrevented).toBe(true)
+      expect(screen.getByRole('menu')).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }

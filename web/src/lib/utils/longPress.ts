@@ -22,6 +22,14 @@ export function watchLongPress<T>(
 ): () => void {
   let press: Press<T> | null = null
   let held = false
+  let heldClearTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearHeldTimer(): void {
+    if (heldClearTimer !== null) {
+      clearTimeout(heldClearTimer)
+      heldClearTimer = null
+    }
+  }
 
   function cancel(): void {
     if (press) clearTimeout(press.timer)
@@ -32,6 +40,7 @@ export function watchLongPress<T>(
     if (!press) return
     const target = press.held
     cancel()
+    clearHeldTimer()
     held = true
     const selection = window.getSelection()
     if (
@@ -47,6 +56,7 @@ export function watchLongPress<T>(
 
   function down(event: PointerEvent): void {
     held = false
+    clearHeldTimer()
     cancel()
     if (event.pointerType === 'mouse' || !event.isPrimary) return
     if (!(event.target instanceof Element)) return
@@ -73,6 +83,13 @@ export function watchLongPress<T>(
 
   function up(event: PointerEvent): void {
     if (press && event.pointerId === press.id) cancel()
+    if (held) {
+      clearHeldTimer()
+      heldClearTimer = setTimeout(() => {
+        held = false
+        heldClearTimer = null
+      }, 400)
+    }
   }
 
   function contextmenu(event: Event): void {
@@ -87,6 +104,7 @@ export function watchLongPress<T>(
   function click(event: MouseEvent): void {
     if (!held) return
     held = false
+    clearHeldTimer()
     event.preventDefault()
     event.stopImmediatePropagation()
   }
@@ -114,6 +132,7 @@ export function watchLongPress<T>(
   window.addEventListener('scroll', cancel, capture)
   return () => {
     cancel()
+    clearHeldTimer()
     root.removeEventListener('pointerdown', down, capture)
     root.removeEventListener('pointermove', move, capture)
     root.removeEventListener('pointerup', up, capture)

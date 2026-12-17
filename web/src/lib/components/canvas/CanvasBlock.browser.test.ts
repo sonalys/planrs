@@ -575,6 +575,159 @@ describe('CanvasBlock with real fingers', () => {
     expect(watch.moves.length).toBeGreaterThan(0)
     expect(watch.moves.some((move) => move.kept)).toBe(false)
   })
+  it('keeps the touch-hold context menu open after lifting the finger and lets the user tap a menu entry', async () => {
+    await page.viewport(800, 600)
+    block += 1
+    const onduplicate = vi.fn(async () => [])
+    const { container } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects: [shape(first, { x: 80, y: 120, width: 120, height: 60 })],
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate,
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    const objEl = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    if (!surface || !objEl) throw new Error('missing canvas surface or shape')
+    const objRect = objEl.getBoundingClientRect()
+    const holdPt = {
+      x: Math.round(objRect.left + objRect.width / 2),
+      y: Math.round(objRect.top + objRect.height / 2),
+    }
+
+    await touch('touchStart', [holdPt])
+
+    const ctxMenu = await vi.waitFor(
+      () => {
+        const el = container.querySelector<HTMLElement>('.canvas-menu')
+        if (!el?.matches(':popover-open')) {
+          throw new Error('touch-hold canvas menu did not open while held')
+        }
+        return el
+      },
+      { timeout: 1500 },
+    )
+
+    const trailingContextMenu = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: holdPt.x,
+      clientY: holdPt.y,
+    })
+    surface.dispatchEvent(trailingContextMenu)
+    expect(trailingContextMenu.defaultPrevented).toBe(true)
+
+    await touch('touchEnd', [])
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    expect(ctxMenu.matches(':popover-open')).toBe(true)
+    expect(ctxMenu.getBoundingClientRect().height).toBeGreaterThan(100)
+
+    const propsItem = screen.getByRole('menuitem', { name: 'Properties…' })
+    const itemBox = propsItem.getBoundingClientRect()
+    const tapPt = {
+      x: Math.round(itemBox.left + itemBox.width / 2),
+      y: Math.round(itemBox.top + itemBox.height / 2),
+    }
+    await touch('touchStart', [tapPt])
+    await touch('touchEnd', [])
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector<HTMLElement>('.canvas-panel.floating'),
+      ).not.toBeNull()
+    })
+    expect(container.querySelector('.canvas-menu')).toBeNull()
+  })
+  it('keeps the canvas menu open when touch contextmenu fires before the hold timer expires', async () => {
+    await page.viewport(800, 600)
+    block += 1
+    const onduplicate = vi.fn(async () => [])
+    const { container } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects: [shape(first, { x: 80, y: 120, width: 120, height: 60 })],
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate,
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    const objEl = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    if (!surface || !objEl) throw new Error('missing canvas surface or shape')
+    const objRect = objEl.getBoundingClientRect()
+    const holdPt = {
+      x: Math.round(objRect.left + objRect.width / 2),
+      y: Math.round(objRect.top + objRect.height / 2),
+    }
+
+    await touch('touchStart', [holdPt])
+    const earlyContextMenu = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: holdPt.x,
+      clientY: holdPt.y,
+    })
+    surface.dispatchEvent(earlyContextMenu)
+    expect(earlyContextMenu.defaultPrevented).toBe(true)
+
+    const ctxMenu = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.canvas-menu')
+      if (!el?.matches(':popover-open')) {
+        throw new Error('touch contextmenu canvas menu did not open')
+      }
+      return el
+    })
+
+    await touch('touchEnd', [])
+    await new Promise((resolve) => setTimeout(resolve, 650))
+
+    expect(ctxMenu.matches(':popover-open')).toBe(true)
+
+    const duplicateItem = screen.getByRole('menuitem', { name: /Duplicate/ })
+    const itemBox = duplicateItem.getBoundingClientRect()
+    const tapPt = {
+      x: Math.round(itemBox.left + itemBox.width / 2),
+      y: Math.round(itemBox.top + itemBox.height / 2),
+    }
+    await touch('touchStart', [tapPt])
+    await touch('touchEnd', [])
+
+    await vi.waitFor(() => {
+      expect(onduplicate).toHaveBeenCalledTimes(1)
+    })
+    expect(container.querySelector('.canvas-menu')).toBeNull()
+  })
 })
 
 describe('CanvasBlock usability in Chromium', () => {
