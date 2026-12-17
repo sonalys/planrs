@@ -2133,3 +2133,256 @@ async fn graphql_snapshot_histories_can_be_listed_inspected_restored_and_purged(
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id.to_string(), pre_restore_id);
 }
+
+#[tokio::test]
+async fn user_profile_document_lifecycle_and_strict_self_write_access() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let owner_id = UserId::new();
+    let other_id = UserId::new();
+    let admin_id = UserId::new();
+    let owner_ext = Some(Extension(AuthenticatedUser {
+        user_id: owner_id,
+        username: "profile_owner".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let other_ext = Some(Extension(AuthenticatedUser {
+        user_id: other_id,
+        username: "profile_viewer".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let admin_ext = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "profile_admin".to_string(),
+        groups: vec!["admin".to_string(), "member".to_string()],
+    }));
+    let owner_principal =
+        AccessPrincipal::authenticated(SubjectId::user(owner_id), vec!["member".to_string()]);
+    let other_principal =
+        AccessPrincipal::authenticated(SubjectId::user(other_id), vec!["member".to_string()]);
+    let admin_principal = AccessPrincipal::authenticated(
+        SubjectId::user(admin_id),
+        vec!["admin".to_string(), "member".to_string()],
+    );
+    let public_principal = AccessPrincipal::public();
+
+    let run_gql = |user: Option<Extension<AuthenticatedUser>>, query: String| {
+        let state = state.clone();
+        async move {
+            let response = execute_graphql(
+                State(state),
+                user,
+                Json(GraphqlRequest {
+                    query,
+                    variables: None,
+                    operation_name: None,
+                }),
+            )
+            .await;
+            serde_json::from_slice::<Value>(
+                &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+            )
+            .unwrap()
+        }
+    };
+
+    let before = run_gql(
+        other_ext.clone(),
+        format!("query {{ userProfileDocument(userId: \"{owner_id}\") {{ id }} }}"),
+    )
+    .await;
+    assert_eq!(before["data"]["userProfileDocument"], Value::Null);
+
+    let public_attempt = run_gql(
+        None,
+        format!("query {{ userProfileDocument(userId: \"{owner_id}\") {{ id }} }}"),
+    )
+    .await;
+    assert!(public_attempt["errors"].is_array());
+
+    let created = run_gql(
+        owner_ext.clone(),
+        "mutation { ensureUserProfileDocument { id properties } }".to_string(),
+    )
+    .await;
+    let doc_id_str = created["data"]["ensureUserProfileDocument"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let doc_id = DocumentId::parse(&doc_id_str).unwrap();
+    let props: Value = serde_json::from_str(
+        created["data"]["ensureUserProfileDocument"]["properties"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(props["content_type"], json!("user-profile"));
+    assert_eq!(props["owner_user_id"], json!(owner_id.to_string()));
+
+    let ensured_again = run_gql(
+        owner_ext.clone(),
+        "mutation { ensureUserProfileDocument { id } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        ensured_again["data"]["ensureUserProfileDocument"]["id"],
+        json!(doc_id_str)
+    );
+
+    let queried = run_gql(
+        other_ext.clone(),
+        format!("query {{ userProfileDocument(userId: \"{owner_id}\") {{ id }} }}"),
+    )
+    .await;
+    assert_eq!(
+        queried["data"]["userProfileDocument"]["id"],
+        json!(doc_id_str)
+    );
+
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(doc_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loaded
+            .document()
+            .snapshot()
+            .unwrap()
+            .shape
+            .map(|shape| shape.name),
+        Some("page".to_string())
+    );
+
+    let summary = state
+        .dependencies
+        .document_repository
+        .get_document_summary(doc_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &owner_principal, &summary)
+            .await
+            .unwrap(),
+        AccessLevel::Write
+    );
+    assert_eq!(
+        document_access(&state, &other_principal, &summary)
+            .await
+            .unwrap(),
+        AccessLevel::Read
+    );
+    assert_eq!(
+        document_access(&state, &admin_principal, &summary)
+            .await
+            .unwrap(),
+        AccessLevel::Read
+    );
+    assert_eq!(
+        document_access(&state, &public_principal, &summary)
+            .await
+            .unwrap(),
+        AccessLevel::None
+    );
+
+    let manual_create = create_document_service(
+        &state,
+        &admin_principal,
+        json!({ "content_type": "user-profile", "owner_user_id": other_id.to_string() }),
+    )
+    .await;
+    assert!(matches!(manual_create, Err(ServiceError::Forbidden)));
+
+    let delete_attempt = delete_document_service(&state, &owner_principal, doc_id).await;
+    assert!(matches!(delete_attempt, Err(ServiceError::Forbidden)));
+
+    let owner_edit = update_document_properties_service(
+        &state,
+        &owner_principal,
+        doc_id,
+        json!({ "bio": "Builds distributed planners" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner_edit.properties["content_type"], json!("user-profile"));
+    assert_eq!(
+        owner_edit.properties["owner_user_id"],
+        json!(owner_id.to_string())
+    );
+    assert_eq!(
+        owner_edit.properties["bio"],
+        json!("Builds distributed planners")
+    );
+
+    let admin_edit = update_document_properties_service(
+        &state,
+        &admin_principal,
+        doc_id,
+        json!({ "bio": "Admin overwrite" }),
+    )
+    .await;
+    assert!(matches!(admin_edit, Err(ServiceError::Forbidden)));
+
+    let after_edit = run_gql(
+        other_ext.clone(),
+        format!("query {{ userProfileDocument(userId: \"{owner_id}\") {{ id }} }}"),
+    )
+    .await;
+    assert_eq!(
+        after_edit["data"]["userProfileDocument"]["id"],
+        json!(doc_id_str)
+    );
+
+    let structural_update = update_document_properties_service(
+        &state,
+        &owner_principal,
+        doc_id,
+        json!({ "owner_user_id": other_id.to_string() }),
+    )
+    .await;
+    assert!(matches!(structural_update, Err(ServiceError::Forbidden)));
+
+    let owner_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &owner_principal,
+    };
+    let share_attempt = owner_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(other_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(doc_id),
+            relation: "editor".to_string(),
+        })
+        .await;
+    assert!(matches!(share_attempt, Err(WorkspaceError::Unauthorized)));
+
+    let admin_delete = run_gql(
+        admin_ext,
+        format!("mutation {{ deleteDocument(id: \"{doc_id}\") }}"),
+    )
+    .await;
+    assert!(admin_delete["errors"].is_array());
+
+    let activity = owner_backend
+        .user_activity(planrs_api::UserPageQuery {
+            user_id: owner_id,
+            before: None,
+            limit: Some(20),
+        })
+        .await
+        .unwrap();
+    assert!(activity.items.is_empty());
+
+    let created_docs = owner_backend
+        .user_documents(planrs_api::UserPageQuery {
+            user_id: owner_id,
+            before: None,
+            limit: Some(20),
+        })
+        .await
+        .unwrap();
+    assert!(created_docs.items.is_empty());
+}

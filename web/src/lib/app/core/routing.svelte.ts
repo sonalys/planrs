@@ -72,7 +72,7 @@ class RoutingState {
         id: 'settings',
         label: 'Settings',
         icon: '⚙️',
-        onSelect: () => coreLifecycle.openSettings('user'),
+        onSelect: () => coreLifecycle.openSettings('account'),
       })
       for (const crumb of coreLifecycle.getSettingsBreadcrumbs()) {
         items.push(crumb)
@@ -259,7 +259,9 @@ export function openPageFocus(
   targetElement: HTMLElement | null = null,
 ): void {
   if (!routingState.selectedId || focusKey === '') return
-  pushRoute(routingState.selectedId, routingState.selectedFolderId, focusKey)
+  if (!routingState.profileUserId) {
+    pushRoute(routingState.selectedId, routingState.selectedFolderId, focusKey)
+  }
   routingState.focusedSectionKey = focusKey
   coreLifecycle.restoreFocusKey(focusKey, 0, focusEditor, targetElement)
 }

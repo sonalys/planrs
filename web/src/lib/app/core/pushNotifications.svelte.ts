@@ -638,7 +638,7 @@ export async function enablePushNotifications(): Promise<boolean> {
     pushState.supported = false
     pushState.iosRequiresInstall = isIosDevice() && !pwaState.installed
     pushState.error = pushState.iosRequiresInstall
-      ? 'Add planrs to your Home Screen first to enable mobile notifications.'
+      ? 'Add planrs to your Home Screen first to enable notifications.'
       : 'This browser does not support push notifications.'
     return false
   }

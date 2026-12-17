@@ -353,8 +353,16 @@ impl ServerWorkspaceBackend<'_> {
                     .get_user_by_id(owner_id),
             )
             .map_err(workspace_backend_error)?;
-            if document.is_none() {
+            let Some(document) = document else {
                 return Err(workspace_invalid("Document not found"));
+            };
+            if document
+                .properties
+                .get("content_type")
+                .and_then(serde_json::Value::as_str)
+                == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+            {
+                return Err(WorkspaceError::Unauthorized);
             }
             if owner.is_none() {
                 return Err(workspace_invalid(
@@ -395,16 +403,23 @@ impl ServerWorkspaceBackend<'_> {
         if input.object_type == "document" {
             let document_id = DocumentId::parse(&object_id)
                 .map_err(|_| workspace_invalid("Invalid document id"))?;
-            if self
+            let Some(document) = self
                 .state
                 .dependencies
                 .document_repository
                 .get_document_summary(document_id)
                 .await
                 .map_err(workspace_backend_error)?
-                .is_none()
-            {
+            else {
                 return Err(workspace_invalid("Document not found"));
+            };
+            if document
+                .properties
+                .get("content_type")
+                .and_then(serde_json::Value::as_str)
+                == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+            {
+                return Err(WorkspaceError::Unauthorized);
             }
             if input.subject_id.is_inherit() {
                 affected_document = Some(document_id);
@@ -470,6 +485,23 @@ impl ServerWorkspaceBackend<'_> {
         if !can_manage_relations(self.state, self.principal, &input.object_type, &object_id)
             .await
             .map_err(workspace_backend_error)?
+        {
+            return Err(WorkspaceError::Unauthorized);
+        }
+        if input.object_type == "document"
+            && let Ok(document_id) = DocumentId::parse(&object_id)
+            && let Some(document) = self
+                .state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id)
+                .await
+                .map_err(workspace_backend_error)?
+            && document
+                .properties
+                .get("content_type")
+                .and_then(serde_json::Value::as_str)
+                == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
         {
             return Err(WorkspaceError::Unauthorized);
         }

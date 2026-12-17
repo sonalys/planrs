@@ -13,7 +13,13 @@ pub const MAX_CONDITIONS: usize = 16;
 pub const MAX_ACTIONS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_EXPRESSION_BYTES: usize = 2_048;
-const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "source"];
+const STRUCTURAL_PROPERTIES: [&str; 5] = [
+    "content_type",
+    "folder",
+    "parent",
+    "owner_user_id",
+    "source",
+];
 pub(crate) const RESERVED_NAMES: [&str; 35] = [
     "time", "old", "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop",
     "until", "for", "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private",

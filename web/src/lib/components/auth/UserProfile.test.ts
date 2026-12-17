@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import type { ComponentProps } from 'svelte'
+import { createRawSnippet, type ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import UserProfile from './UserProfile.svelte'
 import { documentId, userId } from '@/lib/models/ids'
@@ -11,7 +11,6 @@ import type {
   UserCommentEntry,
   UserMentionEntry,
 } from '@/lib/models/types'
-import type { AccountControls } from '@/lib/models/workspace/users'
 
 const alice = userId('0190a000-0000-7000-8000-000000000401')
 
@@ -30,16 +29,6 @@ function edited(document: DocumentSummary, count: number): UserActivityEntry {
     document,
     last_activity_at: '2026-11-02T10:00:00Z',
     activity_count: count,
-  }
-}
-
-function account(overrides: Partial<AccountControls> = {}): AccountControls {
-  return {
-    groups: ['admin'],
-    online: true,
-    onSaveUsername: vi.fn(async () => null),
-    onSavePassword: vi.fn(async () => null),
-    ...overrides,
   }
 }
 
@@ -298,7 +287,7 @@ describe('UserProfile', () => {
   })
   it('shows own-profile empty state when the member has no readable commented pages', async () => {
     setup({
-      account: account(),
+      isSelf: true,
       workspace: {
         userActivity: vi.fn(none<UserActivityEntry>),
         userDocuments: vi.fn(none<DocumentSummary>),
@@ -313,49 +302,61 @@ describe('UserProfile', () => {
       ),
     ).toBeVisible()
   })
-  it('shows no account section on another member profile', async () => {
-    setup()
+  it('omits account settings from both own and other member profiles and shows You chip only for self', async () => {
+    const { rerender } = setup()
     await screen.findByText('Notes')
 
     expect(screen.queryByRole('region', { name: 'Account' })).toBeNull()
     expect(screen.queryByRole('button', { name: /Change/ })).toBeNull()
     expect(screen.queryByText('You')).toBeNull()
-  })
-  it('shows the username, groups, and change controls on the own profile', async () => {
-    setup({ account: account({ groups: ['admin', 'engineering'] }) })
-    await screen.findByText('Notes')
 
-    const section = screen.getByRole('region', { name: 'Account' })
-    expect(within(section).getByText('alice')).toBeVisible()
-    expect(within(section).getByText('Admin')).toBeVisible()
-    expect(within(section).getByText('Engineering')).toBeVisible()
-    expect(
-      within(section).getByRole('button', { name: 'Change username' }),
-    ).toBeEnabled()
-    expect(
-      within(section).getByRole('button', { name: 'Change password' }),
-    ).toBeEnabled()
+    await rerender({ isSelf: true })
     expect(screen.getByText('You')).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Account' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Change/ })).toBeNull()
   })
-  it('follows a rename in the heading and the account section', async () => {
-    const controls = account()
-    const { rerender } = setup({ account: controls })
+  it('renders custom profile document content beside the activity sidebar', async () => {
+    const documentContent = createRawSnippet(() => ({
+      render: () =>
+        '<section aria-label="Profile document"><p>Personal notes and links</p></section>',
+    }))
+    setup({ isSelf: true, documentContent })
     await screen.findByText('Notes')
 
-    await rerender({ username: 'alice_2', account: controls })
+    expect(
+      screen.getByRole('region', { name: 'Profile document' }),
+    ).toHaveTextContent('Personal notes and links')
+    const activityAside = screen.getByRole('complementary', {
+      name: 'Activity',
+    })
+    expect(
+      within(activityAside).getByRole('region', { name: 'Recent activity' }),
+    ).toBeVisible()
+    expect(
+      within(activityAside).getByRole('region', { name: 'Created' }),
+    ).toBeVisible()
+    expect(
+      within(activityAside).getByRole('region', { name: 'Tagged in' }),
+    ).toBeVisible()
+    expect(
+      within(activityAside).getByRole('region', { name: 'Commented on' }),
+    ).toBeVisible()
+  })
+  it('follows a rename in the heading', async () => {
+    const { rerender } = setup({ isSelf: true })
+    await screen.findByText('Notes')
+
+    await rerender({ username: 'alice_2', isSelf: true })
 
     expect(
       screen.getByRole('heading', { level: 1, name: 'alice_2' }),
     ).toBeVisible()
-    const section = screen.getByRole('region', { name: 'Account' })
-    expect(within(section).getByText('alice_2')).toBeVisible()
     expect(screen.queryByText('alice')).toBeNull()
   })
-  it('shows the full name with the username beside it, and changes the username', async () => {
-    const user = userEvent.setup()
+  it('shows the full name with the username beside it', async () => {
     const { container } = setup({
       displayName: 'Alice Liddell',
-      account: account(),
+      isSelf: true,
     })
     await screen.findByText('Notes')
 
@@ -366,13 +367,6 @@ describe('UserProfile', () => {
     expect(
       container.querySelector('.user-profile-avatar')?.textContent?.trim(),
     ).toBe('A')
-
-    const section = screen.getByRole('region', { name: 'Account' })
-    expect(within(section).getByText('alice')).toBeVisible()
-    await user.click(
-      within(section).getByRole('button', { name: 'Change username' }),
-    )
-    expect(within(section).getByRole('textbox')).toHaveValue('alice')
   })
   it('shows no separate username when the member has no full name', async () => {
     setup()

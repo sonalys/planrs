@@ -843,6 +843,42 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
+  async userProfileDocument(userId: UserId): Promise<DocumentSummary | null> {
+    const data = await graphqlRequest<{
+      userProfileDocument: GraphqlDocument | null
+    }>(
+      `query UserProfileDocument($userId: String!) {
+        userProfileDocument(userId: $userId) {
+          ${DOCUMENT_FIELDS}
+        }
+      }`,
+      { userId },
+    )
+    const document = data.userProfileDocument
+      ? fromGraphqlDocument(data.userProfileDocument)
+      : null
+    cacheJson(`profileDocument:${userId}`, document)
+    return document
+  }
+
+  async ensureUserProfileDocument(): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{
+      ensureUserProfileDocument: GraphqlDocument
+    }>(
+      `mutation EnsureUserProfileDocument {
+        ensureUserProfileDocument {
+          ${DOCUMENT_FIELDS}
+        }
+      }`,
+    )
+    const document = fromGraphqlDocument(data.ensureUserProfileDocument)
+    const owner = document.properties.owner_user_id
+    if (typeof owner === 'string' && owner.trim() !== '') {
+      cacheJson(`profileDocument:${owner.trim()}`, document)
+    }
+    return document
+  }
+
   async listUploadedBlobs(
     options: UploadedBlobsQueryOptions = {},
   ): Promise<Page<UploadedBlobItem>> {

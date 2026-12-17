@@ -539,7 +539,7 @@
             class="sidebar-icon-action sidebar-settings-action"
             title="Settings"
             aria-label="Settings"
-            onclick={() => openSettings('user')}
+            onclick={() => openSettings('account')}
           >
             <Icon name="settings" size={15} />
           </button>

@@ -73,6 +73,7 @@ impl Tables {
             newest_update_at: None,
             clients: row.clients.clone(),
             is_workspace_index: false,
+            skip_notifications: false,
         }))
     }
 }

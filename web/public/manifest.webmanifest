@@ -53,7 +53,7 @@
     {
       "name": "Settings",
       "short_name": "Settings",
-      "url": "/#/settings/user",
+      "url": "/#/settings/account",
       "icons": [
         {
           "src": "/icon-192.png",

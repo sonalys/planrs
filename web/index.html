@@ -61,7 +61,14 @@
             const encoded = encodeURIComponent(color.toLowerCase())
             const nextHref = `/manifest.webmanifest?theme_color=${encoded}&background_color=${encoded}`
             if (manifestLink.getAttribute('href') !== nextHref) {
-              manifestLink.setAttribute('href', nextHref)
+              const nextLink = document.createElement('link')
+              for (const attr of manifestLink.attributes) {
+                if (attr.name !== 'href') {
+                  nextLink.setAttribute(attr.name, attr.value)
+                }
+              }
+              nextLink.setAttribute('href', nextHref)
+              manifestLink.replaceWith(nextLink)
             }
           }
         }

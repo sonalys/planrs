@@ -229,4 +229,58 @@ describe('documentAccess', () => {
       control?.free()
     }
   })
+
+  it('grants read to signed-in members, write only to the owner, and denies public on user-profile documents', () => {
+    const owner = userId('0190a000-0000-7000-8000-00000000c101')
+    const profileDoc = newDocumentId()
+    const metas = [
+      documentMeta(profileDoc, {
+        content_type: 'user-profile',
+        owner_user_id: owner,
+      }),
+    ]
+
+    const ownerControl = createDocumentAccessControl(
+      ['member'],
+      [
+        {
+          subject_id: owner,
+          object_type: 'document',
+          object_id: profileDoc,
+          relation: 'owner',
+        },
+      ],
+      metas,
+    )
+    const adminControl = createDocumentAccessControl(
+      ['admin', 'member'],
+      [
+        {
+          subject_id: 'group:admin',
+          object_type: 'system',
+          object_id: 'workspace',
+          relation: 'admin',
+        },
+      ],
+      metas,
+    )
+    const memberControl = createDocumentAccessControl(['member'], [], metas)
+    const publicControl = createDocumentAccessControl(null, [], metas)
+
+    try {
+      expect(ownerControl?.canReadDocumentById(profileDoc)).toBe(true)
+      expect(ownerControl?.canWriteDocumentById(profileDoc)).toBe(true)
+      expect(adminControl?.canReadDocumentById(profileDoc)).toBe(true)
+      expect(adminControl?.canWriteDocumentById(profileDoc)).toBe(false)
+      expect(memberControl?.canReadDocumentById(profileDoc)).toBe(true)
+      expect(memberControl?.canWriteDocumentById(profileDoc)).toBe(false)
+      expect(publicControl?.canReadDocumentById(profileDoc)).toBe(false)
+      expect(publicControl?.canWriteDocumentById(profileDoc)).toBe(false)
+    } finally {
+      ownerControl?.free()
+      adminControl?.free()
+      memberControl?.free()
+      publicControl?.free()
+    }
+  })
 })

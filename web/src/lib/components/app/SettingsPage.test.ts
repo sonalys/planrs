@@ -18,10 +18,6 @@ import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { pwaState, resetPwaStateForTests } from '@/lib/app/core/pwa.svelte'
-import {
-  pushState,
-  resetPushStateForTests,
-} from '@/lib/app/core/pushNotifications.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import {
   resetThemesAdminState,
@@ -29,6 +25,7 @@ import {
 } from '@/lib/app/themes/themes.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
+import type { AccountControls } from '@/lib/models/workspace/users'
 
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 const bob = userId('0190a000-0000-7000-8000-000000000302')
@@ -49,10 +46,17 @@ beforeEach(() => {
   document.head.innerHTML = '<meta name="color-scheme" content="light dark" />'
   syncThemeFromStorage()
   resetPwaStateForTests()
-  resetPushStateForTests()
 })
 
 function setup(overrides: Record<string, unknown> = {}) {
+  const networkOnline =
+    typeof overrides.networkOnline === 'boolean' ? overrides.networkOnline : true
+  const account: AccountControls = {
+    groups: ['admin'],
+    online: networkOnline,
+    onSaveUsername: vi.fn(async () => null),
+    onSavePassword: vi.fn(async () => null),
+  }
   const callbacks = {
     onSelectTab: vi.fn(),
     onClose: vi.fn(),
@@ -73,12 +77,13 @@ function setup(overrides: Record<string, unknown> = {}) {
     onSaveUserEdit: vi.fn(),
     onRemoveUser: vi.fn(),
   }
-  render(SettingsPage, {
+  const view = render(SettingsPage, {
     session: { user_id: alice, username: 'alice', groups: ['admin'] },
+    account,
     isAdmin: false,
-    networkOnline: true,
+    networkOnline,
     displayUsername: () => 'alice',
-    settingsTab: 'user',
+    settingsTab: 'account',
     offlineStorageLoading: false,
     offlineStoragePageCount: 0,
     offlineStorageBytes: 0,
@@ -109,7 +114,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     ...callbacks,
     ...overrides,
   })
-  return callbacks
+  return { ...callbacks, unmount: view.unmount }
 }
 
 describe('SettingsPage', () => {
@@ -121,16 +126,29 @@ describe('SettingsPage', () => {
     await user.click(screen.getByRole('tab', { name: 'Members' }))
     expect(onSelectTab).toHaveBeenCalledWith('users')
   })
-  it('sends account changes to the own profile instead of a settings form', async () => {
+  it('renders account controls on the Account tab, omits Appearance/Workspace/Notifications, and opens the profile', async () => {
     const user = userEvent.setup()
     const { onOpenUserProfile } = setup()
 
-    expect(screen.queryByRole('textbox')).toBeNull()
-    expect(screen.queryByLabelText(/password/i)).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'Edit profile' }))
+    const accountRegion = screen.getByRole('region', { name: 'Account' })
+    expect(within(accountRegion).getByText('alice')).toBeVisible()
+    expect(within(accountRegion).getByText('Admin')).toBeVisible()
+    expect(
+      within(accountRegion).getByRole('button', { name: 'Change username' }),
+    ).toBeEnabled()
+    expect(
+      within(accountRegion).getByRole('button', { name: 'Change password' }),
+    ).toBeEnabled()
+    expect(screen.queryByRole('heading', { name: 'Appearance' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Workspace' })).toBeNull()
+    expect(
+      screen.queryByRole('heading', { name: /Mobile notifications/i }),
+    ).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Open profile' }))
     expect(onOpenUserProfile).toHaveBeenCalledWith(alice)
   })
-  it('offers Sign out on the user tab', async () => {
+  it('offers Sign out on the account tab', async () => {
     const user = userEvent.setup()
     const { onSignOut } = setup()
 
@@ -213,7 +231,7 @@ describe('SettingsPage', () => {
     expect(screen.getByText('Pinned Page')).toBeVisible()
   })
   it.each(['users', 'plugins'] as const)(
-    'falls back to the User tab instead of an empty panel when a non-admin lands on %s',
+    'falls back to the Account tab instead of an empty panel when a non-admin lands on %s',
     (adminTab) => {
       setup({
         isAdmin: false,
@@ -223,11 +241,24 @@ describe('SettingsPage', () => {
 
       expect(screen.getByRole('heading', { name: 'alice' })).toBeVisible()
       expect(
-        screen.getByRole('tab', { name: 'User', selected: true }),
+        screen.getByRole('tab', { name: 'Account', selected: true }),
       ).toBeVisible()
-      expect(screen.getByText('Offline — edits sync later')).toBeVisible()
+      expect(
+        screen.getByText('Signing out needs a connection.'),
+      ).toBeVisible()
     },
   )
+
+  it('shows Connection status on the Offline tab', () => {
+    const { unmount } = setup({ settingsTab: 'offline', networkOnline: true })
+    expect(screen.getByText('Connection')).toBeVisible()
+    expect(screen.getByText('Online')).toBeVisible()
+    unmount()
+
+    setup({ settingsTab: 'offline', networkOnline: false })
+    expect(screen.getByText('Connection')).toBeVisible()
+    expect(screen.getByText('Offline — edits sync later')).toBeVisible()
+  })
 
   it('lists members and starts an edit from the members tab', async () => {
     const user = userEvent.setup()
@@ -465,12 +496,12 @@ describe('SettingsPage', () => {
     )
     expect(api.createGroup).not.toHaveBeenCalled()
   })
-  it('renders the three-state Appearance control on the user tab and updates color-scheme', async () => {
+  it('renders the three-state Color mode control on the Appearance tab and updates color-scheme', async () => {
     const user = userEvent.setup()
-    setup()
+    setup({ settingsTab: 'appearance' })
 
-    expect(screen.getByRole('heading', { name: 'Appearance' })).toBeVisible()
-    const group = screen.getByRole('group', { name: 'Color theme' })
+    expect(screen.getByRole('heading', { name: 'Color mode' })).toBeVisible()
+    const group = screen.getByRole('group', { name: 'Color mode' })
     const systemButton = within(group).getByRole('button', {
       name: 'System (light)',
     })
@@ -512,7 +543,7 @@ describe('SettingsPage', () => {
         ?.content,
     ).toBe('light dark')
   })
-  it('shows the active OS color scheme in the System option label', () => {
+  it('shows the active OS color scheme in the System option label on Appearance tab', () => {
     const originalMatchMedia = window.matchMedia
     window.matchMedia = vi.fn(
       (query: string) =>
@@ -529,9 +560,9 @@ describe('SettingsPage', () => {
     )
     try {
       syncThemeFromStorage()
-      setup()
+      setup({ settingsTab: 'appearance' })
 
-      const group = screen.getByRole('group', { name: 'Color theme' })
+      const group = screen.getByRole('group', { name: 'Color mode' })
       expect(
         within(group).getByRole('button', { name: 'System (dark)' }),
       ).toHaveAttribute('aria-pressed', 'true')
@@ -907,7 +938,7 @@ describe('SettingsPage', () => {
   })
 
   it('shows the install card only when installable and surfaces offline storage protection', async () => {
-    setup({ settingsTab: 'user' })
+    setup({ settingsTab: 'account' })
     expect(screen.queryByRole('heading', { name: 'Install app' })).toBeNull()
 
     pwaState.canInstall = true
@@ -920,23 +951,5 @@ describe('SettingsPage', () => {
     setup({ settingsTab: 'offline' })
     expect(screen.getByText('Storage protection')).toBeVisible()
     expect(screen.getByText('Persistent')).toBeVisible()
-  })
-
-  it('shows Send test and Disable actions and status messages when push notifications are enabled', async () => {
-    pushState.supported = true
-    pushState.serverEnabled = true
-    pushState.permission = 'granted'
-    pushState.subscribed = true
-    pushState.notice = 'Test notification sent.'
-    setup({ settingsTab: 'user' })
-
-    expect(
-      screen.getByRole('heading', { name: 'Mobile notifications' }),
-    ).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Send test' })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Disable' })).toBeVisible()
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Test notification sent.',
-    )
   })
 })

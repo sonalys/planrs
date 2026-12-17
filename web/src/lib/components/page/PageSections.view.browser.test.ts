@@ -288,7 +288,7 @@ describe('PageSections checklist view', () => {
       if (!rowFocusTarget) throw new Error('checklist row missing')
       rowFocusTarget.setAttribute('tabindex', '0')
       rowFocusTarget.focus()
-      expect(getComputedStyle(content).outlineStyle).toBe('solid')
+      expect(getComputedStyle(content).outlineStyle).toBe('none')
     } finally {
       await page.viewport(414, 896)
     }

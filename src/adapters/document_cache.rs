@@ -44,6 +44,7 @@ pub(crate) struct StoredDocument {
     pub(crate) newest_update_at: Option<DateTime<Utc>>,
     pub(crate) clients: ClientOwners,
     pub(crate) is_workspace_index: bool,
+    pub(crate) skip_notifications: bool,
 }
 pub(crate) struct Append<'a> {
     pub(crate) id: DocumentId,
@@ -134,6 +135,7 @@ struct Entry {
     clients: ClientOwners,
     state_bytes: Option<usize>,
     is_workspace_index: bool,
+    skip_notifications: bool,
     notification_snapshot: Option<crate::crdt::NotificationSnapshot>,
     seen_notification_keys: HashSet<String>,
 }
@@ -163,6 +165,7 @@ impl From<StoredDocument> for Entry {
             state_bytes: None,
             clients: stored.clients,
             is_workspace_index: stored.is_workspace_index,
+            skip_notifications: stored.skip_notifications,
             notification_snapshot: None,
             seen_notification_keys: HashSet::new(),
         }
@@ -421,7 +424,7 @@ fn finalize_entry_size(entry: &mut Entry, applied: &Applied, limit: usize) -> Re
     Ok(())
 }
 fn prepare_notifications(entry: &mut Entry, id: DocumentId) {
-    if !entry.is_workspace_index && entry.notification_snapshot.is_none() {
+    if !entry.skip_notifications && entry.notification_snapshot.is_none() {
         let snap = entry.document.notification_snapshot();
         snap.seed_seen_keys(&id.to_string(), &mut entry.seen_notification_keys);
         entry.notification_snapshot = Some(snap);
@@ -432,7 +435,7 @@ fn finish_notifications(
     entry: &mut Entry,
     id: DocumentId,
 ) -> Vec<crate::crdt::DetectedDocumentNotification> {
-    if entry.is_workspace_index {
+    if entry.skip_notifications {
         return Vec::new();
     }
     let dirty = entry.document.take_notifications_dirty();
@@ -1525,6 +1528,7 @@ mod section_cache_tests {
                 newest_update_at: None,
                 clients: HashMap::new(),
                 is_workspace_index: false,
+                skip_notifications: false,
             }))
         }
 

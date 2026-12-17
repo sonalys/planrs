@@ -1,3 +1,7 @@
+import {
+  PAGE_CONTENT_TYPE,
+  USER_PROFILE_CONTENT_TYPE,
+} from '@/lib/models/documentShapes'
 import { declarePage, pagesById, WasmCrdtDocument } from './wasm'
 
 type ContentTypeLookup = (id: string) => unknown
@@ -16,7 +20,12 @@ export function declareFromRow(
   contentType: unknown = contentTypeOf(id),
 ): boolean {
   if (declared.has(document)) return false
-  if (contentType !== 'page' || !pagesById()) return false
+  if (
+    (contentType !== PAGE_CONTENT_TYPE &&
+      contentType !== USER_PROFILE_CONTENT_TYPE) ||
+    !pagesById()
+  )
+    return false
   try {
     declarePage(document, id)
   } catch {

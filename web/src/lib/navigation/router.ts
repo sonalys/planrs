@@ -7,14 +7,14 @@ import {
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
 
 export type SettingsTab =
-  | 'user'
+  | 'account'
   | 'appearance'
   | 'users'
   | 'offline'
   | 'plugins'
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
-  'user',
+  'account',
   'appearance',
   'users',
   'offline',
@@ -124,12 +124,13 @@ export function parseRoute(hash: string): AppRoute | null {
         folderKey: null,
         pageId: null,
         focus: null,
-        settingsTab: 'user',
+        settingsTab: 'account',
       }
     }
     const segments = rest.split('/')
     const first = safeDecode(segments[0])
-    const normalized = first === 'members' ? 'users' : first
+    const normalized =
+      first === 'members' ? 'users' : first === 'user' ? 'account' : first
     if (!isSettingsTab(normalized)) return null
     if (segments.length === 1) {
       return {

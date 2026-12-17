@@ -540,8 +540,14 @@ describe('theme model validation, contrast, and compiler', () => {
       accent: 'rose',
       frost: 'rich',
     })
+    const sunsetBlue = compileThemeCss(glass, 'dark', {
+      wallpaper: 'sunset',
+      accent: 'blue',
+      frost: 'rich',
+    })
     expect(sunsetRose.rootTokens['--popover-bg']).toContain('color-mix(in srgb')
     expect(sunsetRose.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(sunsetRose.themeColor).not.toBe(sunsetBlue.themeColor)
     expect(sunsetRose.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
     const resolvedPopover = resolveThemeColor(
       sunsetRose.rootTokens,
@@ -550,7 +556,19 @@ describe('theme model validation, contrast, and compiler', () => {
     )
     expect(resolvedPopover?.a).toBeCloseTo(0.46, 5)
   })
-  it('resolves opaque hex themeColor and shellThemeColor for color-mix tints and translucent topbars', () => {
+  it('resolves opaque hex themeColor and shellThemeColor for neutral custom accents, color-mix tints, and translucent topbars', () => {
+    const neutralRoseDark = compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {
+      accent: 'rose',
+    })
+    expect(neutralRoseDark.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(neutralRoseDark.themeColor).not.toBe('#252525')
+
+    const neutralHueLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+      accent: 'hue:145',
+    })
+    expect(neutralHueLight.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(neutralHueLight.themeColor).not.toBe('#ffffff')
+
     const subtleDark = compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {
       accent: 'indigo',
       surface_tint: 'subtle',

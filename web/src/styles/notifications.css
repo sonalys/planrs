@@ -415,6 +415,44 @@
   color: var(--warn);
 }
 
+.notifications-push-card {
+  gap: 10px;
+}
+
+.notifications-push-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.notifications-push-copy {
+  flex: 1 1 240px;
+  min-inline-size: 0;
+}
+
+.notifications-push-head h2 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.notifications-push-head p {
+  margin: 4px 0 0;
+}
+
+.notifications-push-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.notifications-push-notice {
+  margin: 0;
+  color: var(--good);
+}
+
 .notifications-filters {
   display: flex;
   flex-wrap: wrap;

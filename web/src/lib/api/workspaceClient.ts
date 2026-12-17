@@ -1069,6 +1069,20 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
+  userProfileDocument(userId: UserId): Promise<DocumentSummary | null> {
+    return this.call(
+      () => this.remote.userProfileDocument(userId),
+      () => this.local.userProfileDocument(userId),
+    )
+  }
+
+  ensureUserProfileDocument(userId?: UserId): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.ensureUserProfileDocument(),
+      () => this.local.ensureUserProfileDocument(userId),
+    )
+  }
+
   async listUploadedBlobs(
     options: UploadedBlobsQueryOptions = {},
   ): Promise<Page<UploadedBlobItem>> {

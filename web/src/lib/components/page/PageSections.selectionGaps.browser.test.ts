@@ -1167,7 +1167,7 @@ describe('opaque blocks selected tint vs focused outline', () => {
     const checklistRow = checklistLabel?.closest<HTMLElement>('.check-row')
     if (!checklistLabel || !checklistRow) throw new Error('checklist missing')
     checklistLabel.focus()
-    expect(hasOutline(contentOf(checklistId))).toBe(true)
+    expect(hasOutline(contentOf(checklistId))).toBe(false)
     expect(getComputedStyle(checklistRow).outlineStyle).toBe('none')
     expect(overlayTint(contentOf(checklistId))).toBeNull()
     const removeButton = container.querySelector<HTMLElement>(

@@ -35,8 +35,10 @@ use crate::{
     services::{
         documents::{
             DocumentBatchOperation, apply_document_batch_service, clone_document_with_id_service,
-            create_document_with_id_service, delete_document_service, restore_document_service,
-            update_document_properties_service, validate_document_batch_size,
+            create_document_with_id_service, delete_document_service,
+            ensure_user_profile_document_service, get_user_profile_document_service,
+            restore_document_service, update_document_properties_service,
+            validate_document_batch_size,
         },
         property_schemas::{
             get_folder_property_schema_service, list_folder_property_schemas_service,
@@ -1153,6 +1155,17 @@ impl GraphqlQuery {
             .map_err(graphql_error)?;
         Ok(graphql_page(page))
     }
+
+    async fn user_profile_document(
+        context: &GraphqlContext,
+        user_id: String,
+    ) -> FieldResult<Option<GraphqlDocument>> {
+        let user_id = UserId::parse(&user_id).map_err(|_| graphql_message("Invalid user id"))?;
+        get_user_profile_document_service(&context.state, &context.principal, user_id)
+            .await
+            .map(|document| document.map(graphql_summary_document))
+            .map_err(graphql_service_error)
+    }
     async fn user_mentions(
         context: &GraphqlContext,
         user_id: String,
@@ -1622,6 +1635,17 @@ impl GraphqlMutation {
             .map_err(graphql_service_error)?;
         context.principal.invalidate_relations();
         Ok(restored)
+    }
+
+    async fn ensure_user_profile_document(
+        context: &GraphqlContext,
+    ) -> FieldResult<GraphqlDocument> {
+        let document = ensure_user_profile_document_service(&context.state, &context.principal)
+            .await
+            .map(graphql_summary_document)
+            .map_err(graphql_service_error)?;
+        context.principal.invalidate_relations();
+        Ok(document)
     }
 
     async fn set_relation(

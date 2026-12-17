@@ -397,6 +397,28 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
         ?.content,
     ).toBe('#ffffff')
 
+    const metaBeforeAccent = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    const manifestBeforeAccent = document.querySelector<HTMLLinkElement>(
+      'link[rel="manifest"]',
+    )
+    setThemePreview(DEFAULT_THEME_MANIFEST, { accent: 'rose' }, 'dark')
+    const metaAfterAccent = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    const manifestAfterAccent = document.querySelector<HTMLLinkElement>(
+      'link[rel="manifest"]',
+    )
+    const neutralRoseDark = metaAfterAccent?.content ?? ''
+    expect(neutralRoseDark).toMatch(/^#[0-9a-f]{6}$/)
+    expect(neutralRoseDark).not.toBe('#252525')
+    expect(metaAfterAccent).not.toBe(metaBeforeAccent)
+    expect(manifestAfterAccent).not.toBe(manifestBeforeAccent)
+    expect(manifestAfterAccent?.getAttribute('href')).toBe(
+      `/manifest.webmanifest?theme_color=${encodeURIComponent(neutralRoseDark)}&background_color=${encodeURIComponent(neutralRoseDark)}`,
+    )
+
     setThemePreview(
       DEFAULT_THEME_MANIFEST,
       { accent: 'rose', surface_tint: 'subtle' },

@@ -161,13 +161,6 @@
   outline: none;
 }
 
-.checklist-block
-  > .page-block-content:not([data-in-selection]):has(.checklist:focus-within) {
-  border-radius: 6px;
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-}
-
 .view-block-source {
   display: flex;
   align-items: center;
@@ -552,8 +545,6 @@
 }
 
 @media (forced-colors: active) {
-  .checklist-block
-    > .page-block-content:not([data-in-selection]):has(.checklist:focus-within),
   .page-block-content:not([data-in-selection])
     > .block-placeholder:focus-within,
   .block-placeholder-remove:focus-visible,

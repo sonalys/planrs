@@ -198,7 +198,7 @@ describe('Sidebar', () => {
     expect(screen.queryByRole('button', { name: /Sign out/i })).toBeNull()
 
     await userEvent.click(settingsBtn)
-    expect(openSettings).toHaveBeenCalledWith('user')
+    expect(openSettings).toHaveBeenCalledWith('account')
   })
   it('offers no Settings or Sign out to a visitor', () => {
     render(Sidebar, props({ session: null }))
