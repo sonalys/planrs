@@ -15,8 +15,16 @@ web/.vitest
 mobile/android/build
 mobile/android/app/build
 mobile/android/.gradle
+mobile/android/.kotlin
 mobile/android/.idea
 mobile/android/local.properties
+mobile/android/capacitor-cordova-android-plugins
+mobile/android/capacitor.settings.gradle
+mobile/android/app/capacitor.build.gradle
+mobile/android/app/src/main/assets/public
+mobile/android/app/src/main/assets/capacitor.config.json
+mobile/android/app/src/main/assets/capacitor.plugins.json
+mobile/android/app/src/main/res/xml/config.xml
 mobile/dist/*.apk
 mobile/dist/metadata.json
 *.keystore

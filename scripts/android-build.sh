@@ -40,12 +40,16 @@ if [[ ! -f "$ANDROID_DIR/app/src/main/assets/public/index.html" || ! -d "$ANDROI
   (cd "$MOBILE_DIR" && bunx cap sync android)
 fi
 
-DEFAULT_VERSION_CODE="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
+ANDROID_COMMIT="$(git -C "$ROOT_DIR" log -n 1 -m --first-parent --format=%H -- mobile/ 2>/dev/null || true)"
+if [[ -z "$ANDROID_COMMIT" ]]; then
+  ANDROID_COMMIT="HEAD"
+fi
+DEFAULT_VERSION_CODE="$(git -C "$ROOT_DIR" rev-list --count "$ANDROID_COMMIT" 2>/dev/null || echo 1)"
 EXACT_TAG="$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null || true)"
 if [[ -n "$EXACT_TAG" ]]; then
   DEFAULT_VERSION_NAME="${EXACT_TAG#v}"
 else
-  SHORT_SHA="$(git -C "$ROOT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo dev)"
+  SHORT_SHA="$(git -C "$ROOT_DIR" rev-parse --short=7 "$ANDROID_COMMIT" 2>/dev/null || echo dev)"
   DEFAULT_VERSION_NAME="0.1.0+${DEFAULT_VERSION_CODE}.${SHORT_SHA}"
 fi
 DEFAULT_VERSION_NAME="$(printf '%s' "$DEFAULT_VERSION_NAME" | sed 's/[^0-9A-Za-z._+-]/-/g')"

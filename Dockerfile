@@ -114,9 +114,24 @@ WORKDIR /mobile
 COPY mobile/package.json mobile/bun.lock ./
 RUN bun install --frozen-lockfile --prefer-offline
 
+COPY mobile/android/gradlew mobile/android/gradle.properties ./android/
+COPY mobile/android/gradle ./android/gradle
+RUN cd /mobile/android && ./gradlew --version --no-daemon
+
 COPY mobile/capacitor.config.json ./
+COPY mobile/android/build.gradle mobile/android/settings.gradle mobile/android/variables.gradle ./android/
+COPY mobile/android/app/build.gradle mobile/android/app/proguard-rules.pro ./android/app/
+RUN mkdir -p /mobile/fallback /mobile/android/app/src/main/assets /mobile/android/app/src/main/res/xml /mobile/android/app/src/main/java/app/planrs/android \
+    && printf '<!doctype html>\n' > /mobile/fallback/index.html \
+    && printf '<manifest />\n' > /mobile/android/app/src/main/AndroidManifest.xml \
+    && printf 'package app.planrs.android\nimport androidx.compose.runtime.Composable\n@Composable fun prewarmStub() {}\n' > /mobile/android/app/src/main/java/app/planrs/android/PrewarmStub.kt \
+    && bun run cap:sync \
+    && cd /mobile/android \
+    && ./gradlew assembleRelease --no-daemon \
+    && rm -rf /mobile/fallback /mobile/android/app/src /mobile/android/app/build
+
 COPY mobile/fallback ./fallback
-COPY mobile/android ./android
+COPY mobile/android/app/src/main ./android/app/src/main
 RUN bun run cap:sync
 
 ARG PLANRS_ANDROID_VERSION_CODE=1
