@@ -35,6 +35,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import app.planrs.android.MainActivity
+import app.planrs.android.R
 import app.planrs.android.push.RecurringCheckWorker
 
 class PinnedPagesWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -107,7 +108,10 @@ private fun PinnedPagesWidgetContent(
             ),
             modifier = GlanceModifier
                 .fillMaxWidth()
-                .clickable(actionStartActivity(openHome))
+                .clickable(
+                    onClick = actionStartActivity(openHome),
+                    rippleOverride = R.drawable.widget_no_ripple
+                )
         )
         Spacer(modifier = GlanceModifier.height(8.dp))
 

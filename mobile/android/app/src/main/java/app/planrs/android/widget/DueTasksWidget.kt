@@ -196,7 +196,10 @@ private fun DueTasksWidgetContent(
             Row(
                 modifier = GlanceModifier
                     .defaultWeight()
-                    .clickable(actionStartActivity(openHome)),
+                    .clickable(
+                        onClick = actionStartActivity(openHome),
+                        rippleOverride = R.drawable.widget_no_ripple
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
