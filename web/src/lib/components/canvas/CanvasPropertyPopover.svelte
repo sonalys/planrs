@@ -1049,7 +1049,8 @@
       </button>
     </div>
     {#if tabs.length > 1}
-            <div
+      <!-- svelte-ignore a11y_interactive_supports_focus -->
+      <div
         class="canvas-tabs"
         role="tablist"
         aria-label="Properties"

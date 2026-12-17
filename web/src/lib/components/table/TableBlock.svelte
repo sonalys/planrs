@@ -479,6 +479,7 @@
   class:can-scroll-right={canScrollRight}
   bind:this={shellEl}
 >
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="data-table-wrap"
     class:is-scrollable={scrollable}

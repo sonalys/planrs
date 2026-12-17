@@ -907,6 +907,7 @@
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
       {@const ImageBlockComp = lazyImageBlock.get()}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="page-block-content"
         data-focus-key={section.id}

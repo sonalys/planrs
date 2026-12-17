@@ -74,6 +74,7 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <section
   class="canvas-checklist-embed"
   data-canvas-embed="checklist"

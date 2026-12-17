@@ -333,8 +333,8 @@ export function pushRoute(
   coreLifecycle.showAutomations(null)
   const folder = findFolderById(coreLifecycle.getPageTree(), folderId)
   const hash =
-    !pageId && isCollectionNode(folder)
-      ? routeHash(null, null, null, null, folder!.blockId)
+    !pageId && folder && isCollectionNode(folder)
+      ? routeHash(null, null, null, null, folder.blockId)
       : routeHash(folderRouteKey(folder), pageId, focus)
   if (hash !== location.hash) window.history.pushState(null, '', hash)
   routingState.lastAppliedHash = hash

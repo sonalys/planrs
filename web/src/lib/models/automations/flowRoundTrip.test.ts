@@ -8607,7 +8607,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ) as AutomationReport
     }
 
-    let g = createEmptyFlowGraph('recurring-manage', 'rules')
+    const g = createEmptyFlowGraph('recurring-manage', 'rules')
     g.name = 'Manage recurring tasks'
     const trig = must(
       addNode(g, 'trigger', {

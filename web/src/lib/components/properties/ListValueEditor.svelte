@@ -558,7 +558,8 @@
   aria-label={groupAriaLabel}
   bind:this={root}
 >
-    <div
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
     class="list-editor-items"
     onpointerdown={(event) => {
       if (event.target !== event.currentTarget || !draftInput) return;

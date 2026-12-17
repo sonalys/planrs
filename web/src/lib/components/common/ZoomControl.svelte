@@ -34,6 +34,7 @@
   const zoomLabel = $derived(displayValue ?? `${Math.round(zoom * 100)}%`)
 </script>
 
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <div
   class={`zoom-control ${variant === 'island' ? 'is-island' : 'is-inline'} ${className}`.trim()}
   role="group"

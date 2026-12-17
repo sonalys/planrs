@@ -126,6 +126,55 @@ cat >"$tmp/bad_style.svelte" <<'EOF'
 EOF
 expect_fail "svelte style comment" "$tmp/bad_style.svelte" "bad_style.svelte:3:"
 
+cat >"$tmp/clean_ignore.svelte" <<'EOF'
+<script lang="ts">
+  let { initial }: { initial: number } = $props()
+  // svelte-ignore state_referenced_locally
+  let count = $state(initial)
+  /* svelte-ignore state_referenced_locally */
+  let copy = $state(initial)
+</script>
+<!-- svelte-ignore a11y_autofocus -->
+<input autofocus value={count + copy} />
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<div role="group" onclick={() => {}}></div>
+<style>
+  /* svelte-ignore css_unused_selector */
+  .unused { color: #000; }
+</style>
+EOF
+expect_pass "svelte ignore directives" "$tmp/clean_ignore.svelte"
+
+cat >"$tmp/clean_module.svelte.ts" <<'EOF'
+// svelte-ignore state_referenced_locally
+export const value = 1
+EOF
+expect_pass "svelte module ignore directive" "$tmp/clean_module.svelte.ts"
+
+cat >"$tmp/bad_ignore_prose.svelte" <<'EOF'
+<!-- svelte-ignore a11y_autofocus intentional modal focus -->
+<input autofocus />
+EOF
+expect_fail "svelte ignore with prose" "$tmp/bad_ignore_prose.svelte" "bad_ignore_prose.svelte:1:"
+
+cat >"$tmp/bad_ignore_empty.svelte" <<'EOF'
+<!-- svelte-ignore -->
+<div></div>
+EOF
+expect_fail "svelte ignore without codes" "$tmp/bad_ignore_empty.svelte" "bad_ignore_empty.svelte:1:"
+
+cat >"$tmp/bad_ignore_plain_ts.ts" <<'EOF'
+// svelte-ignore state_referenced_locally
+export const value = 1
+EOF
+expect_fail "svelte ignore in plain ts" "$tmp/bad_ignore_plain_ts.ts" "bad_ignore_plain_ts.ts:1:"
+
+cat >"$tmp/bad_ignore_html.html" <<'EOF'
+<!-- svelte-ignore a11y_autofocus -->
+<input autofocus />
+EOF
+expect_fail "svelte ignore in plain html" "$tmp/bad_ignore_html.html" "bad_ignore_html.html:1:"
+
 cat >"$tmp/clean.css" <<'EOF'
 .swatch {
   background: url(https://example.com/a.png), linear-gradient(to right, #f00, #0f0, #00f);

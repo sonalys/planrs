@@ -789,7 +789,8 @@
   </header>
 
   {#if isEditing}
-        <div
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
       id={`${uid}-editor`}
       class="poll-editor"
       onkeydown={handleEditorEscape}

@@ -168,7 +168,7 @@ export function blockTriggerPayloadSchema(
   blockType?: string | null,
 ): BlockEventPayloadSchema | null {
   const desc = triggerKindByDslEvent(dslEvent, blockType)
-  if (!desc || desc.payload.type !== 'record') return null
+  if (desc?.payload.type !== 'record') return null
   return {
     payload: desc.payload,
     fields: desc.payload_fields,

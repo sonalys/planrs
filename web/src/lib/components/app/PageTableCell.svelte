@@ -135,7 +135,8 @@
     cellDisplayEntry !== null &&
     (cellDisplayEntry.type === "reference" || cellDisplayEntry.type === "url")}
   {@const pageId = routingState.selectedId}
-      <div
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
     class="table-cell"
     class:is-editing={editing}
     class:read-only={!accessState.pageCanWrite}
@@ -251,7 +252,8 @@
     {/if}
     {#if editing}
       {@const pendingEdit = tableCellSaves.pending(cellSelectionKey)}
-            <div
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
         class="table-cell-editor"
         role="group"
         aria-label="Edit cell value"

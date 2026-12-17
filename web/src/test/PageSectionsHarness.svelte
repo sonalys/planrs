@@ -210,6 +210,7 @@
       ? checklistPage.collaborationFor(section)
       : (undefined as never);
   }
+  // svelte-ignore state_referenced_locally
   let newSectionMenuIndex = $state(initialIndex);
   const newSectionDraft = createDraft("/");
   const sectionDrafts = createDraft<Record<string, string>>({});
@@ -228,6 +229,7 @@
     | "viewSourceEditor"
   >;
 
+  // svelte-ignore state_referenced_locally
   const pageProps: HarnessProps = {
     pageSections: sections,
     viewTableErrors: {},

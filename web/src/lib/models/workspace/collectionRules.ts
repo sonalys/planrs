@@ -563,11 +563,9 @@ function matchesRule(
       if (valLower === '') return rule.operator === 'not_contains'
       const hit = matchedEntries.some((entry) => {
         const textHit =
-          entry.textVal !== null &&
-          entry.textVal.toLowerCase().includes(valLower)
+          entry.textVal?.toLowerCase().includes(valLower) ?? false
         const listHit =
-          entry.listVals !== null &&
-          entry.listVals.some((item) => item.includes(valLower))
+          entry.listVals?.some((item) => item.includes(valLower)) ?? false
         return textHit || listHit
       })
       return rule.operator === 'contains' ? hit : !hit
@@ -576,7 +574,7 @@ function matchesRule(
     case 'not_includes': {
       if (valLower === '') return rule.operator === 'not_includes'
       const hit = matchedEntries.some(
-        (entry) => entry.listVals !== null && entry.listVals.includes(valLower),
+        (entry) => entry.listVals?.includes(valLower) ?? false,
       )
       return rule.operator === 'includes' ? hit : !hit
     }
@@ -776,9 +774,6 @@ export function operatorsForPropertyKind(
       ]
     case 'dict':
       return ['is_not_empty', 'is_empty', 'exists', 'not_exists']
-    case 'string':
-    case 'url':
-    case 'coordinates':
     default:
       return [
         'equals',

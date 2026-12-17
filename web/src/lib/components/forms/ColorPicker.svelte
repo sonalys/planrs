@@ -234,7 +234,8 @@
   </span>
   {#if expanded}
     <div class="color-picker-spectrum" style:--hue={hsv.h}>
-            <div
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
         bind:this={area}
         class="color-picker-area"
         class:disabled

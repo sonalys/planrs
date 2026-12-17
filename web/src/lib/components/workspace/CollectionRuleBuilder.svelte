@@ -200,7 +200,7 @@
 
   function enumOptionsFor(propertyName: string): readonly string[] {
     const discovered = findDiscovered(propertyName)
-    if (!discovered || discovered.kind !== 'enum') return []
+    if (discovered?.kind !== 'enum') return []
     if (discovered.options && discovered.options.length > 0) {
       return discovered.options
     }

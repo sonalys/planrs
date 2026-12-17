@@ -16,8 +16,11 @@
     initialNotificationPromptAvailable = false,
     onEnableNotifications,
   }: Props = $props();
+  // svelte-ignore state_referenced_locally
   let bootError = $state(initialBootError);
+  // svelte-ignore state_referenced_locally
   let updateAvailable = $state(initialUpdateAvailable);
+  // svelte-ignore state_referenced_locally
   let notificationPromptAvailable = $state(initialNotificationPromptAvailable);
 </script>
 

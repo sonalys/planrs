@@ -53,7 +53,8 @@
     <p class="error" role="alert">{signOutError || actionError}</p>
   {/if}
   <div class="other-account-actions">
-            <button
+    <!-- svelte-ignore a11y_autofocus -->
+    <button
       type="button"
       autofocus
       disabled={busy}

@@ -1389,6 +1389,7 @@
   );
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <form
   class="flow-editor-root"
   class:expanded
@@ -1712,7 +1713,8 @@
 
     <div class="flow-bottom-dock flow-drawer" class:expanded={dockOpen}>
     {#if dockOpen}
-                  <div
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
         class="flow-dock-resizer"
         role="separator"
         aria-orientation="horizontal"

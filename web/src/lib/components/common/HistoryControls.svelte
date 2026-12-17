@@ -37,7 +37,8 @@
 </script>
 
 {#if canUndo || canRedo}
-    <div
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div
     class={`history-controls ${variant === 'island' ? 'is-island' : 'is-inline'} ${className}`.trim()}
     role="group"
     aria-label="History"

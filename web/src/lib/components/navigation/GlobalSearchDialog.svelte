@@ -204,6 +204,7 @@
         <Icon name="search" size={16} />
       {/if}
     </span>
+    <!-- svelte-ignore a11y_autofocus -->
     <input
       bind:this={inputEl}
       id={inputId}

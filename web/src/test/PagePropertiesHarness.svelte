@@ -14,6 +14,7 @@
   }
 
   let { initial = {}, onadd, canWrite = true, onarrow }: Props = $props();
+  // svelte-ignore state_referenced_locally
   let properties = $state<Record<string, unknown>>({ ...initial });
   let editingProperty = $state<string | null>(null);
   let propertyNameDraft = $state("");

@@ -199,10 +199,8 @@ export function mergeReadCursors(
   if (aId === null || bId === null) {
     return { read_at: a.read_at, notification_id: null }
   }
-  return {
-    read_at: a.read_at,
-    notification_id: bId > aId ? bId : aId,
-  }
+  if (bId > aId) return { read_at: a.read_at, notification_id: bId }
+  return { read_at: a.read_at, notification_id: aId }
 }
 
 export function isNotificationRead(

@@ -26,6 +26,21 @@ SKIP_PREFIXES = (
 )
 
 JS_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
+SVELTE_MODULE_EXTS = (
+    ".svelte.ts",
+    ".svelte.js",
+    ".svelte.mts",
+    ".svelte.cts",
+    ".svelte.mjs",
+    ".svelte.cjs",
+)
+SVELTE_IGNORE_RE = re.compile(
+    r"^svelte-ignore\s+[a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*$"
+)
+
+
+def is_svelte_ignore(inner):
+    return bool(SVELTE_IGNORE_RE.match(inner.strip()))
 REGEX_PREV_KEYWORDS = {
     "return",
     "case",
@@ -169,7 +184,13 @@ def scan_rust(src):
     return findings
 
 
-def scan_js(src, base_line=1, base_col=1, allow_shebang=False):
+def scan_js(
+    src,
+    base_line=1,
+    base_col=1,
+    allow_shebang=False,
+    allow_svelte_ignore=False,
+):
     findings = []
     i = 0
     n = len(src)
@@ -230,16 +251,19 @@ def scan_js(src, base_line=1, base_col=1, allow_shebang=False):
         if c == "/" and i + 1 < n and src[i + 1] == "/":
             nl = src.find("\n", i)
             end = n if nl == -1 else nl
-            line, col = line_col_of(src, i, base_line, base_col)
-            findings.append((line, col, preview(src[i:end])))
+            if not (allow_svelte_ignore and is_svelte_ignore(src[i + 2 : end])):
+                line, col = line_col_of(src, i, base_line, base_col)
+                findings.append((line, col, preview(src[i:end])))
             i = end + 1
             continue
         if c == "/" and i + 1 < n and src[i + 1] == "*":
             start = i
             end = src.find("*/", i + 2)
             i = n if end == -1 else end + 2
-            line, col = line_col_of(src, start, base_line, base_col)
-            findings.append((line, col, preview(src[start:i])))
+            inner = src[start + 2 : end] if end != -1 else src[start + 2 :]
+            if not (allow_svelte_ignore and is_svelte_ignore(inner)):
+                line, col = line_col_of(src, start, base_line, base_col)
+                findings.append((line, col, preview(src[start:i])))
             continue
         if c == "/" and can_start_regex():
             j = i + 1
@@ -341,7 +365,13 @@ def scan_js(src, base_line=1, base_col=1, allow_shebang=False):
     return findings
 
 
-def scan_css(src, base_line=1, base_col=1, allow_line_comments=False):
+def scan_css(
+    src,
+    base_line=1,
+    base_col=1,
+    allow_line_comments=False,
+    allow_svelte_ignore=False,
+):
     findings = []
     i = 0
     n = len(src)
@@ -375,8 +405,10 @@ def scan_css(src, base_line=1, base_col=1, allow_line_comments=False):
             start = i
             end = src.find("*/", i + 2)
             i = n if end == -1 else end + 2
-            line, col = line_col_of(src, start, base_line, base_col)
-            findings.append((line, col, preview(src[start:i])))
+            inner = src[start + 2 : end] if end != -1 else src[start + 2 :]
+            if not (allow_svelte_ignore and is_svelte_ignore(inner)):
+                line, col = line_col_of(src, start, base_line, base_col)
+                findings.append((line, col, preview(src[start:i])))
             continue
         if allow_line_comments and c == "/" and i + 1 < n and src[i + 1] == "/":
             nl = src.find("\n", i)
@@ -476,8 +508,10 @@ def scan_svelte_or_html(src, is_svelte=False):
             start = i
             end = src.find("-->", i + 4)
             i = n if end == -1 else end + 3
-            line, col = line_col_of(src, start)
-            findings.append((line, col, preview(src[start:i])))
+            inner = src[start + 4 : end] if end != -1 else src[start + 4 :]
+            if not (is_svelte and is_svelte_ignore(inner)):
+                line, col = line_col_of(src, start)
+                findings.append((line, col, preview(src[start:i])))
             continue
         if src[i] == "<":
             m_script = re.match(r"<script\b", src[i:], re.IGNORECASE)
@@ -504,9 +538,25 @@ def scan_svelte_or_html(src, is_svelte=False):
                 body = src[body_start:body_end]
                 bl, bc = line_col_of(src, body_start)
                 if tag_name == "script":
-                    findings.extend(scan_js(body, bl, bc, allow_shebang=False))
+                    findings.extend(
+                        scan_js(
+                            body,
+                            bl,
+                            bc,
+                            allow_shebang=False,
+                            allow_svelte_ignore=is_svelte,
+                        )
+                    )
                 else:
-                    findings.extend(scan_css(body, bl, bc, allow_line_comments=False))
+                    findings.extend(
+                        scan_css(
+                            body,
+                            bl,
+                            bc,
+                            allow_line_comments=False,
+                            allow_svelte_ignore=is_svelte,
+                        )
+                    )
                 i = cm.end() if cm else n
                 continue
             if i + 1 < n and (src[i + 1].isalpha() or src[i + 1] in ("/", "!")):
@@ -523,7 +573,15 @@ def scan_svelte_or_html(src, is_svelte=False):
                         end_b = find_matching_brace(src, j)
                         inner = src[j + 1 : end_b]
                         bl, bc = line_col_of(src, j + 1)
-                        findings.extend(scan_js(inner, bl, bc, allow_shebang=False))
+                        findings.extend(
+                            scan_js(
+                                inner,
+                                bl,
+                                bc,
+                                allow_shebang=False,
+                                allow_svelte_ignore=True,
+                            )
+                        )
                         j = end_b + 1
                         continue
                     j += 1
@@ -537,7 +595,15 @@ def scan_svelte_or_html(src, is_svelte=False):
             if m_tag:
                 offset = m_tag.end()
             bl, bc = line_col_of(src, i + 1 + offset)
-            findings.extend(scan_js(inner[offset:], bl, bc, allow_shebang=False))
+            findings.extend(
+                scan_js(
+                    inner[offset:],
+                    bl,
+                    bc,
+                    allow_shebang=False,
+                    allow_svelte_ignore=True,
+                )
+            )
             i = end_b + 1
             continue
         i += 1
@@ -1038,7 +1104,11 @@ def scan_file(rel, path):
     if kind == "rust":
         return scan_rust(src)
     if kind == "js":
-        return scan_js(src, allow_shebang=True)
+        return scan_js(
+            src,
+            allow_shebang=True,
+            allow_svelte_ignore=rel.lower().endswith(SVELTE_MODULE_EXTS),
+        )
     if kind == "svelte":
         return scan_svelte_or_html(src, is_svelte=True)
     if kind == "html":

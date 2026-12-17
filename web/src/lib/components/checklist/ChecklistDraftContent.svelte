@@ -26,7 +26,6 @@
   }: Props = $props();
 
   const RichTextEditor = $derived(loadedRichTextEditor());
-  const key = draft.key;
 </script>
 
 {#if RichTextEditor}
@@ -48,9 +47,9 @@
     onOpenUser={config.openUser}
     loadReferenceTarget={config.loadReferenceTarget}
     {referenceValues}
-    onchange={(html) => onDraftLabel(html, key)}
+    onchange={(html) => onDraftLabel(html, draft.key)}
     onEnter={onDraftEnter}
-    onblur={(html) => onDraftBlur(html, key)}
+    onblur={(html) => onDraftBlur(html, draft.key)}
     onNavigateSection={(direction) =>
       onDraftNavigate(direction === "previous" ? -1 : 1)}
     onBackspaceEmpty={() => {

@@ -347,7 +347,8 @@
   {#if hint}
     <p id={hintId} class="group-chip-hint muted small">{hint}</p>
   {/if}
-    <div
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
     bind:this={controlEl}
     class="group-chip-control"
     class:open

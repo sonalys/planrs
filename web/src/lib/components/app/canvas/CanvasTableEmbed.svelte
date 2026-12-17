@@ -100,6 +100,7 @@
   />
 {/snippet}
 
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <section
   class="canvas-table-embed"
   data-canvas-embed="table"

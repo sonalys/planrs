@@ -342,7 +342,7 @@ export function positionFloatingPanel(
     node,
     () => {
       const anchor = getAnchor()
-      if (!anchor || !anchor.isConnected) {
+      if (!anchor?.isConnected) {
         return lastValidRect ? { rect: lastValidRect, element: null } : null
       }
       if (

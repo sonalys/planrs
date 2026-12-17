@@ -252,7 +252,8 @@
       <header class="page-toc-header">
         <span class="page-toc-title">Contents</span>
       </header>
-            <nav
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <nav
         class="page-toc-list"
         aria-label="Page headings"
         bind:this={list}

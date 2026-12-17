@@ -364,7 +364,7 @@ export function resolveSearchHighlightTerms(
       if (!term) continue
       const explicitId = term.startsWith('d:') ? term.slice(2) : term
       const exactDoc = docs.find((d) => d.id.toLowerCase() === explicitId)
-      if (exactDoc && exactDoc.title.trim()) {
+      if (exactDoc?.title.trim()) {
         extra.add(`#${exactDoc.title.trim().toLowerCase()}`)
         continue
       }
