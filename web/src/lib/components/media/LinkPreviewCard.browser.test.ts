@@ -518,6 +518,108 @@ describe('holding a link card', () => {
       setClipboardAccess(null)
     }
   })
+  it('keeps the long-press link action sheet open after lifting the finger on the backdrop and still closes on a backdrop tap', async () => {
+    const copied: string[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content.getData('text/plain'))
+      },
+    })
+    const session = devtools()
+    const toFrame = (cx: number, cy: number) => {
+      const frame = window.frameElement?.getBoundingClientRect()
+      const scale =
+        frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+      return {
+        x: Math.round((frame?.left ?? 0) + cx * scale),
+        y: Math.round((frame?.top ?? 0) + cy * scale),
+      }
+    }
+    try {
+      const { article } = await card(
+        { href: 'https://example.com/a', preview },
+        400,
+        { canWrite: false, onAlignChange: vi.fn() },
+      )
+      const box = article.getBoundingClientRect()
+      const holdPt = toFrame(box.left + box.width / 2, box.top + box.height / 2)
+
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...holdPt, id: 1 }],
+      })
+      await pause(LONG_PRESS_MS + 100)
+      const sheet = await openSheet()
+      expect(sheet.getAttribute('closedby')).toBe('closerequest')
+
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await pause(120)
+
+      expect(sheet.open).toBe(true)
+      expect(sheet.getAttribute('closedby')).toBe('any')
+
+      const copyRow = within(sheet, 'Copy link')
+      const rowBox = copyRow.getBoundingClientRect()
+      const rowPt = toFrame(
+        rowBox.left + rowBox.width / 2,
+        rowBox.top + rowBox.height / 2,
+      )
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...rowPt, id: 2 }],
+      })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await waitFor(() =>
+        expect(copied).toEqual(['https://example.com/a']),
+      )
+      await waitFor(() =>
+        expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+      )
+
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...holdPt, id: 3 }],
+      })
+      await pause(LONG_PRESS_MS + 100)
+      const reopened = await openSheet()
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await pause(120)
+      expect(reopened.open).toBe(true)
+
+      const sheetBox = reopened.getBoundingClientRect()
+      const backdropY = sheetBox.top > 24 ? Math.round(sheetBox.top / 2) : 8
+      const backdropPt = toFrame(24, backdropY)
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...backdropPt, id: 4 }],
+      })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await waitFor(() =>
+        expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+      )
+    } finally {
+      await session
+        .send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+        .catch(() => undefined)
+      setClipboardAccess(null)
+    }
+  })
 })
 
 describe('link card action strip', () => {

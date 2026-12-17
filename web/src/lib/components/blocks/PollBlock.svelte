@@ -145,7 +145,7 @@
     try {
       return Boolean(
         document.querySelector(
-          'dialog:modal, [popover]:not([popover="manual" i]):popover-open',
+          'dialog:modal, [popover]:not([popover="manual" i]):popover-open, [data-floating-menu-root]:popover-open',
         ),
       );
     } catch {

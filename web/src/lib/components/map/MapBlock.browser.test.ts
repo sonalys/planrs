@@ -1209,4 +1209,109 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       host.remove()
     }
   })
+
+  it('keeps the pin context menu open after lifting a touch hold and lets the user tap Properties', async () => {
+    await page.viewport(800, 600)
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const toFrame = (cx: number, cy: number) => {
+      const frame = window.frameElement?.getBoundingClientRect()
+      const scale =
+        frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+      return {
+        x: Math.round((frame?.left ?? 0) + cx * scale),
+        y: Math.round((frame?.top ?? 0) + cy * scale),
+      }
+    }
+    const host = document.createElement('div')
+    host.style.cssText = 'width: 640px; padding: 16px;'
+    document.body.append(host)
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-touch-menu',
+          objects: [PIN_AMS, PIN_RTM],
+          height: 360,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+
+      const pin = await waitFor(() =>
+        must(
+          container.querySelector<HTMLElement>(
+            `[data-map-pin-id="${PIN_AMS.id}"]`,
+          ),
+          'amsterdam pin',
+        ),
+      )
+      const box = pin.getBoundingClientRect()
+      const cx = box.left + box.width / 2
+      const cy = box.top + box.height / 2
+      const holdPt = toFrame(cx, cy)
+
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...holdPt, id: 1 }],
+      })
+      pin.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: cx,
+          clientY: cy,
+        }),
+      )
+
+      const menu = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>('.map-menu')
+        if (!el?.matches(':popover-open')) {
+          throw new Error('map context menu did not open while held')
+        }
+        return el
+      })
+
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await new Promise((resolve) => setTimeout(resolve, 150))
+
+      expect(menu.matches(':popover-open')).toBe(true)
+      expect(container.querySelector('.map-panel')).toBeNull()
+
+      const propsBtn = must(
+        menu.querySelector<HTMLButtonElement>('[role="menuitem"]'),
+        'Properties item',
+      )
+      const btnBox = propsBtn.getBoundingClientRect()
+      const tapPt = toFrame(
+        btnBox.left + btnBox.width / 2,
+        btnBox.top + btnBox.height / 2,
+      )
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...tapPt, id: 2 }],
+      })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+
+      await waitFor(() => {
+        expect(container.querySelector('.map-panel')).not.toBeNull()
+        expect(container.querySelector('.map-menu')).toBeNull()
+      })
+    } finally {
+      await session
+        .send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+        .catch(() => undefined)
+      host.remove()
+    }
+  })
 })

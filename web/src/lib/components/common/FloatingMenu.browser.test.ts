@@ -120,6 +120,122 @@ describe('FloatingMenu browser behavior', () => {
     expect(parseFloat(lastStyle.borderTopLeftRadius)).toBe(0)
     expect(parseFloat(lastStyle.borderBottomLeftRadius)).toBeGreaterThan(0)
   })
+  it('stays open after touch hold opens the menu and the finger lifts, then supports tapping items and outside dismiss', async () => {
+    await page.viewport(800, 600)
+    const onclose = vi.fn()
+    render(FloatingMenuHarness, {
+      props: {
+        controlled: true,
+        triggerStyle: 'position: fixed; left: 120px; top: 120px;',
+        onclose,
+      },
+    })
+
+    const triggerEl = document.querySelector<HTMLButtonElement>('button')
+    if (!triggerEl) throw new Error('missing trigger button')
+    const triggerClicked = vi.fn()
+    triggerEl.addEventListener('click', triggerClicked)
+    const box = triggerEl.getBoundingClientRect()
+    const frame = window.frameElement?.getBoundingClientRect()
+    const scale =
+      frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+    const toFrame = (cx: number, cy: number) => ({
+      x: Math.round((frame?.left ?? 0) + cx * scale),
+      y: Math.round((frame?.top ?? 0) + cy * scale),
+    })
+    const cx = box.left + box.width / 2
+    const cy = box.top + box.height / 2
+    const touchPt = toFrame(cx, cy)
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+
+    try {
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...touchPt, id: 1 }],
+      })
+      triggerEl.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: cx,
+          clientY: cy,
+        }),
+      )
+
+      const menu = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLElement>(
+          '[data-floating-menu-root]',
+        )
+        if (!el?.matches(':popover-open')) {
+          throw new Error('menu did not open while touch was held')
+        }
+        return el
+      })
+      expect(menu.getAttribute('popover')).toBe('manual')
+
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+
+      expect(menu.matches(':popover-open')).toBe(true)
+      expect(onclose).not.toHaveBeenCalled()
+      expect(triggerClicked).not.toHaveBeenCalled()
+
+      const firstItem = menu.querySelector<HTMLButtonElement>(
+        '[role="menuitem"]',
+      )
+      if (!firstItem) throw new Error('missing first menu item')
+      const clicked = vi.fn()
+      firstItem.addEventListener('click', clicked)
+      const itemBox = firstItem.getBoundingClientRect()
+      const itemPt = toFrame(
+        itemBox.left + itemBox.width / 2,
+        itemBox.top + itemBox.height / 2,
+      )
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...itemPt, id: 2 }],
+      })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await vi.waitFor(() => {
+        expect(clicked).toHaveBeenCalledTimes(1)
+      })
+
+      const outsidePt = toFrame(16, 16)
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ ...outsidePt, id: 3 }],
+      })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await vi.waitFor(() => {
+        expect(menu.matches(':popover-open')).toBe(false)
+      })
+      expect(onclose).toHaveBeenCalledWith('outside')
+
+      await userEvent.click(triggerEl)
+      await vi.waitFor(() => {
+        expect(menu.matches(':popover-open')).toBe(true)
+      })
+      expect(menu.getAttribute('popover')).toBe('auto')
+    } finally {
+      await session
+        .send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+        .catch(() => undefined)
+    }
+  })
   it('recovers from an unprevented native context menu without blocking subsequent keyboard opens', async () => {
     await page.viewport(800, 600)
     render(FloatingMenuHarness, {

@@ -1816,7 +1816,7 @@
     try {
       return Boolean(
         document.querySelector(
-          'dialog:modal, [popover]:not([popover="manual" i]):popover-open, .emoji-picker-popover, .map-link-form',
+          'dialog:modal, [popover]:not([popover="manual" i]):popover-open, [data-floating-menu-root]:popover-open, .emoji-picker-popover, .map-link-form',
         ),
       );
     } catch {

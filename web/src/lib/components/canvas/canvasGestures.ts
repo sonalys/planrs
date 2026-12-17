@@ -239,6 +239,26 @@ export interface CanvasGestureContext {
 export function createCanvasGestureController(ctx: CanvasGestureContext) {
   let holdStart: Point | null = null
   let holdTimer: ReturnType<typeof setTimeout> | null = null
+  let holdOpenedPointerId: number | null = null
+  let suppressTouchEnd = false
+  let suppressTouchEndTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearTouchEndSuppression(): void {
+    suppressTouchEnd = false
+    if (suppressTouchEndTimer !== null) {
+      clearTimeout(suppressTouchEndTimer)
+      suppressTouchEndTimer = null
+    }
+  }
+
+  function armTouchEndSuppression(): void {
+    suppressTouchEnd = true
+    if (suppressTouchEndTimer !== null) clearTimeout(suppressTouchEndTimer)
+    suppressTouchEndTimer = setTimeout(() => {
+      suppressTouchEnd = false
+      suppressTouchEndTimer = null
+    }, 150)
+  }
 
   const touches = new Map<number, Point>()
 
@@ -453,6 +473,8 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     clearPendingMove()
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
+    holdOpenedPointerId = null
+    clearTouchEndSuppression()
     releaseCapturedPointer()
     ctx.setGesture(null)
     ctx.setHover(null)
@@ -839,6 +861,10 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
 
   function handlePointerDown(event: PointerEvent): void {
     if (ctx.isDestroyed()) return
+    if (event.pointerType !== 'touch' || event.isPrimary) {
+      holdOpenedPointerId = null
+      clearTouchEndSuppression()
+    }
     flushPointerMove()
     refreshSurfaceRect()
     if (event.button === 1) middleButtonAt = performance.now()
@@ -872,18 +898,24 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (event.pointerType === 'touch' && canWrite) {
       if (holdTimer) clearTimeout(holdTimer)
       holdStart = screen
+      const holdPointerId = event.pointerId
       const heldDot = dotAt(event)
       holdTimer = setTimeout(() => {
         holdTimer = null
         ctx.setGesture(null)
         ctx.setDrafts({})
+        releaseCapturedPointer()
         const arrow = ctx.getEditedArrow()
         if (heldDot !== null && arrow) {
+          holdOpenedPointerId = holdPointerId
           ctx.openMenu(screen, arrow, heldDot)
           return
         }
         const hit = objectAt(point)
-        if (hit || inSelectionFrame(point)) ctx.openMenu(screen, hit)
+        if (hit || inSelectionFrame(point)) {
+          holdOpenedPointerId = holdPointerId
+          ctx.openMenu(screen, hit)
+        }
       }, 550)
     }
     const capture = () => {
@@ -1095,6 +1127,13 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
+    if (
+      holdOpenedPointerId !== null &&
+      event.pointerId === holdOpenedPointerId
+    ) {
+      holdOpenedPointerId = null
+      armTouchEndSuppression()
+    }
     if (!active || active.kind === 'height') return
     ctx.setGesture(null)
     capturedPointerId = null
@@ -1176,6 +1215,13 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
+    if (
+      holdOpenedPointerId !== null &&
+      event.pointerId === holdOpenedPointerId
+    ) {
+      holdOpenedPointerId = null
+      clearTouchEndSuppression()
+    }
     releaseCapturedPointer()
     ctx.setGesture(null)
     ctx.setHover(null)
@@ -1208,10 +1254,28 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     refreshSurfaceRect()
     if (blockContentAt(event)) return
     if (!ctx.getCanWrite()) return
+    if (holdTimer) {
+      clearTimeout(holdTimer)
+      holdTimer = null
+    }
+    if (holdOpenedPointerId !== null) {
+      event.preventDefault()
+      return
+    }
+    const touchHoldPointer =
+      touches.size > 0 ? (touches.keys().next().value ?? null) : null
+    const cancelTouchHoldGesture = () => {
+      if (touchHoldPointer === null) return
+      holdOpenedPointerId = touchHoldPointer
+      ctx.setGesture(null)
+      ctx.setDrafts({})
+      releaseCapturedPointer()
+    }
     const dot = dotAt(event)
     const editedArrow = ctx.getEditedArrow()
     if (dot !== null && editedArrow) {
       event.preventDefault()
+      cancelTouchHoldGesture()
       if (ctx.hasEditing()) ctx.commitEditing()
       ctx.openMenu(screenPoint(event), editedArrow, dot)
       return
@@ -1220,6 +1284,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const hit = objectAt(point)
     if (!hit && !inSelectionFrame(point)) return
     event.preventDefault()
+    cancelTouchHoldGesture()
     if (ctx.hasEditing()) ctx.commitEditing()
     ctx.openMenu(screenPoint(event), hit)
   }
@@ -1230,12 +1295,20 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       ).length
       if (onCanvas >= 2 && event.cancelable) event.preventDefault()
     }
+    const onTouchEnd = (event: TouchEvent) => {
+      if (holdOpenedPointerId !== null || suppressTouchEnd) {
+        clearTouchEndSuppression()
+        if (event.cancelable) event.preventDefault()
+      }
+    }
     node.addEventListener('touchstart', listener, { passive: false })
     node.addEventListener('touchmove', listener, { passive: false })
+    node.addEventListener('touchend', onTouchEnd, { passive: false })
     return {
       destroy: () => {
         node.removeEventListener('touchstart', listener)
         node.removeEventListener('touchmove', listener)
+        node.removeEventListener('touchend', onTouchEnd)
       },
     }
   }
@@ -1318,6 +1391,8 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     invalidateSurfaceRect()
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
+    holdOpenedPointerId = null
+    clearTouchEndSuppression()
     if (pointerTimer) clearTimeout(pointerTimer)
     pointerTimer = null
     ctx.getOnPointer()?.(null)

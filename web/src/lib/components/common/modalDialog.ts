@@ -1,4 +1,8 @@
 import { tick } from 'svelte'
+import {
+  createTouchReleaseGuard,
+  readActiveTouchPointerIds,
+} from '@/lib/utils/activeTouchPointers'
 
 function isOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
   const rect = dialog.getBoundingClientRect()
@@ -19,8 +23,18 @@ export function modalDialog(
   const listeners = new AbortController()
   const { signal } = listeners
 
-  node.setAttribute('closedby', 'any')
+  const openingTouchIds = readActiveTouchPointerIds()
+  const openedDuringTouch = openingTouchIds.size > 0
+  node.setAttribute('closedby', openedDuringTouch ? 'closerequest' : 'any')
   node.showModal()
+
+  const touchReleaseGuard = createTouchReleaseGuard(openingTouchIds, {
+    onAllReleased: () => {
+      if (node.isConnected) {
+        node.setAttribute('closedby', 'any')
+      }
+    },
+  })
 
   node.addEventListener(
     'cancel',
@@ -68,6 +82,7 @@ export function modalDialog(
       requestClose = next
     },
     destroy() {
+      touchReleaseGuard.clear(false)
       listeners.abort()
       const active = document.activeElement
       if (
