@@ -8,6 +8,7 @@ mod access;
 mod accounts;
 mod documents;
 pub mod plugins;
+pub mod repositories;
 #[cfg(test)]
 mod tests;
 pub mod themes;

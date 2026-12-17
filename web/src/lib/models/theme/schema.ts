@@ -123,19 +123,11 @@ export interface ThemeCatalog {
   themes: CatalogTheme[]
 }
 
-export interface ThemeIndex {
-  id: string
-  url: string
-  name: string
-  added_at: string
-  last_error: string | null
-}
-
 export interface ThemeInstallation {
   id: string
   name: string
   theme_name: string
-  index_id: string | null
+  repository_id: string | null
   theme_id: string
   summary: string
   version: string
@@ -185,7 +177,7 @@ export interface ThemeStoreTheme {
   installed: ThemeStoreInstalledRef[]
 }
 
-export interface ThemeStoreIndex {
+export interface ThemeStoreRepository {
   id: string
   url: string
   name: string
@@ -200,8 +192,8 @@ export interface AvailableThemeUpdate {
   theme_id: string
   current_version: string
   latest_version: string
-  index_id: string
-  index_name: string
+  repository_id: string
+  repository_name: string
   major_bump: boolean
   schema_changed: boolean
   schema_unsupported: boolean
@@ -209,7 +201,7 @@ export interface AvailableThemeUpdate {
 }
 
 export interface ThemeStoreResponse {
-  indexes: ThemeStoreIndex[]
+  repositories: ThemeStoreRepository[]
   updates: AvailableThemeUpdate[]
 }
 

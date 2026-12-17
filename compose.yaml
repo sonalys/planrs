@@ -7,7 +7,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-planrs}:${POSTGRES_PASSWORD:-planrs_dev}@postgres:5432/${POSTGRES_DB:-planrs}
       PLANRS_PLUGINS: ${PLANRS_PLUGINS:-off}
       PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}
-      PLANRS_PLUGIN_FILE_INDEXES: ${PLANRS_PLUGIN_FILE_INDEXES:-off}
+      PLANRS_FILE_REPOSITORIES: ${PLANRS_FILE_REPOSITORIES:-off}
     ports:
       - "${APP_PORT:-3000}:3000"
     volumes:

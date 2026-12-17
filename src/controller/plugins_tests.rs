@@ -5,14 +5,18 @@ use crate::{
         InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
         InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
         InMemoryUserRepository, plugins::InMemoryPluginRepository,
+        repositories::InMemoryStoreRepositoryStore,
     },
     ports::repository::{SessionRepository, User, UserRepository},
-    services::plugins::{
-        CallContext, Plugins,
-        tests::{
-            FIXTURE, FIXTURE_BACKGROUND, FakeTransport, INDEX_URL, SECRET, background_index_bytes,
-            index_bytes,
+    services::{
+        plugins::{
+            CallContext, Plugins,
+            tests::{
+                FIXTURE, FIXTURE_BACKGROUND, FakeTransport, INDEX_URL, SECRET,
+                background_index_bytes, index_bytes,
+            },
         },
+        repositories::Repositories,
     },
 };
 use axum::{
@@ -53,13 +57,18 @@ impl Workspace {
         let index = index_bytes(&sha256_hex(FIXTURE));
         transport.put(INDEX_URL, index);
         transport.put("https://plugins.test/fixture.wasm", FIXTURE);
+        let repositories = Arc::new(Repositories::new(
+            Arc::new(InMemoryStoreRepositoryStore::new()),
+            transport.clone(),
+            false,
+        ));
         let plugins = plugins_on.then(|| {
             Arc::new(
                 Plugins::new(
                     Arc::new(InMemoryPluginRepository::new()),
+                    repositories.clone(),
                     transport.clone(),
                     Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
-                    false,
                 )
                 .unwrap()
                 .publishing_catalog(false),
@@ -83,6 +92,7 @@ impl Workspace {
             oidc: None,
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
+            repositories: Some(repositories),
             plugins,
             themes: None,
             pool_demand: None,
@@ -120,7 +130,8 @@ impl Workspace {
         body: Option<Value>,
     ) -> Answer {
         let (path, query_str) = uri.split_once('?').unwrap_or((uri, ""));
-        let body_json = body.unwrap_or_else(|| json!({})).to_string();
+        let body_val = body.unwrap_or_else(|| json!({}));
+        let body_json = body_val.to_string();
         let (gql_query, variables, field, ok_status, is_catalog) = match (method, path) {
             (Method::GET, "/api/plugins/catalog") => (
                 "query { pluginCatalog { pluginsJson } }".to_string(),
@@ -144,18 +155,17 @@ impl Workspace {
                 StatusCode::CREATED,
                 false,
             ),
-            (Method::GET, "/api/admin/plugins/indexes") => (
-                "query { adminPluginIndexes }".to_string(),
+            (Method::GET, "/api/admin/repositories") => (
+                "query { adminRepositories }".to_string(),
                 json!({}),
-                "adminPluginIndexes",
+                "adminRepositories",
                 StatusCode::OK,
                 false,
             ),
-            (Method::POST, "/api/admin/plugins/indexes") => (
-                "mutation($inputJson: String!) { addPluginIndex(inputJson: $inputJson) }"
-                    .to_string(),
-                json!({ "inputJson": body_json }),
-                "addPluginIndex",
+            (Method::POST, "/api/admin/repositories") => (
+                "mutation($url: String!) { addRepository(url: $url) }".to_string(),
+                json!({ "url": body_val["url"].as_str().unwrap_or("") }),
+                "addRepository",
                 StatusCode::CREATED,
                 false,
             ),
@@ -174,12 +184,12 @@ impl Workspace {
                 StatusCode::OK,
                 false,
             ),
-            (Method::DELETE, p) if p.starts_with("/api/admin/plugins/indexes/") => {
-                let id = p.trim_start_matches("/api/admin/plugins/indexes/");
+            (Method::DELETE, p) if p.starts_with("/api/admin/repositories/") => {
+                let id = p.trim_start_matches("/api/admin/repositories/");
                 (
-                    "mutation($id: String!) { removePluginIndex(id: $id) }".to_string(),
+                    "mutation($id: String!) { removeRepository(id: $id) }".to_string(),
                     json!({ "id": id }),
-                    "removePluginIndex",
+                    "removeRepository",
                     StatusCode::NO_CONTENT,
                     false,
                 )
@@ -386,16 +396,16 @@ impl Workspace {
             .await
     }
     async fn install(&self, extra: Value) -> Answer {
-        let index = self
+        let repo = self
             .admin(
                 Method::POST,
-                "/api/admin/plugins/indexes",
+                "/api/admin/repositories",
                 Some(json!({ "url": INDEX_URL })),
             )
             .await;
-        assert_eq!(index.status, StatusCode::CREATED, "{}", index.text);
+        assert_eq!(repo.status, StatusCode::CREATED, "{}", repo.text);
         let mut request = json!({
-            "index_id": index.json()["id"],
+            "repository_id": repo.json()["id"],
             "plugin_id": "planrs-test.fixture",
             "version": "0.1.0",
             "name": "Fixture",
@@ -418,7 +428,6 @@ async fn plugin_endpoints_are_missing_and_the_catalog_empty_when_plugins_are_off
     for (method, uri) in [
         (Method::GET, "/api/admin/plugins".to_owned()),
         (Method::POST, "/api/admin/plugins".to_owned()),
-        (Method::GET, "/api/admin/plugins/indexes".to_owned()),
         (Method::GET, "/api/admin/plugins/store".to_owned()),
         (Method::PATCH, format!("/api/admin/plugins/{id}")),
         (Method::GET, format!("/api/admin/plugins/{id}/logs")),
@@ -431,6 +440,11 @@ async fn plugin_endpoints_are_missing_and_the_catalog_empty_when_plugins_are_off
             assert_eq!(answer.text, "", "{method} {uri}: an empty body");
         }
     }
+    let repos = workspace
+        .admin(Method::GET, "/api/admin/repositories", None)
+        .await;
+    assert_eq!(repos.status, StatusCode::OK);
+    assert_eq!(repos.json(), json!([]));
     let catalog = workspace
         .send(
             Method::GET,
@@ -454,8 +468,8 @@ async fn only_administrators_manage_plugins_and_read_their_logs() {
     for (method, uri) in [
         (Method::GET, "/api/admin/plugins".to_owned()),
         (Method::POST, "/api/admin/plugins".to_owned()),
-        (Method::GET, "/api/admin/plugins/indexes".to_owned()),
-        (Method::POST, "/api/admin/plugins/indexes".to_owned()),
+        (Method::GET, "/api/admin/repositories".to_owned()),
+        (Method::POST, "/api/admin/repositories".to_owned()),
         (Method::GET, "/api/admin/plugins/store".to_owned()),
         (Method::POST, "/api/admin/plugins/inspect".to_owned()),
         (Method::PATCH, format!("/api/admin/plugins/{id}")),
@@ -495,27 +509,27 @@ async fn only_administrators_manage_plugins_and_read_their_logs() {
 #[tokio::test]
 async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
     let workspace = Workspace::new(true).await;
-    let index = workspace
+    let repo = workspace
         .admin(
             Method::POST,
-            "/api/admin/plugins/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": INDEX_URL })),
         )
         .await;
-    assert_eq!(index.status, StatusCode::CREATED);
-    let index_id = index.json()["id"].clone();
-    let indexes = workspace
-        .admin(Method::GET, "/api/admin/plugins/indexes", None)
+    assert_eq!(repo.status, StatusCode::CREATED);
+    let repository_id = repo.json()["id"].clone();
+    let repos = workspace
+        .admin(Method::GET, "/api/admin/repositories", None)
         .await
         .json();
-    assert_eq!(indexes.as_array().unwrap().len(), 1);
-    assert_eq!(indexes[0]["name"], "Test plugins");
+    assert_eq!(repos.as_array().unwrap().len(), 1);
+    assert_eq!(repos[0]["name"], "Test plugins");
 
     let store = workspace
         .admin(Method::GET, "/api/admin/plugins/store", None)
         .await
         .json();
-    let plugin = &store["indexes"][0]["plugins"][0];
+    let plugin = &store["repositories"][0]["plugins"][0];
     assert_eq!(plugin["id"], "planrs-test.fixture");
     assert_eq!(plugin["installed"], json!([]));
 
@@ -524,7 +538,7 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
             Method::POST,
             "/api/admin/plugins/inspect",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "plugin_id": "planrs-test.fixture",
                 "version": "0.1.0",
             })),
@@ -540,7 +554,7 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
             Method::POST,
             "/api/admin/plugins",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "plugin_id": "planrs-test.fixture",
                 "version": "0.1.0",
                 "name": "Office Fixture",
@@ -575,7 +589,7 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
         .await
         .json();
     assert_eq!(
-        store["indexes"][0]["plugins"][0]["installed"],
+        store["repositories"][0]["plugins"][0]["installed"],
         json!([{ "id": id_str, "name": "Office Fixture" }])
     );
 
@@ -653,15 +667,15 @@ async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
             .all(|problem| problem["message"].is_string())
     );
 
-    let index = workspace
+    let repo = workspace
         .admin(
             Method::POST,
-            "/api/admin/plugins/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": "not-a-url" })),
         )
         .await;
-    assert_eq!(index.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(index.json()["problems"][0]["field"], "url");
+    assert_eq!(repo.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(repo.json()["problems"][0]["field"], "url");
 
     let malformed = workspace
         .admin(
@@ -816,12 +830,17 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
     let v2_sig = sign_artifact(&v2_bytes, DEV_SIGNING_KEY).unwrap();
     transport.put("https://plugins.test/fixture-2.0.0.wasm", v2_bytes.clone());
 
+    let repositories = Arc::new(Repositories::new(
+        Arc::new(InMemoryStoreRepositoryStore::new()),
+        transport.clone(),
+        false,
+    ));
     let plugins = Arc::new(
         Plugins::new(
             Arc::new(InMemoryPluginRepository::new()),
+            repositories.clone(),
             transport.clone(),
             Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
-            false,
         )
         .unwrap()
         .publishing_catalog(false),
@@ -841,6 +860,7 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
         oidc: None,
         blob_store: super::tests::test_blob_store(),
         link_previews: None,
+        repositories: Some(repositories),
         plugins: Some(plugins),
         themes: None,
         pool_demand: None,
@@ -865,7 +885,7 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
 
     let installed = workspace.install(json!({})).await.json();
     let id = installed["id"].as_str().unwrap().to_owned();
-    let index_id = installed["index_id"].as_str().unwrap().to_owned();
+    let repository_id = installed["repository_id"].as_str().unwrap().to_owned();
     assert_eq!(installed["public_key"], EXAMPLE_KEY);
     let mut updated_index: planrs_plugins::Index =
         serde_json::from_slice(&index_bytes(&sha256_hex(FIXTURE))).unwrap();
@@ -890,7 +910,7 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
         .admin(
             Method::POST,
             &format!("/api/admin/plugins/{id}/inspect-update"),
-            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+            Some(json!({ "repository_id": repository_id, "version": "2.0.0" })),
         )
         .await;
     assert_eq!(inspected.status, StatusCode::OK, "{}", inspected.text);
@@ -900,7 +920,7 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
         .admin(
             Method::POST,
             &format!("/api/admin/plugins/{id}/upgrade"),
-            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+            Some(json!({ "repository_id": repository_id, "version": "2.0.0" })),
         )
         .await;
     assert_eq!(unacked.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -914,7 +934,7 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
             Method::POST,
             &format!("/api/admin/plugins/{id}/upgrade"),
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "version": "2.0.0",
                 "acknowledge_breaking": true
             })),
@@ -931,12 +951,17 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         "https://plugins.test/fixture-background.wasm",
         FIXTURE_BACKGROUND,
     );
+    let repositories = Arc::new(Repositories::new(
+        Arc::new(InMemoryStoreRepositoryStore::new()),
+        transport.clone(),
+        false,
+    ));
     let plugins = Arc::new(
         Plugins::new(
             Arc::new(InMemoryPluginRepository::new()),
+            repositories.clone(),
             transport,
             Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
-            false,
         )
         .unwrap()
         .publishing_catalog(false),
@@ -956,6 +981,7 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         oidc: None,
         blob_store: super::tests::test_blob_store(),
         link_previews: None,
+        repositories: Some(repositories),
         plugins: Some(plugins),
         themes: None,
         pool_demand: None,
@@ -993,22 +1019,22 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         bodies: Mutex::new(Vec::new()),
     };
 
-    let idx = workspace
+    let repo = workspace
         .admin(
             Method::POST,
-            "/api/admin/plugins/indexes",
+            "/api/admin/repositories",
             Some(json!({ "url": INDEX_URL })),
         )
         .await
         .json();
-    let index_id = idx["id"].as_str().unwrap();
+    let repository_id = repo["id"].as_str().unwrap();
 
     let inspect = workspace
         .admin(
             Method::POST,
             "/api/admin/plugins/inspect",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "plugin_id": "planrs-test.fixture-background",
                 "version": "0.1.0"
             })),
@@ -1029,7 +1055,7 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
             Method::POST,
             "/api/admin/plugins",
             Some(json!({
-                "index_id": index_id,
+                "repository_id": repository_id,
                 "plugin_id": "planrs-test.fixture-background",
                 "version": "0.1.0",
                 "name": "Background Monitor",

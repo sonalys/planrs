@@ -8,7 +8,7 @@
   export type ThemeInstallTarget =
     | {
         kind: "install";
-        indexId: string;
+        repositoryId: string;
         theme: ThemeStoreTheme;
         version: string;
       }
@@ -78,8 +78,8 @@
 
   const targetKey = $derived(
     target.kind === "install"
-      ? `install:${target.indexId}:${target.theme.id}:${target.version}`
-      : `update:${target.installation.id}:${target.update.index_id}:${target.update.latest_version}`,
+      ? `install:${target.repositoryId}:${target.theme.id}:${target.version}`
+      : `update:${target.installation.id}:${target.update.repository_id}:${target.update.latest_version}`,
   );
 
   const installing = $derived(target.kind === "install");
@@ -112,7 +112,7 @@
     try {
       if (target.kind === "install") {
         const res = await inspectThemeVersion({
-          index_id: target.indexId,
+          repository_id: target.repositoryId,
           theme_id: target.theme.id,
           version: target.version,
           expected_public_key: expectedPublicKey.trim() || undefined,
@@ -124,7 +124,7 @@
         }
       } else {
         const res = await inspectThemeUpdate(target.installation.id, {
-          index_id: target.update.index_id,
+          repository_id: target.update.repository_id,
           version: target.update.latest_version,
         });
         if (gen !== inspectGeneration) return;
@@ -190,7 +190,7 @@
       }
       submitting = true;
       const outcome = await installTheme({
-        index_id: target.indexId,
+        repository_id: target.repositoryId,
         theme_id: target.theme.id,
         version: target.version,
         expected_public_key: expectedPublicKey.trim() || undefined,
@@ -212,7 +212,7 @@
       }
       submitting = true;
       const outcome = await upgradeThemeInstallation(target.installation.id, {
-        index_id: target.update.index_id,
+        repository_id: target.update.repository_id,
         version: target.update.latest_version,
         acknowledge_breaking: acknowledgeBreaking,
       });
@@ -261,7 +261,7 @@
               v{target.version} · {target.theme.publisher || target.theme.id}
             {:else}
               v{target.update.current_version} → v{target.update.latest_version}
-              · {target.update.index_name}
+              · {target.update.repository_name}
             {/if}
           </p>
         </div>

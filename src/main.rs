@@ -12,6 +12,7 @@ use planrs::{
     ports::{
         link_preview::LinkPreviewFetcher,
         plugins::{KEPT_LOG_LINES, PluginRepository},
+        repositories::StoreRepositoryStore,
         repository::{
             AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
             OnboardingRepository, SessionRepository, UserRepository,
@@ -22,6 +23,7 @@ use planrs::{
         oidc::{OidcConfig, OidcProvider},
         onboarding::Onboarding,
         plugins::Plugins,
+        repositories::Repositories,
         themes::Themes,
     },
 };
@@ -75,10 +77,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         };
     let plugins_on = plugins_enabled(env::var("PLANRS_PLUGINS").ok().as_deref())?;
-    let plugin_file_indexes =
-        plugin_file_indexes_enabled(env::var("PLANRS_PLUGIN_FILE_INDEXES").ok().as_deref())?;
-    let theme_file_indexes =
-        theme_file_indexes_enabled(env::var("PLANRS_THEME_FILE_INDEXES").ok().as_deref())?;
+    let file_repositories =
+        file_repositories_enabled(env::var("PLANRS_FILE_REPOSITORIES").ok().as_deref())?;
     let secret_key = secret_key(env::var("PLANRS_SECRET_KEY").ok().as_deref())?;
     let blob_store = Arc::new(FilesystemBlobStore::new(blob_dir(
         env::var_os("PLANRS_BLOB_DIR").as_deref(),
@@ -147,6 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let invitation_repository: Arc<dyn InvitationRepository> = postgres.clone();
     let document_batch_writer: Arc<dyn DocumentBatchWriter> = postgres.clone();
     let plugin_repository: Arc<dyn PluginRepository> = postgres.clone();
+    let store_repository_store: Arc<dyn StoreRepositoryStore> = postgres.clone();
     let theme_repository: Arc<dyn ThemeRepository> = postgres.clone();
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
@@ -274,17 +275,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(error.into());
         }
     }
+    let repositories = Arc::new(Repositories::new(
+        store_repository_store,
+        Arc::new(GuardedTransport::new()?),
+        file_repositories,
+    ));
+    info!(file_repositories, "Repositories are enabled");
+
     let plugins = if plugins_on {
         info!(
-            file_indexes = plugin_file_indexes,
+            file_repositories,
             secret_key = secret_key.is_some(),
             "Plugins are enabled"
         );
         let plugins = Arc::new(Plugins::new(
             plugin_repository,
+            repositories.clone(),
             Arc::new(GuardedTransport::new()?),
             secret_key,
-            plugin_file_indexes,
         )?);
         let loaded = plugins.load_all().await;
         info!(
@@ -304,12 +312,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
-    let themes = Arc::new(Themes::new(
-        theme_repository,
-        Arc::new(GuardedTransport::new()?),
-        theme_file_indexes,
-    ));
-    info!(file_indexes = theme_file_indexes, "Themes are enabled");
+    let themes = Arc::new(Themes::new(theme_repository, repositories.clone()));
+    info!("Themes are enabled");
 
     info!(
         tick_secs = automation_tick.as_secs(),
@@ -327,6 +331,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             oidc,
             blob_store,
             link_previews,
+            repositories: Some(repositories),
             plugins,
             themes: Some(themes),
             pool_demand: Some(pool_demand),
@@ -415,11 +420,8 @@ fn switch_setting(name: &str, value: Option<&str>, default: bool) -> Result<bool
 fn plugins_enabled(value: Option<&str>) -> Result<bool, String> {
     switch_setting("PLANRS_PLUGINS", value, false)
 }
-fn plugin_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
-    switch_setting("PLANRS_PLUGIN_FILE_INDEXES", value, false)
-}
-fn theme_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
-    switch_setting("PLANRS_THEME_FILE_INDEXES", value, false)
+fn file_repositories_enabled(value: Option<&str>) -> Result<bool, String> {
+    switch_setting("PLANRS_FILE_REPOSITORIES", value, false)
 }
 fn secret_key(value: Option<&str>) -> Result<Option<SecretKey>, String> {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
@@ -534,12 +536,8 @@ mod tests {
         }
     }
     #[test]
-    fn plugins_and_file_indexes_are_off_unless_turned_on() {
-        for parse in [
-            plugins_enabled,
-            plugin_file_indexes_enabled,
-            theme_file_indexes_enabled,
-        ] {
+    fn plugins_and_file_repositories_are_off_unless_turned_on() {
+        for parse in [plugins_enabled, file_repositories_enabled] {
             assert_eq!(parse(None), Ok(false));
             assert_eq!(parse(Some("  ")), Ok(false));
             assert_eq!(parse(Some("off")), Ok(false));
@@ -554,14 +552,9 @@ mod tests {
                 .contains("PLANRS_PLUGINS")
         );
         assert!(
-            plugin_file_indexes_enabled(Some("yes"))
+            file_repositories_enabled(Some("yes"))
                 .unwrap_err()
-                .contains("PLANRS_PLUGIN_FILE_INDEXES")
-        );
-        assert!(
-            theme_file_indexes_enabled(Some("yes"))
-                .unwrap_err()
-                .contains("PLANRS_THEME_FILE_INDEXES")
+                .contains("PLANRS_FILE_REPOSITORIES")
         );
     }
     #[test]

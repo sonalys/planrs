@@ -30,13 +30,12 @@
     themeState,
   } from "@/lib/app/core/theme.svelte";
   import {
-    addThemeIndex,
     importThemeManifest,
     loadThemeStore,
-    removeThemeIndex,
     themesAdminState,
     updateThemeInstallation,
   } from "@/lib/app/themes/themes.svelte";
+  import { repositoriesState } from "@/lib/app/repositories/repositories.svelte";
   import { resolveDefaultPreview } from "@/lib/models/theme/builtins";
   import {
     type AvailableThemeUpdate,
@@ -59,6 +58,7 @@
       route: AppearanceRoute,
       options?: { replace?: boolean },
     ) => void;
+    onManageRepositories?: () => void;
   }
 
   let {
@@ -66,6 +66,7 @@
     online = true,
     appearanceRoute,
     onSelectAppearanceRoute,
+    onManageRepositories,
   }: Props = $props();
 
   const uid = $props.id();
@@ -101,8 +102,6 @@
   }
   let storeQuery = $state("");
   let schemeFilter = $state<"all" | ThemeSchemes>("all");
-  let indexUrl = $state("");
-  let indexError = $state("");
   let importError = $state("");
   let adminImportInput = $state<HTMLInputElement | null>(null);
   let chosenVersion = $state<Record<string, string>>({});
@@ -142,17 +141,17 @@
 
   const installTarget = $derived.by<ThemeInstallTarget | null>(() => {
     if (installRoute && themesAdminState.store) {
-      const idx = themesAdminState.store.find(
-        (entry) => entry.id === installRoute.indexId,
+      const repo = themesAdminState.store.find(
+        (entry) => entry.id === installRoute.repositoryId,
       );
-      const theme = idx?.themes.find((t) => t.id === installRoute.themeId);
+      const theme = repo?.themes.find((t) => t.id === installRoute.themeId);
       const hasVer = theme?.versions.some(
         (v) => v.version === installRoute.version,
       );
-      if (idx && theme && hasVer) {
+      if (repo && theme && hasVer) {
         return {
           kind: "install",
-          indexId: idx.id,
+          repositoryId: repo.id,
           theme,
           version: installRoute.version,
         };
@@ -235,18 +234,15 @@
       { value: "customize", label: "Customize", id: `${uid}-sub-customize` },
     ];
     if (isAdmin) {
-      items.push(
-        {
-          value: "store",
-          label: "Store",
-          count:
-            themesAdminState.updates.length > 0
-              ? themesAdminState.updates.length
-              : undefined,
-          id: `${uid}-sub-store`,
-        },
-        { value: "sources", label: "Sources", id: `${uid}-sub-sources` },
-      );
+      items.push({
+        value: "store",
+        label: "Store",
+        count:
+          themesAdminState.updates.length > 0
+            ? themesAdminState.updates.length
+            : undefined,
+        id: `${uid}-sub-store`,
+      });
     }
     return items;
   });
@@ -288,11 +284,11 @@
     isAdmin ? themesAdminState.installations.filter((i) => !i.enabled) : [],
   );
 
-  const filteredStoreIndexes = $derived.by(() => {
+  const filteredStoreRepositories = $derived.by(() => {
     const q = storeQuery.trim().toLowerCase();
-    return (themesAdminState.store ?? []).map((idx) => ({
-      ...idx,
-      themes: idx.themes.filter((theme) => {
+    return (themesAdminState.store ?? []).map((repo) => ({
+      ...repo,
+      themes: repo.themes.filter((theme) => {
         if (schemeFilter !== "all" && theme.schemes !== schemeFilter) {
           return false;
         }
@@ -306,21 +302,6 @@
       }),
     }));
   });
-
-  async function handleAddIndex(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    if (!indexUrl.trim()) {
-      indexError = "Enter a theme store index URL.";
-      return;
-    }
-    indexError = "";
-    const err = await addThemeIndex(indexUrl);
-    if (err) {
-      indexError = err;
-    } else {
-      indexUrl = "";
-    }
-  }
 
   async function handleAdminImportFile(event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
@@ -377,16 +358,29 @@
         ariaLabel="Appearance sections"
         onchange={(next) => navigate({ tab: next })}
       />
-      {#if isAdmin && activeTab === "store" && themesAdminState.indexes.length > 0}
-        <button
-          type="button"
-          class="secondary small button-with-icon"
-          disabled={!online || themesAdminState.storeLoading}
-          onclick={() => void loadThemeStore()}
-        >
-          <Icon name="refresh" size={13} />
-          {themesAdminState.storeLoading ? "Refreshing…" : "Refresh"}
-        </button>
+      {#if isAdmin && activeTab === "store"}
+        <div class="appearance-actions">
+          {#if onManageRepositories}
+            <button
+              type="button"
+              class="secondary small"
+              onclick={onManageRepositories}
+            >
+              Manage repositories
+            </button>
+          {/if}
+          {#if repositoriesState.items.length > 0}
+            <button
+              type="button"
+              class="secondary small button-with-icon"
+              disabled={!online || themesAdminState.storeLoading}
+              onclick={() => void loadThemeStore()}
+            >
+              <Icon name="refresh" size={13} />
+              {themesAdminState.storeLoading ? "Refreshing…" : "Refresh"}
+            </button>
+          {/if}
+        </div>
       {/if}
     </div>
 
@@ -830,22 +824,24 @@
           </section>
         {/if}
 
-        {#if themesAdminState.indexes.length === 0}
+        {#if repositoriesState.items.length === 0}
           <section class="card settings-card">
-            <h3>No theme store sources configured</h3>
+            <h3>No repositories configured</h3>
             <p class="muted small">
-              Add a signed theme store URL under Sources to browse and install
+              Add a repository URL in Settings to browse and install signed
               themes with automatic update checks.
             </p>
-            <div class="appearance-actions">
-              <button
-                type="button"
-                class="primary small"
-                onclick={() => navigate({ tab: "sources" })}
-              >
-                Add a store source
-              </button>
-            </div>
+            {#if onManageRepositories}
+              <div class="appearance-actions">
+                <button
+                  type="button"
+                  class="primary small"
+                  onclick={onManageRepositories}
+                >
+                  Manage repositories
+                </button>
+              </div>
+            {/if}
           </section>
         {:else}
           <section class="card settings-card">
@@ -873,24 +869,24 @@
             {#if themesAdminState.storeLoading && !themesAdminState.store}
               <p class="muted small">Loading theme store…</p>
             {:else}
-              {#each filteredStoreIndexes as idx (idx.id)}
+              {#each filteredStoreRepositories as repo (repo.id)}
                 <div class="theme-store-source">
                   <div class="theme-store-source-head">
-                    <h4>{idx.name}</h4>
-                    {#if idx.error}
+                    <h4>{repo.name}</h4>
+                    {#if repo.error}
                       <Chip tone="bad" size="sm">Unavailable</Chip>
                     {/if}
                   </div>
-                  {#if idx.error}
-                    <p class="error small">{idx.error}</p>
-                  {:else if idx.themes.length === 0}
+                  {#if repo.error}
+                    <p class="error small">{repo.error}</p>
+                  {:else if repo.themes.length === 0}
                     <p class="muted small">
-                      No matching themes in this source.
+                      No matching themes in this repository.
                     </p>
                   {:else}
                     <div class="theme-gallery-grid">
-                      {#each idx.themes as theme (theme.id)}
-                        {@const verKey = `${idx.id}/${theme.id}`}
+                      {#each repo.themes as theme (theme.id)}
+                        {@const verKey = `${repo.id}/${theme.id}`}
                         {@const selectedVer =
                           chosenVersion[verKey] ??
                           theme.versions[0]?.version ??
@@ -947,7 +943,7 @@
                                   navigate({
                                     tab: "store",
                                     install: {
-                                      indexId: idx.id,
+                                      repositoryId: repo.id,
                                       themeId: theme.id,
                                       version: selectedVer,
                                     },
@@ -966,74 +962,6 @@
             {/if}
           </section>
         {/if}
-      </div>
-    {:else if activeTab === "sources" && isAdmin}
-      <div
-        class="appearance-stack"
-        role="tabpanel"
-        aria-labelledby={`${uid}-sub-sources`}
-      >
-        <section class="card settings-card">
-          <h3>Add theme store source</h3>
-          <p class="muted small">
-            Enter the URL of a format-v1 theme index JSON. Developer ed25519
-            signatures are verified on every inspect and install.
-          </p>
-          <form
-            class="theme-source-form"
-            onsubmit={(e) => void handleAddIndex(e)}
-          >
-            <input
-              type="text"
-              inputmode="url"
-              placeholder="https://example.org/themes/index.json"
-              aria-label="Theme store source URL"
-              bind:value={indexUrl}
-              disabled={!online || themesAdminState.busy === "index"}
-              required
-            />
-            <button
-              type="submit"
-              class="primary small"
-              disabled={!online || themesAdminState.busy === "index"}
-            >
-              {themesAdminState.busy === "index" ? "Adding…" : "Add source"}
-            </button>
-          </form>
-          {#if indexError}
-            <p class="error small" role="alert">{indexError}</p>
-          {/if}
-        </section>
-
-        <section class="card settings-card">
-          <h3>Configured sources</h3>
-          {#if themesAdminState.indexes.length === 0}
-            <p class="muted small">No theme store sources added yet.</p>
-          {:else}
-            <div class="theme-disabled-list">
-              {#each themesAdminState.indexes as source (source.id)}
-                <div class="theme-disabled-row">
-                  <div>
-                    <div class="small"><strong>{source.name}</strong></div>
-                    <div class="muted small mono">{source.url}</div>
-                    {#if source.last_error}
-                      <div class="error small">{source.last_error}</div>
-                    {/if}
-                  </div>
-                  <button
-                    type="button"
-                    class="secondary small danger-text"
-                    aria-label={`Remove ${source.name}`}
-                    disabled={!online}
-                    onclick={() => removeThemeIndex(source)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </section>
       </div>
     {/if}
   </div>

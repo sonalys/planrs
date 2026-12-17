@@ -10,16 +10,10 @@ use super::{PostgresRepository, column, commit_transaction};
 use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     themes::{
-        NewThemeInstallation, ThemeIndexRecord, ThemeInstallation, ThemeInstallationPatch,
-        ThemeRepository, ThemeSelection, UpgradeThemeInstallation, UserAppearanceRecord,
+        NewThemeInstallation, ThemeInstallation, ThemeInstallationPatch, ThemeRepository,
+        ThemeSelection, UpgradeThemeInstallation, UserAppearanceRecord,
     },
 };
-
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
-}
 
 fn json_column<T: serde::de::DeserializeOwned>(row: &PgRow, name: &str) -> RepositoryResult<T> {
     let Json(value) = column::<Json<Value>>(row, name)?;
@@ -33,22 +27,11 @@ fn to_json<T: serde::Serialize>(value: &T) -> RepositoryResult<Json<Value>> {
         .map_err(RepositoryError::corrupt("Failed to encode a theme record"))
 }
 
-fn index_from_row(row: &PgRow) -> RepositoryResult<ThemeIndexRecord> {
-    Ok(ThemeIndexRecord {
-        id: column(row, "id")?,
-        url: column(row, "url")?,
-        name: column(row, "name")?,
-        added_by: column(row, "added_by")?,
-        added_at: column(row, "added_at")?,
-        last_error: column(row, "last_error")?,
-    })
-}
-
 fn installation_from_row(row: &PgRow) -> RepositoryResult<ThemeInstallation> {
     Ok(ThemeInstallation {
         id: column(row, "id")?,
         name: column(row, "name")?,
-        index_id: column(row, "index_id")?,
+        repository_id: column(row, "repository_id")?,
         theme_id: column(row, "theme_id")?,
         version: column(row, "version")?,
         artifact_sha256: column(row, "artifact_sha256")?,
@@ -92,91 +75,6 @@ const WORKSPACE_DEFAULT_LOCK_KEY: &str = "theme_installations_workspace_default"
 #[async_trait]
 impl ThemeRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn list_indexes(&self) -> RepositoryResult<Vec<ThemeIndexRecord>> {
-        let rows = sqlx::query(
-            "SELECT id, url, name, added_by, added_at, last_error \
-             FROM theme_indexes ORDER BY added_at ASC, id ASC",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to list theme indexes"))?;
-        rows.iter().map(index_from_row).collect()
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<ThemeIndexRecord>> {
-        let row = sqlx::query(
-            "SELECT id, url, name, added_by, added_at, last_error \
-             FROM theme_indexes WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to read a theme index"))?;
-        row.as_ref().map(index_from_row).transpose()
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn add_index(
-        &self,
-        id: Uuid,
-        url: &str,
-        name: &str,
-        added_by: Option<Uuid>,
-    ) -> RepositoryResult<ThemeIndexRecord> {
-        let row = sqlx::query(
-            "INSERT INTO theme_indexes (id, url, name, added_by) \
-             VALUES ($1, $2, $3, $4) \
-             RETURNING id, url, name, added_by, added_at, last_error",
-        )
-        .bind(id)
-        .bind(url)
-        .bind(name)
-        .bind(added_by)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| {
-            if is_unique_violation(&error) {
-                RepositoryError::ThemeIndexTaken
-            } else {
-                RepositoryError::storage("Failed to add a theme index")(error)
-            }
-        })?;
-        index_from_row(&row)
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn set_index_status(
-        &self,
-        id: Uuid,
-        name: Option<&str>,
-        last_error: Option<&str>,
-    ) -> RepositoryResult<()> {
-        sqlx::query(
-            "UPDATE theme_indexes \
-             SET name = COALESCE($2, name), last_error = $3 \
-             WHERE id = $1",
-        )
-        .bind(id)
-        .bind(name)
-        .bind(last_error)
-        .execute(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to update a theme index"))?;
-        Ok(())
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool> {
-        let result = sqlx::query("DELETE FROM theme_indexes WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(RepositoryError::storage("Failed to delete a theme index"))?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_artifact(&self, sha256: &str) -> RepositoryResult<Option<Vec<u8>>> {
         let row = sqlx::query("SELECT bytes FROM theme_artifacts WHERE sha256 = $1")
             .bind(sha256)
@@ -207,7 +105,7 @@ impl ThemeRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_installations(&self) -> RepositoryResult<Vec<ThemeInstallation>> {
         let rows = sqlx::query(
-            "SELECT id, name, index_id, theme_id, version, artifact_sha256, \
+            "SELECT id, name, repository_id, theme_id, version, artifact_sha256, \
                     public_key, manifest, enabled, is_workspace_default, revision, \
                     created_by, created_at, updated_at \
              FROM theme_installations ORDER BY created_at ASC, id ASC",
@@ -223,7 +121,7 @@ impl ThemeRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_installation(&self, id: Uuid) -> RepositoryResult<Option<ThemeInstallation>> {
         let row = sqlx::query(
-            "SELECT id, name, index_id, theme_id, version, artifact_sha256, \
+            "SELECT id, name, repository_id, theme_id, version, artifact_sha256, \
                     public_key, manifest, enabled, is_workspace_default, revision, \
                     created_by, created_at, updated_at \
              FROM theme_installations WHERE id = $1",
@@ -280,16 +178,16 @@ impl ThemeRepository for PostgresRepository {
         }
         let row = sqlx::query(
             "INSERT INTO theme_installations \
-             (id, name, index_id, theme_id, version, artifact_sha256, public_key, \
+             (id, name, repository_id, theme_id, version, artifact_sha256, public_key, \
               manifest, enabled, is_workspace_default, created_by) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-             RETURNING id, name, index_id, theme_id, version, artifact_sha256, \
+             RETURNING id, name, repository_id, theme_id, version, artifact_sha256, \
                        public_key, manifest, enabled, is_workspace_default, revision, \
                        created_by, created_at, updated_at",
         )
         .bind(new.id)
         .bind(&new.name)
-        .bind(new.index_id)
+        .bind(new.repository_id)
         .bind(&new.theme_id)
         .bind(&new.version)
         .bind(&new.artifact_sha256)
@@ -328,7 +226,7 @@ impl ThemeRepository for PostgresRepository {
                 ))?;
         }
         let Some(existing_row) = sqlx::query(
-            "SELECT id, name, index_id, theme_id, version, artifact_sha256, \
+            "SELECT id, name, repository_id, theme_id, version, artifact_sha256, \
                     public_key, manifest, enabled, is_workspace_default, revision, \
                     created_by, created_at, updated_at \
              FROM theme_installations WHERE id = $1 FOR UPDATE",
@@ -369,7 +267,7 @@ impl ThemeRepository for PostgresRepository {
              SET name = $2, enabled = $3, is_workspace_default = $4, \
                  revision = revision + 1, updated_at = NOW() \
              WHERE id = $1 \
-             RETURNING id, name, index_id, theme_id, version, artifact_sha256, \
+             RETURNING id, name, repository_id, theme_id, version, artifact_sha256, \
                        public_key, manifest, enabled, is_workspace_default, revision, \
                        created_by, created_at, updated_at",
         )
@@ -414,15 +312,15 @@ impl ThemeRepository for PostgresRepository {
         .map_err(RepositoryError::storage("Failed to store a theme artifact"))?;
         let row = sqlx::query(
             "UPDATE theme_installations \
-             SET index_id = COALESCE($2, index_id), version = $3, artifact_sha256 = $4, \
+             SET repository_id = COALESCE($2, repository_id), version = $3, artifact_sha256 = $4, \
                  manifest = $5, revision = revision + 1, updated_at = NOW() \
              WHERE id = $1 \
-             RETURNING id, name, index_id, theme_id, version, artifact_sha256, \
+             RETURNING id, name, repository_id, theme_id, version, artifact_sha256, \
                        public_key, manifest, enabled, is_workspace_default, revision, \
                        created_by, created_at, updated_at",
         )
         .bind(upgrade.id)
-        .bind(upgrade.index_id)
+        .bind(upgrade.repository_id)
         .bind(&upgrade.version)
         .bind(&upgrade.artifact_sha256)
         .bind(manifest_json)

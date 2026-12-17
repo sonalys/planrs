@@ -9,15 +9,6 @@ use uuid::Uuid;
 
 use super::error::RepositoryResult;
 pub const KEPT_LOG_LINES: i64 = 50_000;
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginIndexRecord {
-    pub id: Uuid,
-    pub url: String,
-    pub name: String,
-    pub added_by: Option<Uuid>,
-    pub added_at: DateTime<Utc>,
-    pub last_error: Option<String>,
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisabledReason {
@@ -51,7 +42,7 @@ pub struct StoredLoadError {
 pub struct Installation {
     pub id: Uuid,
     pub name: String,
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     pub plugin_id: String,
     pub version: String,
     pub sha256: String,
@@ -233,16 +224,6 @@ pub fn storage_bytes(entries: &BTreeMap<String, Vec<u8>>) -> u64 {
 
 #[async_trait::async_trait]
 pub trait PluginRepository: Send + Sync {
-    async fn list_indexes(&self) -> RepositoryResult<Vec<PluginIndexRecord>>;
-    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<PluginIndexRecord>>;
-    async fn add_index(&self, index: &PluginIndexRecord) -> RepositoryResult<()>;
-    async fn set_index_status(
-        &self,
-        id: Uuid,
-        name: &str,
-        last_error: Option<&str>,
-    ) -> RepositoryResult<()>;
-    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool>;
     async fn put_artifact(&self, sha256: &str, bytes: &[u8]) -> RepositoryResult<()>;
     async fn get_artifact(&self, sha256: &str) -> RepositoryResult<Option<Vec<u8>>>;
     async fn delete_unreferenced_artifacts(&self) -> RepositoryResult<u64>;

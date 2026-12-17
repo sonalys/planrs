@@ -47,6 +47,7 @@ impl Workspace {
             oidc: None,
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
+            repositories: None,
             plugins: None,
             themes: None,
             pool_demand: None,

@@ -3,8 +3,8 @@ use super::groups::require_admin;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::services::plugins::{
-    AddIndexRequest, InspectRequest, InspectUpdateRequest, InstallRequest, LogsRequest,
-    PluginError, Plugins, UpdateRequest, UpgradeRequest,
+    InspectRequest, InspectUpdateRequest, InstallRequest, LogsRequest, PluginError, Plugins,
+    UpdateRequest, UpgradeRequest,
 };
 use planrs_plugins::LogLevel;
 use serde::Serialize;
@@ -28,7 +28,7 @@ async fn administered<'a>(
 pub(super) fn plugin_error(error: PluginError) -> ApiOpError {
     match error {
         PluginError::NotFound => {
-            ApiOpError::NotFound("There is no such plugin installation or index.".to_string())
+            ApiOpError::NotFound("There is no such plugin installation.".to_string())
         }
         PluginError::Invalid(problems) => {
             let message = problems
@@ -60,9 +60,8 @@ pub(super) fn plugin_error(error: PluginError) -> ApiOpError {
 }
 
 fn parse_uuid(text: &str) -> Result<Uuid, ApiOpError> {
-    Uuid::parse_str(text).map_err(|_| {
-        ApiOpError::NotFound("There is no such plugin installation or index.".to_string())
-    })
+    Uuid::parse_str(text)
+        .map_err(|_| ApiOpError::NotFound("There is no such plugin installation.".to_string()))
 }
 
 fn parse_json<T: DeserializeOwned>(raw: &str) -> Result<T, ApiOpError> {
@@ -91,14 +90,6 @@ pub(super) async fn admin_plugins_op(
 ) -> Result<String, ApiOpError> {
     let (plugins, _) = administered(state, user).await?;
     to_json(plugins.installations().await)
-}
-
-pub(super) async fn admin_plugin_indexes_op(
-    state: &AppState,
-    user: Option<&AuthenticatedUser>,
-) -> Result<String, ApiOpError> {
-    let (plugins, _) = administered(state, user).await?;
-    to_json(plugins.indexes().await)
 }
 
 pub(super) async fn admin_plugin_store_op(
@@ -160,30 +151,6 @@ pub(super) async fn admin_plugin_logs_op(
         );
         ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string())
     })
-}
-
-pub(super) async fn add_plugin_index_op(
-    state: &AppState,
-    user: Option<&AuthenticatedUser>,
-    input_json: &str,
-) -> Result<String, ApiOpError> {
-    let (plugins, user) = administered(state, user).await?;
-    let request: AddIndexRequest = parse_json(input_json)?;
-    to_json(
-        plugins
-            .add_index(request, Some(user.user_id.as_uuid()))
-            .await,
-    )
-}
-
-pub(super) async fn remove_plugin_index_op(
-    state: &AppState,
-    user: Option<&AuthenticatedUser>,
-    index: &str,
-) -> Result<bool, ApiOpError> {
-    let (plugins, _) = administered(state, user).await?;
-    let index = parse_uuid(index)?;
-    to_done(plugins.remove_index(index).await)
 }
 
 pub(super) async fn inspect_plugin_op(

@@ -6,9 +6,6 @@ vi.mock('@/lib/api/themes', async (importOriginal) => {
     ...actual,
     themesApi: {
       installations: vi.fn(),
-      indexes: vi.fn(),
-      addIndex: vi.fn(),
-      removeIndex: vi.fn(),
       store: vi.fn(),
       inspect: vi.fn(),
       install: vi.fn(),
@@ -19,11 +16,28 @@ vi.mock('@/lib/api/themes', async (importOriginal) => {
     },
   }
 })
+vi.mock('@/lib/api/repositories', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/repositories')>()
+  return {
+    ...actual,
+    repositoriesApi: {
+      list: vi.fn(),
+      status: vi.fn(),
+      add: vi.fn(),
+      remove: vi.fn(),
+    },
+  }
+})
 
+import { repositoriesApi } from '@/lib/api/repositories'
 import { themesApi } from '@/lib/api/themes'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
-  addThemeIndex,
+  addRepository,
+  repositoriesState,
+  resetRepositoriesState,
+} from '@/lib/app/repositories/repositories.svelte'
+import {
   installTheme,
   loadThemesAdminPage,
   resetThemesAdminState,
@@ -42,7 +56,7 @@ function makeInstallation(
     id,
     name,
     theme_name: name,
-    index_id: null,
+    repository_id: null,
     theme_id: `planrs-test.${id}`,
     summary: 'Test',
     version: '1.0.0',
@@ -72,41 +86,40 @@ function makeInstallation(
 
 beforeEach(() => {
   connectionState.networkOnline = true
-  themesAdminState.installations = []
-  themesAdminState.indexes = []
-  themesAdminState.store = null
-  themesAdminState.updates = []
-  themesAdminState.error = ''
-  themesAdminState.notice = ''
-  themesAdminState.loaded = false
+  resetThemesAdminState()
+  resetRepositoriesState()
   vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
     workspace_default_id: null,
     themes: [],
   })
-  vi.mocked(themesApi.store).mockResolvedValue({ indexes: [], updates: [] })
+  vi.mocked(repositoriesApi.list).mockResolvedValue([])
+  vi.mocked(repositoriesApi.status).mockResolvedValue([])
+  vi.mocked(themesApi.store).mockResolvedValue({
+    repositories: [],
+    updates: [],
+  })
 })
 
 describe('themesAdminState store manager (FR-THEME-011–016)', () => {
-  it('loads admin installations, adds a URL-only index, and maintains single workspace default', async () => {
+  it('loads admin installations, reacts to added repositories, and maintains single workspace default', async () => {
     const first = makeInstallation('t1', 'First', true)
     const second = makeInstallation('t2', 'Second', false)
     vi.mocked(themesApi.installations).mockResolvedValue({
       installations: [first],
     })
-    vi.mocked(themesApi.indexes).mockResolvedValue([])
     await loadThemesAdminPage()
     expect(themesAdminState.loaded).toBe(true)
     expect(themesAdminState.installations).toHaveLength(1)
 
-    vi.mocked(themesApi.addIndex).mockResolvedValue({
-      id: 'idx-1',
+    vi.mocked(repositoriesApi.add).mockResolvedValue({
+      id: 'repo-1',
       url: 'https://themes.test/index.json',
-      name: 'Test Index',
+      name: 'Test Repository',
       added_at: '2026-12-12T00:00:00Z',
       last_error: null,
     })
-    expect(await addThemeIndex('https://themes.test/index.json')).toBeNull()
-    expect(themesAdminState.indexes).toHaveLength(1)
+    expect(await addRepository('https://themes.test/index.json')).toBeNull()
+    expect(repositoriesState.items).toHaveLength(1)
 
     vi.mocked(themesApi.install).mockResolvedValue(second)
     const installed = await installTheme({

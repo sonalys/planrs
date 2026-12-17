@@ -1,37 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
-use futures_util::future::join_all;
-use planrs_plugins::index::MAX_INDEX_BYTES;
 use planrs_plugins::manifest::{SUPPORTED_HOSTS, SettingKind, SettingProblem};
 use planrs_plugins::runtime::STOPPED_WHILE_LOADING;
 use planrs_plugins::version::{compare_versions, is_major_bump, is_newer_version};
 use planrs_plugins::{
-    CandidateSnapshot, Grant, HttpFailure, HttpMethod, HttpRequest, Index, IndexVersion, Inspected,
-    InstalledSnapshot, Limits, LogLevel, Manifest, TransportLimits, Url, check_settings,
-    diff_installation, key_fingerprint, read_manifest, requested_grants, settings_with_defaults,
-    sha256_hex, verify_artifact,
+    CandidateSnapshot, Grant, IndexVersion, Inspected, InstalledSnapshot, Limits, LogLevel,
+    Manifest, check_settings, diff_installation, key_fingerprint, read_manifest, requested_grants,
+    settings_with_defaults, sha256_hex, verify_artifact,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
-    AddIndexRequest, AvailableUpdateView, IndexView, InspectRequest, InspectUpdateRequest,
-    InspectUpdateView, InspectView, InstallRequest, InstallationView, InstallationsView,
-    LogsRequest, MAX_LOG_PAGE, MAX_NAME_CHARS, MAX_PLUGIN_BYTES, PluginError, Plugins, Problem,
-    StoreIndexView, StoreInstalledView, StorePluginView, StoreVersionView, StoreView,
-    UpdateRequest, UpgradeRequest,
+    AvailableUpdateView, InspectRequest, InspectUpdateRequest, InspectUpdateView, InspectView,
+    InstallRequest, InstallationView, InstallationsView, LogsRequest, MAX_LOG_PAGE, MAX_NAME_CHARS,
+    MAX_PLUGIN_BYTES, PluginError, Plugins, Problem, StoreInstalledView, StorePluginView,
+    StoreRepositoryView, StoreVersionView, StoreView, UpdateRequest, UpgradeRequest,
 };
-use crate::ports::{
-    error::RepositoryError,
-    plugins::{
-        BackgroundStatus, DisabledReason, Installation, LogQuery, PluginIndexRecord, SecretChange,
-        StoredLogLine,
-    },
+use crate::ports::plugins::{
+    BackgroundStatus, DisabledReason, Installation, LogQuery, SecretChange, StoredLogLine,
 };
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 fn validate_display_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -61,196 +51,89 @@ enum Download {
 }
 
 impl Plugins {
-    pub async fn indexes(&self) -> Result<Vec<IndexView>, PluginError> {
-        Ok(self
-            .repository
-            .list_indexes()
-            .await?
-            .into_iter()
-            .map(IndexView::from)
-            .collect())
-    }
-    pub async fn add_index(
-        &self,
-        request: AddIndexRequest,
-        added_by: Option<Uuid>,
-    ) -> Result<IndexView, PluginError> {
-        let url = request.url.trim().to_owned();
-        let index = self
-            .fetch_index(&url)
-            .await
-            .map_err(|problem| PluginError::Invalid(vec![problem]))?;
-        let record = PluginIndexRecord {
-            id: Uuid::now_v7(),
-            url,
-            name: index.name,
-            added_by,
-            added_at: Utc::now(),
-            last_error: None,
-        };
-        match self.repository.add_index(&record).await {
-            Ok(()) => Ok(record.into()),
-            Err(RepositoryError::PluginIndexTaken) => {
-                Err(PluginError::Invalid(vec![Problem::new(
-                    "url",
-                    "This index is already added.",
-                )]))
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-    pub async fn remove_index(&self, id: Uuid) -> Result<(), PluginError> {
-        if self.repository.delete_index(id).await? {
-            Ok(())
-        } else {
-            Err(PluginError::NotFound)
-        }
-    }
     pub async fn store(&self) -> Result<StoreView, PluginError> {
-        let records = self.repository.list_indexes().await?;
         let installations = self.repository.list_installations().await?;
-        let fetched = join_all(records.iter().map(|record| self.fetch_index(&record.url))).await;
-        let mut indexes = Vec::with_capacity(records.len());
-        for (record, fetched) in records.into_iter().zip(fetched) {
-            let view = match fetched {
-                Ok(index) => {
-                    self.repository
-                        .set_index_status(record.id, &index.name, None)
-                        .await?;
-                    StoreIndexView {
-                        id: record.id,
-                        url: record.url,
-                        name: index.name,
-                        description: index.description,
-                        error: None,
-                        plugins: index
-                            .plugins
-                            .into_iter()
-                            .map(|plugin| {
-                                let public_key_fingerprint =
-                                    key_fingerprint(&plugin.public_key).unwrap_or_default();
-                                let mut versions: Vec<StoreVersionView> = plugin
-                                    .versions
-                                    .into_iter()
-                                    .map(|version| StoreVersionView {
-                                        version: version.version,
-                                        sha256: version.sha256,
-                                        size: version.size,
-                                        host: version.host,
-                                        signature: version.signature,
+        let fetched = self.repositories.fetch_all().await?;
+        let mut repositories = Vec::with_capacity(fetched.len());
+        for entry in fetched {
+            let record = entry.record;
+            let view = match entry.outcome {
+                Ok(manifest) => StoreRepositoryView {
+                    id: record.id,
+                    url: record.url,
+                    name: if manifest.name.trim().is_empty() {
+                        record.name
+                    } else {
+                        manifest.name
+                    },
+                    description: manifest.description,
+                    error: None,
+                    plugins: manifest
+                        .plugins
+                        .into_iter()
+                        .map(|plugin| {
+                            let public_key_fingerprint =
+                                key_fingerprint(&plugin.public_key).unwrap_or_default();
+                            let mut versions: Vec<StoreVersionView> = plugin
+                                .versions
+                                .into_iter()
+                                .map(|version| StoreVersionView {
+                                    version: version.version,
+                                    sha256: version.sha256,
+                                    size: version.size,
+                                    host: version.host,
+                                    signature: version.signature,
+                                })
+                                .collect();
+                            versions.sort_by(|a, b| compare_versions(&a.version, &b.version));
+                            StorePluginView {
+                                installed: installations
+                                    .iter()
+                                    .filter(|installation| installation.plugin_id == plugin.id)
+                                    .map(|installation| StoreInstalledView {
+                                        id: installation.id,
+                                        name: installation.name.clone(),
                                     })
-                                    .collect();
-                                versions.sort_by(|a, b| compare_versions(&a.version, &b.version));
-                                StorePluginView {
-                                    installed: installations
-                                        .iter()
-                                        .filter(|installation| installation.plugin_id == plugin.id)
-                                        .map(|installation| StoreInstalledView {
-                                            id: installation.id,
-                                            name: installation.name.clone(),
-                                        })
-                                        .collect(),
-                                    versions,
-                                    id: plugin.id,
-                                    name: plugin.name,
-                                    summary: plugin.summary,
-                                    publisher: plugin.publisher,
-                                    homepage: plugin.homepage,
-                                    license: plugin.license,
-                                    public_key: plugin.public_key,
-                                    public_key_fingerprint,
-                                    icon: plugin.icon,
-                                    capabilities: if plugin.capabilities.is_empty() {
-                                        vec!["automations".to_owned()]
-                                    } else {
-                                        plugin.capabilities
-                                    },
-                                }
-                            })
-                            .collect(),
-                    }
-                }
-                Err(problem) => {
-                    self.repository
-                        .set_index_status(record.id, &record.name, Some(&problem.message))
-                        .await?;
-                    StoreIndexView {
-                        id: record.id,
-                        url: record.url,
-                        name: record.name,
-                        description: String::new(),
-                        error: Some(problem.message),
-                        plugins: Vec::new(),
-                    }
-                }
+                                    .collect(),
+                                versions,
+                                id: plugin.id,
+                                name: plugin.name,
+                                summary: plugin.summary,
+                                publisher: plugin.publisher,
+                                homepage: plugin.homepage,
+                                license: plugin.license,
+                                public_key: plugin.public_key,
+                                public_key_fingerprint,
+                                icon: plugin.icon,
+                                capabilities: if plugin.capabilities.is_empty() {
+                                    vec!["automations".to_owned()]
+                                } else {
+                                    plugin.capabilities
+                                },
+                            }
+                        })
+                        .collect(),
+                },
+                Err(error) => StoreRepositoryView {
+                    id: record.id,
+                    url: record.url,
+                    name: record.name,
+                    description: String::new(),
+                    error: Some(error),
+                    plugins: Vec::new(),
+                },
             };
-            indexes.push(view);
+            repositories.push(view);
         }
-        let updates = detect_updates(&installations, &indexes);
-        Ok(StoreView { indexes, updates })
-    }
-    async fn fetch_index(&self, url: &str) -> Result<Index, Problem> {
-        let parsed =
-            Url::parse(url).map_err(|_| Problem::new("url", "The index's URL is not a URL."))?;
-        let bytes = self
-            .fetch(&parsed, MAX_INDEX_BYTES)
-            .await
-            .map_err(|why| Problem::new("url", format!("The index cannot be read: {why}.")))?;
-        Index::from_json(&bytes).map_err(|error| Problem::new("url", error.to_string()))
-    }
-    async fn fetch(&self, url: &Url, max: usize) -> Result<Vec<u8>, String> {
-        let bytes = match url.scheme() {
-            "https" => {
-                let grant = Grant::for_origin(url).ok_or("the URL names no host")?;
-                let response = self
-                    .transport
-                    .send(
-                        HttpRequest {
-                            method: HttpMethod::Get,
-                            url: url.clone(),
-                            headers: Vec::new(),
-                            body: None,
-                        },
-                        &grant,
-                        &TransportLimits {
-                            timeout: FETCH_TIMEOUT,
-                            max_body_bytes: max,
-                        },
-                    )
-                    .await
-                    .map_err(|failure| match failure {
-                        HttpFailure::Denied(why) | HttpFailure::Failed(why) => why,
-                        HttpFailure::Timeout => "it took too long".to_owned(),
-                        HttpFailure::TooLarge => format!("it is larger than {max} bytes"),
-                    })?;
-                if !(200..300).contains(&response.status) {
-                    return Err(format!("the server answered {}", response.status));
-                }
-                response.body
-            }
-            "file" if self.file_indexes => {
-                let path = url
-                    .to_file_path()
-                    .map_err(|()| "the URL is not a file's".to_owned())?;
-                tokio::fs::read(&path)
-                    .await
-                    .map_err(|_| "the file cannot be read".to_owned())?
-            }
-            "file" => {
-                return Err(
-                    "a file: URL is read only when PLANRS_PLUGIN_FILE_INDEXES is on".to_owned(),
-                );
-            }
-            _ => return Err("an index and its plugins are read over https".to_owned()),
-        };
-        if bytes.len() > max {
-            return Err(format!("it is larger than {max} bytes"));
-        }
-        Ok(bytes)
+        let updates = detect_updates(&installations, &repositories);
+        Ok(StoreView {
+            repositories,
+            updates,
+        })
     }
     async fn download(
         &self,
-        index_id: Uuid,
+        repository_id: Uuid,
         plugin_id: &str,
         version: &str,
         expected_public_key: Option<&str>,
@@ -262,24 +145,24 @@ impl Plugins {
                 public_key: public_key.to_owned(),
                 problem: Problem::new(field, message),
             };
-        let Some(record) = self.repository.get_index(index_id).await? else {
+        let Some(record) = self.repositories.get_record(repository_id).await? else {
             return Ok(refused(
                 "",
                 "",
-                "index_id",
-                "There is no such index.".to_owned(),
+                "repository_id",
+                "There is no such repository.".to_owned(),
             ));
         };
-        let index = match self.fetch_index(&record.url).await {
-            Ok(index) => index,
-            Err(problem) => return Ok(refused("", "", "index_id", problem.message)),
+        let manifest = match self.repositories.fetch_manifest(&record.url).await {
+            Ok(manifest) => manifest,
+            Err(message) => return Ok(refused("", "", "repository_id", message)),
         };
-        let Some((plugin, entry)) = index.version(plugin_id, version) else {
+        let Some((plugin, entry)) = manifest.plugin_version(plugin_id, version) else {
             return Ok(refused(
                 "",
                 "",
                 "version",
-                format!("The index has no version {version} of {plugin_id}."),
+                format!("The repository has no version {version} of {plugin_id}."),
             ));
         };
         let developer_key = plugin.public_key.trim().to_owned();
@@ -327,7 +210,7 @@ impl Plugins {
                     ));
                 }
             };
-            let bytes = match self.fetch(&url, MAX_PLUGIN_BYTES).await {
+            let bytes = match self.repositories.fetch_bytes(&url, MAX_PLUGIN_BYTES).await {
                 Ok(bytes) => bytes,
                 Err(why) => {
                     return Ok(refused(
@@ -352,7 +235,7 @@ impl Plugins {
                     &developer_key,
                     "plugin",
                     format!(
-                        "The plugin file's SHA-256 is {actual}, not the {expected_sha} its index names."
+                        "The plugin file's SHA-256 is {actual}, not the {expected_sha} its repository names."
                     ),
                 ));
             }
@@ -382,7 +265,7 @@ impl Plugins {
     pub async fn inspect(&self, request: InspectRequest) -> Result<InspectView, PluginError> {
         match self
             .download(
-                request.index_id,
+                request.repository_id,
                 &request.plugin_id,
                 &request.version,
                 request.expected_public_key.as_deref(),
@@ -457,7 +340,7 @@ impl Plugins {
             .ok_or(PluginError::NotFound)?;
         match self
             .download(
-                request.index_id,
+                request.repository_id,
                 &current.plugin_id,
                 &request.version,
                 None,
@@ -559,7 +442,7 @@ impl Plugins {
         };
         let (bytes, sha256, public_key) = match self
             .download(
-                request.index_id,
+                request.repository_id,
                 &request.plugin_id,
                 &request.version,
                 request.expected_public_key.as_deref(),
@@ -649,7 +532,7 @@ impl Plugins {
         let installation = Installation {
             id,
             name,
-            index_id: Some(request.index_id),
+            repository_id: Some(request.repository_id),
             plugin_id: manifest.plugin.id.clone(),
             version: manifest.plugin.version.clone(),
             sha256,
@@ -708,7 +591,7 @@ impl Plugins {
             .ok_or(PluginError::NotFound)?;
         let (bytes, sha256, _public_key) = match self
             .download(
-                request.index_id,
+                request.repository_id,
                 &current.plugin_id,
                 &request.version,
                 None,
@@ -864,7 +747,7 @@ impl Plugins {
         self.repository.put_artifact(&sha256, &bytes).await?;
         let previous_version = current.version.clone();
         let mut next = current.clone();
-        next.index_id = Some(request.index_id);
+        next.repository_id = Some(request.repository_id);
         next.version = manifest.plugin.version.clone();
         next.sha256 = sha256;
         next.manifest = manifest;
@@ -1301,22 +1184,22 @@ impl Plugins {
 }
 fn detect_updates(
     installations: &[Installation],
-    indexes: &[StoreIndexView],
+    repositories: &[StoreRepositoryView],
 ) -> Vec<AvailableUpdateView> {
     let mut updates = Vec::new();
     for installation in installations {
-        let mut best: Option<(&StoreIndexView, &StorePluginView, &StoreVersionView)> = None;
-        let matching_indexes = indexes
+        let mut best: Option<(&StoreRepositoryView, &StorePluginView, &StoreVersionView)> = None;
+        let matching_repositories = repositories
             .iter()
-            .filter(|index| index.error.is_none())
-            .filter_map(|index| {
-                index
+            .filter(|repository| repository.error.is_none())
+            .filter_map(|repository| {
+                repository
                     .plugins
                     .iter()
                     .find(|plugin| plugin.id == installation.plugin_id)
-                    .map(|plugin| (index, plugin))
+                    .map(|plugin| (repository, plugin))
             });
-        for (index, plugin) in matching_indexes {
+        for (repository, plugin) in matching_repositories {
             let Some(latest) = plugin
                 .versions
                 .iter()
@@ -1327,22 +1210,22 @@ fn detect_updates(
             };
             let take = match best {
                 None => true,
-                Some((prev_index, _, prev_version)) => {
+                Some((prev_repository, _, prev_version)) => {
                     match compare_versions(&latest.version, &prev_version.version) {
                         std::cmp::Ordering::Greater => true,
                         std::cmp::Ordering::Equal => {
-                            installation.index_id == Some(index.id)
-                                && installation.index_id != Some(prev_index.id)
+                            installation.repository_id == Some(repository.id)
+                                && installation.repository_id != Some(prev_repository.id)
                         }
                         std::cmp::Ordering::Less => false,
                     }
                 }
             };
             if take {
-                best = Some((index, plugin, latest));
+                best = Some((repository, plugin, latest));
             }
         }
-        if let Some((index, plugin, latest)) = best {
+        if let Some((repository, plugin, latest)) = best {
             let key_mismatch = !installation.public_key.is_empty()
                 && installation.public_key.trim() != plugin.public_key.trim();
             updates.push(AvailableUpdateView {
@@ -1351,8 +1234,8 @@ fn detect_updates(
                 plugin_id: installation.plugin_id.clone(),
                 current_version: installation.version.clone(),
                 latest_version: latest.version.clone(),
-                index_id: index.id,
-                index_name: index.name.clone(),
+                repository_id: repository.id,
+                repository_name: repository.name.clone(),
                 major_bump: is_major_bump(&installation.version, &latest.version),
                 host_changed: latest.host != installation.manifest.plugin.host,
                 host_unsupported: !SUPPORTED_HOSTS.contains(&latest.host.as_str()),
@@ -1387,7 +1270,7 @@ fn entry_problem(
         return Some(Problem::new(
             "plugin",
             format!(
-                "The plugin file is {} bytes, not the {} its index names.",
+                "The plugin file is {} bytes, not the {} its repository names.",
                 bytes.len(),
                 entry.size
             ),
@@ -1399,7 +1282,7 @@ fn entry_problem(
         return Some(Problem::new(
             "plugin",
             format!(
-                "The plugin file is {}, not the {plugin_id} its index names.",
+                "The plugin file is {}, not the {plugin_id} its repository names.",
                 plugin.id
             ),
         ));
@@ -1408,7 +1291,7 @@ fn entry_problem(
         return Some(Problem::new(
             "version",
             format!(
-                "The plugin file is version {}, not the {version} its index names.",
+                "The plugin file is version {}, not the {version} its repository names.",
                 plugin.version
             ),
         ));
@@ -1417,7 +1300,7 @@ fn entry_problem(
         return Some(Problem::new(
             "plugin",
             format!(
-                "The plugin file needs the host `{}`, not the `{}` its index names.",
+                "The plugin file needs the host `{}`, not the `{}` its repository names.",
                 plugin.host, entry.host
             ),
         ));
@@ -1431,7 +1314,7 @@ fn entry_problem(
     if plugin.public_key.trim() != developer_public_key.trim() {
         return Some(Problem::new(
             "plugin",
-            "The plugin file's manifest public key does not match the index's developer public key."
+            "The plugin file's manifest public key does not match the repository's developer public key."
                 .to_owned(),
         ));
     }

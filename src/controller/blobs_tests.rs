@@ -114,6 +114,7 @@ impl Workspace {
             oidc: None,
             blob_store: store.clone(),
             link_previews: None,
+            repositories: None,
             plugins: None,
             themes: None,
             pool_demand: None,

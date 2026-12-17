@@ -30,10 +30,8 @@ pub enum RepositoryError {
     DocumentTooLarge,
     #[error("The update writes under another editing session's identity")]
     ForeignClient,
-    #[error("This index is already added")]
-    PluginIndexTaken,
-    #[error("This theme store source is already added")]
-    ThemeIndexTaken,
+    #[error("This repository is already added")]
+    RepositoryTaken,
     #[error("The plugin's store is full")]
     PluginStorageFull,
     #[error("{context}")]
@@ -78,8 +76,7 @@ impl RepositoryError {
                 | Self::InvalidCommand(_)
                 | Self::DocumentTooLarge
                 | Self::ForeignClient
-                | Self::PluginIndexTaken
-                | Self::ThemeIndexTaken
+                | Self::RepositoryTaken
                 | Self::PluginStorageFull
         )
     }
@@ -135,7 +132,7 @@ mod tests {
             RepositoryError::InvalidUpdate("truncated".to_string()),
             RepositoryError::DocumentTooLarge,
             RepositoryError::ForeignClient,
-            RepositoryError::PluginIndexTaken,
+            RepositoryError::RepositoryTaken,
             RepositoryError::PluginStorageFull,
             RepositoryError::MissingPredecessors,
             RepositoryError::ValidationBusy,

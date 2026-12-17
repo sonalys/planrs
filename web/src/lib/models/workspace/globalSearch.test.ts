@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Installation, StoreIndex } from '@/lib/api/plugins'
+import type { Installation, StoreRepository } from '@/lib/api/plugins'
 import type { CatalogTheme, ThemeInstallation } from '@/lib/models/theme/schema'
 import type { ResolvedFolder } from './folders'
 import {
@@ -111,6 +111,12 @@ describe('globalSearch model', () => {
     expect(adminSettings.some((item) => item.id === 'setting:members')).toBe(
       true,
     )
+    expect(
+      adminSettings.some((item) => item.id === 'setting:repositories'),
+    ).toBe(true)
+    expect(
+      memberSettings.some((item) => item.id === 'setting:repositories'),
+    ).toBe(false)
 
     const installation = {
       id: 'inst-1',
@@ -135,7 +141,7 @@ describe('globalSearch model', () => {
           },
         ],
       },
-    ] as unknown as StoreIndex[]
+    ] as unknown as StoreRepository[]
 
     expect(
       buildSearchableExtensions({

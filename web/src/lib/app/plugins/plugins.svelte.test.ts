@@ -7,15 +7,24 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     pluginsApi: {
       ...actual.pluginsApi,
       installations: vi.fn(),
-      indexes: vi.fn(),
-      addIndex: vi.fn(),
-      removeIndex: vi.fn(),
       store: vi.fn(),
       logs: vi.fn(),
       install: vi.fn(),
       update: vi.fn(),
       remove: vi.fn(),
       restartBackground: vi.fn(),
+    },
+  }
+})
+vi.mock('@/lib/api/repositories', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/repositories')>()
+  return {
+    ...actual,
+    repositoriesApi: {
+      list: vi.fn(),
+      status: vi.fn(),
+      add: vi.fn(),
+      remove: vi.fn(),
     },
   }
 })
@@ -31,14 +40,20 @@ import {
   type StoreResponse,
   pluginsApi,
 } from '@/lib/api/plugins'
+import { repositoriesApi } from '@/lib/api/repositories'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { dialogsState, runConfirm } from '@/lib/app/core/dialogs.svelte'
+import {
+  addRepository,
+  removeRepository,
+  repositoriesState,
+  resetRepositoriesState,
+} from '@/lib/app/repositories/repositories.svelte'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
 import {
   LOG_POLL_MS,
   MAX_PLUGIN_NAME_CHARS,
   PluginLogFeed,
-  addIndex,
   backgroundStatusLabel,
   capabilityLabel,
   installPlugin,
@@ -47,7 +62,6 @@ import {
   loadPlugins,
   loadStore,
   pluginsState,
-  removeIndex,
   removeInstallation,
   renameInstallation,
   requestedDestinations,
@@ -347,7 +361,7 @@ describe("the members' catalog after an administrator's change", () => {
     storage: { used: 0, limit: 1024 },
   } as unknown as Installation
   const request = {
-    index_id: 'idx',
+    repository_id: 'repo-1',
     plugin_id: 'planrs-examples.weather',
     version: '1',
     name: 'Weather',
@@ -451,7 +465,7 @@ describe('bundled icons and capabilities', () => {
   })
   it('skips plugin and store fetches while offline and reports a plain connection message', async () => {
     vi.mocked(pluginsApi.installations).mockReset()
-    vi.mocked(pluginsApi.indexes).mockReset()
+    vi.mocked(repositoriesApi.list).mockReset()
     vi.mocked(pluginsApi.store).mockReset()
     const prevOnline = connectionState.networkOnline
     connectionState.networkOnline = false
@@ -461,7 +475,7 @@ describe('bundled icons and capabilities', () => {
       await loadPlugins()
       await loadStore()
       expect(pluginsApi.installations).not.toHaveBeenCalled()
-      expect(pluginsApi.indexes).not.toHaveBeenCalled()
+      expect(repositoriesApi.list).not.toHaveBeenCalled()
       expect(pluginsApi.store).not.toHaveBeenCalled()
       expect(pluginsState.error).toBe('Plugins need a connection.')
       expect(pluginsState.storeError).toBe('Plugins need a connection.')
@@ -471,14 +485,14 @@ describe('bundled icons and capabilities', () => {
       pluginsState.storeError = ''
     }
   })
-  it('prunes removed store source from indexes, store, and updates immediately on removeIndex', async () => {
-    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+  it('prunes removed repository from store and updates immediately when a repository is removed', async () => {
+    vi.mocked(repositoriesApi.remove).mockResolvedValueOnce(undefined)
     vi.mocked(pluginsApi.store).mockImplementationOnce(
       () => new Promise(() => {}),
     )
-    pluginsState.indexes = [
+    repositoriesState.items = [
       {
-        id: 'idx-1',
+        id: 'repo-1',
         url: 'https://plugins.example.com/index.json',
         name: 'Examples',
         last_error: null,
@@ -486,7 +500,7 @@ describe('bundled icons and capabilities', () => {
     ]
     pluginsState.store = [
       {
-        id: 'idx-1',
+        id: 'repo-1',
         url: 'https://plugins.example.com/index.json',
         name: 'Examples',
         error: null,
@@ -500,8 +514,8 @@ describe('bundled icons and capabilities', () => {
         plugin_id: 'planrs-examples.weather',
         current_version: '0.1.0',
         latest_version: '0.2.0',
-        index_id: 'idx-1',
-        index_name: 'Examples',
+        repository_id: 'repo-1',
+        repository_name: 'Examples',
         major_bump: false,
         host_changed: false,
         host_unsupported: false,
@@ -510,25 +524,22 @@ describe('bundled icons and capabilities', () => {
     ]
 
     try {
-      removeIndex(pluginsState.indexes[0])
+      removeRepository(repositoriesState.items[0])
       expect(dialogsState.confirmDialog).not.toBeNull()
       await runConfirm()
-      expect(pluginsApi.removeIndex).toHaveBeenCalledWith('idx-1')
-      expect(pluginsState.indexes).toEqual([])
+      expect(repositoriesApi.remove).toHaveBeenCalledWith('repo-1')
+      expect(repositoriesState.items).toEqual([])
       expect(pluginsState.store).toEqual([])
       expect(pluginsState.updates).toEqual([])
     } finally {
-      pluginsState.indexes = []
+      resetRepositoriesState()
       pluginsState.store = null
       pluginsState.updates = []
       pluginsState.storeLoading = false
     }
   })
-  it('ignores stale out-of-order loadStore responses after removing or adding a store source', async () => {
+  it('ignores stale out-of-order loadStore responses after removing or adding a repository', async () => {
     const staleBeforeRemove: { resolve: (value: StoreResponse) => void } = {
-      resolve: () => {},
-    }
-    const freshAfterRemove: { resolve: (value: StoreResponse) => void } = {
       resolve: () => {},
     }
     vi.mocked(pluginsApi.store)
@@ -539,25 +550,21 @@ describe('bundled icons and capabilities', () => {
             staleBeforeRemove.resolve = resolve
           }),
       )
-      .mockImplementationOnce(
-        () =>
-          new Promise<StoreResponse>((resolve) => {
-            freshAfterRemove.resolve = resolve
-          }),
-      )
-    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+    vi.mocked(repositoriesApi.remove).mockResolvedValueOnce(undefined)
+    vi.mocked(repositoriesApi.status).mockResolvedValue([])
 
-    const removedIdx = {
-      id: 'idx-1',
+    const removedRepo = {
+      id: 'repo-1',
       url: 'https://plugins.example.com/index.json',
       name: 'Examples',
       last_error: null,
     }
-    pluginsState.indexes = [removedIdx]
+    repositoriesState.items = [removedRepo]
+    pluginsState.loaded = true
     pluginsState.store = [
       {
-        id: 'idx-1',
-        url: removedIdx.url,
+        id: 'repo-1',
+        url: removedRepo.url,
         name: 'Examples',
         error: null,
         plugins: [],
@@ -569,20 +576,17 @@ describe('bundled icons and capabilities', () => {
       const slowLoad = loadStore()
       expect(pluginsState.storeLoading).toBe(true)
 
-      removeIndex(removedIdx)
+      removeRepository(removedRepo)
       await runConfirm()
-      expect(pluginsState.indexes).toEqual([])
+      expect(repositoriesState.items).toEqual([])
       expect(pluginsState.store).toEqual([])
-      freshAfterRemove.resolve({ indexes: [], updates: [] })
-      await Promise.resolve()
-      await Promise.resolve()
       expect(pluginsState.storeLoading).toBe(false)
 
       staleBeforeRemove.resolve({
-        indexes: [
+        repositories: [
           {
-            id: 'idx-1',
-            url: removedIdx.url,
+            id: 'repo-1',
+            url: removedRepo.url,
             name: 'Examples',
             error: null,
             plugins: [],
@@ -595,8 +599,8 @@ describe('bundled icons and capabilities', () => {
             plugin_id: 'planrs-examples.weather',
             current_version: '0.1.0',
             latest_version: '0.2.0',
-            index_id: 'idx-1',
-            index_name: 'Examples',
+            repository_id: 'repo-1',
+            repository_name: 'Examples',
             major_bump: false,
             host_changed: false,
             host_unsupported: false,
@@ -611,23 +615,23 @@ describe('bundled icons and capabilities', () => {
       const freshAfterAdd: { resolve: (value: StoreResponse) => void } = {
         resolve: () => {},
       }
-      vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce(removedIdx)
+      vi.mocked(repositoriesApi.add).mockResolvedValueOnce(removedRepo)
       vi.mocked(pluginsApi.store).mockImplementationOnce(
         () =>
           new Promise<StoreResponse>((resolve) => {
             freshAfterAdd.resolve = resolve
           }),
       )
-      expect(await addIndex(removedIdx.url)).toBeNull()
-      expect(pluginsState.indexes).toEqual([removedIdx])
+      expect(await addRepository(removedRepo.url)).toBeNull()
+      expect(repositoriesState.items).toEqual([removedRepo])
       expect(pluginsState.store).toBeNull()
       expect(pluginsState.storeLoading).toBe(true)
 
       freshAfterAdd.resolve({
-        indexes: [
+        repositories: [
           {
-            id: 'idx-1',
-            url: removedIdx.url,
+            id: 'repo-1',
+            url: removedRepo.url,
             name: 'Examples',
             error: null,
             plugins: [],
@@ -640,54 +644,10 @@ describe('bundled icons and capabilities', () => {
       expect(pluginsState.store).toHaveLength(1)
       expect(pluginsState.storeLoading).toBe(false)
     } finally {
-      pluginsState.indexes = []
+      resetRepositoriesState()
+      pluginsState.loaded = false
       pluginsState.store = null
       pluginsState.updates = []
-      pluginsState.storeLoading = false
-    }
-  })
-  it('invokes onRemoved callback on removeIndex success and skips it on failure', async () => {
-    const idx = {
-      id: 'idx-cb',
-      url: 'https://plugins.example.com/index.json',
-      name: 'Examples',
-      last_error: null,
-    }
-    pluginsState.indexes = [idx]
-    pluginsState.store = [
-      {
-        id: 'idx-cb',
-        url: idx.url,
-        name: 'Examples',
-        error: null,
-        plugins: [],
-      },
-    ]
-    pluginsState.error = ''
-    const onRemoved = vi.fn()
-
-    try {
-      vi.mocked(pluginsApi.removeIndex).mockRejectedValueOnce(
-        new Error('server error'),
-      )
-      removeIndex(idx, onRemoved)
-      await runConfirm()
-      expect(onRemoved).not.toHaveBeenCalled()
-      expect(pluginsState.indexes).toEqual([idx])
-
-      vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-      vi.mocked(pluginsApi.store).mockResolvedValueOnce({
-        indexes: [],
-        updates: [],
-      })
-      removeIndex(idx, onRemoved)
-      await runConfirm()
-      expect(onRemoved).toHaveBeenCalledTimes(1)
-      expect(pluginsState.indexes).toEqual([])
-    } finally {
-      pluginsState.indexes = []
-      pluginsState.store = null
-      pluginsState.error = ''
       pluginsState.storeLoading = false
     }
   })

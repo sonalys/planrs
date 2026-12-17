@@ -206,6 +206,7 @@ import {
   loadThemes,
   resetThemeStateForSignOut,
 } from '@/lib/app/core/theme.svelte'
+import { resetRepositoriesState } from '@/lib/app/repositories/repositories.svelte'
 import { resetThemesAdminState } from '@/lib/app/themes/themes.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 
@@ -246,6 +247,7 @@ export function registerAppLifecycle(): () => void {
       resetFolderQuery()
       resetThemeStateForSignOut()
       resetThemesAdminState()
+      resetRepositoriesState()
     },
     isSettingsOpen: () => settingsState.settingsOpen,
     getSettingsTab: () => settingsState.settingsTab,

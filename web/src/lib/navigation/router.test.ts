@@ -111,9 +111,7 @@ describe('settings routes', () => {
     expect(settingsRouteHash('plugins', { tab: 'store' })).toBe(
       '#/settings/plugins/store',
     )
-    expect(settingsRouteHash('plugins', { tab: 'sources' })).toBe(
-      '#/settings/plugins/sources',
-    )
+    expect(settingsRouteHash('repositories')).toBe('#/settings/repositories')
     expect(settingsRouteHash('plugins', { tab: 'installed', id: hcId })).toBe(
       `#/settings/plugins/installed/${hcId}`,
     )
@@ -139,13 +137,13 @@ describe('settings routes', () => {
       settingsTab: 'plugins',
       plugins: { tab: 'store' },
     })
-    expect(parseRoute('#/settings/plugins/sources')).toEqual({
+    expect(parseRoute('#/settings/repositories')).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
-      settingsTab: 'plugins',
-      plugins: { tab: 'sources' },
+      settingsTab: 'repositories',
     })
+    expect(parseRoute('#/settings/plugins/sources')).toBeNull()
     expect(parseRoute(`#/settings/plugins/installed/${hcId}`)).toEqual({
       folderKey: null,
       pageId: null,
@@ -183,13 +181,13 @@ describe('settings routes', () => {
       settingsRouteHash('plugins', {
         tab: 'store',
         install: {
-          indexId: 'idx-1',
+          repositoryId: 'repo-1',
           pluginId: 'planrs-examples.weather',
           version: '0.1.0',
         },
       }),
     ).toBe(
-      '#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0',
+      '#/settings/plugins/store/install/repo-1/planrs-examples.weather/0.1.0',
     )
     expect(
       settingsRouteHash('plugins', {
@@ -201,7 +199,7 @@ describe('settings routes', () => {
 
     expect(
       parseRoute(
-        '#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0',
+        '#/settings/plugins/store/install/repo-1/planrs-examples.weather/0.1.0',
       ),
     ).toEqual({
       folderKey: null,
@@ -211,7 +209,7 @@ describe('settings routes', () => {
       plugins: {
         tab: 'store',
         install: {
-          indexId: 'idx-1',
+          repositoryId: 'repo-1',
           pluginId: 'planrs-examples.weather',
           version: '0.1.0',
         },
@@ -227,7 +225,7 @@ describe('settings routes', () => {
       plugins: {
         tab: 'store',
         install: {
-          indexId: 'a/b',
+          repositoryId: 'a/b',
           pluginId: 'c/d',
           version: '1.0.0+build',
         },
@@ -481,10 +479,11 @@ describe('Settings -> Appearance routes (FR-NAV-019)', () => {
       settingsTab: 'appearance',
     })
 
-    for (const sub of ['themes', 'customize', 'store', 'sources'] as const) {
+    for (const sub of ['themes', 'customize', 'store'] as const) {
       const hash = `#/settings/appearance/${sub}`
       expect(parseRoute(hash)?.appearance).toEqual({ tab: sub })
     }
+    expect(parseRoute('#/settings/appearance/sources')).toBeNull()
 
     const detailHash = settingsRouteHash('appearance', null, {
       tab: 'themes',
@@ -511,18 +510,18 @@ describe('Settings -> Appearance routes (FR-NAV-019)', () => {
     const installHash = settingsRouteHash('appearance', null, {
       tab: 'store',
       install: {
-        indexId: 'idx-1',
+        repositoryId: 'repo-1',
         themeId: 'planrs-examples.apple-glass',
         version: '1.0.0',
       },
     })
     expect(installHash).toBe(
-      '#/settings/appearance/store/install/idx-1/planrs-examples.apple-glass/1.0.0',
+      '#/settings/appearance/store/install/repo-1/planrs-examples.apple-glass/1.0.0',
     )
     expect(parseRoute(installHash)?.appearance).toEqual({
       tab: 'store',
       install: {
-        indexId: 'idx-1',
+        repositoryId: 'repo-1',
         themeId: 'planrs-examples.apple-glass',
         version: '1.0.0',
       },

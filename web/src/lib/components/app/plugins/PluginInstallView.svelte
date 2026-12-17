@@ -6,7 +6,12 @@
   } from "@/lib/api/plugins";
 
   export type PluginInstallTarget =
-    | { kind: "install"; indexId: string; plugin: StorePlugin; version: string }
+    | {
+        kind: "install";
+        repositoryId: string;
+        plugin: StorePlugin;
+        version: string;
+      }
     | { kind: "update"; installation: Installation; update: AvailableUpdate };
 </script>
 
@@ -487,8 +492,8 @@
   onMount(() => {
     let active = true;
     if (target.kind === "install") {
-      const { indexId, plugin, version } = target;
-      inspectVersion(indexId, plugin.id, version)
+      const { repositoryId, plugin, version } = target;
+      inspectVersion(repositoryId, plugin.id, version)
         .then(async (answer) => {
           if (!active) return;
           inspection = answer;
@@ -506,7 +511,7 @@
       const { installation, update } = target;
       inspectUpdateVersion(
         installation.id,
-        update.index_id,
+        update.repository_id,
         update.latest_version,
       )
         .then(async (answer) => {
@@ -731,7 +736,7 @@
       }
       const trimmedExpected = expectedPublicKey.trim();
       outcome = await installPlugin({
-        index_id: target.indexId,
+        repository_id: target.repositoryId,
         plugin_id: target.plugin.id,
         version: target.version,
         name: displayName.trim(),
@@ -744,7 +749,7 @@
       });
     } else {
       outcome = await upgradePlugin(target.installation.id, {
-        index_id: target.update.index_id,
+        repository_id: target.update.repository_id,
         version: target.update.latest_version,
         settings: settingsPayload(settings, values),
         secrets: secretsPayload(),

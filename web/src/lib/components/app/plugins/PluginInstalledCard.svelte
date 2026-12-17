@@ -259,7 +259,7 @@
             </strong>
             {#if update.key_mismatch}
               <p class="small">
-                Developer signing key mismatch detected in {update.index_name}.
+                Developer signing key mismatch detected in {update.repository_name}.
                 Updating is blocked.
               </p>
             {:else if update.host_unsupported}

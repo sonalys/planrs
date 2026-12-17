@@ -90,7 +90,7 @@
         <div>
           <h3>Update available: v{update.latest_version}</h3>
           <p class="muted small">
-            Installed v{update.current_version} from {update.index_name}.
+            Installed v{update.current_version} from {update.repository_name}.
             {#if update.key_mismatch}
               Warning: signing key differs from pinned developer key.
             {:else if update.major_bump}

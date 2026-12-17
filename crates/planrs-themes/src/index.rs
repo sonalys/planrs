@@ -16,7 +16,9 @@ pub struct ThemeIndex {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<IndexTheme>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,13 +63,13 @@ pub enum IndexError {
     Signature,
     #[error("The signature does not verify with this developer's public key.")]
     NotVerified,
-    #[error("The theme index is larger than {MAX_INDEX_BYTES} bytes.")]
+    #[error("The repository is larger than {MAX_INDEX_BYTES} bytes.")]
     TooLarge,
-    #[error("The theme index cannot be read: {0}")]
+    #[error("The repository cannot be read: {0}")]
     Json(String),
-    #[error("The theme index is in format {0}; this server reads format {INDEX_VERSION}.")]
+    #[error("The repository is in format {0}; this server reads format {INDEX_VERSION}.")]
     Version(u32),
-    #[error("The index entry for `{0}` is not valid: {1}")]
+    #[error("The repository entry for `{0}` is not valid: {1}")]
     InvalidTheme(String, String),
     #[error("The URL `{0}` cannot be used: {1}")]
     Url(String, &'static str),
@@ -94,7 +96,7 @@ impl ThemeIndex {
             if !seen_ids.insert(theme.id.as_str()) {
                 return Err(IndexError::InvalidTheme(
                     theme.id.clone(),
-                    "Duplicate theme ID in index.".to_owned(),
+                    "Duplicate theme ID in repository.".to_owned(),
                 ));
             }
             if !theme.homepage.trim().is_empty() {
@@ -255,7 +257,7 @@ pub fn resolve_artifact_url(index_url: &str, version_url: &str) -> Result<Url, I
         (_, "https") | ("file", "file") => Ok(artifact),
         (_, "file") => Err(IndexError::Url(
             version_url.to_owned(),
-            "only an index read from a file may name a file.",
+            "only a repository read from a file may name a file.",
         )),
         _ => Err(IndexError::Url(
             version_url.to_owned(),

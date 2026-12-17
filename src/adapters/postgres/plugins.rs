@@ -11,15 +11,14 @@ use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     plugins::{
         BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, InstallationState,
-        LogQuery, NewLogLine, PluginIndexRecord, PluginRepository, SecretChange, StorageChange,
-        StoredLoadError, StoredLogLine, level_from_text, level_text, levels_from, source_from_text,
-        source_text,
+        LogQuery, NewLogLine, PluginRepository, SecretChange, StorageChange, StoredLoadError,
+        StoredLogLine, level_from_text, level_text, levels_from, source_from_text, source_text,
     },
 };
 macro_rules! select_installations {
     ($rest:literal) => {
         concat!(
-            "SELECT i.id, i.name, i.index_id, i.plugin_id, i.version, i.artifact_sha256, \
+            "SELECT i.id, i.name, i.repository_id, i.plugin_id, i.version, i.artifact_sha256, \
                 i.public_key, i.manifest, i.functions, i.triggers, i.settings, i.grants, i.limits, \
                 i.enabled, i.disabled_reason, i.load_error, i.revision, i.created_by, \
                 i.created_at, i.updated_at, \
@@ -31,12 +30,6 @@ macro_rules! select_installations {
             $rest
         )
     };
-}
-
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
 }
 
 fn json_column<T: serde::de::DeserializeOwned>(row: &PgRow, name: &str) -> RepositoryResult<T> {
@@ -52,17 +45,6 @@ fn to_json<T: serde::Serialize>(value: &T) -> RepositoryResult<Json<Value>> {
         .map_err(RepositoryError::corrupt(
             "Failed to encode a plugin installation",
         ))
-}
-
-fn index_from_row(row: &PgRow) -> RepositoryResult<PluginIndexRecord> {
-    Ok(PluginIndexRecord {
-        id: column(row, "id")?,
-        url: column(row, "url")?,
-        name: column(row, "name")?,
-        added_by: column(row, "added_by")?,
-        added_at: column(row, "added_at")?,
-        last_error: column(row, "last_error")?,
-    })
 }
 
 fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
@@ -84,7 +66,7 @@ fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
     Ok(Installation {
         id: column(row, "id")?,
         name: column(row, "name")?,
-        index_id: column(row, "index_id")?,
+        repository_id: column(row, "repository_id")?,
         plugin_id: column(row, "plugin_id")?,
         version: column(row, "version")?,
         sha256: column(row, "artifact_sha256")?,
@@ -151,82 +133,6 @@ fn log_line_from_row(row: &PgRow) -> RepositoryResult<StoredLogLine> {
 
 #[async_trait::async_trait]
 impl PluginRepository for PostgresRepository {
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn list_indexes(&self) -> RepositoryResult<Vec<PluginIndexRecord>> {
-        let rows = sqlx::query(
-            "SELECT id, url, name, added_by, added_at, last_error \
-             FROM plugin_indexes ORDER BY added_at, id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to list plugin indexes"))?;
-        rows.iter().map(index_from_row).collect()
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<PluginIndexRecord>> {
-        let row = sqlx::query(
-            "SELECT id, url, name, added_by, added_at, last_error \
-             FROM plugin_indexes WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to load a plugin index"))?;
-        row.as_ref().map(index_from_row).transpose()
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn add_index(&self, index: &PluginIndexRecord) -> RepositoryResult<()> {
-        sqlx::query(
-            "INSERT INTO plugin_indexes (id, url, name, added_by, added_at, last_error) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(index.id)
-        .bind(&index.url)
-        .bind(&index.name)
-        .bind(index.added_by)
-        .bind(index.added_at)
-        .bind(&index.last_error)
-        .execute(&self.pool)
-        .await
-        .map_err(|error| {
-            if is_unique_violation(&error) {
-                RepositoryError::PluginIndexTaken
-            } else {
-                RepositoryError::storage("Failed to add a plugin index")(error)
-            }
-        })?;
-        Ok(())
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn set_index_status(
-        &self,
-        id: Uuid,
-        name: &str,
-        last_error: Option<&str>,
-    ) -> RepositoryResult<()> {
-        sqlx::query("UPDATE plugin_indexes SET name = $2, last_error = $3 WHERE id = $1")
-            .bind(id)
-            .bind(name)
-            .bind(last_error)
-            .execute(&self.pool)
-            .await
-            .map_err(RepositoryError::storage("Failed to update a plugin index"))?;
-        Ok(())
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool> {
-        let done = sqlx::query("DELETE FROM plugin_indexes WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(RepositoryError::storage("Failed to remove a plugin index"))?;
-        Ok(done.rows_affected() > 0)
-    }
-
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn put_artifact(&self, sha256: &str, bytes: &[u8]) -> RepositoryResult<()> {
         let size = i32::try_from(bytes.len()).map_err(RepositoryError::storage(
@@ -305,7 +211,7 @@ impl PluginRepository for PostgresRepository {
         ))?;
         sqlx::query(
             "INSERT INTO plugin_installations \
-                (id, name, index_id, plugin_id, version, artifact_sha256, public_key, manifest, \
+                (id, name, repository_id, plugin_id, version, artifact_sha256, public_key, manifest, \
                  functions, triggers, settings, grants, limits, enabled, disabled_reason, \
                  load_error, revision, created_by, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
@@ -313,7 +219,7 @@ impl PluginRepository for PostgresRepository {
         )
         .bind(installation.id)
         .bind(&installation.name)
-        .bind(installation.index_id)
+        .bind(installation.repository_id)
         .bind(&installation.plugin_id)
         .bind(&installation.version)
         .bind(&installation.sha256)
@@ -431,14 +337,14 @@ impl PluginRepository for PostgresRepository {
             "Failed to start upgrading a plugin installation",
         ))?;
         let done = sqlx::query(
-            "UPDATE plugin_installations SET index_id = $2, version = $3, artifact_sha256 = $4, \
+            "UPDATE plugin_installations SET repository_id = $2, version = $3, artifact_sha256 = $4, \
                 manifest = $5, functions = $6, triggers = $7, settings = $8, grants = $9, \
                 limits = $10, enabled = $11, disabled_reason = $12, load_error = $13, \
                 revision = revision + 1, updated_at = now() \
              WHERE id = $1",
         )
         .bind(installation.id)
-        .bind(installation.index_id)
+        .bind(installation.repository_id)
         .bind(&installation.version)
         .bind(&installation.sha256)
         .bind(to_json(&installation.manifest)?)

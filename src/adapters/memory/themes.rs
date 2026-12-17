@@ -6,16 +6,15 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::ports::{
-    error::{RepositoryError, RepositoryResult},
+    error::RepositoryResult,
     themes::{
-        NewThemeInstallation, ThemeIndexRecord, ThemeInstallation, ThemeInstallationPatch,
-        ThemeRepository, UpgradeThemeInstallation, UserAppearanceRecord,
+        NewThemeInstallation, ThemeInstallation, ThemeInstallationPatch, ThemeRepository,
+        UpgradeThemeInstallation, UserAppearanceRecord,
     },
 };
 
 #[derive(Default)]
 struct State {
-    indexes: Vec<ThemeIndexRecord>,
     artifacts: HashMap<String, Vec<u8>>,
     installations: Vec<ThemeInstallation>,
     appearances: BTreeMap<Uuid, UserAppearanceRecord>,
@@ -34,75 +33,6 @@ impl InMemoryThemeRepository {
 
 #[async_trait]
 impl ThemeRepository for InMemoryThemeRepository {
-    async fn list_indexes(&self) -> RepositoryResult<Vec<ThemeIndexRecord>> {
-        Ok(self.state.lock().await.indexes.clone())
-    }
-
-    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<ThemeIndexRecord>> {
-        Ok(self
-            .state
-            .lock()
-            .await
-            .indexes
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned())
-    }
-
-    async fn add_index(
-        &self,
-        id: Uuid,
-        url: &str,
-        name: &str,
-        added_by: Option<Uuid>,
-    ) -> RepositoryResult<ThemeIndexRecord> {
-        let mut guard = self.state.lock().await;
-        if guard.indexes.iter().any(|entry| entry.url == url) {
-            return Err(RepositoryError::ThemeIndexTaken);
-        }
-        let record = ThemeIndexRecord {
-            id,
-            url: url.to_owned(),
-            name: name.to_owned(),
-            added_by,
-            added_at: Utc::now(),
-            last_error: None,
-        };
-        guard.indexes.push(record.clone());
-        Ok(record)
-    }
-
-    async fn set_index_status(
-        &self,
-        id: Uuid,
-        name: Option<&str>,
-        last_error: Option<&str>,
-    ) -> RepositoryResult<()> {
-        let mut guard = self.state.lock().await;
-        if let Some(entry) = guard.indexes.iter_mut().find(|entry| entry.id == id) {
-            if let Some(name) = name {
-                entry.name = name.to_owned();
-            }
-            entry.last_error = last_error.map(str::to_owned);
-        }
-        Ok(())
-    }
-
-    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool> {
-        let mut guard = self.state.lock().await;
-        let before = guard.indexes.len();
-        guard.indexes.retain(|entry| entry.id != id);
-        if guard.indexes.len() < before {
-            for inst in &mut guard.installations {
-                if inst.index_id == Some(id) {
-                    inst.index_id = None;
-                }
-            }
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     async fn get_artifact(&self, sha256: &str) -> RepositoryResult<Option<Vec<u8>>> {
         Ok(self.state.lock().await.artifacts.get(sha256).cloned())
     }
@@ -155,7 +85,7 @@ impl ThemeRepository for InMemoryThemeRepository {
         let record = ThemeInstallation {
             id: new.id,
             name: new.name,
-            index_id: new.index_id,
+            repository_id: new.repository_id,
             theme_id: new.theme_id,
             version: new.version,
             artifact_sha256: new.artifact_sha256,
@@ -221,8 +151,8 @@ impl ThemeRepository for InMemoryThemeRepository {
         else {
             return Ok(None);
         };
-        if let Some(index_id) = upgrade.index_id {
-            target.index_id = Some(index_id);
+        if let Some(repository_id) = upgrade.repository_id {
+            target.repository_id = Some(repository_id);
         }
         target.version = upgrade.version;
         target.artifact_sha256 = upgrade.artifact_sha256;

@@ -2281,20 +2281,26 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     use std::collections::BTreeMap as StdBTreeMap;
 
     use crate::{
-        adapters::memory::themes::InMemoryThemeRepository,
+        adapters::memory::{
+            repositories::InMemoryStoreRepositoryStore, themes::InMemoryThemeRepository,
+        },
         ports::themes::{NewThemeInstallation, ThemeRepository},
-        services::{plugins::tests::FakeTransport, themes::Themes},
+        services::{plugins::tests::FakeTransport, repositories::Repositories, themes::Themes},
     };
     use planrs_themes::{ThemeManifest, ThemeSchemes, ThemeVariant, ThemeVariants};
 
     let documents = Arc::new(InMemoryDocumentRepository::default());
     let users_repo = Arc::new(InMemoryUserRepository::new());
     let access_repo = Arc::new(InMemoryAccessRepository::sharing(&users_repo));
+    let repositories_service = Arc::new(Repositories::new(
+        Arc::new(InMemoryStoreRepositoryStore::new()),
+        Arc::new(FakeTransport::default()),
+        false,
+    ));
     let themes_repo = Arc::new(InMemoryThemeRepository::new());
     let themes_service = Arc::new(Themes::new(
         themes_repo.clone(),
-        Arc::new(FakeTransport::default()),
-        false,
+        repositories_service.clone(),
     ));
     let state = Arc::new(AppState::new(Dependencies {
         user_repository: users_repo.clone(),
@@ -2312,6 +2318,7 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         oidc: None,
         blob_store: test_blob_store(),
         link_previews: None,
+        repositories: Some(repositories_service),
         plugins: None,
         themes: Some(themes_service),
         pool_demand: None,
@@ -2433,7 +2440,7 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         .create_installation(NewThemeInstallation {
             id: default_theme_id,
             name: "Default Glass".to_string(),
-            index_id: None,
+            repository_id: None,
             theme_id: "planrs-test.default".to_string(),
             version: "1.0.0".to_string(),
             artifact_sha256: "a".repeat(64),
@@ -2450,7 +2457,7 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         .create_installation(NewThemeInstallation {
             id: other_theme_id,
             name: "Second Theme".to_string(),
-            index_id: None,
+            repository_id: None,
             theme_id: "planrs-test.second".to_string(),
             version: "1.0.0".to_string(),
             artifact_sha256: "b".repeat(64),

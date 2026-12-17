@@ -210,9 +210,10 @@ mod cli {
                 name: options
                     .get("name")
                     .cloned()
-                    .unwrap_or_else(|| "planrs plugins".to_owned()),
+                    .unwrap_or_else(|| "planrs".to_owned()),
                 description: options.get("description").cloned().unwrap_or_default(),
                 plugins: Vec::new(),
+                themes: Vec::new(),
             }
         };
         if let Some(name) = options.get("name") {
@@ -276,6 +277,13 @@ mod cli {
         {
             Some(existing) => *existing = entry,
             None => plugin.versions.push(entry),
+        }
+        if let Some(parent) = index_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("{}: {error}", parent.display()))?;
         }
         write(index_path, &index.to_json())?;
         out(&format!(

@@ -205,10 +205,9 @@ mod cli {
         } else {
             ThemeIndex {
                 version: INDEX_VERSION,
-                name: index_name
-                    .clone()
-                    .unwrap_or_else(|| "planrs themes".to_owned()),
+                name: index_name.clone().unwrap_or_else(|| "planrs".to_owned()),
                 description: description.clone().unwrap_or_default(),
+                plugins: Vec::new(),
                 themes: Vec::new(),
             }
         };

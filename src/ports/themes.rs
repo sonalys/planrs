@@ -9,19 +9,10 @@ use uuid::Uuid;
 
 use super::error::RepositoryResult;
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThemeIndexRecord {
-    pub id: Uuid,
-    pub url: String,
-    pub name: String,
-    pub added_by: Option<Uuid>,
-    pub added_at: DateTime<Utc>,
-    pub last_error: Option<String>,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeInstallation {
     pub id: Uuid,
     pub name: String,
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     pub theme_id: String,
     pub version: String,
     pub artifact_sha256: String,
@@ -38,7 +29,7 @@ pub struct ThemeInstallation {
 pub struct NewThemeInstallation {
     pub id: Uuid,
     pub name: String,
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     pub theme_id: String,
     pub version: String,
     pub artifact_sha256: String,
@@ -58,7 +49,7 @@ pub struct ThemeInstallationPatch {
 #[derive(Debug, Clone)]
 pub struct UpgradeThemeInstallation {
     pub id: Uuid,
-    pub index_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
     pub version: String,
     pub artifact_sha256: String,
     pub artifact_bytes: Vec<u8>,
@@ -117,23 +108,6 @@ impl UserAppearanceRecord {
 }
 #[async_trait]
 pub trait ThemeRepository: Send + Sync {
-    async fn list_indexes(&self) -> RepositoryResult<Vec<ThemeIndexRecord>>;
-    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<ThemeIndexRecord>>;
-    async fn add_index(
-        &self,
-        id: Uuid,
-        url: &str,
-        name: &str,
-        added_by: Option<Uuid>,
-    ) -> RepositoryResult<ThemeIndexRecord>;
-    async fn set_index_status(
-        &self,
-        id: Uuid,
-        name: Option<&str>,
-        last_error: Option<&str>,
-    ) -> RepositoryResult<()>;
-    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool>;
-
     async fn get_artifact(&self, sha256: &str) -> RepositoryResult<Option<Vec<u8>>>;
     async fn delete_unreferenced_artifacts(&self) -> RepositoryResult<u64>;
 

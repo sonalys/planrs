@@ -215,6 +215,16 @@ async fn reset_schema(pool: &PgPool, slot: &SchemaSlot) {
         .execute(pool)
         .await
         .expect("re-seed builtin member group");
+    sqlx::query(
+        "INSERT INTO repositories (id, url, name, added_by) VALUES ($1, $2, $3, NULL) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(planrs::ports::repositories::DEFAULT_REPOSITORY_ID)
+    .bind(planrs::ports::repositories::DEFAULT_REPOSITORY_URL)
+    .bind(planrs::ports::repositories::DEFAULT_REPOSITORY_NAME)
+    .execute(pool)
+    .await
+    .expect("re-seed default repository");
 }
 
 pub(crate) fn test_database_url() -> Option<String> {

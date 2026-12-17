@@ -77,6 +77,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         oidc: None,
         blob_store: test_blob_store(),
         link_previews: None,
+        repositories: None,
         plugins: None,
         themes: None,
         pool_demand: None,

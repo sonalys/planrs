@@ -141,8 +141,8 @@ function defaultUpdate(current: Installation): AvailableUpdate {
     plugin_id: current.plugin_id,
     current_version: current.version,
     latest_version: '0.2.0',
-    index_id: 'idx',
-    index_name: 'Examples',
+    repository_id: 'idx',
+    repository_name: 'Examples',
     major_bump: false,
     host_changed: false,
     host_unsupported: false,
@@ -516,7 +516,7 @@ describe('installing a version on the full-page screen', () => {
       props: {
         target: {
           kind: 'install',
-          indexId: 'idx',
+          repositoryId: 'idx',
           plugin: {
             id: 'planrs-examples.weather',
             name: 'Weather',
@@ -597,7 +597,7 @@ describe('installing a version on the full-page screen', () => {
       props: {
         target: {
           kind: 'install',
-          indexId: 'idx',
+          repositoryId: 'idx',
           plugin: { id: 'x.y', name: 'Y', versions: [], installed: [] },
           version: '1.0.0',
         },
@@ -621,7 +621,7 @@ describe('installing a version on the full-page screen', () => {
       props: {
         target: {
           kind: 'install',
-          indexId: 'idx',
+          repositoryId: 'idx',
           plugin: {
             id: 'planrs-examples.weather',
             name: 'Weather',
@@ -670,7 +670,7 @@ describe('installing a version on the full-page screen', () => {
       props: {
         target: {
           kind: 'install',
-          indexId: 'idx',
+          repositoryId: 'idx',
           plugin: {
             id: 'planrs-examples.weather',
             name: 'Weather',
@@ -825,7 +825,7 @@ describe('installing a version on the full-page screen', () => {
         props: {
           target: {
             kind: 'install',
-            indexId: 'idx',
+            repositoryId: 'idx',
             plugin: {
               id: 'planrs-examples.weather',
               name: 'Weather',
@@ -947,8 +947,8 @@ describe('updating an installation on the full-page screen', () => {
             plugin_id: current.plugin_id,
             current_version: '0.1.0',
             latest_version: '2.0.0',
-            index_id: 'idx',
-            index_name: 'Examples',
+            repository_id: 'idx',
+            repository_name: 'Examples',
             major_bump: true,
             host_changed: false,
             host_unsupported: false,
@@ -981,7 +981,7 @@ describe('updating an installation on the full-page screen', () => {
     expect(pluginsApi.upgrade).toHaveBeenCalledWith(
       current.id,
       expect.objectContaining({
-        index_id: 'idx',
+        repository_id: 'idx',
         version: '2.0.0',
         acknowledge_breaking: true,
       }),
@@ -1054,7 +1054,7 @@ describe('persistent background activity transparency on the install screen', ()
       props: {
         target: {
           kind: 'install',
-          indexId: 'idx',
+          repositoryId: 'idx',
           plugin: {
             id: 'planrs-examples.healthcheck',
             name: 'Healthcheck Monitor',

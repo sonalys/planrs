@@ -6,7 +6,6 @@ import {
 } from './errors'
 import { graphqlRequest } from './graphql'
 import type {
-  ThemeIndex,
   ThemeInspection,
   ThemeInstallation,
   ThemeManifest,
@@ -32,7 +31,7 @@ export class ThemeProblemsError extends Error {
 }
 
 export interface InstallThemePayload {
-  index_id?: string
+  repository_id?: string
   theme_id?: string
   version?: string
   expected_public_key?: string
@@ -101,28 +100,6 @@ export const themesApi = {
     )
   },
 
-  async indexes(): Promise<ThemeIndex[]> {
-    const data = await themeGraphql<{ adminThemeIndexes: string }>(
-      `query AdminThemeIndexes { adminThemeIndexes }`,
-    )
-    return parseThemeJson<ThemeIndex[]>(data.adminThemeIndexes)
-  },
-
-  async addIndex(url: string): Promise<ThemeIndex> {
-    const data = await themeGraphql<{ addThemeIndex: string }>(
-      `mutation AddThemeIndex($url: String!) { addThemeIndex(url: $url) }`,
-      { url },
-    )
-    return parseThemeJson<ThemeIndex>(data.addThemeIndex)
-  },
-
-  async removeIndex(id: string): Promise<void> {
-    await themeGraphql<{ removeThemeIndex: boolean }>(
-      `mutation RemoveThemeIndex($id: String!) { removeThemeIndex(id: $id) }`,
-      { id },
-    )
-  },
-
   async store(): Promise<ThemeStoreResponse> {
     const data = await themeGraphql<{ adminThemeStore: string }>(
       `query AdminThemeStore { adminThemeStore }`,
@@ -131,7 +108,7 @@ export const themesApi = {
   },
 
   async inspect(payload: {
-    index_id: string
+    repository_id: string
     theme_id: string
     version: string
     expected_public_key?: string
@@ -177,7 +154,7 @@ export const themesApi = {
 
   async inspectUpdate(
     id: string,
-    payload: { index_id: string; version: string },
+    payload: { repository_id: string; version: string },
   ): Promise<ThemeUpdateInspection> {
     const data = await themeGraphql<{ inspectThemeUpdate: string }>(
       `mutation InspectThemeUpdate($id: String!, $inputJson: String!) {
@@ -191,7 +168,7 @@ export const themesApi = {
   async upgrade(
     id: string,
     payload: {
-      index_id: string
+      repository_id: string
       version: string
       acknowledge_breaking?: boolean
     },

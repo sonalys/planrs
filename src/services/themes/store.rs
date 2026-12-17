@@ -1,28 +1,22 @@
-use std::time::Duration;
-
-use futures_util::future::join_all;
-use planrs_plugins::{Grant, HttpFailure, HttpMethod, HttpRequest, TransportLimits, Url};
 use planrs_themes::version::{compare_versions, is_major_bump, is_newer_version};
 use planrs_themes::{
-    IndexVersion, MAX_INDEX_BYTES, MAX_THEME_BYTES, SUPPORTED_SCHEMAS, ThemeIndex, ThemeProblem,
-    audit_theme_contrast, diff_theme_installation, key_fingerprint, parse_and_validate_theme,
-    resolve_artifact_url, sha256_hex, verify_artifact, verifying_key,
+    IndexVersion, MAX_THEME_BYTES, SUPPORTED_SCHEMAS, ThemeProblem, audit_theme_contrast,
+    diff_theme_installation, key_fingerprint, parse_and_validate_theme, resolve_artifact_url,
+    sha256_hex, verify_artifact, verifying_key,
 };
-use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 use super::{
-    AddThemeIndexRequest, AvailableThemeUpdateView, InspectThemeRequest, InspectThemeUpdateRequest,
+    AvailableThemeUpdateView, InspectThemeRequest, InspectThemeUpdateRequest,
     InspectThemeUpdateView, InspectThemeView, InstallThemeRequest, MAX_NAME_CHARS, ThemeError,
-    ThemeIndexView, ThemeInstallationView, ThemeInstallationsView, ThemeStoreIndexView,
-    ThemeStoreInstalledView, ThemeStoreThemeView, ThemeStoreVersionView, ThemeStoreView, Themes,
+    ThemeInstallationView, ThemeInstallationsView, ThemeStoreInstalledView,
+    ThemeStoreRepositoryView, ThemeStoreThemeView, ThemeStoreVersionView, ThemeStoreView, Themes,
     UpdateThemeRequest, UpgradeThemeRequest,
 };
 use crate::ports::themes::{
     NewThemeInstallation, ThemeInstallation, ThemeInstallationPatch, UpgradeThemeInstallation,
 };
-
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::services::repositories::RepositoryManifest;
 
 fn validate_display_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -55,46 +49,6 @@ enum Download {
 }
 
 impl Themes {
-    pub async fn indexes(&self) -> Result<Vec<ThemeIndexView>, ThemeError> {
-        Ok(self
-            .repository
-            .list_indexes()
-            .await?
-            .into_iter()
-            .map(ThemeIndexView::from)
-            .collect())
-    }
-    pub async fn add_index(
-        &self,
-        request: AddThemeIndexRequest,
-        added_by: Option<Uuid>,
-    ) -> Result<ThemeIndexView, ThemeError> {
-        let url = request.url.trim();
-        if url.is_empty() {
-            return Err(ThemeError::single("url", "Enter a theme store URL."));
-        }
-        let parsed = self
-            .fetch_index(url)
-            .await
-            .map_err(|p| ThemeError::Invalid(vec![p]))?;
-        let name = if parsed.name.trim().is_empty() {
-            url.to_owned()
-        } else {
-            parsed.name.trim().to_owned()
-        };
-        let record = self
-            .repository
-            .add_index(Uuid::now_v7(), url, &name, added_by)
-            .await?;
-        Ok(ThemeIndexView::from(record))
-    }
-    pub async fn remove_index(&self, id: Uuid) -> Result<(), ThemeError> {
-        if self.repository.delete_index(id).await? {
-            Ok(())
-        } else {
-            Err(ThemeError::NotFound)
-        }
-    }
     pub async fn installations(&self) -> Result<ThemeInstallationsView, ThemeError> {
         let installations = self
             .repository
@@ -106,40 +60,16 @@ impl Themes {
         Ok(ThemeInstallationsView { installations })
     }
     pub async fn store(&self) -> Result<ThemeStoreView, ThemeError> {
-        let records = self.repository.list_indexes().await?;
         let installations = self.repository.list_installations().await?;
+        let fetched = self.repositories.fetch_all().await?;
 
-        let fetches = records.iter().map(|record| async move {
-            match self.fetch_index(&record.url).await {
-                Ok(index) => {
-                    let next_name = if index.name.trim().is_empty() {
-                        None
-                    } else {
-                        Some(index.name.trim())
-                    };
-                    let _ = self
-                        .repository
-                        .set_index_status(record.id, next_name, None)
-                        .await;
-                    (record, Ok(index))
-                }
-                Err(problem) => {
-                    let _ = self
-                        .repository
-                        .set_index_status(record.id, None, Some(&problem.message))
-                        .await;
-                    (record, Err(problem.message))
-                }
-            }
-        });
-        let results = join_all(fetches).await;
-
-        let mut loaded_indexes = Vec::new();
-        let mut index_views = Vec::with_capacity(results.len());
-        for (record, outcome) in results {
-            match outcome {
-                Ok(index) => {
-                    let themes = index
+        let mut loaded_repositories = Vec::new();
+        let mut repository_views = Vec::with_capacity(fetched.len());
+        for entry in fetched {
+            let record = entry.record;
+            match entry.outcome {
+                Ok(manifest) => {
+                    let themes = manifest
                         .themes
                         .iter()
                         .map(|entry| {
@@ -182,26 +112,26 @@ impl Themes {
                             }
                         })
                         .collect();
-                    let name = if index.name.trim().is_empty() {
+                    let name = if manifest.name.trim().is_empty() {
                         record.name.clone()
                     } else {
-                        index.name.clone()
+                        manifest.name.clone()
                     };
-                    index_views.push(ThemeStoreIndexView {
+                    repository_views.push(ThemeStoreRepositoryView {
                         id: record.id,
                         url: record.url.clone(),
                         name: name.clone(),
-                        description: index.description.clone(),
+                        description: manifest.description.clone(),
                         error: None,
                         themes,
                     });
-                    loaded_indexes.push((record.id, name, index));
+                    loaded_repositories.push((record.id, name, manifest));
                 }
                 Err(error) => {
-                    index_views.push(ThemeStoreIndexView {
+                    repository_views.push(ThemeStoreRepositoryView {
                         id: record.id,
-                        url: record.url.clone(),
-                        name: record.name.clone(),
+                        url: record.url,
+                        name: record.name,
                         description: String::new(),
                         error: Some(error),
                         themes: Vec::new(),
@@ -210,9 +140,9 @@ impl Themes {
             }
         }
 
-        let updates = detect_updates(&installations, &loaded_indexes);
+        let updates = detect_updates(&installations, &loaded_repositories);
         Ok(ThemeStoreView {
-            indexes: index_views,
+            repositories: repository_views,
             updates,
         })
     }
@@ -222,7 +152,7 @@ impl Themes {
     ) -> Result<InspectThemeView, ThemeError> {
         let download = self
             .download_and_verify(
-                request.index_id,
+                request.repository_id,
                 &request.theme_id,
                 &request.version,
                 None,
@@ -339,7 +269,7 @@ impl Themes {
                 .create_installation(NewThemeInstallation {
                     id: Uuid::now_v7(),
                     name,
-                    index_id: None,
+                    repository_id: None,
                     theme_id: validated.id.clone(),
                     version: validated.version.clone(),
                     artifact_sha256: sha256,
@@ -354,18 +284,18 @@ impl Themes {
             return Ok(ThemeInstallationView::from(inst));
         }
 
-        let (Some(index_id), Some(theme_id), Some(version)) =
-            (request.index_id, request.theme_id, request.version)
+        let (Some(repository_id), Some(theme_id), Some(version)) =
+            (request.repository_id, request.theme_id, request.version)
         else {
             return Err(ThemeError::single(
                 "theme",
-                "Provide either a store theme (index_id, theme_id, version) or a theme manifest.",
+                "Provide either a store theme (repository_id, theme_id, version) or a theme manifest.",
             ));
         };
 
         let download = self
             .download_and_verify(
-                index_id,
+                repository_id,
                 &theme_id,
                 &version,
                 None,
@@ -433,7 +363,7 @@ impl Themes {
             .create_installation(NewThemeInstallation {
                 id: Uuid::now_v7(),
                 name,
-                index_id: Some(index_id),
+                repository_id: Some(repository_id),
                 theme_id: manifest.id.clone(),
                 version: manifest.version.clone(),
                 artifact_sha256: sha256,
@@ -458,13 +388,13 @@ impl Themes {
         let Some(pinned_key) = existing.public_key.as_deref() else {
             return Err(ThemeError::single(
                 "version",
-                "Locally imported themes cannot be upgraded from a store index.",
+                "Locally imported themes cannot be upgraded from a repository.",
             ));
         };
 
         let download = self
             .download_and_verify(
-                request.index_id,
+                request.repository_id,
                 &existing.theme_id,
                 &request.version,
                 Some(pinned_key),
@@ -573,13 +503,13 @@ impl Themes {
         let Some(pinned_key) = existing.public_key.as_deref() else {
             return Err(ThemeError::single(
                 "version",
-                "Locally imported themes cannot be upgraded from a store index.",
+                "Locally imported themes cannot be upgraded from a repository.",
             ));
         };
 
         let download = self
             .download_and_verify(
-                request.index_id,
+                request.repository_id,
                 &existing.theme_id,
                 &request.version,
                 Some(pinned_key),
@@ -637,7 +567,7 @@ impl Themes {
             .repository
             .upgrade_installation(UpgradeThemeInstallation {
                 id,
-                index_id: Some(request.index_id),
+                repository_id: Some(request.repository_id),
                 version: candidate.version.clone(),
                 artifact_sha256: sha256,
                 artifact_bytes: bytes,
@@ -701,97 +631,23 @@ impl Themes {
         Ok(())
     }
 
-    async fn fetch_index(&self, url: &str) -> Result<ThemeIndex, ThemeProblem> {
-        let parsed = Url::parse(url).map_err(|_| ThemeProblem {
-            field: "url".to_owned(),
-            message: "The theme store URL is not a valid URL.".to_owned(),
-        })?;
-        let bytes = self
-            .fetch(&parsed, MAX_INDEX_BYTES)
-            .await
-            .map_err(|why| ThemeProblem {
-                field: "url".to_owned(),
-                message: format!("The theme index cannot be read: {why}."),
-            })?;
-        ThemeIndex::from_json(&bytes).map_err(|error| ThemeProblem {
-            field: "url".to_owned(),
-            message: error.to_string(),
-        })
-    }
-
-    async fn fetch(&self, url: &Url, max: usize) -> Result<Vec<u8>, String> {
-        let bytes = match url.scheme() {
-            "https" => {
-                let grant = Grant::for_origin(url).ok_or("the URL names no host")?;
-                let response = self
-                    .transport
-                    .send(
-                        HttpRequest {
-                            method: HttpMethod::Get,
-                            url: url.clone(),
-                            headers: Vec::new(),
-                            body: None,
-                        },
-                        &grant,
-                        &TransportLimits {
-                            timeout: FETCH_TIMEOUT,
-                            max_body_bytes: max,
-                        },
-                    )
-                    .await
-                    .map_err(|failure| match failure {
-                        HttpFailure::Denied(why) | HttpFailure::Failed(why) => why,
-                        HttpFailure::Timeout => "it took too long".to_owned(),
-                        HttpFailure::TooLarge => format!("it is larger than {max} bytes"),
-                    })?;
-                if !(200..300).contains(&response.status) {
-                    return Err(format!("the server answered {}", response.status));
-                }
-                response.body
-            }
-            "file" if self.file_indexes => {
-                let path = url
-                    .to_file_path()
-                    .map_err(|()| "the URL is not a file path".to_owned())?;
-                let file = tokio::fs::File::open(&path)
-                    .await
-                    .map_err(|_| "the file cannot be read".to_owned())?;
-                let mut buf = Vec::new();
-                file.take((max.saturating_add(1)) as u64)
-                    .read_to_end(&mut buf)
-                    .await
-                    .map_err(|_| "the file cannot be read".to_owned())?;
-                buf
-            }
-            "file" => {
-                return Err(
-                    "a file: URL is read only when PLANRS_THEME_FILE_INDEXES is on".to_owned(),
-                );
-            }
-            _ => return Err("only https:// theme store URLs are supported".to_owned()),
-        };
-        if bytes.len() > max {
-            return Err(format!("it is larger than {max} bytes"));
-        }
-        Ok(bytes)
-    }
-
     async fn download_and_verify(
         &self,
-        index_id: Uuid,
+        repository_id: Uuid,
         theme_id: &str,
         version: &str,
         pinned_public_key: Option<&str>,
         expected_public_key: Option<&str>,
     ) -> Result<Download, ThemeError> {
-        let Some(index_record) = self.repository.get_index(index_id).await? else {
+        let Some(repo_record) = self.repositories.get_record(repository_id).await? else {
             return Err(ThemeError::NotFound);
         };
-        let index = self
-            .fetch_index(&index_record.url)
+        let manifest = self
+            .repositories
+            .fetch_manifest(&repo_record.url)
             .await
-            .map_err(|problem| ThemeError::Invalid(vec![problem]))?;
-        let Some((theme_entry, version_entry)) = index.version(theme_id, version) else {
+            .map_err(|message| ThemeError::single("url", message))?;
+        let Some((theme_entry, version_entry)) = manifest.theme_version(theme_id, version) else {
             return Err(ThemeError::NotFound);
         };
         let public_key = theme_entry.public_key.trim().to_owned();
@@ -804,7 +660,7 @@ impl Themes {
                 public_key,
                 problem: ThemeProblem {
                     field: "public_key".to_owned(),
-                    message: "The store index's developer public key does not match this theme's pinned key."
+                    message: "The repository's developer public key does not match this theme's pinned key."
                         .to_owned(),
                 },
             });
@@ -840,9 +696,13 @@ impl Themes {
         {
             cached
         } else {
-            let artifact_url = resolve_artifact_url(&index_record.url, &version_entry.url)
+            let artifact_url = resolve_artifact_url(&repo_record.url, &version_entry.url)
                 .map_err(|err| ThemeError::single("url", err.to_string()))?;
-            match self.fetch(&artifact_url, MAX_THEME_BYTES).await {
+            match self
+                .repositories
+                .fetch_bytes(&artifact_url, MAX_THEME_BYTES)
+                .await
+            {
                 Ok(bytes) => bytes,
                 Err(why) => {
                     return Ok(Download::Refused {
@@ -903,7 +763,7 @@ fn verify_downloaded(bytes: &[u8], entry: &IndexVersion, public_key: &str) -> Op
 
 fn detect_updates(
     installations: &[ThemeInstallation],
-    indexes: &[(Uuid, String, ThemeIndex)],
+    repositories: &[(Uuid, String, RepositoryManifest)],
 ) -> Vec<AvailableThemeUpdateView> {
     let mut updates = Vec::new();
     for inst in installations {
@@ -911,8 +771,8 @@ fn detect_updates(
             continue;
         };
         let mut best: Option<(&Uuid, &str, &str, &IndexVersion)> = None;
-        for (index_id, index_name, index) in indexes {
-            let Some(theme) = index.themes.iter().find(|t| t.id == inst.theme_id) else {
+        for (repository_id, repository_name, manifest) in repositories {
+            let Some(theme) = manifest.themes.iter().find(|t| t.id == inst.theme_id) else {
                 continue;
             };
             for ver in &theme.versions {
@@ -922,7 +782,7 @@ fn detect_updates(
                 let cand_matches = theme.public_key.trim() == pinned_key.trim();
                 let replace = match best {
                     None => true,
-                    Some((best_idx, _, best_key, best_ver)) => {
+                    Some((best_repo, _, best_key, best_ver)) => {
                         let best_matches = best_key.trim() == pinned_key.trim();
                         match cand_matches.cmp(&best_matches) {
                             std::cmp::Ordering::Greater => true,
@@ -931,8 +791,8 @@ fn detect_updates(
                                 match compare_versions(&ver.version, &best_ver.version) {
                                     std::cmp::Ordering::Greater => true,
                                     std::cmp::Ordering::Equal => {
-                                        inst.index_id == Some(*index_id)
-                                            && inst.index_id != Some(*best_idx)
+                                        inst.repository_id == Some(*repository_id)
+                                            && inst.repository_id != Some(*best_repo)
                                     }
                                     std::cmp::Ordering::Less => false,
                                 }
@@ -942,23 +802,23 @@ fn detect_updates(
                 };
                 if replace {
                     best = Some((
-                        index_id,
-                        index_name.as_str(),
+                        repository_id,
+                        repository_name.as_str(),
                         theme.public_key.as_str(),
                         ver,
                     ));
                 }
             }
         }
-        if let Some((index_id, index_name, candidate_key, ver)) = best {
+        if let Some((repository_id, repository_name, candidate_key, ver)) = best {
             updates.push(AvailableThemeUpdateView {
                 installation_id: inst.id,
                 name: inst.name.clone(),
                 theme_id: inst.theme_id.clone(),
                 current_version: inst.version.clone(),
                 latest_version: ver.version.clone(),
-                index_id: *index_id,
-                index_name: index_name.to_owned(),
+                repository_id: *repository_id,
+                repository_name: repository_name.to_owned(),
                 major_bump: is_major_bump(&inst.version, &ver.version),
                 schema_changed: ver.schema != inst.manifest.schema,
                 schema_unsupported: !SUPPORTED_SCHEMAS.contains(&ver.schema.as_str()),

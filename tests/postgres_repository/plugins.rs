@@ -26,7 +26,7 @@ async fn plugin_installation(
     let installation = planrs::ports::plugins::Installation {
         id: uuid::Uuid::now_v7(),
         name: name.to_owned(),
-        index_id: None,
+        repository_id: None,
         plugin_id: inspected.manifest.plugin.id.clone(),
         version: inspected.manifest.plugin.version.clone(),
         sha256: inspected.sha256,
@@ -209,11 +209,10 @@ async fn plugin_logs_are_trimmed_by_age_and_by_count() {
 #[tokio::test]
 async fn plugin_installations_cascade_and_unused_files_are_deleted() {
     with_database(|database| async move {
-        use planrs::ports::plugins::{
-            DisabledReason, NewLogLine, PluginIndexRecord, PluginRepository,
-        };
+        use planrs::ports::plugins::{DisabledReason, NewLogLine, PluginRepository};
+        use planrs::ports::repositories::{StoreRepositoryRecord, StoreRepositoryStore};
         let repository = &database.repository;
-        let index = PluginIndexRecord {
+        let repo_record = StoreRepositoryRecord {
             id: uuid::Uuid::now_v7(),
             url: "https://plugins.test/index.json".to_owned(),
             name: "Test plugins".to_owned(),
@@ -221,15 +220,15 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             added_at: Utc::now(),
             last_error: None,
         };
-        repository.add_index(&index).await.unwrap();
+        repository.add_repository(&repo_record).await.unwrap();
         assert!(matches!(
-            repository.add_index(&index).await,
-            Err(RepositoryError::PluginIndexTaken)
+            repository.add_repository(&repo_record).await,
+            Err(RepositoryError::RepositoryTaken)
         ));
         let installation = plugin_installation(&database, "Fixture", 1024).await;
-        sqlx::query("UPDATE plugin_installations SET index_id = $2 WHERE id = $1")
+        sqlx::query("UPDATE plugin_installations SET repository_id = $2 WHERE id = $1")
             .bind(installation.id)
-            .bind(index.id)
+            .bind(repo_record.id)
             .execute(&database.pool)
             .await
             .unwrap();
@@ -246,7 +245,7 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(installation.index_id, Some(index.id));
+        assert_eq!(installation.repository_id, Some(repo_record.id));
         let renamed = repository
             .rename_installation(installation.id, "Office Fixture")
             .await
@@ -304,13 +303,13 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             (installation.revision + 3, false, "Office Fixture")
         );
 
-        assert!(repository.delete_index(index.id).await.unwrap());
+        assert!(repository.delete_repository(repo_record.id).await.unwrap());
         let kept = repository
             .get_installation(installation.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(kept.index_id, None);
+        assert_eq!(kept.repository_id, None);
 
         repository.put_artifact("unused", b"bytes").await.unwrap();
         assert_eq!(repository.delete_unreferenced_artifacts().await.unwrap(), 1);
