@@ -595,5 +595,38 @@ describe('theme model validation, contrast, and compiler', () => {
     const compiledTranslucent = compileThemeCss(translucent, 'dark')
     expect(compiledTranslucent.themeColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(compiledTranslucent.shellThemeColor).toBe('#10141c')
+
+    const modernCssColors: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.modern-colors',
+      name: 'Modern Colors',
+      version: '1.0.0',
+      schemes: 'both',
+      variants: {
+        light: {
+          tokens: {
+            '--bg': 'hsl(210 40% 92%)',
+            '--topbar-bg-opaque': 'oklch(0.95 0.03 240)',
+          },
+        },
+        dark: {
+          tokens: {
+            '--bg': 'light-dark(#f0f4fa, #0f172a)',
+            '--topbar-bg-opaque':
+              'color-mix(in oklch, oklch(0.28 0.04 260) 80%, #0f172a)',
+          },
+        },
+      },
+    }
+    const modernLight = compileThemeCss(modernCssColors, 'light')
+    expect(modernLight.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(modernLight.themeColor).not.toBe('#ffffff')
+    expect(modernLight.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(modernLight.shellThemeColor).not.toBe('#f5f5f2')
+
+    const modernDark = compileThemeCss(modernCssColors, 'dark')
+    expect(modernDark.themeColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(modernDark.themeColor).not.toBe('#252525')
+    expect(modernDark.shellThemeColor).toBe('#0f172a')
   })
 })

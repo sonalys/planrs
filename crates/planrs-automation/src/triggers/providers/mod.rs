@@ -4,4 +4,6 @@ pub mod recurring;
 
 pub use comments::CommentsTriggerProvider;
 pub use poll::PollTriggerProvider;
-pub use recurring::{RecurringContainerTriggerProvider, RecurringTaskTriggerProvider};
+pub use recurring::{
+    RECURRING_TASK_DUE_KIND, RecurringContainerTriggerProvider, RecurringTaskTriggerProvider,
+};

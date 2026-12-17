@@ -76,12 +76,13 @@ pub use triggers::{
     AutomationTriggerSubscription, BlockRecord, BlockTriggerCatalog, BlockTriggerDescriptor,
     DependencyRefreshResult, DerivedTrigger, DocumentTriggerProjection, DocumentTriggerView,
     ExecutionLocality, ExistingTriggerState, FiredTriggerPayload, MissedFirePolicy,
-    PluginTriggerSourceDescriptor, ReconciledTriggerWrite, SubscriptionScope, TriggerCatalog,
-    TriggerConfigParam, TriggerDependency, TriggerDerivationContext, TriggerEventContext,
-    TriggerFireContext, TriggerKey, TriggerKindDescriptor, TriggerMatchScope, TriggerMode,
-    TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind, TriggerProvider, TriggerReconcilePlan,
-    TriggerRecurrence, TriggerRegistry, advance_after_fire, apply_missed_policy_on_restore,
-    compute_spec_hash, reconcile_dependency_refresh, reconcile_triggers,
+    PluginTriggerSourceDescriptor, RECURRING_TASK_DUE_KIND, ReconciledTriggerWrite,
+    SubscriptionScope, TriggerCatalog, TriggerConfigParam, TriggerDependency,
+    TriggerDerivationContext, TriggerEventContext, TriggerFireContext, TriggerKey,
+    TriggerKindDescriptor, TriggerMatchScope, TriggerMode, TriggerNotificationSpec, TriggerOwner,
+    TriggerOwnerKind, TriggerProvider, TriggerReconcilePlan, TriggerRecurrence, TriggerRegistry,
+    advance_after_fire, apply_missed_policy_on_restore, compute_spec_hash,
+    reconcile_dependency_refresh, reconcile_triggers,
 };
 pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))

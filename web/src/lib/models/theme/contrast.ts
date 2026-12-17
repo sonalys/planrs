@@ -261,11 +261,165 @@ function parseMixComponent(arg: string): [string, number | null] | null {
   return [trimmed, null]
 }
 
+function parseAlphaToken(alphaRaw: string | undefined): number | null {
+  if (alphaRaw === undefined) return 1
+  if (alphaRaw.endsWith('%')) {
+    const v = Number(alphaRaw.slice(0, -1))
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v / 100)) : null
+  }
+  const v = Number(alphaRaw)
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null
+}
+
+function parseAngleDegrees(token: string): number | null {
+  const lower = token.toLowerCase()
+  if (lower.endsWith('deg')) {
+    const v = Number(lower.slice(0, -3))
+    return Number.isFinite(v) ? v : null
+  }
+  if (lower.endsWith('rad')) {
+    const v = Number(lower.slice(0, -3))
+    return Number.isFinite(v) ? (v * 180) / Math.PI : null
+  }
+  if (lower.endsWith('grad')) {
+    const v = Number(lower.slice(0, -4))
+    return Number.isFinite(v) ? v * 0.9 : null
+  }
+  if (lower.endsWith('turn')) {
+    const v = Number(lower.slice(0, -4))
+    return Number.isFinite(v) ? v * 360 : null
+  }
+  const v = Number(lower)
+  return Number.isFinite(v) ? v : null
+}
+
+function parseExtendedRgba(raw: string): Rgba | null {
+  const base = parseRgba(raw)
+  if (base) return base
+  const s = raw.trim()
+
+  const hslMatch = /^hsla?\(([^)]+)\)$/i.exec(s)
+  if (hslMatch) {
+    const inner = hslMatch[1].trim()
+    const [hslPart, slashAlpha] = inner.split('/')
+    const parts = hslPart.includes(',')
+      ? hslPart.split(',').map((p) => p.trim())
+      : hslPart.trim().split(/\s+/)
+    if (parts.length < 3 || parts.length > 4) return null
+    const hDeg = parseAngleDegrees(parts[0])
+    const sPct = parts[1].endsWith('%') ? Number(parts[1].slice(0, -1)) : NaN
+    const lPct = parts[2].endsWith('%') ? Number(parts[2].slice(0, -1)) : NaN
+    const a = parseAlphaToken(slashAlpha?.trim() ?? parts[3])
+    if (
+      hDeg === null ||
+      !Number.isFinite(sPct) ||
+      !Number.isFinite(lPct) ||
+      a === null
+    ) {
+      return null
+    }
+    const hue = ((hDeg % 360) + 360) % 360
+    const sat = Math.min(1, Math.max(0, sPct / 100))
+    const lig = Math.min(1, Math.max(0, lPct / 100))
+    const c = (1 - Math.abs(2 * lig - 1)) * sat
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1))
+    const m = lig - c / 2
+    let r = 0
+    let g = 0
+    let b = 0
+    if (hue < 60) {
+      r = c
+      g = x
+    } else if (hue < 120) {
+      r = x
+      g = c
+    } else if (hue < 180) {
+      g = c
+      b = x
+    } else if (hue < 240) {
+      g = x
+      b = c
+    } else if (hue < 300) {
+      r = x
+      b = c
+    } else {
+      r = c
+      b = x
+    }
+    return {
+      r: Math.min(1, Math.max(0, r + m)),
+      g: Math.min(1, Math.max(0, g + m)),
+      b: Math.min(1, Math.max(0, b + m)),
+      a,
+    }
+  }
+
+  const oklabMatch = /^oklab\(([^)]+)\)$/i.exec(s)
+  if (oklabMatch) {
+    const [labPart, slashAlpha] = oklabMatch[1].trim().split('/')
+    const parts = labPart.trim().split(/\s+/)
+    if (parts.length !== 3) return null
+    const l = parts[0].endsWith('%')
+      ? Number(parts[0].slice(0, -1)) / 100
+      : Number(parts[0])
+    const aCh = parts[1].endsWith('%')
+      ? (Number(parts[1].slice(0, -1)) / 100) * 0.4
+      : Number(parts[1])
+    const bCh = parts[2].endsWith('%')
+      ? (Number(parts[2].slice(0, -1)) / 100) * 0.4
+      : Number(parts[2])
+    const alpha = parseAlphaToken(slashAlpha?.trim())
+    if (
+      !Number.isFinite(l) ||
+      !Number.isFinite(aCh) ||
+      !Number.isFinite(bCh) ||
+      alpha === null
+    ) {
+      return null
+    }
+    return oklabToRgba(Math.min(1, Math.max(0, l)), aCh, bCh, alpha)
+  }
+
+  const oklchMatch = /^oklch\(([^)]+)\)$/i.exec(s)
+  if (oklchMatch) {
+    const [lchPart, slashAlpha] = oklchMatch[1].trim().split('/')
+    const parts = lchPart.trim().split(/\s+/)
+    if (parts.length !== 3) return null
+    const l = parts[0].endsWith('%')
+      ? Number(parts[0].slice(0, -1)) / 100
+      : Number(parts[0])
+    const c = parts[1].endsWith('%')
+      ? (Number(parts[1].slice(0, -1)) / 100) * 0.4
+      : Number(parts[1])
+    const hDeg = parseAngleDegrees(parts[2])
+    const alpha = parseAlphaToken(slashAlpha?.trim())
+    if (
+      !Number.isFinite(l) ||
+      !Number.isFinite(c) ||
+      hDeg === null ||
+      alpha === null
+    ) {
+      return null
+    }
+    const rad = (hDeg * Math.PI) / 180
+    return oklabToRgba(
+      Math.min(1, Math.max(0, l)),
+      c * Math.cos(rad),
+      c * Math.sin(rad),
+      alpha,
+    )
+  }
+
+  return null
+}
+
 function resolveColorValue(
   raw: string,
   tokens: Record<string, string>,
   defaults: Record<string, string>,
   depth = 0,
+  scheme: ThemeScheme | null = null,
+  allowExtended = false,
 ): Rgba | null {
   if (depth > 8) return null
   const s = raw.trim()
@@ -275,24 +429,69 @@ function resolveColorValue(
     if (!parts || parts.length === 0) return null
     const target = parts[0]?.trim()
     if (target) {
-      const resolved = resolveColor(tokens, defaults, target, depth + 1)
+      const resolved = resolveColor(
+        tokens,
+        defaults,
+        target,
+        depth + 1,
+        scheme,
+        allowExtended,
+      )
       if (resolved) return resolved
     }
     if (parts.length > 1) {
-      return resolveColorValue(parts[1], tokens, defaults, depth + 1)
+      return resolveColorValue(
+        parts[1],
+        tokens,
+        defaults,
+        depth + 1,
+        scheme,
+        allowExtended,
+      )
     }
     return null
+  }
+  if (
+    allowExtended &&
+    scheme &&
+    s.toLowerCase().startsWith('light-dark(') &&
+    s.endsWith(')')
+  ) {
+    const parts = splitTopLevelCommas(s.slice(11, -1))
+    if (!parts || parts.length !== 2) return null
+    return resolveColorValue(
+      scheme === 'dark' ? parts[1] : parts[0],
+      tokens,
+      defaults,
+      depth + 1,
+      scheme,
+      allowExtended,
+    )
   }
   if (s.toLowerCase().startsWith('color-mix(') && s.endsWith(')')) {
     const parts = splitTopLevelCommas(s.slice(10, -1))
     if (!parts || parts.length !== 3) return null
     const space = parts[0].trim().toLowerCase().split(/\s+/)
-    if (space.length !== 2 || space[0] !== 'in') return null
+    if (space.length < 2 || space[0] !== 'in') return null
     const comp1 = parseMixComponent(parts[1])
     const comp2 = parseMixComponent(parts[2])
     if (!comp1 || !comp2) return null
-    const first = resolveColorValue(comp1[0], tokens, defaults, depth + 1)
-    const second = resolveColorValue(comp2[0], tokens, defaults, depth + 1)
+    const first = resolveColorValue(
+      comp1[0],
+      tokens,
+      defaults,
+      depth + 1,
+      scheme,
+      allowExtended,
+    )
+    const second = resolveColorValue(
+      comp2[0],
+      tokens,
+      defaults,
+      depth + 1,
+      scheme,
+      allowExtended,
+    )
     if (!first || !second) return null
     const p1 = comp1[1] ?? (comp2[1] !== null ? 100 - comp2[1] : 50)
     const p2 = comp2[1] ?? (comp1[1] !== null ? 100 - comp1[1] : 50)
@@ -301,7 +500,7 @@ function resolveColorValue(
     const alphaMult = sum < 100 ? sum / 100 : 1
     const w1 = p1 / sum
     const w2 = p2 / sum
-    if (space[1] === 'srgb') {
+    if (space[1] === 'srgb' && space.length === 2) {
       const a = first.a * w1 + second.a * w2
       if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 }
       return {
@@ -320,7 +519,7 @@ function resolveColorValue(
         a: Math.min(1, Math.max(0, a * alphaMult)),
       }
     }
-    if (space[1] === 'oklab') {
+    if (space[1] === 'oklab' && space.length === 2) {
       const [L1, a1, b1] = rgbaToOklab(first)
       const [L2, a2, b2] = rgbaToOklab(second)
       return oklabToRgba(
@@ -330,9 +529,35 @@ function resolveColorValue(
         (first.a * w1 + second.a * w2) * alphaMult,
       )
     }
+    if (allowExtended && space[1] === 'oklch') {
+      const [L1, a1, b1] = rgbaToOklab(first)
+      const [L2, a2, b2] = rgbaToOklab(second)
+      const c1 = Math.hypot(a1, b1)
+      const c2 = Math.hypot(a2, b2)
+      const h1 = (Math.atan2(b1, a1) * 180) / Math.PI
+      const h2 = (Math.atan2(b2, a2) * 180) / Math.PI
+      const L = L1 * w1 + L2 * w2
+      const C = c1 * w1 + c2 * w2
+      let h = h1
+      if (c1 < 1e-6) {
+        h = h2
+      } else if (c2 >= 1e-6) {
+        let diff = h2 - h1
+        if (diff > 180) diff -= 360
+        else if (diff < -180) diff += 360
+        h = h1 + diff * w2
+      }
+      const rad = (h * Math.PI) / 180
+      return oklabToRgba(
+        L,
+        C * Math.cos(rad),
+        C * Math.sin(rad),
+        (first.a * w1 + second.a * w2) * alphaMult,
+      )
+    }
     return null
   }
-  return parseRgba(s)
+  return allowExtended ? parseExtendedRgba(s) : parseRgba(s)
 }
 
 function resolveColor(
@@ -340,11 +565,13 @@ function resolveColor(
   defaults: Record<string, string>,
   name: string,
   depth = 0,
+  scheme: ThemeScheme | null = null,
+  allowExtended = false,
 ): Rgba | null {
   if (depth > 8) return null
   const raw = (tokens[name] ?? defaults[name])?.trim()
   if (!raw) return null
-  return resolveColorValue(raw, tokens, defaults, depth)
+  return resolveColorValue(raw, tokens, defaults, depth, scheme, allowExtended)
 }
 
 export function resolveThemeColor(
@@ -369,7 +596,7 @@ export function resolveOpaqueThemeColorHex(
   let candidate: Rgba | null = null
   for (const key of preferredKeys) {
     if (!(key in tokens)) continue
-    const resolved = resolveColor(tokens, defaults, key, 0)
+    const resolved = resolveColor(tokens, defaults, key, 0, scheme, true)
     if (resolved) {
       candidate = resolved
       break
@@ -385,7 +612,7 @@ export function resolveOpaqueThemeColorHex(
       : { r: 1, g: 1, b: 1, a: 1 })
   let backdrop: Rgba = fallbackRgba
   for (const key of backdropKeys) {
-    const resolved = resolveColor(tokens, defaults, key, 0)
+    const resolved = resolveColor(tokens, defaults, key, 0, scheme, true)
     if (resolved) {
       backdrop =
         resolved.a >= 0.999 ? resolved : compositeOver(resolved, fallbackRgba)

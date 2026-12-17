@@ -113,6 +113,26 @@ function applyColorSchemeMeta(
 
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i
 
+function isDarkHexColor(color: string | null): boolean {
+  if (!color || !HEX_COLOR_RE.test(color)) return false
+  const r = parseInt(color.slice(1, 3), 16)
+  const g = parseInt(color.slice(3, 5), 16)
+  const b = parseInt(color.slice(5, 7), 16)
+  return (r * 299 + g * 587 + b * 114) / 1000 < 128
+}
+
+function applyAppleStatusBarStyle(color: string | null): void {
+  if (typeof document === 'undefined') return
+  const meta = document.querySelector<HTMLMetaElement>(
+    'meta[name="apple-mobile-web-app-status-bar-style"]',
+  )
+  if (!meta) return
+  const next = isDarkHexColor(color) ? 'black-translucent' : 'default'
+  if (meta.content !== next) {
+    meta.content = next
+  }
+}
+
 function applyManifestThemeColors(color: string | null): void {
   if (typeof document === 'undefined') return
   const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
@@ -133,20 +153,22 @@ function applyThemeColorMeta(color: string | null): void {
   )
   if (!color) {
     for (const entry of metas) entry.remove()
+    applyAppleStatusBarStyle(null)
     applyManifestThemeColors(null)
     return
   }
-  let meta = metas[0] ?? null
-  for (let i = 1; i < metas.length; i += 1) {
-    metas[i].remove()
+  const unchanged =
+    metas.length === 1 &&
+    !metas[0].hasAttribute('media') &&
+    metas[0].content === color
+  if (!unchanged) {
+    for (const entry of metas) entry.remove()
+    const next = document.createElement('meta')
+    next.name = 'theme-color'
+    next.content = color
+    document.head.append(next)
   }
-  if (!meta) {
-    meta = document.createElement('meta')
-    meta.name = 'theme-color'
-    document.head.append(meta)
-  }
-  meta.removeAttribute('media')
-  meta.content = color
+  applyAppleStatusBarStyle(color)
   applyManifestThemeColors(color)
 }
 
@@ -835,6 +857,49 @@ export function resetThemeStateForSignOut(): void {
   applyActiveTheme()
 }
 
+function hydrateBootThemeColors(): void {
+  const initialResolved = resolvedUserScheme()
+  currentWorkspaceThemeColor =
+    initialResolved === 'dark'
+      ? DEFAULT_DARK_THEME_COLOR
+      : DEFAULT_LIGHT_THEME_COLOR
+  currentShellThemeColor =
+    initialResolved === 'dark'
+      ? DEFAULT_DARK_SHELL_THEME_COLOR
+      : DEFAULT_LIGHT_SHELL_THEME_COLOR
+  try {
+    const raw = localStorage.getItem(THEME_BOOT_STORAGE_KEY)
+    if (raw && raw.length <= MAX_BOOT_CSS_BYTES) {
+      const boot = JSON.parse(raw) as BootThemeCache | null
+      if (boot && typeof boot === 'object') {
+        const locked =
+          boot.lockedScheme === 'light' || boot.lockedScheme === 'dark'
+            ? boot.lockedScheme
+            : null
+        const resolved = locked ?? initialResolved
+        const variant = boot[resolved] ?? boot.light ?? boot.dark
+        if (variant) {
+          if (typeof variant.themeColor === 'string') {
+            currentWorkspaceThemeColor = variant.themeColor
+          }
+          if (typeof variant.shellThemeColor === 'string') {
+            currentShellThemeColor = variant.shellThemeColor
+          }
+          return
+        }
+      }
+    }
+  } catch {}
+  if (typeof document !== 'undefined') {
+    const existing = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )?.content
+    if (existing && HEX_COLOR_RE.test(existing)) {
+      currentWorkspaceThemeColor = existing
+    }
+  }
+}
+
 if (typeof window !== 'undefined') {
   attachMediaQuery()
   if (
@@ -852,6 +917,8 @@ if (typeof window !== 'undefined') {
         ? DEFAULT_DARK_SHELL_THEME_COLOR
         : DEFAULT_LIGHT_SHELL_THEME_COLOR
     syncThemeColorForSurface()
+  } else {
+    hydrateBootThemeColors()
   }
   window.addEventListener('storage', handleStorage)
   if (typeof BroadcastChannel !== 'undefined') {

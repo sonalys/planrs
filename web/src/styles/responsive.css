@@ -1,7 +1,7 @@
 @media (max-width: 860px) {
   html:has(.app-shell:not(.auth-mode):not(.booting-shell)),
   body:has(.app-shell:not(.auth-mode):not(.booting-shell)) {
-    background: var(--main-bg-opaque);
+    background: var(--topbar-bg-opaque);
   }
 
   .app-shell,
