@@ -3,6 +3,13 @@
   color: var(--muted);
 }
 
+.page-load-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .block {
   margin: 0 0 var(--section-gap);
 }

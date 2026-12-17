@@ -456,6 +456,13 @@ export class SharedWsMultiplexer {
   sweepDeadPorts(): void {
     for (const entry of [...this.ports.values()]) {
       if (!entry.alive) {
+        if (entry.active) {
+          this.postTo(entry, {
+            type: 'close',
+            code: 1006,
+            reason: 'heartbeat timeout',
+          })
+        }
         this.detach(entry.id)
         continue
       }
