@@ -304,6 +304,9 @@ describe('app shell', () => {
       const searchStyle = getComputedStyle(search)
       expect(menuStyle.borderTopWidth).toBe('0px')
       expect(menuStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      expect(menuStyle.getPropertyValue('-webkit-tap-highlight-color')).toBe(
+        'rgba(0, 0, 0, 0)',
+      )
       expect(searchStyle.borderTopWidth).toBe('0px')
       expect(searchStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
       expect(getComputedStyle(searchLabel).display).toBe('none')

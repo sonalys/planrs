@@ -911,4 +911,109 @@ describe('CommentsBlock browser UX and #references', () => {
       document.body.style.padding = prevPad
     }
   })
+
+  it('keeps comment header actions inline and reaction pills visually compact with expanded touch hit areas on coarse pointers', async () => {
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const host = document.createElement('div')
+    host.style.width = '358px'
+    document.body.appendChild(host)
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', {
+      enabled: true,
+      maxTouchPoints: 5,
+    })
+    const view = render(CommentsBlock, {
+      target: host,
+      props: {
+        commentsConfig: {},
+        comments: [
+          makeComment({
+            likes: [],
+            dislikes: [],
+            reactions: [],
+            body: '<p>Compact touch layout</p>',
+          }),
+        ],
+        users: USERS,
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        currentUser: { id: ALICE_ID, username: 'alice' },
+        onAddComment: vi.fn(),
+        onToggleResolved: vi.fn(),
+        onEditComment: vi.fn(),
+        onDeleteComment: vi.fn(),
+        onToggleLike: vi.fn(),
+        onToggleDislike: vi.fn(),
+        onToggleReaction: vi.fn(),
+      },
+    })
+    try {
+      await waitFor(() => {
+        expect(matchMedia('(pointer: coarse)').matches).toBe(true)
+      })
+      const authorMeta = view.container.querySelector<HTMLElement>(
+        '.comments-author-meta',
+      )
+      const itemActions = view.container.querySelector<HTMLElement>(
+        '.comments-item-actions',
+      )
+      const likeBtn =
+        view.container.querySelector<HTMLElement>('.comments-like-btn')
+      const addReactionBtn = view.container.querySelector<HTMLElement>(
+        '.comments-reaction-add-btn',
+      )
+      const postBtn = view.container.querySelector<HTMLElement>(
+        'form.comments-composer button[type="submit"]',
+      )
+      if (
+        !authorMeta ||
+        !itemActions ||
+        !likeBtn ||
+        !addReactionBtn ||
+        !postBtn
+      ) {
+        throw new Error('comment controls missing')
+      }
+
+      const authorRect = authorMeta.getBoundingClientRect()
+      const actionsRect = itemActions.getBoundingClientRect()
+      expect(Math.abs(authorRect.top - actionsRect.top)).toBeLessThan(12)
+
+      const likeRect = likeBtn.getBoundingClientRect()
+      const addRect = addReactionBtn.getBoundingClientRect()
+      expect(likeRect.height).toBeGreaterThanOrEqual(28)
+      expect(likeRect.height).toBeLessThanOrEqual(32)
+      expect(addRect.height).toBeGreaterThanOrEqual(28)
+      expect(addRect.height).toBeLessThanOrEqual(32)
+
+      const likeAfter = getComputedStyle(likeBtn, '::after')
+      expect(likeAfter.content).toBe('""')
+      expect(parseFloat(likeAfter.top)).toBeLessThanOrEqual(-6)
+
+      const postRect = postBtn.getBoundingClientRect()
+      const footerRect = postBtn
+        .closest('.comments-form-footer')
+        ?.getBoundingClientRect()
+      expect(postRect.height).toBeGreaterThanOrEqual(30)
+      expect(postRect.height).toBeLessThanOrEqual(36)
+      expect(postRect.width).toBeGreaterThanOrEqual(52)
+      if (footerRect) {
+        expect(Math.abs(footerRect.right - postRect.right)).toBeLessThan(2)
+      }
+    } finally {
+      view.unmount()
+      host.remove()
+      await session.send('Emulation.setTouchEmulationEnabled', {
+        enabled: false,
+      })
+      await session.send('Emulation.clearDeviceMetricsOverride', {})
+    }
+  })
 })

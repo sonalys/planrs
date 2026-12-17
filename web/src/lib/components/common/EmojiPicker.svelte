@@ -144,8 +144,17 @@
     };
     picker.addEventListener("emoji-click", handleEmojiClick);
     container.appendChild(picker);
-    const focusSearch = (): boolean => {
+    const isCoarsePointer =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    const focusInitialTarget = (): boolean => {
       if (disposed) return true;
+      if (isCoarsePointer) {
+        if (!popover) return false;
+        popover.focus({ preventScroll: true });
+        return true;
+      }
       const input = picker.shadowRoot?.querySelector<HTMLInputElement>("input");
       if (!input) return false;
       input.focus({ preventScroll: true });
@@ -159,12 +168,14 @@
         ?.ready?.()
         .then(() => pickerDb._lazyUpdate?.catch(() => {}))
         .catch(() => {});
-      if (focusSearch()) return;
+      if (focusInitialTarget()) return;
       focusFrame = requestAnimationFrame(() => {
         focusFrame = 0;
-        if (focusSearch()) return;
+        if (focusInitialTarget()) return;
         if (!disposed) {
-          (removeButton ?? popover)?.focus({ preventScroll: true });
+          (isCoarsePointer ? popover : (removeButton ?? popover))?.focus({
+            preventScroll: true,
+          });
         }
       });
     });

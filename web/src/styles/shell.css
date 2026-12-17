@@ -863,6 +863,7 @@
 }
 
 .page-list-menu:hover,
+.page-list-menu:active:not(:disabled),
 .page-list-menu:focus-visible,
 .page-list-menu[data-floating-anchor-open] {
   background: var(--hover);
@@ -1564,6 +1565,13 @@
   }
 }
 
+.topbar-search-trigger:active:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+  filter: none;
+}
+
 .topbar-search-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1627,6 +1635,13 @@
   }
 }
 
+.icon-button:active:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  text-decoration: none;
+  filter: none;
+}
+
 .icon-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1646,6 +1661,11 @@
     background: var(--hover);
     color: var(--bad);
   }
+}
+
+.icon-button.danger:active:not(:disabled) {
+  background: var(--hover);
+  color: var(--bad);
 }
 
 @media (prefers-reduced-motion: reduce) {

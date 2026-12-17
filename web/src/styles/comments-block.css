@@ -183,7 +183,7 @@
 
 .comments-author-meta {
   display: flex;
-  flex: 1 1 12rem;
+  flex: 1 1 8rem;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
@@ -324,6 +324,17 @@
     background: var(--bad-bg);
     color: var(--bad);
   }
+}
+
+.comments-icon-btn:active:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  filter: none;
+}
+
+.comments-icon-btn-danger:active:not(:disabled) {
+  background: var(--bad-bg);
+  color: var(--bad);
 }
 
 .comments-icon-btn.is-active {
@@ -494,6 +505,15 @@
     color: var(--text);
     filter: none;
   }
+}
+
+.comments-reaction-btn:active:not(:disabled),
+.comments-reaction-add-btn:active:not(:disabled),
+.comments-reply-trigger:active:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--hover);
+  color: var(--text);
+  filter: none;
 }
 
 .comments-reaction-btn.is-active {
@@ -683,6 +703,10 @@
   margin-inline-start: auto;
 }
 
+.comments-form-footer > .comments-action-btn {
+  margin-inline-start: auto;
+}
+
 .comments-action-btn {
   min-inline-size: 24px;
   min-block-size: 24px;
@@ -719,16 +743,68 @@
   .comments-reaction-btn,
   .comments-reaction-add-btn,
   .comments-reply-trigger {
-    min-inline-size: 44px;
-    min-block-size: 44px;
+    position: relative;
   }
 
-  .comments-author-btn {
-    padding-inline: 8px;
+  .comments-icon-btn {
+    min-inline-size: 28px;
+    min-block-size: 28px;
+  }
+
+  .comments-icon-btn::after {
+    content: "";
+    position: absolute;
+    inset-block: -8px;
+    inset-inline: -5px;
+  }
+
+  .comments-author-btn::after {
+    content: "";
+    position: absolute;
+    inset-block: -10px;
+    inset-inline: -3px;
+  }
+
+  .comments-filter-toggle,
+  .comments-action-btn {
+    min-inline-size: 56px;
+    min-block-size: 32px;
+    padding: 5px 14px;
+  }
+
+  .comments-filter-toggle::after,
+  .comments-action-btn::after {
+    content: "";
+    position: absolute;
+    inset-block: -6px;
+    inset-inline: 0;
+  }
+
+  .comments-reaction-btn,
+  .comments-reaction-add-btn {
+    min-inline-size: 34px;
+    min-block-size: 28px;
+  }
+
+  .comments-reaction-btn::after,
+  .comments-reaction-add-btn::after,
+  .comments-reply-trigger::after {
+    content: "";
+    position: absolute;
+    inset-block: -8px;
+    inset-inline: -5px;
+  }
+
+  .comments-footer-bar {
+    gap: 10px;
   }
 
   .comments-item-actions {
-    gap: 4px;
+    gap: 10px;
+  }
+
+  .comments-form-actions {
+    gap: 8px;
   }
 }
 
