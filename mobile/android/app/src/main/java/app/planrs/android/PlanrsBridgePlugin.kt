@@ -352,7 +352,15 @@ class PlanrsBridgePlugin : Plugin() {
                 CookieManager.getInstance().flush()
             } catch (_: Exception) {
             }
-            PlanrsPushStore.saveRecurringSchedule(context, scheduleObj?.toString())
+            if (scheduleObj == null) {
+                PlanrsPushStore.saveRecurringSchedule(context, null)
+            } else {
+                val incomingUpdatedAt = scheduleObj.optLong("updatedAt", 0L)
+                val existing = PlanrsPushStore.readRecurringSchedule(context)
+                if (existing == null || incomingUpdatedAt <= 0L || incomingUpdatedAt >= existing.updatedAt) {
+                    PlanrsPushStore.saveRecurringSchedule(context, scheduleObj.toString())
+                }
+            }
             RecurringCheckWorker.scheduleFromStored(context)
             call.resolve()
         }

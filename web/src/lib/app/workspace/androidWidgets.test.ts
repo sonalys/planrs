@@ -129,4 +129,111 @@ describe('syncAndroidWidgets', () => {
       }),
     )
   })
+
+  it('preserves due tasks when only notifications change and forwards freshness timestamps when tasks update', () => {
+    vi.spyOn(androidBridge, 'isAndroidNative').mockReturnValue(true)
+    const updateSpy = vi
+      .spyOn(androidBridge, 'updateAndroidWidgetSnapshot')
+      .mockResolvedValue()
+
+    authState.session = { user_id: ALICE_ID, username: 'alice' }
+    notificationsState.scheduleLoaded = true
+    notificationsState.scheduleUpdatedAtMs = 1_700_000_005_000
+    notificationsState.scheduledTasks = [
+      {
+        docId: '0190a000-0000-7000-8000-000000000020',
+        taskId: '0190a000-0000-7000-8000-000000000021',
+        title: 'Cleaning',
+        dueAtMs: 1_700_000_000_000,
+        occurrenceKey: 'count:1@1700000000000',
+        dedupKey: 'recurring:0190a000-0000-7000-8000-000000000020:Task due: Cleaning:count:1@1700000000000',
+        url: '/#/p/0190a000-0000-7000-8000-000000000020/b/0190a000-0000-7000-8000-000000000021',
+        status: 'overdue',
+        completedCount: 0,
+        syncedAtMs: 1_700_000_005_000,
+      },
+    ]
+    notificationsState.serverItems = [
+      {
+        id: '0190a000-0000-7000-8000-000000000901',
+        kind: 'recurring_task_due',
+        source: 'server',
+        title: 'Task Reminder',
+        body: 'Cleaning task is due',
+        actor_id: null,
+        document_id: '0190a000-0000-7000-8000-000000000020',
+        action: {
+          kind: 'redirect',
+          document_id: '0190a000-0000-7000-8000-000000000020',
+          block_id: '0190a000-0000-7000-8000-000000000021',
+        },
+        dedup_key: 'recurring:0190a000-0000-7000-8000-000000000020:Task due: Cleaning:count:1@1700000000000',
+        created_at: '2026-12-17T10:00:00.000Z',
+      },
+    ]
+
+    syncAndroidWidgets()
+    vi.runAllTimers()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        dueTasksUpdatedAtMs: 1_700_000_005_000,
+        unreadCount: 1,
+        dueTasks: [
+          expect.objectContaining({
+            title: 'Cleaning',
+            status: 'overdue',
+            syncedAtMs: 1_700_000_005_000,
+          }),
+        ],
+      }),
+      { preserveDueTasks: false },
+    )
+
+    notificationsState.serverItems = [
+      {
+        ...notificationsState.serverItems[0]!,
+        read_at: '2026-12-17T10:01:00.000Z',
+      },
+    ]
+    syncAndroidWidgets()
+    vi.runAllTimers()
+    expect(updateSpy).toHaveBeenCalledTimes(2)
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        unreadCount: 0,
+      }),
+      { preserveDueTasks: true },
+    )
+
+    notificationsState.scheduleUpdatedAtMs = 1_700_000_065_000
+    notificationsState.scheduledTasks = [
+      {
+        ...notificationsState.scheduledTasks[0]!,
+        status: 'done',
+        completedCount: 1,
+        dueAtMs: 1_700_000_120_000,
+        syncedAtMs: 1_700_000_065_000,
+      },
+    ]
+    syncAndroidWidgets()
+    notificationsState.serverItems = []
+    syncAndroidWidgets()
+    vi.runAllTimers()
+    expect(updateSpy).toHaveBeenCalledTimes(3)
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        dueTasksUpdatedAtMs: 1_700_000_065_000,
+        dueTasks: [
+          expect.objectContaining({
+            title: 'Cleaning',
+            status: 'done',
+            completedCount: 1,
+            syncedAtMs: 1_700_000_065_000,
+          }),
+        ],
+      }),
+      { preserveDueTasks: false },
+    )
+  })
 })

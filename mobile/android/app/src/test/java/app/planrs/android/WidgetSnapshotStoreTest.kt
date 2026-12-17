@@ -657,4 +657,144 @@ class WidgetSnapshotStoreTest {
         assertEquals(WidgetThemeStore.STANDARD_DARK.surface, independentDark.surface.day)
         assertEquals(WidgetThemeStore.STANDARD_DARK.surface, independentDark.surface.night)
     }
+
+    @Test
+    fun staleAppOrBackgroundSnapshotsDoNotRevertNewerWidgetCompletionsOrResurrectRotatedTasks() {
+        val baseNow = 5_000_000L
+        val taskA = WidgetDueTask(
+            docId = "doc-a",
+            taskId = "task-a",
+            title = "Cleaning",
+            dueAtMs = baseNow - 60_000L,
+            url = "/#/p/doc-a/b/task-a",
+            occurrenceKey = "count:1@4940000",
+            status = "overdue",
+            completedCount = 0L,
+            syncedAtMs = baseNow - 10_000L
+        )
+        val taskB = WidgetDueTask(
+            docId = "doc-b",
+            taskId = "task-b",
+            title = "Take out trash",
+            dueAtMs = baseNow - 30_000L,
+            url = "/#/p/doc-b/b/task-b",
+            occurrenceKey = "count:1@4970000",
+            status = "due",
+            completedCount = 0L,
+            rotatesToOther = true,
+            syncedAtMs = baseNow - 10_000L
+        )
+        val initial = WidgetSnapshot(
+            serverOrigin = "https://notes.example.com",
+            updatedAtMs = baseNow - 10_000L,
+            unreadCount = 2,
+            dueTasks = listOf(taskA, taskB),
+            pinnedPages = emptyList(),
+            recentNotifications = emptyList(),
+            dueTasksUpdatedAtMs = baseNow - 10_000L
+        )
+
+        val afterCompleteA = WidgetSnapshotStore.applyTaskCompletion(
+            snapshot = initial,
+            docId = "doc-a",
+            taskId = "task-a",
+            nextDueAtMs = baseNow + 3_600_000L,
+            nextOccurrenceKey = "count:2@8600000",
+            nextDedupKey = "d-a-2",
+            title = "Cleaning",
+            nowMs = baseNow,
+            assignedToUser = true,
+            nextStatus = "done",
+            completedCount = 1L,
+            completionId = "comp-a-1"
+        )
+        val afterRotateB = WidgetSnapshotStore.applyTaskCompletion(
+            snapshot = afterCompleteA,
+            docId = "doc-b",
+            taskId = "task-b",
+            nextDueAtMs = baseNow + 86_400_000L,
+            nextOccurrenceKey = "count:2@91400000",
+            nextDedupKey = "d-b-2",
+            title = "Take out trash",
+            nowMs = baseNow + 500L,
+            assignedToUser = false,
+            nextStatus = "done",
+            completedCount = 1L,
+            completionId = "comp-b-1"
+        )
+        assertEquals(listOf("task-a"), afterRotateB.dueTasks.map { it.taskId })
+        assertEquals("done", afterRotateB.dueTasks[0].status)
+        assertEquals(baseNow, afterRotateB.dueTasks[0].syncedAtMs)
+        assertEquals(baseNow + 500L, afterRotateB.dismissedTasks["doc-b:task-b"])
+
+        val roundTripped = WidgetSnapshotStore.parseJson(WidgetSnapshotStore.serialize(afterRotateB))
+        assertEquals(afterRotateB, roundTripped)
+
+        val staleAppMerge = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = afterRotateB,
+            incomingTasks = listOf(taskA, taskB),
+            incomingUpdatedAtMs = baseNow - 10_000L,
+            preserveDueTasks = false,
+            nowMs = baseNow + 1_500L
+        )
+        assertEquals(listOf("task-a"), staleAppMerge.tasks.map { it.taskId })
+        assertEquals("done", staleAppMerge.tasks[0].status)
+        assertEquals(1L, staleAppMerge.tasks[0].completedCount)
+
+        val untimestampedStaleMerge = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = afterRotateB,
+            incomingTasks = listOf(taskA.copy(syncedAtMs = 0L), taskB.copy(syncedAtMs = 0L)),
+            incomingUpdatedAtMs = 0L,
+            preserveDueTasks = false,
+            nowMs = baseNow + 2_000L
+        )
+        assertEquals(listOf("task-a"), untimestampedStaleMerge.tasks.map { it.taskId })
+        assertEquals("done", untimestampedStaleMerge.tasks[0].status)
+
+        val outOfOrderBackgroundGet = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = afterRotateB,
+            incomingTasks = listOf(
+                taskA.copy(syncedAtMs = baseNow - 100L),
+                taskB.copy(syncedAtMs = baseNow - 100L)
+            ),
+            incomingUpdatedAtMs = baseNow - 100L,
+            preserveDueTasks = false,
+            nowMs = baseNow + 2_500L
+        )
+        assertEquals(listOf("task-a"), outOfOrderBackgroundGet.tasks.map { it.taskId })
+        assertEquals("done", outOfOrderBackgroundGet.tasks[0].status)
+
+        val taskCNewFromApp = WidgetDueTask(
+            docId = "doc-c",
+            taskId = "task-c",
+            title = "New task",
+            dueAtMs = baseNow + 7_200_000L,
+            url = "/#/p/doc-c/b/task-c",
+            status = "upcoming",
+            syncedAtMs = baseNow + 3_000L
+        )
+        val mixedAppMerge = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = afterRotateB,
+            incomingTasks = listOf(taskA, taskB, taskCNewFromApp),
+            incomingUpdatedAtMs = baseNow + 3_000L,
+            preserveDueTasks = false,
+            nowMs = baseNow + 3_000L
+        )
+        assertEquals(listOf("task-a", "task-c"), mixedAppMerge.tasks.map { it.taskId })
+        assertEquals("done", mixedAppMerge.tasks[0].status)
+
+        val fresherServerSync = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = afterRotateB,
+            incomingTasks = listOf(
+                taskA.copy(status = "due", completedCount = 0L, syncedAtMs = baseNow + 5_000L),
+                taskB.copy(status = "upcoming", syncedAtMs = baseNow + 5_000L)
+            ),
+            incomingUpdatedAtMs = baseNow + 5_000L,
+            preserveDueTasks = false,
+            nowMs = baseNow + 5_000L
+        )
+        assertEquals(listOf("task-a", "task-b"), fresherServerSync.tasks.map { it.taskId })
+        assertEquals("due", fresherServerSync.tasks[0].status)
+        assertFalse(fresherServerSync.dismissedTasks.containsKey("doc-b:task-b"))
+    }
 }

@@ -107,6 +107,7 @@ class NotificationsState {
   cursorSyncPending = $state(false)
   scheduledTasks = $state<ScheduledRecurringTask[]>([])
   scheduleLoaded = $state(false)
+  scheduleUpdatedAtMs = $state(0)
 
   items = $derived(mergeNotifications(this.serverItems, this.offlineItems))
 
@@ -472,6 +473,7 @@ export function clearNotificationsState(): void {
   notificationsState.offlineItems = []
   notificationsState.scheduledTasks = []
   notificationsState.scheduleLoaded = false
+  notificationsState.scheduleUpdatedAtMs = 0
   notificationsState.readCursor = null
   notificationsState.readIds = new Set()
   notificationsState.nextCursor = null
@@ -579,6 +581,9 @@ export function handleLiveNotificationEvent(payload: {
     if (merged.read_at) {
       pruneConfirmedReadIds()
       dismissNotificationInTray(merged)
+    }
+    if (scannerActive && merged.kind === 'recurring_task_due') {
+      void checkDueRecurringTasksWithSync(Date.now(), { forceServerSync: true })
     }
     if (
       !previouslySeen &&
@@ -1200,6 +1205,44 @@ export function collectScheduledRecurringTasksFromSnapshot(
   return out
 }
 
+function scheduledTaskContentKey(task: ScheduledRecurringTask): string {
+  return JSON.stringify({
+    docId: task.docId,
+    taskId: task.taskId,
+    title: task.title,
+    dueAtMs: task.dueAtMs,
+    occurrenceKey: task.occurrenceKey,
+    dedupKey: task.dedupKey,
+    url: task.url,
+    documentTitle: task.documentTitle ?? '',
+    status: task.status ?? '',
+    completedCount: task.completedCount ?? 0,
+    lastCompletionId: task.lastCompletionId ?? '',
+    scheduleSummary: task.scheduleSummary ?? '',
+    scheduleMode: task.scheduleMode ?? '',
+    rotationMode: task.rotationMode ?? '',
+    assigneeName: task.assigneeName ?? '',
+    nextAssigneeName: task.nextAssigneeName ?? '',
+    rotatesToOther: task.rotatesToOther ?? false,
+    assigneePool: task.assigneePool ?? [],
+    assigneePoolCount: task.assigneePoolCount ?? 0,
+  })
+}
+
+function sameScheduledTaskList(
+  left: readonly ScheduledRecurringTask[],
+  right: readonly ScheduledRecurringTask[],
+): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]
+    const b = right[i]
+    if (!a || !b) return false
+    if (scheduledTaskContentKey(a) !== scheduledTaskContentKey(b)) return false
+  }
+  return true
+}
+
 function flattenedScheduledTasks(): ScheduledRecurringTask[] {
   const all: ScheduledRecurringTask[] = []
   for (const entries of scheduledByDoc.values()) {
@@ -1220,12 +1263,17 @@ function earliestUnhandledDueAtMs(): number | null {
   return earliest
 }
 
-async function persistRecurringSchedule(userId: string): Promise<void> {
+async function persistRecurringSchedule(
+  userId: string,
+  updatedAtMs = Date.now(),
+): Promise<void> {
   const items = flattenedScheduledTasks()
   notificationsState.scheduledTasks = items
   notificationsState.scheduleLoaded = true
+  notificationsState.scheduleUpdatedAtMs = updatedAtMs
+  const storedUpdatedAt = updatedAtMs > 0 ? updatedAtMs : Date.now()
   const schedule =
-    items.length > 0 ? { userId, updatedAt: Date.now(), items } : null
+    items.length > 0 ? { userId, updatedAt: storedUpdatedAt, items } : null
   await writeRecurringSchedule(schedule)
   if (isAndroidNative()) {
     void syncAndroidRecurringSchedule(schedule)
@@ -1331,6 +1379,7 @@ export async function checkDueRecurringTasksWithSync(
 
     if (!shouldFetchServer && dueCandidates.length === 0) return
 
+    const fetchStartedAtMs = Date.now()
     const outcome = shouldFetchServer
       ? await fetchUserRecurringTasks()
       : ({ status: 'unreachable' } as const)
@@ -1405,6 +1454,7 @@ export async function checkDueRecurringTasksWithSync(
           task.assignee_pool_count > 0
             ? { assigneePoolCount: task.assignee_pool_count }
             : {}),
+          syncedAtMs: fetchStartedAtMs,
         }
         const list = scheduledByDoc.get(task.document_id) ?? []
         list.push(entry)
@@ -1433,7 +1483,7 @@ export async function checkDueRecurringTasksWithSync(
           }
         }
       }
-      await persistRecurringSchedule(currentUserId)
+      await persistRecurringSchedule(currentUserId, fetchStartedAtMs)
       const hasUnknownServerUnread = outcome.unreadNotifications.some(
         (entry) =>
           !notificationsState.serverItems.some(
@@ -1593,7 +1643,7 @@ async function backfillRecurringScheduleFromCache(
       }
     } catch {}
   }
-  await persistRecurringSchedule(currentUserId)
+  await persistRecurringSchedule(currentUserId, 0)
   rescheduleNextRecurringWakeup()
   void checkDueRecurringTasksWithSync()
 }
@@ -1610,12 +1660,16 @@ async function warmRecurringScheduleFromCache(
     for (const item of persisted.items) {
       const list = scheduledByDoc.get(item.docId) ?? []
       if (!list.some((existing) => existing.taskId === item.taskId)) {
-        list.push(item)
+        list.push({
+          ...item,
+          syncedAtMs: item.syncedAtMs ?? persisted.updatedAt,
+        })
         scheduledByDoc.set(item.docId, list)
       }
     }
     notificationsState.scheduledTasks = flattenedScheduledTasks()
     notificationsState.scheduleLoaded = true
+    notificationsState.scheduleUpdatedAtMs = persisted.updatedAt
     void syncPeriodicRecurringCheck(earliestUnhandledDueAtMs())
     rescheduleNextRecurringWakeup(nowMs)
     void checkDueRecurringTasksWithSync(nowMs, { forceServerSync: true })
@@ -1657,9 +1711,16 @@ function handleVisibilityOrOnlineWakeup(): void {
     return
   }
   rescheduleNextRecurringWakeup()
-  void checkDueRecurringTasksWithSync()
   const browserOnline =
     typeof navigator === 'undefined' || navigator.onLine !== false
+  const forceScheduleRefresh =
+    connectionState.networkOnline &&
+    browserOnline &&
+    Date.now() - lastScheduleSyncAtMs >= RESUME_REFRESH_MIN_INTERVAL_MS
+  void checkDueRecurringTasksWithSync(
+    Date.now(),
+    forceScheduleRefresh ? { forceServerSync: true } : undefined,
+  )
   if (
     connectionState.networkOnline &&
     browserOnline &&
@@ -1895,13 +1956,20 @@ export function watchOpenPageRecurringNotifications(): void {
       snapshot,
       currentUserId,
     )
-    if (scheduled.length > 0) {
-      scheduledByDoc.set(id, scheduled)
-    } else {
-      scheduledByDoc.delete(id)
+    const previous = scheduledByDoc.get(id) ?? []
+    if (!sameScheduledTaskList(previous, scheduled)) {
+      const changedAtMs = Date.now()
+      if (scheduled.length > 0) {
+        scheduledByDoc.set(
+          id,
+          scheduled.map((entry) => ({ ...entry, syncedAtMs: changedAtMs })),
+        )
+      } else {
+        scheduledByDoc.delete(id)
+      }
+      void persistRecurringSchedule(currentUserId, changedAtMs)
+      rescheduleNextRecurringWakeup()
     }
-    void persistRecurringSchedule(currentUserId)
-    rescheduleNextRecurringWakeup()
     const dueNow = collectDueRecurringNotificationsFromSnapshot(
       id,
       snapshot,
