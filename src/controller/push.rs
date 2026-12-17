@@ -1008,13 +1008,12 @@ pub(super) async fn list_user_recurring_tasks(
             .unwrap_or("Untitled")
             .to_owned();
         let occurrence_key = format!("count:{}@{due_ms}", eval.next_count);
-        let notification_title = format!("Task due: {}", eval.title);
-        let notification_body = if eval.due_at.is_empty() {
-            format!("{} is now due.", eval.title)
-        } else {
-            format!("{} is due at {}.", eval.title, eval.due_at)
-        };
-        let dedup_key = format!("recurring:{doc_str}:{notification_title}:{occurrence_key}");
+        let notification_title = planrs_automation::RECURRING_REMINDER_TITLE.to_owned();
+        let notification_body = planrs_automation::format_recurring_due_body(&eval.title);
+        let dedup_key = format!(
+            "recurring:{doc_str}:Task due: {}:{occurrence_key}",
+            eval.title
+        );
         let already_acknowledged = read_cursor_ms.is_some_and(|cursor_ms| due_ms <= cursor_ms)
             || read_dedup_keys.contains(dedup_key.as_str());
         let due =
@@ -1196,15 +1195,11 @@ pub(super) async fn verify_due_recurring(
         };
         let due_ms = eval.trigger_due_at_ms;
         let occurrence_key = due_ms.map(|ms| format!("count:{}@{ms}", eval.next_count));
-        let title = format!("Task due: {}", eval.title);
-        let body = if eval.due_at.is_empty() {
-            format!("{} is now due.", eval.title)
-        } else {
-            format!("{} is due at {}.", eval.title, eval.due_at)
-        };
+        let title = planrs_automation::RECURRING_REMINDER_TITLE.to_owned();
+        let body = planrs_automation::format_recurring_due_body(&eval.title);
         let dedup_key = occurrence_key
             .as_deref()
-            .map(|occ| format!("recurring:{doc_str}:{title}:{occ}"));
+            .map(|occ| format!("recurring:{doc_str}:Task due: {}:{occ}", eval.title));
         let already_acknowledged = read_cursor_ms
             .is_some_and(|cursor_ms| due_ms.is_some_and(|task_due| task_due <= cursor_ms))
             || dedup_key

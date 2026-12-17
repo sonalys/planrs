@@ -405,6 +405,20 @@ describe('RecurringTasksBlock (browser)', () => {
       expect(getComputedStyle(row).display).toBe('grid')
       expect(row.getBoundingClientRect().height).toBeLessThan(130)
 
+      row.classList.add('section-target-flash')
+      try {
+        const statusCell = row.querySelector(
+          'td.recurring-status-cell',
+        ) as HTMLElement
+        expect(getComputedStyle(row).animationName).toBe(
+          'recurring-row-target-flash',
+        )
+        expect(getComputedStyle(taskCell).animationName).toBe('none')
+        expect(getComputedStyle(statusCell).animationName).toBe('none')
+      } finally {
+        row.classList.remove('section-target-flash')
+      }
+
       await userEvent.click(expandBtn)
       await waitFor(() => {
         expect(

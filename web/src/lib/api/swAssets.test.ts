@@ -938,8 +938,9 @@ describe('public/sw.js lifecycle and cache pruning', () => {
     })
     expect(offlineSw.fetchFn).not.toHaveBeenCalled()
     expect(offlineSw.showNotification).toHaveBeenCalledWith(
-      'Task due: Backup server',
+      'Task Reminder',
       expect.objectContaining({
+        body: 'Backup server task is due',
         tag: 'recurring:doc-2:Task due: Backup server:count:1@1000',
       }),
     )

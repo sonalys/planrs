@@ -22,7 +22,9 @@ import type { EmittedNotification } from '@/lib/models/automations/automations'
 import { tryDocumentId, tryUuid } from '@/lib/models/ids'
 import {
   evaluateRecurringTask,
+  formatRecurringDueNotificationBody,
   normalizeRecurringTask,
+  RECURRING_REMINDER_TITLE,
   recurringScheduleSummary,
 } from '@/lib/models/page/recurring'
 import type { CoreBlock, Snapshot } from '@/lib/models/types'
@@ -1420,8 +1422,10 @@ export async function checkDueRecurringTasksWithSync(
             toNotify.push({
               docId: task.document_id,
               taskId: task.task_id,
-              title: task.notification_title || `Task due: ${task.title}`,
-              body: task.notification_body || `${task.title} is due.`,
+              title: task.notification_title || RECURRING_REMINDER_TITLE,
+              body:
+                task.notification_body ||
+                formatRecurringDueNotificationBody(task.title),
               dedupKey: task.dedup_key,
               dueIso: new Date(task.due_at_ms).toISOString(),
               url: task.url,
@@ -1471,8 +1475,8 @@ export async function checkDueRecurringTasksWithSync(
         toNotify.push({
           docId: item.docId,
           taskId: item.taskId,
-          title: `Task due: ${item.title}`,
-          body: `${item.title} is due at ${dueIso}.`,
+          title: RECURRING_REMINDER_TITLE,
+          body: formatRecurringDueNotificationBody(item.title),
           dedupKey: item.dedupKey,
           dueIso,
           url: item.url,
@@ -1708,14 +1712,13 @@ export function collectDueRecurringNotificationsFromSnapshot(
       const dueIso = new Date(evaluated.dueAtMs).toISOString()
       const occurrenceKey = `count:${evaluated.nextCount}@${evaluated.dueAtMs}`
       const taskTitle = task.title || 'Recurring task'
-      const title = `Task due: ${taskTitle}`
-      const dedupKey = `recurring:${docId}:${title}:${occurrenceKey}`
+      const dedupKey = `recurring:${docId}:Task due: ${taskTitle}:${occurrenceKey}`
       out.push({
         id: makeOfflineId('recurring'),
         kind: 'recurring_task_due',
         source: 'offline',
-        title,
-        body: `${taskTitle} is due at ${dueIso}.`,
+        title: RECURRING_REMINDER_TITLE,
+        body: formatRecurringDueNotificationBody(taskTitle),
         actor_id: null,
         document_id: docId,
         action: {

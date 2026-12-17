@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -16,7 +18,9 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
@@ -26,6 +30,7 @@ import androidx.glance.appwidget.lazy.itemsIndexed
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.color.ColorProvider
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -79,6 +84,7 @@ private object WidgetPalette {
     val upcomingBadgeBg = ColorProvider(day = Color(0xFFE9E9E4), night = Color(0xFF383835))
     val upcomingFg = ColorProvider(day = Color(0xFF676662), night = Color(0xFFA1A19E))
     val checkboxOutline = ColorProvider(day = Color(0xFF9C9B96), night = Color(0xFF7A7A75))
+    val rowDivider = ColorProvider(day = Color(0xFFE5E5E1), night = Color(0xFF363633))
 }
 
 class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -117,21 +123,29 @@ class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
 
 class DueTasksWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val nowMs = System.currentTimeMillis()
-        val pendingOps = WidgetSnapshotStore.readPendingOps(context)
-        val rawSnapshot = WidgetSnapshotStore.read(context)
-        val snapshot = rawSnapshot?.let { WidgetSnapshotStore.applyPendingOverlays(it, pendingOps, nowMs) }
-        val hasSession = RecurringCheckWorker.hasSessionCookie(context)
-        if (snapshot == null && hasSession) {
+        val initialSnapshot = WidgetSnapshotStore.read(context)
+        val initialHasSession = RecurringCheckWorker.hasSessionCookie(context)
+        if (initialSnapshot == null && initialHasSession) {
             RecurringCheckWorker.enqueueImmediateRefresh(context)
         }
         provideContent {
+            val stateRevision = currentState(WidgetSnapshotStore.KEY_WIDGET_REVISION) ?: 0L
+            val liveRevision by WidgetSnapshotStore.revisionFlow.collectAsState()
+            val renderVersion = maxOf(stateRevision, liveRevision)
+            val nowMs = System.currentTimeMillis()
+            val pendingOps = WidgetSnapshotStore.readPendingOps(context)
+            val rawSnapshot = WidgetSnapshotStore.read(context)
+            val snapshot = rawSnapshot?.let {
+                WidgetSnapshotStore.applyPendingOverlays(it, pendingOps, nowMs)
+            }
+            val hasSession = RecurringCheckWorker.hasSessionCookie(context)
             GlanceTheme {
                 DueTasksWidgetContent(
                     context = context,
                     snapshot = snapshot,
                     hasSession = hasSession,
                     pendingOpsCount = pendingOps.size,
+                    renderVersion = renderVersion,
                     nowMs = nowMs
                 )
             }
@@ -145,32 +159,27 @@ private fun DueTasksWidgetContent(
     snapshot: WidgetSnapshot?,
     hasSession: Boolean,
     pendingOpsCount: Int,
+    renderVersion: Long,
     nowMs: Long
 ) {
     val openHome = openRouteIntent(context, "/#/")
-    val openNotifications = openRouteIntent(context, "/#/notifications")
     val sortedTasks = snapshot?.let { WidgetSnapshotStore.sortTasksForWidget(it.dueTasks, nowMs) }.orEmpty()
-    val overdueCount = sortedTasks.count { WidgetSnapshotStore.isTaskOverdue(it, nowMs) }
-    val dueNowCount = sortedTasks.count { WidgetSnapshotStore.isTaskDueNow(it, nowMs) }
-    val dueOnlyCount = (dueNowCount - overdueCount).coerceAtLeast(0)
-    val activeBanner = snapshot
-        ?.statusMessage
-        ?.takeIf {
-            it.isNotBlank() &&
-                snapshot.statusMessageAtMs > 0L &&
-                nowMs - snapshot.statusMessageAtMs <= WidgetSnapshotStore.STATUS_BANNER_TTL_MS
-        }
-        .orEmpty()
+    val isSyncing = snapshot != null &&
+        snapshot.isSyncing &&
+        snapshot.syncingAtMs > 0L &&
+        nowMs - snapshot.syncingAtMs < WidgetSnapshotStore.STALE_SYNCING_MS
 
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
             .cornerRadius(22.dp)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(top = 10.dp, bottom = 6.dp)
     ) {
         Row(
-            modifier = GlanceModifier.fillMaxWidth(),
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -187,45 +196,6 @@ private fun DueTasksWidgetContent(
                         fontWeight = FontWeight.Bold
                     )
                 )
-                if (overdueCount > 0) {
-                    Spacer(modifier = GlanceModifier.width(6.dp))
-                    Box(
-                        modifier = GlanceModifier
-                            .background(WidgetPalette.overdueBadgeBg)
-                            .cornerRadius(8.dp)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (dueOnlyCount > 0) "$overdueCount late · $dueOnlyCount due" else "$overdueCount overdue",
-                            maxLines = 1,
-                            style = TextStyle(
-                                color = WidgetPalette.overdueFg,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        )
-                    }
-                } else if (dueOnlyCount > 0) {
-                    Spacer(modifier = GlanceModifier.width(6.dp))
-                    Box(
-                        modifier = GlanceModifier
-                            .background(WidgetPalette.dueBadgeBg)
-                            .cornerRadius(8.dp)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "$dueOnlyCount due",
-                            maxLines = 1,
-                            style = TextStyle(
-                                color = WidgetPalette.dueFg,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        )
-                    }
-                }
             }
             if (pendingOpsCount > 0) {
                 Box(
@@ -248,70 +218,48 @@ private fun DueTasksWidgetContent(
                 }
                 Spacer(modifier = GlanceModifier.width(4.dp))
             }
-            if (snapshot != null && snapshot.unreadCount > 0) {
-                Box(
-                    modifier = GlanceModifier
-                        .background(GlanceTheme.colors.primaryContainer)
-                        .cornerRadius(8.dp)
-                        .clickable(actionStartActivity(openNotifications))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "${snapshot.unreadCount}",
-                        maxLines = 1,
-                        style = TextStyle(
-                            color = GlanceTheme.colors.onPrimaryContainer,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    )
-                }
-                Spacer(modifier = GlanceModifier.width(4.dp))
-            }
             Box(
                 modifier = GlanceModifier
                     .size(32.dp)
                     .cornerRadius(16.dp)
-                    .clickable(actionRunCallback<WidgetRefreshAction>()),
+                    .then(
+                        if (isSyncing) {
+                            GlanceModifier
+                        } else {
+                            GlanceModifier.clickable(actionRunCallback<WidgetRefreshAction>())
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    provider = ImageProvider(R.drawable.widget_ic_refresh),
-                    contentDescription = "Refresh tasks",
-                    modifier = GlanceModifier.size(18.dp),
-                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant)
-                )
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = GlanceModifier.size(18.dp),
+                        color = GlanceTheme.colors.primary
+                    )
+                } else {
+                    Image(
+                        provider = ImageProvider(R.drawable.widget_ic_refresh),
+                        contentDescription = "Refresh tasks",
+                        modifier = GlanceModifier.size(18.dp),
+                        colorFilter = ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant)
+                    )
+                }
             }
         }
 
-        if (activeBanner.isNotEmpty()) {
-            Spacer(modifier = GlanceModifier.height(4.dp))
-            val isOfflineBanner = activeBanner.contains("offline", ignoreCase = true)
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .background(if (isOfflineBanner) WidgetPalette.pendingBadgeBg else WidgetPalette.doneBadgeBg)
-                    .cornerRadius(8.dp)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = activeBanner,
-                    maxLines = 1,
-                    style = TextStyle(
-                        color = if (isOfflineBanner) WidgetPalette.pendingFg else WidgetPalette.doneFg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                )
-            }
-        }
         Spacer(modifier = GlanceModifier.height(6.dp))
+        Box(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(WidgetPalette.rowDivider)
+        ) {}
 
         if (snapshot == null) {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
+                    .padding(horizontal = 16.dp)
                     .clickable(
                         if (hasSession) {
                             actionRunCallback<WidgetRefreshAction>()
@@ -334,6 +282,7 @@ private fun DueTasksWidgetContent(
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
+                    .padding(horizontal = 16.dp)
                     .clickable(actionStartActivity(openHome)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -355,7 +304,7 @@ private fun DueTasksWidgetContent(
                         val state = classifyTaskVisualState(item, nowMs)
                         val busy = item.isCompleting &&
                             (item.completingAtMs <= 0L || nowMs - item.completingAtMs < WidgetSnapshotStore.STALE_COMPLETING_MS)
-                        "${item.docId}:${item.taskId}:${item.occurrenceKey}:${item.dueAtMs}:$state:$busy:${item.completedCount}:${item.scheduleSummary}:${item.nextAssigneeName}:${item.assigneePoolCount}".hashCode().toLong()
+                        "$renderVersion:${item.docId}:${item.taskId}:${item.occurrenceKey}:${item.dueAtMs}:$state:$busy:${item.completedCount}:${item.scheduleSummary}:${item.nextAssigneeName}:${item.assigneePoolCount}".hashCode().toLong()
                     }
                 ) { index, task ->
                     val state = classifyTaskVisualState(task, nowMs)
@@ -415,13 +364,12 @@ private fun DueTasksWidgetContent(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
                                 .background(cardBg)
-                                .cornerRadius(12.dp)
-                                .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                .padding(start = 6.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
                             verticalAlignment = Alignment.Top
                         ) {
                             Box(
                                 modifier = GlanceModifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .cornerRadius(8.dp)
                                     .then(
                                         if (canToggle) {
@@ -540,22 +488,26 @@ private fun DueTasksWidgetContent(
                             }
                         }
                         if (index < sortedTasks.lastIndex) {
-                            Spacer(modifier = GlanceModifier.height(6.dp))
+                            Box(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(WidgetPalette.rowDivider)
+                            ) {}
                         }
                     }
                 }
                 if (sortedTasks.isEmpty()) {
                     itemsIndexed(
                         items = snapshot.recentNotifications,
-                        itemId = { _, item -> item.id.hashCode().toLong() }
+                        itemId = { _, item -> "$renderVersion:${item.id}".hashCode().toLong() }
                     ) { index, notif ->
                         Column(modifier = GlanceModifier.fillMaxWidth()) {
                             Column(
                                 modifier = GlanceModifier
                                     .fillMaxWidth()
                                     .background(WidgetPalette.upcomingCardBg)
-                                    .cornerRadius(10.dp)
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
                                     .clickable(actionStartActivity(openRouteIntent(context, notif.url)))
                             ) {
                                 Text(
@@ -579,7 +531,12 @@ private fun DueTasksWidgetContent(
                                 }
                             }
                             if (index < snapshot.recentNotifications.lastIndex) {
-                                Spacer(modifier = GlanceModifier.height(5.dp))
+                                Box(
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(WidgetPalette.rowDivider)
+                                ) {}
                             }
                         }
                     }

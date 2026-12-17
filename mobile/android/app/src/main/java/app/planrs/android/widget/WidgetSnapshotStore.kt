@@ -1,11 +1,18 @@
 package app.planrs.android.widget
 
 import android.content.Context
-import androidx.glance.appwidget.updateAll
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import app.planrs.android.push.RecurringScheduleItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 enum class PendingTaskOpKind {
     COMPLETE,
@@ -77,7 +84,9 @@ data class WidgetSnapshot(
     val pinnedPages: List<WidgetPinnedPage>,
     val recentNotifications: List<WidgetNotification>,
     val statusMessage: String = "",
-    val statusMessageAtMs: Long = 0L
+    val statusMessageAtMs: Long = 0L,
+    val isSyncing: Boolean = false,
+    val syncingAtMs: Long = 0L
 )
 
 object WidgetSnapshotStore {
@@ -87,9 +96,20 @@ object WidgetSnapshotStore {
     private const val MAX_ITEMS = 24
     private const val MAX_PENDING_OPS = 64
     const val STALE_COMPLETING_MS = 15_000L
+    const val STALE_SYNCING_MS = 12_000L
     const val STATUS_BANNER_TTL_MS = 60_000L
+    val KEY_WIDGET_REVISION = longPreferencesKey("widget_revision")
 
     private val storeLock = Any()
+    private val revisionCounter = AtomicLong(1L)
+    private val _revisionFlow = MutableStateFlow(1L)
+    val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
+
+    fun bumpRevision(): Long {
+        val next = revisionCounter.incrementAndGet()
+        _revisionFlow.value = next
+        return next
+    }
 
     fun snapshotFile(context: Context): File = File(context.filesDir, SNAPSHOT_FILENAME)
 
@@ -152,6 +172,7 @@ object WidgetSnapshotStore {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
+        bumpRevision()
     }
 
     fun read(context: Context): WidgetSnapshot? = synchronized(storeLock) {
@@ -175,6 +196,8 @@ object WidgetSnapshotStore {
             val unreadCount = obj.optInt("unreadCount", 0).coerceAtLeast(0)
             val statusMessage = obj.optString("statusMessage", "").trim()
             val statusMessageAtMs = obj.optLong("statusMessageAtMs", 0L)
+            val isSyncing = obj.optBoolean("isSyncing", false)
+            val syncingAtMs = obj.optLong("syncingAtMs", 0L)
 
             val dueArr = obj.optJSONArray("dueTasks") ?: JSONArray()
             val dueTasks = mutableListOf<WidgetDueTask>()
@@ -253,7 +276,9 @@ object WidgetSnapshotStore {
                 pinnedPages = pinnedPages,
                 recentNotifications = recentNotifications,
                 statusMessage = statusMessage,
-                statusMessageAtMs = statusMessageAtMs
+                statusMessageAtMs = statusMessageAtMs,
+                isSyncing = isSyncing,
+                syncingAtMs = syncingAtMs
             )
         } catch (_: Exception) {
             null
@@ -357,6 +382,10 @@ object WidgetSnapshotStore {
                 put("statusMessage", snapshot.statusMessage)
                 put("statusMessageAtMs", snapshot.statusMessageAtMs)
             }
+            if (snapshot.isSyncing) {
+                put("isSyncing", true)
+                put("syncingAtMs", snapshot.syncingAtMs)
+            }
         }.toString()
     }
 
@@ -397,6 +426,7 @@ object WidgetSnapshotStore {
     fun savePendingOpsToFile(file: File, ops: List<PendingTaskOp>) {
         if (ops.isEmpty()) {
             file.delete()
+            bumpRevision()
             return
         }
         val arr = JSONArray()
@@ -489,6 +519,11 @@ object WidgetSnapshotStore {
             val stillCompleting = task.isCompleting &&
                 (task.completingAtMs <= 0L || nowMs - task.completingAtMs < STALE_COMPLETING_MS)
             when {
+                task.isCompleting && stillCompleting -> task.copy(
+                    isCompleting = true,
+                    completingAtMs = task.completingAtMs,
+                    pendingAction = null
+                )
                 pendingOp != null -> task.copy(
                     isCompleting = false,
                     completingAtMs = 0L,
@@ -530,10 +565,15 @@ object WidgetSnapshotStore {
         } else {
             ""
         }
+        val activeSyncing = snapshot.isSyncing &&
+            snapshot.syncingAtMs > 0L &&
+            nowMs - snapshot.syncingAtMs < STALE_SYNCING_MS
         return snapshot.copy(
             dueTasks = sortTasksForWidget(nextTasks, nowMs).take(MAX_ITEMS),
             statusMessage = activeStatus,
-            statusMessageAtMs = if (activeStatus.isEmpty()) 0L else snapshot.statusMessageAtMs
+            statusMessageAtMs = if (activeStatus.isEmpty()) 0L else snapshot.statusMessageAtMs,
+            isSyncing = activeSyncing,
+            syncingAtMs = if (activeSyncing) snapshot.syncingAtMs else 0L
         )
     }
 
@@ -963,6 +1003,17 @@ object WidgetSnapshotStore {
         }
     }
 
+    fun setSyncing(context: Context, syncing: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(storeLock) {
+            val existing = readFromFile(snapshotFile(context)) ?: return
+            val updated = existing.copy(
+                isSyncing = syncing,
+                syncingAtMs = if (syncing) nowMs else 0L
+            )
+            saveRawJsonToFile(snapshotFile(context), serialize(updated))
+        }
+    }
+
     fun setStatusMessage(context: Context, message: String, nowMs: Long = System.currentTimeMillis()) {
         synchronized(storeLock) {
             val existing = readFromFile(snapshotFile(context)) ?: return
@@ -1048,7 +1099,9 @@ object WidgetSnapshotStore {
                 pinnedPages = existing?.pinnedPages.orEmpty(),
                 recentNotifications = nextNotifs,
                 statusMessage = effectiveMessage,
-                statusMessageAtMs = effectiveMessageAt
+                statusMessageAtMs = effectiveMessageAt,
+                isSyncing = false,
+                syncingAtMs = 0L
             )
             val merged = applyPendingOverlays(
                 snapshot = base,
@@ -1079,17 +1132,60 @@ object WidgetSnapshotStore {
         synchronized(storeLock) {
             snapshotFile(context).delete()
             pendingOpsFile(context).delete()
+            bumpRevision()
+        }
+    }
+
+    suspend fun refreshDueTasksWidgets(context: Context) {
+        val rev = bumpRevision()
+        try {
+            val manager = GlanceAppWidgetManager(context)
+            val ids = manager.getGlanceIds(DueTasksWidget::class.java)
+            val widget = DueTasksWidget()
+            for (glanceId in ids) {
+                try {
+                    updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+                        prefs.toMutablePreferences().apply {
+                            this[KEY_WIDGET_REVISION] = rev
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    widget.update(context, glanceId)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun refreshPinnedPagesWidgets(context: Context) {
+        val rev = bumpRevision()
+        try {
+            val manager = GlanceAppWidgetManager(context)
+            val ids = manager.getGlanceIds(PinnedPagesWidget::class.java)
+            val widget = PinnedPagesWidget()
+            for (glanceId in ids) {
+                try {
+                    updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+                        prefs.toMutablePreferences().apply {
+                            this[KEY_WIDGET_REVISION] = rev
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    widget.update(context, glanceId)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
     suspend fun refreshAllWidgets(context: Context) {
-        try {
-            DueTasksWidget().updateAll(context)
-        } catch (_: Exception) {
-        }
-        try {
-            PinnedPagesWidget().updateAll(context)
-        } catch (_: Exception) {
-        }
+        refreshDueTasksWidgets(context)
+        refreshPinnedPagesWidgets(context)
     }
 }

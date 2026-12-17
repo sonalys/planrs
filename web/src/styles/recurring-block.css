@@ -163,12 +163,37 @@
 }
 
 .recurring-row.section-target-flash {
-  box-shadow: inset 3px 0 0 var(--accent);
+  animation: none;
+  border-radius: 0;
 }
 
 .recurring-row.section-target-flash > th,
 .recurring-row.section-target-flash > td {
   animation: section-target-flash 1.6s ease-out;
+}
+
+.recurring-row.section-target-flash > th.recurring-task-cell {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+@keyframes recurring-row-target-flash {
+  0% {
+    box-shadow:
+      inset 3px 0 0 var(--accent),
+      inset 0 0 0 9999px transparent;
+  }
+
+  12% {
+    box-shadow:
+      inset 3px 0 0 var(--accent),
+      inset 0 0 0 9999px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+
+  100% {
+    box-shadow:
+      inset 3px 0 0 transparent,
+      inset 0 0 0 9999px transparent;
+  }
 }
 
 .recurring-row[data-status="done"].is-expanded,
@@ -944,6 +969,16 @@
   .recurring-row:has(:focus-visible),
   .recurring-row.is-editing-task {
     box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .recurring-table > tbody > tr.recurring-row.section-target-flash {
+    animation: recurring-row-target-flash 1.6s ease-out;
+  }
+
+  .recurring-table > tbody > tr.recurring-row.section-target-flash > th,
+  .recurring-table > tbody > tr.recurring-row.section-target-flash > td {
+    animation: none;
+    box-shadow: none;
   }
 
   .recurring-table > tbody > tr.recurring-row.is-expanded {

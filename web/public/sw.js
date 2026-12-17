@@ -32,6 +32,22 @@ const NOTIFIED_TAG_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const PRECACHE_CONCURRENCY = 6
 const PRECACHE_ATTEMPTS = 2
 const MATCH_OPTIONS = { ignoreVary: true }
+const RECURRING_REMINDER_TITLE = 'Task Reminder'
+
+function formatRecurringDueBody(taskTitle) {
+  const trimmed = typeof taskTitle === 'string' ? taskTitle.trim() : ''
+  if (trimmed === '') return 'Recurring task is due'
+  const lower = trimmed.toLowerCase()
+  if (
+    lower === 'task' ||
+    lower.endsWith(' task') ||
+    lower.endsWith('-task') ||
+    lower.endsWith('_task')
+  ) {
+    return `${trimmed} is due`
+  }
+  return `${trimmed} task is due`
+}
 
 function isHtmlResponse(response) {
   const contentType = response?.headers?.get('content-type') || ''
@@ -939,11 +955,11 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
             title:
               typeof verified.title === 'string' && verified.title
                 ? verified.title
-                : `Task due: ${item.title || 'Recurring task'}`,
+                : RECURRING_REMINDER_TITLE,
             body:
               typeof verified.body === 'string' && verified.body
                 ? verified.body
-                : `${item.title || 'Recurring task'} is due.`,
+                : formatRecurringDueBody(item.title),
             tag,
             url: sanitizeNotificationUrl(verified.url ?? item.url),
             document_id: item.docId,
@@ -1013,8 +1029,8 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
       toNotify.push({
         id: null,
         kind: 'recurring_task_due',
-        title: `Task due: ${item.title || 'Recurring task'}`,
-        body: `${item.title || 'Recurring task'} is due.`,
+        title: RECURRING_REMINDER_TITLE,
+        body: formatRecurringDueBody(item.title),
         tag: item.dedupKey,
         url: sanitizeNotificationUrl(item.url),
         document_id: item.docId,

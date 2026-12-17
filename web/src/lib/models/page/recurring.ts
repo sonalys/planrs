@@ -15,6 +15,22 @@ import type { CoreBlock } from '@/lib/models/types'
 
 export const RECURRING_TASK_BLOCK_TYPE = 'recurring_task' as const
 export const RECURRING_COMPLETION_BLOCK_TYPE = 'recurring_completion' as const
+export const RECURRING_REMINDER_TITLE = 'Task Reminder'
+
+export function formatRecurringDueNotificationBody(taskTitle: string): string {
+  const trimmed = taskTitle.trim()
+  if (trimmed === '') return 'Recurring task is due'
+  const lower = trimmed.toLowerCase()
+  if (
+    lower === 'task' ||
+    lower.endsWith(' task') ||
+    lower.endsWith('-task') ||
+    lower.endsWith('_task')
+  ) {
+    return `${trimmed} is due`
+  }
+  return `${trimmed} task is due`
+}
 
 export const MAX_RECURRING_TITLE_LENGTH = 120
 export const MAX_RECURRING_TASK_TITLE_LENGTH = 200

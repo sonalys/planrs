@@ -12,6 +12,25 @@ const MAX_ROTATE_AFTER: u64 = 1_000;
 const MAX_SCHEDULE_MINUTES: u32 = 525_600;
 pub const MAX_RECURRING_TITLE_CHARS: usize = 200;
 pub const MAX_RECURRING_ASSIGNEES: usize = 200;
+pub const RECURRING_REMINDER_TITLE: &str = "Task Reminder";
+
+#[must_use]
+pub fn format_recurring_due_body(task_title: &str) -> String {
+    let trimmed = task_title.trim();
+    if trimmed.is_empty() {
+        return "Recurring task is due".to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "task"
+        || lower.ends_with(" task")
+        || lower.ends_with("-task")
+        || lower.ends_with("_task")
+    {
+        format!("{trimmed} is due")
+    } else {
+        format!("{trimmed} task is due")
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecurringCompletionRecord {
