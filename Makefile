@@ -4,8 +4,9 @@ SHELL := /bin/bash
 IMAGE ?= planrs
 TAG ?= local
 IMAGE_REF := $(IMAGE):$(TAG)
-ANDROID_VERSION_CODE ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 1)
-ANDROID_VERSION_NAME ?= $(shell tag="$$(git describe --tags --exact-match 2>/dev/null || true)"; if [[ -n "$$tag" ]]; then printf '%s' "$${tag#v}"; else printf '0.1.0+%s.%s' "$$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$$(git rev-parse --short=7 HEAD 2>/dev/null || echo dev)"; fi | sed 's/[^0-9A-Za-z._+-]/-/g')
+ANDROID_COMMIT := $(shell c="$$(git log -n 1 -m --first-parent --format=%H -- mobile/ 2>/dev/null || true)"; if [[ -n "$$c" ]]; then printf '%s' "$$c"; else git rev-parse HEAD 2>/dev/null || true; fi)
+ANDROID_VERSION_CODE ?= $(shell ref="$(ANDROID_COMMIT)"; git rev-list --count "$${ref:-HEAD}" 2>/dev/null || echo 1)
+ANDROID_VERSION_NAME ?= $(shell tag="$$(git describe --tags --exact-match 2>/dev/null || true)"; if [[ -n "$$tag" ]]; then printf '%s' "$${tag#v}"; else ref="$(ANDROID_COMMIT)"; printf '0.1.0+%s.%s' "$(ANDROID_VERSION_CODE)" "$$(git rev-parse --short=7 "$${ref:-HEAD}" 2>/dev/null || echo dev)"; fi | sed 's/[^0-9A-Za-z._+-]/-/g')
 COMPOSE ?= docker compose
 DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/null \
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
