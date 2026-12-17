@@ -632,30 +632,22 @@ describe('SettingsPage', () => {
 
     try {
       const { onClose } = setup({ isAdmin: true, settingsTab: 'plugins' })
-      expect(screen.getAllByRole('button', { name: /Back/ })).toHaveLength(1)
+      expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
 
       await user.click(
         screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }),
       )
-      const backButtons = screen.getAllByRole('button', { name: /Back/ })
-      expect(backButtons).toHaveLength(1)
-      expect(backButtons[0]).toHaveTextContent('Back')
-      expect(backButtons[0]).toHaveAttribute('title', 'Back to plugins')
-
-      await user.click(backButtons[0])
-      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
       expect(
-        screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }),
+        screen.getByRole('region', { name: 'Healthcheck Monitor' }),
       ).toBeInTheDocument()
-      expect(
-        screen.getByRole('button', { name: 'Back to workspace' }),
-      ).toHaveTextContent('Back')
+      expect(onClose).not.toHaveBeenCalled()
     } finally {
       pluginsState.installations = []
       pluginsState.store = null
     }
   })
-  it('uses the single top-right Back button to leave the plugin install screen', async () => {
+  it('opens the plugin install screen without a view-level Back button and leaves it on Cancel', async () => {
     const user = userEvent.setup()
     pluginsState.off = false
     pluginsState.loading = false
@@ -698,22 +690,17 @@ describe('SettingsPage', () => {
       await user.click(screen.getByRole('button', { name: /Install Weather/ }))
 
       expect(screen.queryByRole('dialog')).toBeNull()
-      const backButtons = screen.getAllByRole('button', { name: /Back/ })
-      expect(backButtons).toHaveLength(1)
-      expect(backButtons[0]).toHaveAttribute('title', 'Back to store')
-
-      await user.click(backButtons[0])
-      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
       expect(
-        screen.getByRole('button', { name: /Install Weather/ }),
+        screen.getByRole('heading', { name: 'Install Weather' }),
       ).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
     } finally {
       pluginsState.store = null
       pluginsState.loaded = false
     }
   })
-  it('renders Appearance tab and uses the single top-right Back button to leave a theme detail screen', async () => {
-    const user = userEvent.setup()
+  it('renders Appearance tab detail without a Back button and unwinds via Escape', async () => {
     themesAdminState.loaded = true
     themesAdminState.loading = false
     themesAdminState.installations = [
@@ -751,25 +738,82 @@ describe('SettingsPage', () => {
 
     try {
       const onSelectAppearanceRoute = vi.fn()
-      const { onClose } = setup({
+      const onClose = vi.fn()
+      render(SettingsEscapeHarness, {
+        session: {
+          user_id: alice,
+          username: 'alice',
+          groups: ['admin'],
+        },
         isAdmin: true,
+        networkOnline: true,
+        displayUsername: () => 'admin',
         settingsTab: 'appearance',
         appearanceRoute: {
           tab: 'themes',
           id: '0190a000-0000-7000-8000-000000009955',
         },
+        onSelectTab: vi.fn(),
         onSelectAppearanceRoute,
+        onClose,
+        onSignOut: vi.fn(),
+        offlineStorageLoading: false,
+        offlineStoragePageCount: 0,
+        offlineStorageBytes: 0,
+        offlinePolicies: {},
+        offlineStorageQuota: null,
+        offlineLimit: 100,
+        offlineStorageBusy: null,
+        offlineStorageError: '',
+        offlineStorageNotice: '',
+        offlineStorageRows: [],
+        onLoadOfflineStorage: vi.fn(),
+        onSetOfflineLimit: vi.fn(),
+        onSetOfflinePolicy: vi.fn(),
+        onRemoveOfflinePage: vi.fn(),
+        onPruneUnusedOfflinePages: vi.fn(),
+        onConfirmClearOfflinePages: vi.fn(),
+        groups: [],
+        inviteGroupsDraft: ['member'],
+        inviteUsernameDraft: '',
+        pinInviteUsername: false,
+        creatingInvitation: false,
+        createdInvitation: null,
+        createdInvitationLink: '',
+        invitationsError: '',
+        invitationNotice: '',
+        invitations: [],
+        invitationsLoading: false,
+        archivingInvitationId: null,
+        onCreateInvitation: vi.fn(),
+        onCopyCreatedInvitation: vi.fn(),
+        onCancelInvitation: vi.fn(),
+        onArchiveInvitation: vi.fn(),
+        managedUsers: [],
+        usersLoading: false,
+        usersError: '',
+        editingUser: null,
+        savingUser: false,
+        onOpenUserProfile: vi.fn(),
+        onStartUserEdit: vi.fn(),
+        onCancelUserEdit: vi.fn(),
+        onSaveUserEdit: vi.fn(),
+        onRemoveUser: vi.fn(),
       })
 
       expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute(
         'aria-selected',
         'true',
       )
-      const backButtons = screen.getAllByRole('button', { name: /Back/ })
-      expect(backButtons).toHaveLength(1)
-      expect(backButtons[0]).toHaveAttribute('title', 'Back to Themes')
+      expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
 
-      await user.click(backButtons[0])
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
       expect(onClose).not.toHaveBeenCalled()
       expect(onSelectAppearanceRoute).toHaveBeenCalledWith(
         { tab: 'themes' },
@@ -938,8 +982,9 @@ describe('SettingsPage', () => {
         screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }),
       )
       expect(
-        screen.getByRole('button', { name: 'Back to plugins' }),
+        screen.getByRole('region', { name: 'Healthcheck Monitor' }),
       ).toBeVisible()
+      expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
       const composingEsc = new KeyboardEvent('keydown', {
         key: 'Escape',
         bubbles: true,
@@ -948,7 +993,7 @@ describe('SettingsPage', () => {
       Object.defineProperty(composingEsc, 'isComposing', { value: true })
       window.dispatchEvent(composingEsc)
       expect(
-        screen.getByRole('button', { name: 'Back to plugins' }),
+        screen.getByRole('region', { name: 'Healthcheck Monitor' }),
       ).toBeVisible()
       expect(onClose).not.toHaveBeenCalled()
       window.dispatchEvent(

@@ -23,8 +23,6 @@
       "userActivity" | "userDocuments" | "userMentions" | "userComments"
     >;
     onOpenDocument: (id: DocumentId) => void;
-    onBack?: () => void;
-    backTitle?: string;
     isSelf?: boolean;
     documentContent?: Snippet;
   }
@@ -37,8 +35,6 @@
     color = "var(--accent)",
     workspace,
     onOpenDocument,
-    onBack,
-    backTitle = "Back to workspace",
     isSelf = false,
     documentContent,
   }: Props = $props();
@@ -215,7 +211,6 @@
   class="user-profile-view"
   width="wide"
   title={shownName}
-  back={onBack ? { title: backTitle, action: onBack } : null}
 >
   {#snippet leading()}
     <span

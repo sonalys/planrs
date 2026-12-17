@@ -271,16 +271,19 @@ describe('the Plugins tab', () => {
         },
       ])
       .mockResolvedValue([])
-    render(PluginsTab, {})
+    const view = render(PluginsTab, {
+      pluginsRoute: { tab: 'installed' },
+      onSelectPluginsRoute: (next) => {
+        void view.rerender({ pluginsRoute: next })
+      },
+    })
     expect(
       within(row('Weather')).queryByRole('button', { name: /Logs of Weather/ }),
     ).toBeNull()
     await user.click(
       within(row('Weather')).getByRole('button', { name: 'Manage Weather' }),
     )
-    expect(
-      screen.getByRole('button', { name: /Back to plugins/ }),
-    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Logs of Weather/ })).toBeNull()
 
     const log = await screen.findByRole('region', {
@@ -308,7 +311,7 @@ describe('the Plugins tab', () => {
     expect(await within(log).findByText('later')).toBeInTheDocument()
     await vi.advanceTimersByTimeAsync(2000)
     expect(screen.getByText('1 new line')).toHaveAttribute('role', 'status')
-    await user.click(screen.getByRole('button', { name: /Back to plugins/ }))
+    await view.rerender({ pluginsRoute: { tab: 'installed' } })
     const calls = vi.mocked(pluginsApi.logs).mock.calls.length
     await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 3)
     expect(vi.mocked(pluginsApi.logs).mock.calls.length).toBe(calls)
@@ -478,9 +481,7 @@ describe('the Plugins tab', () => {
     expect(screen.queryByText('Forecasts from Open-Meteo.')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'All capabilities' }))
     await user.click(screen.getByRole('button', { name: /Manage Weather/ }))
-    expect(
-      screen.getByRole('button', { name: /Back to plugins/ }),
-    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Logs of Weather/ })).toBeNull()
     expect(
       await screen.findByRole('region', { name: "Lines of Weather's log" }),
@@ -1037,9 +1038,7 @@ describe('the Plugins tab', () => {
     expect(
       screen.getByRole('heading', { name: 'Install Grammar Helper' }),
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole('button', { name: 'Back to store' }),
-    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
     const installBtn = await screen.findByRole('button', { name: 'Install' })
     await user.click(installBtn)
     expect(

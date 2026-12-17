@@ -72,6 +72,7 @@ export interface CoreLifecycleHooks {
     tab: SettingsTab,
     plugins?: PluginsRoute | null,
     appearance?: AppearanceRoute | null,
+    pushHistory?: boolean,
   ) => void
   closeSettings: () => void
   isTrashOpen: () => boolean

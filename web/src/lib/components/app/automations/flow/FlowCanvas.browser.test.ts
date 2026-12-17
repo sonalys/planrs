@@ -1003,9 +1003,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
-    const backBtn = container.querySelector<HTMLButtonElement>(
-      '.flow-topbar-back-row > button.view-back',
-    )
+    expect(container.querySelector('.flow-topbar-back-row')).toBeNull()
+    expect(container.querySelector('button.view-back')).toBeNull()
     const actionButtons = [
       ...container.querySelectorAll<HTMLButtonElement>(
         '.flow-topbar-actions > button',
@@ -1014,7 +1013,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const expandBtn = container.querySelector<HTMLButtonElement>(
       '.flow-canvas-shell > button.flow-expand-btn',
     )
-    expect(backBtn).not.toBeNull()
     expect(actionButtons.length).toBe(2)
     expect(expandBtn).not.toBeNull()
     const refRect = actionButtons[0].getBoundingClientRect()
@@ -1026,11 +1024,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         1.5,
       )
     }
-    const backRect = (backBtn as HTMLButtonElement).getBoundingClientRect()
-    const saveRect =
-      actionButtons[actionButtons.length - 1].getBoundingClientRect()
-    expect(backRect.bottom).toBeLessThanOrEqual(saveRect.top + 1)
-    expect(Math.abs(backRect.right - saveRect.right)).toBeLessThanOrEqual(2)
     const canvasShellRect = (
       container.querySelector('.flow-canvas-shell') as HTMLElement
     ).getBoundingClientRect()
@@ -1967,7 +1960,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         container.querySelectorAll(
           '.flow-topbar button[aria-label^="Back"], .flow-map-scope-bar button[aria-label^="Back"]',
         ).length,
-      ).toBe(1)
+      ).toBe(0)
       const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
       const defaultPath = container.querySelector<SVGPathElement>(
         'path.flow-edge-path[data-edge-id*=":always->"][data-edge-id$=":keep"]',
@@ -2189,9 +2182,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       const nameInput = container.querySelector<HTMLInputElement>(
         'input.flow-name-input',
       )
-      const backBtn = container.querySelector<HTMLButtonElement>(
-        '.flow-topbar-back-row > button.view-back',
-      )
+      expect(container.querySelector('.flow-topbar-back-row')).toBeNull()
+      expect(container.querySelector('button.view-back')).toBeNull()
       const saveBtn = container.querySelector<HTMLButtonElement>(
         'button.flow-save-btn',
       )
@@ -2199,15 +2191,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         '.flow-topbar-secondary',
       )
       expect(container.querySelector('.flow-pill-lastrun')).toBeNull()
-      if (!topbar || !nameInput || !backBtn || !saveBtn || !secondaryRow) {
+      if (!topbar || !nameInput || !saveBtn || !secondaryRow) {
         throw new Error('expected topbar controls')
       }
       const nameBox = nameInput.getBoundingClientRect()
-      const backBox = backBtn.getBoundingClientRect()
       const saveBox = saveBtn.getBoundingClientRect()
       const secondaryBox = secondaryRow.getBoundingClientRect()
-      expect(backBox.bottom).toBeLessThanOrEqual(nameBox.top + 1)
-      expect(Math.abs(backBox.right - saveBox.right)).toBeLessThanOrEqual(2)
       expect(Math.abs(nameBox.top - saveBox.top)).toBeLessThanOrEqual(8)
       expect(nameBox.width).toBeGreaterThan(
         topbar.getBoundingClientRect().width * 0.55,

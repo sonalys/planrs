@@ -13,8 +13,8 @@ afterEach(() => {
   host = null
 })
 
-describe('ViewLayout and BackButton Chromium geometry (DR-0109)', () => {
-  it('suppresses header bottom divider above TabList, adapts via container query, sizes BackButton for touch, and keeps a single banner landmark', async () => {
+describe('ViewLayout Chromium geometry (DR-0109)', () => {
+  it('suppresses header bottom divider above TabList, adapts via container query, omits BackButton, and keeps a single banner landmark', async () => {
     host = document.createElement('div')
     host.style.width = '390px'
     document.body.appendChild(host)
@@ -25,7 +25,6 @@ describe('ViewLayout and BackButton Chromium geometry (DR-0109)', () => {
         width: 'wide',
         showTabs: true,
         back: {
-          title: 'Back to workspace',
           action: vi.fn(),
           escape: true,
         },
@@ -43,13 +42,7 @@ describe('ViewLayout and BackButton Chromium geometry (DR-0109)', () => {
       '16px',
     )
     expect(getComputedStyle(header as HTMLElement).flexWrap).toBe('wrap')
-    const backBtn = container.querySelector<HTMLButtonElement>('.view-back')
-    expect(backBtn).not.toBeNull()
-    const rect = (backBtn as HTMLButtonElement).getBoundingClientRect()
-    expect(rect.width).toBeGreaterThanOrEqual(24)
-    expect(rect.height).toBeGreaterThanOrEqual(
-      matchMedia('(pointer: coarse)').matches ? 36 : 24,
-    )
+    expect(container.querySelector('.view-back')).toBeNull()
     await rerender({ showTabs: false })
     expect(getComputedStyle(header as HTMLElement).borderBottomWidth).toBe(
       '1px',
@@ -71,7 +64,6 @@ describe('ViewLayout and BackButton Chromium geometry (DR-0109)', () => {
         width: 'standard',
         focusHeading: true,
         back: {
-          title: 'Back to workspace',
           action: vi.fn(),
         },
       },
@@ -80,18 +72,19 @@ describe('ViewLayout and BackButton Chromium geometry (DR-0109)', () => {
     const heading = container.querySelector<HTMLHeadingElement>(
       'h1.view-layout-title',
     )
-    const backBtn = container.querySelector<HTMLButtonElement>('.view-back')
+    const bodyBtn = container.querySelector<HTMLButtonElement>('.body-action')
     expect(heading).not.toBeNull()
-    expect(backBtn).not.toBeNull()
+    expect(bodyBtn).not.toBeNull()
+    expect(container.querySelector('.view-back')).toBeNull()
     expect(document.activeElement).toBe(heading)
     expect(getComputedStyle(heading as HTMLHeadingElement).outlineStyle).toBe(
       'none',
     )
 
     await userEvent.keyboard('{Tab}')
-    expect(document.activeElement).toBe(backBtn)
-    expect((backBtn as HTMLButtonElement).matches(':focus-visible')).toBe(true)
-    expect(getComputedStyle(backBtn as HTMLButtonElement).outlineStyle).toBe(
+    expect(document.activeElement).toBe(bodyBtn)
+    expect((bodyBtn as HTMLButtonElement).matches(':focus-visible')).toBe(true)
+    expect(getComputedStyle(bodyBtn as HTMLButtonElement).outlineStyle).toBe(
       'solid',
     )
   })

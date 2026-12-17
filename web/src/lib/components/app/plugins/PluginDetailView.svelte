@@ -1,6 +1,5 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import BackButton from "@/lib/components/common/BackButton.svelte";
   import Chip, { type ChipTone } from "@/lib/components/common/Chip.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import PluginApiExplorer from "./PluginApiExplorer.svelte";
@@ -43,8 +42,6 @@
       version: string;
     } | null;
 
-    showBackButton?: boolean;
-    onBack: () => void;
     onRename: (name: string) => Promise<SaveOutcome>;
     onToggle: (input: HTMLInputElement) => void;
     onToggleSettings: (open: boolean) => void;
@@ -65,8 +62,6 @@
     secretKey,
     settingsOpen = false,
     storeEntry,
-    showBackButton = true,
-    onBack,
     onRename,
     onToggle,
     onToggleSettings,
@@ -262,12 +257,6 @@
 </script>
 
 <div class="plugin-detail">
-  {#if showBackButton}
-    <div class="detail-nav">
-      <BackButton label="Back to plugins" onclick={onBack} />
-    </div>
-  {/if}
-
   <section
     class="card detail-hero"
     data-status={status.kind}
@@ -769,11 +758,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
-  }
-
-  .detail-nav {
-    display: flex;
-    align-items: center;
   }
 
   .detail-hero {

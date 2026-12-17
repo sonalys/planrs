@@ -251,7 +251,7 @@
   width="wide"
   title="Settings"
   subtitle="Manage your account, appearance, offline pages, and workspace access."
-  back={{ title: "Back to workspace", action: onClose, escape: true }}
+  back={{ action: onClose, escape: true }}
   bodyClass="settings-content"
   bodyRole="tabpanel"
   bodyAriaLabelledBy={activeTabId}

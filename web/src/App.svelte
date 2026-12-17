@@ -46,7 +46,6 @@
     setAutomationBreadcrumbTrail,
     setAutomationEnabled,
     setAutomationMapPath,
-    showAutomationList,
   } from '@/lib/app/automations/automations.svelte'
   import { pageVariables } from '@/lib/app/automations/automationValues'
   import { readJson } from '@/lib/storage/jsonCache'
@@ -756,8 +755,6 @@
             color={avatarColor(profileUserId)}
             workspace={workspace}
             onOpenDocument={(id) => void openDocumentReference(id)}
-            onBack={() => void closeUserProfile()}
-            backTitle={profileBackTitle()}
             isSelf={ownProfile}
           >
             {#snippet documentContent()}
@@ -914,8 +911,6 @@
           serverStatus={automationsState.serverStatus}
           analyze={reportForDraft}
           onchange={keepUnsaved}
-          onclose={closeAutomations}
-          onlist={showAutomationList}
           onnew={newAutomation}
           onedit={editAutomation}
           ontoggle={setAutomationEnabled}

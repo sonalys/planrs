@@ -55,37 +55,23 @@ describe('ViewLayout and ViewChrome (DR-0109)', () => {
       screen.getByRole('heading', { level: 1, name: 'Empty state' }),
     ).toBeVisible()
   })
-  it('overrides the single top-right BackButton from nested sub-views and unwinds via Escape', async () => {
-    const user = userEvent.setup()
+  it('omits view-level Back buttons and unwinds nested sub-views via Escape', async () => {
     const baseBack = vi.fn()
     const nestedBack = vi.fn()
     const { component, rerender } = render(ViewLayoutHarness, {
-      back: { title: 'Back to workspace', action: baseBack, escape: true },
+      back: { action: baseBack, escape: true },
       nestedBackActive: false,
-      nestedBackTitle: 'Back to plugins',
       onNestedBack: nestedBack,
     })
 
-    const initialBack = screen.getByRole('button', {
-      name: 'Back to workspace',
-    })
-    expect(initialBack).toHaveTextContent('Back')
-    expect(initialBack).toHaveAttribute('title', 'Back to workspace')
+    expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
     await rerender({ nestedBackActive: true })
-    const buttons = screen.getAllByRole('button', { name: /Back/ })
-    expect(buttons).toHaveLength(1)
-    expect(buttons[0]).toHaveAccessibleName('Back to plugins')
-    expect(buttons[0]).toHaveAttribute('title', 'Back to plugins')
+    expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
     expect(component.triggerEscape()).toBe(true)
     expect(nestedBack).toHaveBeenCalledOnce()
     expect(baseBack).not.toHaveBeenCalled()
 
-    await user.click(buttons[0])
-    expect(nestedBack).toHaveBeenCalledTimes(2)
     await rerender({ nestedBackActive: false })
-    expect(
-      screen.getByRole('button', { name: 'Back to workspace' }),
-    ).toHaveAttribute('title', 'Back to workspace')
     expect(component.triggerEscape()).toBe(true)
     expect(baseBack).toHaveBeenCalledOnce()
   })

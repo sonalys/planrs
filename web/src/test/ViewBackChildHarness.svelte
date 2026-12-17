@@ -3,18 +3,17 @@
 
   interface Props {
     active?: boolean
-    title: string
     onback: () => void
   }
 
-  let { active = true, title, onback }: Props = $props()
+  let { active = true, onback }: Props = $props()
 
   const host = getViewBackHost()
   const backId = Symbol('harness:child-back')
 
   $effect(() => {
     if (!host || !active) return
-    return host.register(backId, { title, action: onback })
+    return host.register(backId, { action: onback })
   })
 </script>
 

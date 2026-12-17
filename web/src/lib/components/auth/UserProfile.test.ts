@@ -387,19 +387,7 @@ describe('UserProfile', () => {
       'https://images.example.test/alice.png',
     )
   })
-  it('renders a Back button when onBack is supplied and omits it otherwise', async () => {
-    const user = userEvent.setup()
-    const onBack = vi.fn()
-    const { unmount } = setup({ onBack, backTitle: 'Back to settings' })
-    await screen.findByText('Notes')
-
-    const backButton = screen.getByRole('button', { name: 'Back to settings' })
-    expect(backButton).toHaveTextContent('Back')
-    expect(backButton).toHaveAttribute('title', 'Back to settings')
-    await user.click(backButton)
-    expect(onBack).toHaveBeenCalledOnce()
-    unmount()
-
+  it('omits any view-level Back button in favor of breadcrumbs and browser history', async () => {
     setup()
     await screen.findByText('Notes')
     expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()

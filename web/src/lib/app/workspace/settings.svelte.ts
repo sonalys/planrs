@@ -56,6 +56,7 @@ export function setSettingsTab(
   tab: SettingsTab,
   plugins?: PluginsRoute | null,
   appearance?: AppearanceRoute | null,
+  pushHistory = true,
 ): void {
   const prevTab = settingsState.settingsTab
   if (prevTab === 'appearance' && tab !== 'appearance') {
@@ -100,7 +101,7 @@ export function setSettingsTab(
       ? settingsState.appearanceRoute
       : null,
   )
-  if (settingsState.settingsOpen && location.hash !== hash) {
+  if (pushHistory && settingsState.settingsOpen && location.hash !== hash) {
     window.history.pushState(null, '', hash)
   }
   routingState.lastAppliedHash = hash
@@ -299,13 +300,14 @@ export function openSettings(
   tab: SettingsTab = 'account',
   plugins?: PluginsRoute | null,
   appearance?: AppearanceRoute | null,
+  pushHistory = true,
 ): void {
   if (!authState.session) return
   layoutState.mobileSidebarOpen = false
   trashState.trashOpen = false
   coreLifecycle.closeNotifications()
   settingsState.settingsOpen = true
-  setSettingsTab(tab, plugins, appearance)
+  setSettingsTab(tab, plugins, appearance, pushHistory)
 }
 
 export function closeSettings(): void {

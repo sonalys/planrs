@@ -17,7 +17,6 @@
 
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import BackButton from "@/lib/components/common/BackButton.svelte";
   import Chip, { type ChipTone } from "@/lib/components/common/Chip.svelte";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
@@ -132,8 +131,6 @@
 
     secretKey: boolean;
 
-    showBackButton?: boolean;
-    backLabel?: string;
     onSelectVersion?: (version: string) => void;
     oncancel: () => void;
     ondone: (installation: Installation) => void;
@@ -143,8 +140,6 @@
     target,
     online = true,
     secretKey,
-    showBackButton = true,
-    backLabel,
     onSelectVersion,
     oncancel,
     ondone,
@@ -257,13 +252,6 @@
     target.kind === "update"
       ? `Update ${target.installation.name}`
       : `Install ${pluginName}`,
-  );
-
-  const resolvedBackLabel = $derived(
-    backLabel ??
-      (target.kind === "update"
-        ? `Back to ${target.installation.name}`
-        : "Back to store"),
   );
 
   const versionOptions = $derived<SelectOption[]>(
@@ -828,15 +816,6 @@
 {/snippet}
 
 <div class="plugin-detail">
-  {#if showBackButton}
-    <div class="detail-nav">
-      <BackButton
-        label={resolvedBackLabel}
-        onclick={() => void requestClose()}
-      />
-    </div>
-  {/if}
-
   <form
     bind:this={form}
     class="plugin-install-form"
@@ -1288,12 +1267,6 @@
             {/if}
           </div>
         </div>
-      {:else if !loading && showBackButton}
-        <div class="install-actions">
-          <button type="button" class="secondary small" onclick={oncancel}>
-            {resolvedBackLabel}
-          </button>
-        </div>
       {/if}
     </section>
 
@@ -1720,11 +1693,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
-  }
-
-  .detail-nav {
-    display: flex;
-    align-items: center;
   }
 
   .detail-hero {
