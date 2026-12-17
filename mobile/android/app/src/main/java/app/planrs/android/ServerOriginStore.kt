@@ -44,15 +44,29 @@ object ServerOriginStore {
 
     fun extractOrigin(url: String?): String? {
         val raw = url?.trim() ?: return null
+        val schemeSep = raw.indexOf("://")
+        if (schemeSep <= 0) return null
+        val authorityStart = schemeSep + 3
+        var authorityEnd = raw.length
+        for (idx in authorityStart until raw.length) {
+            val ch = raw[idx]
+            if (ch == '/' || ch == '?' || ch == '#') {
+                authorityEnd = idx
+                break
+            }
+        }
+        val originPart = raw.substring(0, authorityEnd)
         val uri = try {
-            URI(raw)
+            URI(originPart)
         } catch (_: Exception) {
             return null
         }
+        if (!uri.userInfo.isNullOrEmpty()) return null
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "https") return null
         val host = uri.host?.lowercase() ?: return null
         val port = uri.port
+        if (port == 0 || port > 65535) return null
         return if (port == -1 || port == 443) {
             "https://$host"
         } else {
