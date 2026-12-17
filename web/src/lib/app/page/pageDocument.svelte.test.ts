@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   initWasm,
@@ -8,20 +9,32 @@ import { emitCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import { newDocumentId } from '@/lib/models/ids'
 
 const pages = vi.hoisted(() => {
+  type FakeHandlers = {
+    onInitial?: (state: Uint8Array) => void
+  }
   const state = {
     initial: new Uint8Array() as Uint8Array,
     sent: [] as Uint8Array[],
+    closed: [] as string[],
+    nextWait: null as (() => Promise<Uint8Array>) | null,
+    lastHandlers: null as FakeHandlers | null,
   }
   class FakeSocket {
     constructor(
       readonly documentId: string,
       _mode: unknown,
-      _handlers: unknown,
-    ) {}
+      readonly handlers: FakeHandlers,
+    ) {
+      state.lastHandlers = handlers
+    }
     connect(): void {}
-    close(): void {}
+    close(): void {
+      state.closed.push(this.documentId)
+    }
     waitForInitial(): Promise<Uint8Array> {
-      return Promise.resolve(state.initial)
+      const custom = state.nextWait
+      state.nextWait = null
+      return custom ? custom() : Promise.resolve(state.initial)
     }
     sendUpdate(update: Uint8Array): string {
       state.sent.push(update)
@@ -47,6 +60,7 @@ const {
   writePageBlocksOutcome,
 } = await import('./pageDocument.svelte')
 const { noticesState } = await import('@/lib/app/core/notices.svelte')
+const { routingState } = await import('@/lib/app/core/routing.svelte')
 
 beforeAll(async () => {
   await initWasm()
@@ -55,6 +69,9 @@ beforeAll(async () => {
 afterEach(() => {
   closeSelectedPage()
   pages.state.sent = []
+  pages.state.closed = []
+  pages.state.nextWait = null
+  pages.state.lastHandlers = null
 })
 
 describe('sendPageUpdate', () => {
@@ -223,5 +240,114 @@ describe('the members the page tags', () => {
       spy.mockRestore()
       noticesState.editorError = ''
     }
+  })
+})
+
+describe('teardown and load recovery', () => {
+  it('ignores stale closeSelectedPage(profileId) during Svelte teardown in the same batch as connectDocument(nextId)', async () => {
+    const profileId = newDocumentId()
+    const welcomeId = newDocumentId()
+    const emptyState = new WasmCrdtDocument().encodeState()
+    pages.state.initial = emptyState
+    await connectDocument(profileId)
+    expect(routingState.selectedId).toBe(profileId)
+    expect(pageDocumentState.initialLoaded).toBe(true)
+
+    let resolveWelcome!: (bytes: Uint8Array) => void
+    pages.state.nextWait = () =>
+      new Promise<Uint8Array>((resolve) => {
+        resolveWelcome = resolve
+      })
+
+    let profileOpen = $state(true)
+    const cleanup = $effect.root(() => {
+      $effect(() => {
+        if (!profileOpen) return
+        return () => {
+          closeSelectedPage(profileId)
+        }
+      })
+    })
+    flushSync()
+    pages.state.closed = []
+
+    let welcomePromise!: Promise<void>
+    flushSync(() => {
+      profileOpen = false
+      welcomePromise = connectDocument(welcomeId)
+    })
+
+    expect(pages.state.closed).toEqual([profileId])
+    expect(routingState.selectedId).toBe(welcomeId)
+
+    resolveWelcome(emptyState)
+    await welcomePromise
+    expect(routingState.selectedId).toBe(welcomeId)
+    expect(pageDocumentState.initialLoaded).toBe(true)
+    expect(pageDocumentState.loadError).toBe('')
+    cleanup()
+  })
+
+  it('does not double-free WASM CRDT or expose disposed CRDT during Svelte teardown', async () => {
+    const profileId = newDocumentId()
+    pages.state.initial = new WasmCrdtDocument().encodeState()
+    await connectDocument(profileId)
+
+    let profileOpen = $state(true)
+    let teardownSawCrdt: unknown = 'unread'
+    const cleanup = $effect.root(() => {
+      $effect(() => {
+        if (!profileOpen) return
+        return () => {
+          teardownSawCrdt = pageDocumentState.crdt
+          closeSelectedPage(profileId)
+          closeSelectedPage()
+        }
+      })
+    })
+    flushSync()
+
+    expect(() => {
+      flushSync(() => {
+        profileOpen = false
+        closeSelectedPage()
+      })
+    }).not.toThrow()
+    expect(teardownSawCrdt).toBeNull()
+    expect(routingState.selectedId).toBeNull()
+    expect(pageDocumentState.crdt).toBeNull()
+    cleanup()
+  })
+
+  it('closes the active document when closeSelectedPage(expectedId) matches', async () => {
+    const profileId = newDocumentId()
+    pages.state.initial = new WasmCrdtDocument().encodeState()
+    await connectDocument(profileId)
+
+    closeSelectedPage(profileId)
+    expect(routingState.selectedId).toBeNull()
+    expect(pageDocumentState.crdt).toBeNull()
+    expect(pageDocumentState.initialLoaded).toBe(false)
+  })
+
+  it('records loadError on initial timeout and recovers when onInitial later arrives', async () => {
+    const pageId = newDocumentId()
+    const emptyState = new WasmCrdtDocument().encodeState()
+    pages.state.nextWait = () =>
+      Promise.reject(new Error('Timed out waiting for the initial document state'))
+
+    await connectDocument(pageId)
+    expect(routingState.selectedId).toBe(pageId)
+    expect(pageDocumentState.initialLoaded).toBe(false)
+    expect(pageDocumentState.loadError).toBe(
+      'Timed out waiting for the initial document state',
+    )
+
+    pages.state.lastHandlers?.onInitial?.(emptyState)
+    await vi.waitFor(() => {
+      expect(pageDocumentState.initialLoaded).toBe(true)
+    })
+    expect(pageDocumentState.loadError).toBe('')
+    expect(pageDocumentState.crdt).not.toBeNull()
   })
 })

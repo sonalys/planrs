@@ -45,7 +45,10 @@
     isFavorited,
     toggleFavorite,
   } from '@/lib/app/workspace/favorites.svelte'
-  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+  import {
+    connectDocument,
+    pageDocumentState,
+  } from '@/lib/app/page/pageDocument.svelte'
   import {
     addPageProperty,
     beginPropertyRowEdit,
@@ -173,7 +176,20 @@
   {/if}
 
   {#if !pageDocumentState.initialLoaded}
-    <div class="page-loading">Loading page…</div>
+    {#if pageDocumentState.loadError}
+      <div class="page-loading page-load-error" role="alert">
+        <span>{pageDocumentState.loadError}</span>
+        <button
+          type="button"
+          class="secondary"
+          onclick={() => void connectDocument(pageId)}
+        >
+          Retry
+        </button>
+      </div>
+    {:else}
+      <div class="page-loading">Loading page…</div>
+    {/if}
   {:else}
     <PageMeta
       pageActivity={documentsState.pageActivity}

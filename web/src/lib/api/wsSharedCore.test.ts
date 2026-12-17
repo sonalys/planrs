@@ -439,6 +439,11 @@ describe('SharedWsMultiplexer', () => {
     mux.handleMessage(id2, { type: 'pong' })
 
     mux.sweepDeadPorts()
+    expect(tab1.received.at(-1)).toEqual({
+      type: 'close',
+      code: 1006,
+      reason: 'heartbeat timeout',
+    })
     expect(
       sockets[0].sent.flatMap((frame) => decodeClientFrame(frame)),
     ).toEqual([

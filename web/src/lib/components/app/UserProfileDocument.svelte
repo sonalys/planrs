@@ -37,6 +37,7 @@
   let loading = $state(true);
   let error = $state("");
   let documentId = $state<DocumentId | null>(null);
+  let connectedDocumentId: DocumentId | null = null;
   let destroyed = false;
   let loadToken = 0;
 
@@ -82,6 +83,7 @@
       if (destroyed || token !== loadToken) return;
       if (!doc) {
         documentId = null;
+        connectedDocumentId = null;
         return;
       }
       rememberProfileDocument(doc);
@@ -98,10 +100,14 @@
       }
       rebuildAccessControl();
       documentId = doc.id;
+      connectedDocumentId = doc.id;
       await connectDocument(doc.id);
       if (destroyed || token !== loadToken) return;
       if (!pageDocumentState.initialLoaded) {
-        error = noticesState.editorError || "Could not load profile page.";
+        error =
+          pageDocumentState.loadError ||
+          noticesState.editorError ||
+          "Could not load profile page.";
       }
     } catch (err) {
       if (destroyed || token !== loadToken) return;
@@ -117,8 +123,9 @@
     void loadProfileDocument();
     return () => {
       destroyed = true;
-      if (documentId && routingState.selectedId === documentId) {
-        closeSelectedPage();
+      if (connectedDocumentId) {
+        closeSelectedPage(connectedDocumentId);
+        connectedDocumentId = null;
       }
     };
   });

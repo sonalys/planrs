@@ -131,9 +131,19 @@ export {
   reportCanvasView,
 } from './pageCollaboration.svelte'
 
+const disposedCrdts = new WeakSet<WasmCrdtDocument>()
+let liveCrdt: WasmCrdtDocument | null = null
+let activeDocumentId: DocumentId | null = null
+
 function disposeCrdt(doc: WasmCrdtDocument | null): void {
+  if (!doc || disposedCrdts.has(doc)) return
+  disposedCrdts.add(doc)
   disposeCrdtChannel(doc)
-  if (doc && typeof doc.free === 'function') doc.free()
+  if (typeof doc.free === 'function') doc.free()
+}
+
+export function activePageCrdt(): WasmCrdtDocument | null {
+  return liveCrdt && !disposedCrdts.has(liveCrdt) ? liveCrdt : null
 }
 
 function mergeInside(
@@ -267,11 +277,20 @@ class PageDocumentState {
 
   remoteFlowViews = $state.raw<Record<string, AwarenessFlowView[]>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
-  crdt = $state.raw<WasmCrdtDocument | null>(null)
+  #crdt = $state.raw<WasmCrdtDocument | null>(null)
+  get crdt(): WasmCrdtDocument | null {
+    const current = this.#crdt
+    return current && !disposedCrdts.has(current) ? current : null
+  }
+  set crdt(next: WasmCrdtDocument | null) {
+    liveCrdt = next
+    this.#crdt = next
+  }
   socket: DocumentSocket | null = null
 
   readsById = $state(false)
   initialLoaded = $state(false)
+  loadError = $state('')
   readonly #snapshotStore = createShallowSnapshot({
     shape: null,
     sections: {},
@@ -299,6 +318,8 @@ export function isCurrentConnectToken(token: number): boolean {
   return token === connectToken
 }
 let loadedToken = -1
+let waitingForInitialToken = -1
+let installingToken = -1
 
 let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
 let pendingReset: { token: number; state: Uint8Array } | null = null
@@ -429,7 +450,7 @@ function resetPage(
     )
     nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
     nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    const previousCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
+    const previousCrdt: WasmCrdtDocument | null = activePageCrdt()
     const installedDocument = nextDocument
     pageDocumentState.crdt = installedDocument
     nextDocument = null
@@ -531,8 +552,8 @@ async function restoreFocusedBlock(
   }
 }
 
-function makeHandlers(token: number) {
-  return {
+function makeHandlers(id: DocumentId, token: number) {
+  const handlers = {
     canWrite: () => token === connectToken && accessState.pageCanWrite,
     onStatus(status: SocketStatus, detail?: string) {
       if (token !== connectToken) return
@@ -548,9 +569,22 @@ function makeHandlers(token: number) {
         if (wasOffline) schedulePageMetaRefresh()
       }
     },
+    onInitial(state: Uint8Array) {
+      if (
+        token !== connectToken ||
+        loadedToken === token ||
+        waitingForInitialToken === token ||
+        installingToken === token
+      ) {
+        return
+      }
+      const pageSocket = pageDocumentState.socket
+      if (!pageSocket) return
+      void installLoadedDocument(id, token, pageSocket, state, handlers)
+    },
     onUpdate(update: Uint8Array, event: DocumentEventMessage | null) {
       if (token !== connectToken) return
-      if (loadedToken !== token || !pageDocumentState.crdt) {
+      if (loadedToken !== token || !activePageCrdt()) {
         earlyUpdates.push({ token, update })
         return
       }
@@ -583,7 +617,7 @@ function makeHandlers(token: number) {
     onReset(state: Uint8Array) {
       if (token !== connectToken) return
       const pageSocket = pageDocumentState.socket
-      if (loadedToken !== token || !pageDocumentState.crdt || !pageSocket) {
+      if (loadedToken !== token || !activePageCrdt() || !pageSocket) {
         earlyUpdates = earlyUpdates.filter((early) => early.token !== token)
         pendingReset = { token, state }
         return
@@ -604,13 +638,109 @@ function makeHandlers(token: number) {
       noticesState.editorError = message
     },
   }
+  return handlers
+}
+
+async function installLoadedDocument(
+  id: DocumentId,
+  token: number,
+  nextSocket: DocumentSocket,
+  loaded: Uint8Array,
+  handlers: ReturnType<typeof makeHandlers>,
+): Promise<void> {
+  if (
+    token !== connectToken ||
+    loadedToken === token ||
+    installingToken === token
+  ) {
+    return
+  }
+  installingToken = token
+  let nextDocument: WasmCrdtDocument | null = null
+  try {
+    const reset = pendingReset?.token === token ? pendingReset : null
+    pendingReset = null
+    const initial = reset ? reset.state : loaded
+    nextDocument = loadedCopy(initial, id)
+    const summary = documentSummary(id)
+    const deletedAt =
+      summary?.deleted_at ?? documentsState.documentDeletedAt[id] ?? null
+    if (summary) {
+      documentsState.documentDeletedAt = {
+        ...documentsState.documentDeletedAt,
+        [id]: summary.deleted_at,
+      }
+    }
+    const readAccess = canReadReference(id)
+    const writeAccess = !deletedAt && canWriteReference(id)
+    accessState.pageAccessCache = {
+      ...accessState.pageAccessCache,
+      [id]: { read: readAccess, write: writeAccess },
+    }
+    cacheJson('pageAccess', accessState.pageAccessCache)
+    if (token !== connectToken) {
+      disposeCrdt(nextDocument)
+      nextDocument = null
+      return
+    }
+    nextDocument.setActorId?.(
+      authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
+    )
+    nextDocument.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+    nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
+    const previous: WasmCrdtDocument | null = activePageCrdt()
+    const installedDocument = nextDocument
+    pageDocumentState.crdt = installedDocument
+    nextDocument = null
+    if (previous && previous !== installedDocument) {
+      disposeCrdt(previous)
+    }
+    syncOpenPagePropertySchemaContext()
+    const stale = staleSchemaPairs(
+      Object.entries(propertySchemaVersions(installedDocument)),
+    )
+    if (stale.length > 0) {
+      await ensureParentSchemasForPairs(stale)
+      if (token !== connectToken) return
+      syncOpenPagePropertySchemaContext()
+    }
+    accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
+    createCollaboration(installedDocument, token, nextSocket)
+    pageDocumentState.loadError = ''
+    pageDocumentState.initialLoaded = true
+    loadedToken = token
+    for (const early of earlyUpdates.splice(0)) {
+      if (early.token === token) handlers.onUpdate(early.update, null)
+    }
+    refreshSnapshot()
+    if (pageDocumentState.crdt) {
+      takeAutomationTracesChanged(pageDocumentState.crdt)
+    }
+    pageDocumentState.tracesVersion += 1
+    recordOfflineAccess(id)
+  } catch (error) {
+    disposeCrdt(nextDocument)
+    if (token !== connectToken) return
+    const message = errorText(error)
+    pageDocumentState.loadError = message
+    noticesState.editorError = message
+  } finally {
+    if (installingToken === token) installingToken = -1
+  }
 }
 
 export async function connectDocument(id: DocumentId): Promise<void> {
   flushMentionReconcile()
   destroyCollaboration()
-  const previousId = routingState.selectedId
+  const previousId = activeDocumentId ?? routingState.selectedId
   const token = ++connectToken
+  waitingForInitialToken = -1
+  installingToken = -1
   if (documentsState.pageMetaRefreshTimer) {
     clearTimeout(documentsState.pageMetaRefreshTimer)
     documentsState.pageMetaRefreshTimer = null
@@ -647,10 +777,11 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   ) {
     void forgetSyncedDocument(previousId)
   }
-  const previousCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
+  const previousCrdt: WasmCrdtDocument | null = activePageCrdt()
   pageDocumentState.crdt = null
   disposeCrdt(previousCrdt)
   pageDocumentState.initialLoaded = false
+  pageDocumentState.loadError = ''
   pageDocumentState.tracesVersion += 1
   pageDocumentState.snapshot = {
     shape: null,
@@ -661,13 +792,14 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   clearNotices()
   pageTitleState.titleDraft.value = ''
   pageTitleState.titleEditing = false
-  if (routingState.selectedId !== id) {
+  if (previousId !== id) {
     clearPageHistory()
     routingState.focusedSectionKey = null
     arrangeState.pageReorderMode = false
     arrangeState.arrangeActiveSection = null
     endChecklistDrag()
   }
+  activeDocumentId = id
   routingState.selectedId = id
   connectionState.connectionStatus = 'connecting'
   connectionState.connectionDetail = ''
@@ -678,85 +810,26 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   void loadPageActivity(id)
   void loadPageWriters(id)
 
-  const handlers = makeHandlers(token)
+  const handlers = makeHandlers(id, token)
   earlyUpdates = []
   const nextSocket = new DocumentSocket(id, { kind: 'document' }, handlers)
   pageDocumentState.socket = nextSocket
   nextSocket.connect()
 
-  let nextDocument: WasmCrdtDocument | null = null
+  waitingForInitialToken = token
+  let loaded: Uint8Array
   try {
-    const loaded = await nextSocket.waitForInitial(30_000)
-    if (token !== connectToken) return
-    const reset = pendingReset?.token === token ? pendingReset : null
-    pendingReset = null
-    const initial = reset ? reset.state : loaded
-    nextDocument = loadedCopy(initial, id)
-    const summary = documentSummary(id)
-    const deletedAt =
-      summary?.deleted_at ?? documentsState.documentDeletedAt[id] ?? null
-    if (summary) {
-      documentsState.documentDeletedAt = {
-        ...documentsState.documentDeletedAt,
-        [id]: summary.deleted_at,
-      }
-    }
-    const readAccess = canReadReference(id)
-    const writeAccess = !deletedAt && canWriteReference(id)
-    accessState.pageAccessCache = {
-      ...accessState.pageAccessCache,
-      [id]: { read: readAccess, write: writeAccess },
-    }
-    cacheJson('pageAccess', accessState.pageAccessCache)
-    if (token !== connectToken) {
-      disposeCrdt(nextDocument)
-      nextDocument = null
-      return
-    }
-    nextDocument.setActorId?.(
-      authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
-    )
-    nextDocument.setDocumentWriters?.(
-      documentsState.pageWriters
-        ? JSON.stringify(documentsState.pageWriters)
-        : null,
-    )
-    nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
-    nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
-    const previous: WasmCrdtDocument | null = pageDocumentState.crdt
-    const installedDocument = nextDocument
-    pageDocumentState.crdt = installedDocument
-    nextDocument = null
-    if (previous && previous !== installedDocument) {
-      disposeCrdt(previous)
-    }
-    syncOpenPagePropertySchemaContext()
-    const stale = staleSchemaPairs(
-      Object.entries(propertySchemaVersions(installedDocument)),
-    )
-    if (stale.length > 0) {
-      await ensureParentSchemasForPairs(stale)
-      if (token !== connectToken) return
-      syncOpenPagePropertySchemaContext()
-    }
-    accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
-    createCollaboration(installedDocument, token, nextSocket)
-    pageDocumentState.initialLoaded = true
-    loadedToken = token
-    for (const early of earlyUpdates.splice(0)) {
-      if (early.token === token) handlers.onUpdate(early.update, null)
-    }
-    refreshSnapshot()
-    if (pageDocumentState.crdt) {
-      takeAutomationTracesChanged(pageDocumentState.crdt)
-    }
-    pageDocumentState.tracesVersion += 1
-    recordOfflineAccess(id)
+    loaded = await nextSocket.waitForInitial(30_000)
   } catch (error) {
-    disposeCrdt(nextDocument)
     if (token !== connectToken) return
-    noticesState.editorError = errorText(error)
+    const message = errorText(error)
+    pageDocumentState.loadError = message
+    noticesState.editorError = message
+    return
+  } finally {
+    if (waitingForInitialToken === token) waitingForInitialToken = -1
   }
+  await installLoadedDocument(id, token, nextSocket, loaded, handlers)
 }
 
 let snapshotRefreshFrame: number | null = null
@@ -812,6 +885,7 @@ export function refreshSnapshot(): void {
     noticesState.editorError = errorText(error)
     return
   }
+  pageDocumentState.loadError = ''
   pageDocumentState.initialLoaded = true
 
   const storedProperties =
@@ -917,7 +991,7 @@ export function writePageBlocksOutcome(
     made: (update: Uint8Array) => void,
   ) => void,
 ): PageBlocksWrite {
-  const document = pageDocumentState.crdt
+  const document = activePageCrdt()
   if (!document) return { sent: false, refused: PAGE_NOT_WRITABLE }
   if (!requireLocalWrite()) return { sent: false, refused: PAGE_NOT_WRITABLE }
   if (!pageDocumentState.socket) {
@@ -1001,13 +1075,17 @@ export function reportPageAutomations(): void {
   if (pageId && changes) reportLocalChanges(pageId, changes)
 }
 
-export function closeSelectedPage(): void {
+export function closeSelectedPage(expectedId?: DocumentId): void {
+  if (expectedId !== undefined && activeDocumentId !== expectedId) return
   flushMentionReconcile()
   destroyCollaboration()
-  const closedId = routingState.selectedId
+  const closedId = activeDocumentId ?? routingState.selectedId
+  activeDocumentId = null
   pageDocumentState.socket?.close()
   pageDocumentState.socket = null
   connectToken += 1
+  waitingForInitialToken = -1
+  installingToken = -1
   incomingUpdateQueues.clear()
   if (closedId && offlinePolicyFor(closedId) === 'excluded') {
     void forgetSyncedDocument(closedId)
@@ -1018,10 +1096,11 @@ export function closeSelectedPage(): void {
   arrangeState.pageReorderMode = false
   arrangeState.arrangeActiveSection = null
   endChecklistDrag()
-  const closedCrdt: WasmCrdtDocument | null = pageDocumentState.crdt
+  const closedCrdt: WasmCrdtDocument | null = activePageCrdt()
   pageDocumentState.crdt = null
   disposeCrdt(closedCrdt)
   pageDocumentState.initialLoaded = false
+  pageDocumentState.loadError = ''
   pageDocumentState.tracesVersion += 1
   documentsState.pageActivity = null
   documentsState.pageWriters = null

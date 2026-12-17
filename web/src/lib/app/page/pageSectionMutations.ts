@@ -53,6 +53,7 @@ import {
 } from './imageUpload.svelte'
 import { propertyLinkImages, shareLinkImagesWith } from './linkPreviews'
 import {
+  activePageCrdt,
   flushCollabUpdates,
   pageDocumentState,
   refreshSnapshot,
@@ -77,7 +78,7 @@ async function applyPageSectionUpdate(
   ops: readonly EditorBlockOp[],
 ): Promise<boolean> {
   if (!requireLocalWrite()) return false
-  const crdt = pageDocumentState.crdt
+  const crdt = activePageCrdt()
   if (!crdt || !pageDocumentState.socket) {
     noticesState.editorError = 'Connect to a page before editing'
     return false
@@ -200,6 +201,7 @@ export async function addSectionBefore(
 }
 
 export function discardEmptyLastSection(id: string): boolean {
+  if (!activePageCrdt()) return false
   if (!accessState.pageCanWrite) return false
   const section = findPageSection(id)
   if (!section) return false
@@ -428,7 +430,7 @@ function jsonContentHasMeaningfulContent(node: unknown): boolean {
 }
 
 export function isSectionContentEmpty(section: PageSectionEntry): boolean {
-  const crdt = pageDocumentState.crdt
+  const crdt = activePageCrdt()
   if (crdt) {
     const content = sectionContentFromCrdt(
       crdt,
