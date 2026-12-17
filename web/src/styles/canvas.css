@@ -494,12 +494,11 @@
   max-height: 56%;
 }
 
-.canvas-object[data-shape="diamond"] > .canvas-text-editor {
+.canvas-object[data-shape="diamond"] > .canvas-text-editor-wrap > .canvas-text-editor {
   box-sizing: border-box;
   width: 60%;
-  height: 56%;
+  max-height: 56%;
   min-width: 48px;
-  min-height: 24px;
 }
 
 .canvas-object-value {
@@ -533,6 +532,10 @@
   margin: 0;
 }
 
+.canvas-text-editor-wrap {
+  display: contents;
+}
+
 .canvas-object.text-shape .canvas-object-text,
 .canvas-object.text-shape .canvas-text-editor {
   white-space: pre;
@@ -542,19 +545,97 @@
 }
 
 .canvas-text-editor {
+  field-sizing: content;
   width: 100%;
-  height: 100%;
-  min-width: 80px;
-  min-height: 28px;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   margin: 0;
   border: 0;
   border-radius: 0;
   outline: 1px dashed var(--canvas-accent);
+  outline-offset: 0;
   background: transparent;
+  backdrop-filter: none;
   resize: none;
   pointer-events: auto;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.canvas-text-editor:focus-visible {
+  outline: 1px dashed var(--canvas-accent);
+  outline-offset: 0;
+}
+
+.canvas-object.text-shape .canvas-text-editor {
+  flex: none;
+  width: auto;
+  min-width: 24px;
+  min-height: calc(var(--canvas-text-leading, 20px) + 8px);
+  overflow: hidden;
+}
+
+@supports not (field-sizing: content) {
+  .canvas-text-editor-wrap {
+    position: relative;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    width: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .canvas-object[data-shape="diamond"] > .canvas-text-editor-wrap {
+    width: 60%;
+    max-width: 60%;
+    max-height: 56%;
+    min-width: 48px;
+  }
+
+  .canvas-object.text-shape > .canvas-text-editor-wrap {
+    flex: none;
+    width: auto;
+    min-width: 24px;
+    min-height: calc(var(--canvas-text-leading, 20px) + 8px);
+    max-width: none;
+    max-height: none;
+  }
+
+  .canvas-text-editor-wrap::after {
+    grid-area: 1 / 1 / 2 / 2;
+    min-width: 0;
+    content: attr(data-replicated-value) "\200B";
+    padding: 4px 6px;
+    font:
+      var(--canvas-text-size, 16px) / var(--canvas-text-leading, 20px)
+      var(--sans);
+    text-align: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .canvas-object.text-shape > .canvas-text-editor-wrap::after {
+    white-space: pre;
+  }
+
+  .canvas-text-editor-wrap > .canvas-text-editor,
+  .canvas-object[data-shape="diamond"] > .canvas-text-editor-wrap > .canvas-text-editor,
+  .canvas-object.text-shape > .canvas-text-editor-wrap > .canvas-text-editor {
+    grid-area: 1 / 1 / 2 / 2;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    max-width: none;
+    max-height: none;
+  }
 }
 
 .canvas-object-linked {
@@ -1280,6 +1361,7 @@
 }
 
 .canvas-block-bar .canvas-text-editor {
+  field-sizing: fixed;
   flex: 1;
   min-width: 0;
   min-height: 0;
