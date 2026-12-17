@@ -1,0 +1,180 @@
+package app.planrs.android.push
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class RecurringScheduleItem(
+    val docId: String,
+    val taskId: String,
+    val title: String,
+    val dueAtMs: Long,
+    val occurrenceKey: String,
+    val dedupKey: String,
+    val url: String
+)
+
+data class StoredRecurringSchedule(
+    val userId: String,
+    val updatedAt: Long,
+    val items: List<RecurringScheduleItem>
+)
+
+object PlanrsPushStore {
+    const val PUSH_INSTANCE = "planrs-default"
+
+    private const val PREFS_NAME = "planrs_push_prefs"
+    private const val KEY_ENDPOINT = "push_endpoint"
+    private const val KEY_VAPID = "vapid_public_key"
+    private const val KEY_SCHEDULE = "recurring_schedule"
+    private const val KEY_NOTIFIED_TAGS = "notified_tags"
+    private const val KEY_LAST_SYNC = "last_verify_sync_at"
+    private const val MAX_NOTIFIED_TAGS = 200
+    private const val NOTIFIED_TAG_TTL_MS = 30L * 24L * 60L * 60L * 1000L
+
+    fun getEndpoint(context: Context): String? {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ENDPOINT, null)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveEndpoint(context: Context, endpoint: String?) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (endpoint.isNullOrBlank()) editor.remove(KEY_ENDPOINT) else editor.putString(KEY_ENDPOINT, endpoint)
+        editor.apply()
+    }
+
+    fun saveVapidKey(context: Context, vapidKey: String?) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (vapidKey.isNullOrBlank()) editor.remove(KEY_VAPID) else editor.putString(KEY_VAPID, vapidKey)
+        editor.apply()
+    }
+
+    fun clearSubscription(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ENDPOINT)
+            .remove(KEY_VAPID)
+            .apply()
+    }
+
+    fun saveRecurringSchedule(context: Context, rawJson: String?) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (rawJson.isNullOrBlank()) editor.remove(KEY_SCHEDULE) else editor.putString(KEY_SCHEDULE, rawJson)
+        editor.apply()
+    }
+
+    fun readRecurringSchedule(context: Context): StoredRecurringSchedule? {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SCHEDULE, null) ?: return null
+        return parseSchedule(raw)
+    }
+
+    fun parseSchedule(raw: String): StoredRecurringSchedule? {
+        return try {
+            val obj = JSONObject(raw)
+            val userId = obj.optString("userId", "")
+            val updatedAt = obj.optLong("updatedAt", 0L)
+            val arr = obj.optJSONArray("items") ?: JSONArray()
+            val items = mutableListOf<RecurringScheduleItem>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val docId = item.optString("docId", "")
+                val taskId = item.optString("taskId", "")
+                val dedupKey = item.optString("dedupKey", "")
+                if (docId.isEmpty() || taskId.isEmpty() || dedupKey.isEmpty()) continue
+                items.add(
+                    RecurringScheduleItem(
+                        docId = docId,
+                        taskId = taskId,
+                        title = item.optString("title", "Due task"),
+                        dueAtMs = item.optLong("dueAtMs", 0L),
+                        occurrenceKey = item.optString("occurrenceKey", ""),
+                        dedupKey = dedupKey,
+                        url = item.optString("url", "/#/notifications")
+                    )
+                )
+            }
+            StoredRecurringSchedule(userId = userId, updatedAt = updatedAt, items = items)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun serializeSchedule(schedule: StoredRecurringSchedule): String {
+        val items = JSONArray()
+        for (item in schedule.items) {
+            items.put(
+                JSONObject().apply {
+                    put("docId", item.docId)
+                    put("taskId", item.taskId)
+                    put("title", item.title)
+                    put("dueAtMs", item.dueAtMs)
+                    put("occurrenceKey", item.occurrenceKey)
+                    put("dedupKey", item.dedupKey)
+                    put("url", item.url)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("userId", schedule.userId)
+            put("updatedAt", schedule.updatedAt)
+            put("items", items)
+        }.toString()
+    }
+
+    fun readNotifiedTags(context: Context, nowMs: Long = System.currentTimeMillis()): MutableMap<String, Long> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_NOTIFIED_TAGS, null) ?: return mutableMapOf()
+        val out = mutableMapOf<String, Long>()
+        try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val ts = obj.optLong(key, 0L)
+                if (ts > 0L && nowMs - ts <= NOTIFIED_TAG_TTL_MS) {
+                    out[key] = ts
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun markTagNotified(context: Context, tag: String, nowMs: Long = System.currentTimeMillis()) {
+        if (tag.isBlank()) return
+        val existing = readNotifiedTags(context, nowMs)
+        existing[tag] = nowMs
+        val pruned = existing.entries
+            .sortedByDescending { it.value }
+            .take(MAX_NOTIFIED_TAGS)
+        val obj = JSONObject()
+        for ((k, v) in pruned) {
+            obj.put(k, v)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_NOTIFIED_TAGS, obj.toString())
+            .apply()
+    }
+
+    fun getLastVerifySyncAt(context: Context): Long {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_SYNC, 0L)
+    }
+
+    fun setLastVerifySyncAt(context: Context, timestampMs: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_SYNC, timestampMs)
+            .apply()
+    }
+
+    fun clearAll(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+}

@@ -190,6 +190,7 @@ pub(super) const ENDED_SESSION_CLOSE_CODE: u16 = 4401;
 fn works_signed_out(path: &str) -> bool {
     matches!(path, "/setup" | "/login" | "/logout")
         || path.starts_with("/auth/")
+        || path.starts_with("/android/")
         || path.starts_with("/invitations/code/")
 }
 pub(super) async fn recover_session(

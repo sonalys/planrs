@@ -10,6 +10,12 @@
     appUpdateState,
     dismissAppUpdate,
   } from '@/lib/app/core/appUpdate.svelte'
+  import {
+    androidAppState,
+    androidUpdateNoticeMessage,
+    dismissAndroidApkUpdate,
+    installAndroidApkUpdate,
+  } from '@/lib/app/core/androidApp.svelte'
   import { keepArrangeModeValid } from '@/lib/app/page/arrange.svelte'
   import {
     authState,
@@ -99,6 +105,7 @@
     pushState,
     sendTestPushNotification,
   } from '@/lib/app/core/pushNotifications.svelte'
+  import { syncAndroidWidgets } from '@/lib/app/workspace/androidWidgets'
   import {
     isUnreadNotification,
     loadMoreNotifications,
@@ -305,6 +312,7 @@
   $effect(paintRemoteSectionFocus)
   $effect(watchOpenPageRow)
   $effect(watchOpenPageRecurringNotifications)
+  $effect(syncAndroidWidgets)
   $effect(() => {
     syncAppBadge(authState.session ? notificationsState.unreadCount : 0)
   })
@@ -497,6 +505,15 @@
       updateAvailable={appUpdateState.available}
       onUpdate={applyAppUpdate}
       onDismissUpdate={dismissAppUpdate}
+      androidUpdateAvailable={androidAppState.native &&
+        androidAppState.updateAvailable &&
+        !androidAppState.updateDismissed}
+      androidUpdateMessage={androidUpdateNoticeMessage()}
+      androidUpdateActionLabel={androidAppState.updateStatus === "downloading"
+        ? `${androidAppState.updatePercent}%`
+        : "Update"}
+      onAndroidUpdate={() => void installAndroidApkUpdate()}
+      onDismissAndroidUpdate={dismissAndroidApkUpdate}
       notificationPromptAvailable={!authState.booting &&
         !authState.authMode &&
         pushState.firstOpenPromptVisible}

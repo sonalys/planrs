@@ -1,3 +1,5 @@
+import { isAndroidNative } from '@/lib/utils/androidBridge'
+
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms?: readonly string[]
   readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
@@ -63,6 +65,7 @@ function syncManualInstallHint(): void {
 
 function isStandaloneDisplay(): boolean {
   if (typeof window === 'undefined') return false
+  if (isAndroidNative()) return true
   const nav = navigator as PwaNavigator
   if (nav.standalone === true) return true
   if (typeof window.matchMedia === 'function') {

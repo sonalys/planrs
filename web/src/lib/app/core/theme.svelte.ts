@@ -2,6 +2,7 @@ import {
   ThemeProblemsError,
   type UpdateAppearancePayload,
 } from '@/lib/api/themes'
+import { setAndroidSystemBars } from '@/lib/utils/androidBridge'
 import {
   DEFAULT_THEME_ID,
   DEFAULT_THEME_MANIFEST,
@@ -174,6 +175,9 @@ function applyThemeColorMeta(color: string | null): void {
   }
   applyAppleStatusBarStyle(color)
   applyManifestThemeColors(color)
+  if (HEX_COLOR_RE.test(color)) {
+    void setAndroidSystemBars(color, isDarkHexColor(color))
+  }
 }
 
 let adoptedSheet: CSSStyleSheet | null = null

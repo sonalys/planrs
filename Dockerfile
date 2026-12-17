@@ -101,11 +101,13 @@ WORKDIR /app
 
 COPY --from=builder /app/target/release/planrs /usr/local/bin/planrs
 COPY --from=web /web/dist /app/web
-RUN mkdir -p /app/data/blobs && chown -R 10001:10001 /app/data
+COPY mobile/dist /app/android
+RUN mkdir -p /app/data/blobs /app/android && chown -R 10001:10001 /app/data /app/android
 
 ENV RUST_LOG=info \
     PLANRS_WEB_DIR=/app/web \
-    PLANRS_BLOB_DIR=/app/data/blobs
+    PLANRS_BLOB_DIR=/app/data/blobs \
+    PLANRS_ANDROID_DIR=/app/android
 EXPOSE 3000
 USER 10001:10001
 

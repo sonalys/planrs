@@ -20,6 +20,7 @@
     imageDimension,
   } from "@/lib/models/page/image";
   import { REDACTED_REFERENCE } from "@/lib/models/page/references";
+  import { isAndroidNative, saveAndroidBlobFile } from "@/lib/utils/androidBridge";
   import {
     type ImageView,
     createImageLoader,
@@ -204,6 +205,12 @@
   }
 
   function saveBlob(data: Blob, filename: string): void {
+    if (isAndroidNative()) {
+      void saveAndroidBlobFile(data, filename).catch(() => {
+        downloadError = GENERIC_DOWNLOAD_ERROR;
+      });
+      return;
+    }
     let url: string;
     try {
       url = URL.createObjectURL(data);

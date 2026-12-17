@@ -2,6 +2,13 @@
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import AccountSettings from "@/lib/components/auth/AccountSettings.svelte";
+  import {
+    androidApkDownloadUrl,
+    androidAppState,
+    checkForAndroidRelease,
+    installAndroidApkUpdate,
+    switchAndroidServer,
+  } from "@/lib/app/core/androidApp.svelte";
   import { promptInstall, pwaState } from "@/lib/app/core/pwa.svelte";
   import { avatarColor } from "@/lib/utils/avatar";
   import type { UserSummary, WhoAmI } from "@/lib/models/types";
@@ -102,6 +109,87 @@
     onSaveUsername={account.onSaveUsername}
     onSavePassword={account.onSavePassword}
   />
+{/if}
+
+{#if androidAppState.native}
+  <section class="card settings-card">
+    <div class="settings-card-head">
+      <div>
+        <h3>Android app</h3>
+        <p class="muted small">
+          {#if androidAppState.versionName}
+            Installed version v{androidAppState.versionName}
+          {:else}
+            Connected to {androidAppState.serverOrigin || "this server"}
+          {/if}
+          {#if androidAppState.updateStatus === "downloading"}
+            · Downloading v{androidAppState.latestRelease?.version_name} ({androidAppState.updatePercent}%)
+          {:else if androidAppState.updateStatus === "verifying"}
+            · Verifying APK…
+          {:else if androidAppState.updateStatus === "permission_required"}
+            · Allow app installs from planrs in Android settings, then return
+          {:else if androidAppState.updateAvailable && androidAppState.latestRelease}
+            · Update v{androidAppState.latestRelease.version_name} available
+          {/if}
+        </p>
+        {#if androidAppState.updateError}
+          <p class="error small" role="alert">{androidAppState.updateError}</p>
+        {/if}
+      </div>
+      <div class="settings-profile-actions">
+        {#if androidAppState.updateAvailable && androidAppState.latestRelease}
+          <button
+            type="button"
+            class="secondary small button-with-icon"
+            onclick={() => void installAndroidApkUpdate()}
+            disabled={androidAppState.updateStatus === "downloading" ||
+              androidAppState.updateStatus === "verifying"}
+          >
+            <Icon name="download" size={13} />
+            {androidAppState.updateStatus === "downloading"
+              ? `Downloading ${androidAppState.updatePercent}%`
+              : `Update to v${androidAppState.latestRelease.version_name}`}
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => void checkForAndroidRelease(true)}
+            disabled={!networkOnline || androidAppState.updateChecking}
+          >
+            {androidAppState.updateChecking ? "Checking…" : "Check for updates"}
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={() => void switchAndroidServer()}
+        >
+          Switch server
+        </button>
+      </div>
+    </div>
+  </section>
+{:else if androidAppState.latestRelease}
+  <section class="card settings-card">
+    <div class="settings-card-head">
+      <div>
+        <h3>Android app</h3>
+        <p class="muted small">
+          Download planrs v{androidAppState.latestRelease.version_name} for
+          Android preconfigured for this server.
+        </p>
+      </div>
+      <a
+        class="secondary small button-with-icon"
+        href={androidApkDownloadUrl()}
+        download={`planrs-${androidAppState.latestRelease.version_name}.apk`}
+      >
+        <Icon name="download" size={13} />
+        Download APK
+      </a>
+    </div>
+  </section>
 {/if}
 
 {#if pwaState.canInstall || (!pwaState.installed && pwaState.manualInstallPlatform)}

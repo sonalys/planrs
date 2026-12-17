@@ -19,6 +19,7 @@
   } from "@/lib/models/page/image";
   import { type DocumentId, isDocumentId } from "@/lib/models/ids";
   import { REDACTED_REFERENCE } from "@/lib/models/page/references";
+  import { isAndroidNative, saveAndroidBlobFile } from "@/lib/utils/androidBridge";
   import type { ImageBlockConfig } from "@/lib/models/types";
   import {
     type ImageView,
@@ -267,7 +268,22 @@
       download={downloadName(alt, view.type)}
       draggable="false"
       aria-label={`Download ${alt}`}
-      onclickcapture={(event) => event.stopPropagation()}
+      onclickcapture={(event) => {
+        event.stopPropagation();
+        if (!isAndroidNative()) return;
+        event.preventDefault();
+        const filename = downloadName(
+          alt,
+          view.state === "shown" ? view.type : "",
+        );
+        void fetch(url, { credentials: "include" })
+          .then((response) => (response.ok ? response.blob() : null))
+          .then((data) => {
+            if (data) return saveAndroidBlobFile(data, filename);
+            return false;
+          })
+          .catch(() => {});
+      }}
     >
       <Icon name="download" />
     </a>

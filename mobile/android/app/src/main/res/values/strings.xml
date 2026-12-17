@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">planrs</string>
+    <string name="title_activity_main">planrs</string>
+    <string name="title_server_setup">Connect to planrs</string>
+    <string name="package_name">app.planrs.android</string>
+    <string name="custom_url_scheme">planrs</string>
+    <string name="widget_due_tasks_label">planrs Tasks</string>
+    <string name="widget_due_tasks_description">Upcoming due tasks and unread notifications from your planrs workspace.</string>
+    <string name="widget_pinned_pages_label">planrs Pinned Pages</string>
+    <string name="widget_pinned_pages_description">Quick shortcuts to your pinned planrs pages.</string>
+</resources>

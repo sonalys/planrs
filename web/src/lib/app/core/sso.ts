@@ -1,5 +1,9 @@
 import { pendingWritesSettled } from '@/lib/api/offline'
 import type { AuthMethods } from '@/lib/models/types'
+import {
+  isAndroidNative,
+  startAndroidOidcLogin,
+} from '@/lib/utils/androidBridge'
 import { coreLifecycle } from './lifecycle'
 
 const AUTO_REDIRECT_PAUSE_MS = 60_000
@@ -134,6 +138,10 @@ function settleOrTimeout(work: Promise<void>, ms: number): Promise<void> {
 export async function startSso(automatic = false): Promise<void> {
   coreLifecycle.flushCollabUpdates()
   await settleOrTimeout(pendingWritesSettled(), PENDING_WRITES_WAIT_MS)
+  if (isAndroidNative()) {
+    const started = await startAndroidOidcLogin(returnRoute(location.hash))
+    if (started) return
+  }
   const url = ssoLoginUrl(location.hash)
   if (automatic) location.replace(url)
   else location.assign(url)

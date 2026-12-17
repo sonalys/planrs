@@ -40,6 +40,7 @@ import {
   refreshAccessRelations,
 } from '@/lib/app/core/access.svelte'
 import { startAppUpdateWatcher } from '@/lib/app/core/appUpdate.svelte'
+import { startAndroidAppWatcher } from '@/lib/app/core/androidApp.svelte'
 import {
   authState,
   autoRedirectToSso,
@@ -62,7 +63,16 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { handleWindowResize } from '@/lib/app/core/layout.svelte'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
-import { clearNotices, showWarning } from '@/lib/app/core/notices.svelte'
+import {
+  type AndroidOidcCallbackPayload,
+  consumePendingAndroidOidcCallback,
+  isAndroidNative,
+  listenAndroidEvent,
+} from '@/lib/utils/androidBridge'
+import {
+  clearNotices,
+  showWarning,
+} from '@/lib/app/core/notices.svelte'
 import {
   applyOfflineAccessContext,
   offlineState,
@@ -159,6 +169,7 @@ import {
   openTrash,
   trashState,
 } from '@/lib/app/workspace/trash.svelte'
+import { stopAndroidWidgetSync } from '@/lib/app/workspace/androidWidgets'
 import {
   applySyncedNotification,
   applySyncedNotificationCursor,
@@ -457,7 +468,64 @@ export function startApp() {
     handleLiveNotificationEvent,
   )
   const stopUpdateWatcher = startAppUpdateWatcher()
+  const stopAndroidWatcher = startAndroidAppWatcher()
   const stopPwaWatcher = startPwaWatcher()
+  let exchangingAndroidOidc = false
+  const handleAndroidOidcCallback = async (
+    payload: AndroidOidcCallbackPayload | null,
+  ): Promise<void> => {
+    if (!payload || exchangingAndroidOidc) return
+    if (payload.ssoError) {
+      authState.ssoError = ssoErrorMessage(
+        payload.ssoError,
+        authState.authMethods.oidc?.name ?? 'Single sign-on',
+      )
+      return
+    }
+    const code = payload.code?.trim() ?? ''
+    const verifier = payload.verifier?.trim() ?? ''
+    if (!code || !verifier) return
+    exchangingAndroidOidc = true
+    try {
+      const response = await fetch('/api/auth/oidc/exchange', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, verifier }),
+      })
+      if (!response.ok) {
+        authState.ssoError = ssoErrorMessage(
+          'expired',
+          authState.authMethods.oidc?.name ?? 'Single sign-on',
+        )
+        return
+      }
+      const rawReturn = payload.returnRoute?.trim() ?? '#/'
+      const targetHash = rawReturn.startsWith('#/') ? rawReturn : '#/'
+      location.replace(`/${targetHash}`)
+      location.reload()
+    } catch {
+      authState.ssoError = ssoErrorMessage(
+        'provider',
+        authState.authMethods.oidc?.name ?? 'Single sign-on',
+      )
+    } finally {
+      exchangingAndroidOidc = false
+    }
+  }
+  const stopAndroidOidc = isAndroidNative()
+    ? listenAndroidEvent<AndroidOidcCallbackPayload>(
+        'oidcCallback',
+        (payload) => {
+          void handleAndroidOidcCallback(payload)
+        },
+      )
+    : () => {}
+  if (isAndroidNative()) {
+    void consumePendingAndroidOidcCallback().then((pending) => {
+      if (pending) void handleAndroidOidcCallback(pending)
+    })
+  }
   const stopNotificationBridge = installServiceWorkerNotificationBridge(
     (url, id, tag) => {
       void openMobileNotificationTarget(url, id, tag)
@@ -679,6 +747,9 @@ export function startApp() {
   })
   return () => {
     stopUpdateWatcher()
+    stopAndroidWatcher()
+    stopAndroidOidc()
+    stopAndroidWidgetSync()
     stopPwaWatcher()
     stopNotificationBridge()
     setSessionEndedHandler(null)

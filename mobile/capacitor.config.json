@@ -1,0 +1,13 @@
+{
+  "appId": "app.planrs.android",
+  "appName": "planrs",
+  "webDir": "fallback",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

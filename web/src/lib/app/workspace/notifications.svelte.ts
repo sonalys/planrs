@@ -41,6 +41,10 @@ import {
   notificationsRouteHash,
   routeHash,
 } from '@/lib/navigation/router'
+import {
+  isAndroidNative,
+  syncAndroidRecurringSchedule,
+} from '@/lib/utils/androidBridge'
 import { canReadReference } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
@@ -96,6 +100,7 @@ class NotificationsState {
   loaded = $state(false)
   error = $state('')
   cursorSyncPending = $state(false)
+  scheduledTasks = $state<ScheduledRecurringTask[]>([])
 
   items = $derived(mergeNotifications(this.serverItems, this.offlineItems))
 
@@ -459,6 +464,7 @@ export function clearNotificationsState(): void {
   notificationsState.popoverOpen = false
   notificationsState.serverItems = []
   notificationsState.offlineItems = []
+  notificationsState.scheduledTasks = []
   notificationsState.readCursor = null
   notificationsState.readIds = new Set()
   notificationsState.nextCursor = null
@@ -1153,11 +1159,13 @@ function earliestUnhandledDueAtMs(): number | null {
 
 async function persistRecurringSchedule(userId: string): Promise<void> {
   const items = flattenedScheduledTasks()
-  await writeRecurringSchedule(
-    items.length > 0
-      ? { userId, updatedAt: Date.now(), items }
-      : null,
-  )
+  notificationsState.scheduledTasks = items
+  const schedule =
+    items.length > 0 ? { userId, updatedAt: Date.now(), items } : null
+  await writeRecurringSchedule(schedule)
+  if (isAndroidNative()) {
+    void syncAndroidRecurringSchedule(schedule)
+  }
   void syncPeriodicRecurringCheck(earliestUnhandledDueAtMs())
 }
 
