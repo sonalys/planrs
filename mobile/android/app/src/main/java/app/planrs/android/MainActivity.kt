@@ -4,9 +4,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -20,13 +22,15 @@ import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebViewClient
 import com.getcapacitor.CapConfig
 import app.planrs.android.push.NotificationHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : BridgeActivity() {
     private var activeServerOrigin: String? = null
     private var needsServerSetup: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         val origin = ServerOriginStore.getOrigin(this)
         if (origin == null) {
             needsServerSetup = true
@@ -37,6 +41,7 @@ class MainActivity : BridgeActivity() {
         activeServerOrigin = origin
         registerPlugin(PlanrsBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         NotificationHelper.ensureChannels(this)
         ApkUpdateManager.cleanupOldUpdates(this)
@@ -95,6 +100,8 @@ class MainActivity : BridgeActivity() {
             window.statusBarColor = parsed
             @Suppress("DEPRECATION")
             window.navigationBarColor = parsed
+            window.decorView.setBackgroundColor(parsed)
+            findViewById<android.view.View>(android.R.id.content)?.setBackgroundColor(parsed)
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
@@ -119,8 +126,21 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    fun openServerSwitcherFromFallback() {
+        val previous = activeServerOrigin
+        val appContext = applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            PlanrsBridgePlugin.clearAllNativeState(appContext, wipeCookies = true)
+            ServerOriginStore.clearOrigin(appContext)
+            runOnUiThread {
+                launchServerSetup(previous)
+            }
+        }
+    }
+
     private fun configureWebView(origin: String) {
-        val webView = bridge?.webView ?: return
+        val currentBridge = bridge ?: return
+        val webView = currentBridge.webView ?: return
         webView.settings.apply {
             domStorageEnabled = true
             javaScriptEnabled = true
@@ -130,18 +150,26 @@ class MainActivity : BridgeActivity() {
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
-        webView.webViewClient = PlanrsWebViewClient(bridge, origin, this)
+        ViewCompat.setOnApplyWindowInsetsListener(webView, null)
+        (webView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
+            params.setMargins(0, 0, 0, 0)
+            webView.layoutParams = params
+        }
+        currentBridge.setWebViewClient(PlanrsWebViewClient(currentBridge, origin, this))
     }
 
     private fun configureInsets() {
         val root = findViewById<android.view.View>(android.R.id.content) ?: return
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            WindowInsetsCompat.CONSUMED
         }
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun configureBackNavigation() {
@@ -217,12 +245,12 @@ private class PlanrsWebViewClient(
     private val activity: MainActivity
 ) : BridgeWebViewClient(bridge) {
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        return handleNavigation(request.url)
+        return handleNavigation(view, request.url)
     }
 
     @Deprecated("Deprecated in Java")
     override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-        return handleNavigation(Uri.parse(url))
+        return handleNavigation(view, Uri.parse(url))
     }
 
     override fun onReceivedError(
@@ -230,16 +258,34 @@ private class PlanrsWebViewClient(
         request: WebResourceRequest,
         error: WebResourceError
     ) {
-        if (request.isForMainFrame) {
+        if (request.isForMainFrame && request.url?.host != "localhost") {
             view.loadUrl("https://localhost/index.html")
             return
         }
         super.onReceivedError(view, request, error)
     }
 
-    private fun handleNavigation(uri: Uri?): Boolean {
+    override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse
+    ) {
+        if (request.isForMainFrame && request.url?.host == "localhost") {
+            return
+        }
+        super.onReceivedHttpError(view, request, errorResponse)
+    }
+
+    private fun handleNavigation(view: WebView, uri: Uri?): Boolean {
         if (uri == null) return false
         val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme == "planrs-fallback" && view.url?.startsWith("https://localhost/") == true) {
+            when (uri.host?.lowercase()) {
+                "retry" -> activity.reloadPinnedServer()
+                "switch-server" -> activity.openServerSwitcherFromFallback()
+            }
+            return true
+        }
         if (scheme == "https" && (ServerOriginStore.isSameOrigin(uri.toString(), pinnedOrigin) || uri.host == "localhost")) {
             return false
         }

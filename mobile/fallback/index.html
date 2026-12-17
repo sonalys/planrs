@@ -62,10 +62,16 @@
       <h1>Could not reach your planrs server</h1>
       <p>Check your internet connection or switch to another server.</p>
       <div class="actions">
-        <button type="button" onclick="window.Capacitor?.Plugins?.PlanrsAndroid?.retryServer?.()">
+        <button
+          type="button"
+          onclick="window.Capacitor?.Plugins?.PlanrsAndroid?.retryServer ? window.Capacitor.Plugins.PlanrsAndroid.retryServer() : (window.location.href = 'planrs-fallback://retry')"
+        >
           Retry
         </button>
-        <button type="button" onclick="window.Capacitor?.Plugins?.PlanrsAndroid?.openServerSwitcher?.()">
+        <button
+          type="button"
+          onclick="window.Capacitor?.Plugins?.PlanrsAndroid?.openServerSwitcher ? window.Capacitor.Plugins.PlanrsAndroid.openServerSwitcher() : (window.location.href = 'planrs-fallback://switch-server')"
+        >
           Switch server
         </button>
       </div>

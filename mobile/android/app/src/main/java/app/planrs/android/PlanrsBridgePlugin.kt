@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 import java.security.MessageDigest
@@ -63,145 +64,188 @@ class PlanrsBridgePlugin : Plugin() {
             ?: ServerOriginStore.getOrigin(context)
     }
 
-    private fun verifyPinnedOrigin(call: PluginCall, allowFallback: Boolean = false): Boolean {
-        val pinned = currentPinnedOrigin()
-        val currentUrl = bridge?.webView?.url
-        if (ServerOriginStore.isSameOrigin(currentUrl, pinned)) return true
-        if (allowFallback && currentUrl != null && currentUrl.startsWith("https://localhost/")) {
-            return true
+    private fun withPinnedOrigin(
+        call: PluginCall,
+        allowFallback: Boolean = false,
+        block: () -> Unit
+    ) {
+        val currentBridge = bridge
+        if (currentBridge == null) {
+            call.reject("Bridge is not ready.")
+            return
         }
-        call.reject("Bridge call rejected for unpinned origin.")
-        return false
+        val pinned = currentPinnedOrigin()
+        currentBridge.executeOnMainThread {
+            val currentUrl = currentBridge.webView?.url
+            val allowed = ServerOriginStore.isSameOrigin(currentUrl, pinned) ||
+                (allowFallback && currentUrl != null && currentUrl.startsWith("https://localhost/"))
+            if (!allowed) {
+                call.reject("Bridge call rejected for unpinned origin.")
+                return@executeOnMainThread
+            }
+            currentBridge.execute {
+                try {
+                    block()
+                } catch (error: Exception) {
+                    call.reject(error.message ?: "Bridge call failed.")
+                }
+            }
+        }
     }
 
     @PluginMethod
     fun getCapabilities(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val origin = currentPinnedOrigin().orEmpty()
-        val result = JSObject().apply {
-            put("bridgeVersion", 1)
-            put("versionCode", BuildConfig.VERSION_CODE)
-            put("versionName", BuildConfig.VERSION_NAME)
-            put("serverOrigin", origin)
-            put("unifiedPush", true)
-            put("workManager", true)
-            put("widgets", true)
-            put("oidcCustomTab", true)
-            put("apkUpdater", true)
+        withPinnedOrigin(call) {
+            val origin = currentPinnedOrigin().orEmpty()
+            val result = JSObject().apply {
+                put("bridgeVersion", 1)
+                put("versionCode", BuildConfig.VERSION_CODE)
+                put("versionName", BuildConfig.VERSION_NAME)
+                put("serverOrigin", origin)
+                put("unifiedPush", true)
+                put("workManager", true)
+                put("widgets", true)
+                put("oidcCustomTab", true)
+                put("apkUpdater", true)
+            }
+            call.resolve(result)
         }
-        call.resolve(result)
     }
 
     @PluginMethod
     fun retryServer(call: PluginCall) {
-        if (!verifyPinnedOrigin(call, allowFallback = true)) return
-        (activity as? MainActivity)?.reloadPinnedServer()
-        call.resolve()
+        withPinnedOrigin(call, allowFallback = true) {
+            (activity as? MainActivity)?.reloadPinnedServer()
+            call.resolve()
+        }
     }
 
     @PluginMethod
     fun openServerSwitcher(call: PluginCall) {
-        if (!verifyPinnedOrigin(call, allowFallback = true)) return
-        val previous = currentPinnedOrigin()
-        scope.launch {
-            clearAllNativeState(context, wipeCookies = true)
-            ServerOriginStore.clearOrigin(context)
-            activity?.runOnUiThread {
-                (activity as? MainActivity)?.launchServerSetup(previous)
+        withPinnedOrigin(call, allowFallback = true) {
+            val previous = currentPinnedOrigin()
+            scope.launch {
+                clearAllNativeState(context, wipeCookies = true)
+                ServerOriginStore.clearOrigin(context)
+                activity?.runOnUiThread {
+                    (activity as? MainActivity)?.launchServerSetup(previous)
+                }
+                call.resolve()
             }
-            call.resolve()
         }
     }
 
     @PluginMethod
     fun setSystemBars(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val color = call.getString("color") ?: return call.resolve()
-        val isDark = call.getBoolean("isDark", false) ?: false
-        (activity as? MainActivity)?.applySystemBarAppearance(color, isDark)
-        call.resolve()
-    }
-
-    @PluginMethod
-    fun clearSessionData(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val forgetDevice = call.getBoolean("forgetDevice", false) ?: false
-        scope.launch {
-            clearAllNativeState(context, wipeCookies = forgetDevice)
+        withPinnedOrigin(call) {
+            val color = call.getString("color")
+            if (color == null) {
+                call.resolve()
+                return@withPinnedOrigin
+            }
+            val isDark = call.getBoolean("isDark", false) ?: false
+            (activity as? MainActivity)?.applySystemBarAppearance(color, isDark)
             call.resolve()
         }
     }
 
     @PluginMethod
-    fun startOidcLogin(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val origin = currentPinnedOrigin()
-        if (origin == null) {
-            call.reject("Server origin is not configured.")
-            return
-        }
-        val rawReturn = call.getString("returnRoute")?.trim().orEmpty()
-        val returnRoute = if (rawReturn.startsWith("#/")) rawReturn else "#/"
-        val verifier = generatePkceVerifier()
-        val challenge = sha256Base64Url(verifier)
-        savePendingOidcVerifier(context, verifier)
-
-        val loginUri = Uri.parse("$origin/api/auth/oidc/login")
-            .buildUpon()
-            .appendQueryParameter("client", "android")
-            .appendQueryParameter("challenge", challenge)
-            .appendQueryParameter("return", returnRoute)
-            .build()
-
-        activity?.runOnUiThread {
-            try {
-                CustomTabsIntent.Builder().build().launchUrl(activity, loginUri)
+    fun clearSessionData(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val forgetDevice = call.getBoolean("forgetDevice", false) ?: false
+            scope.launch {
+                clearAllNativeState(context, wipeCookies = forgetDevice)
                 call.resolve()
-            } catch (error: Exception) {
-                call.reject(error.message ?: "Could not open single sign-on browser tab.")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun startOidcLogin(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val origin = currentPinnedOrigin()
+            if (origin == null) {
+                call.reject("Server origin is not configured.")
+                return@withPinnedOrigin
+            }
+            val rawReturn = call.getString("returnRoute")?.trim().orEmpty()
+            val returnRoute = if (rawReturn.startsWith("#/")) rawReturn else "#/"
+            val verifier = generatePkceVerifier()
+            val challenge = sha256Base64Url(verifier)
+            savePendingOidcVerifier(context, verifier)
+
+            val loginUri = Uri.parse("$origin/api/auth/oidc/login")
+                .buildUpon()
+                .appendQueryParameter("client", "android")
+                .appendQueryParameter("challenge", challenge)
+                .appendQueryParameter("return", returnRoute)
+                .build()
+
+            val currentActivity = activity
+            if (currentActivity == null) {
+                call.reject("Activity is unavailable.")
+                return@withPinnedOrigin
+            }
+            currentActivity.runOnUiThread {
+                try {
+                    CustomTabsIntent.Builder().build().launchUrl(currentActivity, loginUri)
+                    call.resolve()
+                } catch (error: Exception) {
+                    call.reject(error.message ?: "Could not open single sign-on browser tab.")
+                }
             }
         }
     }
 
     @PluginMethod
     fun consumePendingOidcCallback(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val pending = synchronized(pendingLock) {
-            val value = pendingOidcCallback
-            pendingOidcCallback = null
-            value
+        withPinnedOrigin(call) {
+            val pending = synchronized(pendingLock) {
+                val value = pendingOidcCallback
+                pendingOidcCallback = null
+                value
+            }
+            call.resolve(pending ?: JSObject())
         }
-        call.resolve(pending ?: JSObject())
     }
 
     @PluginMethod
     fun getPushStatus(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val permission = currentNotificationPermission(context)
-        val endpoint = PlanrsPushStore.getEndpoint(context)
-        val distributors = UnifiedPush.getDistributors(context)
-        val result = JSObject().apply {
-            put("permission", permission)
-            put("subscribed", !endpoint.isNullOrBlank() && permission == "granted")
-            put("endpoint", endpoint)
-            put("distributorAvailable", distributors.isNotEmpty())
+        withPinnedOrigin(call) {
+            val permission = currentNotificationPermission(context)
+            val endpoint = PlanrsPushStore.getEndpoint(context)
+            val distributors = UnifiedPush.getDistributors(context)
+            val result = JSObject().apply {
+                put("permission", permission)
+                put("subscribed", !endpoint.isNullOrBlank() && permission == "granted")
+                put("endpoint", endpoint)
+                put("distributorAvailable", distributors.isNotEmpty())
+            }
+            call.resolve(result)
         }
-        call.resolve(result)
     }
 
     @PluginMethod
     fun requestNotificationPermission(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            call.resolve(JSObject().put("permission", "granted"))
-            return
+        withPinnedOrigin(call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                call.resolve(JSObject().put("permission", "granted"))
+                return@withPinnedOrigin
+            }
+            val current = currentNotificationPermission(context)
+            if (current == "granted") {
+                call.resolve(JSObject().put("permission", "granted"))
+                return@withPinnedOrigin
+            }
+            val currentActivity = activity
+            if (currentActivity == null) {
+                call.resolve(JSObject().put("permission", "denied"))
+                return@withPinnedOrigin
+            }
+            currentActivity.runOnUiThread {
+                requestPermissionForAlias("notifications", call, "notificationsPermissionCallback")
+            }
         }
-        val current = currentNotificationPermission(context)
-        if (current == "granted") {
-            call.resolve(JSObject().put("permission", "granted"))
-            return
-        }
-        requestPermissionForAlias("notifications", call, "notificationsPermissionCallback")
     }
 
     @PermissionCallback
@@ -217,179 +261,188 @@ class PlanrsBridgePlugin : Plugin() {
 
     @PluginMethod
     fun registerUnifiedPush(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val vapidKey = call.getString("vapidPublicKey")?.trim().orEmpty()
-        if (vapidKey.isEmpty()) {
-            call.reject("Missing VAPID public key.")
-            return
-        }
-        val distributors = UnifiedPush.getDistributors(context)
-        if (distributors.isEmpty()) {
-            call.reject("No UnifiedPush distributor is installed. Install ntfy or Sunup to enable instant push notifications.")
-            return
-        }
-        PlanrsPushStore.saveVapidKey(context, vapidKey)
-        val chosen = UnifiedPush.getSavedDistributor(context) ?: distributors.first()
-        UnifiedPush.saveDistributor(context, chosen)
-        PlanrsPushService.registerPendingCall(call)
-        UnifiedPush.register(
-            context = context,
-            instance = PlanrsPushStore.PUSH_INSTANCE,
-            messageForDistributor = "planrs notifications",
-            vapid = vapidKey
-        )
-    }
-
-    @PluginMethod
-    fun unregisterUnifiedPush(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val previousEndpoint = PlanrsPushStore.getEndpoint(context)
-        try {
-            UnifiedPush.unregister(context, PlanrsPushStore.PUSH_INSTANCE)
-        } catch (_: Exception) {
-        }
-        PlanrsPushStore.clearSubscription(context)
-        val result = JSObject().apply {
-            put("endpoint", previousEndpoint)
-        }
-        call.resolve(result)
-    }
-
-    @PluginMethod
-    fun showNotification(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val title = call.getString("title")?.trim().orEmpty().ifEmpty { "planrs" }
-        val body = call.getString("body")?.trim().orEmpty()
-        val tag = call.getString("tag")?.trim().orEmpty().ifEmpty { "planrs:${System.currentTimeMillis()}" }
-        val url = call.getString("url")?.trim().orEmpty().ifEmpty { "/#/notifications" }
-        val shown = NotificationHelper.showNotification(
-            context = context,
-            title = title,
-            body = body,
-            tag = tag,
-            url = url,
-            id = call.getString("id"),
-            kind = call.getString("kind"),
-            documentId = call.getString("documentId"),
-            blockId = call.getString("blockId"),
-            createdAt = call.getString("createdAt"),
-            forceShow = false
-        )
-        call.resolve(JSObject().put("shown", shown))
-    }
-
-    @PluginMethod
-    fun dismissNotifications(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val all = call.getBoolean("all", false) ?: false
-        if (all) {
-            NotificationHelper.dismissAll(context)
-        } else {
-            val tags = call.getArray("tags")
-            if (tags != null) {
-                for (i in 0 until tags.length()) {
-                    val tag = tags.optString(i, "")
-                    if (tag.isNotBlank()) NotificationHelper.dismissByTag(context, tag)
-                }
+        withPinnedOrigin(call) {
+            val vapidKey = call.getString("vapidPublicKey")?.trim().orEmpty()
+            if (vapidKey.isEmpty()) {
+                call.reject("Missing VAPID public key.")
+                return@withPinnedOrigin
             }
-        }
-        call.resolve()
-    }
-
-    @PluginMethod
-    fun syncRecurringSchedule(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val scheduleObj = call.getObject("schedule")
-        PlanrsPushStore.saveRecurringSchedule(context, scheduleObj?.toString())
-        RecurringCheckWorker.scheduleFromStored(context)
-        call.resolve()
-    }
-
-    @PluginMethod
-    fun consumePendingNotificationOpen(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val pending = synchronized(pendingLock) {
-            val value = pendingNotificationOpen
-            pendingNotificationOpen = null
-            value
-        }
-        call.resolve(pending ?: JSObject())
-    }
-
-    @PluginMethod
-    fun updateWidgetSnapshot(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val origin = currentPinnedOrigin().orEmpty()
-        val snapshotObj = call.getObject("snapshot")
-        scope.launch {
-            if (snapshotObj == null) {
-                WidgetSnapshotStore.clear(context)
-            } else {
-                val payload = JSONObject(snapshotObj.toString()).apply {
-                    put("serverOrigin", origin)
-                }
-                WidgetSnapshotStore.saveRawJson(context, payload.toString())
+            val distributors = UnifiedPush.getDistributors(context)
+            if (distributors.isEmpty()) {
+                call.reject("No UnifiedPush distributor is installed. Install ntfy or Sunup to enable instant push notifications.")
+                return@withPinnedOrigin
             }
-            WidgetSnapshotStore.refreshAllWidgets(context)
-            call.resolve()
-        }
-    }
-
-    @PluginMethod
-    fun downloadAndInstallApk(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val origin = currentPinnedOrigin()
-        if (origin == null) {
-            call.reject("Server origin is not configured.")
-            return
-        }
-        val versionCode = call.getInt("versionCode") ?: 0
-        val versionName = call.getString("versionName")?.trim().orEmpty()
-        val sha256 = call.getString("sha256")?.trim().orEmpty()
-        val size = call.getInt("size")?.toLong() ?: 0L
-        val downloadUrl = call.getString("downloadUrl")?.trim().orEmpty().ifEmpty { "/api/android/apk" }
-        if (versionCode <= 0 || versionName.isEmpty() || sha256.length != 64) {
-            call.reject("Invalid APK release metadata.")
-            return
-        }
-        val fullUrl = if (downloadUrl.startsWith("/")) "$origin$downloadUrl" else "$origin/api/android/apk"
-        call.resolve()
-        scope.launch {
-            ApkUpdateManager.downloadAndInstall(
+            PlanrsPushStore.saveVapidKey(context, vapidKey)
+            val chosen = UnifiedPush.getSavedDistributor(context) ?: distributors.first()
+            UnifiedPush.saveDistributor(context, chosen)
+            PlanrsPushService.registerPendingCall(call)
+            UnifiedPush.register(
                 context = context,
-                activity = activity,
-                downloadUrl = fullUrl,
-                versionCode = versionCode,
-                expectedSha256 = sha256,
-                expectedSize = size,
-                onProgress = { status, percent, message ->
-                    emitUpdateProgress(status, percent, message)
-                }
+                instance = PlanrsPushStore.PUSH_INSTANCE,
+                messageForDistributor = "planrs notifications",
+                vapid = vapidKey
             )
         }
     }
 
     @PluginMethod
-    fun saveDownloadedFile(call: PluginCall) {
-        if (!verifyPinnedOrigin(call)) return
-        val filename = call.getString("filename") ?: "download"
-        val mimeType = call.getString("mimeType") ?: "application/octet-stream"
-        val base64Data = call.getString("base64Data")
-        if (base64Data.isNullOrEmpty()) {
-            call.reject("Missing file content.")
-            return
-        }
-        scope.launch {
+    fun unregisterUnifiedPush(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val previousEndpoint = PlanrsPushStore.getEndpoint(context)
             try {
-                val saved = FileDownloadHelper.saveBase64ToDownloads(
+                UnifiedPush.unregister(context, PlanrsPushStore.PUSH_INSTANCE)
+            } catch (_: Exception) {
+            }
+            PlanrsPushStore.clearSubscription(context)
+            val result = JSObject().apply {
+                put("endpoint", previousEndpoint)
+            }
+            call.resolve(result)
+        }
+    }
+
+    @PluginMethod
+    fun showNotification(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val title = call.getString("title")?.trim().orEmpty().ifEmpty { "planrs" }
+            val body = call.getString("body")?.trim().orEmpty()
+            val tag = call.getString("tag")?.trim().orEmpty().ifEmpty { "planrs:${System.currentTimeMillis()}" }
+            val url = call.getString("url")?.trim().orEmpty().ifEmpty { "/#/notifications" }
+            val shown = NotificationHelper.showNotification(
+                context = context,
+                title = title,
+                body = body,
+                tag = tag,
+                url = url,
+                id = call.getString("id"),
+                kind = call.getString("kind"),
+                documentId = call.getString("documentId"),
+                blockId = call.getString("blockId"),
+                createdAt = call.getString("createdAt"),
+                forceShow = false
+            )
+            call.resolve(JSObject().put("shown", shown))
+        }
+    }
+
+    @PluginMethod
+    fun dismissNotifications(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val all = call.getBoolean("all", false) ?: false
+            if (all) {
+                NotificationHelper.dismissAll(context)
+            } else {
+                val tags = call.getArray("tags")
+                if (tags != null) {
+                    for (i in 0 until tags.length()) {
+                        val tag = tags.optString(i, "")
+                        if (tag.isNotBlank()) NotificationHelper.dismissByTag(context, tag)
+                    }
+                }
+            }
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun syncRecurringSchedule(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val scheduleObj = call.getObject("schedule")
+            PlanrsPushStore.saveRecurringSchedule(context, scheduleObj?.toString())
+            RecurringCheckWorker.scheduleFromStored(context)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun consumePendingNotificationOpen(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val pending = synchronized(pendingLock) {
+                val value = pendingNotificationOpen
+                pendingNotificationOpen = null
+                value
+            }
+            call.resolve(pending ?: JSObject())
+        }
+    }
+
+    @PluginMethod
+    fun updateWidgetSnapshot(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val origin = currentPinnedOrigin().orEmpty()
+            val snapshotObj = call.getObject("snapshot")
+            scope.launch {
+                if (snapshotObj == null) {
+                    WidgetSnapshotStore.clear(context)
+                } else {
+                    val payload = JSONObject(snapshotObj.toString()).apply {
+                        put("serverOrigin", origin)
+                    }
+                    WidgetSnapshotStore.saveRawJson(context, payload.toString())
+                }
+                WidgetSnapshotStore.refreshAllWidgets(context)
+                call.resolve()
+            }
+        }
+    }
+
+    @PluginMethod
+    fun downloadAndInstallApk(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val origin = currentPinnedOrigin()
+            if (origin == null) {
+                call.reject("Server origin is not configured.")
+                return@withPinnedOrigin
+            }
+            val versionCode = call.getInt("versionCode") ?: 0
+            val versionName = call.getString("versionName")?.trim().orEmpty()
+            val sha256 = call.getString("sha256")?.trim().orEmpty()
+            val size = call.getInt("size")?.toLong() ?: 0L
+            val downloadUrl = call.getString("downloadUrl")?.trim().orEmpty().ifEmpty { "/api/android/apk" }
+            if (versionCode <= 0 || versionName.isEmpty() || sha256.length != 64) {
+                call.reject("Invalid APK release metadata.")
+                return@withPinnedOrigin
+            }
+            val fullUrl = if (downloadUrl.startsWith("/")) "$origin$downloadUrl" else "$origin/api/android/apk"
+            call.resolve()
+            scope.launch {
+                ApkUpdateManager.downloadAndInstall(
                     context = context,
-                    filename = filename,
-                    mimeType = mimeType,
-                    base64Data = base64Data
+                    activity = activity,
+                    downloadUrl = fullUrl,
+                    versionCode = versionCode,
+                    expectedSha256 = sha256,
+                    expectedSize = size,
+                    onProgress = { status, percent, message ->
+                        emitUpdateProgress(status, percent, message)
+                    }
                 )
-                call.resolve(JSObject().put("saved", saved))
-            } catch (error: Exception) {
-                call.reject(error.message ?: "Could not save file.")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun saveDownloadedFile(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val filename = call.getString("filename") ?: "download"
+            val mimeType = call.getString("mimeType") ?: "application/octet-stream"
+            val base64Data = call.getString("base64Data")
+            if (base64Data.isNullOrEmpty()) {
+                call.reject("Missing file content.")
+                return@withPinnedOrigin
+            }
+            scope.launch {
+                try {
+                    val saved = FileDownloadHelper.saveBase64ToDownloads(
+                        context = context,
+                        filename = filename,
+                        mimeType = mimeType,
+                        base64Data = base64Data
+                    )
+                    call.resolve(JSObject().put("saved", saved))
+                } catch (error: Exception) {
+                    call.reject(error.message ?: "Could not save file.")
+                }
             }
         }
     }
@@ -400,7 +453,9 @@ class PlanrsBridgePlugin : Plugin() {
             if (percent != null) put("percent", percent)
             if (!message.isNullOrBlank()) put("message", message)
         }
-        notifyListeners("updateProgress", payload)
+        bridge?.execute {
+            notifyListeners("updateProgress", payload)
+        }
     }
 
     companion object {
@@ -436,8 +491,17 @@ class PlanrsBridgePlugin : Plugin() {
                 put("returnRoute", returnRoute)
             }
             val instance = activeInstance
-            if (instance != null) {
-                instance.notifyListeners("oidcCallback", payload)
+            val currentBridge = instance?.bridge
+            if (instance != null && currentBridge != null) {
+                currentBridge.execute {
+                    if (instance.hasListeners("oidcCallback")) {
+                        instance.notifyListeners("oidcCallback", payload)
+                    } else {
+                        synchronized(pendingLock) {
+                            pendingOidcCallback = payload
+                        }
+                    }
+                }
             } else {
                 synchronized(pendingLock) {
                     pendingOidcCallback = payload
@@ -452,8 +516,17 @@ class PlanrsBridgePlugin : Plugin() {
                 if (!tag.isNullOrBlank()) put("tag", tag)
             }
             val instance = activeInstance
-            if (instance != null) {
-                instance.notifyListeners("notificationOpen", payload)
+            val currentBridge = instance?.bridge
+            if (instance != null && currentBridge != null) {
+                currentBridge.execute {
+                    if (instance.hasListeners("notificationOpen")) {
+                        instance.notifyListeners("notificationOpen", payload)
+                    } else {
+                        synchronized(pendingLock) {
+                            pendingNotificationOpen = payload
+                        }
+                    }
+                }
             } else {
                 synchronized(pendingLock) {
                     pendingNotificationOpen = payload
@@ -465,7 +538,10 @@ class PlanrsBridgePlugin : Plugin() {
             val payload = JSObject().apply {
                 if (!tag.isNullOrBlank()) put("tag", tag)
             }
-            activeInstance?.notifyListeners("pushReceived", payload)
+            val instance = activeInstance ?: return
+            instance.bridge?.execute {
+                instance.notifyListeners("pushReceived", payload)
+            }
         }
 
         suspend fun clearAllNativeState(context: Context, wipeCookies: Boolean) {
@@ -485,7 +561,9 @@ class PlanrsBridgePlugin : Plugin() {
                 } catch (_: Exception) {
                 }
                 try {
-                    WebStorage.getInstance().deleteAllData()
+                    withContext(Dispatchers.Main) {
+                        WebStorage.getInstance().deleteAllData()
+                    }
                 } catch (_: Exception) {
                 }
             }

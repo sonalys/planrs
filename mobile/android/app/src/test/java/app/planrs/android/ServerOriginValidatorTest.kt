@@ -27,6 +27,8 @@ class ServerOriginValidatorTest {
     @Test
     fun enforcesStrictOriginEquality() {
         assertTrue(ServerOriginStore.isSameOrigin("https://notes.example.com/#/p/123", "https://notes.example.com"))
+        assertTrue(ServerOriginStore.isSameOrigin("https://notes.example.com/#/search?q=hello world [1]", "https://notes.example.com"))
+        assertTrue(ServerOriginStore.isSameOrigin("https://notes.example.com:8443/path#café", "https://notes.example.com:8443"))
         assertFalse(ServerOriginStore.isSameOrigin("https://evil.example.com/#/p/123", "https://notes.example.com"))
         assertFalse(ServerOriginStore.isSameOrigin("http://notes.example.com/#/p/123", "https://notes.example.com"))
     }
