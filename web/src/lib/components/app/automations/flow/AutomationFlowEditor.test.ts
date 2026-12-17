@@ -3071,7 +3071,10 @@ describe('AutomationFlowEditor', () => {
       })
       expect(onmappathchange).not.toHaveBeenCalled()
       await fireEvent.click(
-        screen.getByRole('button', { name: /Back to Checklist deep map/i }),
+        within(screen.getByRole('navigation', { name: 'Map scope' })).getByRole(
+          'button',
+          { name: 'Checklist deep map' },
+        ),
       )
       expect(onmappathchange).toHaveBeenCalledWith([], { push: true })
     } finally {
@@ -3547,11 +3550,12 @@ describe('AutomationFlowEditor', () => {
       container.querySelectorAll(
         '.flow-topbar button[aria-label^="Back"], .flow-map-scope-bar button[aria-label^="Back"]',
       ),
-    ).toHaveLength(1)
-    const backToParentBtn = screen.getByRole('button', {
-      name: 'Back to Filter & Concurrency',
+    ).toHaveLength(0)
+    const scopeNav = screen.getByRole('navigation', { name: 'Map scope' })
+    const parentCrumb = within(scopeNav).getByRole('button', {
+      name: 'Filter & Concurrency',
     })
-    expect(backToParentBtn).toBeInTheDocument()
+    expect(parentCrumb).toBeInTheDocument()
     const endCard = container.querySelector<HTMLElement>(
       `[data-node-id="${fEnd.id}"]`,
     )
@@ -3568,11 +3572,11 @@ describe('AutomationFlowEditor', () => {
     expect(
       screen.getByRole('button', { name: 'Switch to Keep' }),
     ).toBeInTheDocument()
-    await fireEvent.click(backToParentBtn)
+    await fireEvent.click(parentCrumb)
     expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
     expect(
-      screen.getByRole('button', { name: 'Back to the automations' }),
-    ).toBeInTheDocument()
+      screen.queryByRole('button', { name: 'Back to the automations' }),
+    ).toBeNull()
     const parallelismSelect = screen.getByRole('combobox', {
       name: 'Parallelism',
     }) as HTMLSelectElement

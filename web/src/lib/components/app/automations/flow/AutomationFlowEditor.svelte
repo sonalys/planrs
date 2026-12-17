@@ -20,7 +20,6 @@
   } from "@/lib/app/plugins/pluginCatalog.svelte";
   import { awarenessMemberKey } from "@/lib/collab/awareness";
   import Chip from "@/lib/components/common/Chip.svelte";
-  import BackButton from "@/lib/components/common/BackButton.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import PresenceAvatars, {
     type PresenceUser,
@@ -104,8 +103,6 @@
     onsave: (draft: RulesDraft) => boolean;
     oncancel: () => void;
 
-    onlist?: () => void;
-
     onchange?: (edited: RulesDraft | null) => void;
 
     restored?: boolean;
@@ -138,7 +135,6 @@
     preview,
     onsave,
     oncancel,
-    onlist,
     onchange,
     restored = false,
     mapPath = [],
@@ -1144,28 +1140,6 @@
     else publishFlowPointer(automationId, point, activeScopeId);
   }
 
-  const parentScopeLabel = $derived.by(() => {
-    if (activeMapStack.length === 0) return null;
-    if (activeMapStack.length > 1) {
-      const parentNode =
-        displayGraph.nodes[activeMapStack[activeMapStack.length - 2] ?? ""];
-      return isLoopContainerNode(parentNode)
-        ? mapScopeBreadcrumbLabel(parentNode, baseValues, displayGraph)
-        : "parent canvas";
-    }
-    return graph.name.trim() || "Flow";
-  });
-
-  function handleBack(): void {
-    if (activeMapStack.length > 0) {
-      closeMapScope();
-      return;
-    }
-    following = null;
-    clearFlowAwareness(automationId);
-    (onlist ?? oncancel)();
-  }
-
   function handleCancel(): void {
     following = null;
     clearFlowAwareness(automationId);
@@ -1416,18 +1390,6 @@
   </h1>
 
     <header class="flow-topbar">
-    <div class="flow-topbar-back-row">
-      <BackButton
-        ariaLabel={parentScopeLabel
-          ? `Back to ${parentScopeLabel}`
-          : "Back to the automations"}
-        title={parentScopeLabel
-          ? `Back to ${parentScopeLabel} (Esc)`
-          : "Back to the automations"}
-        onclick={handleBack}
-      />
-    </div>
-
     <div class="flow-topbar-primary">
       <div class="flow-name-group">
         <label for={`${uid}-name`} class="visually-hidden">Name</label>

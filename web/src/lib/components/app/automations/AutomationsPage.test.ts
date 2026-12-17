@@ -148,8 +148,6 @@ function entries(): PageAutomation[] {
 
 function setup(overrides: Record<string, unknown> = {}) {
   const handlers = {
-    onclose: vi.fn(),
-    onlist: vi.fn(),
     onnew: vi.fn(),
     onedit: vi.fn(),
     ontoggle: vi.fn((_id: string, _enabled: boolean) => true),
@@ -657,7 +655,7 @@ describe('AutomationsPage', () => {
     }
   })
   it('is a page whose heading takes the focus, with a way back', async () => {
-    const { onclose } = setup()
+    setup()
     const heading = screen.getByRole('heading', {
       name: 'Automations',
       level: 1,
@@ -667,10 +665,7 @@ describe('AutomationsPage', () => {
     expect(
       screen.getByRole('region', { name: 'Automations' }),
     ).toBeInTheDocument()
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Back to the page' }),
-    )
-    expect(onclose).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: /Back/ })).toBeNull()
   })
   it('shows automations read-only to a reader', async () => {
     const list = setup({ canEdit: false })
@@ -706,7 +701,7 @@ describe('AutomationsPage', () => {
       enabled: true,
       rules: [{ on: '', if: [], actions: [] }],
     }
-    const { container, onlist } = setup({
+    const { container, oncancel } = setup({
       rules: rulesDraft,
       page: '11111111-1111-4111-8111-111111111111',
       analyzeRules: () => ({ analysis: null, problems: [], listing: '' }),
@@ -726,10 +721,11 @@ describe('AutomationsPage', () => {
     expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue(
       'Visual flow rule',
     )
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Back to the automations' }),
-    )
-    expect(onlist).toHaveBeenCalledOnce()
+    expect(
+      screen.queryByRole('button', { name: 'Back to the automations' }),
+    ).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(oncancel).toHaveBeenCalledOnce()
   })
   it('lists an own-page table rule using table and column display names', () => {
     const pageId = '0190a000-0000-7000-8000-00000000d0c1'
@@ -819,7 +815,7 @@ describe('AutomationsPage', () => {
       enabled: true,
       rules: [{ on: '', if: [], actions: [] }],
     }
-    const { onlist } = setup({
+    const { oncancel } = setup({
       rules: rulesDraft,
       page: '11111111-1111-4111-8111-111111111111',
       analyzeRules: () => ({ analysis: null, problems: [], listing: '' }),
@@ -829,10 +825,8 @@ describe('AutomationsPage', () => {
     })
 
     expect(onchangerules).not.toHaveBeenCalled()
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Back to the automations' }),
-    )
-    expect(onlist).toHaveBeenCalledOnce()
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(oncancel).toHaveBeenCalledOnce()
     expect(onchangerules).not.toHaveBeenCalled()
   })
   it('projects CRDT last-run time, origin, duration, and Failed chip in the list and collapsible run history in the legacy editor', async () => {

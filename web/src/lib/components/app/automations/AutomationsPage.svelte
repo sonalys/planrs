@@ -98,9 +98,6 @@
 
     ondirty?: (dirty: boolean) => void;
     onchange?: (edited: AutomationDraft | null) => void;
-    onclose: () => void;
-
-    onlist: () => void;
     onnew: () => void;
     onedit: (id: string) => void;
 
@@ -138,8 +135,6 @@
     analyze,
     ondirty,
     onchange,
-    onclose,
-    onlist,
     onnew,
     onedit,
     ontoggle,
@@ -356,13 +351,6 @@
   title={headerTitle}
   focusHeading={!flowOpen && (!open || !canEdit)}
   {focusKey}
-  back={flowOpen
-    ? null
-    : {
-        ariaLabel: open ? "Back to the automations" : "Back to the page",
-        title: open ? "Back to the automations" : "Back to the page",
-        action: open ? onlist : onclose,
-      }}
   bodyClass="automations-page-content"
   footer={!open ? listFooter : undefined}
 >
@@ -424,7 +412,6 @@
         onsave={onsaverules}
         onchange={onchangerules}
         restored={restoredRules}
-        {onlist}
         {oncancel}
       />
     {/key}

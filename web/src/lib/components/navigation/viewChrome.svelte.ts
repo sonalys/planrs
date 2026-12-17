@@ -1,12 +1,6 @@
 import { getContext, setContext, untrack, type Snippet } from 'svelte'
 
 export interface ViewBackAction {
-  label?: string
-
-  ariaLabel?: string
-
-  title: string
-
   action: () => void
 
   escape?: boolean

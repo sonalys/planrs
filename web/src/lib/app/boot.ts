@@ -260,11 +260,9 @@ export function registerAppLifecycle(): () => void {
         ? settingsState.appearanceRoute
         : null,
     getSettingsBreadcrumbs: () => getSettingsBreadcrumbs(),
-    openSettings: (tab, plugins, appearance) =>
-      openSettings(tab, plugins, appearance),
-    closeSettings: () => {
-      settingsState.settingsOpen = false
-    },
+    openSettings: (tab, plugins, appearance, pushHistory) =>
+      openSettings(tab, plugins, appearance, pushHistory),
+    closeSettings: () => closeSettings(),
     isTrashOpen: () => trashState.trashOpen,
     openTrash: (pushHistory) => openTrash(pushHistory),
     closeTrash: () => closeTrash(),
@@ -444,6 +442,7 @@ export function startApp() {
   window.addEventListener('online', onlineListener)
   window.addEventListener('offline', offlineListener)
   window.addEventListener('hashchange', hashListener)
+  window.addEventListener('popstate', hashListener)
   window.addEventListener('resize', resizeListener)
   window.addEventListener('storage', storageListener)
   window.addEventListener('pointerdown', pointerDownListener, true)
@@ -690,6 +689,7 @@ export function startApp() {
     window.removeEventListener('online', onlineListener)
     window.removeEventListener('offline', offlineListener)
     window.removeEventListener('hashchange', hashListener)
+    window.removeEventListener('popstate', hashListener)
     window.removeEventListener('resize', resizeListener)
     window.removeEventListener('storage', storageListener)
     window.removeEventListener('pointerdown', pointerDownListener, true)

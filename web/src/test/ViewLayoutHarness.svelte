@@ -22,9 +22,9 @@
     focusKey?: string
     back?: ViewBackAction | null
     nestedBackActive?: boolean
-    nestedBackTitle?: string
     onNestedBack?: () => void
     onTopbarAction?: () => void
+    onBodyAction?: () => void
   }
 
   let {
@@ -37,9 +37,9 @@
     focusKey = 'initial',
     back = null,
     nestedBackActive = false,
-    nestedBackTitle = 'Back to parent',
     onNestedBack = () => {},
     onTopbarAction = () => {},
+    onBodyAction = () => {},
   }: Props = $props()
 
   const viewChrome = createViewChrome()
@@ -106,10 +106,12 @@
       <div data-testid="full-bleed-canvas">Canvas</div>
     {:else}
       <p>Body content</p>
+      <button type="button" class="body-action" onclick={onBodyAction}>
+        Body action
+      </button>
       {#if nestedBackActive}
         <ViewBackChildHarness
           active={nestedBackActive}
-          title={nestedBackTitle}
           onback={onNestedBack}
         />
       {/if}

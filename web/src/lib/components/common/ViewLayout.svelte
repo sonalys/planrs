@@ -6,7 +6,6 @@
     setViewBackHost,
     type ViewBackAction,
   } from "@/lib/components/navigation/viewChrome.svelte";
-  import BackButton from "./BackButton.svelte";
 
   export type ViewLayoutMode = "standard" | "full-bleed" | "centered";
   export type ViewLayoutWidth = "narrow" | "standard" | "wide";
@@ -113,8 +112,7 @@
         subtitle ||
         subtitleContent ||
         leading ||
-        headerActions ||
-        effectiveBack,
+        headerActions,
     ),
   );
 
@@ -214,19 +212,9 @@
               {/if}
             </div>
           </div>
-          {#if headerActions || effectiveBack}
+          {#if headerActions}
             <div class="view-layout-actions">
-              {#if headerActions}
-                {@render headerActions()}
-              {/if}
-              {#if effectiveBack}
-                <BackButton
-                  label={effectiveBack.label}
-                  ariaLabel={effectiveBack.ariaLabel}
-                  title={effectiveBack.title}
-                  onclick={effectiveBack.action}
-                />
-              {/if}
+              {@render headerActions()}
             </div>
           {/if}
         </div>

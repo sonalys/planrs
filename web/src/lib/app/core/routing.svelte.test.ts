@@ -4,6 +4,7 @@ import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import {
   getSettingsBreadcrumbs,
+  openSettings,
   settingsState,
 } from '@/lib/app/workspace/settings.svelte'
 import { trashState } from '@/lib/app/workspace/trash.svelte'
@@ -32,6 +33,7 @@ import {
   profileBackTitle,
   returnToPublicMode,
   routingState,
+  runRouteTransition,
   syncRouteHash,
   syncTabTitle,
 } from './routing.svelte'
@@ -574,13 +576,25 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-  it('emits Settings tab breadcrumbs with self-contained onSelect handlers for all tabs', () => {
+  it('emits Settings tab breadcrumbs with workspace root and self-contained onSelect handlers for all tabs', () => {
+    const workspaceRoot: ResolvedFolder = {
+      id: 'workspace',
+      blockId: 'workspace',
+      name: '🏠 Workspace',
+      depth: 0,
+      filter: { folder: WORKSPACE_FOLDER_KEY },
+      pages: [],
+      children: [],
+    }
+    const openFolderSpy = vi.fn()
     authState.session = {
       user_id: AUTHOR_ID,
       username: 'admin',
       groups: ['admin'],
     }
     const dispose = registerCoreLifecycle({
+      getPageTree: () => [workspaceRoot],
+      openFolder: openFolderSpy,
       isSettingsOpen: () => settingsState.settingsOpen,
       getSettingsTab: () => settingsState.settingsTab,
       getSettingsBreadcrumbs: () => getSettingsBreadcrumbs(),
@@ -605,6 +619,7 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
             label: item.label,
           })),
         ).toEqual([
+          { id: 'folder:workspace', label: '🏠 Workspace' },
           { id: 'settings', label: 'Settings' },
           { id: `settings:${tab}`, label: expectedLabel },
         ])
@@ -613,6 +628,8 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       }
       settingsState.settingsTab = 'offline'
       routingState.breadcrumbItems[0]?.onSelect?.()
+      expect(openFolderSpy).toHaveBeenCalledWith(workspaceRoot)
+      routingState.breadcrumbItems[1]?.onSelect?.()
       expect(settingsState.settingsTab).toBe('account')
     } finally {
       settingsState.settingsOpen = false
@@ -644,9 +661,9 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       openFolder: openFolderSpy,
       isSettingsOpen: () => settingsOpen,
       getSettingsTab: () => 'users',
-      openSettings: (tab, plugins, appearance) => {
+      openSettings: (tab, plugins, appearance, pushHistory) => {
         settingsOpen = true
-        openSettingsSpy(tab, plugins, appearance)
+        openSettingsSpy(tab, plugins, appearance, pushHistory)
       },
       closeSettings: () => {
         settingsOpen = false
@@ -656,10 +673,23 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       openUserProfile(AUTHOR_ID)
       expect(routingState.profileUserId).toBe(AUTHOR_ID)
       expect(profileBackTitle()).toBe('Back to settings')
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: `folder:${folderId}`, label: '🏠 Workspace' },
+        { id: 'profile', label: 'Profile' },
+        { id: `profile:${AUTHOR_ID}`, label: AUTHOR_ID },
+      ])
+      routingState.breadcrumbItems[0]?.onSelect?.()
+      expect(openFolderSpy).toHaveBeenCalledWith(folder)
+      openFolderSpy.mockClear()
 
       await closeUserProfile()
       expect(routingState.profileUserId).toBeNull()
-      expect(openSettingsSpy).toHaveBeenCalledWith('users', null, null)
+      expect(openSettingsSpy).toHaveBeenCalledWith('users', null, null, false)
       settingsOpen = false
       routingState.profileReturnHash = null
       routingState.profileUserId = AUTHOR_ID
@@ -884,6 +914,73 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       documentsState.documents = []
       documentsState.documentDeletedAt = {}
       dispose()
+    }
+  })
+
+  it('does not push history when applying a Settings route via hash or popstate navigation', async () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    const pushStateSpy = vi.spyOn(window.history, 'pushState')
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState')
+    const dispose = registerCoreLifecycle({
+      isSettingsOpen: () => settingsState.settingsOpen,
+      getSettingsTab: () => settingsState.settingsTab,
+      openSettings: (tab, plugins, appearance, pushHistory) => {
+        openSettings(tab, plugins, appearance, pushHistory)
+      },
+      closeSettings: () => {
+        settingsState.settingsOpen = false
+      },
+    })
+    try {
+      window.history.replaceState(null, '', '#/settings')
+      routingState.lastAppliedHash = '#/'
+      pushStateSpy.mockClear()
+      replaceStateSpy.mockClear()
+
+      await handleHashChange()
+
+      expect(settingsState.settingsOpen).toBe(true)
+      expect(settingsState.settingsTab).toBe('account')
+      expect(location.hash).toBe('#/settings/account')
+      expect(pushStateSpy).not.toHaveBeenCalled()
+      expect(replaceStateSpy).toHaveBeenCalledWith(
+        null,
+        '',
+        '#/settings/account',
+      )
+    } finally {
+      pushStateSpy.mockRestore()
+      replaceStateSpy.mockRestore()
+      settingsState.settingsOpen = false
+      settingsState.settingsTab = 'account'
+      dispose()
+    }
+  })
+
+  it('suppresses syncRouteHash while runRouteTransition is in flight', async () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState')
+    try {
+      window.history.replaceState(null, '', '/')
+      replaceStateSpy.mockClear()
+      await runRouteTransition(async () => {
+        syncRouteHash()
+        expect(replaceStateSpy).not.toHaveBeenCalled()
+      })
+      syncRouteHash()
+      expect(replaceStateSpy).toHaveBeenCalledWith(null, '', '#/')
+    } finally {
+      replaceStateSpy.mockRestore()
     }
   })
 })

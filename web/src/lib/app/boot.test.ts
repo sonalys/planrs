@@ -12,6 +12,8 @@ import {
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
+import { settingsState } from '@/lib/app/workspace/settings.svelte'
 import {
   confirmAccountAfterReconnect,
   replayAllowed,
@@ -235,5 +237,39 @@ describe('startApp parallel boot waterfall', () => {
 
     for (const listener of statusListeners) listener('open', '')
     expect(confirmAccountAfterReconnect).toHaveBeenCalledOnce()
+  })
+
+  it('syncs routes on popstate and detaches the listener on teardown', async () => {
+    vi.mocked(initWasm).mockResolvedValue(undefined)
+    vi.spyOn(api, 'authMethods').mockResolvedValue({
+      password: true,
+      oidc: null,
+    })
+    vi.spyOn(api, 'setupStatus').mockResolvedValue({ required: false })
+    vi.mocked(graphqlMe).mockResolvedValue(ada)
+
+    stop = startApp()
+    await vi.waitFor(() => {
+      expect(authState.booting).toBe(false)
+      expect(authState.session?.user_id).toBe(ada.user_id)
+    })
+
+    routingState.initialRouteDone = true
+    routingState.lastAppliedHash = '#/'
+    settingsState.settingsOpen = false
+    window.history.replaceState(null, '', '#/settings/account')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+
+    await vi.waitFor(() => {
+      expect(settingsState.settingsOpen).toBe(true)
+    })
+
+    stop()
+    stop = null
+    window.history.replaceState(null, '', '#/')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await Promise.resolve()
+    expect(settingsState.settingsOpen).toBe(true)
+    settingsState.settingsOpen = false
   })
 })

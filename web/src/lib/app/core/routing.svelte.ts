@@ -67,7 +67,18 @@ class RoutingState {
       documents?: Array<{ id: DocumentId; label: string }>
       onSelect?: () => void
     }> = []
+    const pushRootFolder = () => {
+      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
+      if (!rootFolder) return
+      items.push({
+        id: `folder:${rootFolder.id}`,
+        label: rootFolder.name,
+        documents: coreLifecycle.getFolderDocuments(rootFolder),
+        onSelect: () => coreLifecycle.openFolder(rootFolder),
+      })
+    }
     if (coreLifecycle.isSettingsOpen()) {
+      pushRootFolder()
       items.push({
         id: 'settings',
         label: 'Settings',
@@ -80,15 +91,7 @@ class RoutingState {
       return items
     }
     if (coreLifecycle.isTrashOpen()) {
-      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
-      if (rootFolder) {
-        items.push({
-          id: `folder:${rootFolder.id}`,
-          label: rootFolder.name,
-          documents: coreLifecycle.getFolderDocuments(rootFolder),
-          onSelect: () => coreLifecycle.openFolder(rootFolder),
-        })
-      }
+      pushRootFolder()
       items.push({
         id: 'trash',
         label: 'Trash',
@@ -97,15 +100,7 @@ class RoutingState {
       return items
     }
     if (coreLifecycle.isNotificationsOpen()) {
-      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
-      if (rootFolder) {
-        items.push({
-          id: `folder:${rootFolder.id}`,
-          label: rootFolder.name,
-          documents: coreLifecycle.getFolderDocuments(rootFolder),
-          onSelect: () => coreLifecycle.openFolder(rootFolder),
-        })
-      }
+      pushRootFolder()
       items.push({
         id: 'notifications',
         label: 'Notifications',
@@ -114,6 +109,7 @@ class RoutingState {
       return items
     }
     if (this.profileUserId) {
+      pushRootFolder()
       items.push(
         {
           id: 'profile',
@@ -134,15 +130,7 @@ class RoutingState {
     }
     const pageId = documentsState.selectedDocument?.id ?? null
     if (pageId && documentsState.selectedDeletedAt) {
-      const rootFolder = coreLifecycle.getPageTree()[0] ?? null
-      if (rootFolder) {
-        items.push({
-          id: `folder:${rootFolder.id}`,
-          label: rootFolder.name,
-          documents: coreLifecycle.getFolderDocuments(rootFolder),
-          onSelect: () => coreLifecycle.openFolder(rootFolder),
-        })
-      }
+      pushRootFolder()
       items.push({
         id: 'trash',
         label: 'Trash',
@@ -191,6 +179,18 @@ class RoutingState {
 export const routingState = new RoutingState()
 
 let routeApplying = $state(false)
+
+export async function runRouteTransition<T>(
+  work: () => Promise<T>,
+): Promise<T> {
+  const previous = routeApplying
+  routeApplying = true
+  try {
+    return await work()
+  } finally {
+    routeApplying = previous
+  }
+}
 
 function closeOpenPage(): void {
   coreLifecycle.closeSelectedPage()
@@ -408,6 +408,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
       route.settingsTab,
       route.plugins ?? null,
       route.appearance ?? null,
+      false,
     )
     return true
   }
@@ -670,16 +671,12 @@ export async function handleHashChange(): Promise<void> {
   }
   routeApplying = true
   try {
-    const applied = await applyRoute(route)
+    await applyRoute(route)
     if (!authState.session && !authState.publicMode) {
       routingState.lastAppliedHash = location.hash
       return
     }
-    const nextHash = coreLifecycle.isSettingsOpen()
-      ? applied
-        ? location.hash
-        : currentRouteHash()
-      : currentRouteHash()
+    const nextHash = currentRouteHash()
     if (nextHash !== location.hash) {
       window.history.replaceState(null, '', nextHash)
     }

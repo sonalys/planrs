@@ -55,6 +55,7 @@ import {
   applyRoute,
   currentRouteHash,
   routingState,
+  runRouteTransition,
   selectPage,
 } from '@/lib/app/core/routing.svelte'
 import {
@@ -508,49 +509,54 @@ export async function resolvePageTree(refetch = false): Promise<void> {
     workspaceIndexState.pageFolderMap = folderMap
     workspaceIndexState.resolvedPageIds = resolved
     if (token !== treeResolveToken) return
+    const commitRouteHash = () => {
+      const hash = currentRouteHash()
+      if (location.hash !== hash) {
+        window.history.replaceState(null, '', hash)
+      }
+      routingState.lastAppliedHash = hash
+      if (!settingsState.settingsOpen) cacheRoute(hash)
+    }
+    const applyFallback = async () => {
+      const keptFolder = prevBlockId
+        ? findNodeByBlockId(folders, prevBlockId)
+        : findFolderById(folders, routingState.selectedFolderId)
+      if (keptFolder) {
+        routingState.selectedFolderId = keptFolder.id
+      } else if (!routingState.profileUserId) {
+        routingState.selectedFolderId =
+          firstFolderWithFilter(folders)?.id ?? null
+        if (prevBlockId && !routingState.selectedId) {
+          commitRouteHash()
+        }
+      }
+      if (
+        !routingState.selectedId &&
+        !routingState.profileUserId &&
+        !keptFolder &&
+        !prevBlockId
+      ) {
+        const first = firstPageInTree(folders)
+        if (first) {
+          routingState.selectedFolderId =
+            folderMap[first.id] ?? routingState.selectedFolderId
+          await selectPage(first.id)
+        }
+      }
+    }
     if (!routingState.initialRouteDone) {
       routingState.initialRouteDone = true
       const route = routingState.pendingRoute
       routingState.pendingRoute = null
-      if (await applyRoute(route)) {
-        const hash = currentRouteHash()
-        if (location.hash !== hash) {
-          window.history.replaceState(null, '', hash)
+      await runRouteTransition(async () => {
+        if (!(await applyRoute(route))) {
+          await applyFallback()
         }
-        routingState.lastAppliedHash = hash
-        if (!settingsState.settingsOpen) cacheRoute(hash)
-        return
-      }
+        commitRouteHash()
+      })
+      return
     }
-    const keptFolder = prevBlockId
-      ? findNodeByBlockId(folders, prevBlockId)
-      : findFolderById(folders, routingState.selectedFolderId)
-    if (keptFolder) {
-      routingState.selectedFolderId = keptFolder.id
-    } else if (!routingState.profileUserId) {
-      routingState.selectedFolderId = firstFolderWithFilter(folders)?.id ?? null
-      if (prevBlockId && !routingState.selectedId) {
-        const hash = currentRouteHash()
-        if (location.hash !== hash) {
-          window.history.replaceState(null, '', hash)
-        }
-        routingState.lastAppliedHash = hash
-        if (!settingsState.settingsOpen) cacheRoute(hash)
-      }
-    }
-    if (
-      !routingState.selectedId &&
-      !routingState.profileUserId &&
-      !keptFolder &&
-      !prevBlockId
-    ) {
-      const first = firstPageInTree(folders)
-      if (first) {
-        routingState.selectedFolderId =
-          folderMap[first.id] ?? routingState.selectedFolderId
-        await selectPage(first.id)
-      }
-    }
+    await applyFallback()
   } catch (error) {
     if (token === treeResolveToken)
       workspaceIndexState.treeError = errorText(error)

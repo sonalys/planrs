@@ -190,21 +190,10 @@
     }
   });
 
-  function returnBackLabel(): string {
-    if (returnAfterInstall?.tab === "installed" && returnAfterInstall.id) {
-      const targetId = returnAfterInstall.id;
-      const match = pluginsState.installations.find(
-        (entry) => entry.id === targetId,
-      );
-      return match ? `Back to ${match.name}` : "Back to plugin";
-    }
-    return "Back to store";
-  }
   $effect(() => {
     if (!backHost || pluginsState.off) return;
     if (installRoute) {
       return backHost.register(detailBackId, {
-        title: returnBackLabel(),
         action: () => {
           if (installView) void installView.requestClose();
           else leaveInstallView();
@@ -214,7 +203,6 @@
     if (updatingInstallation && selectedInstallation) {
       const inst = selectedInstallation;
       return backHost.register(detailBackId, {
-        title: `Back to ${inst.name}`,
         action: () => {
           if (installView) void installView.requestClose();
           else navigatePlugins({ tab: "installed", id: inst.id });
@@ -223,7 +211,6 @@
     }
     if (selectedId) {
       return backHost.register(detailBackId, {
-        title: "Back to plugins",
         action: () => navigatePlugins({ tab: "installed" }),
       });
     }
@@ -795,10 +782,6 @@
           target={installTarget}
           {online}
           secretKey={pluginsState.secretKey}
-          showBackButton={!backHost}
-          backLabel={installTarget.kind === "update"
-            ? `Back to ${installTarget.installation.name}`
-            : returnBackLabel()}
           onSelectVersion={installTarget.kind === "install"
             ? (nextVersion) =>
                 navigatePlugins(
@@ -833,8 +816,6 @@
         secretKey={pluginsState.secretKey}
         settingsOpen={detailSettingsOpen}
         storeEntry={selectedStoreEntry}
-        showBackButton={!backHost}
-        onBack={() => navigatePlugins({ tab: "installed" })}
         onRename={(nextName) =>
           renameInstallation(selectedInstallation.id, nextName)}
         onToggle={(input) => void toggle(selectedInstallation, input)}

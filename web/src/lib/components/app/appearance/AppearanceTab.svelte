@@ -208,10 +208,6 @@
     if (!backHost) return;
     if (installTarget) {
       return backHost.register(detailBackId, {
-        title:
-          installTarget.kind === "install"
-            ? "Back to Theme Store"
-            : "Back to theme details",
         action: () =>
           navigate(
             installTarget.kind === "install"
@@ -222,7 +218,6 @@
     }
     if (isAdmin && selectedInstallation) {
       return backHost.register(detailBackId, {
-        title: "Back to Themes",
         action: () => navigate({ tab: "themes" }),
       });
     }
