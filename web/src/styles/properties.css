@@ -341,13 +341,9 @@
   outline-offset: -2px;
 }
 
-.reference-value-picker .reference-picker:focus:not(:focus-visible) {
-  outline: none;
-}
-
+.reference-value-picker .reference-picker:focus,
 .reference-value-picker .reference-picker:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .reference-value-picker .reference-picker-list {

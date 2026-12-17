@@ -14,6 +14,7 @@ import {
   readCachedState,
   readOfflineNotifications,
   readQueuedNotificationReads,
+  removeQueuedNotificationRead,
   snapshotFromState,
 } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
@@ -66,6 +67,7 @@ import {
   openPageFocus,
   routingState,
 } from '@/lib/app/core/routing.svelte'
+import { deviceDataOnHold } from '@/lib/app/core/session.svelte'
 import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
   closeSelectedPage,
@@ -730,14 +732,21 @@ export async function markNotificationRead(
     let synced = false
     try {
       const updated = await workspace.markMyNotificationRead(notification.id)
+      const queuedLocally = readQueuedNotificationReads().includes(
+        notification.id,
+      )
       if (updated) {
         applySyncedNotification(updated)
-        synced = true
+        if (!queuedLocally) {
+          synced = true
+        }
       }
     } catch {
     }
-    if (!synced && !readQueuedNotificationReads().includes(notification.id)) {
-      const pushed = connectionState.networkOnline
+    if (!synced) {
+      const canUseRestFallback =
+        connectionState.networkOnline && !deviceDataOnHold()
+      const pushed = canUseRestFallback
         ? await markPushNotificationReadOnServer(
             notification.id,
             notification.dedup_key ?? null,
@@ -745,6 +754,7 @@ export async function markNotificationRead(
           )
         : false
       if (pushed) {
+        removeQueuedNotificationRead(notification.id)
         markLocalServerNotificationRead(notification.id)
       } else {
         queueNotificationRead(notification.id)
@@ -1754,6 +1764,7 @@ export function startOfflineNotificationScanner(): void {
   if (!scannerListenersAttached) {
     scannerListenersAttached = true
     document.addEventListener('visibilitychange', handleVisibilityOrOnlineWakeup)
+    window.addEventListener('focus', handleVisibilityOrOnlineWakeup)
     window.addEventListener('online', handleVisibilityOrOnlineWakeup)
     window.addEventListener('offline', handleOfflineWakeup)
   }
@@ -1774,6 +1785,7 @@ export function stopOfflineNotificationScanner(): void {
       'visibilitychange',
       handleVisibilityOrOnlineWakeup,
     )
+    window.removeEventListener('focus', handleVisibilityOrOnlineWakeup)
     window.removeEventListener('online', handleVisibilityOrOnlineWakeup)
     window.removeEventListener('offline', handleOfflineWakeup)
   }

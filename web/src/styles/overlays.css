@@ -110,19 +110,20 @@ dialog:modal {
   overscroll-behavior: contain;
 }
 
+dialog:modal:focus,
+dialog:modal:focus-visible {
+  outline: none;
+}
+
 dialog:modal::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
   background: var(--scrim);
 }
 
-.popup-form:focus {
-  outline: none;
-}
-
+.popup-form:focus,
 .popup-form:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .access-dialog {

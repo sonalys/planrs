@@ -1575,14 +1575,9 @@
     margin: 0;
   }
 
-  .plugins-toolbar-copy h3:focus {
-    outline: none;
-  }
-
+  .plugins-toolbar-copy h3:focus,
   .plugins-toolbar-copy h3:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-    border-radius: 4px;
+    outline: none;
   }
 
   .plugins-toolbar-copy p {

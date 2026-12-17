@@ -138,7 +138,7 @@
   $effect(() => {
     void focusKey;
     if (layout === "standard" && focusHeading && headingEl) {
-      headingEl.focus();
+      headingEl.focus({ preventScroll: true });
     }
   });
 </script>
@@ -363,15 +363,9 @@
     line-height: 1.2;
   }
 
-  .view-layout-title:focus:not(:focus-visible) {
-    outline: none;
-  }
-
+  .view-layout-title:focus,
   .view-layout-title:focus-visible {
-    outline: var(--focus-ring-width, 2px) solid
-      var(--focus-ring-color, var(--accent));
-    outline-offset: 2px;
-    border-radius: var(--radius-sm);
+    outline: none;
   }
 
   .view-layout-subtitle-text {

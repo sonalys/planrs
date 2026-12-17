@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   cacheNotificationCursor,
   cacheServerNotifications,
+  queueNotificationRead,
   readOfflineNotifications,
   readQueuedNotificationReads,
 } from '@/lib/api/offline'
@@ -859,5 +860,49 @@ describe('notifications store', () => {
       }
       await clearPushMetaDb()
     }
+  })
+
+  it('falls back to /api/push/read when GraphQL markMyNotificationRead only queues locally while online', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = true
+    const fallbackId = '0190a000-0000-7000-8000-000000000801'
+    handleLiveNotificationEvent({
+      notification: {
+        id: fallbackId,
+        kind: 'mention',
+        title: 'Local queue fallback test',
+        body: 'Should propagate via REST',
+        document_id: DOC_ID,
+        action: { kind: 'redirect', document_id: DOC_ID },
+        dedup_key: 'mention:local-queue-fallback',
+        created_at: '2026-12-16T12:00:00.000Z',
+      },
+    })
+    vi.spyOn(workspace, 'markMyNotificationRead').mockImplementationOnce(
+      async (id) => {
+        queueNotificationRead(id)
+        const item = notificationsState.serverItems.find(
+          (entry) => entry.id === id,
+        )
+        return item ? { ...item, read_at: '2026-12-16T12:01:00.000Z' } : null
+      },
+    )
+    const pushReadSpy = vi
+      .spyOn(pushNotifications, 'markPushNotificationReadOnServer')
+      .mockResolvedValueOnce(true)
+
+    await markNotificationRead(notificationsState.serverItems[0])
+    expect(pushReadSpy).toHaveBeenCalledWith(
+      fallbackId,
+      'mention:local-queue-fallback',
+      expect.objectContaining({
+        kind: 'mention',
+        title: 'Local queue fallback test',
+        documentId: DOC_ID,
+      }),
+    )
+    expect(readQueuedNotificationReads()).toEqual([])
+    expect(notificationsState.cursorSyncPending).toBe(false)
+    await clearPushMetaDb()
   })
 })
