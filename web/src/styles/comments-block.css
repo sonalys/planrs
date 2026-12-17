@@ -6,6 +6,7 @@
   gap: 0;
   min-inline-size: 0;
   padding: 0;
+  overflow: clip;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -22,13 +23,10 @@
 .comments-card:focus::before {
   content: "";
   position: absolute;
-  inset-block: 0;
-  inset-inline-start: 0;
+  inset: 0;
   z-index: 1;
-  inline-size: 3px;
-  border-start-start-radius: calc(var(--radius-lg) - 1px);
-  border-end-start-radius: calc(var(--radius-lg) - 1px);
-  background: var(--accent);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: max(0px, calc(var(--radius-lg) - 1px));
   pointer-events: none;
 }
 
@@ -749,7 +747,10 @@
 
 @media (forced-colors: active) {
   .comments-card.is-focused::before,
-  .comments-card:focus::before,
+  .comments-card:focus::before {
+    border-inline-start-color: Highlight;
+  }
+
   .comments-reply-item.is-focused::before,
   .comments-reply-item:focus::before,
   .comments-reply-item:focus-within::before {

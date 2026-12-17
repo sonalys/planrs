@@ -798,4 +798,117 @@ describe('CommentsBlock browser UX and #references', () => {
       document.body.style.paddingTop = prevPaddingTop
     }
   })
+
+  it('clips and curves the focused left accent border cleanly along large rounded card corners', async () => {
+    const prevBg = document.body.style.background
+    const prevPad = document.body.style.padding
+    document.body.style.background = 'rgb(20, 24, 32)'
+    document.body.style.padding = '24px'
+
+    const host = document.createElement('div')
+    host.style.setProperty('--radius-lg', '16px')
+    host.style.setProperty('--accent', 'rgb(0, 230, 118)')
+    host.style.setProperty('--border', 'rgb(52, 60, 74)')
+    host.style.setProperty('--surface', 'rgb(28, 33, 44)')
+    host.style.setProperty('--sidebar', 'rgb(24, 28, 38)')
+    host.style.setProperty('--page', 'rgb(20, 24, 32)')
+    host.style.setProperty('--text', 'rgb(235, 240, 248)')
+    host.style.width = '520px'
+    document.body.appendChild(host)
+
+    const view = render(CommentsBlock, {
+      target: host,
+      props: {
+        commentsConfig: {},
+        comments: [makeComment()],
+        users: USERS,
+        sectionFocused: true,
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        currentUser: { id: ALICE_ID, username: 'alice' },
+        onAddComment: vi.fn(),
+      },
+    })
+
+    try {
+      const card = view.container.querySelector<HTMLElement>('.comments-card')
+      if (!card) throw new Error('comments card missing')
+      const rect = card.getBoundingClientRect()
+      const pad = 4
+      const clipX = Math.max(0, Math.floor(rect.left) - pad)
+      const clipY = Math.max(0, Math.floor(rect.top) - pad)
+      const clipWidth = Math.ceil(rect.width) + pad * 2
+      const clipHeight = Math.ceil(rect.height) + pad * 2
+
+      const session = cdp() as unknown as {
+        send: (
+          method: string,
+          params: object,
+        ) => Promise<{ data: string }>
+      }
+      const { data } = await session.send('Page.captureScreenshot', {
+        format: 'png',
+        clip: {
+          x: clipX,
+          y: clipY,
+          width: clipWidth,
+          height: clipHeight,
+          scale: 1,
+        },
+      })
+      const img = new Image()
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve()
+        img.onerror = () => reject(new Error('screenshot decode failed'))
+        img.src = `data:image/png;base64,${data}`
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = img.width
+      canvas.height = img.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('2d context missing')
+      ctx.drawImage(img, 0, 0)
+
+      const pixelAt = (pageX: number, pageY: number) => {
+        const px = Math.round(pageX - clipX)
+        const py = Math.round(pageY - clipY)
+        const [r, g, b] = ctx.getImageData(px, py, 1, 1).data
+        return { r, g, b }
+      }
+      const isAccentGreen = (p: { r: number; g: number; b: number }) =>
+        p.g > 150 && p.g - p.r > 80
+
+      const topOutside = pixelAt(rect.left + 2, rect.top + 2)
+      const bottomOutside = pixelAt(rect.left + 2, rect.bottom - 2)
+      const midLeft = pixelAt(rect.left + 2, rect.top + rect.height / 2)
+      const topCurve = pixelAt(rect.left + 6, rect.top + 6)
+      const bottomCurve = pixelAt(rect.left + 6, rect.bottom - 6)
+
+      expect(
+        isAccentGreen(topOutside),
+        `top-left outside corner leaked green: ${JSON.stringify(topOutside)}`,
+      ).toBe(false)
+      expect(
+        isAccentGreen(bottomOutside),
+        `bottom-left outside corner leaked green: ${JSON.stringify(bottomOutside)}`,
+      ).toBe(false)
+      expect(
+        isAccentGreen(midLeft),
+        `left focus accent missing on straight edge: ${JSON.stringify(midLeft)}`,
+      ).toBe(true)
+      expect(
+        isAccentGreen(topCurve),
+        `left focus accent missing along top-left curve: ${JSON.stringify(topCurve)}`,
+      ).toBe(true)
+      expect(
+        isAccentGreen(bottomCurve),
+        `left focus accent missing along bottom-left curve: ${JSON.stringify(bottomCurve)}`,
+      ).toBe(true)
+    } finally {
+      view.unmount()
+      host.remove()
+      document.body.style.background = prevBg
+      document.body.style.padding = prevPad
+    }
+  })
 })
