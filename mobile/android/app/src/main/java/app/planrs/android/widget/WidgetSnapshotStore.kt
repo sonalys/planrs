@@ -7,6 +7,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+enum class PendingTaskOpKind {
+    COMPLETE,
+    UNDO;
+
+    companion object {
+        fun parse(raw: String?): PendingTaskOpKind {
+            return if (raw.equals("UNDO", ignoreCase = true)) UNDO else COMPLETE
+        }
+    }
+}
+
+data class PendingTaskOp(
+    val kind: PendingTaskOpKind,
+    val docId: String,
+    val taskId: String,
+    val title: String,
+    val occurrenceKey: String,
+    val dedupKey: String,
+    val completionId: String = "",
+    val completedCount: Long = 0L,
+    val createdAtMs: Long = 0L
+)
+
 data class WidgetDueTask(
     val docId: String,
     val taskId: String,
@@ -15,7 +38,13 @@ data class WidgetDueTask(
     val url: String,
     val occurrenceKey: String = "",
     val dedupKey: String = "",
-    val isCompleting: Boolean = false
+    val documentTitle: String = "",
+    val status: String = "",
+    val completedCount: Long = 0L,
+    val lastCompletionId: String = "",
+    val isCompleting: Boolean = false,
+    val completingAtMs: Long = 0L,
+    val pendingAction: PendingTaskOpKind? = null
 )
 
 data class WidgetPinnedPage(
@@ -38,18 +67,64 @@ data class WidgetSnapshot(
     val unreadCount: Int,
     val dueTasks: List<WidgetDueTask>,
     val pinnedPages: List<WidgetPinnedPage>,
-    val recentNotifications: List<WidgetNotification>
+    val recentNotifications: List<WidgetNotification>,
+    val statusMessage: String = "",
+    val statusMessageAtMs: Long = 0L
 )
 
 object WidgetSnapshotStore {
     private const val SNAPSHOT_FILENAME = "widget_snapshot.json"
+    private const val PENDING_OPS_FILENAME = "widget_pending_ops.json"
     private const val MAX_JSON_BYTES = 64 * 1024
-    private const val MAX_ITEMS = 12
+    private const val MAX_ITEMS = 24
+    private const val MAX_PENDING_OPS = 64
+    const val STALE_COMPLETING_MS = 15_000L
+    const val STATUS_BANNER_TTL_MS = 60_000L
+
+    private val storeLock = Any()
 
     fun snapshotFile(context: Context): File = File(context.filesDir, SNAPSHOT_FILENAME)
 
+    fun pendingOpsFile(context: Context): File = File(context.filesDir, PENDING_OPS_FILENAME)
+
+    fun isTaskChecked(task: WidgetDueTask, nowMs: Long): Boolean {
+        return when (task.pendingAction) {
+            PendingTaskOpKind.COMPLETE -> true
+            PendingTaskOpKind.UNDO -> false
+            null -> {
+                val busy = task.isCompleting &&
+                    (task.completingAtMs <= 0L || nowMs - task.completingAtMs < STALE_COMPLETING_MS)
+                val serverDone = task.status == "done" && (task.dueAtMs <= 0L || nowMs < task.dueAtMs)
+                if (busy) !serverDone else serverDone
+            }
+        }
+    }
+
+    fun isTaskDueNow(task: WidgetDueTask, nowMs: Long): Boolean {
+        if (isTaskChecked(task, nowMs)) return false
+        return task.dueAtMs in 1..nowMs || task.status == "due" || task.status == "overdue"
+    }
+
+    fun sortTasksForWidget(tasks: List<WidgetDueTask>, nowMs: Long): List<WidgetDueTask> {
+        return tasks.sortedWith(
+            compareBy<WidgetDueTask>(
+                { task ->
+                    when {
+                        isTaskChecked(task, nowMs) -> 2
+                        isTaskDueNow(task, nowMs) -> 0
+                        else -> 1
+                    }
+                },
+                { it.dueAtMs },
+                { it.title.lowercase() }
+            )
+        )
+    }
+
     fun saveRawJson(context: Context, rawJson: String) {
-        saveRawJsonToFile(snapshotFile(context), rawJson)
+        synchronized(storeLock) {
+            saveRawJsonToFile(snapshotFile(context), rawJson)
+        }
     }
 
     fun saveRawJsonToFile(target: File, rawJson: String) {
@@ -64,7 +139,9 @@ object WidgetSnapshotStore {
         }
     }
 
-    fun read(context: Context): WidgetSnapshot? = readFromFile(snapshotFile(context))
+    fun read(context: Context): WidgetSnapshot? = synchronized(storeLock) {
+        readFromFile(snapshotFile(context))
+    }
 
     fun readFromFile(file: File): WidgetSnapshot? {
         if (!file.isFile || file.length() <= 0L || file.length() > MAX_JSON_BYTES) return null
@@ -81,6 +158,8 @@ object WidgetSnapshotStore {
             val serverOrigin = obj.optString("serverOrigin", "")
             val updatedAtMs = obj.optLong("updatedAtMs", 0L)
             val unreadCount = obj.optInt("unreadCount", 0).coerceAtLeast(0)
+            val statusMessage = obj.optString("statusMessage", "").trim()
+            val statusMessageAtMs = obj.optLong("statusMessageAtMs", 0L)
 
             val dueArr = obj.optJSONArray("dueTasks") ?: JSONArray()
             val dueTasks = mutableListOf<WidgetDueTask>()
@@ -88,6 +167,7 @@ object WidgetSnapshotStore {
                 val item = dueArr.optJSONObject(i) ?: continue
                 val title = item.optString("title", "").trim()
                 if (title.isEmpty()) continue
+                val pendingRaw = item.optString("pendingAction", "").takeIf { it.isNotBlank() && it != "null" }
                 dueTasks.add(
                     WidgetDueTask(
                         docId = item.optString("docId", ""),
@@ -97,7 +177,13 @@ object WidgetSnapshotStore {
                         url = item.optString("url", "/#/notifications"),
                         occurrenceKey = item.optString("occurrenceKey", ""),
                         dedupKey = item.optString("dedupKey", ""),
-                        isCompleting = item.optBoolean("isCompleting", false)
+                        documentTitle = item.optString("documentTitle", ""),
+                        status = item.optString("status", ""),
+                        completedCount = item.optLong("completedCount", 0L),
+                        lastCompletionId = item.optString("lastCompletionId", ""),
+                        isCompleting = item.optBoolean("isCompleting", false),
+                        completingAtMs = item.optLong("completingAtMs", 0L),
+                        pendingAction = pendingRaw?.let { PendingTaskOpKind.parse(it) }
                     )
                 )
             }
@@ -142,7 +228,9 @@ object WidgetSnapshotStore {
                 unreadCount = unreadCount,
                 dueTasks = dueTasks,
                 pinnedPages = pinnedPages,
-                recentNotifications = recentNotifications
+                recentNotifications = recentNotifications,
+                statusMessage = statusMessage,
+                statusMessageAtMs = statusMessageAtMs
             )
         } catch (_: Exception) {
             null
@@ -165,8 +253,26 @@ object WidgetSnapshotStore {
                     if (task.dedupKey.isNotEmpty()) {
                         put("dedupKey", task.dedupKey)
                     }
+                    if (task.documentTitle.isNotEmpty()) {
+                        put("documentTitle", task.documentTitle)
+                    }
+                    if (task.status.isNotEmpty()) {
+                        put("status", task.status)
+                    }
+                    if (task.completedCount > 0L) {
+                        put("completedCount", task.completedCount)
+                    }
+                    if (task.lastCompletionId.isNotEmpty()) {
+                        put("lastCompletionId", task.lastCompletionId)
+                    }
                     if (task.isCompleting) {
                         put("isCompleting", true)
+                    }
+                    if (task.completingAtMs > 0L) {
+                        put("completingAtMs", task.completingAtMs)
+                    }
+                    if (task.pendingAction != null) {
+                        put("pendingAction", task.pendingAction.name)
                     }
                 }
             )
@@ -200,23 +306,215 @@ object WidgetSnapshotStore {
             put("dueTasks", dueTasks)
             put("pinnedPages", pinnedPages)
             put("recentNotifications", recentNotifications)
+            if (snapshot.statusMessage.isNotEmpty()) {
+                put("statusMessage", snapshot.statusMessage)
+                put("statusMessageAtMs", snapshot.statusMessageAtMs)
+            }
         }.toString()
+    }
+
+    fun readPendingOps(context: Context): List<PendingTaskOp> = synchronized(storeLock) {
+        readPendingOpsFromFile(pendingOpsFile(context))
+    }
+
+    fun readPendingOpsFromFile(file: File): List<PendingTaskOp> {
+        if (!file.isFile || file.length() <= 0L || file.length() > MAX_JSON_BYTES) return emptyList()
+        return try {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val out = mutableListOf<PendingTaskOp>()
+            for (i in 0 until minOf(arr.length(), MAX_PENDING_OPS)) {
+                val item = arr.optJSONObject(i) ?: continue
+                val docId = item.optString("docId", "").trim()
+                val taskId = item.optString("taskId", "").trim()
+                if (docId.isEmpty() || taskId.isEmpty()) continue
+                out.add(
+                    PendingTaskOp(
+                        kind = PendingTaskOpKind.parse(item.optString("kind", "COMPLETE")),
+                        docId = docId,
+                        taskId = taskId,
+                        title = item.optString("title", ""),
+                        occurrenceKey = item.optString("occurrenceKey", ""),
+                        dedupKey = item.optString("dedupKey", ""),
+                        completionId = item.optString("completionId", ""),
+                        completedCount = item.optLong("completedCount", 0L),
+                        createdAtMs = item.optLong("createdAtMs", 0L)
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun savePendingOpsToFile(file: File, ops: List<PendingTaskOp>) {
+        if (ops.isEmpty()) {
+            file.delete()
+            return
+        }
+        val arr = JSONArray()
+        for (op in ops.take(MAX_PENDING_OPS)) {
+            arr.put(
+                JSONObject().apply {
+                    put("kind", op.kind.name)
+                    put("docId", op.docId)
+                    put("taskId", op.taskId)
+                    put("title", op.title)
+                    put("occurrenceKey", op.occurrenceKey)
+                    put("dedupKey", op.dedupKey)
+                    if (op.completionId.isNotEmpty()) {
+                        put("completionId", op.completionId)
+                    }
+                    if (op.completedCount > 0L) {
+                        put("completedCount", op.completedCount)
+                    }
+                    put("createdAtMs", op.createdAtMs)
+                }
+            )
+        }
+        saveRawJsonToFile(file, arr.toString())
+    }
+
+    fun removePendingOp(context: Context, docId: String, taskId: String) {
+        synchronized(storeLock) {
+            val file = pendingOpsFile(context)
+            val remaining = readPendingOpsFromFile(file)
+                .filterNot { it.docId == docId && it.taskId == taskId }
+            savePendingOpsToFile(file, remaining)
+        }
+    }
+
+    fun cancelLocalPendingOp(
+        context: Context,
+        docId: String,
+        taskId: String,
+        expectedKind: PendingTaskOpKind,
+        statusMessage: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        synchronized(storeLock) {
+            val pendingFile = pendingOpsFile(context)
+            val existingOps = readPendingOpsFromFile(pendingFile)
+            val hadMatching = existingOps.any {
+                it.docId == docId && it.taskId == taskId && it.kind == expectedKind
+            }
+            if (!hadMatching) return false
+            val remaining = existingOps.filterNot { it.docId == docId && it.taskId == taskId }
+            savePendingOpsToFile(pendingFile, remaining)
+
+            val snapshot = readFromFile(snapshotFile(context))
+            if (snapshot != null) {
+                val updatedTasks = snapshot.dueTasks.map { task ->
+                    if (task.docId == docId && task.taskId == taskId) {
+                        task.copy(
+                            isCompleting = false,
+                            completingAtMs = 0L,
+                            pendingAction = null
+                        )
+                    } else {
+                        task
+                    }
+                }
+                val updated = snapshot.copy(
+                    updatedAtMs = nowMs,
+                    dueTasks = sortTasksForWidget(updatedTasks, nowMs),
+                    statusMessage = statusMessage,
+                    statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L
+                )
+                saveRawJsonToFile(snapshotFile(context), serialize(updated))
+            }
+            return true
+        }
+    }
+
+    fun applyPendingOverlays(
+        snapshot: WidgetSnapshot,
+        pending: List<PendingTaskOp>,
+        nowMs: Long
+    ): WidgetSnapshot {
+        val opByTask = pending.associateBy { it.docId to it.taskId }
+        val nextTasks = snapshot.dueTasks.map { task ->
+            val pendingOp = opByTask[task.docId to task.taskId]
+            val stillCompleting = task.isCompleting &&
+                (task.completingAtMs <= 0L || nowMs - task.completingAtMs < STALE_COMPLETING_MS)
+            when {
+                pendingOp != null -> task.copy(
+                    isCompleting = false,
+                    completingAtMs = 0L,
+                    pendingAction = pendingOp.kind
+                )
+                task.pendingAction != null -> task.copy(
+                    pendingAction = null,
+                    isCompleting = stillCompleting
+                )
+                task.isCompleting && !stillCompleting -> task.copy(
+                    isCompleting = false,
+                    completingAtMs = 0L
+                )
+                else -> task
+            }
+        }
+        val activeStatus = if (
+            snapshot.statusMessage.isNotEmpty() &&
+            snapshot.statusMessageAtMs > 0L &&
+            nowMs - snapshot.statusMessageAtMs <= STATUS_BANNER_TTL_MS
+        ) {
+            snapshot.statusMessage
+        } else {
+            ""
+        }
+        return snapshot.copy(
+            dueTasks = sortTasksForWidget(nextTasks, nowMs),
+            statusMessage = activeStatus,
+            statusMessageAtMs = if (activeStatus.isEmpty()) 0L else snapshot.statusMessageAtMs
+        )
     }
 
     fun markTaskCompleting(
         snapshot: WidgetSnapshot,
         docId: String,
         taskId: String,
-        completing: Boolean
+        completing: Boolean,
+        nowMs: Long = System.currentTimeMillis()
     ): WidgetSnapshot {
         val updated = snapshot.dueTasks.map { task ->
             if (task.docId == docId && task.taskId == taskId) {
-                task.copy(isCompleting = completing)
+                task.copy(
+                    isCompleting = completing,
+                    completingAtMs = if (completing) nowMs else 0L
+                )
             } else {
                 task
             }
         }
         return snapshot.copy(dueTasks = updated)
+    }
+
+    fun markTaskPendingOffline(
+        snapshot: WidgetSnapshot,
+        docId: String,
+        taskId: String,
+        kind: PendingTaskOpKind,
+        statusMessage: String,
+        nowMs: Long
+    ): WidgetSnapshot {
+        val updated = snapshot.dueTasks.map { task ->
+            if (task.docId == docId && task.taskId == taskId) {
+                task.copy(
+                    isCompleting = false,
+                    completingAtMs = 0L,
+                    pendingAction = kind
+                )
+            } else {
+                task
+            }
+        }
+        return snapshot.copy(
+            updatedAtMs = nowMs,
+            dueTasks = sortTasksForWidget(updated, nowMs),
+            statusMessage = statusMessage,
+            statusMessageAtMs = nowMs
+        )
     }
 
     fun applyTaskCompletion(
@@ -227,17 +525,31 @@ object WidgetSnapshotStore {
         nextOccurrenceKey: String?,
         nextDedupKey: String?,
         title: String?,
-        nowMs: Long
+        nowMs: Long,
+        assignedToUser: Boolean = true,
+        nextStatus: String = "done",
+        completedCount: Long = 0L,
+        completionId: String = "",
+        statusMessage: String = ""
     ): WidgetSnapshot {
         val nextDue = snapshot.dueTasks.mapNotNull { task ->
             if (task.docId == docId && task.taskId == taskId) {
-                if (nextDueAtMs != null && nextDueAtMs > 0L) {
+                val effectiveStatus = nextStatus.ifBlank {
+                    if (nextDueAtMs != null && nextDueAtMs > nowMs) "done" else "due"
+                }
+                val keepDoneForCycle = effectiveStatus == "done" && (nextDueAtMs == null || nextDueAtMs > nowMs)
+                if ((assignedToUser || keepDoneForCycle) && (nextDueAtMs != null && nextDueAtMs > 0L)) {
                     task.copy(
                         title = title?.takeIf { it.isNotBlank() } ?: task.title,
                         dueAtMs = nextDueAtMs,
                         occurrenceKey = nextOccurrenceKey.orEmpty(),
                         dedupKey = nextDedupKey.orEmpty(),
-                        isCompleting = false
+                        status = effectiveStatus,
+                        completedCount = if (completedCount > 0L) completedCount else task.completedCount + 1L,
+                        lastCompletionId = completionId.ifBlank { task.lastCompletionId },
+                        isCompleting = false,
+                        completingAtMs = 0L,
+                        pendingAction = null
                     )
                 } else {
                     null
@@ -245,18 +557,197 @@ object WidgetSnapshotStore {
             } else {
                 task
             }
-        }.sortedBy { it.dueAtMs }.take(MAX_ITEMS)
+        }
         return snapshot.copy(
             updatedAtMs = nowMs,
-            dueTasks = nextDue
+            dueTasks = sortTasksForWidget(nextDue, nowMs).take(MAX_ITEMS),
+            statusMessage = statusMessage,
+            statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L
         )
     }
 
-    fun setTaskCompleting(context: Context, docId: String, taskId: String, completing: Boolean): Boolean {
-        val existing = read(context) ?: return false
-        val updated = markTaskCompleting(existing, docId, taskId, completing)
-        saveRawJson(context, serialize(updated))
-        return true
+    fun applyTaskUndo(
+        snapshot: WidgetSnapshot,
+        docId: String,
+        taskId: String,
+        nextDueAtMs: Long?,
+        nextOccurrenceKey: String?,
+        nextDedupKey: String?,
+        title: String?,
+        nowMs: Long,
+        assignedToUser: Boolean = true,
+        nextStatus: String = "due",
+        completedCount: Long = 0L,
+        lastCompletionId: String = "",
+        statusMessage: String = ""
+    ): WidgetSnapshot {
+        val nextDue = snapshot.dueTasks.mapNotNull { task ->
+            if (task.docId == docId && task.taskId == taskId) {
+                if (assignedToUser && nextDueAtMs != null && nextDueAtMs > 0L) {
+                    task.copy(
+                        title = title?.takeIf { it.isNotBlank() } ?: task.title,
+                        dueAtMs = nextDueAtMs,
+                        occurrenceKey = nextOccurrenceKey.orEmpty(),
+                        dedupKey = nextDedupKey.orEmpty(),
+                        status = nextStatus.ifBlank { if (nextDueAtMs <= nowMs) "overdue" else "upcoming" },
+                        completedCount = completedCount,
+                        lastCompletionId = lastCompletionId,
+                        isCompleting = false,
+                        completingAtMs = 0L,
+                        pendingAction = null
+                    )
+                } else {
+                    null
+                }
+            } else {
+                task
+            }
+        }
+        return snapshot.copy(
+            updatedAtMs = nowMs,
+            dueTasks = sortTasksForWidget(nextDue, nowMs).take(MAX_ITEMS),
+            statusMessage = statusMessage,
+            statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L
+        )
+    }
+
+    fun saveFromApp(
+        context: Context,
+        origin: String,
+        rawObj: JSONObject,
+        preserveDueTasks: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(storeLock) {
+            val payload = JSONObject(rawObj.toString()).apply {
+                put("serverOrigin", origin)
+            }
+            val parsed = parseJson(payload.toString()) ?: return
+            val existing = readFromFile(snapshotFile(context))
+            val pending = readPendingOpsFromFile(pendingOpsFile(context))
+            val mergedDueTasks = if (preserveDueTasks && existing != null) {
+                existing.dueTasks
+            } else {
+                val existingByKey = existing?.dueTasks?.associateBy { it.docId to it.taskId }.orEmpty()
+                parsed.dueTasks.map { incoming ->
+                    val prev = existingByKey[incoming.docId to incoming.taskId]
+                    val keepCompleting = prev != null &&
+                        prev.isCompleting &&
+                        prev.occurrenceKey == incoming.occurrenceKey &&
+                        prev.completingAtMs > 0L &&
+                        nowMs - prev.completingAtMs < STALE_COMPLETING_MS
+                    if (keepCompleting) {
+                        incoming.copy(isCompleting = true, completingAtMs = prev.completingAtMs)
+                    } else {
+                        incoming
+                    }
+                }
+            }
+            val keepBanner = existing != null &&
+                existing.statusMessage.isNotEmpty() &&
+                existing.statusMessageAtMs > 0L &&
+                nowMs - existing.statusMessageAtMs <= STATUS_BANNER_TTL_MS
+            val merged = applyPendingOverlays(
+                parsed.copy(
+                    dueTasks = mergedDueTasks,
+                    statusMessage = if (keepBanner) existing.statusMessage else "",
+                    statusMessageAtMs = if (keepBanner) existing.statusMessageAtMs else 0L
+                ),
+                pending,
+                nowMs
+            )
+            saveRawJsonToFile(snapshotFile(context), serialize(merged))
+        }
+    }
+
+    fun beginTaskOpOnDisk(
+        context: Context,
+        kind: PendingTaskOpKind,
+        docId: String,
+        taskId: String,
+        title: String,
+        occurrenceKey: String,
+        dedupKey: String,
+        completionId: String,
+        completedCount: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): WidgetDueTask? {
+        synchronized(storeLock) {
+            val snapshot = readFromFile(snapshotFile(context))
+            val existingTask = snapshot?.dueTasks?.firstOrNull { it.docId == docId && it.taskId == taskId }
+            val resolvedTitle = existingTask?.title?.takeIf { it.isNotBlank() } ?: title
+            val resolvedOcc = existingTask?.occurrenceKey?.takeIf { it.isNotBlank() } ?: occurrenceKey
+            val resolvedDedup = existingTask?.dedupKey?.takeIf { it.isNotBlank() } ?: dedupKey
+            val resolvedCompletionId = existingTask?.lastCompletionId?.takeIf { it.isNotBlank() } ?: completionId
+            val resolvedCount = existingTask?.completedCount?.takeIf { it > 0L } ?: completedCount
+            val pendingFile = pendingOpsFile(context)
+            val ops = readPendingOpsFromFile(pendingFile).toMutableList()
+            val op = PendingTaskOp(
+                kind = kind,
+                docId = docId,
+                taskId = taskId,
+                title = resolvedTitle,
+                occurrenceKey = resolvedOcc,
+                dedupKey = resolvedDedup,
+                completionId = resolvedCompletionId,
+                completedCount = resolvedCount,
+                createdAtMs = nowMs
+            )
+            val idx = ops.indexOfFirst { it.docId == docId && it.taskId == taskId }
+            if (idx >= 0) ops[idx] = op else ops.add(op)
+            savePendingOpsToFile(pendingFile, ops)
+
+            if (snapshot != null) {
+                val updated = markTaskCompleting(snapshot, docId, taskId, true, nowMs)
+                saveRawJsonToFile(snapshotFile(context), serialize(updated))
+            }
+            return existingTask
+        }
+    }
+
+    fun markTaskPendingOfflineToDisk(
+        context: Context,
+        docId: String,
+        taskId: String,
+        kind: PendingTaskOpKind,
+        statusMessage: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(storeLock) {
+            val existing = readFromFile(snapshotFile(context)) ?: return
+            val updated = markTaskPendingOffline(existing, docId, taskId, kind, statusMessage, nowMs)
+            saveRawJsonToFile(snapshotFile(context), serialize(updated))
+        }
+    }
+
+    fun revertTaskOpToDisk(
+        context: Context,
+        docId: String,
+        taskId: String,
+        statusMessage: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(storeLock) {
+            val pendingFile = pendingOpsFile(context)
+            val remaining = readPendingOpsFromFile(pendingFile)
+                .filterNot { it.docId == docId && it.taskId == taskId }
+            savePendingOpsToFile(pendingFile, remaining)
+
+            val existing = readFromFile(snapshotFile(context)) ?: return
+            val updatedTasks = existing.dueTasks.map { task ->
+                if (task.docId == docId && task.taskId == taskId) {
+                    task.copy(isCompleting = false, completingAtMs = 0L, pendingAction = null)
+                } else {
+                    task
+                }
+            }
+            val updated = existing.copy(
+                dueTasks = sortTasksForWidget(updatedTasks, nowMs),
+                statusMessage = statusMessage,
+                statusMessageAtMs = if (statusMessage.isNotEmpty()) nowMs else 0L
+            )
+            saveRawJsonToFile(snapshotFile(context), serialize(updated))
+        }
     }
 
     fun applyTaskCompletionToDisk(
@@ -267,69 +758,169 @@ object WidgetSnapshotStore {
         nextOccurrenceKey: String?,
         nextDedupKey: String?,
         title: String?,
+        assignedToUser: Boolean = true,
+        nextStatus: String = "done",
+        completedCount: Long = 0L,
+        completionId: String = "",
+        statusMessage: String = "",
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val existing = read(context) ?: return
-        val updated = applyTaskCompletion(
-            snapshot = existing,
-            docId = docId,
-            taskId = taskId,
-            nextDueAtMs = nextDueAtMs,
-            nextOccurrenceKey = nextOccurrenceKey,
-            nextDedupKey = nextDedupKey,
-            title = title,
-            nowMs = nowMs
-        )
-        saveRawJson(context, serialize(updated))
+        synchronized(storeLock) {
+            val pendingFile = pendingOpsFile(context)
+            val remaining = readPendingOpsFromFile(pendingFile)
+                .filterNot { it.docId == docId && it.taskId == taskId }
+            savePendingOpsToFile(pendingFile, remaining)
+
+            val existing = readFromFile(snapshotFile(context)) ?: return
+            val updated = applyTaskCompletion(
+                snapshot = existing,
+                docId = docId,
+                taskId = taskId,
+                nextDueAtMs = nextDueAtMs,
+                nextOccurrenceKey = nextOccurrenceKey,
+                nextDedupKey = nextDedupKey,
+                title = title,
+                nowMs = nowMs,
+                assignedToUser = assignedToUser,
+                nextStatus = nextStatus,
+                completedCount = completedCount,
+                completionId = completionId,
+                statusMessage = statusMessage
+            )
+            saveRawJsonToFile(snapshotFile(context), serialize(updated))
+        }
+    }
+
+    fun applyTaskUndoToDisk(
+        context: Context,
+        docId: String,
+        taskId: String,
+        nextDueAtMs: Long?,
+        nextOccurrenceKey: String?,
+        nextDedupKey: String?,
+        title: String?,
+        assignedToUser: Boolean = true,
+        nextStatus: String = "due",
+        completedCount: Long = 0L,
+        lastCompletionId: String = "",
+        statusMessage: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(storeLock) {
+            val pendingFile = pendingOpsFile(context)
+            val remaining = readPendingOpsFromFile(pendingFile)
+                .filterNot { it.docId == docId && it.taskId == taskId }
+            savePendingOpsToFile(pendingFile, remaining)
+
+            val existing = readFromFile(snapshotFile(context)) ?: return
+            val updated = applyTaskUndo(
+                snapshot = existing,
+                docId = docId,
+                taskId = taskId,
+                nextDueAtMs = nextDueAtMs,
+                nextOccurrenceKey = nextOccurrenceKey,
+                nextDedupKey = nextDedupKey,
+                title = title,
+                nowMs = nowMs,
+                assignedToUser = assignedToUser,
+                nextStatus = nextStatus,
+                completedCount = completedCount,
+                lastCompletionId = lastCompletionId,
+                statusMessage = statusMessage
+            )
+            saveRawJsonToFile(snapshotFile(context), serialize(updated))
+        }
+    }
+
+    fun setStatusMessage(context: Context, message: String, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(storeLock) {
+            val existing = readFromFile(snapshotFile(context)) ?: return
+            val updated = existing.copy(
+                statusMessage = message,
+                statusMessageAtMs = if (message.isNotEmpty()) nowMs else 0L
+            )
+            saveRawJsonToFile(snapshotFile(context), serialize(updated))
+        }
     }
 
     fun mergeBackgroundCheck(
         context: Context,
+        origin: String,
         updatedTasks: List<RecurringScheduleItem>,
         unreadArray: JSONArray,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        statusMessage: String? = null
     ) {
-        val existing = read(context) ?: return
-        val nextDue = updatedTasks
-            .sortedBy { it.dueAtMs }
-            .take(MAX_ITEMS)
-            .map {
-                WidgetDueTask(
-                    docId = it.docId,
-                    taskId = it.taskId,
-                    title = it.title,
-                    dueAtMs = it.dueAtMs,
-                    url = it.url,
-                    occurrenceKey = it.occurrenceKey,
-                    dedupKey = it.dedupKey,
-                    isCompleting = false
+        synchronized(storeLock) {
+            val existing = readFromFile(snapshotFile(context))
+            val pending = readPendingOpsFromFile(pendingOpsFile(context))
+            val nextDue = updatedTasks
+                .take(MAX_ITEMS)
+                .map {
+                    WidgetDueTask(
+                        docId = it.docId,
+                        taskId = it.taskId,
+                        title = it.title,
+                        dueAtMs = it.dueAtMs,
+                        url = it.url,
+                        occurrenceKey = it.occurrenceKey,
+                        dedupKey = it.dedupKey,
+                        documentTitle = it.documentTitle,
+                        status = it.status,
+                        completedCount = it.completedCount,
+                        lastCompletionId = it.lastCompletionId,
+                        isCompleting = false,
+                        completingAtMs = 0L,
+                        pendingAction = null
+                    )
+                }
+            val nextNotifs = mutableListOf<WidgetNotification>()
+            for (i in 0 until minOf(unreadArray.length(), MAX_ITEMS)) {
+                val item = unreadArray.optJSONObject(i) ?: continue
+                val title = item.optString("title", "").trim()
+                if (title.isEmpty()) continue
+                nextNotifs.add(
+                    WidgetNotification(
+                        id = item.optString("id", ""),
+                        title = title,
+                        body = item.optString("body", ""),
+                        url = item.optString("url", "/#/notifications")
+                    )
                 )
             }
-        val nextNotifs = mutableListOf<WidgetNotification>()
-        for (i in 0 until minOf(unreadArray.length(), MAX_ITEMS)) {
-            val item = unreadArray.optJSONObject(i) ?: continue
-            val title = item.optString("title", "").trim()
-            if (title.isEmpty()) continue
-            nextNotifs.add(
-                WidgetNotification(
-                    id = item.optString("id", ""),
-                    title = title,
-                    body = item.optString("body", ""),
-                    url = item.optString("url", "/#/notifications")
-                )
+            val effectiveMessage = when {
+                statusMessage != null -> statusMessage
+                existing != null &&
+                    existing.statusMessage.isNotEmpty() &&
+                    existing.statusMessageAtMs > 0L &&
+                    nowMs - existing.statusMessageAtMs <= STATUS_BANNER_TTL_MS -> existing.statusMessage
+                else -> ""
+            }
+            val effectiveMessageAt = when {
+                statusMessage != null && statusMessage.isNotEmpty() -> nowMs
+                effectiveMessage.isNotEmpty() -> existing?.statusMessageAtMs ?: nowMs
+                else -> 0L
+            }
+            val base = WidgetSnapshot(
+                serverOrigin = origin.ifBlank { existing?.serverOrigin.orEmpty() },
+                updatedAtMs = nowMs,
+                unreadCount = unreadArray.length(),
+                dueTasks = nextDue,
+                pinnedPages = existing?.pinnedPages.orEmpty(),
+                recentNotifications = nextNotifs,
+                statusMessage = effectiveMessage,
+                statusMessageAtMs = effectiveMessageAt
             )
+            val merged = applyPendingOverlays(base, pending, nowMs)
+            saveRawJsonToFile(snapshotFile(context), serialize(merged))
         }
-        val merged = existing.copy(
-            updatedAtMs = nowMs,
-            unreadCount = unreadArray.length(),
-            dueTasks = nextDue,
-            recentNotifications = nextNotifs
-        )
-        saveRawJson(context, serialize(merged))
     }
 
     fun clear(context: Context) {
-        snapshotFile(context).delete()
+        synchronized(storeLock) {
+            snapshotFile(context).delete()
+            pendingOpsFile(context).delete()
+        }
     }
 
     suspend fun refreshAllWidgets(context: Context) {

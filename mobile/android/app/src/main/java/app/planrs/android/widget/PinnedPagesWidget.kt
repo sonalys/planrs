@@ -30,6 +30,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import app.planrs.android.MainActivity
+import app.planrs.android.push.RecurringCheckWorker
 
 class PinnedPagesWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = PinnedPagesWidget()
@@ -38,9 +39,14 @@ class PinnedPagesWidgetReceiver : GlanceAppWidgetReceiver() {
 class PinnedPagesWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snapshot = WidgetSnapshotStore.read(context)
+        val hasSession = RecurringCheckWorker.hasSessionCookie(context)
         provideContent {
             GlanceTheme {
-                PinnedPagesWidgetContent(context = context, snapshot = snapshot)
+                PinnedPagesWidgetContent(
+                    context = context,
+                    snapshot = snapshot,
+                    hasSession = hasSession
+                )
             }
         }
     }
@@ -49,7 +55,8 @@ class PinnedPagesWidget : GlanceAppWidget() {
 @Composable
 private fun PinnedPagesWidgetContent(
     context: Context,
-    snapshot: WidgetSnapshot?
+    snapshot: WidgetSnapshot?,
+    hasSession: Boolean
 ) {
     val openHome = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -85,7 +92,7 @@ private fun PinnedPagesWidgetContent(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Sign in to planrs",
+                    text = if (hasSession) "Open planrs to sync pinned pages" else "Sign in to planrs",
                     style = TextStyle(
                         color = GlanceTheme.colors.onSurfaceVariant,
                         fontSize = 13.sp

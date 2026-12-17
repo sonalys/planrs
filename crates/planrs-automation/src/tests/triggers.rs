@@ -124,6 +124,7 @@ impl TriggerProvider for CountdownProvider {
             occurrence_key.as_deref(),
             &[],
             notification.as_ref(),
+            None,
         );
         let mut out = vec![DerivedTrigger {
             owner: owner.clone(),
@@ -136,6 +137,7 @@ impl TriggerProvider for CountdownProvider {
             occurrence_key,
             dependencies: Vec::new(),
             notification,
+            metadata: None,
             spec_hash,
         }];
         if let Some(offset_ms) = cfg.get("milestoneOffsetMs").and_then(Value::as_i64) {
@@ -153,6 +155,7 @@ impl TriggerProvider for CountdownProvider {
                 occ.as_deref(),
                 &[],
                 None,
+                None,
             );
             out.push(DerivedTrigger {
                 owner,
@@ -165,6 +168,7 @@ impl TriggerProvider for CountdownProvider {
                 occurrence_key: occ,
                 dependencies: Vec::new(),
                 notification: None,
+                metadata: None,
                 spec_hash: m_hash,
             });
         }
@@ -357,6 +361,7 @@ fn missed_fire_policies_and_recurrence_advancement() {
         occurrence_key: Some("interval:1000000".to_owned()),
         dependencies: Vec::new(),
         notification: None,
+        metadata: None,
         spec_hash: String::new(),
     };
     within_window.recompute_spec_hash();
@@ -608,4 +613,133 @@ fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown
         .and_then(|trigger| trigger.notification.as_ref())
         .unwrap();
     assert_eq!(exclude_spec.recipient_user_ids, vec![bob]);
+}
+
+#[test]
+fn indexed_recurring_metadata_matches_full_evaluation() {
+    use crate::recurring::{
+        RecurringTaskIndexMetadata, evaluate_indexed_recurring_task, evaluate_recurring_task,
+        parse_recurring_task_block,
+    };
+
+    let alice = "0190a000-0000-7000-8000-0000000000a1".to_owned();
+    let bob = "0190a000-0000-7000-8000-0000000000b2".to_owned();
+    let carol = "0190a000-0000-7000-8000-0000000000c3".to_owned();
+    let writers = vec![alice.clone(), bob.clone(), carol.clone()];
+
+    let cases = vec![
+        (
+            json!({
+                "id": "t-unassigned",
+                "type": "recurring_task",
+                "title": "Water plants",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": "2026-12-16T08:00:00.000Z"
+            }),
+            vec![],
+        ),
+        (
+            json!({
+                "id": "t-rotate-out-of-order",
+                "type": "recurring_task",
+                "title": "Take out trash",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "after_completion",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [alice, bob, carol],
+                "rotateAfter": 2,
+                "createdAt": "2026-12-15T08:00:00.000Z"
+            }),
+            vec![
+                json!({
+                    "id": "c-1",
+                    "type": "recurring_completion",
+                    "count": 1,
+                    "completedBy": bob,
+                    "completedAt": "2026-12-16T08:00:00.000Z"
+                }),
+                json!({
+                    "id": "c-2",
+                    "type": "recurring_completion",
+                    "count": 2,
+                    "completedBy": alice,
+                    "completedAt": "2026-12-16T09:00:00.000Z"
+                }),
+            ],
+        ),
+        (
+            json!({
+                "id": "t-exclude-random",
+                "type": "recurring_task",
+                "title": "Clean kitchen",
+                "schedule": { "every_minutes": 120 },
+                "scheduleMode": "fixed",
+                "rotationMode": "random",
+                "poolMode": "exclude",
+                "assignees": [alice],
+                "rotationSeed": 42,
+                "createdAt": "2026-12-16T08:00:00.000Z"
+            }),
+            vec![],
+        ),
+        (
+            json!({
+                "id": "t-after-completion-initial",
+                "type": "recurring_task",
+                "title": "Replace filter",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "after_completion",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "createdAt": "2026-12-16T08:00:00.000Z"
+            }),
+            vec![],
+        ),
+    ];
+
+    let probe_times = [
+        chrono::DateTime::parse_from_rfc3339("2026-12-16T08:30:00Z")
+            .unwrap()
+            .timestamp_millis(),
+        chrono::DateTime::parse_from_rfc3339("2026-12-16T09:00:30Z")
+            .unwrap()
+            .timestamp_millis(),
+        chrono::DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z")
+            .unwrap()
+            .timestamp_millis(),
+    ];
+
+    for (task_json, completions) in cases {
+        let task = parse_recurring_task_block(&task_json, "rec-parent", &completions).unwrap();
+        let derived_eval = evaluate_recurring_task(&task, 0, None);
+        let fire_at_ms = derived_eval.trigger_due_at_ms.unwrap();
+        let meta = RecurringTaskIndexMetadata::from_task(&task, &derived_eval);
+        let roundtrip: RecurringTaskIndexMetadata =
+            serde_json::from_value(serde_json::to_value(&meta).unwrap()).unwrap();
+        for now_ms in probe_times {
+            let direct = evaluate_recurring_task(&task, now_ms, Some(&writers));
+            let indexed = evaluate_indexed_recurring_task(
+                &task.id,
+                &task.block_id,
+                fire_at_ms,
+                &roundtrip,
+                now_ms,
+                Some(&writers),
+            );
+            assert_eq!(indexed.title, direct.title);
+            assert_eq!(indexed.status, direct.status);
+            assert_eq!(indexed.assignee, direct.assignee);
+            assert_eq!(indexed.next_assignee, direct.next_assignee);
+            assert_eq!(indexed.due_at_ms, direct.due_at_ms);
+            assert_eq!(indexed.due_at, direct.due_at);
+            assert_eq!(indexed.trigger_due_at_ms, direct.trigger_due_at_ms);
+            assert_eq!(indexed.completed_count, direct.completed_count);
+            assert_eq!(indexed.next_count, direct.next_count);
+        }
+    }
 }

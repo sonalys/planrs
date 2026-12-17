@@ -10,9 +10,9 @@ use planrs_api::{
 };
 use planrs_automation::{
     AutomationTriggerSubscription, DocumentTriggerProjection, ExecutionLocality,
-    ExistingTriggerState, MissedFirePolicy, TriggerDependency, TriggerKey, TriggerMatchScope,
-    TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind, TriggerRecurrence, TriggerRegistry,
-    advance_after_fire, apply_missed_policy_on_restore, compute_spec_hash,
+    ExistingTriggerState, MissedFirePolicy, RECURRING_TASK_DUE_KIND, TriggerDependency, TriggerKey,
+    TriggerMatchScope, TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind, TriggerRecurrence,
+    TriggerRegistry, advance_after_fire, apply_missed_policy_on_restore, compute_spec_hash,
     reconcile_dependency_refresh, reconcile_triggers,
 };
 use serde_json::Value;
@@ -27,10 +27,10 @@ use crate::{
         DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
         DocumentRepository, DocumentSectionChange, DocumentSnapshotHistory,
         DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate, DueAutomation,
-        LoadedDocument, PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
-        RepoTriggerInvocation, RepositoryError, RepositoryResult, ScheduledRun,
-        ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary,
-        UploadedBlobsQuery, UserDocumentActivity, UserId,
+        IndexedRecurringTaskTrigger, LoadedDocument, PlannedDocument, RepoDocumentSearchCandidate,
+        RepoDocumentSearchQuery, RepoTriggerInvocation, RepositoryError, RepositoryResult,
+        ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobIndex,
+        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -82,6 +82,7 @@ struct MemoryTrigger {
     last_fired_at: Option<DateTime<Utc>>,
     dependencies: Vec<TriggerDependency>,
     notification: Option<TriggerNotificationSpec>,
+    metadata: Option<Value>,
     spec_hash: String,
 }
 #[derive(Clone)]
@@ -183,6 +184,7 @@ fn sync_memory_triggers(
                 .and_then(DateTime::from_timestamp_millis),
             dependencies: write.trigger.dependencies,
             notification: write.trigger.notification,
+            metadata: write.trigger.metadata,
             spec_hash: write.trigger.spec_hash,
         };
         triggers.insert(key, entry);
@@ -258,6 +260,7 @@ fn refresh_memory_dependent_triggers_for_source(
                         trig.occurrence_key.as_deref(),
                         &trig.dependencies,
                         trig.notification.as_ref(),
+                        trig.metadata.as_ref(),
                     );
                 }
             }
@@ -2195,6 +2198,42 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 })
             })
             .collect())
+    }
+
+    async fn list_recurring_task_triggers(
+        &self,
+        limit: i64,
+    ) -> RepositoryResult<Vec<IndexedRecurringTaskTrigger>> {
+        let documents = self.documents.lock().await;
+        let mut entries: Vec<IndexedRecurringTaskTrigger> = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .flat_map(|(id, document)| {
+                let summary = document.summary(*id);
+                document.triggers.iter().filter_map(move |(key, trig)| {
+                    if key.trigger_kind != RECURRING_TASK_DUE_KIND {
+                        return None;
+                    }
+                    let fire_at = trig.fire_at?;
+                    Some(IndexedRecurringTaskTrigger {
+                        document: summary.clone(),
+                        task_id: key.owner_id.clone(),
+                        parent_block_id: trig.parent_block_id.clone(),
+                        fire_at,
+                        occurrence_key: trig.occurrence_key.clone(),
+                        metadata: trig.metadata.clone(),
+                    })
+                })
+            })
+            .collect();
+        entries.sort_by(|left, right| {
+            left.fire_at
+                .cmp(&right.fire_at)
+                .then_with(|| left.document.id.cmp(&right.document.id))
+                .then_with(|| left.task_id.cmp(&right.task_id))
+        });
+        entries.truncate(row_limit(limit));
+        Ok(entries)
     }
 
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64> {

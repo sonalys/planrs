@@ -203,9 +203,15 @@ class MainActivity : BridgeActivity() {
         }
 
         val route = incoming.getStringExtra(EXTRA_ROUTE)
+            ?: data
+                ?.takeIf { "planrs".equals(it.scheme, ignoreCase = true) && "open".equals(it.host, ignoreCase = true) }
+                ?.getQueryParameter("route")
         if (!route.isNullOrBlank()) {
             val notifId = incoming.getStringExtra(EXTRA_NOTIFICATION_ID)
             val notifTag = incoming.getStringExtra(EXTRA_NOTIFICATION_TAG)
+                ?: data
+                    ?.takeIf { "planrs".equals(it.scheme, ignoreCase = true) && "open".equals(it.host, ignoreCase = true) }
+                    ?.getQueryParameter("tag")
             val fromNotification = incoming.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
             if (fromNotification) {
                 NotificationHelper.markReadInBackground(
@@ -222,10 +228,14 @@ class MainActivity : BridgeActivity() {
             }
             PlanrsBridgePlugin.deliverNotificationOpen(route, notifId, notifTag)
             incoming.removeExtra(EXTRA_ROUTE)
+            if (data != null && "planrs".equals(data.scheme, ignoreCase = true) && "open".equals(data.host, ignoreCase = true)) {
+                incoming.data = null
+            }
         }
     }
 
     companion object {
+        const val ACTION_OPEN_ROUTE = "app.planrs.android.OPEN_ROUTE"
         const val EXTRA_ROUTE = "planrs_route"
         const val EXTRA_FROM_NOTIFICATION = "planrs_from_notification"
         const val EXTRA_NOTIFICATION_ID = "planrs_notification_id"

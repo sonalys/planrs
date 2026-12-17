@@ -73,32 +73,20 @@
     {onFocusAdjacent}
     {onRegisterSelectionHandle}
   />
-  {#if editable}
+  {#if editable && row.reorderable}
     <div class="check-row-actions">
       <button
-        class="row-action"
-        data-touch-drag-ignore
-        data-row-action="remove"
-        title="Remove item"
-        aria-label="Remove checklist item"
-        onclick={() => onRemove(row.item)}
+        type="button"
+        class="check-drag"
+        tabindex="-1"
+        draggable="true"
+        data-touch-drag="immediate"
+        data-mouse-drag-fallback
+        data-checklist-handle={item.targetId}
+        aria-label="Reorder checklist item"
       >
-        <Icon name="trash" />
+        <Icon name="grip" />
       </button>
-      {#if row.reorderable}
-        <button
-          type="button"
-          class="check-drag"
-          tabindex="-1"
-          draggable="true"
-          data-touch-drag="immediate"
-          data-mouse-drag-fallback
-          data-checklist-handle={item.targetId}
-          aria-label="Reorder checklist item"
-        >
-          <Icon name="grip" />
-        </button>
-      {/if}
     </div>
   {/if}
   {#snippet failed()}

@@ -1246,6 +1246,17 @@ pub(crate) async fn document_writers_for_summary(
         return Ok(Vec::new());
     }
     let users = state.dependencies.user_repository.list_users().await?;
+    document_writers_for_summary_with_users(state, summary, &users).await
+}
+
+pub(crate) async fn document_writers_for_summary_with_users(
+    state: &AppState,
+    summary: &DocumentSummary,
+    users: &[crate::ports::repository::UserSummary],
+) -> RepositoryResult<Vec<crate::ports::repository::UserId>> {
+    if summary.deleted_at.is_some() {
+        return Ok(Vec::new());
+    }
     let Some(first) = users.first() else {
         return Ok(Vec::new());
     };
@@ -1259,14 +1270,14 @@ async fn document_writers_with_principal(
     summary: &DocumentSummary,
 ) -> RepositoryResult<Vec<crate::ports::repository::UserId>> {
     let users = state.dependencies.user_repository.list_users().await?;
-    document_writers_with_users(state, principal, summary, users).await
+    document_writers_with_users(state, principal, summary, &users).await
 }
 
 async fn document_writers_with_users(
     state: &AppState,
     principal: &AccessPrincipal,
     summary: &DocumentSummary,
-    users: Vec<crate::ports::repository::UserSummary>,
+    users: &[crate::ports::repository::UserSummary],
 ) -> RepositoryResult<Vec<crate::ports::repository::UserId>> {
     let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
     let known = KnownDocuments::prefetch(
@@ -1335,7 +1346,7 @@ async fn document_writers_with_users(
         let user_principal = if user.groups.is_empty() {
             Principal::authenticated([crate::auth::MEMBER_GROUP])
         } else {
-            Principal::authenticated(user.groups)
+            Principal::authenticated(user.groups.clone())
         };
         let can_write = if let Some(direct_rels) = by_user.get(&user.id) {
             let mut user_relations: Vec<crate::auth::AccessRelation> = shared_relations

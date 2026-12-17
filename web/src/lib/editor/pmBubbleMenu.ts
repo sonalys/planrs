@@ -1,6 +1,20 @@
-import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
+import {
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type EditorState,
+} from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import type { PmEditor } from './pmEditor'
+import {
+  dismissSelectionForViewportScroll,
+  isRectOutsideViewport,
+  isScrollTargetIgnored,
+  isSelectionGestureActive,
+  scrollTargetAffectsNode,
+  trackSelectionGesture,
+  visibleScrollViewportBounds,
+} from './scrollSelectionDismiss'
 
 export interface VirtualElementLike {
   getBoundingClientRect: () => DOMRect
@@ -132,8 +146,32 @@ export function createBubbleMenuPlugin(
         }
       }
 
-      const updatePosition = (reveal = true) => {
+      const getSelectionAnchorNode = (): Node => {
+        const selection = window.getSelection()
+        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+          return selection.getRangeAt(0).commonAncestorContainer
+        }
+        return view.dom
+      }
+
+      const isSelectionScrolledOutOfView = (): boolean => {
+        const rect = getReferenceRect()
+        if (!rect) return false
+        const bounds = visibleScrollViewportBounds(getSelectionAnchorNode())
+        return isRectOutsideViewport(rect, bounds)
+      }
+
+      const updatePosition = (reveal = true, hideIfOffscreen = true) => {
         if (!isVisible || editor.isDestroyed || !element.isConnected) return
+        const rect = getReferenceRect()
+        if (!rect) return
+        if (hideIfOffscreen) {
+          const bounds = visibleScrollViewportBounds(getSelectionAnchorNode())
+          if (isRectOutsideViewport(rect, bounds)) {
+            hide()
+            return
+          }
+        }
         if (isMobileDockedMode()) {
           const vv = window.visualViewport
           const vpLeft = vv ? vv.offsetLeft : 0
@@ -158,8 +196,6 @@ export function createBubbleMenuPlugin(
           return
         }
         delete element.dataset.mobileDocked
-        const rect = getReferenceRect()
-        if (!rect) return
         element.style.width = 'max-content'
         element.style.position = strategy
         const menuRect = element.getBoundingClientRect()
@@ -264,19 +300,101 @@ export function createBubbleMenuPlugin(
         }, 0)
       }
 
-      const onResizeOrScroll = () => {
+      const dismissSelectionOnScroll = () => {
+        if (resizeTimer) {
+          clearTimeout(resizeTimer)
+          resizeTimer = null
+        }
+        if (viewportRaf !== 0) {
+          cancelAnimationFrame(viewportRaf)
+          viewportRaf = 0
+        }
+        hide()
+        dismissSelectionForViewportScroll(view.dom)
+        if (
+          !editor.isDestroyed &&
+          !view.hasFocus() &&
+          !view.state.selection.empty
+        ) {
+          try {
+            view.dispatch(
+              view.state.tr.setSelection(
+                TextSelection.near(
+                  view.state.doc.resolve(view.state.selection.to),
+                ),
+              ),
+            )
+          } catch {}
+        }
+      }
+
+      const scheduleReposition = (hideIfOffscreen: boolean) => {
         if (isMobileDockedMode()) {
           if (viewportRaf !== 0) return
           viewportRaf = requestAnimationFrame(() => {
             viewportRaf = 0
-            updatePosition()
+            updatePosition(true, hideIfOffscreen)
           })
           return
         }
         if (resizeTimer) clearTimeout(resizeTimer)
         resizeTimer = setTimeout(() => {
-          updatePosition()
+          updatePosition(true, hideIfOffscreen)
         }, resizeDelay)
+      }
+
+      const onViewportResize = () => {
+        if (!isVisible) return
+        scheduleReposition(false)
+      }
+
+      const onViewportScroll = (event: Event) => {
+        const target = event.target ?? window
+        if (
+          target instanceof Node &&
+          (element === target || element.contains(target))
+        ) {
+          return
+        }
+        if (isScrollTargetIgnored(target)) return
+        const anchorNode = getSelectionAnchorNode()
+        if (
+          !scrollTargetAffectsNode(target, view.dom) &&
+          !scrollTargetAffectsNode(target, anchorNode)
+        ) {
+          return
+        }
+        const hasActiveSelection =
+          isVisible ||
+          (!view.state.selection.empty &&
+            (view.hasFocus() || element.contains(document.activeElement)))
+        if (!hasActiveSelection) return
+        if (isSelectionScrolledOutOfView()) {
+          if (!isSelectionGestureActive()) {
+            dismissSelectionOnScroll()
+          }
+          return
+        }
+        if (isVisible) {
+          scheduleReposition(true)
+        }
+      }
+
+      const onVisualViewportScroll = () => {
+        const hasActiveSelection =
+          isVisible ||
+          (!view.state.selection.empty &&
+            (view.hasFocus() || element.contains(document.activeElement)))
+        if (!hasActiveSelection) return
+        if (isSelectionScrolledOutOfView()) {
+          if (!isSelectionGestureActive()) {
+            dismissSelectionOnScroll()
+          }
+          return
+        }
+        if (isVisible) {
+          scheduleReposition(true)
+        }
       }
 
       const onFocus = () => {
@@ -335,14 +453,15 @@ export function createBubbleMenuPlugin(
         }
       }
 
+      const releaseGestureTracking = trackSelectionGesture()
       element.addEventListener('mousedown', onMouseDown, { capture: true })
       element.addEventListener('pointerdown', onMouseDown, { capture: true })
       view.dom.addEventListener('dragstart', onDragStart)
       view.dom.addEventListener('compositionend', onCompositionEnd)
-      window.addEventListener('resize', onResizeOrScroll)
-      window.addEventListener('scroll', onResizeOrScroll, true)
-      window.visualViewport?.addEventListener('resize', onResizeOrScroll)
-      window.visualViewport?.addEventListener('scroll', onResizeOrScroll)
+      window.addEventListener('resize', onViewportResize)
+      window.addEventListener('scroll', onViewportScroll, true)
+      window.visualViewport?.addEventListener('resize', onViewportResize)
+      window.visualViewport?.addEventListener('scroll', onVisualViewportScroll)
       const offFocus = editor.on('focus', onFocus)
       const offBlur = editor.on('blur', onBlur)
       const offTx = editor.on('transaction', onTransaction)
@@ -375,10 +494,14 @@ export function createBubbleMenuPlugin(
           })
           view.dom.removeEventListener('dragstart', onDragStart)
           view.dom.removeEventListener('compositionend', onCompositionEnd)
-          window.removeEventListener('resize', onResizeOrScroll)
-          window.removeEventListener('scroll', onResizeOrScroll, true)
-          window.visualViewport?.removeEventListener('resize', onResizeOrScroll)
-          window.visualViewport?.removeEventListener('scroll', onResizeOrScroll)
+          window.removeEventListener('resize', onViewportResize)
+          window.removeEventListener('scroll', onViewportScroll, true)
+          window.visualViewport?.removeEventListener('resize', onViewportResize)
+          window.visualViewport?.removeEventListener(
+            'scroll',
+            onVisualViewportScroll,
+          )
+          releaseGestureTracking()
           offFocus()
           offBlur()
           offTx()

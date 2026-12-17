@@ -14,9 +14,10 @@ use planrs_api::{
 };
 use planrs_automation::{
     DocumentTriggerProjection, ExecutionLocality, ExistingTriggerState, MissedFirePolicy,
-    TriggerDependency, TriggerKey, TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind,
-    TriggerRecurrence, TriggerRegistry, advance_after_fire, apply_missed_policy_on_restore,
-    compute_spec_hash, reconcile_dependency_refresh, reconcile_triggers,
+    RECURRING_TASK_DUE_KIND, TriggerDependency, TriggerKey, TriggerNotificationSpec, TriggerOwner,
+    TriggerOwnerKind, TriggerRecurrence, TriggerRegistry, advance_after_fire,
+    apply_missed_policy_on_restore, compute_spec_hash, reconcile_dependency_refresh,
+    reconcile_triggers,
 };
 use serde_json::Value;
 use sqlx::{PgPool, QueryBuilder, postgres::PgRow, types::Json};
@@ -40,11 +41,11 @@ use crate::{
         AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency,
         DocumentActivity, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
         DocumentRepository, DocumentSnapshotHistory, DocumentSnapshotHistorySummary,
-        DocumentSummary, DocumentUpdate, DueAutomation, LoadedDocument, NextRun, RepoDocumentQuery,
-        RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepoTriggerInvocation,
-        RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun,
-        ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
-        UserDocumentActivity, UserId,
+        DocumentSummary, DocumentUpdate, DueAutomation, IndexedRecurringTaskTrigger,
+        LoadedDocument, NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate,
+        RepoDocumentSearchQuery, RepoTriggerInvocation, RepositoryError, RepositoryResult,
+        ScheduledAutomation, ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome,
+        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -1505,6 +1506,7 @@ pub(super) async fn sync_document_triggers(
         let mut last_fired_occ_keys: Vec<Option<String>> = Vec::with_capacity(len);
         let mut last_fired_ats: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(len);
         let mut notification_jsons: Vec<Option<Value>> = Vec::with_capacity(len);
+        let mut metadata_jsons: Vec<Option<Value>> = Vec::with_capacity(len);
         let mut spec_hashes = Vec::with_capacity(len);
 
         let mut dep_owner_kinds = Vec::new();
@@ -1539,6 +1541,7 @@ pub(super) async fn sync_document_triggers(
                     .as_ref()
                     .and_then(|spec| serde_json::to_value(spec).ok()),
             );
+            metadata_jsons.push(trig.metadata.clone());
             spec_hashes.push(trig.spec_hash.clone());
             for dep in &trig.dependencies {
                 let TriggerDependency::DocumentProperty {
@@ -1561,23 +1564,24 @@ pub(super) async fn sync_document_triggers(
                  document_id, owner_kind, owner_id, trigger_kind, slot_key, parent_block_id, \
                  recurrence_kind, recurrence_json, missed_policy, missed_window_ms, locality, \
                  fire_at, occurrence_key, last_fired_occurrence_key, last_fired_at, \
-                 notification_json, spec_hash, updated_at \
+                 notification_json, metadata_json, spec_hash, updated_at \
              ) \
              SELECT $1, entry.owner_kind, entry.owner_id, entry.trigger_kind, entry.slot_key, \
                     entry.parent_block_id, entry.recurrence_kind, entry.recurrence_json, \
                     entry.missed_policy, entry.missed_window_ms, entry.locality, \
                     entry.fire_at, entry.occurrence_key, entry.last_fired_occurrence_key, \
-                    entry.last_fired_at, entry.notification_json, entry.spec_hash, $18 \
+                    entry.last_fired_at, entry.notification_json, entry.metadata_json, \
+                    entry.spec_hash, $19 \
              FROM unnest( \
                  $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], \
                  $7::text[], $8::jsonb[], $9::text[], $10::bigint[], $11::text[], \
                  $12::timestamptz[], $13::text[], $14::text[], $15::timestamptz[], \
-                 $16::jsonb[], $17::text[] \
+                 $16::jsonb[], $17::jsonb[], $18::text[] \
              ) AS entry( \
                  owner_kind, owner_id, trigger_kind, slot_key, parent_block_id, \
                  recurrence_kind, recurrence_json, missed_policy, missed_window_ms, locality, \
                  fire_at, occurrence_key, last_fired_occurrence_key, last_fired_at, \
-                 notification_json, spec_hash \
+                 notification_json, metadata_json, spec_hash \
              ) \
              ON CONFLICT (document_id, owner_kind, owner_id, trigger_kind, slot_key) DO UPDATE SET \
                  parent_block_id = EXCLUDED.parent_block_id, \
@@ -1591,6 +1595,7 @@ pub(super) async fn sync_document_triggers(
                  last_fired_occurrence_key = EXCLUDED.last_fired_occurrence_key, \
                  last_fired_at = EXCLUDED.last_fired_at, \
                  notification_json = EXCLUDED.notification_json, \
+                 metadata_json = EXCLUDED.metadata_json, \
                  spec_hash = EXCLUDED.spec_hash, \
                  updated_at = EXCLUDED.updated_at",
         )
@@ -1610,6 +1615,7 @@ pub(super) async fn sync_document_triggers(
         .bind(&last_fired_occ_keys)
         .bind(&last_fired_ats)
         .bind(&notification_jsons)
+        .bind(&metadata_jsons)
         .bind(&spec_hashes)
         .bind(now)
         .execute(&mut **transaction)
@@ -1682,7 +1688,7 @@ async fn refresh_dependent_triggers_for_map(
                 t.parent_block_id, t.recurrence_kind, t.recurrence_json, \
                 t.missed_policy, t.missed_window_ms, t.locality, \
                 t.fire_at, t.occurrence_key, t.last_fired_occurrence_key, \
-                t.notification_json, d.source_document_id, d.source_property, \
+                t.notification_json, t.metadata_json, d.source_document_id, d.source_property, \
                 o.owner_type \
          FROM document_trigger_dependencies d \
          JOIN document_triggers t \
@@ -1751,6 +1757,8 @@ async fn refresh_dependent_triggers_for_map(
         let notification: Option<TriggerNotificationSpec> =
             column::<Option<Json<Value>>>(row, "notification_json")?
                 .and_then(|Json(value)| serde_json::from_value(value).ok());
+        let metadata: Option<Value> =
+            column::<Option<Json<Value>>>(row, "metadata_json")?.map(|Json(value)| value);
         let source_property: String = column(row, "source_property")?;
 
         let resolved = props.and_then(Value::as_object).and_then(|map| {
@@ -1789,6 +1797,7 @@ async fn refresh_dependent_triggers_for_map(
             refreshed.occurrence_key.as_deref(),
             &deps,
             notification.as_ref(),
+            metadata.as_ref(),
         );
         doc_ids.push(doc_uuid);
         owner_kinds.push(owner_kind_str);
@@ -4925,6 +4934,44 @@ impl DocumentRepository for PostgresRepository {
             }
         }
         Ok(claimed)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_recurring_task_triggers(
+        &self,
+        limit: i64,
+    ) -> RepositoryResult<Vec<IndexedRecurringTaskTrigger>> {
+        let rows = sqlx::query(
+            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                    t.owner_id, t.parent_block_id, t.fire_at, t.occurrence_key, t.metadata_json \
+             FROM document_triggers t \
+             JOIN documents d ON d.id = t.document_id \
+             WHERE t.trigger_kind = $1 \
+               AND t.fire_at IS NOT NULL \
+               AND d.deleted_at IS NULL \
+             ORDER BY t.fire_at ASC, t.document_id ASC, t.owner_id ASC \
+             LIMIT $2",
+        )
+        .bind(RECURRING_TASK_DUE_KIND)
+        .bind(limit.max(0))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list indexed recurring task triggers",
+        ))?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in &rows {
+            entries.push(IndexedRecurringTaskTrigger {
+                document: document_summary_from_row(row)?,
+                task_id: column(row, "owner_id")?,
+                parent_block_id: column(row, "parent_block_id")?,
+                fire_at: column(row, "fire_at")?,
+                occurrence_key: column(row, "occurrence_key")?,
+                metadata: column::<Option<Json<Value>>>(row, "metadata_json")?
+                    .map(|Json(value)| value),
+            });
+        }
+        Ok(entries)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

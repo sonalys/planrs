@@ -162,6 +162,15 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.recurring-row.section-target-flash {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.recurring-row.section-target-flash > th,
+.recurring-row.section-target-flash > td {
+  animation: section-target-flash 1.6s ease-out;
+}
+
 .recurring-row[data-status="done"].is-expanded,
 .recurring-row[data-status="done"].is-editing-task,
 .recurring-row[data-status="done"]:has(:focus-visible) {

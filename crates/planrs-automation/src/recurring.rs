@@ -44,6 +44,67 @@ pub struct RecurringTaskRecord {
     pub completions: Vec<RecurringCompletionRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecurringTaskIndexMetadata {
+    pub title: String,
+    pub schedule_mode: String,
+    pub rotation_mode: String,
+    pub pool_mode: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignees: Vec<String>,
+    pub rotate_after: u64,
+    pub rotation_seed: u32,
+    pub completed_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actor_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actor_order: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_completion_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_completed_by: Option<String>,
+}
+
+impl RecurringTaskIndexMetadata {
+    #[must_use]
+    pub fn from_task(task: &RecurringTaskRecord, eval: &RecurringTaskEvaluation) -> Self {
+        let mut actor_ids: Vec<String> = Vec::new();
+        let mut actor_order: Vec<u32> = Vec::new();
+        if task.rotation_mode == "rotate" && !task.completions.is_empty() {
+            let mut actor_index: BTreeMap<&str, u32> = BTreeMap::new();
+            for completion in &task.completions {
+                let idx = if let Some(&existing) = actor_index.get(completion.completed_by.as_str())
+                {
+                    existing
+                } else {
+                    let next = u32::try_from(actor_ids.len()).unwrap_or(u32::MAX);
+                    actor_ids.push(completion.completed_by.clone());
+                    actor_index.insert(completion.completed_by.as_str(), next);
+                    next
+                };
+                actor_order.push(idx);
+            }
+        }
+        Self {
+            title: task.title.clone(),
+            schedule_mode: task.schedule_mode.clone(),
+            rotation_mode: task.rotation_mode.clone(),
+            pool_mode: task.pool_mode.clone(),
+            assignees: task.assignees.clone(),
+            rotate_after: task.rotate_after,
+            rotation_seed: task.rotation_seed,
+            completed_count: eval.completed_count,
+            due_at_ms: eval.due_at_ms,
+            actor_ids,
+            actor_order,
+            last_completion_id: task.completions.last().map(|entry| entry.id.clone()),
+            last_completed_by: eval.last_completed_by.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecurringTaskEvaluation {
     pub task_id: String,
@@ -282,54 +343,72 @@ pub fn parse_recurring_task_block(
     })
 }
 
-fn resolve_eligible_assignees(
-    task: &RecurringTaskRecord,
+fn resolve_eligible_assignees_from_parts(
+    rotation_mode: &str,
+    pool_mode: &str,
+    assignees: &[String],
     writable_user_ids: Option<&[String]>,
 ) -> Vec<String> {
-    if task.rotation_mode == "unassigned" {
+    if rotation_mode == "unassigned" {
         return Vec::new();
     }
     let Some(writers) = writable_user_ids else {
-        if task.pool_mode == "exclude" {
+        if pool_mode == "exclude" {
             return Vec::new();
         }
-        return task.assignees.clone();
+        return assignees.to_vec();
     };
     let writable_set: BTreeSet<&str> = writers.iter().map(String::as_str).collect();
-    if task.pool_mode == "exclude" {
-        let excluded: BTreeSet<&str> = task.assignees.iter().map(String::as_str).collect();
+    if pool_mode == "exclude" {
+        let excluded: BTreeSet<&str> = assignees.iter().map(String::as_str).collect();
         return writable_set
             .into_iter()
             .filter(|id| !excluded.contains(*id))
             .map(str::to_owned)
             .collect();
     }
-    if task.assignees.is_empty() {
+    if assignees.is_empty() {
         return writable_set.into_iter().map(str::to_owned).collect();
     }
-    task.assignees
+    assignees
         .iter()
         .filter(|id| writable_set.contains(id.as_str()))
         .cloned()
         .collect()
 }
 
-fn resolve_assignees(
-    task: &RecurringTaskRecord,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates recurring rotation and random selection from indexed or parsed task fields"
+)]
+fn resolve_assignees_from_parts<'a>(
+    task_id: &str,
+    rotation_mode: &str,
+    pool_mode: &str,
+    assignees: &[String],
+    rotate_after: u64,
+    rotation_seed: u32,
     completed_count: u64,
+    completion_actors: impl Iterator<Item = &'a str>,
     writable_user_ids: Option<&[String]>,
 ) -> (Option<String>, Option<String>) {
-    let pool = resolve_eligible_assignees(task, writable_user_ids);
-    if task.rotation_mode == "unassigned" || pool.is_empty() {
+    let pool = resolve_eligible_assignees_from_parts(
+        rotation_mode,
+        pool_mode,
+        assignees,
+        writable_user_ids,
+    );
+    if rotation_mode == "unassigned" || pool.is_empty() {
         return (None, None);
     }
-    let rotate_after = task.rotate_after.max(1);
-    if task.rotation_mode == "rotate" {
-        if !task.completions.is_empty() {
+    let rotate_after = rotate_after.max(1);
+    if rotation_mode == "rotate" {
+        let mut completion_actors = completion_actors.peekable();
+        if completion_actors.peek().is_some() {
             let mut queue = pool;
             let mut streak: u64 = 0;
-            for completion in &task.completions {
-                if let Some(pos) = queue.iter().position(|id| id == &completion.completed_by)
+            for actor_id in completion_actors {
+                if let Some(pos) = queue.iter().position(|id| id == actor_id)
                     && pos > 0
                 {
                     let actor = queue.remove(pos);
@@ -368,7 +447,7 @@ fn resolve_assignees(
     let slot = completed_count / rotate_after;
     let next_slot = (completed_count + 1) / rotate_after;
     let pick = |target_slot: u64| -> Option<String> {
-        let key = format!("{}:{}:{target_slot}", task.id, task.rotation_seed);
+        let key = format!("{task_id}:{rotation_seed}:{target_slot}");
         let hash = u64::from(deterministic_hash(&key));
         usize::try_from(hash % len)
             .ok()
@@ -376,6 +455,94 @@ fn resolve_assignees(
             .cloned()
     };
     (pick(slot), pick(next_slot))
+}
+
+fn resolve_assignees(
+    task: &RecurringTaskRecord,
+    completed_count: u64,
+    writable_user_ids: Option<&[String]>,
+) -> (Option<String>, Option<String>) {
+    resolve_assignees_from_parts(
+        &task.id,
+        &task.rotation_mode,
+        &task.pool_mode,
+        &task.assignees,
+        task.rotate_after,
+        task.rotation_seed,
+        completed_count,
+        task.completions
+            .iter()
+            .map(|entry| entry.completed_by.as_str()),
+        writable_user_ids,
+    )
+}
+
+#[must_use]
+pub fn evaluate_indexed_recurring_task(
+    task_id: &str,
+    block_id: &str,
+    fire_at_ms: i64,
+    meta: &RecurringTaskIndexMetadata,
+    now_ms: i64,
+    writable_user_ids: Option<&[String]>,
+) -> RecurringTaskEvaluation {
+    const MINUTE_MS: i64 = 60_000;
+    let next_count = meta.completed_count + 1;
+    let (assignee, next_assignee) = resolve_assignees_from_parts(
+        task_id,
+        &meta.rotation_mode,
+        &meta.pool_mode,
+        &meta.assignees,
+        meta.rotate_after,
+        meta.rotation_seed,
+        meta.completed_count,
+        meta.actor_order
+            .iter()
+            .filter_map(|&idx| {
+                usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| meta.actor_ids.get(i))
+            })
+            .map(String::as_str),
+        writable_user_ids,
+    );
+    let (status, due_at_ms) =
+        if meta.schedule_mode == "after_completion" && meta.completed_count == 0 {
+            ("due", None)
+        } else {
+            let ms = meta.due_at_ms.unwrap_or(fire_at_ms);
+            let status = if now_ms < ms {
+                if meta.completed_count == 0 && meta.schedule_mode == "fixed" {
+                    "upcoming"
+                } else {
+                    "done"
+                }
+            } else if now_ms - ms >= MINUTE_MS {
+                "overdue"
+            } else {
+                "due"
+            };
+            (status, Some(ms))
+        };
+    let due_at = due_at_ms.map_or_default(format_utc_millis);
+    RecurringTaskEvaluation {
+        task_id: task_id.to_owned(),
+        block_id: block_id.to_owned(),
+        title: meta.title.clone(),
+        status,
+        assignee,
+        next_assignee,
+        due_at_ms,
+        due_at,
+        trigger_due_at_ms: Some(fire_at_ms),
+        completed_count: meta.completed_count,
+        next_count,
+        last_completed_by: meta.last_completed_by.clone(),
+        last_completed_at: String::new(),
+        schedule_mode: meta.schedule_mode.clone(),
+        rotation_mode: meta.rotation_mode.clone(),
+        rotate_after: meta.rotate_after,
+    }
 }
 
 fn next_due_ms(schedule: &Schedule, anchor_ms: i64, after_ms: i64) -> Option<i64> {

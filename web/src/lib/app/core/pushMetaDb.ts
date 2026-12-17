@@ -16,6 +16,10 @@ export interface ScheduledRecurringTask {
   occurrenceKey: string
   dedupKey: string
   url: string
+  documentTitle?: string
+  status?: string
+  completedCount?: number
+  lastCompletionId?: string
 }
 
 export interface StoredRecurringSchedule {

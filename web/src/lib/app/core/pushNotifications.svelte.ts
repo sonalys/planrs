@@ -43,24 +43,6 @@ export interface PushConfigPayload {
   vapid_public_key: string | null
 }
 
-export interface VerifyDueCandidateInput {
-  document_id: string
-  task_id: string
-  occurrence_key?: string | null
-}
-
-export interface VerifyDueResultItem {
-  document_id: string
-  task_id: string
-  due: boolean
-  occurrence_key: string | null
-  next_due_at_ms: number | null
-  dedup_key: string | null
-  title: string | null
-  body: string | null
-  url: string
-}
-
 export interface UnreadServerNotificationItem {
   id: string
   kind: string
@@ -73,11 +55,28 @@ export interface UnreadServerNotificationItem {
   created_at: string
 }
 
-export type VerifyDueOutcome =
+export interface UserRecurringTaskItem {
+  document_id: string
+  document_title: string
+  task_id: string
+  title: string
+  status: string
+  due: boolean
+  due_at_ms: number
+  occurrence_key: string
+  dedup_key: string
+  completed_count: number
+  last_completion_id: string | null
+  notification_title: string
+  notification_body: string
+  url: string
+}
+
+export type FetchUserRecurringTasksOutcome =
   | {
       status: 'ok'
       checkedAtMs: number
-      results: VerifyDueResultItem[]
+      tasks: UserRecurringTaskItem[]
       unreadNotifications: UnreadServerNotificationItem[]
     }
   | { status: 'unauthorized' }
@@ -985,23 +984,25 @@ export async function cleanupPushOnSignOut(): Promise<void> {
   await clearPushMetaDb()
 }
 
-export async function verifyDueRecurringTasks(
-  candidates: readonly VerifyDueCandidateInput[],
-): Promise<VerifyDueOutcome> {
+export async function fetchUserRecurringTasks(
+  limit = 64,
+): Promise<FetchUserRecurringTasksOutcome> {
   const controller =
     typeof AbortController !== 'undefined' ? new AbortController() : null
   const timer = controller
     ? setTimeout(() => controller.abort(), VERIFY_DUE_TIMEOUT_MS)
     : null
   try {
-    const response = await fetch('/api/push/verify-due', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candidates }),
-      signal: controller?.signal,
-    })
-    if (response.status === 401 || response.status === 403) {
+    const response = await fetch(
+      `/api/push/recurring-tasks?limit=${encodeURIComponent(String(limit))}`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        signal: controller?.signal,
+      },
+    )
+    if (response.status === 401) {
       return { status: 'unauthorized' }
     }
     if (!response.ok) {
@@ -1009,7 +1010,7 @@ export async function verifyDueRecurringTasks(
     }
     const payload = (await response.json()) as {
       checked_at_ms?: number
-      results?: VerifyDueResultItem[]
+      tasks?: UserRecurringTaskItem[]
       unread_notifications?: UnreadServerNotificationItem[]
     }
     return {
@@ -1018,7 +1019,7 @@ export async function verifyDueRecurringTasks(
         typeof payload.checked_at_ms === 'number'
           ? payload.checked_at_ms
           : Date.now(),
-      results: Array.isArray(payload.results) ? payload.results : [],
+      tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
       unreadNotifications: Array.isArray(payload.unread_notifications)
         ? payload.unread_notifications
         : [],

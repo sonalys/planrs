@@ -29,6 +29,7 @@ import {
   closeUserProfile,
   handleHashChange,
   openDocumentReference,
+  openRouteHash,
   openUserProfile,
   profileBackTitle,
   returnToPublicMode,
@@ -981,6 +982,60 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       expect(replaceStateSpy).toHaveBeenCalledWith(null, '', '#/')
     } finally {
       replaceStateSpy.mockRestore()
+    }
+  })
+
+  it('overrides pendingRoute during cold boot and re-focuses same hash when warm in openRouteHash', async () => {
+    const taskId = newSectionId()
+    const stalePage = PRIVATE_PAGE
+    const targetHash = `#/p/${PUBLIC_PAGE}/b/${taskId}`
+
+    authState.booting = true
+    routingState.initialRouteDone = false
+    routingState.pendingRoute = {
+      folderKey: null,
+      pageId: stalePage,
+      focus: null,
+    }
+
+    await expect(openRouteHash(`/${targetHash}`)).resolves.toBe(true)
+    expect(routingState.pendingRoute).toEqual({
+      folderKey: null,
+      pageId: PUBLIC_PAGE,
+      focus: taskId,
+    })
+    expect(routingState.focusedSectionKey).toBe(taskId)
+    expect(location.hash).toBe(targetHash)
+
+    authState.booting = false
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    routingState.selectedId = PUBLIC_PAGE
+    routingState.lastAppliedHash = targetHash
+    documentsState.documents = [
+      {
+        id: PUBLIC_PAGE,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: null,
+        deleted_by: null,
+        properties: { content_type: 'page', title: 'Chores' },
+      } satisfies DocumentSummary,
+    ]
+    const restoreFocusSpy = vi.fn()
+    const dispose = registerCoreLifecycle({
+      isPageInitialLoaded: () => true,
+      restoreFocusKey: restoreFocusSpy,
+    })
+    try {
+      await expect(openRouteHash(`/${targetHash}`)).resolves.toBe(true)
+      expect(restoreFocusSpy).toHaveBeenCalledWith(taskId)
+    } finally {
+      dispose()
     }
   })
 })

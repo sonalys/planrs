@@ -2,6 +2,7 @@ package app.planrs.android.push
 
 import android.content.Context
 import android.webkit.CookieManager
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -13,6 +14,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.planrs.android.ServerOriginStore
+import app.planrs.android.widget.PendingTaskOp
+import app.planrs.android.widget.PendingTaskOpKind
 import app.planrs.android.widget.WidgetSnapshot
 import app.planrs.android.widget.WidgetSnapshotStore
 import okhttp3.MediaType.Companion.toMediaType
@@ -34,49 +37,63 @@ class RecurringCheckWorker(
         val nowMs = System.currentTimeMillis()
         val schedule = PlanrsPushStore.readRecurringSchedule(context)
         val snapshot = WidgetSnapshotStore.read(context)
+        val pendingOps = WidgetSnapshotStore.readPendingOps(context)
         val items = mergeKnownTasks(schedule?.items.orEmpty(), snapshot)
+        val pendingCompletedKeys = pendingOps
+            .filter { it.kind == PendingTaskOpKind.COMPLETE }
+            .map { it.docId to it.taskId }
+            .toHashSet()
         val notified = PlanrsPushStore.readNotifiedTags(context, nowMs)
-        val dueCandidates = items.filter { it.dueAtMs in 1..nowMs && !notified.containsKey(it.dedupKey) }
-
-        val cookie = try {
-            CookieManager.getInstance().getCookie(origin)
-        } catch (_: Exception) {
-            null
+        val dueCandidates = items.filter {
+            it.dueAtMs in 1..nowMs &&
+                it.status != "done" &&
+                !pendingCompletedKeys.contains(it.docId to it.taskId) &&
+                !notified.containsKey(it.dedupKey)
         }
+
+        val cookie = sessionCookieFor(origin)
         if (cookie.isNullOrBlank()) {
             WidgetSnapshotStore.refreshAllWidgets(context)
             return Result.success()
         }
 
-        val ordered = items.sortedBy { it.dueAtMs }.take(MAX_VERIFY_CANDIDATES)
-        val candidatesArray = JSONArray()
-        for (item in ordered) {
-            candidatesArray.put(
-                JSONObject().apply {
-                    put("document_id", item.docId)
-                    put("task_id", item.taskId)
-                    if (item.occurrenceKey.isNotBlank()) {
-                        put("occurrence_key", item.occurrenceKey)
-                    } else {
-                        put("occurrence_key", JSONObject.NULL)
+        var flushedCount = 0
+        for (op in pendingOps) {
+            when (flushPendingOp(context, origin, cookie, op)) {
+                FlushOutcome.SYNCED -> {
+                    WidgetSnapshotStore.removePendingOp(context, op.docId, op.taskId)
+                    if (op.kind == PendingTaskOpKind.COMPLETE && op.dedupKey.isNotEmpty()) {
+                        NotificationHelper.dismissByTag(context, op.dedupKey)
                     }
+                    flushedCount += 1
                 }
-            )
+                FlushOutcome.DROP -> {
+                    WidgetSnapshotStore.removePendingOp(context, op.docId, op.taskId)
+                }
+                FlushOutcome.UNAUTHORIZED -> {
+                    handleSignedOut(context)
+                    return Result.success()
+                }
+                FlushOutcome.RETRY -> {
+                    notifyOfflineFallback(context, dueCandidates)
+                    WidgetSnapshotStore.refreshAllWidgets(context)
+                    scheduleNextDueOneShot(context, items, nowMs)
+                    enqueuePendingSync(context)
+                    return Result.retry()
+                }
+            }
         }
-        val reqBody = JSONObject().apply { put("candidates", candidatesArray) }.toString()
+
         val request = Request.Builder()
-            .url("$origin/api/push/verify-due")
+            .url("$origin/api/push/recurring-tasks?limit=$MAX_FETCH_TASKS")
             .header("Cookie", cookie)
-            .post(reqBody.toRequestBody("application/json".toMediaType()))
+            .get()
             .build()
 
         try {
             httpClient.newCall(request).execute().use { response ->
-                if (response.code == 401 || response.code == 403) {
-                    PlanrsPushStore.saveRecurringSchedule(context, null)
-                    WidgetSnapshotStore.clear(context)
-                    WidgetSnapshotStore.refreshAllWidgets(context)
-                    cancelAll(context)
+                if (response.code == 401) {
+                    handleSignedOut(context)
                     return Result.success()
                 }
                 if (!response.isSuccessful) {
@@ -89,58 +106,13 @@ class RecurringCheckWorker(
                 val checkedAtMs = json.optLong("checked_at_ms", nowMs)
                 PlanrsPushStore.setLastVerifySyncAt(context, checkedAtMs)
 
-                val results = json.optJSONArray("results") ?: JSONArray()
-                val updatedItems = items.toMutableList()
-                for (i in 0 until results.length()) {
-                    val res = results.optJSONObject(i) ?: continue
-                    val docId = res.optString("document_id", "")
-                    val taskId = res.optString("task_id", "")
-                    val due = res.optBoolean("due", false)
-                    val dedupKey = res.optString("dedup_key", "").takeIf { it.isNotBlank() && it != "null" }
-                    val nextDueAtMs = res.optLong("next_due_at_ms", -1L).takeIf { it > 0L }
-                    val notifTitle = res.optString("title", "").takeIf { it.isNotBlank() && it != "null" }
-                    val taskTitle = res.optString("task_title", "").takeIf { it.isNotBlank() && it != "null" }
-                    val body = res.optString("body", "").takeIf { it.isNotBlank() && it != "null" }
-                    val url = res.optString("url", "/#/notifications")
-
-                    if (due && dedupKey != null) {
-                        NotificationHelper.showNotification(
-                            context = context,
-                            title = notifTitle ?: "Task due",
-                            body = body ?: "A recurring task is due.",
-                            tag = dedupKey,
-                            url = url,
-                            id = null,
-                            kind = "recurring_task_due",
-                            documentId = docId.ifBlank { null },
-                            blockId = taskId.ifBlank { null },
-                            createdAt = null,
-                            forceShow = false
-                        )
-                    }
-
-                    val existingIndex = updatedItems.indexOfFirst { it.docId == docId && it.taskId == taskId }
-                    if (existingIndex >= 0) {
-                        if (nextDueAtMs != null) {
-                            val current = updatedItems[existingIndex]
-                            updatedItems[existingIndex] = current.copy(
-                                dueAtMs = nextDueAtMs,
-                                occurrenceKey = res.optString("occurrence_key", current.occurrenceKey),
-                                dedupKey = dedupKey ?: current.dedupKey,
-                                title = taskTitle ?: current.title,
-                                url = url
-                            )
-                        } else if (!due) {
-                            updatedItems.removeAt(existingIndex)
-                        }
-                    }
-                }
-
                 val unread = json.optJSONArray("unread_notifications") ?: JSONArray()
+                val unreadTags = HashSet<String>()
                 for (i in 0 until unread.length()) {
                     val item = unread.optJSONObject(i) ?: continue
                     val tag = item.optString("tag", "")
                     if (tag.isBlank()) continue
+                    unreadTags.add(tag)
                     NotificationHelper.showNotification(
                         context = context,
                         title = item.optString("title", "planrs"),
@@ -156,11 +128,86 @@ class RecurringCheckWorker(
                     )
                 }
 
-                if (schedule != null) {
-                    val nextSchedule = schedule.copy(updatedAt = checkedAtMs, items = updatedItems)
-                    PlanrsPushStore.saveRecurringSchedule(context, PlanrsPushStore.serializeSchedule(nextSchedule))
+                val tasksArr = json.optJSONArray("tasks") ?: JSONArray()
+                val updatedItems = mutableListOf<RecurringScheduleItem>()
+                for (i in 0 until tasksArr.length()) {
+                    val entry = tasksArr.optJSONObject(i) ?: continue
+                    val docId = entry.optString("document_id", "").trim()
+                    val taskId = entry.optString("task_id", "").trim()
+                    if (docId.isEmpty() || taskId.isEmpty()) continue
+                    val title = entry.optString("title", "Due task").trim().ifEmpty { "Due task" }
+                    val docTitle = entry.optString("document_title", "").trim()
+                    val status = entry.optString("status", "").trim()
+                    val due = entry.optBoolean("due", false)
+                    val dueAtMs = entry.optLong("due_at_ms", 0L)
+                    val occurrenceKey = entry.optString("occurrence_key", "")
+                    val dedupKey = entry.optString("dedup_key", "")
+                    val completedCount = entry.optLong("completed_count", 0L)
+                    val lastCompletionId = entry.optString("last_completion_id", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        .orEmpty()
+                    val notifTitle = entry.optString("notification_title", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                    val notifBody = entry.optString("notification_body", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                    val url = entry.optString("url", "/#/p/$docId/b/$taskId")
+
+                    if (due && dedupKey.isNotBlank() && !unreadTags.contains(dedupKey)) {
+                        NotificationHelper.showNotification(
+                            context = context,
+                            title = notifTitle ?: "Task due: $title",
+                            body = notifBody ?: "$title is now due.",
+                            tag = dedupKey,
+                            url = url,
+                            id = null,
+                            kind = "recurring_task_due",
+                            documentId = docId,
+                            blockId = taskId,
+                            createdAt = null,
+                            forceShow = false
+                        )
+                    }
+
+                    updatedItems.add(
+                        RecurringScheduleItem(
+                            docId = docId,
+                            taskId = taskId,
+                            title = title,
+                            dueAtMs = dueAtMs,
+                            occurrenceKey = occurrenceKey,
+                            dedupKey = dedupKey,
+                            url = url,
+                            documentTitle = docTitle,
+                            status = status,
+                            completedCount = completedCount,
+                            lastCompletionId = lastCompletionId
+                        )
+                    )
                 }
-                WidgetSnapshotStore.mergeBackgroundCheck(context, updatedItems, unread, checkedAtMs)
+
+                val nextSchedule = StoredRecurringSchedule(
+                    userId = schedule?.userId.orEmpty(),
+                    updatedAt = checkedAtMs,
+                    items = updatedItems
+                )
+                PlanrsPushStore.saveRecurringSchedule(
+                    context,
+                    PlanrsPushStore.serializeSchedule(nextSchedule)
+                )
+
+                val syncBanner = if (flushedCount > 0) {
+                    "Synced $flushedCount offline ${if (flushedCount == 1) "change" else "changes"}"
+                } else {
+                    ""
+                }
+                WidgetSnapshotStore.mergeBackgroundCheck(
+                    context = context,
+                    origin = origin,
+                    updatedTasks = updatedItems,
+                    unreadArray = unread,
+                    nowMs = checkedAtMs,
+                    statusMessage = syncBanner
+                )
                 WidgetSnapshotStore.refreshAllWidgets(context)
                 scheduleNextDueOneShot(context, updatedItems, checkedAtMs)
                 return Result.success()
@@ -171,6 +218,73 @@ class RecurringCheckWorker(
             scheduleNextDueOneShot(context, items, nowMs)
             return Result.success()
         }
+    }
+
+    private enum class FlushOutcome {
+        SYNCED,
+        DROP,
+        UNAUTHORIZED,
+        RETRY
+    }
+
+    private fun flushPendingOp(
+        context: Context,
+        origin: String,
+        cookie: String,
+        op: PendingTaskOp
+    ): FlushOutcome {
+        val (endpoint, payload) = when (op.kind) {
+            PendingTaskOpKind.COMPLETE -> {
+                val body = JSONObject().apply {
+                    put("document_id", op.docId)
+                    put("task_id", op.taskId)
+                    if (op.occurrenceKey.isNotEmpty()) {
+                        put("occurrence_key", op.occurrenceKey)
+                    }
+                    if (op.createdAtMs > 0L) {
+                        put("completed_at_ms", op.createdAtMs)
+                    }
+                }
+                Pair("$origin/api/push/complete-recurring", body)
+            }
+            PendingTaskOpKind.UNDO -> {
+                val body = JSONObject().apply {
+                    put("document_id", op.docId)
+                    put("task_id", op.taskId)
+                    if (op.completionId.isNotEmpty()) {
+                        put("completion_id", op.completionId)
+                    }
+                    if (op.completedCount > 0L) {
+                        put("completed_count", op.completedCount)
+                    }
+                }
+                Pair("$origin/api/push/undo-recurring", body)
+            }
+        }
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Cookie", cookie)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                when (response.code) {
+                    in 200..299 -> FlushOutcome.SYNCED
+                    401 -> FlushOutcome.UNAUTHORIZED
+                    400, 403, 404 -> FlushOutcome.DROP
+                    else -> FlushOutcome.RETRY
+                }
+            }
+        } catch (_: Exception) {
+            FlushOutcome.RETRY
+        }
+    }
+
+    private suspend fun handleSignedOut(context: Context) {
+        PlanrsPushStore.saveRecurringSchedule(context, null)
+        WidgetSnapshotStore.clear(context)
+        WidgetSnapshotStore.refreshAllWidgets(context)
+        cancelAll(context)
     }
 
     private fun mergeKnownTasks(
@@ -191,7 +305,11 @@ class RecurringCheckWorker(
                         dueAtMs = task.dueAtMs,
                         occurrenceKey = task.occurrenceKey,
                         dedupKey = task.dedupKey,
-                        url = task.url
+                        url = task.url,
+                        documentTitle = task.documentTitle,
+                        status = task.status,
+                        completedCount = task.completedCount,
+                        lastCompletionId = task.lastCompletionId
                     )
                 )
             }
@@ -204,7 +322,7 @@ class RecurringCheckWorker(
             if (item.dedupKey.isBlank()) continue
             NotificationHelper.showNotification(
                 context = context,
-                title = item.title,
+                title = "Task due: ${item.title}",
                 body = "Due now",
                 tag = item.dedupKey,
                 url = item.url,
@@ -222,7 +340,8 @@ class RecurringCheckWorker(
         private const val PERIODIC_WORK_NAME = "planrs_recurring_periodic"
         private const val NEXT_DUE_WORK_NAME = "planrs_recurring_next_due"
         private const val IMMEDIATE_WORK_NAME = "planrs_recurring_immediate"
-        private const val MAX_VERIFY_CANDIDATES = 64
+        private const val PENDING_SYNC_WORK_NAME = "planrs_recurring_pending_sync"
+        private const val MAX_FETCH_TASKS = 32
         const val MAX_REFRESH_INTERVAL_MINUTES = 30L
         const val MAX_REFRESH_INTERVAL_MS = MAX_REFRESH_INTERVAL_MINUTES * 60L * 1000L
         const val MIN_ONE_SHOT_DELAY_MS = 5_000L
@@ -231,6 +350,24 @@ class RecurringCheckWorker(
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
+
+        fun sessionCookieFor(origin: String): String? {
+            val raw = try {
+                CookieManager.getInstance().getCookie(origin)
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            val hasSession = raw.split(';').any { part ->
+                val trimmed = part.trim()
+                trimmed.startsWith("session=") && trimmed.length > "session=".length
+            }
+            return if (hasSession) raw else null
+        }
+
+        fun hasSessionCookie(context: Context): Boolean {
+            val origin = ServerOriginStore.getOrigin(context) ?: return false
+            return !sessionCookieFor(origin).isNullOrBlank()
+        }
 
         fun computeNextRefreshDelayMs(
             dueTimestampsMs: Collection<Long>,
@@ -248,9 +385,12 @@ class RecurringCheckWorker(
 
         fun shouldRefreshOnWidgetUpdate(
             snapshot: WidgetSnapshot?,
-            nowMs: Long
+            nowMs: Long,
+            hasSessionCookie: Boolean = false,
+            hasPendingOps: Boolean = false
         ): Boolean {
-            if (snapshot == null) return false
+            if (hasPendingOps) return true
+            if (snapshot == null) return hasSessionCookie
             if (nowMs - snapshot.updatedAtMs >= MAX_REFRESH_INTERVAL_MS) return true
             return snapshot.dueTasks.any { it.dueAtMs > snapshot.updatedAtMs && it.dueAtMs <= nowMs }
         }
@@ -295,11 +435,27 @@ class RecurringCheckWorker(
             )
         }
 
+        fun enqueuePendingSync(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = OneTimeWorkRequestBuilder<RecurringCheckWorker>()
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                PENDING_SYNC_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        }
+
         fun cancelAll(context: Context) {
             val wm = WorkManager.getInstance(context)
             wm.cancelUniqueWork(PERIODIC_WORK_NAME)
             wm.cancelUniqueWork(NEXT_DUE_WORK_NAME)
             wm.cancelUniqueWork(IMMEDIATE_WORK_NAME)
+            wm.cancelUniqueWork(PENDING_SYNC_WORK_NAME)
         }
 
         private fun scheduleNextDueOneShot(

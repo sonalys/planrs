@@ -10,19 +10,23 @@ use std::{
 
 use axum::{
     Extension, Json,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode, header::USER_AGENT},
     response::IntoResponse,
 };
 use chrono::{DateTime, Utc};
 use planrs_automation::recurring::{
-    evaluate_recurring_task, format_utc_millis, parse_recurring_task_block,
+    RecurringTaskIndexMetadata, evaluate_indexed_recurring_task, evaluate_recurring_task,
+    format_utc_millis, parse_completion_block, parse_recurring_task_block, resolve_completions,
 };
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use super::access::{AccessPrincipal, document_with_access, document_writers_for_summary};
+use super::access::{
+    AccessPrincipal, document_access_contexts, document_with_access, document_writers_for_summary,
+    document_writers_for_summary_with_users, effective_access,
+};
 use super::error::{HandlerError, client_message};
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
@@ -43,6 +47,10 @@ use crate::{
 const MAX_CONCURRENT_PUSH_DELIVERIES: usize = 8;
 const MAX_PENDING_PUSH_DELIVERIES: usize = 1024;
 const MAX_VERIFY_CANDIDATES: usize = 64;
+const DEFAULT_RECURRING_TASKS_LIMIT: usize = 64;
+const MAX_RECURRING_TASKS_LIMIT: usize = 200;
+const MAX_INDEXED_RECURRING_SCAN: i64 = 512;
+const MAX_OFFLINE_COMPLETION_BACKDATE_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const MAX_USER_AGENT_BYTES: usize = 256;
 const PUSH_TTL_SECS: u32 = 86_400;
 #[cfg(test)]
@@ -603,6 +611,350 @@ struct VerifyDueResult {
     url: String,
 }
 
+#[derive(Deserialize)]
+pub(super) struct RecurringTasksQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub(super) struct UserRecurringTasksResponse {
+    checked_at_ms: i64,
+    tasks: Vec<UserRecurringTask>,
+    unread_notifications: Vec<UnreadPushNotification>,
+}
+
+#[derive(Serialize)]
+struct UserRecurringTask {
+    document_id: String,
+    document_title: String,
+    task_id: String,
+    title: String,
+    status: String,
+    due: bool,
+    due_at_ms: i64,
+    occurrence_key: String,
+    dedup_key: String,
+    completed_count: u64,
+    last_completion_id: Option<String>,
+    notification_title: String,
+    notification_body: String,
+    url: String,
+}
+
+fn build_unread_push_notifications(
+    recent: &[UserNotificationRecord],
+    read_cursor_ms: Option<i64>,
+    read_cursor_id: Option<&str>,
+) -> Vec<UnreadPushNotification> {
+    let mut unread_notifications = Vec::new();
+    for record in recent {
+        if record.read_at.is_some() {
+            continue;
+        }
+        if let Some(cursor_ms) = read_cursor_ms
+            && let Ok(created) = DateTime::parse_from_rfc3339(&record.created_at)
+        {
+            let created_ms = created.timestamp_millis();
+            if created_ms < cursor_ms {
+                continue;
+            }
+            if created_ms == cursor_ms && read_cursor_id.is_none_or(|cid| record.id.as_str() <= cid)
+            {
+                continue;
+            }
+        }
+        let block_id = match &record.action {
+            NotificationAction::Redirect { block_id, .. } => block_id.clone(),
+        };
+        let tag = record
+            .dedup_key
+            .clone()
+            .unwrap_or_else(|| record.id.clone());
+        unread_notifications.push(UnreadPushNotification {
+            id: record.id.clone(),
+            kind: record.kind.as_str().to_owned(),
+            title: truncate_utf8(&record.title, 200),
+            body: truncate_utf8(&record.body, 600),
+            tag: truncate_utf8(&tag, 256),
+            url: notification_target_url(&record.action),
+            document_id: record.document_id.map(|id| id.to_string()),
+            block_id,
+            created_at: record.created_at.clone(),
+        });
+        if unread_notifications.len() >= 15 {
+            break;
+        }
+    }
+    unread_notifications
+}
+
+#[tracing::instrument(name = "http.push_recurring_tasks", skip_all)]
+pub(super) async fn list_user_recurring_tasks(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Query(query): Query<RecurringTasksQuery>,
+) -> Result<Json<UserRecurringTasksResponse>, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    let now = Utc::now();
+    let now_ms = now.timestamp_millis();
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_RECURRING_TASKS_LIMIT)
+        .clamp(1, MAX_RECURRING_TASKS_LIMIT);
+    let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
+    let user_id_str = user.user_id.to_string();
+
+    let (indexed, read_cursor, recent) = tokio::try_join!(
+        state
+            .dependencies
+            .document_repository
+            .list_recurring_task_triggers(MAX_INDEXED_RECURRING_SCAN),
+        state
+            .dependencies
+            .user_repository
+            .get_notification_read_cursor(user.user_id),
+        state
+            .dependencies
+            .user_repository
+            .list_user_notifications(user.user_id, None, 100),
+    )
+    .map_err(internal_error)?;
+
+    let read_cursor_ms = read_cursor
+        .as_ref()
+        .and_then(|cursor| DateTime::parse_from_rfc3339(&cursor.read_at).ok())
+        .map(|at| at.timestamp_millis());
+    let read_cursor_id = read_cursor
+        .as_ref()
+        .and_then(|cursor| cursor.notification_id.as_deref());
+    let read_dedup_keys: HashSet<&str> = recent
+        .iter()
+        .filter(|record| record.read_at.is_some())
+        .filter_map(|record| record.dedup_key.as_deref())
+        .collect();
+    let unread_notifications =
+        build_unread_push_notifications(&recent, read_cursor_ms, read_cursor_id);
+
+    let mut unique_summaries = Vec::new();
+    let mut seen_docs = HashSet::new();
+    for entry in &indexed {
+        if seen_docs.insert(entry.document.id) {
+            unique_summaries.push(entry.document.clone());
+        }
+    }
+
+    let (control, chains) = document_access_contexts(&state, &principal, &unique_summaries)
+        .await
+        .map_err(internal_error)?;
+    let mut writable_docs: HashMap<DocumentId, crate::ports::repository::DocumentSummary> =
+        HashMap::new();
+    for (summary, metas) in unique_summaries.into_iter().zip(chains.into_iter()) {
+        let Some(meta) = metas.first() else {
+            continue;
+        };
+        let access = effective_access(
+            &principal,
+            control.document_access(meta),
+            summary.deleted_at.is_some(),
+        );
+        if summary.deleted_at.is_none() && access.can_write() {
+            writable_docs.insert(summary.id, summary);
+        }
+    }
+
+    let mut cached_users: Option<Vec<crate::ports::repository::UserSummary>> = None;
+    let mut cached_writers: HashMap<DocumentId, Vec<String>> = HashMap::new();
+    let mut fallback_snapshots: HashMap<DocumentId, Option<crate::crdt::CrdtSnapshot>> =
+        HashMap::new();
+
+    let mut tasks = Vec::new();
+    for entry in indexed {
+        if tasks.len() >= limit {
+            break;
+        }
+        let Some(summary) = writable_docs.get(&entry.document.id) else {
+            continue;
+        };
+        let meta: Option<RecurringTaskIndexMetadata> = entry
+            .metadata
+            .and_then(|value| serde_json::from_value(value).ok());
+
+        let evaluated = if let Some(meta) = meta {
+            let completed_by_self = meta.last_completed_by.as_deref() == Some(user_id_str.as_str());
+            if meta.rotation_mode != "unassigned" && !completed_by_self {
+                if meta.pool_mode == "include"
+                    && !meta.assignees.is_empty()
+                    && !meta.assignees.iter().any(|id| id == &user_id_str)
+                {
+                    continue;
+                }
+                if meta.pool_mode == "exclude" && meta.assignees.iter().any(|id| id == &user_id_str)
+                {
+                    continue;
+                }
+            }
+            let eval = if meta.rotation_mode == "unassigned" {
+                evaluate_indexed_recurring_task(
+                    &entry.task_id,
+                    entry.parent_block_id.as_deref().unwrap_or(""),
+                    entry.fire_at.timestamp_millis(),
+                    &meta,
+                    now_ms,
+                    None,
+                )
+            } else {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    cached_writers.entry(entry.document.id)
+                {
+                    if cached_users.is_none() {
+                        cached_users = Some(
+                            state
+                                .dependencies
+                                .user_repository
+                                .list_users()
+                                .await
+                                .map_err(internal_error)?,
+                        );
+                    }
+                    let writers = document_writers_for_summary_with_users(
+                        &state,
+                        summary,
+                        cached_users.as_deref().unwrap_or(&[]),
+                    )
+                    .await
+                    .map_err(internal_error)?;
+                    slot.insert(writers.into_iter().map(|id| id.to_string()).collect());
+                }
+                let writer_ids = cached_writers
+                    .get(&entry.document.id)
+                    .map_or(&[][..], Vec::as_slice);
+                evaluate_indexed_recurring_task(
+                    &entry.task_id,
+                    entry.parent_block_id.as_deref().unwrap_or(""),
+                    entry.fire_at.timestamp_millis(),
+                    &meta,
+                    now_ms,
+                    Some(writer_ids),
+                )
+            };
+            Some((meta.rotation_mode, eval, meta.last_completion_id))
+        } else {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                cached_writers.entry(entry.document.id)
+            {
+                if cached_users.is_none() {
+                    cached_users = Some(
+                        state
+                            .dependencies
+                            .user_repository
+                            .list_users()
+                            .await
+                            .map_err(internal_error)?,
+                    );
+                }
+                let writers = document_writers_for_summary_with_users(
+                    &state,
+                    summary,
+                    cached_users.as_deref().unwrap_or(&[]),
+                )
+                .await
+                .map_err(internal_error)?;
+                slot.insert(writers.into_iter().map(|id| id.to_string()).collect());
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                fallback_snapshots.entry(entry.document.id)
+            {
+                let loaded = state
+                    .dependencies
+                    .document_repository
+                    .load_document(entry.document.id)
+                    .await
+                    .map_err(internal_error)?;
+                let snap = loaded.and_then(|doc| doc.document().snapshot().ok());
+                slot.insert(snap);
+            }
+            let writer_ids = cached_writers
+                .get(&entry.document.id)
+                .map_or(&[][..], Vec::as_slice);
+            fallback_snapshots
+                .get(&entry.document.id)
+                .and_then(Option::as_ref)
+                .and_then(|snapshot| {
+                    let (rotation_mode, eval) =
+                        find_and_evaluate_task(snapshot, &entry.task_id, now_ms, writer_ids)?;
+                    let last_id = find_task_last_completion_id(snapshot, &entry.task_id);
+                    Some((rotation_mode, eval, last_id))
+                })
+        };
+
+        let Some((rotation_mode, eval, last_completion_id)) = evaluated else {
+            continue;
+        };
+        let assigned_to_user = match eval.assignee.as_deref() {
+            Some(assignee) => assignee == user_id_str,
+            None => rotation_mode == "unassigned",
+        };
+        let completed_by_user_this_cycle = eval.status == "done"
+            && eval.last_completed_by.as_deref() == Some(user_id_str.as_str());
+        if !assigned_to_user && !completed_by_user_this_cycle {
+            continue;
+        }
+        let Some(due_ms) = eval.trigger_due_at_ms else {
+            continue;
+        };
+        let doc_str = entry.document.id.to_string();
+        let document_title = summary
+            .properties
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Untitled")
+            .to_owned();
+        let occurrence_key = format!("count:{}@{due_ms}", eval.next_count);
+        let notification_title = format!("Task due: {}", eval.title);
+        let notification_body = if eval.due_at.is_empty() {
+            format!("{} is now due.", eval.title)
+        } else {
+            format!("{} is due at {}.", eval.title, eval.due_at)
+        };
+        let dedup_key = format!("recurring:{doc_str}:{notification_title}:{occurrence_key}");
+        let already_acknowledged = read_cursor_ms.is_some_and(|cursor_ms| due_ms <= cursor_ms)
+            || read_dedup_keys.contains(dedup_key.as_str());
+        let due =
+            !already_acknowledged && matches!(eval.status, "due" | "overdue") && due_ms <= now_ms;
+        let url = format_redirect_url(&doc_str, Some(&entry.task_id));
+        tasks.push(UserRecurringTask {
+            document_id: doc_str,
+            document_title,
+            task_id: entry.task_id,
+            title: eval.title,
+            status: eval.status.to_owned(),
+            due,
+            due_at_ms: due_ms,
+            occurrence_key,
+            dedup_key,
+            completed_count: eval.completed_count,
+            last_completion_id,
+            notification_title,
+            notification_body,
+            url,
+        });
+    }
+
+    Ok(Json(UserRecurringTasksResponse {
+        checked_at_ms: now_ms,
+        tasks,
+        unread_notifications,
+    }))
+}
+
 #[tracing::instrument(name = "http.push_verify_due", skip_all)]
 pub(super) async fn verify_due_recurring(
     State(state): State<Arc<AppState>>,
@@ -774,45 +1126,8 @@ pub(super) async fn verify_due_recurring(
         });
     }
 
-    let mut unread_notifications = Vec::new();
-    for record in &recent {
-        if record.read_at.is_some() {
-            continue;
-        }
-        if let Some(cursor_ms) = read_cursor_ms
-            && let Ok(created) = DateTime::parse_from_rfc3339(&record.created_at)
-        {
-            let created_ms = created.timestamp_millis();
-            if created_ms < cursor_ms {
-                continue;
-            }
-            if created_ms == cursor_ms && read_cursor_id.is_none_or(|cid| record.id.as_str() <= cid)
-            {
-                continue;
-            }
-        }
-        let block_id = match &record.action {
-            NotificationAction::Redirect { block_id, .. } => block_id.clone(),
-        };
-        let tag = record
-            .dedup_key
-            .clone()
-            .unwrap_or_else(|| record.id.clone());
-        unread_notifications.push(UnreadPushNotification {
-            id: record.id.clone(),
-            kind: record.kind.as_str().to_owned(),
-            title: truncate_utf8(&record.title, 200),
-            body: truncate_utf8(&record.body, 600),
-            tag: truncate_utf8(&tag, 256),
-            url: notification_target_url(&record.action),
-            document_id: record.document_id.map(|id| id.to_string()),
-            block_id,
-            created_at: record.created_at.clone(),
-        });
-        if unread_notifications.len() >= 15 {
-            break;
-        }
-    }
+    let unread_notifications =
+        build_unread_push_notifications(&recent, read_cursor_ms, read_cursor_id);
 
     Ok(Json(VerifyDueResponse {
         checked_at_ms: now_ms,
@@ -827,12 +1142,15 @@ pub(super) struct CompleteRecurringRequest {
     task_id: String,
     #[serde(default)]
     occurrence_key: Option<String>,
+    #[serde(default)]
+    completed_at_ms: Option<i64>,
 }
 
 #[derive(Serialize)]
 pub(super) struct CompleteRecurringResponse {
     completed: bool,
     already_completed: bool,
+    assigned_to_user: bool,
     document_id: String,
     task_id: String,
     title: String,
@@ -840,6 +1158,8 @@ pub(super) struct CompleteRecurringResponse {
     occurrence_key: Option<String>,
     next_due_at_ms: Option<i64>,
     dedup_key: Option<String>,
+    completed_count: u64,
+    completion_id: Option<String>,
     url: String,
 }
 
@@ -896,10 +1216,12 @@ pub(super) async fn complete_recurring_task(
     let snapshot = crdt
         .snapshot()
         .map_err(|error| internal_error(error.to_string()))?;
-    let Some((_, current_eval)) = find_and_evaluate_task(&snapshot, &task_id, now_ms, &writer_ids)
+    let Some((current_rotation_mode, current_eval)) =
+        find_and_evaluate_task(&snapshot, &task_id, now_ms, &writer_ids)
     else {
         return Err((StatusCode::NOT_FOUND, "Recurring task not found".to_owned()));
     };
+    let user_id_str = user.user_id.to_string();
 
     let current_occurrence_key = current_eval
         .trigger_due_at_ms
@@ -917,9 +1239,15 @@ pub(super) async fn complete_recurring_task(
         let dedup_key = current_occurrence_key
             .as_deref()
             .map(|occ| format!("recurring:{doc_str}:{notif_title}:{occ}"));
+        let assigned_to_user = match current_eval.assignee.as_deref() {
+            Some(assignee) => assignee == user_id_str,
+            None => current_rotation_mode == "unassigned",
+        };
+        let completion_id = find_task_last_completion_id(&snapshot, &task_id);
         return Ok(Json(CompleteRecurringResponse {
             completed: true,
             already_completed: true,
+            assigned_to_user,
             document_id: doc_str,
             task_id,
             title: current_eval.title,
@@ -927,17 +1255,29 @@ pub(super) async fn complete_recurring_task(
             occurrence_key: current_occurrence_key,
             next_due_at_ms: current_eval.trigger_due_at_ms,
             dedup_key,
+            completed_count: current_eval.completed_count,
+            completion_id,
             url,
         }));
     }
 
+    let effective_completed_at_ms = payload
+        .completed_at_ms
+        .filter(|&ms| {
+            ms > 0
+                && ms <= now_ms
+                && now_ms.saturating_sub(ms) <= MAX_OFFLINE_COMPLETION_BACKDATE_MS
+        })
+        .unwrap_or(now_ms);
+
     let before_sv = crdt.state_vector();
+    let new_completion_id = Uuid::now_v7().to_string();
     let mut completion_block = serde_json::json!({
-        "id": Uuid::now_v7().to_string(),
+        "id": new_completion_id,
         "type": "recurring_completion",
         "count": current_eval.next_count,
-        "completedBy": user.user_id.to_string(),
-        "completedAt": format_utc_millis(now_ms),
+        "completedBy": user_id_str,
+        "completedAt": format_utc_millis(effective_completed_at_ms),
     });
     if current_eval.schedule_mode == "fixed"
         && let Some(due_ms) = current_eval.due_at_ms
@@ -980,8 +1320,14 @@ pub(super) async fn complete_recurring_task(
     let updated_snapshot = crdt
         .snapshot()
         .map_err(|error| internal_error(error.to_string()))?;
-    let next_eval = find_and_evaluate_task(&updated_snapshot, &task_id, now_ms, &writer_ids)
-        .map(|(_, eval)| eval);
+    let next_evaluated = find_and_evaluate_task(&updated_snapshot, &task_id, now_ms, &writer_ids);
+    let assigned_to_user = next_evaluated
+        .as_ref()
+        .is_some_and(|(rotation_mode, eval)| match eval.assignee.as_deref() {
+            Some(assignee) => assignee == user_id_str,
+            None => rotation_mode == "unassigned",
+        });
+    let next_eval = next_evaluated.map(|(_, eval)| eval);
     let next_due_at_ms = next_eval.as_ref().and_then(|eval| eval.trigger_due_at_ms);
     let next_occurrence_key = next_eval.as_ref().and_then(|eval| {
         eval.trigger_due_at_ms
@@ -997,9 +1343,16 @@ pub(super) async fn complete_recurring_task(
         .as_deref()
         .map(|occ| format!("recurring:{doc_str}:Task due: {next_title}:{occ}"));
 
+    let next_completed_count = next_eval
+        .as_ref()
+        .map_or(current_eval.next_count, |eval| eval.completed_count);
+    let completion_id =
+        find_task_last_completion_id(&updated_snapshot, &task_id).or(Some(new_completion_id));
+
     Ok(Json(CompleteRecurringResponse {
         completed: true,
         already_completed: false,
+        assigned_to_user,
         document_id: doc_str,
         task_id,
         title: next_title,
@@ -1007,8 +1360,228 @@ pub(super) async fn complete_recurring_task(
         occurrence_key: next_occurrence_key,
         next_due_at_ms,
         dedup_key: next_dedup_key,
+        completed_count: next_completed_count,
+        completion_id,
         url,
     }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UndoRecurringRequest {
+    document_id: String,
+    task_id: String,
+    #[serde(default)]
+    completion_id: Option<String>,
+    #[serde(default)]
+    completed_count: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub(super) struct UndoRecurringResponse {
+    undone: bool,
+    already_undone: bool,
+    assigned_to_user: bool,
+    document_id: String,
+    task_id: String,
+    title: String,
+    status: String,
+    occurrence_key: Option<String>,
+    next_due_at_ms: Option<i64>,
+    dedup_key: Option<String>,
+    completed_count: u64,
+    last_completion_id: Option<String>,
+    url: String,
+}
+
+#[tracing::instrument(name = "http.push_undo_recurring", skip_all)]
+pub(super) async fn undo_recurring_task(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<UndoRecurringRequest>,
+) -> Result<Json<UndoRecurringResponse>, (StatusCode, String)> {
+    let Some(Extension(user)) = user else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Authentication required".to_owned(),
+        ));
+    };
+    let doc_id = DocumentId::parse(payload.document_id.trim())
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid document_id".to_owned()))?;
+    let task_id = payload.task_id.trim().to_owned();
+    if task_id.is_empty() || task_id.len() > 128 {
+        return Err((StatusCode::BAD_REQUEST, "Invalid task_id".to_owned()));
+    }
+    let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
+    let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
+        .await
+        .map_err(internal_error)?
+    else {
+        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+    };
+    if !access.can_read() || summary.deleted_at.is_some() {
+        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+    }
+    if !access.can_write() {
+        return Err((StatusCode::FORBIDDEN, "Write access required".to_owned()));
+    }
+    let Some(loaded) = state
+        .dependencies
+        .document_repository
+        .load_document(doc_id)
+        .await
+        .map_err(internal_error)?
+    else {
+        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+    };
+
+    let now_ms = Utc::now().timestamp_millis();
+    let doc_str = doc_id.to_string();
+    let url = format_redirect_url(&doc_str, Some(&task_id));
+    let writers = document_writers_for_summary(&state, &summary)
+        .await
+        .map_err(internal_error)?;
+    let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
+    let user_id_str = user.user_id.to_string();
+
+    let mut crdt = loaded.into_document();
+    let snapshot = crdt
+        .snapshot()
+        .map_err(|error| internal_error(error.to_string()))?;
+    let Some((current_rotation_mode, current_eval)) =
+        find_and_evaluate_task(&snapshot, &task_id, now_ms, &writer_ids)
+    else {
+        return Err((StatusCode::NOT_FOUND, "Recurring task not found".to_owned()));
+    };
+
+    let raw_completions = snapshot.inside.get(&task_id).map_or(&[][..], Vec::as_slice);
+    let parsed_completions: Vec<_> = raw_completions
+        .iter()
+        .filter_map(parse_completion_block)
+        .collect();
+    let requested_id = payload
+        .completion_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let target_count = if let Some(target_id) = requested_id {
+        parsed_completions
+            .iter()
+            .find(|entry| entry.id == target_id)
+            .map(|entry| entry.count)
+    } else if let Some(count) = payload.completed_count.filter(|&count| count > 0) {
+        parsed_completions
+            .iter()
+            .any(|entry| entry.count == count)
+            .then_some(count)
+    } else if current_eval.status == "done" {
+        resolve_completions(raw_completions)
+            .last()
+            .map(|entry| entry.count)
+    } else {
+        None
+    };
+
+    let ids_to_remove: Vec<String> = if let Some(count) = target_count {
+        parsed_completions
+            .iter()
+            .filter(|entry| entry.count == count || requested_id.is_some_and(|id| entry.id == id))
+            .map(|entry| entry.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if ids_to_remove.is_empty() {
+        let occ = current_eval
+            .trigger_due_at_ms
+            .map(|ms| format!("count:{}@{ms}", current_eval.next_count));
+        let dedup_key = occ
+            .as_deref()
+            .map(|key| format!("recurring:{doc_str}:Task due: {}:{key}", current_eval.title));
+        let assigned_to_user = match current_eval.assignee.as_deref() {
+            Some(assignee) => assignee == user_id_str,
+            None => current_rotation_mode == "unassigned",
+        };
+        let last_completion_id = find_task_last_completion_id(&snapshot, &task_id);
+        return Ok(Json(UndoRecurringResponse {
+            undone: true,
+            already_undone: true,
+            assigned_to_user,
+            document_id: doc_str,
+            task_id,
+            title: current_eval.title,
+            status: current_eval.status.to_owned(),
+            occurrence_key: occ,
+            next_due_at_ms: current_eval.trigger_due_at_ms,
+            dedup_key,
+            completed_count: current_eval.completed_count,
+            last_completion_id,
+            url,
+        }));
+    }
+
+    let before_sv = crdt.state_vector();
+    crdt.remove_block_trees(&ids_to_remove)
+        .map_err(|error| internal_error(error.to_string()))?;
+    let update = crdt.encode_state_since(&before_sv);
+    super::ws_session::persist_update_for_actor(&state, doc_id, user.user_id, &update)
+        .await
+        .map_err(internal_error)?;
+
+    let updated_snapshot = crdt
+        .snapshot()
+        .map_err(|error| internal_error(error.to_string()))?;
+    let next_evaluated = find_and_evaluate_task(&updated_snapshot, &task_id, now_ms, &writer_ids);
+    let assigned_to_user = next_evaluated
+        .as_ref()
+        .is_some_and(|(rotation_mode, eval)| match eval.assignee.as_deref() {
+            Some(assignee) => assignee == user_id_str,
+            None => rotation_mode == "unassigned",
+        });
+    let next_eval = next_evaluated.map(|(_, eval)| eval);
+    let next_due_at_ms = next_eval.as_ref().and_then(|eval| eval.trigger_due_at_ms);
+    let next_occurrence_key = next_eval.as_ref().and_then(|eval| {
+        eval.trigger_due_at_ms
+            .map(|ms| format!("count:{}@{ms}", eval.next_count))
+    });
+    let next_title = next_eval
+        .as_ref()
+        .map_or_else(|| current_eval.title.clone(), |eval| eval.title.clone());
+    let next_status = next_eval
+        .as_ref()
+        .map_or_else(|| "due".to_owned(), |eval| eval.status.to_owned());
+    let next_completed_count = next_eval.as_ref().map_or(0, |eval| eval.completed_count);
+    let next_dedup_key = next_occurrence_key
+        .as_deref()
+        .map(|occ| format!("recurring:{doc_str}:Task due: {next_title}:{occ}"));
+    let last_completion_id = find_task_last_completion_id(&updated_snapshot, &task_id);
+
+    Ok(Json(UndoRecurringResponse {
+        undone: true,
+        already_undone: false,
+        assigned_to_user,
+        document_id: doc_str,
+        task_id,
+        title: next_title,
+        status: next_status,
+        occurrence_key: next_occurrence_key,
+        next_due_at_ms,
+        dedup_key: next_dedup_key,
+        completed_count: next_completed_count,
+        last_completion_id,
+        url,
+    }))
+}
+
+fn find_task_last_completion_id(
+    snapshot: &crate::crdt::CrdtSnapshot,
+    task_id: &str,
+) -> Option<String> {
+    let completions = snapshot.inside.get(task_id).map_or(&[][..], Vec::as_slice);
+    resolve_completions(completions)
+        .last()
+        .map(|entry| entry.id.clone())
 }
 
 pub(crate) fn find_and_evaluate_task(

@@ -586,14 +586,13 @@ describe('ChecklistBlock', () => {
     expect(onToggle).toHaveBeenCalledOnce()
     expect(onToggle).toHaveBeenCalledWith(items[0])
   })
-  it('removes a row, and offers no entry editor', async () => {
-    const { items, onRemove } = setup()
+  it('offers neither entry editor nor row delete button', () => {
+    setup()
 
     expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Remove checklist item' }),
-    )
-    expect(onRemove).toHaveBeenCalledWith(items[0])
+    expect(
+      screen.queryByRole('button', { name: 'Remove checklist item' }),
+    ).toBeNull()
   })
 
   it('does not render footer add actions', () => {
@@ -780,48 +779,6 @@ describe('ChecklistBlock', () => {
     expect(rowDrag).toBe(true)
     expect(onDragStart).toHaveBeenCalledWith(expect.anything(), items[0].key)
   })
-  it('routes a click in the hidden action area to the action under it', async () => {
-    const { onRemove } = setup({
-      items: [item({ loaded: true })],
-    })
-    const row = screen.getByRole('listitem')
-    const remove = screen.getByRole('button', {
-      name: 'Remove checklist item',
-    })
-    const rect = (
-      left: number,
-      right: number,
-      top: number,
-      bottom: number,
-    ): DOMRect =>
-      ({
-        x: left,
-        y: top,
-        width: right - left,
-        height: bottom - top,
-        top,
-        right,
-        bottom,
-        left,
-        toJSON: () => ({}),
-      }) as DOMRect
-    vi.spyOn(remove, 'getBoundingClientRect').mockReturnValue(
-      rect(122, 144, 0, 22),
-    )
-    await fireEvent.click(row, { clientX: 110, clientY: 10, detail: 1 })
-    expect(onRemove).not.toHaveBeenCalled()
-    await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
-    expect(onRemove).toHaveBeenCalledOnce()
-    await fireEvent.pointerDown(row, {
-      button: 0,
-      pointerId: 1,
-      clientX: 110,
-      clientY: 10,
-    })
-    await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
-    expect(onRemove).toHaveBeenCalledOnce()
-  })
-
   it('reorders from the gutter grip or the row with Alt+Arrow', async () => {
     const { items, onReorderKeydown } = setup()
     const row = screen.getByRole('listitem')
@@ -995,15 +952,15 @@ describe('ChecklistBlock', () => {
       expect(checkbox).toBeDisabled()
     }
   })
-  it('offers no edit for any entry', () => {
+  it('offers no edit or delete button for any entry', () => {
     setup({
       items: [item({ label: 'Own' }), item({ label: 'Listed', index: 1 })],
     })
 
     expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
     expect(
-      screen.getAllByRole('button', { name: 'Remove checklist item' }),
-    ).toHaveLength(2)
+      screen.queryByRole('button', { name: 'Remove checklist item' }),
+    ).toBeNull()
   })
   it('fires onIndent for every valid rapid Shift+Tab press before items refresh', async () => {
     const parent = item({ label: 'Parent', index: 0, indent: 0 })
@@ -1200,13 +1157,13 @@ describe('ChecklistBlock', () => {
       '.check-row .rich-text-content',
     )
     const checkboxes = screen.getAllByRole('checkbox')
-    const removeButtons = screen.getAllByRole('button', {
-      name: 'Remove checklist item',
+    const reorderButtons = screen.getAllByRole('button', {
+      name: 'Reorder checklist item',
     })
     const secondLabel = labels[1]
     const secondCheckbox = checkboxes[1]
-    const secondRemove = removeButtons[1]
-    if (!secondLabel || !secondCheckbox || !secondRemove) {
+    const secondHandle = reorderButtons[1]
+    if (!secondLabel || !secondCheckbox || !secondHandle) {
       throw new Error('expected second row controls')
     }
     const outdent = new KeyboardEvent('keydown', {
@@ -1233,7 +1190,7 @@ describe('ChecklistBlock', () => {
       bubbles: true,
       cancelable: true,
     })
-    secondRemove.dispatchEvent(outdentFromButton)
+    secondHandle.dispatchEvent(outdentFromButton)
     expect(outdentFromButton.defaultPrevented).toBe(true)
     expect(onIndent).toHaveBeenLastCalledWith(second, -1)
     expect(onIndent).toHaveBeenCalledTimes(3)

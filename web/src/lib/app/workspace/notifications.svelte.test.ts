@@ -790,21 +790,26 @@ describe('notifications store', () => {
           },
         ],
       })
-      const verifySpy = vi
-        .spyOn(pushNotifications, 'verifyDueRecurringTasks')
+      const fetchSpy = vi
+        .spyOn(pushNotifications, 'fetchUserRecurringTasks')
         .mockResolvedValue({
           status: 'ok',
           checkedAtMs: dueAtMs + 5_000,
-          results: [
+          tasks: [
             {
               document_id: DOC_ID,
+              document_title: 'Chores',
               task_id: taskId,
+              title: 'Take bins out',
+              status: 'overdue',
               due: true,
+              due_at_ms: dueAtMs,
               occurrence_key: `count:1@${dueAtMs}`,
-              next_due_at_ms: dueAtMs,
               dedup_key: dedupKey,
-              title: 'Task due: Take bins out',
-              body: 'Take bins out is due.',
+              completed_count: 0,
+              last_completion_id: null,
+              notification_title: 'Task due: Take bins out',
+              notification_body: 'Take bins out is due.',
               url: `/#/p/${DOC_ID}/b/${taskId}`,
             },
           ],
@@ -825,7 +830,7 @@ describe('notifications store', () => {
 
       startOfflineNotificationScanner()
       await vi.waitFor(() => {
-        expect(verifySpy).toHaveBeenCalled()
+        expect(fetchSpy).toHaveBeenCalled()
       })
       expect(showSpy).not.toHaveBeenCalled()
       expect(notificationsState.offlineItems).toEqual([])
@@ -903,6 +908,40 @@ describe('notifications store', () => {
     )
     expect(readQueuedNotificationReads()).toEqual([])
     expect(notificationsState.cursorSyncPending).toBe(false)
+    await clearPushMetaDb()
+  })
+
+  it('navigates immediately on mobile notification click without blocking on network read ack', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = true
+    const taskId = newSectionId()
+    const targetUrl = `/#/p/${DOC_ID}/b/${taskId}`
+    const deferred: { resolve: ((ok: boolean) => void) | null } = {
+      resolve: null,
+    }
+    vi.spyOn(
+      pushNotifications,
+      'markPushNotificationReadOnServer',
+    ).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve
+        }),
+    )
+    const openSpy = vi.spyOn(routing, 'openRouteHash').mockResolvedValue(true)
+
+    notificationsState.popoverOpen = true
+    const pending = openMobileNotificationTarget(
+      targetUrl,
+      null,
+      'recurring:tag-1',
+    )
+
+    expect(notificationsState.popoverOpen).toBe(false)
+    expect(openSpy).toHaveBeenCalledWith(targetUrl)
+
+    deferred.resolve?.(true)
+    await pending
     await clearPushMetaDb()
   })
 })
