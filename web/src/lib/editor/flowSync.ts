@@ -28,7 +28,9 @@ import { isBlockCaret } from './blockCaret'
 import {
   caretColumnX,
   caretRangeAtPoint,
+  caretRangeInNearestBlock,
   contentEditableCaretRangeAtColumn,
+  FLOW_TEXT_BLOCK_SELECTOR,
 } from './caretColumn'
 import {
   type CollaborationConfig,
@@ -638,24 +640,54 @@ export function selectFlowCaretAtPoint(
     if (!section || !view.dom.contains(section)) return false
     return section.closest('[data-section-widget-frame]') === null
   }
+  const insideCaretBlock = (node: globalThis.Node): boolean => {
+    const element =
+      node instanceof globalThis.Element ? node : (node.parentElement ?? null)
+    const block = element?.closest<HTMLElement>(FLOW_TEXT_BLOCK_SELECTOR)
+    if (!block || !view.dom.contains(block)) return false
+    const blockRect = block.getBoundingClientRect()
+    if (
+      blockRect.height <= 0 ||
+      event.clientY < blockRect.top ||
+      event.clientY > blockRect.bottom
+    ) {
+      return false
+    }
+    const section = block.closest<HTMLElement>('[data-section-id]')
+    if (!section || !view.dom.contains(section)) return false
+    const sectionRect = section.getBoundingClientRect()
+    return (
+      event.clientY >= sectionRect.top && event.clientY <= sectionRect.bottom
+    )
+  }
+  const applyCaretRange = (caretRange: Range): boolean => {
+    try {
+      const caret = view.posAtDOM(
+        caretRange.startContainer,
+        caretRange.startOffset,
+      )
+      const selection = inlineTextSelection(doc, caret)
+      if (!selection) return false
+      view.focus()
+      view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
+      return true
+    } catch {
+      return false
+    }
+  }
   if (
     range &&
     range.startContainer instanceof Text &&
     flowTextAt(range.startContainer) &&
-    view.dom.contains(range.startContainer)
+    view.dom.contains(range.startContainer) &&
+    insideCaretBlock(range.startContainer) &&
+    applyCaretRange(range)
   ) {
-    try {
-      const caret = view.posAtDOM(range.startContainer, range.startOffset)
-      const selection = inlineTextSelection(doc, caret)
-      if (selection) {
-        view.focus()
-        view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
-        return true
-      }
-    } catch {}
+    return true
   }
 
   const boxes: Array<{
+    dom: HTMLElement
     from: number
     to: number
     top: number
@@ -667,12 +699,50 @@ export function selectFlowCaretAtPoint(
     if (!(dom instanceof HTMLElement)) return
     const rect = dom.getBoundingClientRect()
     boxes.push({
+      dom,
       from: offset + 1,
       to: offset + section.nodeSize - 1,
       top: rect.top,
       bottom: rect.bottom,
     })
   })
+
+  let nearest: (typeof boxes)[number] | null = null
+  let nearestGap = Number.POSITIVE_INFINITY
+  for (const box of boxes) {
+    if (box.bottom <= box.top) continue
+    const gap =
+      event.clientY < box.top
+        ? box.top - event.clientY
+        : event.clientY > box.bottom
+          ? event.clientY - box.bottom
+          : 0
+    if (gap < nearestGap) {
+      nearestGap = gap
+      nearest = box
+    }
+  }
+  if (nearest) {
+    const content =
+      nearest.dom.querySelector<HTMLElement>(
+        '.heading-input, .rich-text-section',
+      ) ?? nearest.dom
+    const probed = caretRangeInNearestBlock(
+      content,
+      event.clientX,
+      event.clientY,
+    )
+    if (
+      probed &&
+      (probed.startContainer instanceof Text ||
+        (probed.startContainer instanceof HTMLElement &&
+          probed.startContainer.matches(FLOW_TEXT_BLOCK_SELECTOR))) &&
+      flowTextAt(probed.startContainer) &&
+      applyCaretRange(probed)
+    ) {
+      return true
+    }
+  }
 
   let containing: (typeof boxes)[number] | null = null
   let previous: { position: number; bottom: number } | null = null
@@ -724,6 +794,22 @@ export function selectFlowCaretAtPoint(
   view.focus()
   view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
   return true
+}
+
+export function selectFlowGapPointer(
+  view: EditorView,
+  event: MouseEvent,
+): boolean {
+  const target = event.target
+  if (!(target instanceof Element) || !ownsDOMPosition(target, view.dom)) {
+    return false
+  }
+  if (target.closest('hr')) return false
+  const widgetFrame = target.closest('[data-section-widget-frame]')
+  if (widgetFrame && view.dom.contains(widgetFrame)) return false
+  const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
+  if (hit && view.state.doc.resolve(hit.pos).parent.inlineContent) return false
+  return selectFlowCaretAtPoint(view, event)
 }
 
 export function sectionTextRange(

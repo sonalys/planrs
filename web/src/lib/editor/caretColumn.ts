@@ -259,15 +259,20 @@ interface CaretCandidate {
   height: number
 }
 
-function insideInlineAtom(node: Node, scope: HTMLElement): boolean {
+function outermostInlineAtom(node: Node, scope: HTMLElement): HTMLElement | null {
+  let atom: HTMLElement | null = null
   for (
     let parent = node instanceof Element ? node : node.parentElement;
     parent && parent !== scope;
     parent = parent.parentElement
   ) {
-    if (isInlineAtomElement(parent)) return true
+    if (isInlineAtomElement(parent)) atom = parent
   }
-  return false
+  return atom
+}
+
+function insideInlineAtom(node: Node, scope: HTMLElement): boolean {
+  return outermostInlineAtom(node, scope) !== null
 }
 
 function caretCandidates(target: HTMLElement): CaretCandidate[] {
@@ -318,6 +323,72 @@ function caretCandidates(target: HTMLElement): CaretCandidate[] {
     )
   }
   return candidates
+}
+
+export const FLOW_TEXT_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, pre'
+
+export function nearestTextBlock(
+  container: HTMLElement,
+  y: number,
+): HTMLElement | null {
+  const blocks = container.matches(FLOW_TEXT_BLOCK_SELECTOR)
+    ? [container]
+    : [...container.querySelectorAll<HTMLElement>(FLOW_TEXT_BLOCK_SELECTOR)]
+  let nearest: HTMLElement | null = null
+  let distance = Number.POSITIVE_INFINITY
+  for (const block of blocks) {
+    const rect = block.getBoundingClientRect()
+    if (rect.height <= 0) continue
+    const gap =
+      y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+    if (gap < distance) {
+      distance = gap
+      nearest = block
+    }
+  }
+  return nearest
+}
+
+export function caretRangeInNearestBlock(
+  container: HTMLElement,
+  x: number,
+  y: number,
+): Range | null {
+  const block = nearestTextBlock(container, y) ?? container
+  const rect = block.getBoundingClientRect()
+  if (rect.height <= 0) return null
+  const style = getComputedStyle(block)
+  const parsedLine = Number.parseFloat(style.lineHeight)
+  const parsedFont = Number.parseFloat(style.fontSize)
+  const lineHeight =
+    Number.isFinite(parsedLine) && parsedLine > 0
+      ? parsedLine
+      : (Number.isFinite(parsedFont) && parsedFont > 0 ? parsedFont : 16) * 1.2
+  const padTop = Number.parseFloat(style.paddingTop) || 0
+  const padBottom = Number.parseFloat(style.paddingBottom) || 0
+  const topInset = Math.min(padTop + lineHeight / 2, rect.height / 2)
+  const bottomInset = Math.min(padBottom + lineHeight / 2, rect.height / 2)
+  const minY = rect.top + topInset
+  const maxY = Math.max(minY, rect.bottom - bottomInset)
+  const probeY = Math.min(Math.max(y, minY), maxY)
+  const probeX =
+    rect.width > 2 ? Math.min(Math.max(x, rect.left + 1), rect.right - 1) : x
+  const range = caretRangeAtPoint(probeX, probeY)
+  if (!range || !block.contains(range.startContainer)) return null
+  const atom = outermostInlineAtom(range.startContainer, block)
+  if (atom?.parentNode && block.contains(atom.parentNode)) {
+    const index = Array.prototype.indexOf.call(atom.parentNode.childNodes, atom)
+    const atomBox = atom.getBoundingClientRect()
+    const snapped = document.createRange()
+    snapped.setStart(
+      atom.parentNode,
+      x > atomBox.left + atomBox.width / 2 ? index + 1 : index,
+    )
+    snapped.collapse(true)
+    return snapped
+  }
+  range.collapse(true)
+  return range
 }
 
 export function caretRangeAtPoint(x: number, y: number): Range | null {

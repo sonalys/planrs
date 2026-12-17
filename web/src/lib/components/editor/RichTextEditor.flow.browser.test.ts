@@ -2,6 +2,7 @@ import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
+import { sectionIdAt } from '@/lib/editor/virtualSections'
 import RichTextEditor from './RichTextEditor.svelte'
 
 const referenceId = '0190a000-0000-7000-8000-000000000099'
@@ -980,5 +981,69 @@ describe('first-focus heading caret placement', () => {
 
     expect(editor.editor.state.selection.from).toBe(savedPos)
     expect(editor.editor.state.selection.to).toBe(savedPos)
+  })
+
+  it('places the caret in the nearest block at the clicked column in a gap between flow sections', async () => {
+    const introId = '0190a000-0000-7000-8000-000000000711'
+    const headingId = '0190a000-0000-7000-8000-000000000712'
+    const textId = '0190a000-0000-7000-8000-000000000713'
+    const { container } = renderFlow(false, undefined, undefined, undefined, [
+      { id: introId, type: 'heading', level: 2, value: 'Welcome intro' },
+      { id: headingId, type: 'heading', level: 2, value: 'Sharing model' },
+      {
+        id: textId,
+        type: 'text',
+        value:
+          '<p>The <strong>Resources</strong> folder is shared with anyone who has the link.</p>',
+      },
+    ])
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const heading = editor.querySelector<HTMLElement>(
+      `[data-section-id="${headingId}"] h2`,
+    )
+    const para = editor.querySelector<HTMLElement>(
+      `[data-section-id="${textId}"] p`,
+    )
+    if (!heading || !para) throw new Error('sections missing')
+    const h2Rect = heading.getBoundingClientRect()
+    const pRect = para.getBoundingClientRect()
+    const view = editor.editor.view
+    const viewInput = (
+      view as unknown as { input: { lastClick: { time: number } } }
+    ).input
+
+    const x = Math.round(pRect.left + 180)
+    for (
+      let y = Math.floor(h2Rect.bottom);
+      y <= Math.ceil(pRect.top) + 2;
+      y += 1
+    ) {
+      editor.blur()
+      window.getSelection()?.removeAllRanges()
+      viewInput.lastClick.time = 0
+      await userEvent.pointer([
+        {
+          target: document.documentElement,
+          coords: { x, y },
+          keys: '[MouseLeft>]',
+        },
+        {
+          target: document.documentElement,
+          coords: { x, y },
+          keys: '[/MouseLeft]',
+        },
+      ])
+      const selection = view.state.selection
+      expect([headingId, textId]).toContain(
+        sectionIdAt(view.state.doc, selection.from),
+      )
+      expect(selection.$from.parentOffset).toBeGreaterThan(0)
+    }
   })
 })

@@ -1,6 +1,10 @@
 import type { PageSectionEntry } from '@/lib/models/types'
 import { showBlockCaret } from './blockCaret'
-import { caretRangeAtPoint } from './caretColumn'
+import {
+  caretRangeAtPoint,
+  caretRangeInNearestBlock,
+  nearestTextBlock,
+} from './caretColumn'
 import {
   PLACE_CARET_EVENT,
   type PlaceCaretDetail,
@@ -396,7 +400,11 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     let target: HTMLElement | null = null
     let distance = Number.POSITIVE_INFINITY
     for (const section of sections) {
-      const rect = section.getBoundingClientRect()
+      const content =
+        section.querySelector<HTMLElement>(
+          '.heading-input, .rich-text-section',
+        ) ?? section
+      const rect = content.getBoundingClientRect()
       if (rect.height <= 0) continue
       const gap =
         y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
@@ -409,15 +417,21 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     const content =
       target.querySelector<HTMLElement>('.heading-input, .rich-text-section') ??
       target
-    const rect = content.getBoundingClientRect()
-    const probeX =
-      rect.width > 2 ? Math.min(Math.max(x, rect.left + 1), rect.right - 1) : x
-    const probeY =
-      y < rect.top ? rect.top + 1 : y > rect.bottom ? rect.bottom - 1 : y
-    const range = caretRangeAtPoint(probeX, probeY)
-    if (range && content.contains(range.startContainer)) return range
+    const probed = caretRangeInNearestBlock(content, x, y)
+    if (probed) return probed
+    const block = nearestTextBlock(content, y) ?? content
+    const laidOut = selectionPointNear([block], x, y)
+    if (laidOut && content.contains(laidOut.node)) {
+      const range = document.createRange()
+      try {
+        range.setStart(laidOut.node, laidOut.offset)
+        range.collapse(true)
+        return range
+      } catch {}
+    }
+    const rect = block.getBoundingClientRect()
     const nodes: Text[] = []
-    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT)
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT)
     while (walker.nextNode()) nodes.push(walker.currentNode as Text)
     const first = nodes[0]
     const last = nodes[nodes.length - 1]
@@ -442,8 +456,11 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
 
   function activatePageSelectionBridge(event: PointerEvent | MouseEvent): void {
     if (event.button > 0 || !deps.isPageCanWrite()) return
-    if (isTouchPointer(event)) return
+    if (isTouchPointer(event) || gesturePointerType === 'touch') return
     if (pressedBesideBlock) return
+    if (event.type === 'pointerdown' && bridgeBlank) {
+      deactivatePageSelectionBridge(true)
+    }
     bridgeCrossedWidget = false
     const usePageRoot = deps.isUsePageRoot()
     const target = eventElement(event)
@@ -469,11 +486,21 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
       bridgeStart = null
       return
     }
-    const textBlock = target?.closest(
-      'p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, code',
-    )
+    const textBlock =
+      target?.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre') ??
+      target?.closest('code')
+    const blockRect = textBlock?.getBoundingClientRect()
+    const flowSection = textBlock?.closest('.flow-section')
+    const sectionRect = flowSection?.getBoundingClientRect()
     const insideTextBlock = Boolean(
-      textBlock && sourceEditor.contains(textBlock),
+      textBlock &&
+        sourceEditor.contains(textBlock) &&
+        blockRect &&
+        event.clientY >= blockRect.top &&
+        event.clientY <= blockRect.bottom &&
+        (!sectionRect ||
+          (event.clientY >= sectionRect.top &&
+            event.clientY <= sectionRect.bottom)),
     )
     const opensForPageChrome =
       !usePageRoot ||
@@ -550,11 +577,14 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
             : blockSide(pageEditor, block, false)
         }
         if (y <= box.bottom) {
-          if (kind !== 'opaque' || !hasNoText(section)) return null
+          if (kind !== 'opaque') return null
           const own =
             section
               .querySelector<HTMLElement>('[data-page-section]')
               ?.getBoundingClientRect() ?? box
+          if (!hasNoText(section) && x >= own.left && x <= own.right) {
+            return null
+          }
           return blockSide(pageEditor, block, x >= own.left + own.width / 2)
         }
         above = block
@@ -1250,6 +1280,7 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     if (bridgeBlank) {
       const blank = bridgeBlank
       requestAnimationFrame(() => {
+        if (!selectionBridgeActive || bridgeBlank !== blank) return
         const selection = window.getSelection()
         selection?.removeAllRanges()
         selection?.addRange(blank)

@@ -1,7 +1,8 @@
 import { render, waitFor } from '@testing-library/svelte'
 import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import { describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
+import { sectionIdAt } from '@/lib/editor/virtualSections'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import { useTestClipboard } from '@/test/clipboard'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
@@ -535,5 +536,188 @@ describe('PageSections flow run', () => {
     )
     expect(editor.editor.state.selection.from).toBe(expectedEnd)
     expect(editor.editor.state.selection.to).toBe(expectedEnd)
+  })
+  it('places the caret in the nearest block at the clicked column across the gap between heading and paragraph', async () => {
+    const introId = trySectionId(
+      '0190a000-0000-7000-8000-000000000281',
+    ) as PageSectionEntry['id']
+    const sharingId = trySectionId(
+      '0190a000-0000-7000-8000-000000000282',
+    ) as PageSectionEntry['id']
+    const resourcesId = trySectionId(
+      '0190a000-0000-7000-8000-000000000283',
+    ) as PageSectionEntry['id']
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        {
+          id: introId,
+          type: 'heading',
+          level: 2,
+          value: 'Welcome to the planrs demo',
+        },
+        {
+          id: sharingId,
+          type: 'heading',
+          level: 2,
+          value: 'Sharing model',
+        },
+        {
+          id: resourcesId,
+          type: 'text',
+          value:
+            '<p>The <strong>Resources</strong> folder is shared with anyone who has the link. Everything else is workspace-only.</p>',
+        },
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+    })
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('flow editor missing')
+      return element
+    })
+    const headingEl = editor.querySelector<HTMLElement>(
+      `[data-section-id="${sharingId}"] h2`,
+    )
+    const paragraphEl = editor.querySelector<HTMLElement>(
+      `[data-section-id="${resourcesId}"] p`,
+    )
+    const bridge = container.querySelector<HTMLElement>(
+      '.page-selection-bridge',
+    )
+    if (!headingEl || !paragraphEl || !bridge) {
+      throw new Error('sections missing')
+    }
+    const h2Rect = headingEl.getBoundingClientRect()
+    const pRect = paragraphEl.getBoundingClientRect()
+    const view = editor.editor.view
+    const viewInput = (
+      view as unknown as { input: { lastClick: { time: number } } }
+    ).input
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+
+    for (const column of [
+      { name: 'mid', x: Math.round(pRect.left + 60) },
+      { name: 'past', x: Math.round(pRect.left + 200) },
+    ]) {
+      for (
+        let y = Math.floor(h2Rect.bottom);
+        y <= Math.ceil(pRect.top) + 3;
+        y += 1
+      ) {
+        editor.blur()
+        window.getSelection()?.removeAllRanges()
+        viewInput.lastClick.time = 0
+        await frame()
+        await userEvent.pointer([
+          {
+            target: document.documentElement,
+            coords: { x: column.x, y },
+            keys: '[MouseLeft>]',
+          },
+          {
+            target: document.documentElement,
+            coords: { x: column.x, y },
+            keys: '[/MouseLeft]',
+          },
+        ])
+        await frame()
+        await frame()
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        const selection = view.state.selection
+        const sectionId = sectionIdAt(view.state.doc, selection.from)
+        expect([sharingId, resourcesId]).toContain(sectionId)
+        expect(selection.$from.parentOffset).toBeGreaterThan(0)
+        if (column.name === 'mid' && sectionId === sharingId) {
+          expect(selection.$from.parentOffset).toBeLessThan(
+            'Sharing model'.length,
+          )
+        }
+        expect(bridge.hasAttribute('data-selection-bridge')).toBe(false)
+      }
+    }
+
+    const warnSpy = vi.spyOn(console, 'warn')
+    try {
+      const x = Math.round(pRect.left + 180)
+      for (
+        let y = Math.floor(h2Rect.bottom);
+        y <= Math.ceil(pRect.top) + 2;
+        y += 1
+      ) {
+        editor.blur()
+        window.getSelection()?.removeAllRanges()
+        viewInput.lastClick.time = 0
+        await frame()
+        await userEvent.pointer([
+          {
+            target: document.documentElement,
+            coords: { x, y },
+            keys: '[MouseLeft>]',
+          },
+          {
+            target: document.documentElement,
+            coords: { x, y },
+            keys: '[/MouseLeft]',
+          },
+          {
+            target: document.documentElement,
+            coords: { x, y },
+            keys: '[MouseLeft>]',
+          },
+          {
+            target: document.documentElement,
+            coords: { x, y },
+            keys: '[/MouseLeft]',
+          },
+        ])
+        await frame()
+        await frame()
+        const selection = view.state.selection
+        expect(selection.$from.depth).toBeGreaterThan(0)
+        expect([sharingId, resourcesId]).toContain(
+          sectionIdAt(view.state.doc, selection.from),
+        )
+      }
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+
+    const frameBox = window.frameElement?.getBoundingClientRect()
+    const scale =
+      frameBox && window.innerWidth > 0 ? frameBox.width / window.innerWidth : 1
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const touchX = Math.round(pRect.left + 180)
+    const gapY = Math.round((h2Rect.bottom + pRect.top) / 2)
+    for (const y of [gapY, Math.floor(pRect.top)]) {
+      editor.blur()
+      window.getSelection()?.removeAllRanges()
+      await frame()
+      const px = (frameBox?.left ?? 0) + touchX * scale
+      const py = (frameBox?.top ?? 0) + y * scale
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: px, y: py, id: 1 }],
+      })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await frame()
+      await frame()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      const selection = view.state.selection
+      expect([sharingId, resourcesId]).toContain(
+        sectionIdAt(view.state.doc, selection.from),
+      )
+      expect(selection.$from.parentOffset).toBeGreaterThan(0)
+      expect(bridge.hasAttribute('data-selection-bridge')).toBe(false)
+      expect(bridge.getAttribute('contenteditable')).toBeNull()
+    }
   })
 })
