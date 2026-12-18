@@ -720,4 +720,60 @@ describe('PageSections flow run', () => {
       expect(bridge.getAttribute('contenteditable')).toBeNull()
     }
   })
+
+  it('keeps an empty trailing block when moving focus away or blurring the document', async () => {
+    const firstId = trySectionId(
+      '0190a000-0000-7000-8000-000000000841',
+    ) as PageSectionEntry['id']
+    const emptyId = trySectionId(
+      '0190a000-0000-7000-8000-000000000842',
+    ) as PageSectionEntry['id']
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        { id: firstId, type: 'text', value: '<p>Keep me</p>' },
+        { id: emptyId, type: 'text', value: '' },
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+    })
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('flow editor missing')
+      return element
+    })
+    await waitFor(() =>
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2),
+    )
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: emptyId, atEnd: true },
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        sectionIdAt(editor.editor.state.doc, editor.editor.state.selection.from),
+      ).toBe(emptyId),
+    )
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: firstId, atEnd: true },
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        sectionIdAt(editor.editor.state.doc, editor.editor.state.selection.from),
+      ).toBe(firstId),
+    )
+
+    editor.blur()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
+    expect(editor.querySelector(`[data-section-id="${emptyId}"]`)).not.toBeNull()
+  })
 })

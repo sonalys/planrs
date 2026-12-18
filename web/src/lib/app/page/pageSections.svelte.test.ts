@@ -9,6 +9,8 @@ import {
 import { onCrdtLocalUpdate } from '@/lib/collab/crdtBus'
 import { newDocumentId, type SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
+import { accessState } from '@/lib/app/core/access.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
   insertPageSection,
@@ -17,9 +19,10 @@ import {
   pageSectionIndex,
   pageSectionsState,
   removeSection,
+  saveHeadingSection,
   savePageSection,
+  saveSection,
 } from './pageSections.svelte'
-import { routingState } from '@/lib/app/core/routing.svelte'
 
 vi.mock('./pageDocument.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./pageDocument.svelte')>()),
@@ -227,5 +230,33 @@ describe('blocks holding values of another type', () => {
       value: 'New',
       color: 'red',
     })
+  })
+})
+
+describe('blurring an empty trailing block', () => {
+  it('keeps an empty trailing text or heading block intact on saveSection / saveHeadingSection', async () => {
+    const emptyText = text('empty-text', '')
+    const emptyHeading: PageSectionEntry = {
+      id: 'empty-heading' as SectionId,
+      type: 'heading',
+      level: 2,
+      value: '',
+    }
+    accessState.pageCanWrite = true
+    const doc = openPage([text('first', '<p>Keep</p>'), emptyText])
+    saveSection(emptyText.id, '')
+    await Promise.resolve()
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'first',
+      'empty-text',
+    ])
+
+    const headingDoc = openPage([text('first', '<p>Keep</p>'), emptyHeading])
+    saveHeadingSection(emptyHeading.id, '')
+    await Promise.resolve()
+    expect(stored(headingDoc).map((block) => block.id)).toEqual([
+      'first',
+      'empty-heading',
+    ])
   })
 })

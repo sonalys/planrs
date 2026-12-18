@@ -1127,4 +1127,66 @@ describe('PageSections Delete vs ArrowRight+Backspace parity across text boundar
       headingDelete.after.sections,
     )
   })
+
+  it('keeps the caret on the new line after Shift+Enter at the end of a collaborative text block and inserts typed text there', async () => {
+    const { container } = render(PageStructureHarness, {
+      sections: [section(textA, { type: 'text', value: '' })],
+      lists: {},
+    })
+    const editor = await waitFor(() => {
+      const el = container.querySelector<
+        HTMLElement & {
+          editor?: {
+            view: {
+              state: { selection: { head: number } }
+              coordsAtPos(pos: number): { top: number; bottom: number }
+            }
+          }
+        }
+      >('[data-flow-editor]')
+      if (!el?.editor) throw new Error('editor missing')
+      return el
+    })
+    const para = await waitFor(() => {
+      const p = editor.querySelector<HTMLElement>(
+        `[data-section-id="${textA}"] p`,
+      )
+      if (!p) throw new Error('para missing')
+      return p
+    })
+    await userEvent.click(para)
+    await userEvent.keyboard('something')
+    await waitFor(() => expect(para.textContent).toBe('something'))
+    const view = editor.editor!.view
+    const beforeCoords = view.coordsAtPos(view.state.selection.head)
+
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
+    await waitFor(() => {
+      expect(para.querySelectorAll('br').length).toBe(2)
+      expect(para.querySelector('.hard-break-fill')).toBeNull()
+    })
+    const afterBreakCoords = view.coordsAtPos(view.state.selection.head)
+    expect(afterBreakCoords.top).toBeGreaterThan(beforeCoords.top + 10)
+
+    const selection = window.getSelection()
+    if (!selection) throw new Error('selection missing')
+    const anchorNode = selection.anchorNode
+    const anchorOffset = selection.anchorOffset
+    selection.modify('extend', 'backward', 'lineboundary')
+    expect(selection.toString()).toBe('')
+    if (anchorNode) {
+      const range = document.createRange()
+      range.setStart(anchorNode, anchorOffset)
+      range.collapse(true)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+
+    await userEvent.keyboard('a')
+    await waitFor(() => {
+      expect(para.innerHTML).toBe('something<br>a')
+    })
+    const afterTypeCoords = view.coordsAtPos(view.state.selection.head)
+    expect(afterTypeCoords.top).toBeGreaterThan(beforeCoords.top + 10)
+  })
 })

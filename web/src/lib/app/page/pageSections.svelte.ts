@@ -22,7 +22,6 @@ import {
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import { flushCollabUpdates, pageDocumentState } from './pageDocument.svelte'
 import {
-  discardEmptyLastSection,
   insertPageSection,
   savePageSection,
 } from './pageSectionMutations'
@@ -218,7 +217,6 @@ export function saveSection(id: string, html: string): void {
     clearTimeout(timer)
     sectionSaveTimers.delete(id)
   }
-  if (isRichTextEmpty(html) && discardEmptyLastSection(id)) return
   if (pageDocumentState.collabAwareness) {
     flushCollabUpdates()
     return
@@ -262,7 +260,6 @@ export function saveHeadingSection(id: string, value: string): void {
     clearTimeout(timer)
     sectionSaveTimers.delete(id)
   }
-  if (value.trim() === '' && discardEmptyLastSection(id)) return
   if (pageDocumentState.collabAwareness) {
     flushCollabUpdates()
     return

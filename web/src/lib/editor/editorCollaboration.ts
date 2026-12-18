@@ -67,45 +67,51 @@ export function flowContentSchema(): Schema {
   return cachedEditorSchema(false, false, true)
 }
 
-function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
-  const decorations: Decoration[] = []
-  doc.descendants((node, position) => {
-    if (!node.isTextblock) return
-    if (node.lastChild?.type.name !== BREAK_NODE) return false
-    const end = position + 1 + node.content.size
-    decorations.push(
-      Decoration.widget(
-        end,
-        () => {
-          const fill = document.createElement('span')
-          fill.className = 'hard-break-fill'
-          fill.setAttribute('aria-hidden', 'true')
-          return fill
-        },
-        { key: `hard-break-fill-${end}`, side: 1 },
-      ),
-    )
-    return false
-  })
-  return DecorationSet.create(doc, decorations)
+function syncCaretAfterBreak(view: EditorView): void {
+  if (view.isDestroyed || !view.hasFocus() || view.composing) return
+  const { selection } = view.state
+  if (!(selection instanceof TextSelection) || !selection.empty) return
+  const { $head } = selection
+  if (
+    !$head.parent.isTextblock ||
+    $head.nodeBefore?.type.name !== BREAK_NODE
+  ) {
+    return
+  }
+  const domSelection = view.dom.ownerDocument.defaultView?.getSelection()
+  if (!domSelection?.isCollapsed) return
+  const anchorNode = domSelection.anchorNode
+  const anchorOffset = domSelection.anchorOffset
+  if (!(anchorNode instanceof Element) || !view.dom.contains(anchorNode)) {
+    return
+  }
+  if (
+    anchorOffset <= 0 ||
+    anchorNode.childNodes[anchorOffset - 1]?.nodeName !== 'BR'
+  ) {
+    return
+  }
+  const range = view.dom.ownerDocument.createRange()
+  range.setStart(anchorNode, anchorOffset)
+  range.collapse(true)
+  domSelection.removeAllRanges()
+  domSelection.addRange(range)
 }
 
-export function createHardBreakFillPlugin(): Plugin {
-  const key = new PluginKey<DecorationSet>('hardBreakFill')
-  return new Plugin<DecorationSet>({
-    key,
-    state: {
-      init: (_config, state) => hardBreakFillDecorations(state.doc),
-      apply: (transaction, current) =>
-        transaction.docChanged
-          ? hardBreakFillDecorations(transaction.doc)
-          : current,
-    },
-    props: {
-      decorations(state) {
-        return key.getState(state) ?? null
+export function createTrailingBreakCaretPlugin(): Plugin {
+  return new Plugin({
+    key: new PluginKey('trailingBreakCaret'),
+    view: () => ({
+      update(view, prevState) {
+        if (
+          view.state.doc.eq(prevState.doc) &&
+          view.state.selection.eq(prevState.selection)
+        ) {
+          return
+        }
+        syncCaretAfterBreak(view)
       },
-    },
+    }),
   })
 }
 
