@@ -860,10 +860,8 @@
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
-    {#if !showsTextView}
-      {@render blockStartCaret(section.id)}
-      {@render blockEndCaret(section.id)}
-    {/if}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
   </section>
 {:else if section.type === "canvas"}
   <section

@@ -14,11 +14,16 @@ import {
 } from '@/lib/app/core/access.svelte'
 import { canvasVirtualSections } from '@/lib/app/canvas/canvasSections.svelte'
 import { unlinkChecklistBlock } from './checklistPaste'
-import { documentSummary, pageTitle } from '@/lib/app/core/documents.svelte'
+import {
+  documentSummary,
+  pageTitle,
+  touchSelectedDocument,
+} from '@/lib/app/core/documents.svelte'
 import { pushPageHistory } from './pageHistory'
 import { pagePropertiesState } from './pageProperties.svelte'
 import {
   findPageSection,
+  forgetSectionState,
   isPageSectionKey,
   type PageSectionKey,
   pageSectionsState,
@@ -284,6 +289,12 @@ export async function unlinkViewSource(): Promise<void> {
   const unlinked = unlinkChecklistBlock(editor.sectionId)
   closeViewSourceEditor(false)
   await unlinked
+}
+
+export function viewBlockAdded(replaced: string | null): void {
+  const gone = trySectionId(replaced)
+  if (gone) forgetSectionState({ id: gone, type: 'text' })
+  touchSelectedDocument()
 }
 
 export function viewSourceEditorUnpublished(

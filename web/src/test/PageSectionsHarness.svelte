@@ -109,6 +109,12 @@
       typeof PageSections
     >["setLinkBlockAlign"];
     onLinkBlockAdded?: ComponentProps<typeof PageSections>["linkBlockAdded"];
+    currentDocumentId?: ComponentProps<typeof PageSections>["currentDocumentId"];
+    onViewBlockAdded?: ComponentProps<typeof PageSections>["viewBlockAdded"];
+    linkOptions?: ComponentProps<typeof PageSections>["linkOptions"];
+    loadReferenceTarget?: ComponentProps<
+      typeof PageSections
+    >["loadReferenceTarget"];
 
     onSetImageLayout?: ComponentProps<typeof PageSections>["setImageLayout"];
     networkOnline?: ComponentProps<typeof PageSections>["networkOnline"];
@@ -188,6 +194,10 @@
     onSetLinkBlockLayout,
     onSetLinkBlockAlign,
     onLinkBlockAdded,
+    currentDocumentId = null,
+    onViewBlockAdded,
+    linkOptions = [],
+    loadReferenceTarget,
     onSetImageLayout,
     networkOnline,
     pollOptionsFor,
@@ -262,7 +272,7 @@
       onPasteChecklistSection?.(sectionId, entries),
     collaborationFor,
     remoteSelections: {},
-    linkOptions: [],
+    linkOptions,
     currentUserSummary: null as never,
     userDirectory: [],
     referenceValues: {},
@@ -270,10 +280,12 @@
     resolveReferencePropertyValue: async () => "",
     openDocumentReference: async () => {},
     openUserProfile: () => {},
-    loadReferenceTarget: async () => ({
-      properties: [],
-      sections: [],
-    }),
+    loadReferenceTarget:
+      loadReferenceTarget ??
+      (async () => ({
+        properties: [],
+        sections: [],
+      })),
     tableHeaderSnippet: (tableHeaderSnippet ?? (() => {})) as never,
     tableCellSnippet: (tableCellSnippet ?? (() => {})) as never,
     tableRowHandleSnippet: undefined,
@@ -311,6 +323,8 @@
     setLinkBlockLayout: onSetLinkBlockLayout,
     setLinkBlockAlign: onSetLinkBlockAlign,
     linkBlockAdded: onLinkBlockAdded,
+    currentDocumentId,
+    viewBlockAdded: onViewBlockAdded,
     setImageLayout: onSetImageLayout,
     beginChecklistDrag: () => {},
     beginTableColumnDrag: () => {},

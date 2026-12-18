@@ -49,28 +49,61 @@ describe('referencePickerRows', () => {
     expect(rows[0]?.value).toBe('Roadmap')
   })
 
-  it('labels recurring task sections with the task type badge', () => {
-    const rows = referencePickerRows(
-      {
-        sections: [
-          { key: 'sec-1', label: 'Text', value: 'Intro note' },
-          {
-            key: 'task-1',
-            label: 'Recurring task',
-            value: 'Clean cat bowl',
-          },
-        ],
-        properties: [],
-      },
-      { id: 'doc-1', title: 'Cat Care' },
+  it('labels recurring task sections with the task type badge and converts text/heading sections only when views are allowed', () => {
+    const details = {
+      sections: [
+        { key: 'h-1', label: 'Heading', value: 'Care Guide' },
+        { key: 'sec-1', label: 'Text', value: 'Intro note' },
+        {
+          key: 'task-1',
+          label: 'Recurring task',
+          value: 'Clean cat bowl',
+        },
+      ],
+      properties: [],
+    }
+    const inlineRows = referencePickerRows(details, {
+      id: 'doc-1',
+      title: 'Cat Care',
+    })
+    expect(inlineRows.map((row) => [row.type, row.section, row.value])).toEqual(
+      [
+        ['task', 'task-1', 'Clean cat bowl'],
+        ['string', null, 'Cat Care'],
+      ],
     )
 
-    expect(rows[0]).toMatchObject({
-      type: 'text',
+    const samePageRows = referencePickerRows(
+      details,
+      { id: 'doc-1', title: 'Cat Care' },
+      null,
+      null,
+      { allowViewBlocks: true, currentDocumentId: 'doc-1' },
+    )
+    expect(samePageRows.some((row) => row.insertAsView)).toBe(false)
+
+    const viewRows = referencePickerRows(
+      details,
+      { id: 'doc-1', title: 'Cat Care' },
+      null,
+      null,
+      { allowViewBlocks: true, currentDocumentId: 'doc-2' },
+    )
+    expect(viewRows[0]).toMatchObject({
+      type: 'view',
+      name: 'Heading',
+      section: 'h-1',
+      value: 'Care Guide',
+      insertAsView: true,
+    })
+    expect(viewRows[1]).toMatchObject({
+      type: 'view',
+      name: 'Text',
       section: 'sec-1',
       value: 'Intro note',
+      insertAsView: true,
     })
-    expect(rows[1]).toMatchObject({
+    expect(viewRows[2]).toMatchObject({
       type: 'task',
       section: 'task-1',
       value: 'Clean cat bowl',
@@ -189,12 +222,19 @@ describe('referencePickerRows', () => {
       },
       { id: 'doc-1', title: 'Trip' },
       `${row1}:${col2}`,
+      null,
+      { allowViewBlocks: true, currentDocumentId: 'doc-2' },
     )
 
-    expect(rows.map((row) => [row.type, row.name || row.value])).toEqual([
-      ['text', 'Expenses'],
+    expect(
+      rows.map((row) => [
+        row.type,
+        row.insertAsView ? row.value : row.name || row.value,
+      ]),
+    ).toEqual([
+      ['view', 'Expenses'],
       ['table', 'Expenses'],
-      ['text', 'Summary note'],
+      ['view', 'Summary note'],
       ['table', 'Table 1 · Name'],
       ['table', 'Table 2 · Name'],
       ['string', 'title'],
@@ -304,11 +344,17 @@ describe('filterReferencePickerRows', () => {
       property('Budget', 'Budget', '900', 'integer'),
     ],
   }
-  const rows = referencePickerRows(details, { id: 'doc-1', title: 'Tracker' })
+  const rows = referencePickerRows(
+    details,
+    { id: 'doc-1', title: 'Tracker' },
+    null,
+    null,
+    { allowViewBlocks: true, currentDocumentId: 'doc-2' },
+  )
 
   it('collects distinct row types in order', () => {
     expect(referencePickerRowTypes(rows)).toEqual([
-      'text',
+      'view',
       'checklist',
       'table',
       'string',

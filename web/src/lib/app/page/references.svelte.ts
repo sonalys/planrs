@@ -220,6 +220,7 @@ function htmlPlainTextWithRedaction(
 interface ModernSectionEntry {
   key: string
   label: string
+  blockType?: 'text' | 'heading'
   name?: string
   value: string
   offlineUnavailable: boolean
@@ -477,6 +478,7 @@ function collectModernPageFromCrdt(
       result.push({
         key: block.id,
         label: content.kind === 'heading' ? 'Heading' : 'Text',
+        blockType: content.kind === 'heading' ? 'heading' : 'text',
         value: text,
         offlineUnavailable: extracted.offlineUnavailable,
       })
@@ -501,7 +503,13 @@ function modernPageTarget(
   fallbackBlocks: readonly PageSectionEntry[] = [],
   mode: PlainTextMode = 'preview',
 ): {
-  sections: Array<{ key: string; label: string; name?: string; value: string }>
+  sections: Array<{
+    key: string
+    label: string
+    blockType?: 'text' | 'heading'
+    name?: string
+    value: string
+  }>
   tables: ReferenceTableOption[]
 } {
   const crdt = new WasmCrdtDocument()
@@ -514,9 +522,10 @@ function modernPageTarget(
       true,
     )
     return {
-      sections: sections.map(({ key, label, name, value }) => ({
+      sections: sections.map(({ key, label, blockType, name, value }) => ({
         key,
         label,
+        ...(blockType !== undefined ? { blockType } : {}),
         ...(name !== undefined ? { name } : {}),
         value,
       })),
@@ -747,7 +756,13 @@ function referenceProperties(id: DocumentId) {
 
 export async function loadReferenceTarget(id: DocumentId): Promise<{
   properties: ReturnType<typeof referencePropertyOptions>
-  sections: Array<{ key: string; label: string; name?: string; value: string }>
+  sections: Array<{
+    key: string
+    label: string
+    blockType?: 'text' | 'heading'
+    name?: string
+    value: string
+  }>
   tables: ReferenceTableOption[]
   fields: Array<{ path: string; label: string; type: string }>
 }> {
@@ -764,6 +779,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
   let sections: Array<{
     key: string
     label: string
+    blockType?: 'text' | 'heading'
     name?: string
     value: string
   }> = []

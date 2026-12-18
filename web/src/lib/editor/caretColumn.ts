@@ -76,6 +76,12 @@ export function selectedInlineAtom(
   return null
 }
 
+export function isInsideInlineCode(node: Node, scope: Element): boolean {
+  const element = node instanceof Element ? node : node.parentElement
+  const code = element?.closest('code')
+  return Boolean(code && scope.contains(code) && !code.closest('pre'))
+}
+
 export function leafPoint(
   node: Node,
   offset: number,

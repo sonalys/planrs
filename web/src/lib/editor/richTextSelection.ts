@@ -47,6 +47,7 @@ export interface PlaceCaretDetail {
   offset: number
 
   selectNode?: boolean
+  inlineCode?: boolean
   placed: boolean
 }
 
@@ -73,7 +74,7 @@ export interface RichTextSelectionHandle {
 
   deleteRange: (range: Range) => boolean
 
-  focusRange: (range: Range) => boolean
+  focusRange: (range: Range, inlineCode?: boolean) => boolean
 
   isEmpty: () => boolean
 

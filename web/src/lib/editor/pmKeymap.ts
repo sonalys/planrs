@@ -9,15 +9,17 @@ import {
 } from '@tiptap/pm/schema-list'
 import {
   type Command,
-  type Plugin,
+  Plugin,
   TextSelection,
 } from '@tiptap/pm/state'
 import { canSplit } from '@tiptap/pm/transform'
 import { OFFERED_HEADING_LEVELS } from './formatConstraints'
 import {
   exitCodeBlockAfter,
+  exitInlineCodeMark,
   firstBreakOffsetInNode,
   inHeadingSection,
+  isMarkActive,
   setHardBreakCommand,
   toggleBlockquoteCommand,
   toggleCodeBlockCommand,
@@ -353,6 +355,8 @@ export function createEditorKeymapPlugins(
 ): Plugin[] {
   const itemType = schema.nodes[LIST_ITEM_NODE]
   const bindings: Record<string, Command> = {
+    ArrowLeft: exitInlineCodeMark('left'),
+    ArrowRight: exitInlineCodeMark('right'),
     'Mod-a': handleCodeBlockSelectAll(schema),
     'Mod-A': handleCodeBlockSelectAll(schema),
     'Mod-b': toggleMarkCommand(BOLD_MARK),
@@ -415,5 +419,29 @@ export function createEditorKeymapPlugins(
   }
   plugins.push(keymap(bindings))
   plugins.push(keymap(baseKeymap))
+  const codeMarkType = schema.marks[CODE_MARK]
+  if (codeMarkType) {
+    plugins.push(
+      new Plugin({
+        view(view) {
+          const sync = () => {
+            const { selection } = view.state
+            const active =
+              selection instanceof TextSelection &&
+              selection.empty &&
+              isMarkActive(view.state, codeMarkType)
+            view.dom.toggleAttribute('data-inline-code-active', active)
+          }
+          sync()
+          return {
+            update: sync,
+            destroy() {
+              view.dom.removeAttribute('data-inline-code-active')
+            },
+          }
+        },
+      }),
+    )
+  }
   return plugins
 }

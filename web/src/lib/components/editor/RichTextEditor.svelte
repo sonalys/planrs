@@ -78,7 +78,10 @@
     createPickerTriggersController,
     type PickerState,
   } from "@/lib/editor/pickerTriggers";
-  import { canBeHeadingAt } from "@/lib/editor/pmCommands";
+  import {
+    canBeHeadingAt,
+    exitInlineCodeMark,
+  } from "@/lib/editor/pmCommands";
   import { PmEditor as Editor } from "@/lib/editor/pmEditor";
   import { createPlaceholderPlugin } from "@/lib/editor/pmPlaceholder";
   import { getMarkRange, type JSONContent } from "@/lib/editor/pmTypes";
@@ -294,6 +297,10 @@
 
     onlinkblockadded?: (id: string, replaced: string | null) => void;
 
+    currentDocumentId?: string | null;
+
+    onviewblockadded?: (replaced: string | null) => void;
+
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void;
 
     onError?: (message: string) => void;
@@ -347,6 +354,8 @@
     onpastechecklist,
     onpastefiles,
     onlinkblockadded,
+    currentDocumentId = null,
+    onviewblockadded,
     onselectionhandle,
     onError,
   }: Props = $props();
@@ -595,6 +604,13 @@
     getReferenceValueResolver: () => referenceValueResolver,
     getReferencePropertyValueResolver: () => referencePropertyValueResolver,
     getOnSectionCommand: () => onSectionCommand,
+    getCurrentDocumentId: () => currentDocumentId,
+    canPlaceViewBlock: () => clipboard.canPlaceViewBlock(),
+    placeViewBlock: (from, to, docId, blockId) => {
+      const placed = clipboard.placeViewBlock(from, to, docId, blockId);
+      if (placed) pickers.clearCommandUndo();
+      return placed;
+    },
     flowSync,
     reportReferences,
   });
@@ -612,6 +628,7 @@
     getOnPasteChecklist: () => onpastechecklist,
     getOnPasteFiles: () => onpastefiles,
     getOnLinkBlockAdded: () => onlinkblockadded,
+    getOnViewBlockAdded: () => onviewblockadded,
   });
 
   function activateToolbarSync(): void {
@@ -1460,6 +1477,24 @@
               return true;
             }
           }
+          if (
+            !readOnly &&
+            (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.isComposing &&
+            event.keyCode !== 229 &&
+            exitInlineCodeMark(event.key === "ArrowLeft" ? "left" : "right")(
+              view.state,
+              view.dispatch,
+              view,
+            )
+          ) {
+            event.preventDefault();
+            return true;
+          }
           if (flowSync.handleArrowNavigation(view, event)) return true;
           if (
             !flowMode &&
@@ -1835,7 +1870,8 @@
         return;
       }
       range.collapse(true);
-      if (!clipboard.selectionHandle(view).focusRange(range)) return;
+      if (!clipboard.selectionHandle(view).focusRange(range, detail.inlineCode))
+        return;
       event.stopPropagation();
       detail.placed = true;
     };

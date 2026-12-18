@@ -1,5 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import {
   BlockType,
@@ -19,6 +19,7 @@ import {
 } from '@/lib/navigation/focusNavigation'
 import { moveFromPageHeader } from '@/lib/navigation/pageSectionFocus'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import PageStructureHarness from '@/test/PageStructureHarness.svelte'
 import {
   type ArrowKey,
   BLOCKS,
@@ -187,7 +188,7 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowLeft')
     expect(document.activeElement).toBe(caretBeside('start', view.id))
   })
-  it('moves the caret into, through, and out of a view of text as through text', async () => {
+  it('moves the caret through before/after carets of a view of text and a view of a code-block and creates new blocks around it', async () => {
     const above = BLOCKS[BlockType.Text]()
     const shown = BLOCKS[BlockType.Text]()
     const view: PageSectionEntry = {
@@ -196,13 +197,31 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       view: { $ref: SOURCE, block: shown.id },
     }
     const below = BLOCKS[BlockType.Text]()
-    await renderPage([above, view, below], new Map([[shown.id, shown]]))
+    const { unmount } = render(PageSectionsHarness, {
+      sections: [above, view, below],
+      newSectionAfterKey: null,
+      checklistItems: [],
+      checklistSupported: true,
+      resolveView: (config: ViewBlockConfig): ViewTarget =>
+        config.block === shown.id
+          ? {
+              status: 'ready',
+              block: shown,
+              content: { kind: 'text', doc: shown.value ?? '' },
+            }
+          : { status: 'loading' },
+    })
+    await waitFor(() => {
+      expect(blockFields(view.id).length).toBeGreaterThan(0)
+    })
     const viewed = blockFields(view.id)[0]
     if (!viewed) throw new Error('viewed text missing')
-    expect(document.querySelector(`[data-block-start="${view.id}"]`)).toBeNull()
-    expect(document.querySelector(`[data-block-end="${view.id}"]`)).toBeNull()
+    expect(caretBeside('start', view.id)).toBeTruthy()
+    expect(caretBeside('end', view.id)).toBeTruthy()
     placeInText(above, true)
     await settle()
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(caretBeside('start', view.id))
     await press('ArrowRight')
     expect(offsetIn(viewed)).toBe(0)
     await press('ArrowRight')
@@ -210,11 +229,80 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     fieldEdge(view.id, 'last')
     await settle()
     await press('ArrowRight')
+    expect(document.activeElement).toBe(caretBeside('end', view.id))
+    await press('ArrowRight')
     expect(offsetInText(below.id)).toBe(0)
     placeInText(below, false)
     await settle()
     await press('ArrowLeft')
+    expect(document.activeElement).toBe(caretBeside('end', view.id))
+    await press('ArrowLeft')
     expect(offsetIn(viewed)).toBe('plain text words'.length)
+    unmount()
+
+    const codeShown: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<pre><code>const a = 1\nconst b = 2</code></pre>',
+    }
+    const codeView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: codeShown.id },
+    }
+    const addedBefore = vi.fn()
+    const addedAfter = vi.fn()
+    render(PageSectionsHarness, {
+      sections: [codeView],
+      newSectionAfterKey: null,
+      checklistItems: [],
+      checklistSupported: true,
+      onAddSectionBefore: addedBefore,
+      onAddSectionAfter: addedAfter,
+      resolveView: (config: ViewBlockConfig): ViewTarget =>
+        config.block === codeShown.id
+          ? {
+              status: 'ready',
+              block: codeShown,
+              content: { kind: 'text', doc: codeShown.value ?? '' },
+            }
+          : { status: 'loading' },
+    })
+    await waitFor(() => {
+      expect(
+        document.querySelector(`[data-page-section="${codeView.id}"] pre code`),
+      ).not.toBeNull()
+    })
+    const startCaret = caretBeside('start', codeView.id)
+    const endCaret = caretBeside('end', codeView.id)
+    expect(startCaret).toBeTruthy()
+    expect(endCaret).toBeTruthy()
+
+    startCaret.focus()
+    await settle()
+    startCaret.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    )
+    expect(addedBefore).toHaveBeenCalledWith(codeView.id)
+
+    fieldEdge(codeView.id, 'last')
+    await settle()
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(endCaret)
+    endCaret.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    )
+    expect(addedAfter).toHaveBeenCalledWith(codeView.id)
+
+    fieldEdge(codeView.id, 'last')
+    await settle()
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(endCaret)
+
+    fieldEdge(codeView.id, 'first')
+    await settle()
+    await press('ArrowLeft')
+    expect(document.activeElement).toBe(startCaret)
   })
   it('moves from heading Canvas into checklist entry without transiently jumping to pos 0 or snapping back', async () => {
     const checklist = BLOCKS[BlockType.Checklist]()
@@ -1080,8 +1168,8 @@ function pagePlace(blocks: PageSectionEntry[]): string {
 }
 
 const VIEW_PARITY_STEPS: Partial<Record<BlockType, number>> = {
-  [BlockType.Text]: 11,
-  [BlockType.Heading]: 9,
+  [BlockType.Text]: 13,
+  [BlockType.Heading]: 11,
   [BlockType.Checklist]: 16,
   [BlockType.Table]: 8,
   [BlockType.Canvas]: 8,
@@ -1230,9 +1318,206 @@ describe('a view moves the caret exactly as the block it shows', () => {
       }
       const plain = await walk(block)
       const viewed = await walk(fixture.create(), fixture.shows)
-      expect(viewed).toEqual(plain)
+      if (kind === BlockType.Text || kind === BlockType.Heading) {
+        expect(viewed).toContain('ArrowRight 1 before')
+        expect(viewed).toContain('ArrowRight 1 after')
+        expect(viewed).toContain('ArrowLeft 1 after')
+        expect(viewed).toContain('ArrowLeft 1 before')
+        const stripEdges = (entries: string[]) =>
+          entries.filter(
+            (entry) =>
+              !entry.endsWith(' 1 before') && !entry.endsWith(' 1 after'),
+          )
+        const withoutEdges = stripEdges(viewed)
+        expect(
+          withoutEdges.filter((entry) => entry.startsWith('ArrowDown')),
+        ).toEqual(plain.filter((entry) => entry.startsWith('ArrowDown')))
+        expect(
+          withoutEdges.filter((entry) => entry.startsWith('ArrowUp')),
+        ).toEqual(plain.filter((entry) => entry.startsWith('ArrowUp')))
+      } else {
+        expect(viewed).toEqual(plain)
+      }
     },
     120_000,
   )
+})
+
+describe('reference picker transforms text and heading picks into views with block carets', () => {
+  it('converts a picked text/code-block or heading reference into a view block with undo and omits self-page text blocks', async () => {
+    const currentPage = documentId('0190a000-0000-7000-8000-00000000c001')
+    const otherPage = documentId('0190a000-0000-7000-8000-00000000c002')
+    const codeSectionId = nextBlockId()
+    const headingSectionId = nextBlockId()
+    const selfTextId = nextBlockId()
+    const checklistItemId = nextBlockId()
+    const startParagraph: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>Before </p>',
+    }
+    const sourceBlocks: PageSectionEntry[] = [
+      {
+        id: headingSectionId,
+        type: 'heading',
+        level: 2,
+        value: 'Shared Heading',
+      },
+      {
+        id: codeSectionId,
+        type: 'text',
+        value: '<pre><code>const answer = 42</code></pre>',
+      },
+    ]
+    let currentBlocks: PageSectionEntry[] = [startParagraph]
+    const onViewBlockAdded = vi.fn()
+    const addedAfter = vi.fn()
+
+    const { container, unmount } = render(PageStructureHarness, {
+      sections: [startParagraph],
+      lists: {},
+      viewSources: { [otherPage]: sourceBlocks },
+      currentDocumentId: currentPage,
+      onViewBlockAdded,
+      onAddSectionAfter: addedAfter,
+      onBlocks: (next) => {
+        currentBlocks = next
+      },
+      linkOptions: [
+        { id: currentPage, title: 'Current Page' },
+        { id: otherPage, title: 'Source Page' },
+      ],
+      loadReferenceTarget: async (id) => {
+        if (id === currentPage) {
+          return {
+            properties: [{ path: 'title', label: 'title', depth: 0, value: 'Current Page', type: 'string' }],
+            sections: [
+              {
+                key: selfTextId,
+                label: 'Text',
+                blockType: 'text',
+                value: 'Own text block',
+              },
+              {
+                key: checklistItemId,
+                label: 'Checklist',
+                value: 'Own checklist item',
+              },
+            ],
+          }
+        }
+        return {
+          properties: [{ path: 'title', label: 'title', depth: 0, value: 'Source Page', type: 'string' }],
+          sections: [
+            {
+              key: headingSectionId,
+              label: 'Heading',
+              blockType: 'heading',
+              value: 'Shared Heading',
+            },
+            {
+              key: codeSectionId,
+              label: 'Text',
+              blockType: 'text',
+              value: 'const answer = 42',
+            },
+          ],
+        }
+      },
+    })
+
+    try {
+      const para = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>(
+          `[data-page-section="${startParagraph.id}"] p`,
+        )
+        if (!el) throw new Error('start paragraph missing')
+        return el
+      })
+      const flow = container.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!flow) throw new Error('flow editor missing')
+      await userEvent.click(para)
+      await userEvent.keyboard('{End} $Current')
+      const currentOption = await waitFor(() => {
+        const btn = [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '.reference-picker-list button',
+          ),
+        ].find((entry) => entry.textContent?.includes('Current Page'))
+        if (!btn) throw new Error('Current Page option missing')
+        return btn
+      })
+      await userEvent.click(currentOption)
+      await waitFor(() => {
+        expect(document.body.textContent).toContain('Own checklist item')
+      })
+      expect(document.body.textContent).not.toContain('Own text block')
+
+      const backButton = document.querySelector<HTMLButtonElement>(
+        'button[title="Back to documents"]',
+      )
+      if (!backButton) throw new Error('back button missing')
+      await userEvent.click(backButton)
+      await userEvent.keyboard(
+        '{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}Source',
+      )
+      const sourceOption = await waitFor(() => {
+        const btn = [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '.reference-picker-list button',
+          ),
+        ].find((entry) => entry.textContent?.includes('Source Page'))
+        if (!btn) throw new Error('Source Page option missing')
+        return btn
+      })
+      await userEvent.click(sourceOption)
+      const codeRow = await waitFor(() => {
+        const btn = [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '.reference-picker-row',
+          ),
+        ].find((entry) => entry.textContent?.includes('const answer = 42'))
+        if (!btn) throw new Error('code row missing')
+        return btn
+      })
+      expect(codeRow.textContent).toContain('view')
+      await userEvent.click(codeRow)
+
+      await waitFor(() => {
+        expect(currentBlocks.some((entry) => entry.type === 'view')).toBe(true)
+      })
+      const createdView = currentBlocks.find((entry) => entry.type === 'view')
+      if (!createdView) throw new Error('view block missing')
+      expect(createdView.view).toEqual({ $ref: otherPage, block: codeSectionId })
+      expect(onViewBlockAdded).toHaveBeenCalledWith(null)
+      expect(container.querySelector('[data-doc-ref]')).toBeNull()
+
+      const viewEndCaret = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>(
+          `[data-block-end="${createdView.id}"]`,
+        )
+        if (!el) throw new Error('view end caret missing')
+        return el
+      })
+      expect(
+        container.querySelector(`[data-block-start="${createdView.id}"]`),
+      ).not.toBeNull()
+      await waitFor(() => {
+        expect(document.activeElement).toBe(viewEndCaret)
+      })
+      viewEndCaret.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
+      expect(addedAfter).toHaveBeenCalledWith(createdView.id)
+
+      flow.focus()
+      await userEvent.keyboard('{Control>}z{/Control}')
+      await waitFor(() => {
+        expect(currentBlocks.some((entry) => entry.type === 'view')).toBe(false)
+      })
+    } finally {
+      unmount()
+    }
+  })
 })
 
