@@ -38,6 +38,7 @@ import {
   ownsDOMPosition,
 } from './flowSync'
 import { withoutForbidden } from './formatConstraints'
+import { canBeHeadingAt } from './pmCommands'
 import {
   HEADING_NODE,
   MENTION_NODE,
@@ -768,6 +769,9 @@ export function createPickerTriggersController(
   function currentSectionCommandOptions(): SectionCommand[] {
     const editor = host.getEditor()
     const hasHeading = Boolean(editor?.state.schema.nodes[HEADING_NODE])
+    const canHeading = Boolean(
+      editor && hasHeading && canBeHeadingAt(editor.state.selection.$from, true),
+    )
     const inlineOnly = host.isInlineOnly()
     const flowMode = host.isFlowMode()
     const available = host.getSectionCommands().filter((command) => {
@@ -777,7 +781,7 @@ export function createPickerTriggersController(
         (command.command === 'h1' ||
           command.command === 'h2' ||
           command.command === 'h3') &&
-        (!flowMode || !hasHeading)
+        (!flowMode || !canHeading)
       ) {
         return false
       }

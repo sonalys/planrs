@@ -4,6 +4,7 @@ import {
   type MarkType,
   type Node as ProseMirrorNode,
   type NodeType,
+  type ResolvedPos,
   type Schema,
   Slice,
 } from '@tiptap/pm/model'
@@ -38,6 +39,7 @@ import {
   PARAGRAPH_NODE,
   QUOTE_NODE,
   RULE_NODE,
+  SECTION_NODE,
   STRIKE_MARK,
   UNDERLINE_MARK,
 } from './storedNames'
@@ -245,6 +247,120 @@ function setTextblockPreservingAlign(
   }
 }
 
+export function inHeadingSection($pos: ResolvedPos): boolean {
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    const node = $pos.node(depth)
+    if (node.type.name === SECTION_NODE && node.attrs.kind === 'heading') {
+      return true
+    }
+  }
+  return false
+}
+
+export function firstBreakOffsetInNode(
+  node: ProseMirrorNode,
+): { before: number; after: number } | null {
+  let offset = 0
+  for (let i = 0; i < node.childCount; i += 1) {
+    const child = node.child(i)
+    if (child.type.name === BREAK_NODE) {
+      return { before: offset, after: offset + child.nodeSize }
+    }
+    offset += child.nodeSize
+  }
+  return null
+}
+
+function hasBreakBeforeOffset(
+  node: ProseMirrorNode,
+  parentOffset: number,
+): boolean {
+  const brk = firstBreakOffsetInNode(node)
+  return brk !== null && brk.before < parentOffset
+}
+
+export function canBeHeadingAt(
+  $pos: ResolvedPos,
+  allowHeadingSection = false,
+): boolean {
+  if ($pos.parent.type.name === HEADING_NODE) {
+    return allowHeadingSection || !inHeadingSection($pos)
+  }
+  if (inHeadingSection($pos)) return false
+  if (!$pos.parent.isTextblock || $pos.parent.type.spec.code) return false
+  if (hasBreakBeforeOffset($pos.parent, $pos.parentOffset)) return false
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    const node = $pos.node(depth)
+    if (node.type.name === SECTION_NODE) {
+      return depth === $pos.depth - 1 && $pos.index(depth) === 0
+    }
+  }
+  return true
+}
+
+export function convertBlockToHeading(
+  tr: Transaction,
+  blockPos: number,
+  level: number,
+  selFromOffset?: number,
+  selToOffset?: number,
+): boolean {
+  const { schema } = tr.doc.type
+  const headingType = schema.nodes[HEADING_NODE]
+  const paraType = schema.nodes[PARAGRAPH_NODE]
+  if (!headingType || !paraType) return false
+  const block = tr.doc.nodeAt(blockPos)
+  if (!block?.isTextblock) return false
+  const $pos = tr.doc.resolve(blockPos)
+  const align = ALIGN_ATTR in block.attrs ? block.attrs[ALIGN_ATTR] : null
+  const headingAttrs: Record<string, unknown> = {
+    [HEADING_LEVEL_ATTR]: level,
+    ...(align ? { [ALIGN_ATTR]: align } : {}),
+  }
+  const brk = firstBreakOffsetInNode(block)
+  if (brk !== null && !inHeadingSection(tr.doc.resolve(blockPos + 1))) {
+    const firstLine = block.content.cut(0, brk.before)
+    const rest = block.content.cut(brk.after)
+    const headingNode = headingType.create(headingAttrs, firstLine)
+    const paraAttrs = align ? { [ALIGN_ATTR]: align } : {}
+    const paraNode = paraType.create(paraAttrs, rest)
+    const parent = $pos.parent
+    const index = $pos.index()
+    if (
+      !parent.canReplace(
+        index,
+        index + 1,
+        Fragment.from([headingNode, paraNode]),
+      )
+    ) {
+      return false
+    }
+    tr.replaceWith(blockPos, blockPos + block.nodeSize, [headingNode, paraNode])
+    if (selFromOffset !== undefined) {
+      const maxOff = firstLine.size
+      const nextFrom = blockPos + 1 + Math.min(selFromOffset, maxOff)
+      const nextTo =
+        selToOffset !== undefined
+          ? blockPos + 1 + Math.min(selToOffset, maxOff)
+          : nextFrom
+      tr.setSelection(TextSelection.create(tr.doc, nextFrom, nextTo))
+    }
+    return true
+  }
+  if (
+    !$pos.parent.canReplaceWith($pos.index(), $pos.index() + 1, headingType)
+  ) {
+    return false
+  }
+  tr.setBlockType(
+    blockPos,
+    blockPos + block.nodeSize,
+    headingType,
+    headingAttrs,
+  )
+  return true
+}
+
 export function setParagraphCommand(): Command {
   return (state, dispatch) => {
     const type = state.schema.nodes[PARAGRAPH_NODE]
@@ -259,9 +375,19 @@ export function setHeadingCommand(level: number): Command {
     if (!type || !(HEADING_LEVELS as readonly number[]).includes(level)) {
       return false
     }
-    return setTextblockPreservingAlign(type, {
-      [HEADING_LEVEL_ATTR]: level,
-    })(state, dispatch)
+    const { $from, $to } = state.selection
+    if (!canBeHeadingAt($from, true)) return false
+    const blockPos = $from.before()
+    const tr = state.tr
+    const selFromOff = $from.parentOffset
+    const selToOff = $from.sameParent($to)
+      ? $to.parentOffset
+      : $from.parent.content.size
+    if (!convertBlockToHeading(tr, blockPos, level, selFromOff, selToOff)) {
+      return false
+    }
+    if (dispatch && tr.docChanged) dispatch(tr.scrollIntoView())
+    return true
   }
 }
 
@@ -271,7 +397,9 @@ export function toggleHeadingCommand(level: number): Command {
     if (!type || !(HEADING_LEVELS as readonly number[]).includes(level)) {
       return false
     }
+    const { $from } = state.selection
     if (isNodeActive(state, type, { [HEADING_LEVEL_ATTR]: level })) {
+      if (inHeadingSection($from)) return false
       return setParagraphCommand()(state, dispatch)
     }
     return setHeadingCommand(level)(state, dispatch)
@@ -420,7 +548,12 @@ export function setHardBreakCommand(): Command {
     const brType = state.schema.nodes[BREAK_NODE]
     if (!brType) return false
     const { $from } = state.selection
-    if ($from.parent.type.spec.code) return false
+    if (
+      $from.parent.type.spec.code ||
+      $from.parent.type.name === HEADING_NODE
+    ) {
+      return false
+    }
     if (!$from.parent.type.validContent(Fragment.from(brType.create()))) {
       return false
     }

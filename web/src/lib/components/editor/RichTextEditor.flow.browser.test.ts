@@ -6,6 +6,7 @@ import { Awareness } from '@/lib/collab/collabAwareness'
 import { disposeCrdtChannel } from '@/lib/collab/crdtBus'
 import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import { sectionIdAt } from '@/lib/editor/virtualSections'
+import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import RichTextEditor from './RichTextEditor.svelte'
 
 const referenceId = '0190a000-0000-7000-8000-000000000099'
@@ -1982,5 +1983,130 @@ describe('first-focus heading caret placement', () => {
       disposeCrdtChannel(doc)
       doc.free()
     }
+  })
+
+  it('keeps headings first-line only, creates non-heading text in the same block on Shift+Enter, and creates a new block below on Enter anywhere in a heading', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000845'
+    const s2 = '0190a000-0000-7000-8000-000000000846'
+    const onEnterAtEnd = vi.fn()
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        { id: s1, type: 'text', value: '<p></p>' },
+        { id: s2, type: 'text', value: '<p></p>' },
+      ],
+      sectionCommands: SECTION_COMMANDS,
+      onSectionCommand: vi.fn(),
+      onEnterAtEnd,
+      onchange: () => {},
+    })
+
+    const editorEl = await waitFor(() => {
+      const el = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!el?.editor) throw new Error('editor missing')
+      return el
+    })
+    const p1 = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-section-id="${s1}"] p`,
+      )
+      if (!el) throw new Error('first paragraph missing')
+      return el
+    })
+
+    await userEvent.click(p1)
+    await userEvent.keyboard('# Heading one')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s1}"] h1`)?.textContent,
+      ).toBe('Heading one')
+    })
+
+    editorEl.editor.commands.setTextSelection(5)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(onEnterAtEnd).toHaveBeenCalledWith(s1)
+    })
+    expect(
+      container.querySelector(`[data-section-id="${s1}"] .rich-text-section > p`),
+    ).toBeNull()
+    expect(
+      container.querySelector(`[data-section-id="${s1}"] h1`)?.textContent,
+    ).toBe('Heading one')
+
+    onEnterAtEnd.mockClear()
+    const headingEndPos = 2 + 'Heading one'.length
+    editorEl.editor.commands.setTextSelection(headingEndPos)
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
+    await waitFor(() => {
+      const bodyPara = container.querySelector(
+        `[data-section-id="${s1}"] .rich-text-section > p`,
+      )
+      expect(bodyPara).not.toBeNull()
+    })
+    expect(onEnterAtEnd).not.toHaveBeenCalled()
+    expect(
+      container.querySelectorAll(
+        `[data-section-id="${s1}"] h1 br:not(.ProseMirror-trailingBreak)`,
+      ),
+    ).toHaveLength(0)
+
+    await userEvent.keyboard('# Body text')
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        )?.textContent,
+      ).toBe('# Body text')
+    })
+    expect(container.querySelectorAll(`[data-section-id="${s1}"] h1`)).toHaveLength(
+      1,
+    )
+
+    await userEvent.keyboard(' /h1')
+    await waitFor(() => {
+      expect(document.body.querySelector('.slash-picker')).not.toBeNull()
+    })
+    expect(
+      [...document.body.querySelectorAll('.slash-picker button')].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).not.toContain('H1Heading 1')
+    await userEvent.keyboard('{Escape}')
+
+    onEnterAtEnd.mockClear()
+    editorEl.editor.commands.setTextSelection(headingEndPos)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(onEnterAtEnd).toHaveBeenCalledWith(s1)
+    })
+
+    const p2 = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-section-id="${s2}"] p`,
+      )
+      if (!el) throw new Error('second paragraph missing')
+      return el
+    })
+    await userEvent.click(p2)
+    await userEvent.keyboard('First line{Shift>}{Enter}{/Shift}Second line')
+    await waitFor(() => {
+      expect(p2.innerHTML).toBe('First line<br>Second line')
+    })
+    const s2Start = editorEl.editor.state.doc.child(0).nodeSize + 2
+    editorEl.editor.commands.setTextSelection(s2Start)
+    await userEvent.keyboard('## ')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s2}"] h2`)?.textContent,
+      ).toBe('First line')
+      expect(
+        container.querySelector(
+          `[data-section-id="${s2}"] .rich-text-section > p`,
+        )?.textContent,
+      ).toBe('Second line')
+    })
   })
 })

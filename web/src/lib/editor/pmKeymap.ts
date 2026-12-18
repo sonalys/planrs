@@ -12,9 +12,12 @@ import {
   type Plugin,
   TextSelection,
 } from '@tiptap/pm/state'
+import { canSplit } from '@tiptap/pm/transform'
 import { OFFERED_HEADING_LEVELS } from './formatConstraints'
 import {
   exitCodeBlockAfter,
+  firstBreakOffsetInNode,
+  inHeadingSection,
   setHardBreakCommand,
   toggleBlockquoteCommand,
   toggleCodeBlockCommand,
@@ -22,7 +25,7 @@ import {
   toggleListCommand,
   toggleMarkCommand,
 } from './pmCommands'
-import { inHeadingSection, matchCodeBlockFence } from './pmInputRules'
+import { matchCodeBlockFence } from './pmInputRules'
 import {
   BOLD_MARK,
   BULLET_LIST_NODE,
@@ -264,6 +267,86 @@ function handleHeadingBackspace(schema: Schema): Command {
   }
 }
 
+function handleHeadingShiftEnter(schema: Schema): Command {
+  const headingType = schema.nodes[HEADING_NODE]
+  const paraType = schema.nodes[PARAGRAPH_NODE]
+  if (!headingType || !paraType) return () => false
+  return withHistoryBoundary((state, dispatch) => {
+    const { $from, $to } = state.selection
+    if ($from.parent.type !== headingType) return false
+    if (inHeadingSection($from)) return true
+    if (!$from.sameParent($to)) return false
+    const tr = state.tr
+    if (!state.selection.empty) tr.deleteSelection()
+    const splitPos = tr.selection.from
+    if (!canSplit(tr.doc, splitPos, 1, [{ type: paraType }])) return true
+    tr.split(splitPos, 1, [{ type: paraType }])
+    const nextPos = tr.mapping.map(splitPos, 1)
+    tr.setSelection(TextSelection.near(tr.doc.resolve(nextPos)))
+    if (dispatch) dispatch(tr.scrollIntoView())
+    return true
+  })
+}
+
+function handleHeadingStartEnter(schema: Schema): Command {
+  const headingType = schema.nodes[HEADING_NODE]
+  const paraType = schema.nodes[PARAGRAPH_NODE]
+  if (!headingType || !paraType) return () => false
+  return withHistoryBoundary((state, dispatch) => {
+    const { $from, empty } = state.selection
+    if (
+      !empty ||
+      $from.parent.type !== headingType ||
+      $from.parentOffset !== 0 ||
+      inHeadingSection($from)
+    ) {
+      return false
+    }
+    const tr = state.tr
+    if (!canSplit(tr.doc, $from.pos, 1, [{ type: paraType }])) return true
+    tr.split($from.pos, 1, [{ type: paraType }])
+    const nextPos = tr.mapping.map($from.pos, 1)
+    tr.setSelection(TextSelection.near(tr.doc.resolve(nextPos)))
+    if (dispatch) dispatch(tr.scrollIntoView())
+    return true
+  })
+}
+
+function handleParagraphAfterHeadingBackspace(schema: Schema): Command {
+  const headingType = schema.nodes[HEADING_NODE]
+  const paraType = schema.nodes[PARAGRAPH_NODE]
+  if (!headingType || !paraType) return () => false
+  return withHistoryBoundary((state, dispatch) => {
+    const { $from, empty } = state.selection
+    if (
+      !empty ||
+      $from.parent.type !== paraType ||
+      $from.parentOffset !== 0 ||
+      $from.depth < 1
+    ) {
+      return false
+    }
+    const beforeIndex = $from.index($from.depth - 1)
+    if (beforeIndex <= 0) return false
+    const prev = $from.node($from.depth - 1).child(beforeIndex - 1)
+    if (prev.type !== headingType) return false
+    const brk = firstBreakOffsetInNode($from.parent)
+    if (brk === null) return false
+    if (dispatch) {
+      const paraStart = $from.start()
+      const headingEnd = $from.before() - 1
+      const firstLine = $from.parent.content.cut(0, brk.before)
+      const tr = state.tr
+        .delete(paraStart, paraStart + brk.after)
+        .setMeta('uiEvent', 'delete')
+      if (firstLine.size > 0) tr.insert(headingEnd, firstLine)
+      tr.setSelection(TextSelection.create(tr.doc, headingEnd))
+      dispatch(tr.scrollIntoView())
+    }
+    return true
+  })
+}
+
 export function createEditorKeymapPlugins(
   schema: Schema,
   options: { undoRedo?: boolean; listKeymap?: boolean } = {},
@@ -285,17 +368,27 @@ export function createEditorKeymapPlugins(
     'Mod-Shift-7': toggleListCommand(ORDERED_LIST_NODE),
     'Mod-Shift-b': toggleBlockquoteCommand(),
     'Mod-Alt-c': toggleCodeBlockCommand(),
-    'Shift-Enter': chainCommands(exitCode, setHardBreakCommand()),
-    'Mod-Enter': chainCommands(exitCode, setHardBreakCommand()),
+    'Shift-Enter': chainCommands(
+      handleHeadingShiftEnter(schema),
+      exitCode,
+      setHardBreakCommand(),
+    ),
+    'Mod-Enter': chainCommands(
+      handleHeadingShiftEnter(schema),
+      exitCode,
+      setHardBreakCommand(),
+    ),
     Enter: chainCommands(
       handleCodeBlockFenceEnter(schema),
       handleCodeBlockEnter(schema),
+      handleHeadingStartEnter(schema),
       itemType ? withHistoryBoundary(splitListItem(itemType)) : () => false,
       handleEmptyListItemEnter(schema),
     ),
     Backspace: chainCommands(
       handleCodeBlockBackspace(schema),
       handleHeadingBackspace(schema),
+      handleParagraphAfterHeadingBackspace(schema),
       options.listKeymap !== false ? handleListBackspace(schema) : () => false,
     ),
   }
