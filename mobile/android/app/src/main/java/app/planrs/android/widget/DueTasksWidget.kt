@@ -589,7 +589,7 @@ internal fun formatTaskStatusBadge(
     return when (state) {
         WidgetTaskVisualState.OVERDUE -> "Overdue"
         WidgetTaskVisualState.DUE_NOW -> "Due now"
-        WidgetTaskVisualState.DONE -> "Done"
+        WidgetTaskVisualState.DONE -> ""
         WidgetTaskVisualState.PENDING_COMPLETE -> "Offline"
         WidgetTaskVisualState.PENDING_UNDO -> "Offline"
         WidgetTaskVisualState.UPCOMING -> formatCompactRelativeAhead(task.dueAtMs, nowMs)
@@ -658,58 +658,39 @@ internal fun formatTaskScheduleLine(
     }
 }
 
-internal fun formatPoolPreview(pool: List<String>, totalCount: Int): String {
-    if (pool.isEmpty()) return ""
-    val shown = pool.take(3)
-    val effectiveTotal = maxOf(totalCount, pool.size)
-    val overflow = effectiveTotal - shown.size
-    return if (overflow > 0) {
-        "${shown.joinToString(", ")} +$overflow"
-    } else {
-        shown.joinToString(", ")
-    }
-}
-
 internal fun formatTaskMetaLine(
     task: WidgetDueTask,
     state: WidgetTaskVisualState
 ): String {
     val parts = mutableListOf<String>()
+    val poolSize = maxOf(task.assigneePoolCount, task.assigneePool.size)
     when (task.rotationMode) {
         "unassigned" -> parts.add("Anyone")
         "random" -> {
-            val poolText = formatPoolPreview(task.assigneePool, task.assigneePoolCount)
-            if (poolText.isNotEmpty()) {
-                parts.add("Random · $poolText")
-            } else if (task.nextAssigneeName.isNotEmpty()) {
-                parts.add("Random · Next: ${task.nextAssigneeName}")
+            if (poolSize <= 1 && !task.rotatesToOther) {
+                parts.add("Only you")
             } else {
-                parts.add("Random")
+                parts.add("Pooled")
             }
         }
         "rotate" -> {
-            val poolSize = maxOf(task.assigneePoolCount, task.assigneePool.size)
-            if (poolSize <= 1) {
-                if (task.assigneeName.isNotEmpty()) {
-                    parts.add("${task.assigneeName} · Fixed")
-                } else {
-                    parts.add("Fixed")
-                }
+            if (poolSize <= 1 && !task.rotatesToOther) {
+                parts.add("Only you")
             } else {
                 if (state != WidgetTaskVisualState.PENDING_COMPLETE && task.nextAssigneeName.isNotEmpty()) {
                     parts.add("Next: ${task.nextAssigneeName}")
                 }
-                val poolText = formatPoolPreview(task.assigneePool, poolSize)
-                if (poolText.isNotEmpty()) {
-                    parts.add("Pool: $poolText")
-                }
+                parts.add("Pooled")
             }
         }
         else -> {
-            if (task.nextAssigneeName.isNotEmpty() && state != WidgetTaskVisualState.PENDING_COMPLETE) {
-                parts.add("Next: ${task.nextAssigneeName}")
-            } else if (task.assigneeName.isNotEmpty()) {
-                parts.add(task.assigneeName)
+            if (poolSize > 1 || task.rotatesToOther) {
+                if (state != WidgetTaskVisualState.PENDING_COMPLETE && task.nextAssigneeName.isNotEmpty()) {
+                    parts.add("Next: ${task.nextAssigneeName}")
+                }
+                parts.add("Pooled")
+            } else if (task.assigneeName.isNotEmpty() || poolSize == 1) {
+                parts.add("Only you")
             }
         }
     }

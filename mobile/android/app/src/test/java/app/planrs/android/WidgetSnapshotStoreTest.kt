@@ -206,7 +206,7 @@ class WidgetSnapshotStoreTest {
         assertEquals(WidgetTaskVisualState.PENDING_COMPLETE, classifyTaskVisualState(heldTask, nowMs))
         assertEquals("Offline", formatTaskStatusBadge(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
         assertEquals("Next: bob · Every week", formatTaskScheduleLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
-        assertEquals("Pool: alice, bob, carol +1 · Home Chores", formatTaskMetaLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE))
+        assertEquals("Pooled · Home Chores", formatTaskMetaLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE))
 
         val pendingOps = listOf(
             PendingTaskOp(
@@ -274,7 +274,7 @@ class WidgetSnapshotStoreTest {
         assertTrue(overdueSchedule.startsWith("5m ago · "))
         assertTrue(overdueSchedule.endsWith(" · Every minute"))
         assertEquals(
-            "Next: bob · Pool: alice, bob · After done · Home",
+            "Next: bob · Pooled · After done · Home",
             formatTaskMetaLine(overdueRotating, WidgetTaskVisualState.OVERDUE)
         )
 
@@ -295,7 +295,7 @@ class WidgetSnapshotStoreTest {
         assertEquals(WidgetTaskVisualState.UPCOMING, classifyTaskVisualState(upcomingRandom, nowMs))
         assertEquals("In 2h", formatTaskStatusBadge(upcomingRandom, WidgetTaskVisualState.UPCOMING, false, nowMs))
         assertEquals(
-            "Random · alice, bob, carol +2 · Ops",
+            "Pooled · Ops",
             formatTaskMetaLine(upcomingRandom, WidgetTaskVisualState.UPCOMING)
         )
 
@@ -311,7 +311,7 @@ class WidgetSnapshotStoreTest {
             rotationMode = "unassigned"
         )
         assertEquals(WidgetTaskVisualState.DONE, classifyTaskVisualState(doneUnassigned, nowMs))
-        assertEquals("Done", formatTaskStatusBadge(doneUnassigned, WidgetTaskVisualState.DONE, false, nowMs))
+        assertEquals("", formatTaskStatusBadge(doneUnassigned, WidgetTaskVisualState.DONE, false, nowMs))
         assertEquals(
             "Anyone · Home",
             formatTaskMetaLine(doneUnassigned, WidgetTaskVisualState.DONE)
@@ -333,7 +333,7 @@ class WidgetSnapshotStoreTest {
         )
         assertEquals(WidgetTaskVisualState.DUE_NOW, classifyTaskVisualState(fixedSingle, nowMs))
         assertEquals("Due now", formatTaskStatusBadge(fixedSingle, WidgetTaskVisualState.DUE_NOW, false, nowMs))
-        assertEquals("alice · Fixed · Work", formatTaskMetaLine(fixedSingle, WidgetTaskVisualState.DUE_NOW))
+        assertEquals("Only you · Work", formatTaskMetaLine(fixedSingle, WidgetTaskVisualState.DUE_NOW))
     }
 
     @Test

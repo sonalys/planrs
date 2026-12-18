@@ -554,7 +554,7 @@ private fun WidgetThemePreviewCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Next: bob · Pool: alice, bob · Home",
+                    text = "Next: bob · Pooled · Home",
                     color = mutedColor,
                     fontSize = 10.sp,
                     maxLines = 1,
