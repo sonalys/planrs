@@ -7,6 +7,7 @@ import {
   CIRCULAR_REFERENCE,
   OFFLINE_REASON,
   OFFLINE_REFERENCE,
+  parseTableCellReferenceSection,
   REDACTED_REASON,
   REDACTED_REFERENCE,
 } from '@/lib/models/page/references'
@@ -156,7 +157,9 @@ export function createDocumentReferenceNodeView(
             typeof current.attrs[REF_SECTION_ATTR] === 'string'
               ? current.attrs[REF_SECTION_ATTR]
               : ''
-          return section === '' ? 'Page' : `Section · ${section}`
+          if (section === '') return 'Page'
+          if (parseTableCellReferenceSection(section)) return 'Table cell'
+          return `Section · ${section}`
         }
         if (!host.isReadOnly()) {
           tooltip = document.createElement('div')

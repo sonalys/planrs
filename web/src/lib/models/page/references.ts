@@ -1,7 +1,10 @@
 import {
+  type ColumnId,
   isDocumentId,
   isUserId,
   type DocumentId,
+  type TableRowKey,
+  tryUuid,
   type UserId,
 } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from './link'
@@ -30,6 +33,34 @@ export function referenceValueKey(
   property: string | null = null,
 ): string {
   return `${id}|${section ?? ''}|${property ?? ''}`
+}
+
+export function tableCellReferenceSection(
+  rowId: string,
+  columnId: string,
+): string {
+  return `${rowId}:${columnId}`
+}
+
+export function parseTableCellReferenceSection(
+  section: string | null | undefined,
+): { rowId: TableRowKey; columnId: ColumnId } | null {
+  if (typeof section !== 'string' || section === '') return null
+  const colon = section.indexOf(':')
+  if (colon <= 0 || section.indexOf(':', colon + 1) >= 0) return null
+  const rowId = tryUuid(section.slice(0, colon))
+  const columnId = tryUuid(section.slice(colon + 1))
+  if (!rowId || !columnId) return null
+  return {
+    rowId: rowId as TableRowKey,
+    columnId: columnId as ColumnId,
+  }
+}
+
+export function isModernReferenceSection(
+  section: string | null | undefined,
+): boolean {
+  return tryUuid(section) !== null || parseTableCellReferenceSection(section) !== null
 }
 
 export function referenceSection(reference: PageReference): string {

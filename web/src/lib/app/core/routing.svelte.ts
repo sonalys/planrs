@@ -11,7 +11,10 @@ import {
 import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 import type { DocumentId, UserId } from '@/lib/models/ids'
 import { tryUuid } from '@/lib/models/ids'
-import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
+import {
+  LINK_UNAVAILABLE,
+  parseTableCellReferenceSection,
+} from '@/lib/models/page/references'
 import {
   type AppRoute,
   cacheRoute,
@@ -797,7 +800,9 @@ export async function openDocumentReference(
     showWarning('You do not have access to this document.')
     return
   }
-  const blockFocus = tryUuid(section)
+  const blockFocus =
+    tryUuid(section) ??
+    (parseTableCellReferenceSection(section) ? section : null)
   if (id === routingState.selectedId) {
     layoutState.mobileSidebarOpen = false
     if (blockFocus) openPageFocus(blockFocus)

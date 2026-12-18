@@ -5,6 +5,7 @@ import {
   tryUuid,
 } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
+import { parseTableCellReferenceSection } from '@/lib/models/page/references'
 
 export type SettingsTab =
   | 'account'
@@ -434,7 +435,8 @@ export function routeHash(
     if (automations) {
       return `#/p/${encodeURIComponent(pageId)}${automationsSuffix(automations)}`
     }
-    const blockId = tryUuid(focus)
+    const blockId =
+      tryUuid(focus) ?? parseTableCellReferenceSection(focus)?.rowId ?? null
     return blockId
       ? `#/p/${encodeURIComponent(pageId)}/b/${encodeURIComponent(blockId)}`
       : `#/p/${encodeURIComponent(pageId)}`

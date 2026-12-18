@@ -5,6 +5,9 @@ import {
   newRowId,
   newSectionId,
 } from '@/lib/models/ids'
+import { tableCellReferenceSection } from '@/lib/models/page/references'
+import { REVEAL_TABLE_ROW_EVENT } from '@/lib/table/tableBodyEvents'
+import { tableCellKey } from '@/lib/table/tableCells'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { canvasState } from '@/lib/app/canvas/canvas.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -383,5 +386,104 @@ describe('restoreFocusKey for a recurring task target', () => {
     expect(document.activeElement).not.toBe(checkBtn)
     expect(document.activeElement).not.toBe(surface)
     expect(row.contains(document.activeElement)).toBe(false)
+  })
+})
+
+describe('restoreFocusKey for table cell targets', () => {
+  it('reveals, flashes, and focuses a top-level table cell by row:column key', () => {
+    const tableSectionId = newSectionId()
+    const topRow = newRowId()
+    const topColA = newColumnId()
+    const topColB = newColumnId()
+    const sections: PageSectionEntry[] = [
+      ...pageSectionsState.pageSections,
+      {
+        id: tableSectionId as PageSectionEntry['id'],
+        type: 'table',
+      },
+    ]
+    pageDocumentState.snapshot = {
+      ...pageDocumentState.snapshot,
+      blocks: sections,
+      inside: {
+        ...pageDocumentState.snapshot.inside,
+        [tableSectionId]: [
+          { id: topColA, type: 'column', parent: tableSectionId },
+          { id: topColB, type: 'column', parent: tableSectionId },
+          { id: topRow, type: 'row', parent: tableSectionId },
+        ],
+      },
+    }
+    pageSectionsState.pageSections = sections
+
+    const tableSection = document.createElement('section')
+    tableSection.dataset.pageSection = tableSectionId
+    const wrap = document.createElement('div')
+    wrap.className = 'data-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'data-table'
+    const tbody = document.createElement('tbody')
+    table.append(tbody)
+    wrap.append(table)
+    tableSection.append(wrap)
+    editor.append(tableSection)
+
+    let targetCell: HTMLTableCellElement | null = null
+    table.addEventListener(REVEAL_TABLE_ROW_EVENT, (event) => {
+      const detail = (event as CustomEvent<{ rowRef: string; revealed: boolean }>)
+        .detail
+      if (detail.rowRef !== topRow) return
+      const tr = document.createElement('tr')
+      tr.dataset.tableRowRef = topRow
+      const cellA = document.createElement('td')
+      cellA.dataset.tableCell = tableCellKey(topRow, topColA)
+      cellA.tabIndex = 0
+      const cellB = document.createElement('td')
+      cellB.dataset.tableCell = tableCellKey(topRow, topColB)
+      cellB.tabIndex = 0
+      targetCell = cellB
+      tr.append(cellA, cellB)
+      tbody.append(tr)
+      detail.revealed = true
+    })
+
+    const focusKey = tableCellReferenceSection(topRow, topColB)
+    routingState.focusedSectionKey = focusKey
+    restoreFocusKey(focusKey)
+
+    expect(targetCell).not.toBeNull()
+    expect(document.activeElement).toBe(targetCell)
+    expect(targetCell!.classList.contains('section-target-flash')).toBe(true)
+  })
+
+  it('reveals, flashes, and focuses a canvas-embedded table cell', () => {
+    const objectEl = document.createElement('div')
+    objectEl.dataset.canvasObject = tableObj
+    const embed = document.createElement('section')
+    embed.dataset.canvasEmbed = 'table'
+    embed.dataset.pageSection = tableObj
+    const tr = document.createElement('tr')
+    tr.dataset.tableRowRef = rowId
+    const cell = document.createElement('td')
+    cell.dataset.tableCell = tableCellKey(rowId, colId)
+    cell.tabIndex = 0
+    tr.append(cell)
+    embed.append(tr)
+    objectEl.append(embed)
+    surface.append(objectEl)
+
+    const focusKey = tableCellReferenceSection(rowId, colId)
+    routingState.focusedSectionKey = focusKey
+    restoreFocusKey(focusKey)
+
+    expect(canvasState.selectRequest).toMatchObject({
+      sectionId: board,
+      ids: [tableObj],
+      reveal: true,
+      select: false,
+      focusSurface: false,
+    })
+    expect(document.activeElement).toBe(cell)
+    expect(cell.classList.contains('section-target-flash')).toBe(true)
   })
 })

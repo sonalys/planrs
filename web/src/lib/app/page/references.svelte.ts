@@ -4,21 +4,30 @@ import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
 import {
   errorText,
+  parseRichText,
   parseSnapshot,
+  readLabelRichText,
+  richTextToPm,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import { onCrdtExternalChange } from '@/lib/collab/crdtBus'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import { sectionContentFromCrdt } from '@/lib/editor/sectionContent'
 import { REF_DOC_ATTR, REF_NODE } from '@/lib/editor/storedNames'
-import { normalizePageBlock } from '@/lib/models/page/blockFields'
+import { isCanvasObjectBlock } from '@/lib/models/canvas/canvasBlock'
+import {
+  isEntryBlock,
+  normalizeEntry,
+  normalizePageBlock,
+} from '@/lib/models/page/blockFields'
 import { parsePollConfig } from '@/lib/models/page/poll'
 import {
   type DocumentId,
   isDocumentId,
   tryDocumentId,
-  tryUuid,
   type UserId,
 } from '@/lib/models/ids'
+import { tableFromBlocks } from '@/lib/models/page/tableView'
 import {
   INTERNAL_PROPERTY_KEYS,
   nestedPropertyPaths,
@@ -28,6 +37,7 @@ import {
 } from '@/lib/models/page/properties'
 import {
   CIRCULAR_REFERENCE,
+  isModernReferenceSection,
   nestedPropertyReferences,
   nestedReferences,
   type PageReference,
@@ -41,6 +51,7 @@ import {
   referenceSection,
   referenceSections,
   referenceValueKey,
+  tableCellReferenceSection,
 } from '@/lib/models/page/references'
 import {
   movedReferences,
@@ -48,6 +59,7 @@ import {
   type ReferenceState,
 } from '@/lib/models/page/referenceState'
 import {
+  type CoreBlock,
   isReferenceAnnotation,
   type PageSectionEntry,
   type ReferenceAnnotation,
@@ -69,7 +81,7 @@ import {
   pageTitle,
   userUsername,
 } from '@/lib/app/core/documents.svelte'
-import { pageDocumentState } from './pageDocument.svelte'
+import { activePageCrdt, pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState, propertyPathLabel } from './pageProperties.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
@@ -98,6 +110,8 @@ type StoredReferenceRaw =
 const referenceValueSockets = new Map<string, DocumentSocket>()
 
 const referenceDocCleanups = new Map<string, () => void>()
+
+const referenceLiveDocs = new Map<string, WasmCrdtDocument>()
 
 const referenceRawValues = new Map<string, StoredReferenceRaw>()
 
@@ -205,8 +219,110 @@ function htmlPlainTextWithRedaction(
 interface ModernSectionEntry {
   key: string
   label: string
+  name?: string
   value: string
   offlineUnavailable: boolean
+}
+
+function checklistEntryPlainText(
+  crdt: WasmCrdtDocument,
+  entry: CoreBlock,
+  mode: PlainTextMode,
+): PlainTextResult {
+  const xml = readLabelRichText(crdt, entry.id)
+  if (xml) {
+    try {
+      const parsed = parseRichText(xml, 'label')
+      if (parsed.kind === 'richText') {
+        const pm = richTextToPm(JSON.stringify(parsed.tree))
+        if ('doc' in pm) {
+          return jsonContentPlainText(pm.doc as JSONContent, mode)
+        }
+      }
+    } catch {}
+  }
+  const fallback = normalizeEntry(entry).label
+  if (fallback === '') return { text: '', offlineUnavailable: false }
+  return htmlPlainTextWithRedaction(fallback, mode)
+}
+
+function valueHasOfflineReference(value: unknown, depth = 0): boolean {
+  if (value === null || value === undefined || depth > 8) return false
+  if (Array.isArray(value)) {
+    return value.some((item) => valueHasOfflineReference(item, depth + 1))
+  }
+  if (typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  if (typeof record.$ref === 'string' && isDocumentId(record.$ref)) {
+    return (
+      !canReadReference(record.$ref) && referenceOfflineUnavailable(record.$ref)
+    )
+  }
+  for (const child of Object.values(record)) {
+    if (valueHasOfflineReference(child, depth + 1)) return true
+  }
+  return false
+}
+
+function tableCellPlainText(
+  raw: unknown,
+  mode: PlainTextMode,
+): PlainTextResult {
+  if (raw === undefined || raw === null) {
+    return { text: '', offlineUnavailable: false }
+  }
+  const offlineUnavailable = valueHasOfflineReference(raw)
+  if (offlineUnavailable && mode === 'stored') {
+    return { text: '', offlineUnavailable: true }
+  }
+  const text = referenceDisplayValue(raw, displayOptions)
+  return { text, offlineUnavailable }
+}
+
+function appendChecklistSections(
+  crdt: WasmCrdtDocument,
+  entries: readonly CoreBlock[],
+  mode: PlainTextMode,
+  result: ModernSectionEntry[],
+): void {
+  for (const entry of entries) {
+    if (!isEntryBlock(entry)) continue
+    const extracted = checklistEntryPlainText(crdt, entry, mode)
+    const text = extracted.text.replace(/\s+/g, ' ').trim()
+    if (text === '' && !extracted.offlineUnavailable) continue
+    result.push({
+      key: entry.id,
+      label: 'Checklist',
+      value: text,
+      offlineUnavailable: extracted.offlineUnavailable,
+    })
+  }
+}
+
+function appendTableSections(
+  children: readonly CoreBlock[],
+  mode: PlainTextMode,
+  result: ModernSectionEntry[],
+): void {
+  const table = tableFromBlocks(children)
+  if (table.columns.length === 0 || table.rows.length === 0) return
+  const showRowNumber = table.rows.length > 1
+  table.rows.forEach((row, rowIndex) => {
+    for (const column of table.columns) {
+      const extracted = tableCellPlainText(row.cells[column.id], mode)
+      const text = extracted.text.replace(/\s+/g, ' ').trim()
+      if (text === '' && !extracted.offlineUnavailable) continue
+      const colName = column.name.trim() || 'Column'
+      const name = showRowNumber ? `${colName} #${rowIndex + 1}` : colName
+      result.push({
+        key: tableCellReferenceSection(row.id, column.id),
+        label: 'Table cell',
+        name,
+        value: text,
+        offlineUnavailable: extracted.offlineUnavailable,
+      })
+    }
+  })
 }
 
 function modernPageSectionsFromCrdt(
@@ -240,6 +356,25 @@ function modernPageSectionsFromCrdt(
         }
         continue
       }
+      if (block.type === 'checklist') {
+        appendChecklistSections(crdt, inside[block.id] ?? [], mode, result)
+        continue
+      }
+      if (block.type === 'table') {
+        appendTableSections(inside[block.id] ?? [], mode, result)
+        continue
+      }
+      if (block.type === 'canvas') {
+        for (const child of inside[block.id] ?? []) {
+          if (!isCanvasObjectBlock(child)) continue
+          if (child.type === 'checklist') {
+            appendChecklistSections(crdt, inside[child.id] ?? [], mode, result)
+          } else if (child.type === 'table') {
+            appendTableSections(inside[child.id] ?? [], mode, result)
+          }
+        }
+        continue
+      }
       if (block.type !== 'text' && block.type !== 'heading') continue
       const content = sectionContentFromCrdt(crdt, block.id, blocks)
       if (!content) continue
@@ -268,12 +403,17 @@ function modernPageSections(
   state: Uint8Array,
   fallbackBlocks: readonly PageSectionEntry[] = [],
   mode: PlainTextMode = 'preview',
-): Array<{ key: string; label: string; value: string }> {
+): Array<{ key: string; label: string; name?: string; value: string }> {
   const crdt = new WasmCrdtDocument()
   try {
     crdt.mergeTrustedUpdate(state)
     return modernPageSectionsFromCrdt(crdt, fallbackBlocks, mode).map(
-      ({ key, label, value }) => ({ key, label, value }),
+      ({ key, label, name, value }) => ({
+        key,
+        label,
+        ...(name !== undefined ? { name } : {}),
+        value,
+      }),
     )
   } catch {
     return []
@@ -378,6 +518,17 @@ export async function resolveReferenceValue(
 ): Promise<string> {
   if (!canReadReference(id)) return hiddenReferenceLabel(id)
   if (section === 'title') return pageTitle(id)
+  if (id === routingState.selectedId) {
+    const live = activePageCrdt()
+    if (live) {
+      const match = modernPageSectionsFromCrdt(live, [], 'stored').find(
+        (item) => item.key === section,
+      )
+      if (match) {
+        return match.offlineUnavailable ? '' : match.value
+      }
+    }
+  }
   try {
     const state = await readPageState(id)
     const resolved = readSectionFromState(id, state, section)
@@ -389,7 +540,7 @@ export async function resolveReferenceValue(
     }
     if (resolved.unknownShaped) return ''
   } catch {}
-  if (tryUuid(section) !== null) return ''
+  if (isModernReferenceSection(section)) return ''
   const referenceSocket = new DocumentSocket(
     id,
     { kind: 'sections', sections: [section] },
@@ -489,7 +640,7 @@ function referenceProperties(id: DocumentId) {
 
 export async function loadReferenceTarget(id: DocumentId): Promise<{
   properties: ReturnType<typeof referencePropertyOptions>
-  sections: Array<{ key: string; label: string; value: string }>
+  sections: Array<{ key: string; label: string; name?: string; value: string }>
   fields: Array<{ path: string; label: string; type: string }>
 }> {
   let summary = documentSummary(id)
@@ -502,10 +653,16 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
       }
   } catch {}
   let properties = (summary?.properties ?? {}) as Record<string, unknown>
-  let sections: Array<{ key: string; label: string; value: string }> = []
+  let sections: Array<{
+    key: string
+    label: string
+    name?: string
+    value: string
+  }> = []
   let sectionFields: Array<{ path: string; label: string; type: string }> = []
   try {
-    const state = await readPageState(id)
+    const live = id === routingState.selectedId ? activePageCrdt() : null
+    const state = live ? live.encodeState() : await readPageState(id)
     const document = loadedCopy(state, id)
     let snapshot: ReturnType<typeof parseSnapshot>
     try {
@@ -604,6 +761,7 @@ function closeReferenceValueSubscription(key: string): void {
     cleanup()
     referenceDocCleanups.delete(key)
   }
+  referenceLiveDocs.delete(key)
   referenceRawValues.delete(key)
   referenceRefused.delete(key)
   referenceDependencies.delete(key)
@@ -615,6 +773,7 @@ export function stopReferenceValueSubscriptions(): void {
   }
   for (const cleanup of referenceDocCleanups.values()) cleanup()
   referenceDocCleanups.clear()
+  referenceLiveDocs.clear()
   referenceRawValues.clear()
   referenceRefused.clear()
   referenceDependencies.clear()
@@ -633,7 +792,33 @@ function ensureReferenceSubscription(
     closeReferenceValueSubscription(key)
     return
   }
-  if (referenceValueSockets.has(key) || referenceRefused.has(key)) return
+  const trackedLive = referenceLiveDocs.get(key)
+  if (trackedLive) {
+    if (
+      reference.id === routingState.selectedId &&
+      activePageCrdt() === trackedLive
+    ) {
+      return
+    }
+    closeReferenceValueSubscription(key)
+  }
+  if (
+    reference.property === null &&
+    reference.section !== null &&
+    isModernReferenceSection(reference.section) &&
+    reference.id === routingState.selectedId &&
+    activePageCrdt() &&
+    referenceValueSockets.has(key)
+  ) {
+    closeReferenceValueSubscription(key)
+  }
+  if (
+    referenceValueSockets.has(key) ||
+    referenceDocCleanups.has(key) ||
+    referenceRefused.has(key)
+  ) {
+    return
+  }
 
   const refuseSubscription = () => {
     const existing = referenceValueSockets.get(key)
@@ -653,9 +838,39 @@ function ensureReferenceSubscription(
   if (
     reference.property === null &&
     reference.section !== null &&
-    tryUuid(reference.section) !== null
+    isModernReferenceSection(reference.section)
   ) {
     const targetSection = reference.section
+    if (reference.id === routingState.selectedId) {
+      const live = activePageCrdt()
+      if (live) {
+        const readLive = (): boolean => {
+          const currentLive = activePageCrdt()
+          if (currentLive !== live) return false
+          const match = modernPageSectionsFromCrdt(live, [], 'stored').find(
+            (item) => item.key === targetSection,
+          )
+          const prev = referenceRawValues.get(key)
+          if (match && !match.offlineUnavailable) {
+            if (prev?.kind === 'plain' && prev.text === match.value) {
+              return false
+            }
+            referenceRawValues.set(key, { kind: 'plain', text: match.value })
+            return true
+          }
+          if (prev === undefined) return false
+          referenceRawValues.delete(key)
+          return true
+        }
+        readLive()
+        const unsubscribe = onCrdtExternalChange(live, () => {
+          if (readLive()) refreshReferenceGraph()
+        })
+        referenceLiveDocs.set(key, live)
+        referenceDocCleanups.set(key, unsubscribe)
+        return
+      }
+    }
     let crdt: WasmCrdtDocument | null = new WasmCrdtDocument()
     crdt.declarePage(reference.id)
     const syncBodySection = () => {
@@ -848,7 +1063,10 @@ function refreshReferenceGraph(): void {
     }
   }
 
-  for (const key of [...referenceValueSockets.keys()]) {
+  for (const key of new Set([
+    ...referenceValueSockets.keys(),
+    ...referenceDocCleanups.keys(),
+  ])) {
     if (reachable.has(key)) continue
     closeReferenceValueSubscription(key)
   }
@@ -941,6 +1159,7 @@ export function trackPagePropertyReferences() {
   tableCellReferences
   pollBlockReferences
   routingState.selectedId
+  pageDocumentState.crdt
   documentsState.documentMetadata
   refreshReferenceGraph()
 }

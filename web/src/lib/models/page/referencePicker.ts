@@ -1,3 +1,5 @@
+import { parseTableCellReferenceSection } from './references'
+
 export interface ReferencePropertyOption {
   path: string
   label: string
@@ -14,7 +16,7 @@ export interface ReferenceDocumentOption {
 
 export interface ReferenceTargetDetails {
   properties: ReferencePropertyOption[]
-  sections: Array<{ key: string; label: string; value?: string }>
+  sections: Array<{ key: string; label: string; name?: string; value?: string }>
 }
 
 export interface ReferencePickerRow {
@@ -33,6 +35,13 @@ export interface ReferenceValue {
   property?: string
 }
 
+function sectionRowType(label: string): string {
+  if (label === 'Recurring task') return 'task'
+  if (label === 'Checklist') return 'checklist'
+  if (label === 'Table cell') return 'cell'
+  return 'text'
+}
+
 export function referencePickerRows(
   details: ReferenceTargetDetails | null,
   doc: ReferenceDocumentOption | null,
@@ -42,8 +51,8 @@ export function referencePickerRows(
   const properties = details?.properties ?? doc?.properties ?? []
   const sections = details?.sections ?? []
   const rows: ReferencePickerRow[] = sections.map((section) => ({
-    type: section.label === 'Recurring task' ? 'task' : 'text',
-    name: '',
+    type: sectionRowType(section.label),
+    name: section.name ?? '',
     value: section.value ?? '',
     section: section.key,
     property: null,
@@ -79,9 +88,10 @@ export function referencePickerRows(
     fallbackSection !== null &&
     !rows.some((row) => row.section === fallbackSection)
   ) {
+    const isCell = parseTableCellReferenceSection(fallbackSection) !== null
     fallbacks.push({
-      type: 'text',
-      name: fallbackSection,
+      type: isCell ? 'cell' : 'text',
+      name: isCell ? 'Table cell' : fallbackSection,
       value: '',
       section: fallbackSection,
       property: null,
