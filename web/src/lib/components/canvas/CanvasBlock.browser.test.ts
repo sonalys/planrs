@@ -2404,3 +2404,192 @@ describe('CanvasBlock inline text editor alignment and placement', () => {
     }
   })
 })
+
+function resolvedRgb(cssColor: string): string {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1
+  canvas.height = 1
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2d canvas unavailable')
+  ctx.fillStyle = cssColor
+  ctx.fillRect(0, 0, 1, 1)
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+  return `rgb(${r}, ${g}, ${b})`
+}
+
+function firstGradientStopColor(backgroundImage: string): string {
+  const match = backgroundImage.match(
+    /linear-gradient\(((?:[^(),]+|\([^)]*\))+)\s*,/,
+  )
+  if (!match?.[1]) {
+    throw new Error(`unexpected swatch background-image: ${backgroundImage}`)
+  }
+  return resolvedRgb(match[1].trim())
+}
+
+function centerPixelRgb(image: ImageData): [number, number, number] {
+  const x = Math.floor(image.width / 2)
+  const y = Math.floor(image.height / 2)
+  const offset = (y * image.width + x) * 4
+  return [
+    image.data[offset] ?? 0,
+    image.data[offset + 1] ?? 0,
+    image.data[offset + 2] ?? 0,
+  ]
+}
+
+function parseRgbTuple(rgb: string): [number, number, number] {
+  const [r, g, b] = (rgb.match(/\d+/g) ?? []).map(Number)
+  return [r ?? 0, g ?? 0, b ?? 0]
+}
+
+describe('CanvasBlock background swatch preview across color schemes', () => {
+  afterEach(() => {
+    for (const el of document.querySelectorAll(
+      'meta[name="color-scheme"][data-test-canvas-swatch]',
+    )) {
+      el.remove()
+    }
+  })
+
+  it('previews exact dark and light fill colors in background circles with >= 3:1 border contrast', async () => {
+    await page.viewport(1280, 800)
+    const existing = document.head.querySelector<HTMLMetaElement>(
+      'meta[name="color-scheme"]',
+    )
+    const previousContent = existing?.content ?? null
+    const meta = existing ?? document.createElement('meta')
+    if (!existing) {
+      meta.name = 'color-scheme'
+      meta.dataset.testCanvasSwatch = '1'
+      document.head.append(meta)
+    }
+
+    const cases = [
+      {
+        scheme: 'dark',
+        redFill: 'rgb(100, 30, 30)',
+        redStroke: 'rgb(255, 135, 135)',
+        inkFill: 'rgb(46, 46, 53)',
+      },
+      {
+        scheme: 'light',
+        redFill: 'rgb(255, 201, 201)',
+        redStroke: 'rgb(224, 49, 49)',
+        inkFill: 'rgb(241, 243, 245)',
+      },
+    ] as const
+
+    try {
+      for (const entry of cases) {
+        meta.content = entry.scheme
+        block += 1
+        const view = render(CanvasBlock, {
+          props: {
+            sectionId: `canvas-swatch-scheme-${entry.scheme}-${block}`,
+            objects: [
+              shape(first, {
+                shape: 'rectangle',
+                x: 80,
+                y: 80,
+                width: 140,
+                height: 90,
+                fill: 'red',
+                stroke: 'red',
+              }),
+            ],
+            height: 420,
+            canWrite: true,
+            oncreate: vi.fn(async () => null),
+            onchange: vi.fn(),
+            onremove: vi.fn(),
+            onduplicate: vi.fn(async () => []),
+            onlayer: vi.fn(),
+            onheight: vi.fn(),
+            onlink: vi.fn(),
+            onunlink: vi.fn(),
+            onpointer: vi.fn(),
+            onselection: vi.fn(),
+            onview: vi.fn(),
+            onexit: vi.fn(),
+            onvalue: vi.fn(),
+          },
+        })
+
+        const rectEl = view.container.querySelector<HTMLElement>(
+          `[data-canvas-object="${first}"] .canvas-shape`,
+        )
+        const surface =
+          view.container.querySelector<HTMLElement>('.canvas-surface')
+        if (!rectEl || !surface) throw new Error('canvas shape missing')
+
+        const renderedFill = resolvedRgb(
+          getComputedStyle(rectEl).backgroundColor,
+        )
+        expect(renderedFill, `${entry.scheme} shape fill`).toBe(entry.redFill)
+
+        const rectBox = rectEl.getBoundingClientRect()
+        const surfaceBox = surface.getBoundingClientRect()
+        await userEvent.click(surface, {
+          button: 'right',
+          position: {
+            x: rectBox.left + rectBox.width / 2 - surfaceBox.left,
+            y: rectBox.top + rectBox.height / 2 - surfaceBox.top,
+          },
+        })
+        const propsItem = await screen.findByRole('menuitem', {
+          name: 'Properties…',
+        })
+        await userEvent.click(propsItem)
+
+        const bgRed = await screen.findByRole('button', {
+          name: 'Background red',
+        })
+        const bgInk = screen.getByRole('button', { name: 'Background ink' })
+        const strokeRed = screen.getByRole('button', { name: 'Stroke red' })
+        const panel = bgRed.closest<HTMLElement>('.canvas-panel')
+        if (!panel) throw new Error('canvas properties panel missing')
+
+        expect(
+          firstGradientStopColor(getComputedStyle(bgRed).backgroundImage),
+          `${entry.scheme} background red circle`,
+        ).toBe(renderedFill)
+        expect(
+          firstGradientStopColor(getComputedStyle(bgInk).backgroundImage),
+          `${entry.scheme} background ink circle`,
+        ).toBe(entry.inkFill)
+        expect(
+          firstGradientStopColor(getComputedStyle(strokeRed).backgroundImage),
+          `${entry.scheme} stroke red circle`,
+        ).toBe(entry.redStroke)
+
+        const [pr, pg, pb] = centerPixelRgb(await shown(bgRed))
+        const [er, eg, eb] = parseRgbTuple(entry.redFill)
+        expect(
+          Math.max(Math.abs(pr - er), Math.abs(pg - eg), Math.abs(pb - eb)),
+          `${entry.scheme} rendered pixel inside background red circle`,
+        ).toBeLessThanOrEqual(2)
+
+        const [ir, ig, ib] = centerPixelRgb(await shown(bgInk))
+        const [eir, eig, eib] = parseRgbTuple(entry.inkFill)
+        expect(
+          Math.max(Math.abs(ir - eir), Math.abs(ig - eig), Math.abs(ib - eib)),
+          `${entry.scheme} rendered pixel inside background ink circle`,
+        ).toBeLessThanOrEqual(2)
+
+        const panelBg = resolvedRgb(getComputedStyle(panel).backgroundColor)
+        const swatchBorder = resolvedRgb(getComputedStyle(bgInk).borderTopColor)
+        expect(
+          contrast(swatchBorder, panelBg),
+          `${entry.scheme} swatch border contrast against panel`,
+        ).toBeGreaterThanOrEqual(3)
+
+        view.unmount()
+      }
+    } finally {
+      if (existing && previousContent !== null) {
+        existing.content = previousContent
+      }
+    }
+  })
+})
