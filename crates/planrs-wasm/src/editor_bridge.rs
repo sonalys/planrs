@@ -516,9 +516,14 @@ fn insert_pm_nodes(
                 group.push(&nodes[i]);
                 i += 1;
             }
-            let xml_text = holder.insert(txn, insert_at, XmlTextPrelim::new(""));
-            write_text_runs_to_xml(txn, &xml_text, 0, doc_is_utf16, &group);
-            insert_at = insert_at.saturating_add(1);
+            let has_text = group
+                .iter()
+                .any(|node| node.text.as_ref().is_some_and(|s| !s.is_empty()));
+            if has_text {
+                let xml_text = holder.insert(txn, insert_at, XmlTextPrelim::new(""));
+                write_text_runs_to_xml(txn, &xml_text, 0, doc_is_utf16, &group);
+                insert_at = insert_at.saturating_add(1);
+            }
         } else {
             let node = &nodes[i];
             let element =
@@ -536,6 +541,136 @@ fn insert_pm_nodes(
             }
             insert_at = insert_at.saturating_add(1);
             i += 1;
+        }
+    }
+}
+
+fn utf16_len(s: &str) -> u32 {
+    u32::try_from(s.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+enum LogicalChild {
+    Element {
+        phys_idx: u32,
+        element: XmlElementRef,
+    },
+    TextRun(Vec<(u32, XmlTextRef)>),
+    Other {
+        phys_idx: u32,
+    },
+}
+
+impl LogicalChild {
+    fn first_phys_idx(&self) -> u32 {
+        match self {
+            Self::Element { phys_idx, .. } | Self::Other { phys_idx } => *phys_idx,
+            Self::TextRun(parts) => parts.first().map_or(0, |(idx, _)| *idx),
+        }
+    }
+}
+
+fn logical_children<T: ReadTxn>(txn: &T, holder: &XmlFragmentRef) -> Vec<LogicalChild> {
+    let mut out: Vec<LogicalChild> = Vec::new();
+    for (idx, child) in holder.children(txn).enumerate() {
+        let phys_idx = u32::try_from(idx).unwrap_or(u32::MAX);
+        match child {
+            XmlOut::Element(element) => out.push(LogicalChild::Element { phys_idx, element }),
+            XmlOut::Text(text) => {
+                if text.len(txn) == 0 {
+                    continue;
+                }
+                if let Some(LogicalChild::TextRun(parts)) = out.last_mut() {
+                    parts.push((phys_idx, text));
+                } else {
+                    out.push(LogicalChild::TextRun(vec![(phys_idx, text)]));
+                }
+            }
+            XmlOut::Fragment(_) => out.push(LogicalChild::Other { phys_idx }),
+        }
+    }
+    out
+}
+
+fn logical_element_at<T: ReadTxn>(
+    txn: &T,
+    root: &XmlFragmentRef,
+    path: &[u32],
+) -> Result<XmlElementRef, String> {
+    let (&last, parent) = path
+        .split_last()
+        .ok_or_else(|| "element path cannot be empty".to_owned())?;
+    let holder = holder_at(txn, root, parent)?;
+    let logical = logical_children(txn, &holder);
+    let idx = usize::try_from(last).map_err(|_| format!("invalid xml element index {last}"))?;
+    match logical.get(idx) {
+        Some(LogicalChild::Element { element, .. }) => Ok(element.clone()),
+        _ => Err(format!("expected xml element at index {last}")),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper mirrors LocalEditorOp::EditText fields"
+)]
+fn edit_text_run(
+    txn: &mut TransactionMut<'_>,
+    parts: &[(u32, XmlTextRef)],
+    doc_is_utf16: bool,
+    offset: u32,
+    delete: u32,
+    insert: &str,
+    marks: &JsonMap<String, Value>,
+    clear_marks: &[String],
+) {
+    if parts.is_empty() {
+        return;
+    }
+    let mut part_ranges: Vec<(&XmlTextRef, u32, u32)> = Vec::with_capacity(parts.len());
+    let mut cursor_utf16 = 0_u32;
+    for (_, text) in parts {
+        let existing = text.get_string(txn);
+        let len_utf16 = utf16_len(&existing);
+        let end_utf16 = cursor_utf16.saturating_add(len_utf16);
+        part_ranges.push((text, cursor_utf16, end_utf16));
+        cursor_utf16 = end_utf16;
+    }
+
+    let mut insert_target: Option<(&XmlTextRef, u32)> = None;
+    let del_end_total = offset.saturating_add(delete);
+    for &(text, start_utf16, end_utf16) in &part_ranges {
+        if insert_target.is_none() && offset <= end_utf16 {
+            let local_off = offset.saturating_sub(start_utf16);
+            let existing = text.get_string(txn);
+            let start_doc = utf16_to_doc_offset(doc_is_utf16, &existing, local_off);
+            insert_target = Some((text, start_doc));
+        }
+        if delete > 0 {
+            let overlap_start = offset.max(start_utf16);
+            let overlap_end = del_end_total.min(end_utf16);
+            if overlap_end > overlap_start {
+                let local_off = overlap_start.saturating_sub(start_utf16);
+                let local_del = overlap_end.saturating_sub(overlap_start);
+                let existing = text.get_string(txn);
+                let (start_doc, del_doc) =
+                    utf16_range_to_doc(doc_is_utf16, &existing, local_off, local_del);
+                if del_doc > 0 {
+                    text.remove_range(txn, start_doc, del_doc);
+                }
+            }
+        }
+    }
+
+    if !insert.is_empty() {
+        let (target_text, target_doc_off) = insert_target.unwrap_or_else(|| {
+            let last_text = &parts[parts.len() - 1].1;
+            (last_text, last_text.len(txn))
+        });
+        let clamped_off = target_doc_off.min(target_text.len(txn));
+        let attrs = attrs_from_marks(marks, clear_marks);
+        if attrs.is_empty() {
+            target_text.insert(txn, clamped_off, insert);
+        } else {
+            target_text.insert_with_attributes(txn, clamped_off, insert, attrs);
         }
     }
 }
@@ -569,17 +704,6 @@ fn element_at<T: ReadTxn>(
     match holder.get(txn, last) {
         Some(XmlOut::Element(el)) => Ok(el),
         _ => Err(format!("expected xml element at index {last}")),
-    }
-}
-
-fn text_at<T: ReadTxn>(txn: &T, root: &XmlFragmentRef, path: &[u32]) -> Result<XmlTextRef, String> {
-    let (&last, parent) = path
-        .split_last()
-        .ok_or_else(|| "text path cannot be empty".to_owned())?;
-    let holder = holder_at(txn, root, parent)?;
-    match holder.get(txn, last) {
-        Some(XmlOut::Text(text)) => Ok(text),
-        _ => Err(format!("expected xml text at index {last}")),
     }
 }
 
@@ -683,18 +807,30 @@ fn copy_xml_out(
     insert_at: u32,
     item: &XmlOut,
     doc_is_utf16: bool,
-) {
+) -> bool {
     match item {
         XmlOut::Element(el) => {
             let node = read_element(txn, el);
             insert_pm_nodes(txn, dest_holder, insert_at, doc_is_utf16, &[node]);
+            true
         }
         XmlOut::Text(src_text) => {
             let runs = extract_all_runs(txn, src_text);
+            if runs.is_empty() {
+                return false;
+            }
+            if insert_at > 0
+                && let Some(XmlOut::Text(prev_text)) =
+                    dest_holder.get(txn, insert_at.saturating_sub(1))
+            {
+                append_xml_text_tail(txn, &prev_text, &runs, doc_is_utf16);
+                return false;
+            }
             let dest_text = dest_holder.insert(txn, insert_at, XmlTextPrelim::new(""));
             append_xml_text_tail(txn, &dest_text, &runs, doc_is_utf16);
+            true
         }
-        XmlOut::Fragment(_) => {}
+        XmlOut::Fragment(_) => false,
     }
 }
 
@@ -1112,33 +1248,46 @@ impl EditorBridgeCore {
                 marks,
                 clear_marks,
             } => {
-                let text = if let Ok(t) = text_at(txn, fragment, path) {
-                    t
-                } else {
-                    let (&last, parent) = path
-                        .split_last()
-                        .ok_or_else(|| "empty editText path".to_owned())?;
-                    let holder = holder_at(txn, fragment, parent)?;
-                    if last == holder.len(txn) {
-                        holder.insert(txn, last, XmlTextPrelim::new(""))
-                    } else {
-                        return Err(format!("missing xml text at index {last}"));
+                let (&last, parent) = path
+                    .split_last()
+                    .ok_or_else(|| "empty editText path".to_owned())?;
+                let holder = holder_at(txn, fragment, parent)?;
+                let logical = logical_children(txn, &holder);
+                let logical_idx =
+                    usize::try_from(last).map_err(|_| format!("invalid editText index {last}"))?;
+                if logical_idx == logical.len() {
+                    if insert.is_empty() {
+                        return Ok(());
                     }
-                };
-                let existing = text.get_string(txn);
-                let (start_doc, del_doc) =
-                    utf16_range_to_doc(doc_is_utf16, &existing, *offset, *delete);
-                if del_doc > 0 {
-                    text.remove_range(txn, start_doc, del_doc);
-                }
-                if !insert.is_empty() {
+                    let text = match holder
+                        .len(txn)
+                        .checked_sub(1)
+                        .and_then(|idx| holder.get(txn, idx))
+                    {
+                        Some(XmlOut::Text(existing)) if existing.len(txn) == 0 => existing,
+                        _ => holder.insert(txn, holder.len(txn), XmlTextPrelim::new("")),
+                    };
                     let attrs = attrs_from_marks(marks, clear_marks);
                     if attrs.is_empty() {
-                        text.insert(txn, start_doc, insert);
+                        text.insert(txn, 0, insert);
                     } else {
-                        text.insert_with_attributes(txn, start_doc, insert, attrs);
+                        text.insert_with_attributes(txn, 0, insert, attrs);
                     }
+                    return Ok(());
                 }
+                let Some(LogicalChild::TextRun(parts)) = logical.get(logical_idx) else {
+                    return Err(format!("missing xml text at index {last}"));
+                };
+                edit_text_run(
+                    txn,
+                    parts,
+                    doc_is_utf16,
+                    *offset,
+                    *delete,
+                    insert,
+                    marks,
+                    clear_marks,
+                );
                 Ok(())
             }
             LocalEditorOp::FormatText {
@@ -1151,13 +1300,16 @@ impl EditorBridgeCore {
                 if *len == 0 {
                     return Ok(());
                 }
-                let text = text_at(txn, fragment, path)?;
-                let existing = text.get_string(txn);
-                let (start_doc, len_doc) =
-                    utf16_range_to_doc(doc_is_utf16, &existing, *offset, *len);
-                if len_doc == 0 {
-                    return Ok(());
-                }
+                let (&last, parent) = path
+                    .split_last()
+                    .ok_or_else(|| "text path cannot be empty".to_owned())?;
+                let holder = holder_at(txn, fragment, parent)?;
+                let logical = logical_children(txn, &holder);
+                let logical_idx = usize::try_from(last)
+                    .map_err(|_| format!("invalid formatText index {last}"))?;
+                let Some(LogicalChild::TextRun(parts)) = logical.get(logical_idx) else {
+                    return Err(format!("expected xml text at index {last}"));
+                };
                 let mut fmt = yrs::types::Attrs::new();
                 let val = match attrs {
                     None | Some(Value::Null) => Any::Null,
@@ -1165,11 +1317,30 @@ impl EditorBridgeCore {
                     Some(_) => Any::Map(Arc::new(HashMap::new())),
                 };
                 fmt.insert(Arc::<str>::from(mark.as_str()), val);
-                text.format(txn, start_doc, len_doc, fmt);
+                let fmt_start_total = *offset;
+                let fmt_end_total = offset.saturating_add(*len);
+                let mut cursor_utf16 = 0_u32;
+                for (_, text) in parts {
+                    let existing = text.get_string(txn);
+                    let len_utf16 = utf16_len(&existing);
+                    let end_utf16 = cursor_utf16.saturating_add(len_utf16);
+                    let overlap_start = fmt_start_total.max(cursor_utf16);
+                    let overlap_end = fmt_end_total.min(end_utf16);
+                    if overlap_end > overlap_start {
+                        let local_off = overlap_start.saturating_sub(cursor_utf16);
+                        let local_len = overlap_end.saturating_sub(overlap_start);
+                        let (start_doc, len_doc) =
+                            utf16_range_to_doc(doc_is_utf16, &existing, local_off, local_len);
+                        if len_doc > 0 {
+                            text.format(txn, start_doc, len_doc, fmt.clone());
+                        }
+                    }
+                    cursor_utf16 = end_utf16;
+                }
                 Ok(())
             }
             LocalEditorOp::SetAttr { path, key, value } => {
-                let el = element_at(txn, fragment, path)?;
+                let el = logical_element_at(txn, fragment, path)?;
                 match value {
                     None | Some(Value::Null) => {
                         el.remove_attribute(txn, key);
@@ -1194,6 +1365,7 @@ impl EditorBridgeCore {
                 };
                 let block_holder = AsRef::<XmlFragmentRef>::as_ref(&block).clone();
                 let block_len = block_holder.len(txn);
+                let logical = logical_children(txn, &block_holder);
                 let new_el = parent.insert(
                     txn,
                     child_idx.saturating_add(1),
@@ -1206,30 +1378,72 @@ impl EditorBridgeCore {
                 }
                 let new_holder = AsRef::<XmlFragmentRef>::as_ref(&new_el).clone();
                 let mut dest_idx = 0_u32;
-                let mut move_start = *xml_child_idx;
-                if *xml_child_idx < block_len
-                    && let Some(XmlOut::Text(src_text)) = block_holder.get(txn, *xml_child_idx)
-                {
-                    let (split_doc, tail_runs) =
-                        extract_formatted_tail(txn, &src_text, doc_is_utf16, *offset);
-                    let tail_doc_len = src_text.len(txn).saturating_sub(split_doc);
-                    if tail_doc_len > 0 {
-                        src_text.remove_range(txn, split_doc, tail_doc_len);
+                let logical_idx = usize::try_from(*xml_child_idx).unwrap_or(usize::MAX);
+                let mut move_start = block_len;
+                if let Some(target) = logical.get(logical_idx) {
+                    match target {
+                        LogicalChild::Element { phys_idx, .. }
+                        | LogicalChild::Other { phys_idx } => {
+                            move_start = *phys_idx;
+                        }
+                        LogicalChild::TextRun(parts) => {
+                            let mut cursor_utf16 = 0_u32;
+                            let mut split_handled = false;
+                            for &(phys_idx, ref src_text) in parts {
+                                let existing = src_text.get_string(txn);
+                                let len_utf16 = utf16_len(&existing);
+                                let end_utf16 = cursor_utf16.saturating_add(len_utf16);
+                                if *offset <= cursor_utf16 {
+                                    move_start = phys_idx;
+                                    split_handled = true;
+                                    break;
+                                }
+                                if *offset < end_utf16 {
+                                    let local_off = offset.saturating_sub(cursor_utf16);
+                                    let (split_doc, tail_runs) = extract_formatted_tail(
+                                        txn,
+                                        src_text,
+                                        doc_is_utf16,
+                                        local_off,
+                                    );
+                                    let tail_doc_len = src_text.len(txn).saturating_sub(split_doc);
+                                    if tail_doc_len > 0 {
+                                        src_text.remove_range(txn, split_doc, tail_doc_len);
+                                    }
+                                    if !tail_runs.is_empty() {
+                                        let dest_text = new_holder.insert(
+                                            txn,
+                                            dest_idx,
+                                            XmlTextPrelim::new(""),
+                                        );
+                                        append_xml_text_tail(
+                                            txn,
+                                            &dest_text,
+                                            &tail_runs,
+                                            doc_is_utf16,
+                                        );
+                                        dest_idx = dest_idx.saturating_add(1);
+                                    }
+                                    move_start = phys_idx.saturating_add(1);
+                                    split_handled = true;
+                                    break;
+                                }
+                                cursor_utf16 = end_utf16;
+                            }
+                            if !split_handled && let Some(&(last_phys, _)) = parts.last() {
+                                move_start = last_phys.saturating_add(1);
+                            }
+                        }
                     }
-                    if !tail_runs.is_empty() {
-                        let dest_text = new_holder.insert(txn, dest_idx, XmlTextPrelim::new(""));
-                        append_xml_text_tail(txn, &dest_text, &tail_runs, doc_is_utf16);
-                        dest_idx = dest_idx.saturating_add(1);
-                    }
-                    move_start = xml_child_idx.saturating_add(1);
                 }
                 if move_start < block_len {
                     let trailing: Vec<XmlOut> = (move_start..block_len)
                         .filter_map(|i| block_holder.get(txn, i))
                         .collect();
                     for item in &trailing {
-                        copy_xml_out(txn, &new_holder, dest_idx, item, doc_is_utf16);
-                        dest_idx = dest_idx.saturating_add(1);
+                        if copy_xml_out(txn, &new_holder, dest_idx, item, doc_is_utf16) {
+                            dest_idx = dest_idx.saturating_add(1);
+                        }
                     }
                     block_holder.remove_range(
                         txn,
@@ -1258,16 +1472,7 @@ impl EditorBridgeCore {
                 let second_children: Vec<XmlOut> = second_holder.children(txn).collect();
                 for item in &second_children {
                     let first_len = first_holder.len(txn);
-                    if let XmlOut::Text(src_text) = item
-                        && first_len > 0
-                        && let Some(XmlOut::Text(dest_text)) =
-                            first_holder.get(txn, first_len.saturating_sub(1))
-                    {
-                        let runs = extract_all_runs(txn, src_text);
-                        append_xml_text_tail(txn, &dest_text, &runs, doc_is_utf16);
-                        continue;
-                    }
-                    copy_xml_out(txn, &first_holder, first_len, item, doc_is_utf16);
+                    let _ = copy_xml_out(txn, &first_holder, first_len, item, doc_is_utf16);
                 }
                 parent.remove_range(txn, second_idx, 1);
                 Ok(())
@@ -1279,15 +1484,32 @@ impl EditorBridgeCore {
                 nodes,
             } => {
                 let holder = holder_at(txn, fragment, parent_path)?;
+                let phys_len = holder.len(txn);
+                let logical = logical_children(txn, &holder);
+                let logical_len = u32::try_from(logical.len()).unwrap_or(u32::MAX);
+                let phys_start = if *start_idx == 0 {
+                    0
+                } else {
+                    logical
+                        .get(usize::try_from(*start_idx).unwrap_or(usize::MAX))
+                        .map_or(phys_len, LogicalChild::first_phys_idx)
+                };
                 if *delete_count > 0 {
-                    let avail = holder.len(txn).saturating_sub(*start_idx);
-                    let to_delete = (*delete_count).min(avail);
+                    let logical_end = start_idx.saturating_add(*delete_count);
+                    let phys_end = if logical_end >= logical_len {
+                        phys_len
+                    } else {
+                        logical
+                            .get(usize::try_from(logical_end).unwrap_or(usize::MAX))
+                            .map_or(phys_len, LogicalChild::first_phys_idx)
+                    };
+                    let to_delete = phys_end.saturating_sub(phys_start);
                     if to_delete > 0 {
-                        holder.remove_range(txn, *start_idx, to_delete);
+                        holder.remove_range(txn, phys_start, to_delete);
                     }
                 }
                 if !nodes.is_empty() {
-                    insert_pm_nodes(txn, &holder, *start_idx, doc_is_utf16, nodes);
+                    insert_pm_nodes(txn, &holder, phys_start, doc_is_utf16, nodes);
                 }
                 Ok(())
             }
@@ -1560,7 +1782,18 @@ impl EditorBridgeCore {
                 }
             }
         } else {
-            let paths = prune_subsumed_paths(&taken.dirty_paths);
+            let mut normalized_paths: BTreeSet<Vec<u32>> = BTreeSet::new();
+            for path in &taken.dirty_paths {
+                if path.len() >= 2
+                    && let Ok(el) = element_at(&txn, &frag, path)
+                    && matches!(el.tag().as_ref(), "ref" | "mention" | "br")
+                {
+                    normalized_paths.insert(path[..path.len() - 1].to_vec());
+                } else {
+                    normalized_paths.insert(path.clone());
+                }
+            }
+            let paths = prune_subsumed_paths(&normalized_paths);
             let mut patches = Vec::with_capacity(paths.len());
             let mut ok = true;
             for path in paths {
@@ -1733,15 +1966,38 @@ fn encode_relative_in_fragment<T: ReadTxn>(
     } else {
         let (&last, parent) = path.split_last().ok_or_else(|| "empty path".to_owned())?;
         let holder = holder_at(txn, fragment, parent)?;
-        match holder.get(txn, last) {
-            Some(XmlOut::Text(text)) => {
-                let s = text.get_string(txn);
-                let doc_off = utf16_to_doc_offset(doc_is_utf16, &s, offset_utf16);
-                text.sticky_index(txn, doc_off, assoc)
+        let logical = logical_children(txn, &holder);
+        let logical_idx = usize::try_from(last)
+            .map_err(|_| format!("invalid relative position path index {last}"))?;
+        match logical.get(logical_idx) {
+            Some(LogicalChild::TextRun(parts)) => {
+                let mut cursor_utf16 = 0_u32;
+                let mut resolved: Option<(&XmlTextRef, u32)> = None;
+                for (_, text) in parts {
+                    let s = text.get_string(txn);
+                    let len_utf16 = utf16_len(&s);
+                    let end_utf16 = cursor_utf16.saturating_add(len_utf16);
+                    if offset_utf16 <= end_utf16 {
+                        let local_off = offset_utf16.saturating_sub(cursor_utf16);
+                        let doc_off = utf16_to_doc_offset(doc_is_utf16, &s, local_off);
+                        resolved = Some((text, doc_off));
+                        break;
+                    }
+                    cursor_utf16 = end_utf16;
+                }
+                let (target_text, doc_off) = resolved.unwrap_or_else(|| {
+                    let last_text = &parts[parts.len() - 1].1;
+                    (last_text, last_text.len(txn))
+                });
+                target_text.sticky_index(txn, doc_off, assoc)
             }
-            Some(XmlOut::Element(el)) => {
-                let inner = AsRef::<XmlFragmentRef>::as_ref(&el);
-                inner.sticky_index(txn, offset_utf16, assoc)
+            Some(LogicalChild::Element { element, .. }) => {
+                let inner = AsRef::<XmlFragmentRef>::as_ref(element);
+                let inner_logical = logical_children(txn, inner);
+                let phys_off = inner_logical
+                    .get(usize::try_from(offset_utf16).unwrap_or(usize::MAX))
+                    .map_or_else(|| inner.len(txn), LogicalChild::first_phys_idx);
+                inner.sticky_index(txn, phys_off, assoc)
             }
             _ => return Err(format!("invalid relative position path index {last}")),
         }
@@ -1760,16 +2016,88 @@ fn decode_relative_in_fragment<T: ReadTxn>(
     let Some(place) = sticky.get_offset(txn) else {
         return Ok("null".to_owned());
     };
-    let Some(path) = find_branch_path_upward(txn, fragment, place.branch) else {
+    let Some(phys_path) = find_branch_path_upward(txn, fragment, place.branch) else {
         return Ok("null".to_owned());
     };
-    let offset = if let Ok(text) = text_at(txn, fragment, &path) {
-        let s = text.get_string(txn);
-        doc_to_utf16_offset(doc_is_utf16, &s, place.index)
-    } else {
-        place.index
+    if phys_path.is_empty() {
+        return serde_json::to_string(&DecodedRelativePosition {
+            path: phys_path,
+            offset: place.index,
+        })
+        .map_err(|e| e.to_string());
+    }
+    let Some((&phys_last, parent)) = phys_path.split_last() else {
+        return Ok("null".to_owned());
     };
-    serde_json::to_string(&DecodedRelativePosition { path, offset }).map_err(|e| e.to_string())
+    let Ok(parent_holder) = holder_at(txn, fragment, parent) else {
+        return Ok("null".to_owned());
+    };
+    let parent_logical = logical_children(txn, &parent_holder);
+    match parent_holder.get(txn, phys_last) {
+        Some(XmlOut::Text(target_text)) => {
+            if target_text.len(txn) == 0 {
+                let logical_pos = u32::try_from(
+                    parent_logical
+                        .iter()
+                        .filter(|child| child.first_phys_idx() < phys_last)
+                        .count(),
+                )
+                .unwrap_or(u32::MAX);
+                return serde_json::to_string(&DecodedRelativePosition {
+                    path: parent.to_vec(),
+                    offset: logical_pos,
+                })
+                .map_err(|e| e.to_string());
+            }
+            let local_utf16 =
+                doc_to_utf16_offset(doc_is_utf16, &target_text.get_string(txn), place.index);
+            for (logical_idx, child) in parent_logical.iter().enumerate() {
+                if let LogicalChild::TextRun(parts) = child {
+                    let mut prefix_utf16 = 0_u32;
+                    for &(part_phys, ref part_text) in parts {
+                        if part_phys == phys_last {
+                            let mut logical_path = parent.to_vec();
+                            logical_path.push(u32::try_from(logical_idx).unwrap_or(u32::MAX));
+                            return serde_json::to_string(&DecodedRelativePosition {
+                                path: logical_path,
+                                offset: prefix_utf16.saturating_add(local_utf16),
+                            })
+                            .map_err(|e| e.to_string());
+                        }
+                        prefix_utf16 =
+                            prefix_utf16.saturating_add(utf16_len(&part_text.get_string(txn)));
+                    }
+                }
+            }
+            Ok("null".to_owned())
+        }
+        Some(XmlOut::Element(el)) => {
+            let logical_last = parent_logical
+                .iter()
+                .position(|child| {
+                    matches!(child, LogicalChild::Element { phys_idx, .. } if *phys_idx == phys_last)
+                })
+                .and_then(|idx| u32::try_from(idx).ok())
+                .unwrap_or(phys_last);
+            let inner = AsRef::<XmlFragmentRef>::as_ref(&el);
+            let inner_logical = logical_children(txn, inner);
+            let logical_offset = u32::try_from(
+                inner_logical
+                    .iter()
+                    .filter(|child| child.first_phys_idx() < place.index)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
+            let mut logical_path = parent.to_vec();
+            logical_path.push(logical_last);
+            serde_json::to_string(&DecodedRelativePosition {
+                path: logical_path,
+                offset: logical_offset,
+            })
+            .map_err(|e| e.to_string())
+        }
+        _ => Ok("null".to_owned()),
+    }
 }
 
 #[derive(Serialize)]
@@ -2909,6 +3237,215 @@ mod tests {
         drop(crdt);
         drop(label_bridge);
         drop(watcher);
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_text_before_inline_ref_then_deleting_ref_leaves_no_ghost_on_reload()
+    -> Result<(), String> {
+        let mut bridge = EditorBridgeCore::with_client_id(1, "text:body");
+        let initial = json!({
+            "type": "doc",
+            "content": [
+                {
+                    "type": "p",
+                    "content": [
+                        { "type": "text", "text": "hello " },
+                        {
+                            "type": "ref",
+                            "attrs": {
+                                "doc": "0190a000-0000-7000-8000-000000000901",
+                                "label": "e"
+                            }
+                        },
+                        { "type": "text", "text": " " }
+                    ]
+                }
+            ]
+        });
+        let _ = bridge.set_pm_doc_json(&initial.to_string())?;
+        bridge.stop_capturing();
+
+        let _ = bridge.edit_text(&[0, 2], 0, 1, "", "{}", "[]")?;
+        bridge.stop_capturing();
+        let _ = bridge.edit_text(&[0, 0], 0, 6, "", "{}", "[]")?;
+        bridge.stop_capturing();
+
+        let before_ref_delete: Value =
+            serde_json::from_str(&bridge.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(
+            before_ref_delete["content"][0]["content"],
+            json!([{
+                "type": "ref",
+                "attrs": {
+                    "doc": "0190a000-0000-7000-8000-000000000901",
+                    "label": "e"
+                }
+            }])
+        );
+
+        let _ = bridge.replace_children(&[0], 0, 1, "[]")?;
+        let after_delete: Value =
+            serde_json::from_str(&bridge.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(after_delete["content"][0].get("content"), None);
+
+        let reloaded = EditorBridgeCore::from_state(&bridge.encode_state(), "text:body")?;
+        let reloaded_doc: Value =
+            serde_json::from_str(&reloaded.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(reloaded_doc["content"][0].get("content"), None);
+
+        let undone = bridge.undo()?;
+        assert!(undone.changed);
+        let after_undo: Value =
+            serde_json::from_str(&bridge.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(after_undo["content"][0]["content"][0]["type"], "ref");
+
+        let redone = bridge.redo()?;
+        assert!(redone.changed);
+        let reloaded_after_redo =
+            EditorBridgeCore::from_state(&bridge.encode_state(), "text:body")?;
+        let reloaded_after_redo_doc: Value =
+            serde_json::from_str(&reloaded_after_redo.to_pm_doc_json()?)
+                .map_err(|e| e.to_string())?;
+        assert_eq!(reloaded_after_redo_doc["content"][0].get("content"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn preexisting_empty_and_adjacent_xml_text_nodes_support_all_inline_ops() -> Result<(), String>
+    {
+        use yrs::{
+            Doc, OffsetKind, Options, Transact, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim,
+        };
+
+        let doc = Doc::with_options(Options {
+            client_id: yrs::block::ClientID::new(7),
+            offset_kind: OffsetKind::Bytes,
+            ..Options::default()
+        });
+        {
+            let root = doc.get_or_insert_xml_fragment("text:body");
+            let mut txn = doc.transact_mut();
+            let p = root.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+            let _ = p.insert(&mut txn, 0, XmlTextPrelim::new(""));
+            let r = p.insert(&mut txn, 1, XmlElementPrelim::empty("ref"));
+            r.insert_attribute(&mut txn, "doc", "0190a000-0000-7000-8000-000000000901");
+            r.insert_attribute(&mut txn, "label", "e");
+            let _ = p.insert(&mut txn, 2, XmlTextPrelim::new("ab"));
+            let _ = p.insert(&mut txn, 3, XmlTextPrelim::new("cd"));
+        }
+
+        let mut bridge = EditorBridgeCore::from_doc(doc, "text:body");
+        let _ = bridge.set_element_attr(&[0, 0], "label", r#""E""#)?;
+        let _ = bridge.edit_text(&[0, 1], 1, 2, "X", "{}", "[]")?;
+        let _ = bridge.format_text(&[0, 1], 0, 3, "b", "{}")?;
+
+        let rel = bridge.encode_relative_position(&[0, 1], 2, 0)?;
+        let decoded: Value = serde_json::from_str(&bridge.decode_relative_position(&rel)?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(decoded["path"], json!([0, 1]));
+        assert_eq!(decoded["offset"], 2);
+
+        let _ = bridge.split_block(&[], 0, 1, 2, "p", "{}")?;
+        let after_split: Value =
+            serde_json::from_str(&bridge.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(after_split["content"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            after_split["content"][0]["content"][0]["attrs"]["label"],
+            "E"
+        );
+        assert_eq!(after_split["content"][0]["content"][1]["text"], "aX");
+        assert_eq!(after_split["content"][1]["content"][0]["text"], "d");
+
+        let _ = bridge.join_blocks(&[], 0)?;
+        let reloaded = EditorBridgeCore::from_state(&bridge.encode_state(), "text:body")?;
+        let after_join: Value =
+            serde_json::from_str(&reloaded.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(after_join["content"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            after_join["content"][0]["content"][0]["attrs"]["label"],
+            "E"
+        );
+        assert_eq!(after_join["content"][0]["content"][1]["text"], "aXd");
+        assert_eq!(
+            after_join["content"][0]["content"][1]["marks"],
+            json!([{ "type": "b" }])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_peer_edit_survives_emptying_text_before_ref() -> Result<(), String> {
+        let mut a = EditorBridgeCore::with_client_id(1, "text:body");
+        let initial = json!({
+            "type": "doc",
+            "content": [
+                {
+                    "type": "p",
+                    "content": [
+                        { "type": "text", "text": "hi" },
+                        {
+                            "type": "ref",
+                            "attrs": {
+                                "doc": "0190a000-0000-7000-8000-000000000901",
+                                "label": "e"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+        let init = a.set_pm_doc_json(&initial.to_string())?;
+        let mut b = EditorBridgeCore::from_state(&init, "text:body")?;
+
+        let u_a = a.edit_text(&[0, 0], 0, 2, "", "{}", "[]")?;
+        let u_b = b.edit_text(&[0, 0], 2, 0, "!", "{}", "[]")?;
+
+        let _ = a.apply_remote_update(&u_b)?;
+        let _ = b.apply_remote_update(&u_a)?;
+
+        let doc_a: Value = serde_json::from_str(&a.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        let doc_b: Value = serde_json::from_str(&b.to_pm_doc_json()?).map_err(|e| e.to_string())?;
+        assert_eq!(doc_a, doc_b);
+        assert_eq!(doc_a["content"][0]["content"][0]["text"], "!");
+        assert_eq!(doc_a["content"][0]["content"][1]["attrs"]["label"], "e");
+        Ok(())
+    }
+
+    #[test]
+    fn non_flow_inline_atom_attr_remote_patch_targets_parent_textblock() -> Result<(), String> {
+        let mut a = EditorBridgeCore::with_client_id(1, "text:body");
+        let initial = json!({
+            "type": "doc",
+            "content": [
+                {
+                    "type": "p",
+                    "content": [
+                        { "type": "text", "text": "plain " },
+                        { "type": "text", "text": "bold", "marks": [{ "type": "b" }] },
+                        {
+                            "type": "ref",
+                            "attrs": {
+                                "doc": "0190a000-0000-7000-8000-000000000901",
+                                "label": "e"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+        let init = a.set_pm_doc_json(&initial.to_string())?;
+        let mut b = EditorBridgeCore::from_state(&init, "text:body")?;
+
+        let u = a.set_element_attr(&[0, 1], "label", r#""Updated""#)?;
+        let patch: Value =
+            serde_json::from_str(&b.apply_remote_update(&u)?).map_err(|e| e.to_string())?;
+        assert_eq!(patch["kind"], "subtrees");
+        assert_eq!(patch["patches"][0]["path"], json!([0]));
+        assert_eq!(
+            patch["patches"][0]["node"]["content"][2]["attrs"]["label"],
+            "Updated"
+        );
         Ok(())
     }
 }

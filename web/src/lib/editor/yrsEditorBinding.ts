@@ -148,31 +148,14 @@ type LocalBatchOp =
       nodes: Record<string, unknown>[]
     }
 
+const DELETE_ALL_CHILDREN = 0xffff_ffff
+
 function ancestorPath($pos: ResolvedPos, depth: number): number[] {
   const path: number[] = []
   for (let d = 0; d < depth; d += 1) {
     path.push($pos.index(d))
   }
   return path
-}
-
-function countXmlChildren(node: ProseMirrorNode): number {
-  if (!node.inlineContent) return node.childCount
-  let xmlCount = 0
-  let inText = false
-  for (let i = 0; i < node.childCount; i += 1) {
-    const child = node.child(i)
-    if (child.isText) {
-      if (!inText) {
-        xmlCount += 1
-        inText = true
-      }
-    } else {
-      xmlCount += 1
-      inText = false
-    }
-  }
-  return xmlCount
 }
 
 function resolveInlineLocation(
@@ -397,7 +380,7 @@ function buildLcaReplaceOp(
       op: 'replaceChildren',
       parent_path: parentPath,
       start_idx: 0,
-      delete_count: countXmlChildren(parentBefore),
+      delete_count: DELETE_ALL_CHILDREN,
       nodes: afterParent ? nodeContentJson(afterParent) : [],
     }
   }
@@ -502,7 +485,7 @@ function translateStep(
           op: 'replaceChildren',
           parent_path: blockPath,
           start_idx: 0,
-          delete_count: countXmlChildren(textblock),
+          delete_count: DELETE_ALL_CHILDREN,
           nodes: afterBlock ? nodeContentJson(afterBlock) : [],
         },
       ]
@@ -679,7 +662,7 @@ function translateStep(
       op: 'replaceChildren',
       parent_path: [],
       start_idx: 0,
-      delete_count: beforeDoc.childCount,
+      delete_count: DELETE_ALL_CHILDREN,
       nodes: nodeContentJson(afterDoc),
     },
   ]

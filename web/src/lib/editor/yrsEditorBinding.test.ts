@@ -295,4 +295,94 @@ describe('yrsEditorBinding', () => {
     unsubA()
     unsubB()
   })
+
+  it('never resurrects a deleted inline reference on reload after emptying surrounding text', () => {
+    const doc = new WasmCrdtDocument()
+    docs.push(doc)
+    const { editor, bridge } = mount(doc)
+
+    editor.commands.setContent('<p>ab</p>')
+    bridge.stopCapturing()
+
+    const refNode = editor.state.schema.nodes[REF_NODE].create({
+      [REF_DOC_ATTR]: '0190a000-0000-7000-8000-000000000901',
+      [REF_SECTION_ATTR]: null,
+      [REF_PROPERTY_ATTR]: 'title',
+      label: 'e',
+    })
+    const spaceNode = editor.state.schema.text(' ')
+    const endPos = 1 + editor.state.doc.child(0).content.size
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(endPos, endPos, [refNode, spaceNode]),
+    )
+    bridge.stopCapturing()
+
+    const trailingPos = 1 + editor.state.doc.child(0).content.size
+    editor.view.dispatch(editor.state.tr.delete(trailingPos - 1, trailingPos))
+    bridge.stopCapturing()
+
+    editor.view.dispatch(editor.state.tr.delete(1, 3))
+    bridge.stopCapturing()
+    expect(editor.state.doc.child(0).childCount).toBe(1)
+    expect(editor.state.doc.child(0).child(0).type.name).toBe(REF_NODE)
+
+    editor.view.dispatch(editor.state.tr.delete(1, 2))
+    bridge.stopCapturing()
+    expect(editor.state.doc.child(0).childCount).toBe(0)
+
+    const reloadedDoc = new WasmCrdtDocument()
+    docs.push(reloadedDoc)
+    reloadedDoc.loadSnapshot(doc.encodeState())
+    const { editor: reloaded } = mount(reloadedDoc)
+    expect(reloaded.state.doc.child(0).childCount).toBe(0)
+    expect(reloaded.getHTML()).toBe('<p></p>')
+
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.state.doc.child(0).childCount).toBe(1)
+    expect(editor.state.doc.child(0).child(0).type.name).toBe(REF_NODE)
+    expect(editor.commands.redo()).toBe(true)
+    expect(editor.state.doc.child(0).childCount).toBe(0)
+
+    const reloadedAfterRedo = new WasmCrdtDocument()
+    docs.push(reloadedAfterRedo)
+    reloadedAfterRedo.loadSnapshot(doc.encodeState())
+    const { editor: reloaded2 } = mount(reloadedAfterRedo)
+    expect(reloaded2.getHTML()).toBe('<p></p>')
+  })
+
+  it('edits text after an inline reference cleanly after emptying text before the reference', () => {
+    const doc = new WasmCrdtDocument()
+    docs.push(doc)
+    const { editor, bridge } = mount(doc)
+
+    editor.commands.setContent('<p>prefix</p>')
+    bridge.stopCapturing()
+
+    const refNode = editor.state.schema.nodes[REF_NODE].create({
+      [REF_DOC_ATTR]: '0190a000-0000-7000-8000-000000000901',
+      [REF_SECTION_ATTR]: null,
+      [REF_PROPERTY_ATTR]: 'title',
+      label: 'e',
+    })
+    const tailNode = editor.state.schema.text(' tail')
+    const endPos = 1 + editor.state.doc.child(0).content.size
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(endPos, endPos, [refNode, tailNode]),
+    )
+    bridge.stopCapturing()
+
+    editor.view.dispatch(editor.state.tr.delete(1, 1 + 'prefix'.length))
+    bridge.stopCapturing()
+
+    const tailEnd = 1 + editor.state.doc.child(0).content.size
+    editor.view.dispatch(editor.state.tr.insertText('!', tailEnd))
+    expect(editor.state.doc.child(0).textContent).toBe(' tail!')
+
+    const reloadedDoc = new WasmCrdtDocument()
+    docs.push(reloadedDoc)
+    reloadedDoc.loadSnapshot(doc.encodeState())
+    const { editor: reloaded } = mount(reloadedDoc)
+    expect(reloaded.state.doc.child(0).child(0).type.name).toBe(REF_NODE)
+    expect(reloaded.state.doc.child(0).textContent).toBe(' tail!')
+  })
 })
