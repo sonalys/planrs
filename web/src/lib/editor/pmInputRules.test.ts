@@ -4,8 +4,15 @@ import { PmEditor } from './pmEditor'
 
 const mounted: PmEditor[] = []
 
-function createEditor(content = '<p></p>'): PmEditor {
-  const schema = cachedEditorSchema(false, false)
+function createEditor(
+  content = '<p></p>',
+  options: { flow?: boolean; heading?: boolean } = {},
+): PmEditor {
+  const schema = cachedEditorSchema(
+    options.flow ?? false,
+    false,
+    options.heading ?? options.flow ?? false,
+  )
   const editor = new PmEditor({
     element: document.createElement('div'),
     schema,
@@ -124,5 +131,165 @@ describe('mark input rules', () => {
     editor.commands.setTextSelection(1)
     typeText(editor, '`b` **c**')
     expect(editor.getHTML()).toBe('<pre><code>`b` **c**</code></pre>')
+  })
+})
+
+describe('markdown block input rules', () => {
+  it('transforms #, ##, and ### at a new line into headings and leaves #### or mid-line # literal', () => {
+    const editor = createEditor('<p></p>', { heading: true })
+
+    editor.commands.setTextSelection(1)
+    typeText(editor, '# First')
+    expect(editor.getHTML()).toBe('<h1>First</h1>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '## Second')
+    expect(editor.getHTML()).toBe('<h2>Second</h2>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '### Third')
+    expect(editor.getHTML()).toBe('<h3>Third</h3>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '#### Fourth')
+    expect(editor.getHTML()).toBe('<p>#### Fourth</p>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, 'mid # text')
+    expect(editor.getHTML()).toBe('<p>mid # text</p>')
+  })
+
+  it('converts an inline heading back to a paragraph on Backspace at start', () => {
+    const editor = createEditor('<p></p>', { heading: true })
+    editor.commands.setTextSelection(1)
+    typeText(editor, '## Title')
+    expect(editor.getHTML()).toBe('<h2>Title</h2>')
+
+    editor.commands.setTextSelection(1)
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.getHTML()).toBe('<p>Title</p>')
+  })
+
+  it('transforms * at a new line into a bullet list without breaking inline italics', () => {
+    const editor = createEditor('<p></p>', { heading: true })
+    editor.commands.setTextSelection(1)
+    typeText(editor, '* First item')
+    expect(editor.getHTML()).toBe('<ul><li><p>First item</p></li></ul>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '*italic*')
+    expect(editor.getHTML()).toBe('<p><em>italic</em></p>')
+  })
+
+  it('transforms ``` into a code block on Space or Enter, with optional language', () => {
+    const editor = createEditor('<p></p>', { heading: true })
+
+    editor.commands.setTextSelection(1)
+    typeText(editor, '``` ')
+    typeText(editor, 'const a = 1')
+    expect(editor.getHTML()).toBe('<pre><code>const a = 1</code></pre>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '```')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, 'line 1')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, 'line 2')
+    expect(editor.getHTML()).toBe('<pre><code>line 1\nline 2</code></pre>')
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '```c++')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, 'int main() {}')
+    expect(editor.getHTML()).toBe(
+      '<pre><code class="language-c++">int main() {}</code></pre>',
+    )
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, 'inline ```')
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe('<p>inline ```</p><p></p>')
+  })
+
+  it('exits a code block on closing fence Enter, triple Enter, and exitCodeBlock without duplicating trailing empty paragraphs', () => {
+    const editor = createEditor('<p></p>', { heading: true })
+    editor.commands.setTextSelection(1)
+    typeText(editor, '```')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, 'const x = 1')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, '```')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, 'after fence')
+    expect(editor.getHTML()).toBe(
+      '<pre><code>const x = 1</code></pre><p>after fence</p>',
+    )
+
+    editor.commands.setContent('<pre><code>const s = "```"</code></pre>')
+    editor.commands.setTextSelection(16)
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe('<pre><code>const s = "```"\n</code></pre>')
+
+    editor.commands.setContent('<pre><code>code</code></pre><p></p>')
+    editor.commands.setTextSelection(5)
+    editor.commands.exitCodeBlock()
+    typeText(editor, 'reused')
+    expect(editor.getHTML()).toBe('<pre><code>code</code></pre><p>reused</p>')
+  })
+
+  it('keeps first Mod-a inside a code block and expands to the whole document on second Mod-a', () => {
+    const editor = createEditor(
+      '<p>Before</p><pre><code>line 1\nline 2</code></pre><p>After</p>',
+      { heading: true },
+    )
+    editor.commands.setTextSelection(12)
+    editor.commands.keyboardShortcut('Mod-a')
+    expect(
+      editor.state.doc.textBetween(
+        editor.state.selection.from,
+        editor.state.selection.to,
+      ),
+    ).toBe('line 1\nline 2')
+
+    editor.commands.keyboardShortcut('Mod-a')
+    expect(
+      editor.state.doc.textBetween(
+        editor.state.selection.from,
+        editor.state.selection.to,
+        '\n',
+      ),
+    ).toBe('Before\nline 1\nline 2\nAfter')
+  })
+
+  it('does not corrupt a heading flow section with quote, code block, or Backspace', () => {
+    const editor = createEditor(
+      '<section data-section-id="h1" data-section-kind="heading"><h2></h2></section>',
+      { flow: true, heading: true },
+    )
+    editor.commands.setTextSelection(2)
+    typeText(editor, '``` ')
+    expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('h')
+
+    editor.commands.setContent(
+      '<section data-section-id="h1" data-section-kind="heading"><h2></h2></section>',
+    )
+    editor.commands.setTextSelection(2)
+    typeText(editor, '> ')
+    expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('h')
+
+    editor.commands.setContent(
+      '<section data-section-id="h1" data-section-kind="heading"><h2>Title</h2></section>',
+    )
+    editor.commands.setTextSelection(2)
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('h')
   })
 })

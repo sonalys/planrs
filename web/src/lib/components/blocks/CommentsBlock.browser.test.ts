@@ -46,7 +46,7 @@ function makeComment(
   }
 }
 
-describe('CommentsBlock browser UX and #references', () => {
+describe('CommentsBlock browser UX and $references', () => {
   it('renders non-self @mentions without a background pill, highlights self mentions, and renders prominent reaction icons and emojis', async () => {
     const comment = makeComment({
       body: `<p><span data-user-id="${BOB_ID}" data-user-label="bob" class="user-mention">@bob</span> and <span data-user-id="${ALICE_ID}" data-user-label="alice" class="user-mention">@alice</span> checking <span data-doc-ref="${DOC_SHARED_ID}" data-doc-property="title" class="document-reference">Shared resources</span></p>`,
@@ -270,7 +270,7 @@ describe('CommentsBlock browser UX and #references', () => {
       expect(Math.abs(svgMidY - countMidY)).toBeLessThan(1.5)
     }
   })
-  it('supports search-input keyboard selection of #references inside the comment composer without premature form submission', async () => {
+  it('supports search-input keyboard selection of $references inside the comment composer without premature form submission', async () => {
     const onAddComment = vi.fn()
     const openDocumentReference = vi.fn()
     const loadReferenceTarget = vi.fn(async (id: string) => ({
@@ -330,7 +330,7 @@ describe('CommentsBlock browser UX and #references', () => {
     })
 
     await userEvent.click(composer)
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
 
     const search = await waitFor(() => {
       const el = document.querySelector<HTMLInputElement>(
@@ -413,7 +413,7 @@ describe('CommentsBlock browser UX and #references', () => {
       return el
     })
     await userEvent.click(editEditor)
-    await userEvent.keyboard(' #')
+    await userEvent.keyboard(' $')
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).not.toBeNull(),
     )
@@ -444,7 +444,7 @@ describe('CommentsBlock browser UX and #references', () => {
       return el
     })
     await userEvent.click(replyEditor)
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).not.toBeNull(),
     )

@@ -672,7 +672,7 @@ describe('RichTextEditor', () => {
     await userEvent.click(option)
     await waitFor(() => expect(atoms()).toHaveLength(1))
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await screen.findByRole('dialog', { name: 'Insert reference' })
     await userEvent.keyboard('{Enter}')
     await screen.findByRole('button', { name: 'Back' })
@@ -697,7 +697,7 @@ describe('RichTextEditor', () => {
       onblur,
     })
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await screen.findByRole('dialog', { name: 'Insert reference' })
 
     const outside = document.createElement('button')
@@ -734,7 +734,7 @@ describe('RichTextEditor', () => {
       ],
     })
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await userEvent.click(
       await screen.findByRole('button', { name: /Target page/ }),
     )
@@ -844,7 +844,7 @@ describe('RichTextEditor', () => {
       referenceOptions: [{ id: referenceId, title: 'Target page' }],
     })
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await screen.findByRole('dialog', { name: 'Insert reference' })
 
     await userEvent.keyboard('{Escape}')
@@ -866,7 +866,7 @@ describe('RichTextEditor', () => {
       referenceOptions: [{ id: referenceId, title: 'Target page' }],
     })
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await screen.findByRole('dialog', { name: 'Insert reference' })
     await userEvent.keyboard('{Enter}')
 
@@ -1203,7 +1203,7 @@ describe('RichTextEditor', () => {
       referenceOptions: docs,
       loadReferenceTarget,
     })
-    await userEvent.keyboard('(#')
+    await userEvent.keyboard('($')
     const search = await screen.findByRole('textbox', {
       name: 'Search documents',
     })
@@ -1310,7 +1310,7 @@ describe('RichTextEditor', () => {
       onEscape,
     })
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).not.toBeNull(),
     )
@@ -1345,7 +1345,7 @@ describe('RichTextEditor', () => {
       }),
     })
 
-    await userEvent.keyboard('#')
+    await userEvent.keyboard('$')
     const search = await screen.findByRole('textbox', {
       name: 'Search documents',
     })
@@ -1498,11 +1498,37 @@ describe('RichTextEditor', () => {
     pm.commands.insertContent('alice')
     expect(document.querySelector('.mention-picker')).toBeNull()
 
-    pm.commands.insertContent(' #')
+    pm.commands.insertContent(' $')
     pm.commands.insertContent('Road')
     expect(document.querySelector('.reference-picker')).toBeNull()
     expect(editor.querySelector('pre code')?.textContent).toBe(
-      '/table @alice #Road',
+      '/table @alice $Road',
     )
+  })
+
+  it('does not open the reference picker on # and dismisses unmatched $ queries on space or Enter', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000000221')
+    const { onEnterAtEnd } = await setup({
+      value: '<p></p>',
+      referenceOptions: [{ id: docId, title: 'Roadmap' }],
+    })
+
+    await userEvent.keyboard('#')
+    expect(document.querySelector('.reference-picker')).toBeNull()
+
+    await userEvent.keyboard(' $100 ')
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).toBeNull(),
+    )
+
+    await userEvent.keyboard('$99')
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).toBeNull(),
+    )
+    expect(onEnterAtEnd).toHaveBeenCalledOnce()
   })
 })

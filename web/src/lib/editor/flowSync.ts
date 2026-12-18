@@ -1,3 +1,5 @@
+import { exitCodeBlockAfter } from './pmCommands'
+import { isCodeBlockFenceTrigger } from './pmInputRules'
 import type { PmEditor as Editor } from './pmEditor'
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
@@ -793,6 +795,49 @@ export function selectFlowCaretAtPoint(
   if (!selection) return false
   view.focus()
   view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
+  return true
+}
+
+export function exitTrailingCodeBlockBelow(
+  view: EditorView,
+  clientY: number,
+  flowMode: boolean,
+): boolean {
+  const { doc, schema } = view.state
+  const codeBlockType = schema.nodes[CODE_BLOCK_NODE]
+  const paraType = schema.nodes[PARAGRAPH_NODE]
+  if (!codeBlockType || !paraType) return false
+  let prePos: number | null = null
+  let preEnd: number | null = null
+  if (flowMode) {
+    const lastSection = doc.lastChild
+    if (
+      !lastSection ||
+      lastSection.type.name !== SECTION_NODE ||
+      lastSection.attrs.kind !== 'text'
+    ) {
+      return false
+    }
+    const lastBlock = lastSection.lastChild
+    if (!lastBlock || lastBlock.type !== codeBlockType) return false
+    const sectionOffset = doc.content.size - lastSection.nodeSize
+    prePos = sectionOffset + 1 + lastSection.content.size - lastBlock.nodeSize
+    preEnd = prePos + lastBlock.nodeSize
+  } else {
+    const lastBlock = doc.lastChild
+    if (!lastBlock || lastBlock.type !== codeBlockType) return false
+    prePos = doc.content.size - lastBlock.nodeSize
+    preEnd = doc.content.size
+  }
+  if (prePos === null || preEnd === null) return false
+  const dom = view.nodeDOM(prePos)
+  if (!(dom instanceof HTMLElement)) return false
+  const rect = dom.getBoundingClientRect()
+  if (rect.height <= 0 || clientY <= rect.bottom + 2) return false
+  const tr = view.state.tr
+  if (!exitCodeBlockAfter(tr, preEnd, paraType)) return false
+  view.dispatch(tr.scrollIntoView())
+  view.focus()
   return true
 }
 
@@ -2409,6 +2454,12 @@ export function createFlowSyncController(
       return false
     }
     const selection = view.state.selection
+    if (
+      selection.$from.parent.type.spec.code ||
+      isCodeBlockFenceTrigger(view.state)
+    ) {
+      return false
+    }
     if (host.isFlowMode()) {
       const section = sectionAt(view.state.doc, selection.from)
       const range = section ? sectionRange(view.state.doc, section.id) : null

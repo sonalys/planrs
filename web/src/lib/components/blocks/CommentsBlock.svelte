@@ -1390,7 +1390,7 @@
                   collaboration={null}
                   compact
                   singleLine
-                  placeholder="Write a comment… (@ to mention, # to reference)"
+                  placeholder="Write a comment… (@ to mention, $ to reference)"
                   ariaLabel="Add a comment"
                   referenceOptions={linkOptions}
                   users={mentionUsers}

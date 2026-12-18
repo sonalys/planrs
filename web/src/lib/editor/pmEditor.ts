@@ -21,6 +21,7 @@ import {
   applySelectAll,
   applySetSelection,
   applySinkListItem,
+  exitCodeBlockCommand,
   getActiveAttributes,
   isMarkActive,
   isNodeActive,
@@ -131,6 +132,7 @@ interface ChainBuilder {
   toggleBlockquote(): ChainBuilder
   setCodeBlock(attrs?: { language?: string | null }): ChainBuilder
   toggleCodeBlock(attrs?: { language?: string | null }): ChainBuilder
+  exitCodeBlock(): ChainBuilder
   setHorizontalRule(): ChainBuilder
   setHardBreak(): ChainBuilder
   splitBlock(): ChainBuilder
@@ -185,6 +187,7 @@ export interface PmEditorCommands {
   toggleBlockquote(): boolean
   setCodeBlock(attrs?: { language?: string | null }): boolean
   toggleCodeBlock(attrs?: { language?: string | null }): boolean
+  exitCodeBlock(): boolean
   setHorizontalRule(): boolean
   setHardBreak(): boolean
   splitBlock(): boolean
@@ -686,6 +689,7 @@ export class PmEditor {
       setCodeBlock: (attrs) => pushCommand(setCodeBlockCommand(attrs?.language)),
       toggleCodeBlock: (attrs) =>
         pushCommand(toggleCodeBlockCommand(attrs?.language)),
+      exitCodeBlock: () => pushCommand(exitCodeBlockCommand()),
       setHorizontalRule: () => pushCommand(setHorizontalRuleCommand()),
       setHardBreak: () => pushCommand(setHardBreakCommand()),
       splitBlock: () => pushCommand(splitBlock),
@@ -782,6 +786,7 @@ export class PmEditor {
         this.runPmCommand(setCodeBlockCommand(attrs?.language)),
       toggleCodeBlock: (attrs) =>
         this.runPmCommand(toggleCodeBlockCommand(attrs?.language)),
+      exitCodeBlock: () => this.runPmCommand(exitCodeBlockCommand()),
       setHorizontalRule: () => this.runPmCommand(setHorizontalRuleCommand()),
       setHardBreak: () => this.runPmCommand(setHardBreakCommand()),
       splitBlock: () => this.runPmCommand(splitBlock),

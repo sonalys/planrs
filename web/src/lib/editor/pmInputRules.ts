@@ -6,11 +6,13 @@ import {
 } from '@tiptap/pm/inputrules'
 import type { MarkType, ResolvedPos, Schema } from '@tiptap/pm/model'
 import {
+  type EditorState,
   Plugin,
   PluginKey,
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
+import { canJoin, findWrapping } from '@tiptap/pm/transform'
 import type { EditorView } from '@tiptap/pm/view'
 import { OFFERED_HEADING_LEVELS, withoutForbidden } from './formatConstraints'
 import { codeLanguage, isAllowedLinkUri } from './pmSchema'
@@ -37,6 +39,8 @@ import {
 const ORDERED_LIST_TYPES = ['a', 'A', 'i', 'I'] as const
 const LIST_START_MAX = Number.MAX_SAFE_INTEGER
 const ORDERED_LIST_INPUT_REGEX = /^(\d+)\.\s$/
+const CODE_BLOCK_FENCE_REGEX = /^(?:```|~~~)([a-zA-Z0-9_+#.-]+)?$/
+const CODE_BLOCK_INPUT_REGEX = /^(?:```|~~~)([a-zA-Z0-9_+#.-]+)?[\s\n]$/
 const ALPHA_ORDERED_LIST_LINE_REGEX = /^([a-z]{1,2}|[A-Z]{1,2})[.)]\s+(.+)$/
 const NUMERIC_ORDERED_LIST_LINE_REGEX = /^(\d+)[.)]\s+(.+)$/
 const ROMAN_ORDERED_LIST_LINE_REGEX = /^([ivxlcdm]+|[IVXLCDM]+)[.)]\s+(.+)$/
@@ -232,7 +236,7 @@ function parseOrderedListPaste(text: string): JSONContent | null {
   )
 }
 
-function inHeadingSection($pos: ResolvedPos): boolean {
+export function inHeadingSection($pos: ResolvedPos): boolean {
   for (let depth = $pos.depth; depth > 0; depth -= 1) {
     const node = $pos.node(depth)
     if (node.type.name === SECTION_NODE && node.attrs.kind === 'heading') {
@@ -240,6 +244,50 @@ function inHeadingSection($pos: ResolvedPos): boolean {
     }
   }
   return false
+}
+
+export function matchCodeBlockFence(
+  state: EditorState,
+): { lang: string | null } | null {
+  const codeBlockType = state.schema.nodes[CODE_BLOCK_NODE]
+  const paraType = state.schema.nodes[PARAGRAPH_NODE]
+  if (!codeBlockType || !paraType) return null
+  const { $from, empty } = state.selection
+  if (
+    !empty ||
+    $from.parent.type !== paraType ||
+    $from.parentOffset !== $from.parent.content.size ||
+    inHeadingSection($from)
+  ) {
+    return null
+  }
+  const codeMarkType = state.schema.marks[CODE_MARK]
+  if (
+    codeMarkType &&
+    state.doc.rangeHasMark($from.start(), $from.end(), codeMarkType)
+  ) {
+    return null
+  }
+  const text = $from.parent.textBetween(
+    0,
+    $from.parentOffset,
+    undefined,
+    '\ufffc',
+  )
+  const match = CODE_BLOCK_FENCE_REGEX.exec(text)
+  if (!match) return null
+  if (
+    !$from
+      .node(-1)
+      .canReplaceWith($from.index(-1), $from.indexAfter(-1), codeBlockType)
+  ) {
+    return null
+  }
+  return { lang: codeLanguage(match[1]) }
+}
+
+export function isCodeBlockFenceTrigger(state: EditorState): boolean {
+  return matchCodeBlockFence(state) !== null
 }
 
 function dispatchPaste(view: EditorView, tr: Transaction): boolean {
@@ -291,47 +339,93 @@ export function createFormatInputRulesPlugin(schema: Schema): Plugin {
   const rules: InputRule[] = []
   const headingType = schema.nodes[HEADING_NODE]
   if (headingType) {
-    for (const level of OFFERED_HEADING_LEVELS) {
-      rules.push(
-        textblockTypeInputRule(
-          new RegExp(`^(#{1,${level}})\\s$`),
-          headingType,
-          () => ({ [HEADING_LEVEL_ATTR]: level }),
-        ),
-      )
-    }
+    const maxHeadingLevel = Math.max(...OFFERED_HEADING_LEVELS)
+    rules.push(
+      textblockTypeInputRule(new RegExp(`^(#{1,${maxHeadingLevel}})\\s$`), {
+        nodeType: headingType,
+        getAttrs: (match) => ({ [HEADING_LEVEL_ATTR]: match[1]?.length ?? 1 }),
+        inCodeMark: false,
+      }),
+    )
   }
   const bulletType = schema.nodes[BULLET_LIST_NODE]
   if (bulletType) {
-    rules.push(wrappingInputRule(/^\s*([-+*])\s$/, bulletType))
+    rules.push(
+      wrappingInputRule(/^\s*([-+*])\s$/, {
+        nodeType: bulletType,
+        inCodeMark: false,
+      }),
+    )
   }
   const orderedType = schema.nodes[ORDERED_LIST_NODE]
   if (orderedType) {
     rules.push(
-      wrappingInputRule(
-        ORDERED_LIST_INPUT_REGEX,
-        orderedType,
-        (match) => ({ start: listStart(match[1] ?? '1') }),
-        (match, node) =>
+      wrappingInputRule(ORDERED_LIST_INPUT_REGEX, {
+        nodeType: orderedType,
+        getAttrs: (match) => ({ start: listStart(match[1] ?? '1') }),
+        joinPredicate: (match, node) =>
           !node.attrs.type &&
           node.childCount + Number(node.attrs.start ?? 1) ===
             listStart(match[1] ?? '1'),
-      ),
+        inCodeMark: false,
+      }),
     )
   }
   const quoteType = schema.nodes[QUOTE_NODE]
   if (quoteType) {
-    rules.push(wrappingInputRule(/^\s*>\s$/, quoteType))
+    rules.push(
+      new InputRule(
+        /^\s*>\s$/,
+        (state, _match, start, end) => {
+          if (inHeadingSection(state.doc.resolve(start))) return null
+          const tr = state.tr.delete(start, end)
+          const $start = tr.doc.resolve(start)
+          const range = $start.blockRange()
+          const wrapping = range && findWrapping(range, quoteType)
+          if (!range || !wrapping) return null
+          tr.wrap(range, wrapping)
+          const before = tr.doc.resolve(start - 1).nodeBefore
+          if (
+            before &&
+            before.type === quoteType &&
+            canJoin(tr.doc, start - 1)
+          ) {
+            tr.join(start - 1)
+          }
+          return tr
+        },
+        { inCodeMark: false },
+      ),
+    )
   }
   const codeBlockType = schema.nodes[CODE_BLOCK_NODE]
   if (codeBlockType) {
-    for (const pattern of [/^```([a-z]+)?[\s\n]$/, /^~~~([a-z]+)?[\s\n]$/]) {
-      rules.push(
-        textblockTypeInputRule(pattern, codeBlockType, (match) => ({
-          [CODE_LANG_ATTR]: codeLanguage(match[1]),
-        })),
-      )
-    }
+    rules.push(
+      new InputRule(
+        CODE_BLOCK_INPUT_REGEX,
+        (state, match, start, end) => {
+          const $start = state.doc.resolve(start)
+          if (inHeadingSection($start)) return null
+          if (
+            !$start
+              .node(-1)
+              .canReplaceWith(
+                $start.index(-1),
+                $start.indexAfter(-1),
+                codeBlockType,
+              )
+          ) {
+            return null
+          }
+          return state.tr
+            .delete(start, end)
+            .setBlockType(start, start, codeBlockType, {
+              [CODE_LANG_ATTR]: codeLanguage(match[1]),
+            })
+        },
+        { inCodeMark: false },
+      ),
+    )
   }
   const ruleType = schema.nodes[RULE_NODE]
   const paraType = schema.nodes[PARAGRAPH_NODE]
