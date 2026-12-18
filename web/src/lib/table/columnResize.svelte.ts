@@ -1,3 +1,5 @@
+import { tick } from 'svelte'
+import { revealCaretInView } from '@/lib/navigation/caretScroll'
 import {
   clampColumnWidth,
   COLUMN_WIDTH_STEP,
@@ -173,6 +175,9 @@ export class ColumnResize {
     if (event.key === 'Home') {
       this.reset(columnId, row)
       this.announcement = `${name(columnId)}: width reset`
+      void tick().then(() => {
+        if (target.isConnected) revealCaretInView(target, 0)
+      })
       return
     }
     this.nudge(columnId, event.key === 'ArrowRight' ? 1 : -1, row)
@@ -180,6 +185,9 @@ export class ColumnResize {
     if (width !== undefined) {
       this.announcement = `${name(columnId)}: ${width} pixels wide`
     }
+    void tick().then(() => {
+      if (target.isConnected) revealCaretInView(target, 0)
+    })
   }
 
   nudge(columnId: string, steps: number, row: HTMLElement | null): void {

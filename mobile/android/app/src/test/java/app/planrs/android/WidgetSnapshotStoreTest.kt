@@ -953,4 +953,50 @@ class WidgetSnapshotStoreTest {
         assertEquals(32, WidgetThemeStore.clampCornerRadiusDp(32))
         assertEquals(32, WidgetThemeStore.clampCornerRadiusDp(64))
     }
+
+    @Test
+    fun tasksWidgetNeverFallsBackToCheckboxlessNotificationRowsWhenTasksAreEmpty() {
+        val nowMs = 1_797_580_000_000L
+        assertEquals(
+            TasksWidgetBodyMode.LOADING_OR_SIGN_IN,
+            resolveTasksWidgetBodyMode(null, nowMs)
+        )
+
+        val notificationsOnly = WidgetSnapshot(
+            serverOrigin = "https://notes.example.com",
+            updatedAtMs = nowMs,
+            unreadCount = 1,
+            dueTasks = emptyList(),
+            pinnedPages = emptyList(),
+            recentNotifications = listOf(
+                WidgetNotification(
+                    id = "notif-1",
+                    title = "Task Reminder",
+                    body = "Cleaning task is due",
+                    url = "/#/p/doc-1/b/task-1"
+                )
+            )
+        )
+        assertEquals(
+            TasksWidgetBodyMode.EMPTY,
+            resolveTasksWidgetBodyMode(notificationsOnly, nowMs)
+        )
+
+        val withTask = notificationsOnly.copy(
+            dueTasks = listOf(
+                WidgetDueTask(
+                    docId = "doc-1",
+                    taskId = "task-1",
+                    title = "Cleaning",
+                    dueAtMs = nowMs - 60_000L,
+                    url = "/#/p/doc-1/b/task-1",
+                    status = "overdue"
+                )
+            )
+        )
+        assertEquals(
+            TasksWidgetBodyMode.TASKS,
+            resolveTasksWidgetBodyMode(withTask, nowMs)
+        )
+    }
 }

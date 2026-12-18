@@ -971,6 +971,7 @@
   padding: 5px 30px 5px 30px;
   border: 0;
   background: transparent;
+  backdrop-filter: none;
   color: var(--text);
   font: inherit;
   font-size: var(--text-sm);

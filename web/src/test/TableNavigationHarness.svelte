@@ -1,0 +1,134 @@
+<script lang="ts">
+  import type { CellContext, HeaderContext } from "@tanstack/svelte-table";
+  import PageTableAddColumn from "@/lib/components/app/PageTableAddColumn.svelte";
+  import PageTableCell from "@/lib/components/app/PageTableCell.svelte";
+  import PageTableColumnHeader from "@/lib/components/app/PageTableColumnHeader.svelte";
+  import PageTableRowActions from "@/lib/components/app/PageTableRowActions.svelte";
+  import LocalTableView from "@/lib/components/table/LocalTableView.svelte";
+  import { blockTableConfig } from "@/lib/app/page/blockTables.svelte";
+  import {
+    activateTableSection,
+    createPageTableCellHandlers,
+    tableCellsState,
+    tableFeatureSet,
+  } from "@/lib/app/page/tableCells.svelte";
+  import { addTableRow } from "@/lib/app/page/tableRows.svelte";
+  import { installArrowTrail } from "@/lib/navigation/arrowTrail";
+  import type {
+    TableColumnConfig,
+    TableRowConfig,
+    TableSectionConfig,
+  } from "@/lib/models/types";
+  import { setTableBodyEventHandlers } from "@/lib/table/tableBodyEvents";
+
+  interface Props {
+    sectionId: string;
+    pageWidth?: number;
+    mainHeight?: number;
+    pageCanWrite?: boolean;
+  }
+
+  let {
+    sectionId,
+    pageWidth = 480,
+    mainHeight = 320,
+    pageCanWrite = true,
+  }: Props = $props();
+
+  setTableBodyEventHandlers(createPageTableCellHandlers());
+
+  const config = $derived(blockTableConfig(sectionId));
+  let pageEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    if (!pageEl) return;
+    return installArrowTrail(pageEl);
+  });
+</script>
+
+{#snippet headerSnippet(args: {
+  sectionId: string;
+  config: TableSectionConfig;
+  context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>;
+})}
+  <PageTableColumnHeader config={args.config} context={args.context} />
+{/snippet}
+
+{#snippet toolsHeaderSnippet(args: { sectionId: string })}
+  <PageTableAddColumn sectionId={args.sectionId} />
+{/snippet}
+
+{#snippet actionsSnippet(args: {
+  sectionId: string;
+  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
+})}
+  <PageTableRowActions sectionId={args.sectionId} context={args.context} />
+{/snippet}
+
+{#snippet cellSnippet(args: {
+  sectionId: string;
+  config: TableSectionConfig;
+  column?: TableColumnConfig;
+  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
+})}
+  <PageTableCell
+    sectionId={args.sectionId}
+    config={args.config}
+    column={args.column}
+    context={args.context}
+  />
+{/snippet}
+
+<div class="app-shell">
+  <main
+    class="main"
+    style:height={`${mainHeight}px`}
+    style:overflow-y="auto"
+    style:overflow-x="hidden"
+  >
+    <div class="page-shell">
+      <article
+        class="page"
+        bind:this={pageEl}
+        style:width={`${pageWidth}px`}
+        style:padding="16px"
+      >
+        <section
+          class="block table-block page-block"
+          data-page-section={sectionId}
+        >
+          <div
+            class="page-block-content"
+            data-focus-key={sectionId}
+            onpointerdowncapture={() => activateTableSection(sectionId)}
+            onfocusincapture={() => activateTableSection(sectionId)}
+          >
+            <LocalTableView
+              {sectionId}
+              {config}
+              {pageCanWrite}
+              dragEnabled={pageCanWrite && tableCellsState.tableCellEdit === null}
+              columnDrag={null}
+              columnDrop={null}
+              rowDrag={null}
+              rowDrop={null}
+              onColumnDragStart={() => {}}
+              onColumnDragEnd={() => {}}
+              onColumnDragOver={() => {}}
+              onColumnDrop={() => {}}
+              onRowDragStart={() => {}}
+              onRowDragEnd={() => {}}
+              onRowDragOver={() => {}}
+              onRowDrop={() => {}}
+              onAddRow={(options) => addTableRow(sectionId, options)}
+              {headerSnippet}
+              {cellSnippet}
+              {actionsSnippet}
+              {toolsHeaderSnippet}
+            />
+          </div>
+        </section>
+      </article>
+    </div>
+  </main>
+</div>

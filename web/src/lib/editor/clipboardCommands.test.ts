@@ -463,3 +463,83 @@ describe('writing the system clipboard', () => {
     expect(await resolved[0]?.['text/plain']?.text()).toBe('visible')
   })
 })
+describe('form fields and table cell editors keep native clipboard actions', () => {
+  afterEach(() => {
+    setClipboardAccess(null)
+    window.getSelection()?.removeAllRanges()
+    vi.restoreAllMocks()
+  })
+
+  it('does not hijack cut, copy, paste, or deleteByCut inside a table cell editor', () => {
+    const copy = vi.fn(() => true)
+    const paste = vi.fn(() => true)
+    setClipboardAccess({ canWrite: () => true, write: vi.fn(async () => {}) })
+    const host = document.createElement('div')
+    const editor = document.createElement('div')
+    editor.className = 'table-cell-editor'
+    const textarea = document.createElement('textarea')
+    textarea.value = 'cell text'
+    const select = document.createElement('select')
+    const button = document.createElement('button')
+    editor.append(textarea, select, button)
+    host.append(editor)
+    document.body.append(host)
+    const release = registerClipboardOwner(host, {
+      order: 'outer',
+      copy,
+      paste,
+    })
+    try {
+      window.getSelection()?.selectAllChildren(host)
+      textarea.focus()
+      const fieldKeydown = new KeyboardEvent('keydown', {
+        key: 'x',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      textarea.dispatchEvent(fieldKeydown)
+      expect(fieldKeydown.defaultPrevented).toBe(false)
+
+      const fieldCut = new Event('cut', { bubbles: true, cancelable: true })
+      textarea.dispatchEvent(fieldCut)
+      expect(fieldCut.defaultPrevented).toBe(false)
+
+      const fieldBeforeInput = new InputEvent('beforeinput', {
+        inputType: 'deleteByCut',
+        bubbles: true,
+        cancelable: true,
+      })
+      textarea.dispatchEvent(fieldBeforeInput)
+      expect(fieldBeforeInput.defaultPrevented).toBe(false)
+
+      const pasteIntoText = new Event('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      textarea.dispatchEvent(pasteIntoText)
+      expect(pasteIntoText.defaultPrevented).toBe(false)
+
+      for (const target of [select, button]) {
+        target.focus()
+        const cut = new Event('cut', { bubbles: true, cancelable: true })
+        target.dispatchEvent(cut)
+        expect(cut.defaultPrevented).toBe(true)
+
+        const beforeInput = new InputEvent('beforeinput', {
+          inputType: 'deleteByCut',
+          bubbles: true,
+          cancelable: true,
+        })
+        target.dispatchEvent(beforeInput)
+        expect(beforeInput.defaultPrevented).toBe(true)
+      }
+
+      expect(copy).not.toHaveBeenCalled()
+      expect(paste).not.toHaveBeenCalled()
+    } finally {
+      release()
+      host.remove()
+    }
+  })
+})

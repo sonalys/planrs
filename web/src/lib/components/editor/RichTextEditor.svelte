@@ -1813,8 +1813,8 @@
     const clipboardView = editor.view;
     const releaseClipboard = registerClipboardOwner(clipboardView.dom, {
       order: "target",
-      copy: ({ cut, data }) =>
-        clipboard.copySelectionToClipboard(clipboardView, data, cut),
+      copy: ({ target, cut, data }) =>
+        clipboard.copySelectionToClipboard(clipboardView, data, cut, target),
       paste: (request) => clipboard.pasteFromClipboard(clipboardView, request),
     });
     host.addEventListener("planrs-focus-section", focusSectionListener);

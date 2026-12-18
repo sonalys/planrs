@@ -519,4 +519,65 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     expect(tabBackward.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(cellA)
   })
+  it('creates a new row on Ctrl+Enter and Cmd+Enter from a focused cell or active cell editor', () => {
+    const colA: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const row = newRowId()
+    openTablePage([colA], [{ id: row, cells: {} }])
+
+    const cell = document.createElement('div')
+    cell.tabIndex = 0
+    document.body.append(cell)
+
+    const cellCtrlEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      cancelable: true,
+    })
+    Object.defineProperty(cellCtrlEnter, 'target', { value: cell })
+    Object.defineProperty(cellCtrlEnter, 'currentTarget', { value: cell })
+    handleTableCellKeydown(cellCtrlEnter, row, colA, SECTION, cell)
+    expect(cellCtrlEnter.defaultPrevented).toBe(true)
+    expect(blockTableConfig(SECTION).rows).toHaveLength(2)
+
+    tableCellsState.tableCellEdit = {
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: colA.id,
+    }
+    const editor = document.createElement('div')
+    editor.className = 'table-cell-editor'
+    const input = document.createElement('input')
+    editor.append(input)
+    document.body.append(editor)
+    input.focus()
+
+    const editorMetaEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      metaKey: true,
+      cancelable: true,
+    })
+    Object.defineProperty(editorMetaEnter, 'currentTarget', { value: editor })
+    handleTableCellEditorKeydown(editorMetaEnter, row, colA, SECTION)
+    expect(editorMetaEnter.defaultPrevented).toBe(true)
+    expect(tableCellsState.tableCellEdit).toBeNull()
+    expect(blockTableConfig(SECTION).rows).toHaveLength(3)
+
+    accessState.pageCanWrite = false
+    const readOnlyEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      cancelable: true,
+    })
+    Object.defineProperty(readOnlyEnter, 'target', { value: cell })
+    Object.defineProperty(readOnlyEnter, 'currentTarget', { value: cell })
+    handleTableCellKeydown(readOnlyEnter, row, colA, SECTION, cell)
+    expect(readOnlyEnter.defaultPrevented).toBe(false)
+    expect(blockTableConfig(SECTION).rows).toHaveLength(3)
+    cell.remove()
+    editor.remove()
+  })
 })

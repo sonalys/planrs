@@ -565,6 +565,7 @@
     border: 0;
     border-radius: 0;
     background: transparent;
+    backdrop-filter: none;
     color: var(--text);
     font: inherit;
     font-size: var(--text-md);

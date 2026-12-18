@@ -25,6 +25,7 @@
   border: 0;
   border-bottom: 1px solid var(--border);
   background: transparent;
+  backdrop-filter: none;
   color: var(--text);
   font: inherit;
   font-size: 0.96875rem;

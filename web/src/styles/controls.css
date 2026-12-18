@@ -25,11 +25,13 @@ textarea {
   transition: border-color 120ms ease;
 }
 
-input:not(.page-title-input):not([type="checkbox"]):not([type="radio"]):not(
-  [type="file"]
-),
-select,
-textarea {
+:where(
+  input:not(.page-title-input):not([type="checkbox"]):not([type="radio"]):not(
+    [type="file"]
+  ),
+  select,
+  textarea
+) {
   backdrop-filter: var(--input-backdrop);
 }
 

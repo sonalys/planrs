@@ -123,4 +123,65 @@ describe('list items in a real layout', () => {
     expect(styles.outlineStyle).toBe('solid')
     expect(styles.outlineColor).not.toBe('rgba(0, 0, 0, 0)')
   })
+
+  it('keeps chip inputs, draft input, and item type select free of nested glass backdrop filters while preserving standalone input blur', () => {
+    const previousInputBackdrop =
+      document.documentElement.style.getPropertyValue('--input-backdrop')
+    const previousPopoverBackdrop =
+      document.documentElement.style.getPropertyValue('--popover-backdrop')
+    document.documentElement.style.setProperty('--input-backdrop', 'blur(12px)')
+    document.documentElement.style.setProperty(
+      '--popover-backdrop',
+      'blur(24px) saturate(200%)',
+    )
+    const popover = container(320)
+    popover.className = 'table-cell-editor floating'
+    const standalone = document.createElement('input')
+    standalone.type = 'text'
+    document.body.append(standalone)
+    try {
+      render(PropertyValueEditorHarness, {
+        target: popover,
+        props: {
+          initial: {
+            type: 'list',
+            item_type: 'string',
+            value: ['DNS'],
+          },
+        },
+      })
+
+      const chipInput = screen.getByRole('textbox', { name: 'List item 1' })
+      const draftInput = screen.getByRole('textbox', { name: 'New list item' })
+      const typeSelect = screen.getByRole('combobox', {
+        name: 'List item type',
+      })
+
+      for (const control of [chipInput, draftInput, typeSelect]) {
+        const computed = getComputedStyle(control)
+        expect(computed.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+        expect(computed.backdropFilter).toBe('none')
+      }
+      expect(getComputedStyle(standalone).backdropFilter).toContain('blur(12px)')
+    } finally {
+      popover.remove()
+      standalone.remove()
+      if (previousInputBackdrop) {
+        document.documentElement.style.setProperty(
+          '--input-backdrop',
+          previousInputBackdrop,
+        )
+      } else {
+        document.documentElement.style.removeProperty('--input-backdrop')
+      }
+      if (previousPopoverBackdrop) {
+        document.documentElement.style.setProperty(
+          '--popover-backdrop',
+          previousPopoverBackdrop,
+        )
+      } else {
+        document.documentElement.style.removeProperty('--popover-backdrop')
+      }
+    }
+  })
 })

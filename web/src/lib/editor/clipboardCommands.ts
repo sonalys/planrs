@@ -356,8 +356,33 @@ function selectionTarget(): Element | null {
 
 function isField(target: EventTarget | null): boolean {
   return (
-    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
   )
+}
+
+function isTextField(target: EventTarget | null): boolean {
+  if (target instanceof HTMLTextAreaElement) return true
+  return (
+    target instanceof HTMLInputElement &&
+    ![
+      'button',
+      'checkbox',
+      'color',
+      'file',
+      'hidden',
+      'image',
+      'radio',
+      'range',
+      'reset',
+      'submit',
+    ].includes(target.type)
+  )
+}
+
+function insideCellEditor(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('.table-cell-editor') !== null
 }
 
 function install(): () => void {
@@ -406,7 +431,12 @@ function install(): () => void {
       return
     }
     const key = event.key.toLowerCase()
-    if ((key !== 'c' && key !== 'x') || !access.canWrite()) return
+    if (key !== 'c' && key !== 'x') return
+    if (insideCellEditor(event.target) || insideCellEditor(document.activeElement)) {
+      if (key === 'x') event.preventDefault()
+      return
+    }
+    if (!access.canWrite()) return
     const target = selectionTarget()
     const content = target ? copy(target, key === 'x') : null
     if (!content) return
@@ -419,6 +449,18 @@ function install(): () => void {
   }
   function handleCopyOrCut(event: ClipboardEvent): void {
     if (buttonCopy) return
+    if (
+      insideCellEditor(event.target) ||
+      insideCellEditor(document.activeElement)
+    ) {
+      if (isTextField(event.target)) return
+      if (event.type === 'cut') {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+    if (isField(event.target)) return
     const target = elementOf(event.target)
     const content = target ? copy(target, event.type === 'cut') : null
     if (!content) return
@@ -430,6 +472,7 @@ function install(): () => void {
 
   function handlePaste(event: ClipboardEvent): void {
     pasteDelivered = true
+    if (isTextField(event.target)) return
     const target = elementOf(event.target)
     if (!target) return
     const data = ClipboardContent.fromDataTransfer(event.clipboardData)
@@ -440,6 +483,16 @@ function install(): () => void {
   }
   function handleBeforeInput(event: InputEvent): void {
     if (event.inputType === 'deleteByCut') {
+      if (
+        insideCellEditor(event.target) ||
+        insideCellEditor(document.activeElement)
+      ) {
+        if (isTextField(event.target)) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
+      if (isField(event.target)) return
       const target = selectionTarget()
       const content = target ? copy(target, true) : null
       if (!content) return

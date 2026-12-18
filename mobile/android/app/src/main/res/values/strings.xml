@@ -7,7 +7,7 @@
     <string name="package_name">app.planrs.android</string>
     <string name="custom_url_scheme">planrs</string>
     <string name="widget_due_tasks_label">planrs Tasks</string>
-    <string name="widget_due_tasks_description">Upcoming due tasks and unread notifications from your planrs workspace.</string>
+    <string name="widget_due_tasks_description">Upcoming and due tasks from your planrs workspace.</string>
     <string name="widget_pinned_pages_label">planrs Pinned Pages</string>
     <string name="widget_pinned_pages_description">Quick shortcuts to your pinned planrs pages.</string>
 </resources>

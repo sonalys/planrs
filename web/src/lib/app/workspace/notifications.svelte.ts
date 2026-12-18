@@ -136,6 +136,7 @@ let checkingDue = false
 let lastScheduleSyncAtMs = 0
 let scheduleWarmedForUser: string | null = null
 let persistedHydratedForUser: string | null = null
+let persistedHadSchedule = false
 let persistedHydratePromise: Promise<{
   hasPersisted: boolean
   skippedAny: boolean
@@ -478,6 +479,7 @@ export function clearNotificationsState(): void {
   locallySyncedDocIds.clear()
   scheduleWarmedForUser = null
   persistedHydratedForUser = null
+  persistedHadSchedule = false
   persistedHydratePromise = null
   lastScheduleSyncAtMs = 0
   inFlightLoad = null
@@ -1315,26 +1317,21 @@ async function persistRecurringSchedule(
   updatedAtMs = Date.now(),
   options?: { bumpAfterHydrate?: boolean },
 ): Promise<void> {
-  let items = flattenedScheduledTasks()
-  let finalUpdatedAtMs = updatedAtMs
+  if (persistedHydratedForUser !== userId) {
+    await hydratePersistedSchedule(userId)
+    if (authState.session?.user_id !== userId) return
+  }
+  const items = flattenedScheduledTasks()
+  const finalUpdatedAtMs = options?.bumpAfterHydrate
+    ? Math.max(
+        Date.now(),
+        updatedAtMs,
+        notificationsState.scheduleUpdatedAtMs + 1,
+      )
+    : Math.max(updatedAtMs, notificationsState.scheduleUpdatedAtMs)
   notificationsState.scheduledTasks = items
   notificationsState.scheduleLoaded = true
   notificationsState.scheduleUpdatedAtMs = finalUpdatedAtMs
-  if (persistedHydratePromise) {
-    await persistedHydratePromise
-    if (authState.session?.user_id !== userId) return
-    items = flattenedScheduledTasks()
-    finalUpdatedAtMs = options?.bumpAfterHydrate
-      ? Math.max(
-          Date.now(),
-          updatedAtMs,
-          notificationsState.scheduleUpdatedAtMs + 1,
-        )
-      : Math.max(updatedAtMs, notificationsState.scheduleUpdatedAtMs)
-    notificationsState.scheduledTasks = items
-    notificationsState.scheduleLoaded = true
-    notificationsState.scheduleUpdatedAtMs = finalUpdatedAtMs
-  }
   const storedUpdatedAt = finalUpdatedAtMs > 0 ? finalUpdatedAtMs : Date.now()
   const schedule = { userId, updatedAt: storedUpdatedAt, items }
   await writeRecurringSchedule(schedule)
@@ -1483,6 +1480,7 @@ export async function checkDueRecurringTasksWithSync(
       }
 
       persistedHydratedForUser = currentUserId
+      persistedHadSchedule = true
       scheduledByDoc.clear()
       for (const task of outcome.tasks) {
         const entry: ScheduledRecurringTask = {
@@ -1725,7 +1723,7 @@ async function hydratePersistedSchedule(
   currentUserId: string,
 ): Promise<{ hasPersisted: boolean; skippedAny: boolean }> {
   if (persistedHydratedForUser === currentUserId) {
-    return { hasPersisted: false, skippedAny: false }
+    return { hasPersisted: persistedHadSchedule, skippedAny: false }
   }
   if (persistedHydratePromise) return persistedHydratePromise
   const run = (async () => {
@@ -1735,8 +1733,10 @@ async function hydratePersistedSchedule(
     }
     persistedHydratedForUser = currentUserId
     if (!persisted || persisted.userId !== currentUserId) {
+      persistedHadSchedule = false
       return { hasPersisted: false, skippedAny: false }
     }
+    persistedHadSchedule = true
     lastScheduleSyncAtMs = Math.max(lastScheduleSyncAtMs, persisted.updatedAt)
     let skippedAny = false
     for (const item of persisted.items) {

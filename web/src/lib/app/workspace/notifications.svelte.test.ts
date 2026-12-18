@@ -1024,11 +1024,13 @@ describe('notifications store', () => {
     routing.routingState.selectedId = DOC_ID
     pageDocumentState.snapshot = snapshot
     watchOpenPageRecurringNotifications()
-    expect(notificationsState.scheduleLoaded).toBe(true)
-    expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(0)
-    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
-      expect.arrayContaining([afterCompletionTaskId, rotatingAllWritersTaskId]),
-    )
+    await vi.waitFor(() => {
+      expect(notificationsState.scheduleLoaded).toBe(true)
+      expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(0)
+      expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+        expect.arrayContaining([afterCompletionTaskId, rotatingAllWritersTaskId]),
+      )
+    })
 
     pageDocumentState.snapshot = {
       shape: null,
@@ -1115,9 +1117,11 @@ describe('notifications store', () => {
       },
     }
     watchOpenPageRecurringNotifications()
-    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
-      [taskOneId, taskTwoId],
-    )
+    await vi.waitFor(() => {
+      expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+        [otherTaskId, taskOneId, taskTwoId],
+      )
+    })
     const afterAddTs = notificationsState.scheduleUpdatedAtMs
 
     pageDocumentState.snapshot = {
@@ -1144,7 +1148,7 @@ describe('notifications store', () => {
     }
     watchOpenPageRecurringNotifications()
     expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
-      [taskTwoId],
+      [otherTaskId, taskTwoId],
     )
     expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(afterAddTs)
     const afterRemoveOneTs = notificationsState.scheduleUpdatedAtMs
@@ -1157,7 +1161,9 @@ describe('notifications store', () => {
       inside: {},
     }
     watchOpenPageRecurringNotifications()
-    expect(notificationsState.scheduledTasks).toEqual([])
+    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+      [otherTaskId],
+    )
     expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(
       afterRemoveOneTs,
     )
@@ -1165,7 +1171,7 @@ describe('notifications store', () => {
     startOfflineNotificationScanner()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
-      [],
+      [otherTaskId],
     )
     stopOfflineNotificationScanner()
 

@@ -317,6 +317,7 @@ export interface EditorClipboardController {
     view: EditorView,
     data: ClipboardData,
     cut: boolean,
+    target?: Element,
   ) => boolean
   linkBlockPlace: (
     from: number,
@@ -841,11 +842,19 @@ export function createEditorClipboardController(
     }
   }
 
+  function ownsClipboardTarget(view: EditorView, node: Node): boolean {
+    if (!ownsDOMPosition(node, view.dom)) return false
+    const element = node instanceof Element ? node : node.parentElement
+    const widget = element?.closest('[data-section-widget-frame]')
+    return !widget || !view.dom.contains(widget)
+  }
+
   function pasteFromClipboard(
     view: EditorView,
     request: PasteRequest,
   ): boolean {
     if (!view.editable) return false
+    if (!ownsClipboardTarget(view, request.target)) return false
     if (request.target.closest('[data-canvas-paste]')) return false
     const html = request.data.getData('text/html')
     const text = request.data.getData('text/plain')
@@ -867,14 +876,24 @@ export function createEditorClipboardController(
     view: EditorView,
     data: ClipboardData,
     cut: boolean,
+    target?: Element,
   ): boolean {
     if (cut && !view.editable) return false
+    if (target && !ownsClipboardTarget(view, target)) return false
+    const active = document.activeElement
+    if (
+      active &&
+      active !== document.body &&
+      !ownsClipboardTarget(view, active)
+    ) {
+      return false
+    }
     const domSelection = window.getSelection()
     if (domSelection && domSelection.rangeCount > 0) {
       const range = domSelection.getRangeAt(0)
       if (
-        !view.dom.contains(range.startContainer) ||
-        !view.dom.contains(range.endContainer)
+        !ownsClipboardTarget(view, range.startContainer) ||
+        !ownsClipboardTarget(view, range.endContainer)
       ) {
         return false
       }

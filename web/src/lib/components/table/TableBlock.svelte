@@ -44,7 +44,7 @@
     onRowDragEnd: () => void;
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void;
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
-    onAddRow?: () => void;
+    onAddRow?: (options?: { allowBlank?: boolean }) => void;
 
     tableId?: string;
 
@@ -470,6 +470,31 @@
     if (isNoopReorder(sourceIndex, targetIndex, rowDrop.after)) return null;
     return rowDrop.after ? "after" : "before";
   }
+  function handleWrapKeydown(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      !pageCanWrite ||
+      !onAddRow ||
+      !(event.ctrlKey || event.metaKey) ||
+      event.altKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.key !== "Enter"
+    ) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        '.table-cell-editor, .table-column-editor, [role="menu"]',
+      ) !== null
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    onAddRow({ allowBlank: true });
+  }
 </script>
 
 <div
@@ -492,6 +517,7 @@
     onscroll={updateScrollIndicators}
     onkeydowncapture={(event) =>
       resize.key(event, (columnId) => columnNames[columnId] ?? "Column")}
+    onkeydown={handleWrapKeydown}
   >
     <span class="table-width-status" role="status">{resize.announcement}</span>
         <table
@@ -614,9 +640,10 @@
   <button
     type="button"
     class="table-ghost-add table-add-row"
-    title="Add row"
+    title="Add row (Ctrl+Enter)"
     aria-label="Add row"
-    onclick={onAddRow}
+    onclick={() => onAddRow?.()}
+    onkeydown={handleWrapKeydown}
   >
     <span aria-hidden="true">+</span>
     <span>Add row</span>

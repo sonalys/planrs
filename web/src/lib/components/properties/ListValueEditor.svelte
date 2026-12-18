@@ -333,7 +333,12 @@
       if (invalidField === `item-${index}`) clearError();
       return;
     }
-    if (event.key === "Enter") {
+    if (
+      event.key === "Enter" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
       if (isImeEnter(event)) return;
       if (!commitInPlace) {
         input.blur();
@@ -422,7 +427,12 @@
 
   function handleDraftKeydown(event: KeyboardEvent): void {
     const input = event.currentTarget as HTMLInputElement;
-    if (event.key === "Enter") {
+    if (
+      event.key === "Enter" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
       if (isImeEnter(event)) return;
       event.preventDefault();
       if (draft.trim() === "") {

@@ -208,7 +208,10 @@
       typeof LocalTableView
     >["toolsHeaderSnippet"];
     activateTableSection: (sectionId: string) => void;
-    addTableRow?: (sectionId: string) => void;
+    addTableRow?: (
+      sectionId: string,
+      options?: { allowBlank?: boolean },
+    ) => void;
     tableColumnDrag: TableProps["columnDrag"];
     tableColumnDrop: TableProps["columnDrop"];
     tableRowDrag: TableProps["rowDrag"];
@@ -1068,7 +1071,9 @@
             onRowDragEnd={endTableRowDrag}
             onRowDragOver={(event, rowRef) => dragOverTableRow(event, rowRef)}
             onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
-            onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
+            onAddRow={addTableRow
+              ? (options) => addTableRow(section.id, options)
+              : undefined}
             headerSnippet={tableHeaderSnippet}
             cellSnippet={tableCellSnippet}
             actionsSnippet={tableActionsSnippet}

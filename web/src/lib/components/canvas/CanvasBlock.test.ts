@@ -984,7 +984,7 @@ describe('CanvasBlock', () => {
         name: `Background ${label.toLowerCase()}`,
         title: label,
         pressed: 'false',
-        paint: `var(--ink-${name}-fill)`,
+        paint: `var(--ink-${name}-stroke)`,
       })),
     ])
     expect(screen.queryByRole('textbox', { name: /hex/i })).toBeNull()

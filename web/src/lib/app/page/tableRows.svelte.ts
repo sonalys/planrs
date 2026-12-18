@@ -14,6 +14,10 @@ import type {
   TableRowConfig,
   TableSectionConfig,
 } from '@/lib/models/types'
+import {
+  revealCaretInView,
+  type ScrollDirection,
+} from '@/lib/navigation/caretScroll'
 import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import {
   adjacentTableCell,
@@ -51,15 +55,18 @@ function isTableRowEmpty(row: TableRowConfig): boolean {
   return Object.values(row.cells).every((value) => tableCellDisplayEmpty(value))
 }
 
-export function addTableRow(sectionId: string): void {
+export function addTableRow(
+  sectionId: string,
+  options: { allowBlank?: boolean } = {},
+): void {
   if (!requirePageWrite()) return
   activateTableSection(sectionId)
   const config = blockTableConfig(sectionId)
   const column = config.columns[0]
   if (!column) return
   const last = config.rows[config.rows.length - 1]
-  if (last && isTableRowEmpty(last)) {
-    focusTableCell(last.id, column.id, sectionId)
+  if (!options.allowBlank && last && isTableRowEmpty(last)) {
+    focusTableCell(last.id, column.id, sectionId, 1)
     startTableCellEdit(last.id, column, sectionId)
     return
   }
@@ -67,7 +74,7 @@ export function addTableRow(sectionId: string): void {
   const write = addTableRowBlock(sectionId, rowId)
   if (!write.sent) return
   void tick().then(() => {
-    focusTableCell(rowId, column.id, sectionId)
+    focusTableCell(rowId, column.id, sectionId, 1)
   })
 }
 
@@ -81,15 +88,17 @@ export function tableCellSelector(
 export async function refocusInTable(
   sectionId: string | undefined,
   selector: string,
+  scrollDirection: ScrollDirection = 0,
 ): Promise<void> {
   await tick()
-  document
-    .querySelector<HTMLElement>(
-      sectionId
-        ? `[data-page-section="${CSS.escape(sectionId)}"] ${selector}`
-        : selector,
-    )
-    ?.focus()
+  const element = document.querySelector<HTMLElement>(
+    sectionId
+      ? `[data-page-section="${CSS.escape(sectionId)}"] ${selector}`
+      : selector,
+  )
+  if (!element) return
+  element.focus({ preventScroll: true })
+  revealCaretInView(element, scrollDirection)
 }
 
 export function moveViewTableCellFocus(
@@ -155,7 +164,9 @@ export async function moveTableRow(
   const newIndex = moved.findIndex((row) => row.id === rowRef)
   const beforeRowId = moved[newIndex + 1]?.id ?? null
   const write = moveTableRowBlock(sectionId, rowRef, beforeRowId)
-  if (write.sent && refocus) await refocusInTable(sectionId, refocus)
+  if (write.sent && refocus) {
+    await refocusInTable(sectionId, refocus, offset < 0 ? -1 : 1)
+  }
 }
 
 export function handleTableRowReorderKeydown(
