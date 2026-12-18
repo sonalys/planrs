@@ -95,4 +95,176 @@ describe('ReferenceValuePicker', () => {
     })
     expect(screen.queryByRole('button', { name: 'Clear reference' })).toBeNull()
   })
+
+  it('filters a page submenu by type, name, and value and picks a table cell from the 2D grid', async () => {
+    const user = userEvent.setup()
+    const onchange = vi.fn()
+    const row1 = '0190a000-0000-7000-8000-000000000501'
+    const row2 = '0190a000-0000-7000-8000-000000000502'
+    const colTask = '0190a000-0000-7000-8000-000000000503'
+    const colBudget = '0190a000-0000-7000-8000-000000000504'
+
+    render(ReferenceValuePicker, {
+      value: null,
+      documents: [{ id: 'doc-1', title: 'Tracker' }],
+      loadReferenceTarget: vi.fn().mockResolvedValue({
+        properties: [
+          {
+            path: 'title',
+            label: 'title',
+            depth: 0,
+            value: 'Tracker',
+            type: 'string',
+          },
+          {
+            path: 'Owner',
+            label: 'Owner',
+            depth: 0,
+            value: 'Ada',
+            type: 'string',
+          },
+        ],
+        sections: [{ key: 'chk-1', label: 'Checklist', value: 'Buy milk' }],
+        tables: [
+          {
+            id: 'tbl-1',
+            name: 'Expenses',
+            columns: [
+              { id: colTask, name: 'Task' },
+              { id: colBudget, name: 'Budget' },
+            ],
+            rows: [
+              {
+                id: row1,
+                index: 1,
+                cells: [
+                  { columnId: colTask, key: `${row1}:${colTask}`, value: 'Launch' },
+                  { columnId: colBudget, key: `${row1}:${colBudget}`, value: '420' },
+                ],
+              },
+              {
+                id: row2,
+                index: 2,
+                cells: [
+                  { columnId: colTask, key: `${row2}:${colTask}`, value: 'Venue' },
+                  { columnId: colBudget, key: `${row2}:${colBudget}`, value: '950' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      onchange,
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Reference' }))
+    await user.click(await screen.findByRole('button', { name: 'Tracker' }))
+
+    const filter = await screen.findByLabelText('Filter sections and properties')
+    await user.type(filter, '950')
+    expect(screen.queryByText('Buy milk')).toBeNull()
+    expect(screen.getByText('Expenses')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(filter).toHaveValue('')
+    expect(screen.getByText('Buy milk')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'table' }))
+    expect(screen.queryByText('Buy milk')).toBeNull()
+    await user.click(screen.getByText('Expenses'))
+
+    expect(
+      await screen.findByRole('grid', { name: 'Expenses' }),
+    ).toBeInTheDocument()
+    await user.keyboard('{ArrowRight}{ArrowDown}{Enter}')
+
+    expect(onchange).toHaveBeenCalledWith({
+      $ref: 'doc-1',
+      section: `${row2}:${colBudget}`,
+    })
+  })
+
+  it('opens an existing table cell reference directly to that cell and steps back via Escape', async () => {
+    const user = userEvent.setup()
+    const row1 = '0190a000-0000-7000-8000-000000000601'
+    const row2 = '0190a000-0000-7000-8000-000000000602'
+    const col1 = '0190a000-0000-7000-8000-000000000603'
+    const col2 = '0190a000-0000-7000-8000-000000000604'
+
+    render(ReferenceValuePicker, {
+      value: { $ref: 'doc-1', section: `${row2}:${col2}` },
+      documents: [{ id: 'doc-1', title: 'Tracker' }],
+      loadReferenceTarget: vi.fn().mockResolvedValue({
+        properties: [],
+        sections: [],
+        tables: [
+          {
+            id: 'tbl-1',
+            name: 'Table',
+            columns: [
+              { id: col1, name: 'Item' },
+              { id: col2, name: 'Amount' },
+            ],
+            rows: [
+              {
+                id: row1,
+                index: 1,
+                cells: [
+                  { columnId: col1, key: `${row1}:${col1}`, value: 'Hotel' },
+                  { columnId: col2, key: `${row1}:${col2}`, value: '300' },
+                ],
+              },
+              {
+                id: row2,
+                index: 2,
+                cells: [
+                  { columnId: col1, key: `${row2}:${col1}`, value: 'Flight' },
+                  { columnId: col2, key: `${row2}:${col2}`, value: '620' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      onchange: vi.fn(),
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Reference' }))
+    await user.click(await screen.findByRole('button', { name: 'Tracker' }))
+
+    const activeCell = await screen.findByRole('button', {
+      name: 'Amount, row 2: 620',
+    })
+    expect(activeCell).toHaveClass('active')
+    expect(activeCell).toHaveClass('current')
+
+    await user.keyboard('{Escape}')
+    expect(
+      await screen.findByLabelText('Filter sections and properties'),
+    ).toBeInTheDocument()
+  })
+
+  it('closes the picker when focus moves outside it', async () => {
+    const user = userEvent.setup()
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside'
+    document.body.append(outside)
+    try {
+      render(ReferenceValuePicker, {
+        value: null,
+        documents: [{ id: 'doc-1', title: 'Roadmap' }],
+        onchange: vi.fn(),
+      })
+
+      await user.click(screen.getByRole('button', { name: 'Reference' }))
+      await screen.findByLabelText('Search documents')
+
+      outside.focus()
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull()
+      })
+    } finally {
+      outside.remove()
+    }
+  })
 })

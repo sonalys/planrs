@@ -1286,16 +1286,24 @@ describe('first-focus heading caret placement', () => {
     })
   })
 
-  it('inserts and opens $ references to checklist entries and table cells', async () => {
+  it('inserts, filters, edits, undoes, and opens $ references to checklist entries and table cells', async () => {
+    const introId = '0190a000-0000-7000-8000-000000000814'
     const textId = '0190a000-0000-7000-8000-000000000815'
+    const textId2 = '0190a000-0000-7000-8000-000000000819'
     const entryId = '0190a000-0000-7000-8000-000000000816'
-    const rowId = '0190a000-0000-7000-8000-000000000817'
-    const colId = '0190a000-0000-7000-8000-000000000818'
-    const cellSection = `${rowId}:${colId}`
+    const row1Id = '0190a000-0000-7000-8000-000000000817'
+    const row2Id = '0190a000-0000-7000-8000-000000000820'
+    const colTaskId = '0190a000-0000-7000-8000-000000000821'
+    const colBudgetId = '0190a000-0000-7000-8000-000000000818'
+    const cellSection = `${row2Id}:${colBudgetId}`
     const onOpenReference = vi.fn()
     const { container } = render(RichTextEditor, {
       value: '',
-      flowSections: [{ id: textId, type: 'text', value: '<p></p>' }],
+      flowSections: [
+        { id: introId, type: 'text', value: '<p>Intro line</p>' },
+        { id: textId, type: 'text', value: '<p></p>' },
+        { id: textId2, type: 'text', value: '<p>Next line</p>' },
+      ],
       referenceOptions: [{ id: referenceId, title: 'Tracker' }],
       loadReferenceTarget: async () => ({
         properties: [
@@ -1307,13 +1315,49 @@ describe('first-focus heading caret placement', () => {
             type: 'string',
           },
         ],
-        sections: [
-          { key: entryId, label: 'Checklist', value: 'Buy milk' },
+        sections: [{ key: entryId, label: 'Checklist', value: 'Buy milk' }],
+        tables: [
           {
-            key: cellSection,
-            label: 'Table cell',
-            name: 'Budget #1',
-            value: '420',
+            id: 'tbl-expenses',
+            name: 'Expenses',
+            columns: [
+              { id: colTaskId, name: 'Task' },
+              { id: colBudgetId, name: 'Budget' },
+            ],
+            rows: [
+              {
+                id: row1Id,
+                index: 1,
+                cells: [
+                  {
+                    columnId: colTaskId,
+                    key: `${row1Id}:${colTaskId}`,
+                    value: 'Launch',
+                  },
+                  {
+                    columnId: colBudgetId,
+                    key: `${row1Id}:${colBudgetId}`,
+                    value: '180',
+                  },
+                ],
+              },
+              {
+                id: row2Id,
+                index: 2,
+                cells: [
+                  {
+                    columnId: colTaskId,
+                    key: `${row2Id}:${colTaskId}`,
+                    value: 'Venue',
+                  },
+                  {
+                    columnId: colBudgetId,
+                    key: cellSection,
+                    value: '420',
+                  },
+                ],
+              },
+            ],
           },
         ],
       }),
@@ -1324,6 +1368,20 @@ describe('first-focus heading caret placement', () => {
       },
       onOpenReference,
       onchange: () => {},
+    })
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const introPara = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-section-id="${introId}"] p`,
+      )
+      if (!element) throw new Error('intro paragraph missing')
+      return element
     })
     const para = await waitFor(() => {
       const element = container.querySelector<HTMLElement>(
@@ -1344,17 +1402,28 @@ describe('first-focus heading caret placement', () => {
     })
     await userEvent.click(docOption)
 
-    const cellOption = await waitFor(() => {
+    const tableOption = await waitFor(() => {
       const button = container.querySelector<HTMLButtonElement>(
-        `button.reference-picker-row[title="${cellSection}"]`,
+        'button.reference-picker-row.table-entry',
       )
-      if (!button) throw new Error('table cell option missing')
+      if (!button) throw new Error('table entry missing')
       return button
     })
-    expect(cellOption.textContent).toContain('cell')
-    expect(cellOption.textContent).toContain('Budget #1')
-    expect(cellOption.textContent).toContain('420')
-    await userEvent.click(cellOption)
+    expect(tableOption.textContent).toContain('table')
+    expect(tableOption.textContent).toContain('Expenses')
+    expect(tableOption.textContent).toContain('2 rows')
+    await userEvent.click(tableOption)
+
+    const grid = await waitFor(() => {
+      const el = container.querySelector<HTMLTableElement>(
+        'table.reference-picker-grid[role="grid"]',
+      )
+      if (!el) throw new Error('table grid missing')
+      return el
+    })
+    expect(grid.textContent).toContain('Task')
+    expect(grid.textContent).toContain('Budget')
+    await userEvent.keyboard('{ArrowRight}{ArrowDown}{Enter}')
 
     const cellRef = await waitFor(() => {
       const span = container.querySelector<HTMLElement>(
@@ -1364,6 +1433,52 @@ describe('first-focus heading caret placement', () => {
       return span
     })
     expect(cellRef.textContent).toBe('420')
+
+    const refPos = editor.editor.view.posAtDOM(cellRef, 0)
+    cellRef.dispatchEvent(
+      new CustomEvent('planrs-edit-reference', {
+        bubbles: true,
+        detail: { position: refPos, clientX: 20, clientY: 20 },
+      }),
+    )
+    const currentCellButton = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button.reference-picker-cell.current[data-cell-key="${cellSection}"]`,
+      )
+      if (!button) throw new Error('current cell missing')
+      return button
+    })
+    expect(currentCellButton).toHaveClass('active')
+
+    await userEvent.click(introPara)
+    await waitFor(() => {
+      expect(container.querySelector('.reference-picker')).toBeNull()
+    })
+
+    await userEvent.click(para)
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          `span[data-doc-ref="${referenceId}"][data-doc-section="${cellSection}"]`,
+        ),
+      ).toBeNull()
+      expect(para.textContent).toBe('$Tra')
+    })
+    expect(container.querySelector('.reference-picker')).toBeNull()
+    const caretAfterUndo = editor.editor.state.doc.resolve(
+      editor.editor.state.selection.from,
+    )
+    expect(caretAfterUndo.parent.textContent).toBe('$Tra')
+
+    await userEvent.keyboard('{Control>}y{/Control}')
+    const restoredRef = await waitFor(() => {
+      const span = container.querySelector<HTMLElement>(
+        `span[data-doc-ref="${referenceId}"][data-doc-section="${cellSection}"]`,
+      )
+      if (!span) throw new Error('restored table cell ref missing')
+      return span
+    })
 
     await userEvent.keyboard('$Tra')
     const docOption2 = await waitFor(() => {
@@ -1375,6 +1490,14 @@ describe('first-focus heading caret placement', () => {
     })
     await userEvent.click(docOption2)
 
+    const sectionSearch = await waitFor(() => {
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Filter sections and properties"]',
+      )
+      if (!input) throw new Error('submenu search missing')
+      return input
+    })
+    await userEvent.type(sectionSearch, 'checklist milk')
     const entryOption = await waitFor(() => {
       const button = container.querySelector<HTMLButtonElement>(
         `button.reference-picker-row[title="${entryId}"]`,
@@ -1382,8 +1505,9 @@ describe('first-focus heading caret placement', () => {
       if (!button) throw new Error('checklist option missing')
       return button
     })
-    expect(entryOption.textContent).toContain('checklist')
-    expect(entryOption.textContent).toContain('Buy milk')
+    expect(
+      container.querySelector('button.reference-picker-row.table-entry'),
+    ).toBeNull()
     await userEvent.click(entryOption)
 
     const entryRef = await waitFor(() => {
@@ -1395,7 +1519,7 @@ describe('first-focus heading caret placement', () => {
     })
     expect(entryRef.textContent).toBe('Buy milk')
 
-    await userEvent.click(cellRef)
+    await userEvent.click(restoredRef)
     expect(onOpenReference).toHaveBeenCalledWith(referenceId, cellSection, null)
     await userEvent.click(entryRef)
     expect(onOpenReference).toHaveBeenCalledWith(referenceId, entryId, null)

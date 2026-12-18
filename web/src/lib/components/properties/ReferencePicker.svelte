@@ -1,9 +1,15 @@
 <script lang="ts">
   import { tick } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
-  import type {
-    ReferenceDocumentOption,
-    ReferencePickerRow,
+  import {
+    clampTableCellPosition,
+    filterReferenceTable,
+    referencePickerRowTypes,
+    tableDimensionsLabel,
+    type ReferenceDocumentOption,
+    type ReferencePickerRow,
+    type ReferenceTableCellPosition,
+    type ReferenceTableOption,
   } from "@/lib/models/page/referencePicker";
 
   interface Anchor {
@@ -14,10 +20,17 @@
   }
 
   interface Props {
-    stage: "document" | "section";
+    stage: "document" | "section" | "table";
     target?: ReferenceDocumentOption | null;
     documents: ReferenceDocumentOption[];
     rows?: ReferencePickerRow[];
+    availableTypes?: string[];
+    sectionQuery?: string;
+    sectionType?: string | null;
+    activeTable?: ReferenceTableOption | null;
+    activeCell?: ReferenceTableCellPosition;
+    tableQuery?: string;
+    currentTableId?: string | null;
     query?: string;
     loading?: boolean;
     error?: string;
@@ -27,10 +40,15 @@
     fallbackSection?: string | null;
     fallbackProperty?: string | null;
     anchor: Anchor;
+    element?: HTMLDivElement | null;
     ariaLabel?: string;
     autofocus?: boolean;
     onquery?: (value: string) => void;
+    onsectionquery?: (value: string) => void;
+    onsectiontype?: (type: string | null) => void;
+    ontablequery?: (value: string) => void;
     onactive?: (index: number) => void;
+    onactiveCell?: (position: ReferenceTableCellPosition) => void;
     onchooseDocument: (option: ReferenceDocumentOption) => void;
     onback: () => void;
     onselectRow: (row: ReferencePickerRow) => void;
@@ -42,6 +60,13 @@
     target = null,
     documents,
     rows = [],
+    availableTypes,
+    sectionQuery = "",
+    sectionType = null,
+    activeTable = null,
+    activeCell = { row: 0, col: 0 },
+    tableQuery = "",
+    currentTableId = null,
     query = "",
     loading = false,
     error = "",
@@ -51,22 +76,54 @@
     fallbackSection = null,
     fallbackProperty = null,
     anchor,
+    element = $bindable<HTMLDivElement | null>(null),
     ariaLabel = "Insert reference",
     autofocus = false,
     onquery,
+    onsectionquery,
+    onsectiontype,
+    ontablequery,
     onactive,
+    onactiveCell,
     onchooseDocument,
     onback,
     onselectRow,
     onkeydown,
   }: Props = $props();
 
-  let element = $state<HTMLDivElement | null>(null);
   let documentList = $state<HTMLDivElement | null>(null);
   let rowList = $state<HTMLDivElement | null>(null);
+  let gridContainer = $state<HTMLDivElement | null>(null);
   let searchElement = $state<HTMLInputElement | null>(null);
+  let sectionSearchElement = $state<HTMLInputElement | null>(null);
   let position = $state<{ x: number; y: number } | null>(null);
   let positioned = $derived(position !== null);
+  let sectionTypes = $derived(availableTypes ?? referencePickerRowTypes(rows));
+  let filteredTable = $derived(
+    activeTable ? filterReferenceTable(activeTable, tableQuery) : null,
+  );
+  let clampedCell = $derived(
+    filteredTable
+      ? clampTableCellPosition(filteredTable, activeCell)
+      : { row: 0, col: 0 },
+  );
+  let showSectionSearch = $derived(onsectionquery !== undefined);
+  let showTableFilter = $derived(
+    Boolean(activeTable && ontablequery !== undefined),
+  );
+  let focusedCellPreview = $derived.by(() => {
+    if (!filteredTable || filteredTable.rows.length === 0) return null;
+    const row = filteredTable.rows[clampedCell.row];
+    const column = filteredTable.columns[clampedCell.col];
+    const cell = row?.cells[clampedCell.col];
+    if (!row || !column || !cell) return null;
+    return {
+      rowIndex: row.index,
+      columnName: column.name,
+      value: cell.value,
+    };
+  });
+
   let lastPointer: { x: number; y: number } | null = null;
   let pointerMoved = false;
   let pickerHadFocus = false;
@@ -81,7 +138,7 @@
       element.focus({ preventScroll: true });
     }
   }
-  let previousStage: "document" | "section" | null = null;
+  let previousStage: "document" | "section" | "table" | null = null;
 
   function resetPointerHover(): void {
     lastPointer = null;
@@ -110,6 +167,27 @@
     if (index !== activeIndex) onactive?.(index);
   }
 
+  function handleCellPointerMove(
+    event: PointerEvent,
+    row: number,
+    col: number,
+  ): void {
+    if (event.pointerType === "touch") return;
+    trackPointerMove(event);
+    if (!pointerMoved) return;
+    if (row !== clampedCell.row || col !== clampedCell.col) {
+      onactiveCell?.({ row, col });
+    }
+  }
+
+  function isEditableEventTarget(event: KeyboardEvent): boolean {
+    const targetNode = event.composedPath()[0];
+    return (
+      targetNode instanceof HTMLElement &&
+      targetNode.matches(':read-write, select, input[type="range"], [role="slider"]')
+    );
+  }
+
   const loadingRows = [0, 1, 2];
 
   $effect(() => {
@@ -117,6 +195,11 @@
     void target;
     void documents;
     void rows;
+    void sectionQuery;
+    void sectionType;
+    void activeTable;
+    void filteredTable;
+    void tableQuery;
     void loading;
     void error;
     void anchor;
@@ -144,15 +227,37 @@
     });
   });
 
+  let previousLoading = false;
+
   $effect(() => {
     const nextStage = stage;
+    const nextLoading = loading;
     const stageChanged = previousStage !== null && nextStage !== previousStage;
+    const finishedLoading = previousLoading && !nextLoading;
     previousStage = nextStage;
+    previousLoading = nextLoading;
     if (!positioned) return;
-    if (!autofocus && !(stageChanged && pickerHadFocus)) return;
+    if (
+      !autofocus &&
+      !(stageChanged && pickerHadFocus) &&
+      !(finishedLoading && pickerHadFocus)
+    ) {
+      return;
+    }
     void tick().then(() => {
-      if (nextStage === "document") searchElement?.focus();
-      else element?.focus();
+      if (nextStage === "document") {
+        searchElement?.focus();
+      } else if (nextStage === "table") {
+        const activeButton = gridContainer?.querySelector<HTMLButtonElement>(
+          "button.reference-picker-cell.active",
+        );
+        if (activeButton) activeButton.focus({ preventScroll: true });
+        else element?.focus();
+      } else if (!nextLoading && sectionSearchElement) {
+        sectionSearchElement.focus();
+      } else {
+        element?.focus();
+      }
     });
   });
 
@@ -161,6 +266,10 @@
     void target;
     void documents;
     void rows;
+    void sectionQuery;
+    void sectionType;
+    void activeTable;
+    void tableQuery;
     void loading;
     resetPointerHover();
   });
@@ -170,10 +279,34 @@
     void stage;
     void documents;
     void rows;
+    if (stage === "table") return;
     void tick().then(() => {
       const list = stage === "document" ? documentList : rowList;
       const active = list?.querySelector<HTMLElement>(".active");
       active?.scrollIntoView?.({ block: "nearest" });
+    });
+  });
+
+  $effect(() => {
+    if (stage !== "table") return;
+    void clampedCell.row;
+    void clampedCell.col;
+    void filteredTable;
+    void tick().then(() => {
+      const activeButton = gridContainer?.querySelector<HTMLButtonElement>(
+        "button.reference-picker-cell.active",
+      );
+      if (!activeButton) return;
+      activeButton.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      const focused = document.activeElement;
+      if (
+        focused instanceof HTMLButtonElement &&
+        focused.classList.contains("reference-picker-cell") &&
+        focused !== activeButton &&
+        gridContainer?.contains(focused)
+      ) {
+        activeButton.focus({ preventScroll: true });
+      }
     });
   });
 </script>
@@ -181,6 +314,7 @@
 <div
   class="reference-picker"
   class:editing
+  class:table-stage={stage === "table"}
   bind:this={element}
   style={`left: ${position?.x ?? 0}px; top: ${position?.y ?? 0}px; visibility: ${position ? "visible" : "hidden"}`}
   role="dialog"
@@ -208,8 +342,26 @@
       return;
     }
     if (
+      (stage === "table" || stage === "section") &&
+      isEditableEventTarget(event) &&
+      (event.key === "ArrowLeft" ||
+        event.key === "ArrowRight" ||
+        event.key === "Home" ||
+        event.key === "End")
+    ) {
+      return;
+    }
+    if (
       (stage === "document" && event.key === "Enter" && documents.length > 0) ||
-      (stage === "section" && event.key === "Escape")
+      (stage === "section" &&
+        ((event.key === "Escape" &&
+          sectionQuery.trim() === "" &&
+          sectionType === null) ||
+          ((event.key === "Enter" || event.key === "ArrowRight") &&
+            Boolean(rows[activeIndex]?.tableId)))) ||
+      (stage === "table" &&
+        event.key === "Escape" &&
+        tableQuery.trim() === "")
     ) {
       preservePickerFocus();
     }
@@ -219,17 +371,32 @@
   <div class="reference-picker-header">
     <div class="reference-picker-heading">
       <span class="reference-picker-kicker">
-        {editing ? "Edit reference" : "Insert reference"}
+        {#if stage === "table" && target}
+          {editing ? `Edit reference · ${target.title}` : target.title}
+        {:else}
+          {editing ? "Edit reference" : "Insert reference"}
+        {/if}
       </span>
-      <strong class="reference-picker-target">
-        {stage === "section" && target ? target.title : "Choose a target"}
-      </strong>
+      {#if stage === "table" && activeTable}
+        <div class="reference-picker-target-row">
+          <strong class="reference-picker-target">{activeTable.name}</strong>
+          <span class="reference-picker-table-dims">
+            {tableDimensionsLabel(activeTable)}
+          </span>
+        </div>
+      {:else}
+        <strong class="reference-picker-target">
+          {stage === "section" && target ? target.title : "Choose a target"}
+        </strong>
+      {/if}
     </div>
-    {#if stage === "section"}
+    {#if stage === "section" || stage === "table"}
       <button
         type="button"
         class="reference-picker-back"
-        title="Back to documents"
+        title={stage === "table"
+          ? "Back to sections and properties"
+          : "Back to documents"}
         onclick={() => {
           preservePickerFocus();
           onback();
@@ -276,6 +443,126 @@
         {/each}
       </div>
     {/if}
+  {:else if stage === "table" && activeTable && filteredTable}
+    {#if showTableFilter}
+      <input
+        type="text"
+        class="reference-picker-search"
+        value={tableQuery}
+        placeholder="Filter rows or columns…"
+        aria-label="Filter table cells"
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
+        oninput={(event) => ontablequery?.(event.currentTarget.value)}
+      />
+    {/if}
+    {#if filteredTable.rows.length === 0 || filteredTable.columns.length === 0}
+      <div class="reference-picker-empty">No matching cells</div>
+    {:else}
+      <div
+        class="reference-picker-grid-wrap"
+        role="region"
+        aria-label={activeTable.name}
+        bind:this={gridContainer}
+      >
+        <table
+          class="reference-picker-grid"
+          role="grid"
+          aria-label={activeTable.name}
+        >
+          <thead>
+            <tr>
+              <th scope="col" class="reference-picker-grid-corner">#</th>
+              {#each filteredTable.columns as column, colIndex (column.id)}
+                <th
+                  scope="col"
+                  class="reference-picker-grid-colhead"
+                  class:axis-active={colIndex === clampedCell.col}
+                >
+                  {column.name}
+                </th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each filteredTable.rows as row, rowIndex (row.id)}
+              <tr>
+                <th
+                  scope="row"
+                  class="reference-picker-grid-rowhead"
+                  class:axis-active={rowIndex === clampedCell.row}
+                >
+                  {row.index}
+                </th>
+                {#each row.cells as cell, colIndex (cell.key)}
+                  {@const column = filteredTable.columns[colIndex]}
+                  {@const isActive =
+                    rowIndex === clampedCell.row &&
+                    colIndex === clampedCell.col}
+                  {@const isCurrent =
+                    fallbackSection !== null && cell.key === fallbackSection}
+                  <td
+                    role="gridcell"
+                    class="reference-picker-grid-td"
+                    aria-selected={isActive}
+                  >
+                    <button
+                      type="button"
+                      class="reference-picker-cell"
+                      class:active={isActive}
+                      class:current={isCurrent}
+                      class:empty={cell.value === ""}
+                      tabindex={isActive ? 0 : -1}
+                      aria-current={isCurrent ? "true" : undefined}
+                      aria-label={`${column?.name ?? "Column"}, row ${row.index}: ${cell.value || "Empty"}`}
+                      title={`${column?.name ?? "Column"} #${row.index}${cell.value ? `: ${cell.value}` : " (empty)"}`}
+                      data-cell-key={cell.key}
+                      onfocus={() =>
+                        onactiveCell?.({ row: rowIndex, col: colIndex })}
+                      onpointermove={(event) =>
+                        handleCellPointerMove(event, rowIndex, colIndex)}
+                      onclick={() =>
+                        onselectRow({
+                          type: "cell",
+                          name: `${column?.name ?? "Column"} #${row.index}`,
+                          value: cell.value,
+                          section: cell.key,
+                          property: null,
+                          depth: 0,
+                        })}
+                    >
+                      {#if isCurrent}
+                        <span
+                          class="reference-picker-cell-check"
+                          aria-hidden="true">✓</span
+                        >
+                      {/if}
+                      <span class="reference-picker-cell-text">
+                        {cell.value || "—"}
+                      </span>
+                    </button>
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      {#if focusedCellPreview}
+        <div class="reference-picker-cell-preview">
+          <span class="reference-picker-cell-coords">
+            Row {focusedCellPreview.rowIndex} · {focusedCellPreview.columnName}
+          </span>
+          <span
+            class="reference-picker-cell-value"
+            class:empty={focusedCellPreview.value === ""}
+          >
+            {focusedCellPreview.value || "Empty cell"}
+          </span>
+        </div>
+      {/if}
+    {/if}
   {:else if target}
     {#if loading}
       <div
@@ -298,50 +585,110 @@
       {#if error}
         <div class="reference-picker-error">{error}</div>
       {/if}
-      <div class="reference-picker-table" bind:this={rowList}>
-        <div class="reference-picker-row reference-picker-table-head">
-          <span>Type</span>
-          <span>Name</span>
-          <span>Value</span>
-        </div>
-        {#each rows as row, index (row.property ?? row.section ?? "document")}
-          {@const isCurrent =
-            row.section === fallbackSection &&
-            row.property === fallbackProperty}
+      {#if showSectionSearch}
+        <input
+          type="text"
+          class="reference-picker-search"
+          bind:this={sectionSearchElement}
+          value={sectionQuery}
+          placeholder="Filter by type, name, or value…"
+          aria-label="Filter sections and properties"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          oninput={(event) => onsectionquery?.(event.currentTarget.value)}
+        />
+      {/if}
+      {#if onsectiontype && sectionTypes.length > 1}
+        <div
+          class="reference-picker-filters"
+          role="group"
+          aria-label="Filter by type"
+        >
           <button
             type="button"
-            class="reference-picker-row"
-            class:active={index === activeIndex}
-            class:current={isCurrent}
-            onfocus={() => onactive?.(index)}
-            onpointermove={(event) => handleOptionPointerMove(event, index)}
-            onclick={() => onselectRow(row)}
-            title={row.property ?? row.section ?? undefined}
+            class="reference-picker-filter-chip"
+            class:selected={sectionType === null}
+            aria-pressed={sectionType === null}
+            onclick={() => onsectiontype?.(null)}
           >
-            <span class="reference-picker-kind">
-              {#if isCurrent}✓
-              {:else}{row.type}{/if}
-            </span>
-            {#if row.name !== ""}
+            All
+          </button>
+          {#each sectionTypes as type (type)}
+            <button
+              type="button"
+              class="reference-picker-filter-chip"
+              class:selected={sectionType === type}
+              aria-pressed={sectionType === type}
+              onclick={() => onsectiontype?.(sectionType === type ? null : type)}
+            >
+              {type}
+            </button>
+          {/each}
+        </div>
+      {/if}
+      {#if rows.length === 0}
+        <div class="reference-picker-empty">No matching references</div>
+      {:else}
+        <div class="reference-picker-table" bind:this={rowList}>
+          <div class="reference-picker-row reference-picker-table-head">
+            <span>Type</span>
+            <span>Name</span>
+            <span>Value</span>
+          </div>
+          {#each rows as row, index (row.tableId ? `table:${row.tableId}` : (row.property ?? row.section ?? "document"))}
+            {@const isTable = Boolean(row.tableId)}
+            {@const isCurrent = isTable
+              ? row.tableId === currentTableId
+              : row.section === fallbackSection &&
+                row.property === fallbackProperty}
+            <button
+              type="button"
+              class="reference-picker-row"
+              class:active={index === activeIndex}
+              class:current={isCurrent}
+              class:table-entry={isTable}
+              onfocus={() => onactive?.(index)}
+              onpointermove={(event) => handleOptionPointerMove(event, index)}
+              onclick={() => {
+                if (isTable) preservePickerFocus();
+                onselectRow(row);
+              }}
+              title={isTable
+                ? `${row.name} (${row.value})`
+                : (row.property ?? row.section ?? undefined)}
+            >
+              <span class="reference-picker-kind">
+                {#if isCurrent}✓
+                {:else}{row.type}{/if}
+              </span>
+              {#if row.name !== ""}
+                <span
+                  class="reference-picker-name"
+                  style={`padding-left: ${row.depth * 12}px`}
+                >
+                  {row.name}
+                  {#if row.missing}
+                    <span class="reference-picker-missing">missing</span>
+                  {/if}
+                </span>
+              {/if}
               <span
-                class="reference-picker-name"
-                style={`padding-left: ${row.depth * 12}px`}
+                class="reference-picker-option-value"
+                class:reference-picker-value-wide={row.name === ""}
+                class:reference-picker-table-drill={isTable}
               >
-                {row.name}
-                {#if row.missing}
-                  <span class="reference-picker-missing">missing</span>
+                {#if isTable}
+                  <span>{row.value}</span>
+                  <Icon name="chevron-right" size={12} />
+                {:else}
+                  {row.value.trim() || "—"}
                 {/if}
               </span>
-            {/if}
-            <span
-              class="reference-picker-option-value"
-              class:reference-picker-value-wide={row.name === ""}
-            >
-              {row.value.trim() || "—"}
-            </span>
-          </button>
-        {/each}
-      </div>
+            </button>
+          {/each}
+        </div>
+      {/if}
       {#if editing}
         <p class="reference-picker-hint">
           Pick a section or property to update this reference.
