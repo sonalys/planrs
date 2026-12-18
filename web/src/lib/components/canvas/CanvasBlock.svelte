@@ -3,6 +3,7 @@
   const viewports = new Map<string, Viewport>();
   const takenSelections = new Map<string, number>();
   const EMPTY_IDS: ReadonlySet<string> = new Set();
+  let lastCanvasClipboard: { payload: string; plain: string } | null = null;
 </script>
 
 <script lang="ts">
@@ -1253,16 +1254,43 @@
     }
   }
 
+  function isEditableCanvasTarget(target: Element, host: Element): boolean {
+    const editable = target.closest(
+      "input, textarea, select, [contenteditable]",
+    );
+    if (!editable || !host.contains(editable)) return false;
+    if (
+      editable instanceof HTMLInputElement ||
+      editable instanceof HTMLTextAreaElement ||
+      editable instanceof HTMLSelectElement
+    ) {
+      return true;
+    }
+    return editable.getAttribute("contenteditable") !== "false";
+  }
+
+  function hasCanvasTextSelection(host: Element): boolean {
+    const selectedRange = window.getSelection();
+    return Boolean(
+      selectedRange &&
+        !selectedRange.isCollapsed &&
+        selectedRange.anchorNode &&
+        host.contains(selectedRange.anchorNode),
+    );
+  }
+
   $effect(() => {
-    const host = surface;
+    const host = root;
     if (!host) return;
     return registerClipboardOwner(host, {
       order: "target",
       copy: ({ target, cut, data }) => {
         if (
-          target !== host ||
+          !host.contains(target) ||
           editing ||
           editingValue ||
+          isEditableCanvasTarget(target, host) ||
+          hasCanvasTextSelection(host) ||
           selection.length === 0 ||
           !oncopyobjects
         ) {
@@ -1273,18 +1301,45 @@
         if (!copied) return false;
         data.setData(CANVAS_CLIPBOARD_MIME, copied.payload);
         if (copied.plain !== "") data.setData("text/plain", copied.plain);
+        lastCanvasClipboard = copied;
         lastPastedPayload = null;
         pasteCascade = 0;
         if (cut) removeSelected();
         return true;
       },
       paste: ({ target, data, event }) => {
-        if (target !== host || editing || editingValue || !canWrite) {
+        if (
+          !host.contains(target) ||
+          editing ||
+          editingValue ||
+          isEditableCanvasTarget(target, host) ||
+          !canWrite
+        ) {
           return false;
         }
         if (gestures.isRecentMiddleClick()) return true;
         const at = toCanvasPoint(viewport, gestures.viewCenter());
-        const rawCanvas = data.getData(CANVAS_CLIPBOARD_MIME);
+        const files = transferImageFiles(event?.clipboardData ?? null);
+        const rawPlain = data.getData("text/plain") ?? "";
+        const rawHtml = data.getData("text/html") ?? "";
+        const directCanvas = data.getData(CANVAS_CLIPBOARD_MIME);
+        const hasOtherPlanrs = data.types.some((type) =>
+          type.startsWith("application/x-planrs-"),
+        );
+        const htmlMatchesPlain =
+          rawHtml === "" ||
+          (new DOMParser().parseFromString(rawHtml, "text/html").body
+            .textContent ?? "") === rawPlain;
+        const fallbackCanvas =
+          !directCanvas &&
+          !hasOtherPlanrs &&
+          files.length === 0 &&
+          htmlMatchesPlain &&
+          lastCanvasClipboard !== null &&
+          rawPlain === lastCanvasClipboard.plain
+            ? lastCanvasClipboard.payload
+            : "";
+        const rawCanvas = directCanvas || fallbackCanvas;
         if (rawCanvas && onpasteobjects) {
           const parsed = parseCanvasObjectsClipboard(rawCanvas);
           if (parsed) {
@@ -1297,16 +1352,14 @@
             return true;
           }
         }
-        const files = transferImageFiles(event?.clipboardData ?? null);
         if (files.length > 0) {
           if (!onpastefiles) return false;
           onpastefiles(files, at);
           return true;
         }
-        const href = loneLink(data.getData("text/plain") ?? "");
+        const href = loneLink(rawPlain);
         if (!href || !onpastelink) return false;
-        const html = data.getData("text/html") ?? "";
-        if (html && !htmlIsLoneLink(html, href)) return false;
+        if (rawHtml && !htmlIsLoneLink(rawHtml, href)) return false;
         onpastelink(href, at);
         return true;
       },
@@ -2013,6 +2066,10 @@
     class:following={followed !== null}
     data-canvas={sectionId}
     data-canvas-entered={entered || expanded ? "" : undefined}
+    data-canvas-paste={canWrite &&
+    (onpasteobjects || onpastefiles || onpastelink)
+      ? ""
+      : undefined}
     style:--canvas-inverse={1 / viewport.zoom}
     style:--canvas-follow={followed?.color}
     onkeydown={keyboard.handleRootKeydown}

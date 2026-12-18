@@ -47,16 +47,48 @@ import {
 } from './storedNames'
 import { storedTextAlign, type TextAlignChoice } from './textAlign'
 
-function placeDomCaretOutsideCode(
+type InlineCodeBoundary =
+  | 'outside-left'
+  | 'inside-left'
+  | 'inside-right'
+  | 'outside-right'
+
+type ViewWithDomSel = EditorView & { domSel?: { ignore?: () => void } }
+
+function nodeHasCode(
+  node: ProseMirrorNode | null | undefined,
+  codeMarkType: MarkType,
+): boolean {
+  return Boolean(node?.marks.some((mark) => mark.type === codeMarkType))
+}
+
+export function inlineCodeBoundary(
+  state: EditorState,
+): InlineCodeBoundary | null {
+  const codeMarkType = state.schema.marks[CODE_MARK]
+  if (!codeMarkType) return null
+  const { selection } = state
+  if (!(selection instanceof TextSelection) || !selection.empty) return null
+  const { $from } = selection
+  if (!$from.parent.isTextblock || $from.parent.type.spec.code) return null
+  if ($from.textOffset !== 0) return null
+  const beforeHasCode = nodeHasCode($from.nodeBefore, codeMarkType)
+  const afterHasCode = nodeHasCode($from.nodeAfter, codeMarkType)
+  if (beforeHasCode === afterHasCode) return null
+  const active = isMarkActive(state, codeMarkType)
+  if (beforeHasCode) {
+    return active ? 'inside-right' : 'outside-right'
+  }
+  return active ? 'inside-left' : 'outside-left'
+}
+
+function findInlineCodeElementAt(
   view: EditorView,
   pos: number,
-  side: 'left' | 'right',
-): void {
-  const domSelection = view.dom.ownerDocument.defaultView?.getSelection()
-  if (!domSelection) return
-  let codeEl: HTMLElement | null = null
+  bias: -1 | 1,
+): HTMLElement | null {
   try {
-    const domPos = view.domAtPos(pos, side === 'right' ? -1 : 1)
+    const domPos = view.domAtPos(pos, bias)
     const node =
       domPos.node.nodeType === Node.ELEMENT_NODE
         ? (domPos.node.childNodes[domPos.offset] ??
@@ -69,32 +101,132 @@ function placeDomCaretOutsideCode(
       candidate instanceof HTMLElement &&
       isInsideInlineCode(candidate, view.dom)
     ) {
-      codeEl = candidate
+      return candidate
     }
-  } catch {
+  } catch {}
+  return null
+}
+
+function firstTextDescendant(node: Node): Text | null {
+  if (node.nodeType === Node.TEXT_NODE) return node as Text
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    const found = firstTextDescendant(child)
+    if (found) return found
+  }
+  return null
+}
+
+function lastTextDescendant(node: Node): Text | null {
+  if (node.nodeType === Node.TEXT_NODE) return node as Text
+  for (let child = node.lastChild; child; child = child.previousSibling) {
+    const found = lastTextDescendant(child)
+    if (found) return found
+  }
+  return null
+}
+
+export function syncInlineCodeDomCaret(view: EditorView): void {
+  if (view.isDestroyed || !view.editable || !view.hasFocus() || view.composing) {
     return
   }
+  const boundary = inlineCodeBoundary(view.state)
+  if (!boundary) return
+  const domSelection = view.dom.ownerDocument.defaultView?.getSelection()
+  if (!domSelection) return
+  const pos = view.state.selection.from
+  const bias: -1 | 1 =
+    boundary === 'inside-right' || boundary === 'outside-right' ? -1 : 1
+  const codeEl = findInlineCodeElementAt(view, pos, bias)
   if (!codeEl?.parentNode) return
-  const parent = codeEl.parentNode
-  const index = Array.prototype.indexOf.call(parent.childNodes, codeEl)
-  if (index < 0) return
-  let targetNode: Node = parent
-  let targetOffset = side === 'right' ? index + 1 : index
-  if (side === 'right' && codeEl.nextSibling?.nodeType === Node.TEXT_NODE) {
-    targetNode = codeEl.nextSibling
+  let targetNode: Node | null = null
+  let targetOffset = 0
+  if (boundary === 'inside-left') {
+    const text = firstTextDescendant(codeEl)
+    targetNode = text ?? codeEl
     targetOffset = 0
-  } else if (
-    side === 'left' &&
-    codeEl.previousSibling?.nodeType === Node.TEXT_NODE
+  } else if (boundary === 'inside-right') {
+    const text = lastTextDescendant(codeEl)
+    targetNode = text ?? codeEl
+    targetOffset = text ? text.data.length : codeEl.childNodes.length
+  } else if (boundary === 'outside-right') {
+    const sibling = codeEl.nextSibling
+    if (
+      sibling instanceof Element &&
+      sibling.hasAttribute('data-inline-code-boundary')
+    ) {
+      if (sibling.nextSibling?.nodeType === Node.TEXT_NODE) {
+        targetNode = sibling.nextSibling
+        targetOffset = 0
+      } else if (sibling.parentNode) {
+        const index = Array.prototype.indexOf.call(
+          sibling.parentNode.childNodes,
+          sibling,
+        )
+        if (index >= 0) {
+          targetNode = sibling.parentNode
+          targetOffset = index + 1
+        }
+      }
+    } else if (sibling?.nodeType === Node.TEXT_NODE) {
+      targetNode = sibling
+      targetOffset = 0
+    } else {
+      const index = Array.prototype.indexOf.call(
+        codeEl.parentNode.childNodes,
+        codeEl,
+      )
+      if (index >= 0) {
+        targetNode = codeEl.parentNode
+        targetOffset = index + 1
+      }
+    }
+  } else {
+    const sibling = codeEl.previousSibling
+    if (
+      sibling instanceof Element &&
+      sibling.hasAttribute('data-inline-code-boundary')
+    ) {
+      if (sibling.previousSibling?.nodeType === Node.TEXT_NODE) {
+        targetNode = sibling.previousSibling
+        targetOffset = sibling.previousSibling.textContent?.length ?? 0
+      } else if (sibling.parentNode) {
+        const index = Array.prototype.indexOf.call(
+          sibling.parentNode.childNodes,
+          sibling,
+        )
+        if (index >= 0) {
+          targetNode = sibling.parentNode
+          targetOffset = index
+        }
+      }
+    } else if (sibling?.nodeType === Node.TEXT_NODE) {
+      targetNode = sibling
+      targetOffset = sibling.textContent?.length ?? 0
+    } else {
+      const index = Array.prototype.indexOf.call(
+        codeEl.parentNode.childNodes,
+        codeEl,
+      )
+      if (index >= 0) {
+        targetNode = codeEl.parentNode
+        targetOffset = index
+      }
+    }
+  }
+  if (!targetNode) return
+  if (
+    domSelection.isCollapsed &&
+    domSelection.anchorNode === targetNode &&
+    domSelection.anchorOffset === targetOffset
   ) {
-    targetNode = codeEl.previousSibling
-    targetOffset = codeEl.previousSibling.textContent?.length ?? 0
+    return
   }
   const range = view.dom.ownerDocument.createRange()
   range.setStart(targetNode, targetOffset)
   range.collapse(true)
   domSelection.removeAllRanges()
   domSelection.addRange(range)
+  ;(view as ViewWithDomSel).domSel?.ignore?.()
 }
 
 export function exitInlineCodeMark(direction: 'left' | 'right'): Command {
@@ -106,24 +238,123 @@ export function exitInlineCodeMark(direction: 'left' | 'right'): Command {
     if (!(selection instanceof TextSelection) || !selection.empty) return false
     const { $from } = selection
     if (!$from.parent.isTextblock || $from.parent.type.spec.code) return false
-    if ($from.textOffset !== 0) return false
-    if (!isMarkActive(state, codeMarkType)) return false
-    const beforeHasCode = Boolean(
-      $from.nodeBefore?.marks.some((mark) => mark.type === codeMarkType),
-    )
-    const afterHasCode = Boolean(
-      $from.nodeAfter?.marks.some((mark) => mark.type === codeMarkType),
-    )
-    const atEdge =
-      direction === 'right'
-        ? beforeHasCode && !afterHasCode
-        : !beforeHasCode && afterHasCode
-    if (!atEdge) return false
-    if (dispatch) {
-      dispatch(state.tr.removeStoredMark(codeMarkType))
-      if (view) placeDomCaretOutsideCode(view, selection.from, direction)
+    const boundary = inlineCodeBoundary(state)
+    if (direction === 'right') {
+      if (boundary === 'outside-left') {
+        if (dispatch) {
+          dispatch(state.tr.addStoredMark(codeMarkType.create()))
+          if (view) syncInlineCodeDomCaret(view)
+        }
+        return true
+      }
+      if (boundary === 'inside-right') {
+        if (dispatch) {
+          dispatch(state.tr.removeStoredMark(codeMarkType))
+          if (view) syncInlineCodeDomCaret(view)
+        }
+        return true
+      }
+      return false
     }
-    return true
+    if (boundary === 'outside-right') {
+      if (dispatch) {
+        dispatch(state.tr.addStoredMark(codeMarkType.create()))
+        if (view) syncInlineCodeDomCaret(view)
+      }
+      return true
+    }
+    if (boundary === 'inside-left') {
+      if (dispatch) {
+        dispatch(state.tr.removeStoredMark(codeMarkType))
+        if (view) syncInlineCodeDomCaret(view)
+      }
+      return true
+    }
+    if ($from.parentOffset >= 1) {
+      const prevPos = selection.from - 1
+      const $prev = state.doc.resolve(prevPos)
+      if ($prev.parent === $from.parent && $prev.textOffset === 0) {
+        const prevBefore = nodeHasCode($prev.nodeBefore, codeMarkType)
+        const prevAfter = nodeHasCode($prev.nodeAfter, codeMarkType)
+        const active = isMarkActive(state, codeMarkType)
+        if (active && !prevBefore && prevAfter) {
+          if (dispatch) {
+            dispatch(
+              state.tr
+                .setSelection(TextSelection.create(state.doc, prevPos))
+                .addStoredMark(codeMarkType.create())
+                .scrollIntoView(),
+            )
+            if (view) syncInlineCodeDomCaret(view)
+          }
+          return true
+        }
+        if (!active && prevBefore && !prevAfter) {
+          if (dispatch) {
+            dispatch(
+              state.tr
+                .setSelection(TextSelection.create(state.doc, prevPos))
+                .removeStoredMark(codeMarkType)
+                .scrollIntoView(),
+            )
+            if (view) syncInlineCodeDomCaret(view)
+          }
+          return true
+        }
+      }
+    }
+    return false
+  }
+}
+
+export function deleteAcrossInlineCodeBoundary(
+  direction: 'backward' | 'forward',
+): Command {
+  return (state, dispatch) => {
+    const boundary = inlineCodeBoundary(state)
+    const { selection } = state
+    if (!(selection instanceof TextSelection) || !selection.empty) return false
+    if (
+      direction === 'backward' &&
+      (boundary === 'outside-right' || boundary === 'inside-left')
+    ) {
+      const before = selection.$from.nodeBefore
+      if (!before?.isText) return false
+      const text = before.text ?? ''
+      const chars = Array.from(text)
+      const last = chars.at(-1)
+      if (!last) return false
+      if (dispatch) {
+        dispatch(
+          state.tr
+            .delete(selection.from - last.length, selection.from)
+            .setMeta('uiEvent', 'delete')
+            .scrollIntoView(),
+        )
+      }
+      return true
+    }
+    if (
+      direction === 'forward' &&
+      (boundary === 'outside-left' || boundary === 'inside-right')
+    ) {
+      const after = selection.$from.nodeAfter
+      if (!after?.isText) return false
+      const text = after.text ?? ''
+      const chars = Array.from(text)
+      const first = chars[0]
+      if (!first) return false
+      if (dispatch) {
+        dispatch(
+          state.tr
+            .delete(selection.from, selection.from + first.length)
+            .setMeta('uiEvent', 'delete')
+            .scrollIntoView(),
+        )
+      }
+      return true
+    }
+    return false
   }
 }
 

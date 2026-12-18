@@ -1,4 +1,5 @@
 import { tick } from 'svelte'
+import { setDragPreview } from '@/lib/drag/dragImage'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import { moveItemByOffset, reorderItems } from '@/lib/drag/reorder'
 import { type ColumnId, newColumnId } from '@/lib/models/ids'
@@ -513,6 +514,13 @@ export function beginTableColumnDrag(
   ) {
     return
   }
+  const header =
+    event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : event.target instanceof Element
+        ? event.target.closest<HTMLElement>('th')
+        : null
+  if (header) setDragPreview(event, header)
   tableColumnsState.tableColumnMenu = null
   tableColumnsState.tableColumnDrag = columnId
   tableColumnsState.tableColumnDrop = null

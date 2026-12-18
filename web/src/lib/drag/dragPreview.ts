@@ -41,6 +41,30 @@ function stripInteractivity(surface: HTMLElement): void {
 }
 
 function buildSurface(source: HTMLElement): HTMLElement {
+  if (source instanceof HTMLTableCellElement) {
+    const table = document.createElement('table')
+    const origin = source.closest('table')
+    if (origin) table.className = origin.className
+    table.classList.add(PREVIEW_TABLE_CLASS)
+    const section = document.createElement(
+      source.tagName === 'TH' ? 'thead' : 'tbody',
+    )
+    const row = document.createElement('tr')
+    const cell = source.cloneNode(true) as HTMLTableCellElement
+    cell.classList.remove('dragging', 'drop-before', 'drop-after')
+    for (const resizer of cell.querySelectorAll('.table-column-resizer')) {
+      resizer.remove()
+    }
+    const cellWidth = finiteOr(source.getBoundingClientRect().width, 0)
+    if (cellWidth > 0) {
+      cell.style.width = `${cellWidth}px`
+      cell.style.minWidth = '0'
+    }
+    row.append(cell)
+    section.append(row)
+    table.append(section)
+    return table
+  }
   if (source instanceof HTMLTableRowElement) {
     const table = document.createElement('table')
     const origin = source.closest('table')

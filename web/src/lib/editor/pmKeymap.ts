@@ -13,14 +13,18 @@ import {
   TextSelection,
 } from '@tiptap/pm/state'
 import { canSplit } from '@tiptap/pm/transform'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { OFFERED_HEADING_LEVELS } from './formatConstraints'
 import {
+  deleteAcrossInlineCodeBoundary,
   exitCodeBlockAfter,
   exitInlineCodeMark,
   firstBreakOffsetInNode,
   inHeadingSection,
+  inlineCodeBoundary,
   isMarkActive,
   setHardBreakCommand,
+  syncInlineCodeDomCaret,
   toggleBlockquoteCommand,
   toggleCodeBlockCommand,
   toggleHeadingCommand,
@@ -28,6 +32,7 @@ import {
   toggleMarkCommand,
 } from './pmCommands'
 import { matchCodeBlockFence } from './pmInputRules'
+import { getMarkRange } from './pmTypes'
 import {
   BOLD_MARK,
   BULLET_LIST_NODE,
@@ -390,11 +395,13 @@ export function createEditorKeymapPlugins(
       handleEmptyListItemEnter(schema),
     ),
     Backspace: chainCommands(
+      deleteAcrossInlineCodeBoundary('backward'),
       handleCodeBlockBackspace(schema),
       handleHeadingBackspace(schema),
       handleParagraphAfterHeadingBackspace(schema),
       options.listKeymap !== false ? handleListBackspace(schema) : () => false,
     ),
+    Delete: deleteAcrossInlineCodeBoundary('forward'),
   }
 
   if (itemType) {
@@ -421,8 +428,85 @@ export function createEditorKeymapPlugins(
   plugins.push(keymap(baseKeymap))
   const codeMarkType = schema.marks[CODE_MARK]
   if (codeMarkType) {
+    const separator = (side: string) => () => {
+      const img = document.createElement('img')
+      img.className = 'ProseMirror-separator'
+      img.alt = ''
+      img.setAttribute('data-inline-code-boundary', side)
+      return img
+    }
     plugins.push(
       new Plugin({
+        props: {
+          decorations(state) {
+            const { selection } = state
+            if (!(selection instanceof TextSelection) || !selection.empty) {
+              return null
+            }
+            const { $from } = selection
+            if (!$from.parent.isTextblock || $from.parent.type.spec.code) {
+              return null
+            }
+            const boundary = inlineCodeBoundary(state)
+            if (boundary === 'outside-right') {
+              return DecorationSet.create(state.doc, [
+                Decoration.widget(selection.from, separator('right'), {
+                  side: -1,
+                  marks: [],
+                  raw: true,
+                  key: 'inline-code-outside-right',
+                }),
+              ])
+            }
+            if (boundary === 'outside-left') {
+              return DecorationSet.create(state.doc, [
+                Decoration.widget(selection.from, separator('left'), {
+                  side: 1,
+                  marks: [],
+                  raw: true,
+                  key: 'inline-code-outside-left',
+                }),
+              ])
+            }
+            if (isMarkActive(state, codeMarkType)) {
+              const decos: Decoration[] = []
+              if (boundary === 'inside-left' && $from.parentOffset > 0) {
+                decos.push(
+                  Decoration.widget(selection.from, separator('inside-left'), {
+                    side: -1,
+                    marks: [codeMarkType.create()],
+                    raw: true,
+                    key: 'inline-code-inside-left',
+                  }),
+                )
+              } else if (
+                boundary === 'inside-right' &&
+                $from.nodeAfter !== null
+              ) {
+                decos.push(
+                  Decoration.widget(selection.from, separator('inside-right'), {
+                    side: 1,
+                    marks: [codeMarkType.create()],
+                    raw: true,
+                    key: 'inline-code-inside-right',
+                  }),
+                )
+              }
+              const range = getMarkRange($from, codeMarkType)
+              if (range && range.from < range.to) {
+                decos.push(
+                  Decoration.inline(range.from, range.to, {
+                    class: 'code-mark-active',
+                  }),
+                )
+              }
+              if (decos.length > 0) {
+                return DecorationSet.create(state.doc, decos)
+              }
+            }
+            return null
+          },
+        },
         view(view) {
           const sync = () => {
             const { selection } = view.state
@@ -431,6 +515,7 @@ export function createEditorKeymapPlugins(
               selection.empty &&
               isMarkActive(view.state, codeMarkType)
             view.dom.toggleAttribute('data-inline-code-active', active)
+            syncInlineCodeDomCaret(view)
           }
           sync()
           return {

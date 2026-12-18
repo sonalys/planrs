@@ -160,10 +160,19 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
 
   function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false
-    return (
-      target.closest('input, textarea, select, [contenteditable="true"]') !==
-      null
+    const editable = target.closest(
+      'input, textarea, select, [contenteditable]',
     )
+    const root = ctx.getRoot()
+    if (!editable || (root && !root.contains(editable))) return false
+    if (
+      editable instanceof HTMLInputElement ||
+      editable instanceof HTMLTextAreaElement ||
+      editable instanceof HTMLSelectElement
+    ) {
+      return true
+    }
+    return editable.getAttribute('contenteditable') !== 'false'
   }
 
   function handleRootKeydown(event: KeyboardEvent): void {

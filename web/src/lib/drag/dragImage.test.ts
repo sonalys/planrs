@@ -77,6 +77,42 @@ describe('setDragPreview', () => {
     )
   })
 
+  it('uses only the dragged table header cell as the preview for column drags', () => {
+    const { dataTransfer } = transfer()
+    const table = document.createElement('table')
+    table.className = 'data-table'
+    const head = document.createElement('thead')
+    const row = document.createElement('tr')
+    const first = document.createElement('th')
+    first.className = 'dragging'
+    first.textContent = 'Status'
+    const resizer = document.createElement('button')
+    resizer.className = 'table-column-resizer'
+    first.append(resizer)
+    const second = document.createElement('th')
+    second.textContent = 'Owner'
+    row.append(first, second)
+    head.append(row)
+    table.append(head)
+    document.body.append(table)
+    first.getBoundingClientRect = () =>
+      ({ left: 80, top: 40, width: 140, height: 32 }) as DOMRect
+
+    expect(setDragPreview(dragEvent(dataTransfer, 110, 52), first)).toBe(true)
+
+    expect(frame()?.style.left).toBe('80px')
+    expect(frame()?.style.top).toBe('40px')
+    expect(frame()?.style.width).toBe('140px')
+    const preview = document.querySelector('.drag-preview-surface')
+    expect(preview?.tagName).toBe('TABLE')
+    expect(preview?.querySelectorAll('th')).toHaveLength(1)
+    expect(preview?.querySelector('th')?.textContent).toBe('Status')
+    expect(preview?.querySelector('th')?.classList.contains('dragging')).toBe(
+      false,
+    )
+    expect(preview?.querySelector('.table-column-resizer')).toBeNull()
+  })
+
   it('renders a floating preview for synthetic touch drags', () => {
     document.body.classList.add('touch-dragging')
     const { dataTransfer, setDragImage } = transfer()
