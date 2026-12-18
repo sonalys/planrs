@@ -365,7 +365,16 @@ describe('online file uploads', () => {
     await vi.waitFor(() => expect(fileUploadState.uploading).toBe(2))
     expect(insert).not.toHaveBeenCalled()
 
-    resolvers.get('forbidden.pdf')?.(new Response('denied', { status: 403 }))
+    resolvers.get('forbidden.pdf')?.(
+      new Response(
+        JSON.stringify({
+          planrs_error: true,
+          code: 'FORBIDDEN',
+          error: 'Forbidden',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
     resolvers.get('first.pdf')?.(
       uploadResponse(firstBlob, 'first.pdf', 'application/pdf', 100),
     )

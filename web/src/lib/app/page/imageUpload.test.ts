@@ -307,18 +307,25 @@ describe('image upload', () => {
     expect(noticesState.editorNotice).toContain('“huge.png”')
     expect(noticesState.editorNotice).toContain('50 MiB')
   })
-  it('keeps the images that uploaded when others fail, with one error saying why', async () => {
+  it('keeps the images that uploaded when others fail, and queues server or proxy errors offline', async () => {
     const kept = newDocumentId()
     fetchMock.mockImplementation(async (url: string) => {
       const name = new URL(url, 'http://localhost').searchParams.get('name')
-      if (name === 'refused.png') return new Response('no', { status: 403 })
+      if (name === 'refused.png') {
+        return new Response(
+          JSON.stringify({
+            planrs_error: true,
+            code: 'FORBIDDEN',
+            error: 'Forbidden',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
       if (name === 'large.png') return new Response('', { status: 413 })
+      if (name === 'missing.png') return new Response('', { status: 404 })
       if (name === 'broken.png') return new Response('oops', { status: 500 })
       if (name === 'proxy.png') {
         return new Response('<html>login</html>', { status: 201 })
-      }
-      if (name === 'nameless.png') {
-        return new Response(JSON.stringify({ id: '../users' }), { status: 201 })
       }
       return uploaded(kept, name)
     })
@@ -329,15 +336,28 @@ describe('image upload', () => {
         new File(['text'], 'notes.txt', { type: 'text/plain' }),
         png('refused.png'),
         png('large.png'),
+        png('missing.png'),
         png('broken.png'),
         png('proxy.png'),
-        png('nameless.png'),
       ],
       insert,
     )
-    expect(blobsOf(insert.mock.calls[0]?.[0])).toEqual([kept])
+    const brokenBlob = fake.queued.find(
+      (entry) => entry.file.name === 'broken.png',
+    )?.blob
+    const proxyBlob = fake.queued.find(
+      (entry) => entry.file.name === 'proxy.png',
+    )?.blob
+    expect(blobsOf(insert.mock.calls[0]?.[0])).toEqual([
+      kept,
+      brokenBlob,
+      proxyBlob,
+    ])
     expect(fetchMock).toHaveBeenCalledTimes(6)
-    expect(fake.queued).toEqual([])
+    expect(fake.queued.map((entry) => entry.file.name).sort()).toEqual([
+      'broken.png',
+      'proxy.png',
+    ])
     const error = noticesState.editorNotice
     expect(noticesState.noticeTone).toBe('error')
     expect(error).toContain(
@@ -345,15 +365,11 @@ describe('image upload', () => {
     )
     expect(error).toContain('“large.png” is larger than the 50 MiB limit')
     expect(error).toContain(
-      'Could not upload “broken.png”: the server could not store it',
-    )
-    expect(error).toContain(
-      'Could not upload “proxy.png”: the server gave an answer the page cannot read.',
-    )
-    expect(error).toContain(
-      'Could not upload “nameless.png”: the server gave an answer the page cannot read.',
+      'Could not upload “missing.png”: the page was not found.',
     )
     expect(error).not.toContain('kept.png')
+    expect(error).not.toContain('broken.png')
+    expect(error).not.toContain('proxy.png')
   })
   it('counts the images uploading until the last one ends', async () => {
     const answers: Array<(response: Response) => void> = []
@@ -405,7 +421,7 @@ describe('adding uploaded images to the page', () => {
   })
   it('adds nothing when no image uploaded', async () => {
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
-    fetchMock.mockResolvedValue(new Response('', { status: 500 }))
+    fetchMock.mockResolvedValue(new Response('', { status: 400 }))
     await addImages([png('a.png')], insert)
     expect(noticesState.noticeTone).toBe('error')
     expect(insert).not.toHaveBeenCalled()
@@ -416,7 +432,7 @@ describe('adding uploaded images to the page', () => {
     fetchMock.mockImplementation(async (url: string) => {
       fake.selectedId = newDocumentId()
       const name = new URL(url, 'http://localhost').searchParams.get('name')
-      if (name === 'failed.png') return new Response('', { status: 500 })
+      if (name === 'failed.png') return new Response('', { status: 400 })
       return uploaded(newDocumentId(), name)
     })
     await addImages([png('a.png'), png('failed.png'), png('b.png')], insert)
@@ -556,7 +572,13 @@ describe('adding images offline', () => {
   })
   it('adds no block when the server refuses its blob document', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
-    fake.queueFails = new ApiError(403, 'Forbidden')
+    fake.queueFails = new ApiError(
+      403,
+      'Forbidden',
+      'FORBIDDEN',
+      undefined,
+      true,
+    )
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
     await addImages([png('a.png')], insert)
     expect(insert).not.toHaveBeenCalled()

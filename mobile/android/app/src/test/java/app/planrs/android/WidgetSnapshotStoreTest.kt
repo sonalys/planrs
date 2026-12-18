@@ -797,4 +797,38 @@ class WidgetSnapshotStoreTest {
         assertEquals("due", fresherServerSync.tasks[0].status)
         assertFalse(fresherServerSync.dismissedTasks.containsKey("doc-b:task-b"))
     }
+
+    @Test
+    fun acknowledgedPlanrsErrorParsingDistinguishesAuthFromProxyErrors() {
+        val expiredBody = """{"planrs_error":true,"code":"SESSION_EXPIRED","error":"Session expired"}"""
+        val unauthBody = """{"planrs_error":true,"code":"UNAUTHENTICATED","error":"Authentication required"}"""
+        val forbiddenBody = """{"planrs_error":true,"code":"FORBIDDEN","error":"Write access required"}"""
+        val proxyHtml = "<!doctype html><html><body>Proxy Login</body></html>"
+        val foreignJson = """{"error":"unauthorized"}"""
+
+        assertTrue(app.planrs.android.push.PlanrsApiError.isAcknowledgedUnauthenticated(401, expiredBody))
+        assertTrue(app.planrs.android.push.PlanrsApiError.isAcknowledgedUnauthenticated(401, unauthBody))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedUnauthenticated(401, proxyHtml))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedUnauthenticated(401, foreignJson))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedUnauthenticated(401, ""))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedUnauthenticated(502, expiredBody))
+
+        assertTrue(app.planrs.android.push.PlanrsApiError.isAcknowledgedClientRejection(403, forbiddenBody))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedClientRejection(403, proxyHtml))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedClientRejection(404, ""))
+        assertFalse(app.planrs.android.push.PlanrsApiError.isAcknowledgedClientRejection(500, forbiddenBody))
+    }
+
+    @Test
+    fun manualSyncingFlowTracksStateAndBumpsRevision() {
+        val before = WidgetSnapshotStore.revisionFlow.value
+        assertFalse(WidgetSnapshotStore.manualSyncingFlow.value)
+        WidgetSnapshotStore.setManualSyncing(true)
+        assertTrue(WidgetSnapshotStore.manualSyncingFlow.value)
+        assertTrue(WidgetSnapshotStore.revisionFlow.value > before)
+        val during = WidgetSnapshotStore.revisionFlow.value
+        WidgetSnapshotStore.setManualSyncing(false)
+        assertFalse(WidgetSnapshotStore.manualSyncingFlow.value)
+        assertTrue(WidgetSnapshotStore.revisionFlow.value > during)
+    }
 }

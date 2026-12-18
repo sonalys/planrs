@@ -11,8 +11,13 @@ export function reportSessionEnded(): void {
 }
 
 export function isSessionEndedError(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    graphqlErrorStatus(error.code, error.message, error.status) === 401
-  )
+  if (!(error instanceof ApiError) || !error.acknowledged) return false
+  if (
+    error.code === 'SESSION_EXPIRED' ||
+    error.code === 'UNAUTHENTICATED'
+  ) {
+    return true
+  }
+  if (error.code === 'INVALID_CREDENTIALS') return false
+  return graphqlErrorStatus(error.code, error.message, error.status) === 401
 }

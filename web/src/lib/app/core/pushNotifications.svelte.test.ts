@@ -297,9 +297,24 @@ describe('pushNotifications', () => {
     }
 
     globalThis.fetch = vi.fn(async () =>
-      new Response(null, { status: 401 }),
+      new Response(
+        JSON.stringify({
+          planrs_error: true,
+          code: 'UNAUTHENTICATED',
+          error: 'Authentication required',
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      ),
     ) as unknown as typeof fetch
     expect(await fetchUserRecurringTasks()).toEqual({ status: 'unauthorized' })
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response('<!doctype html><html><body>Proxy Auth</body></html>', {
+        status: 401,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    ) as unknown as typeof fetch
+    expect(await fetchUserRecurringTasks()).toEqual({ status: 'unreachable' })
 
     globalThis.fetch = vi.fn(async () =>
       new Response(null, { status: 403 }),

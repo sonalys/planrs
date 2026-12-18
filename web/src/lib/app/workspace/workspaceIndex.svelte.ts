@@ -171,6 +171,7 @@ export class WorkspaceIndexMissingError extends Error {
 function isForbidden(error: unknown): boolean {
   return (
     error instanceof ApiError &&
+    error.acknowledged &&
     (error.status === 403 || error.message === 'Forbidden')
   )
 }

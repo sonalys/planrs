@@ -1,5 +1,7 @@
 import { queuedImageStatus, watchBlobQueue } from '@/lib/api/blobQueue'
 import { ApiError } from '@/lib/api/client'
+import { isNetworkError } from '@/lib/api/offline'
+import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
@@ -113,12 +115,18 @@ function kindForMode(mode: BlobPickerMode): BlobKindFilter {
 }
 
 function listFailureMessage(error: unknown): string {
+  if (isSessionEndedError(error)) {
+    return 'You are signed out. Sign in to view your uploads.'
+  }
   if (error instanceof ApiError) {
-    if (error.status === 401 || error.code === 'FORBIDDEN') {
+    if (error.acknowledged && error.code === 'FORBIDDEN') {
       return 'You are signed out. Sign in to view your uploads.'
     }
     if (error.status >= 500 || error.code === 'INTERNAL') {
       return `Could not load your uploads (server error ${error.status}).`
+    }
+    if (isNetworkError(error)) {
+      return 'Could not reach the server to load your uploads.'
     }
     return (
       error.message || `Could not load your uploads (error ${error.status}).`

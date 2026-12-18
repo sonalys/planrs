@@ -322,7 +322,7 @@ describe('queueing an image', () => {
   })
   it('drops the bytes when the server refuses the blob document', async () => {
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
-      new ApiError(403, 'Forbidden'),
+      new ApiError(403, 'Forbidden', 'FORBIDDEN', undefined, true),
     )
     const client = new WorkspaceClient({ isOnline: () => true })
     const failure = await client.queueBlobUpload(png('a.png'), PAGE).then(
@@ -493,7 +493,17 @@ describe('sending the queue', () => {
   it('keeps the record when the session ended', async () => {
     const blob = documentId('0190a000-0000-7000-8000-00000000b061')
     await queueUpload(blob)
-    answer({ [blob]: () => new Response('', { status: 401 }) })
+    answer({
+      [blob]: () =>
+        new Response(
+          JSON.stringify({
+            planrs_error: true,
+            code: 'SESSION_EXPIRED',
+            error: 'Session expired',
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+    })
     await drainBlobQueue({ owner: null })
     expect(sessionEnded).toHaveBeenCalledTimes(1)
     expect(await queuedBlobCount()).toBe(1)
@@ -559,7 +569,15 @@ describe('sending the queue', () => {
       owner: null,
     })
     answer({
-      [refused]: () => new Response('no', { status: 403 }),
+      [refused]: () =>
+        new Response(
+          JSON.stringify({
+            planrs_error: true,
+            code: 'FORBIDDEN',
+            error: 'Forbidden',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        ),
       [shared]: () => new Response('', { status: 409 }),
     })
     const events: string[] = []
@@ -959,7 +977,16 @@ describe('re-syncing cleaned-up blobs', () => {
       [otherUser]: () => {
         otherCalls += 1
         if (otherCalls === 1) return new Response('', { status: 404 })
-        if (otherCalls === 2) return new Response('forbidden', { status: 403 })
+        if (otherCalls === 2) {
+          return new Response(
+            JSON.stringify({
+              planrs_error: true,
+              code: 'FORBIDDEN',
+              error: 'Forbidden',
+            }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
         return gqlRefOk()
       },
     })
@@ -1158,7 +1185,14 @@ describe('re-syncing cleaned-up blobs', () => {
     answer({
       [blob]: () =>
         fetchMock.mock.calls.length === 2
-          ? new Response('forbidden', { status: 403 })
+          ? new Response(
+              JSON.stringify({
+                planrs_error: true,
+                code: 'FORBIDDEN',
+                error: 'Forbidden',
+              }),
+              { status: 403, headers: { 'Content-Type': 'application/json' } },
+            )
           : new Response('', { status: 404 }),
     })
     const onRejected = vi.fn()
@@ -1205,7 +1239,10 @@ describe('re-syncing cleaned-up blobs', () => {
           JSON.stringify({
             data: null,
             errors: [
-              { message: 'Unauthorized', extensions: { code: 'FORBIDDEN' } },
+              {
+                message: 'Unauthorized',
+                extensions: { code: 'FORBIDDEN', planrs_error: true },
+              },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },

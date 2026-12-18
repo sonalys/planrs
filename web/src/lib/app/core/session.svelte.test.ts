@@ -273,10 +273,17 @@ describe('an ended session', () => {
     queuePropertyPatch(id, { done: true })
     authState.session = ada
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ errors: [{ message: 'Unauthorized' }] }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+      new Response(
+        JSON.stringify({
+          planrs_error: true,
+          code: 'SESSION_EXPIRED',
+          error: 'Session expired',
+        }),
+        {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
     )
 
     await flushWorkspaceQueues()
@@ -292,10 +299,17 @@ describe('an ended session', () => {
     expect(await countUnsentChanges()).toBe(1)
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ errors: [{ message: 'Unauthorized' }] }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+      new Response(
+        JSON.stringify({
+          planrs_error: true,
+          code: 'SESSION_EXPIRED',
+          error: 'Session expired',
+        }),
+        {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
     )
 
     await flushWorkspaceQueues()

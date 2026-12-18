@@ -1,7 +1,13 @@
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import type { BlobQueueEvent, QueuedImageStatus } from '@/lib/models/page/image'
 import type { UploadedBlobRecord } from '@/lib/models/types'
-import { ApiError, blobName, NetworkError, uploadBlob } from './client'
+import {
+  ApiError,
+  blobName,
+  NetworkError,
+  UnexpectedResponseError,
+  uploadBlob,
+} from './client'
 import { graphqlErrorStatus } from './errors'
 import { graphqlRequest } from './graphql'
 import { snapshotBlobIds } from './documentBlobs'
@@ -377,13 +383,16 @@ async function readLocalBlobContent(
 function isOfflineError(error: unknown): boolean {
   return (
     error instanceof NetworkError ||
-    (!(error instanceof ApiError) && isNetworkError(error))
+    (!(error instanceof ApiError) &&
+      !(error instanceof UnexpectedResponseError) &&
+      isNetworkError(error))
   )
 }
 
 function isNotFoundError(error: unknown): boolean {
   return (
     error instanceof ApiError &&
+    !error.fromHtml &&
     (error.status === 404 || error.code === 'NOT_FOUND')
   )
 }
@@ -391,15 +400,13 @@ function isNotFoundError(error: unknown): boolean {
 function isForbiddenError(error: unknown): boolean {
   return (
     error instanceof ApiError &&
+    error.acknowledged &&
     graphqlErrorStatus(error.code, error.message, error.status) === 403
   )
 }
 
 function isServerError(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    (error.status >= 500 || error.code === 'INTERNAL')
-  )
+  return error instanceof ApiError && isNetworkError(error)
 }
 
 async function sendGraphqlBlobReference(
@@ -510,11 +517,14 @@ function outcomeOf(
     reportSessionEnded()
     return 'stop'
   }
+  if (isServerError(error)) {
+    options.onOffline?.()
+    return 'retry'
+  }
   if (error instanceof ApiError) {
     if (isNotFoundError(error)) {
       return waitsForCreation(record) ? 'later' : 'refused'
     }
-    if (isServerError(error)) return 'retry'
     return 'refused'
   }
   const failures = (unexpectedFailures.get(record.key) ?? 0) + 1
@@ -607,7 +617,10 @@ async function fallbackUploadToSurvivingReferrer(
           reportSessionEnded()
           return 'stop'
         }
-        if (isServerError(error)) return 'retry'
+        if (isServerError(error)) {
+          options.onOffline?.()
+          return 'retry'
+        }
         if (!isNotFoundError(error)) continue
       }
     }
@@ -647,7 +660,10 @@ async function fallbackUploadToSurvivingReferrer(
         reportSessionEnded()
         return 'stop'
       }
-      if (isServerError(error)) return 'retry'
+      if (isServerError(error)) {
+        options.onOffline?.()
+        return 'retry'
+      }
     }
   }
   return 'refused'

@@ -14,7 +14,9 @@ import {
   ApiError,
   graphqlErrorStatus,
   httpErrorMessage,
+  isHtmlErrorResponse,
   NetworkError,
+  parsePlanrsErrorBody,
   UnexpectedResponseError,
 } from './errors'
 import { graphqlRequest } from './graphql'
@@ -52,7 +54,14 @@ async function graphqlOp<T>(
     if (error instanceof ApiError) {
       const status = graphqlErrorStatus(error.code, error.message, error.status)
       if (status !== error.status) {
-        throw new ApiError(status, error.message, error.code, error.problems)
+        throw new ApiError(
+          status,
+          error.message,
+          error.code,
+          error.problems,
+          error.acknowledged,
+          error.fromHtml,
+        )
       }
     }
     throw error
@@ -168,7 +177,25 @@ type PriorityRequestInit = RequestInit & { priority?: FetchPriority }
 
 async function failure(response: Response): Promise<ApiError> {
   const text = await response.text().catch(() => '')
-  return new ApiError(response.status, httpErrorMessage(response, text))
+  const acknowledged = parsePlanrsErrorBody(text)
+  if (acknowledged) {
+    return new ApiError(
+      response.status,
+      acknowledged.message,
+      acknowledged.code,
+      undefined,
+      true,
+      false,
+    )
+  }
+  return new ApiError(
+    response.status,
+    httpErrorMessage(response, text),
+    undefined,
+    undefined,
+    false,
+    isHtmlErrorResponse(response, text),
+  )
 }
 
 async function send(
@@ -286,13 +313,21 @@ export async function requestLinkPreview(
 }
 
 export const api = {
-  async setupStatus(): Promise<{ required: boolean }> {
-    return jsonRequest<{ required: boolean }>('/api/setup')
+  async setupStatus(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ required: boolean }> {
+    return jsonRequest<{ required: boolean }>(
+      '/api/setup',
+      options.signal ? { signal: options.signal } : {},
+    )
   },
 
-  async authMethods(): Promise<AuthMethods> {
+  async authMethods(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AuthMethods> {
     const methods = await jsonRequest<Partial<AuthMethods> | null>(
       '/api/auth/methods',
+      options.signal ? { signal: options.signal } : {},
     )
     const oidc = methods?.oidc
     return {

@@ -57,7 +57,14 @@ async function repositoryGraphql<T>(
         )
       }
       const status = graphqlErrorStatus(error.code, error.message, error.status)
-      throw new ApiError(status, error.message, error.code, error.problems)
+      throw new ApiError(
+        status,
+        error.message,
+        error.code,
+        error.problems,
+        error.acknowledged,
+        error.fromHtml,
+      )
     }
     throw new NetworkError(error)
   }

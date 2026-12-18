@@ -4,7 +4,7 @@ use super::access::{
 };
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
-use super::error::{ApiOpError, ServiceError, client_message};
+use super::error::{ApiErrorCode, ApiOpError, ServiceError, api_error_response, client_message};
 use super::events::{NotificationEvent, publish_notification_event};
 use super::groups::{create_group_op, delete_group_op};
 use super::invitations::{
@@ -131,8 +131,9 @@ fn graphql_problems_error(
             juniper::Value::Object(entry)
         })
         .collect::<Vec<_>>();
-    let mut extensions = juniper::Object::with_capacity(2);
+    let mut extensions = juniper::Object::with_capacity(3);
     extensions.add_field("code", juniper::Value::scalar(code.as_str().to_string()));
+    extensions.add_field("planrs_error", juniper::Value::scalar(true));
     extensions.add_field("problems", juniper::Value::List(problem_values));
     juniper::FieldError::new(message, juniper::Value::Object(extensions))
 }
@@ -163,8 +164,9 @@ fn graphql_field_error(
     message: impl std::fmt::Display,
     code: GraphqlErrorCode,
 ) -> juniper::FieldError {
-    let mut extensions = juniper::Object::with_capacity(1);
+    let mut extensions = juniper::Object::with_capacity(2);
     extensions.add_field("code", juniper::Value::scalar(code.as_str().to_string()));
+    extensions.add_field("planrs_error", juniper::Value::scalar(true));
     juniper::FieldError::new(message, juniper::Value::Object(extensions))
 }
 
@@ -2455,7 +2457,11 @@ pub(super) async fn execute_graphql_http(
     payload: Result<Json<GraphqlRequest>, JsonRejection>,
 ) -> Response {
     if from_another_origin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+        return api_error_response(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            "Cross-origin request forbidden",
+        );
     }
     let request = match payload {
         Ok(request) => request,

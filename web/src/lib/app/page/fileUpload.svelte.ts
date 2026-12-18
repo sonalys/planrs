@@ -5,6 +5,7 @@ import {
   NetworkError,
   UnexpectedResponseError,
 } from '@/lib/api/client'
+import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
 import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
@@ -82,14 +83,16 @@ function uploadFailure(file: File, error: unknown): string {
   if (error instanceof UnexpectedResponseError) {
     return `${failed}: the server gave an answer the page cannot read.`
   }
+  if (isSessionEndedError(error)) return `${failed}: you are signed out.`
   if (!(error instanceof ApiError)) return `${failed}.`
   const { status } = error
   if (status === 413) return tooLarge(file)
-  if (status === 401) return `${failed}: you are signed out.`
-  if (status === 403) return `${failed}: you cannot add files to this page.`
+  if (error.acknowledged && status === 403) {
+    return `${failed}: you cannot add files to this page.`
+  }
   if (status === 404) return `${failed}: the page was not found.`
-  if (status >= 500) {
-    return `${failed}: the server could not store it (error ${status}).`
+  if (status >= 500 || status === 401 || status === 403) {
+    return `${failed}: no connection to the server.`
   }
   return `${failed}: the server refused it (error ${status}).`
 }

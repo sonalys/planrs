@@ -105,6 +105,9 @@ function tryAutoApplyBeforeWasm(
   },
 ): boolean {
   if (reloading) return true
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false
+  }
   if (!buildVersion) return false
   if (isWasmAlreadyLoaded(options?.isWasmLoaded)) return false
   const token = `${buildVersion}->${targetVersion}`
@@ -129,27 +132,11 @@ function activateMatchingWaitingWorker(worker: ServiceWorker | null): void {
   appUpdateState.available = false
 }
 
-function handleUnverifiedWaitingWorker(
-  buildVersion: string,
-  options?: {
-    reload?: () => void
-    skipWaitingFallbackMs?: number
-    isWasmLoaded?: () => boolean
-  },
-): boolean {
-  const waiting = activeRegistration?.waiting ?? waitingWorker
-  if (!waiting || waiting === dismissedWorker) return false
-  if (tryAutoApplyBeforeWasm(buildVersion, 'waiting', options)) {
-    return true
-  }
-  appUpdateState.available = true
-  return false
-}
-
 function noteWaitingWorker(worker: ServiceWorker | null): void {
   if (!worker || reloading) return
   waitingWorker = worker
   if (worker === dismissedWorker) return
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
   if (dismissedVersion !== null && detectedVersion === dismissedVersion) {
     void checkForAppUpdate(true)
     return
@@ -166,10 +153,7 @@ function noteWaitingWorker(worker: ServiceWorker | null): void {
     appUpdateState.available = true
     return
   }
-  if (
-    activeWatcher &&
-    (typeof navigator === 'undefined' || navigator.onLine !== false)
-  ) {
+  if (activeWatcher) {
     void checkForAppUpdate(true)
     return
   }
@@ -249,21 +233,13 @@ async function fetchAndProcessManifest(params: {
       cache: 'no-store',
     })
     if (!response.ok) {
-      const autoReloading = handleUnverifiedWaitingWorker(
-        params.buildVersion,
-        params,
-      )
-      return { updateDetected: false, autoReloading }
+      return { updateDetected: false, autoReloading: false }
     }
     const manifest = (await response.json()) as { version?: unknown }
     const version =
       typeof manifest?.version === 'string' ? manifest.version.trim() : ''
     if (!version) {
-      const autoReloading = handleUnverifiedWaitingWorker(
-        params.buildVersion,
-        params,
-      )
-      return { updateDetected: false, autoReloading }
+      return { updateDetected: false, autoReloading: false }
     }
     if (version === params.buildVersion) {
       clearAutoUpdateGuard()
@@ -294,11 +270,7 @@ async function fetchAndProcessManifest(params: {
     }
     return { updateDetected: true, autoReloading: false }
   } catch {
-    const autoReloading = handleUnverifiedWaitingWorker(
-      params.buildVersion,
-      params,
-    )
-    return { updateDetected: false, autoReloading }
+    return { updateDetected: false, autoReloading: false }
   }
 }
 
@@ -343,11 +315,7 @@ export function prepareAppUpdateBeforeWasm(
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return handleUnverifiedWaitingWorker(buildVersion, {
-        reload,
-        skipWaitingFallbackMs,
-        isWasmLoaded: options.isWasmLoaded,
-      })
+      return false
     }
 
     lastStartupCheckAt = Date.now()

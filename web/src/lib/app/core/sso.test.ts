@@ -310,14 +310,16 @@ describe('starting single sign-on', () => {
     expect(autoRedirectToSso()).toBe(false)
   })
   it('redirects when a session ends, but not when a public visit does', async () => {
+    const ended = () =>
+      new ApiError(401, 'Session expired', 'SESSION_EXPIRED', undefined, true)
     authState.publicMode = true
-    handleUnauthorized(new ApiError(401, 'Unauthorized'))
+    handleUnauthorized(ended())
     await Promise.resolve()
     expect(replace).not.toHaveBeenCalled()
 
     authState.session = { user_id: 'u1' as never, username: 'ada' }
     authState.ssoError = 'Single sign-on was cancelled.'
-    handleUnauthorized(new ApiError(401, 'Unauthorized'))
+    handleUnauthorized(ended())
     expect(authState.ssoError).toBe('')
     await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce())
   })

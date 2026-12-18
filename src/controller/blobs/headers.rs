@@ -66,13 +66,16 @@ pub(in crate::controller) fn internal_error() -> Response {
 }
 
 pub(in crate::controller) fn service_error(error: ServiceError) -> Response {
-    let status = match &error {
-        ServiceError::BadRequest(_) => StatusCode::BAD_REQUEST,
-        ServiceError::Forbidden => StatusCode::FORBIDDEN,
-        ServiceError::NotFound => StatusCode::NOT_FOUND,
-        ServiceError::Backend => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    plain(status, error.message())
+    match error {
+        ServiceError::Forbidden => crate::controller::error::api_error_response(
+            StatusCode::FORBIDDEN,
+            crate::controller::error::ApiErrorCode::Forbidden,
+            "Forbidden",
+        ),
+        ServiceError::BadRequest(message) => plain(StatusCode::BAD_REQUEST, message),
+        ServiceError::NotFound => plain(StatusCode::NOT_FOUND, "Not found"),
+        ServiceError::Backend => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+    }
 }
 pub(crate) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {

@@ -27,7 +27,7 @@ use super::access::{
     AccessPrincipal, document_access_contexts, document_with_access, document_writers_for_summary,
     document_writers_for_summary_with_users, effective_access,
 };
-use super::error::{HandlerError, client_message};
+use super::error::{ApiErrorCode, HandlerError, HttpApiError, client_message};
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
@@ -106,8 +106,12 @@ impl Drop for PushInFlightGuard {
     }
 }
 
-fn internal_error(error: impl Into<HandlerError>) -> (StatusCode, String) {
-    (StatusCode::INTERNAL_SERVER_ERROR, client_message(error))
+fn internal_error(error: impl Into<HandlerError>) -> HttpApiError {
+    HttpApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        ApiErrorCode::Internal,
+        client_message(error),
+    )
 }
 
 pub(crate) async fn ensure_vapid_key(
@@ -154,12 +158,9 @@ pub(super) struct PushConfigResponse {
 pub(super) async fn push_config(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
-) -> Result<Json<PushConfigResponse>, (StatusCode, String)> {
+) -> Result<Json<PushConfigResponse>, HttpApiError> {
     if user.is_none() {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     }
     if !state.web_push.enabled {
         return Ok(Json(PushConfigResponse {
@@ -192,29 +193,29 @@ pub(super) async fn subscribe_push(
     user: Option<Extension<AuthenticatedUser>>,
     headers: HeaderMap,
     Json(payload): Json<SubscribePushRequest>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
+) -> Result<impl IntoResponse, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
     if !state.web_push.enabled {
-        return Err((
+        return Err(HttpApiError::new(
             StatusCode::BAD_REQUEST,
-            "Web push notifications are disabled on this server".to_owned(),
+            ApiErrorCode::BadRequest,
+            "Web push notifications are disabled on this server",
         ));
     }
     let endpoint = validate_push_endpoint(&payload.endpoint).map_err(|_| {
-        (
+        HttpApiError::new(
             StatusCode::BAD_REQUEST,
-            "Invalid push endpoint URL".to_owned(),
+            ApiErrorCode::BadRequest,
+            "Invalid push endpoint URL",
         )
     })?;
     decode_subscription_keys(&payload.p256dh, &payload.auth).map_err(|_| {
-        (
+        HttpApiError::new(
             StatusCode::BAD_REQUEST,
-            "Invalid push subscription keys".to_owned(),
+            ApiErrorCode::BadRequest,
+            "Invalid push subscription keys",
         )
     })?;
     let user_agent = headers
@@ -257,16 +258,17 @@ pub(super) async fn unsubscribe_push(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(payload): Json<UnsubscribePushRequest>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
+) -> Result<impl IntoResponse, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
     let endpoint = payload.endpoint.trim();
     if endpoint.is_empty() || endpoint.len() > 2048 {
-        return Err((StatusCode::BAD_REQUEST, "Invalid push endpoint".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "Invalid push endpoint",
+        ));
     }
     state
         .dependencies
@@ -296,17 +298,15 @@ pub(super) async fn send_test_push(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(payload): Json<TestPushRequest>,
-) -> Result<Json<TestPushResponse>, (StatusCode, String)> {
+) -> Result<Json<TestPushResponse>, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
     if !state.web_push.enabled {
-        return Err((
+        return Err(HttpApiError::new(
             StatusCode::BAD_REQUEST,
-            "Web push notifications are disabled on this server".to_owned(),
+            ApiErrorCode::BadRequest,
+            "Web push notifications are disabled on this server",
         ));
     }
     let users = state.dependencies.user_repository.as_ref();
@@ -327,9 +327,10 @@ pub(super) async fn send_test_push(
         subs
     };
     if targets.is_empty() {
-        return Err((
+        return Err(HttpApiError::new(
             StatusCode::NOT_FOUND,
-            "This device is not registered for push notifications yet.".to_owned(),
+            ApiErrorCode::NotFound,
+            "This device is not registered for push notifications yet.",
         ));
     }
     let key = ensure_vapid_key(users, state.web_push.as_ref())
@@ -439,12 +440,9 @@ pub(super) async fn mark_push_notification_read(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(payload): Json<MarkPushReadRequest>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
+) -> Result<impl IntoResponse, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
     let mut updated = if let Some(raw_id) = payload.id.as_deref().map(str::trim)
         && let Ok(uuid) = Uuid::parse_str(raw_id)
@@ -762,12 +760,9 @@ pub(super) async fn list_user_recurring_tasks(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Query(query): Query<RecurringTasksQuery>,
-) -> Result<Json<UserRecurringTasksResponse>, (StatusCode, String)> {
+) -> Result<Json<UserRecurringTasksResponse>, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
@@ -1061,12 +1056,9 @@ pub(super) async fn verify_due_recurring(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(payload): Json<VerifyDueRequest>,
-) -> Result<Json<VerifyDueResponse>, (StatusCode, String)> {
+) -> Result<Json<VerifyDueResponse>, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
@@ -1267,31 +1259,45 @@ pub(super) async fn complete_recurring_task(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(payload): Json<CompleteRecurringRequest>,
-) -> Result<Json<CompleteRecurringResponse>, (StatusCode, String)> {
+) -> Result<Json<CompleteRecurringResponse>, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
-    let doc_id = DocumentId::parse(payload.document_id.trim())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid document_id".to_owned()))?;
+    let doc_id = DocumentId::parse(payload.document_id.trim()).map_err(|_| {
+        HttpApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "Invalid document_id",
+        )
+    })?;
     let task_id = payload.task_id.trim().to_owned();
     if task_id.is_empty() || task_id.len() > 128 {
-        return Err((StatusCode::BAD_REQUEST, "Invalid task_id".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "Invalid task_id",
+        ));
     }
     let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
     let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
         .await
         .map_err(internal_error)?
     else {
-        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Document not found",
+        ));
     };
     if !access.can_read() || summary.deleted_at.is_some() {
-        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Document not found",
+        ));
     }
     if !access.can_write() {
-        return Err((StatusCode::FORBIDDEN, "Write access required".to_owned()));
+        return Err(HttpApiError::forbidden("Write access required"));
     }
     let Some(loaded) = state
         .dependencies
@@ -1300,7 +1306,11 @@ pub(super) async fn complete_recurring_task(
         .await
         .map_err(internal_error)?
     else {
-        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Document not found",
+        ));
     };
 
     let now_ms = Utc::now().timestamp_millis();
@@ -1325,7 +1335,11 @@ pub(super) async fn complete_recurring_task(
     let Some((current_rotation_mode, current_eval)) =
         find_and_evaluate_task(&snapshot, &task_id, now_ms, &writer_ids)
     else {
-        return Err((StatusCode::NOT_FOUND, "Recurring task not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Recurring task not found",
+        ));
     };
     let user_id_str = user.user_id.to_string();
 
@@ -1525,31 +1539,45 @@ pub(super) async fn undo_recurring_task(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(payload): Json<UndoRecurringRequest>,
-) -> Result<Json<UndoRecurringResponse>, (StatusCode, String)> {
+) -> Result<Json<UndoRecurringResponse>, HttpApiError> {
     let Some(Extension(user)) = user else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Authentication required".to_owned(),
-        ));
+        return Err(HttpApiError::unauthenticated());
     };
-    let doc_id = DocumentId::parse(payload.document_id.trim())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid document_id".to_owned()))?;
+    let doc_id = DocumentId::parse(payload.document_id.trim()).map_err(|_| {
+        HttpApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "Invalid document_id",
+        )
+    })?;
     let task_id = payload.task_id.trim().to_owned();
     if task_id.is_empty() || task_id.len() > 128 {
-        return Err((StatusCode::BAD_REQUEST, "Invalid task_id".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "Invalid task_id",
+        ));
     }
     let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
     let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
         .await
         .map_err(internal_error)?
     else {
-        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Document not found",
+        ));
     };
     if !access.can_read() || summary.deleted_at.is_some() {
-        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Document not found",
+        ));
     }
     if !access.can_write() {
-        return Err((StatusCode::FORBIDDEN, "Write access required".to_owned()));
+        return Err(HttpApiError::forbidden("Write access required"));
     }
     let Some(loaded) = state
         .dependencies
@@ -1558,7 +1586,11 @@ pub(super) async fn undo_recurring_task(
         .await
         .map_err(internal_error)?
     else {
-        return Err((StatusCode::NOT_FOUND, "Document not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Document not found",
+        ));
     };
 
     let now_ms = Utc::now().timestamp_millis();
@@ -1584,7 +1616,11 @@ pub(super) async fn undo_recurring_task(
     let Some((current_rotation_mode, current_eval)) =
         find_and_evaluate_task(&snapshot, &task_id, now_ms, &writer_ids)
     else {
-        return Err((StatusCode::NOT_FOUND, "Recurring task not found".to_owned()));
+        return Err(HttpApiError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Recurring task not found",
+        ));
     };
 
     let raw_completions = snapshot.inside.get(&task_id).map_or(&[][..], Vec::as_slice);

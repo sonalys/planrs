@@ -119,7 +119,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         Some(user_id)
     );
 
-    let Err((status, _)) = login(
+    let Err(error) = login(
         State(state.clone()),
         Json(LoginRequest {
             username: "alice".to_string(),
@@ -130,7 +130,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
     else {
         panic!("invalid password should fail");
     };
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error.status(), StatusCode::UNAUTHORIZED);
 }
 #[tokio::test]
 async fn first_visitor_creates_the_admin_account_without_documents() {
@@ -1161,5 +1161,116 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
             .await
             .unwrap()
             .is_some_and(|user| user.id == replacement.id)
+    );
+}
+#[tokio::test]
+async fn auth_and_permission_errors_include_acknowledged_planrs_error_body() {
+    let state = test_state();
+    let user = test_user("alice".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    let app = app_with_state(state);
+    let read_json = async |response: axum::response::Response| -> Value {
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+
+    let expired = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(COOKIE, "session=expired-token")
+            .body(axum::body::Body::from(
+                json!({ "query": "{ me { id } }" }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+    let expired_body = read_json(expired).await;
+    assert_eq!(expired_body["planrs_error"], json!(true));
+    assert_eq!(expired_body["code"], json!("SESSION_EXPIRED"));
+
+    let unauth_push = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth_push.status(), StatusCode::UNAUTHORIZED);
+    let unauth_push_body = read_json(unauth_push).await;
+    assert_eq!(unauth_push_body["planrs_error"], json!(true));
+    assert_eq!(unauth_push_body["code"], json!("UNAUTHENTICATED"));
+
+    let bad_login = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/login")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(
+                json!({ "username": "alice", "password": "wrong" }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_login.status(), StatusCode::UNAUTHORIZED);
+    let bad_login_body = read_json(bad_login).await;
+    assert_eq!(bad_login_body["planrs_error"], json!(true));
+    assert_eq!(bad_login_body["code"], json!("INVALID_CREDENTIALS"));
+
+    let cross_origin = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("sec-fetch-site", "cross-site")
+            .body(axum::body::Body::from(
+                json!({ "query": "{ me { id } }" }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+    let cross_origin_body = read_json(cross_origin).await;
+    assert_eq!(cross_origin_body["planrs_error"], json!(true));
+    assert_eq!(cross_origin_body["code"], json!("FORBIDDEN"));
+
+    let gql_forbidden = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(
+                json!({ "query": "{ users { id } }" }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gql_forbidden.status(), StatusCode::OK);
+    let gql_body = read_json(gql_forbidden).await;
+    assert_eq!(
+        gql_body["errors"][0]["extensions"]["planrs_error"],
+        json!(true)
+    );
+    assert_eq!(
+        gql_body["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
     );
 }

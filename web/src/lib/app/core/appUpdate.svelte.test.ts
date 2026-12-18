@@ -380,4 +380,34 @@ describe('appUpdate detector', () => {
       { type: 'ENSURE_CACHED' },
     ])
   })
+  it('never auto-reloads while offline or when manifest check fails with a server error', async () => {
+    const swContainer = installSwContainer({})
+    const waiting = new MockEventTarget()
+    const registration = mockRegistration({ waiting })
+    swContainer.getRegistration.mockResolvedValue(registration)
+    const reload = vi.fn()
+
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    const offlineUpdating = await prepareAppUpdateBeforeWasm({
+      buildVersion: 'build-1',
+      fetchFn: vi.fn(),
+      reload,
+      isWasmLoaded: () => false,
+    })
+    expect(offlineUpdating).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+    expect(waiting.posted).toEqual([])
+
+    resetAppUpdateStateForTests()
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+    const serverErrorUpdating = await prepareAppUpdateBeforeWasm({
+      buildVersion: 'build-1',
+      fetchFn: vi.fn(async () => manifestResponse('', false)),
+      reload,
+      isWasmLoaded: () => false,
+    })
+    expect(serverErrorUpdating).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+    expect(waiting.posted).toEqual([])
+  })
 })

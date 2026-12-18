@@ -6,6 +6,7 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import app.planrs.android.ServerOriginStore
 import app.planrs.android.push.NotificationHelper
+import app.planrs.android.push.PlanrsApiError
 import app.planrs.android.push.PlanrsPushStore
 import app.planrs.android.push.RecurringCheckWorker
 import kotlinx.coroutines.Dispatchers
@@ -142,14 +143,14 @@ class WidgetCompleteTaskAction : ActionCallback {
         }
 
         val (statusCode, rawBody) = outcome
-        if (statusCode == 401) {
+        if (PlanrsApiError.isAcknowledgedUnauthenticated(statusCode, rawBody)) {
             PlanrsPushStore.saveRecurringSchedule(context, null)
             WidgetSnapshotStore.clear(context)
             RecurringCheckWorker.cancelAll(context)
             WidgetSnapshotStore.refreshAllWidgets(context)
             return
         }
-        if (statusCode == 400 || statusCode == 403 || statusCode == 404) {
+        if (PlanrsApiError.isAcknowledgedClientRejection(statusCode, rawBody)) {
             val msg = when (statusCode) {
                 403 -> "Read-only task"
                 404 -> "Task no longer exists"

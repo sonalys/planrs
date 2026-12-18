@@ -116,6 +116,7 @@ class DueTasksWidget : GlanceAppWidget() {
         provideContent {
             val stateRevision = currentState(WidgetSnapshotStore.KEY_WIDGET_REVISION) ?: 0L
             val liveRevision by WidgetSnapshotStore.revisionFlow.collectAsState()
+            val manualSyncing by WidgetSnapshotStore.manualSyncingFlow.collectAsState()
             val renderVersion = maxOf(stateRevision, liveRevision)
             val nowMs = System.currentTimeMillis()
             val pendingOps = WidgetSnapshotStore.readPendingOps(context)
@@ -133,6 +134,7 @@ class DueTasksWidget : GlanceAppWidget() {
                     snapshot = snapshot,
                     hasSession = hasSession,
                     pendingOpsCount = pendingOps.size,
+                    manualSyncing = manualSyncing,
                     renderVersion = renderVersion,
                     nowMs = nowMs,
                     theme = theme
@@ -148,16 +150,19 @@ private fun DueTasksWidgetContent(
     snapshot: WidgetSnapshot?,
     hasSession: Boolean,
     pendingOpsCount: Int,
+    manualSyncing: Boolean,
     renderVersion: Long,
     nowMs: Long,
     theme: ResolvedWidgetTheme
 ) {
     val openHome = openRouteIntent(context, "/#/")
     val sortedTasks = snapshot?.let { WidgetSnapshotStore.sortTasksForWidget(it.dueTasks, nowMs) }.orEmpty()
-    val isSyncing = snapshot != null &&
-        snapshot.isSyncing &&
-        snapshot.syncingAtMs > 0L &&
-        nowMs - snapshot.syncingAtMs < WidgetSnapshotStore.STALE_SYNCING_MS
+    val isSyncing = manualSyncing || (
+        snapshot != null &&
+            snapshot.isSyncing &&
+            snapshot.syncingAtMs > 0L &&
+            nowMs - snapshot.syncingAtMs < WidgetSnapshotStore.STALE_SYNCING_MS
+        )
 
     val surfaceBg = if (theme.useMaterialSurface) GlanceTheme.colors.surface else theme.surface.toColorProvider()
     val primaryText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurface else theme.text.toColorProvider()
@@ -247,7 +252,7 @@ private fun DueTasksWidgetContent(
             ) {
                 if (isSyncing) {
                     CircularProgressIndicator(
-                        modifier = GlanceModifier.size(18.dp),
+                        modifier = GlanceModifier.size(20.dp),
                         color = accentColor
                     )
                 } else {

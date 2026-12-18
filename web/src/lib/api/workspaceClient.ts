@@ -57,7 +57,6 @@ import {
 import {
   ApiError,
   blobName,
-  NetworkError,
   uploadBlob as uploadBlobRest,
 } from './client'
 import {
@@ -581,7 +580,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           reportSessionEnded()
           return false
         }
-        if (isServerFailure(error)) return false
         const stillCurrent =
           this.appearanceEpoch === epoch &&
           readAppearancePatch()?.revision === queued.revision
@@ -658,6 +656,16 @@ export class WorkspaceClient implements WorkspaceSocket {
             await this.remote.createDocument(first.properties, first.id)
           }
         } catch (error) {
+          if (isServerFailure(error)) {
+            this.documentFlushStopped = true
+            this.options.onOffline?.()
+            this.creationFailures += 1
+            if (this.creationFailures === CREATION_FAILURES_TO_REPORT) {
+              this.options.onCreationsStuck?.(error)
+            }
+            this.scheduleCreationRetry()
+            return applied
+          }
           if (isNetworkError(error)) {
             this.documentFlushStopped = true
             this.options.onOffline?.()
@@ -666,15 +674,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           if (isSessionEndedError(error)) {
             this.documentFlushStopped = true
             reportSessionEnded()
-            return applied
-          }
-          if (isServerFailure(error)) {
-            this.documentFlushStopped = true
-            this.creationFailures += 1
-            if (this.creationFailures === CREATION_FAILURES_TO_REPORT) {
-              this.options.onCreationsStuck?.(error)
-            }
-            this.scheduleCreationRetry()
             return applied
           }
           this.creationFailures = 0
@@ -727,6 +726,12 @@ export class WorkspaceClient implements WorkspaceSocket {
           this.options.onDocumentUpdated?.(updated)
           applied = true
         } catch (error) {
+          if (isServerFailure(error)) {
+            this.documentFlushStopped = true
+            this.options.onOffline?.()
+            this.scheduleCreationRetry()
+            return applied
+          }
           if (isNetworkError(error)) {
             this.documentFlushStopped = true
             this.options.onOffline?.()
@@ -735,11 +740,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           if (isSessionEndedError(error)) {
             this.documentFlushStopped = true
             reportSessionEnded()
-            return applied
-          }
-          if (isServerFailure(error)) {
-            this.documentFlushStopped = true
-            this.scheduleCreationRetry()
             return applied
           }
           removePropertyPatch(patch)
@@ -1367,7 +1367,8 @@ export class WorkspaceClient implements WorkspaceSocket {
           queued: false,
         }
       } catch (error) {
-        if (!(error instanceof NetworkError)) throw error
+        if (!isNetworkError(error)) throw error
+        this.options.onOffline?.()
       }
     }
     const id = await this.queueBlobUpload(file, page)
@@ -1424,7 +1425,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           reportSessionEnded()
           return false
         }
-        if (isServerFailure(error)) return false
         const stillCurrent =
           this.favoritesEpoch === epoch &&
           readQueuedFavorites()?.revision === queued.revision
@@ -1553,7 +1553,6 @@ export class WorkspaceClient implements WorkspaceSocket {
             reportSessionEnded()
             break
           }
-          if (isServerFailure(error)) break
           removeQueuedViewPreference(scopeKey, entry.revision)
         }
       }
@@ -1694,7 +1693,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           reportSessionEnded()
           return false
         }
-        if (isServerFailure(error)) return false
         removeQueuedNotificationCursor(queued.revision)
         return false
       }
@@ -1741,10 +1739,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           }
           if (isSessionEndedError(error)) {
             reportSessionEnded()
-            stoppedEarly = true
-            break
-          }
-          if (isServerFailure(error)) {
             stoppedEarly = true
             break
           }
@@ -1880,9 +1874,6 @@ export class WorkspaceClient implements WorkspaceSocket {
       }
       if (isNetworkError(error)) {
         this.options.onOffline?.()
-        return this.local.markMyNotificationRead(trimmed)
-      }
-      if (isServerFailure(error)) {
         return this.local.markMyNotificationRead(trimmed)
       }
       throw error

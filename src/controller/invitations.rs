@@ -1,4 +1,4 @@
-use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
+use super::error::{ApiErrorCode, ApiOpError, INTERNAL_ERROR_MESSAGE, api_error_response};
 use super::groups::require_admin;
 use super::router::AppState;
 use super::session::{AuthenticatedUser, issue_session_cookie};
@@ -269,7 +269,11 @@ pub(super) async fn accept_invitation(
     Json(payload): Json<AcceptInvitationRequest>,
 ) -> Response {
     if super::oidc::password_login_disabled(&state) {
-        return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
+        return api_error_response(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            super::oidc::PASSWORD_LOGIN_DISABLED,
+        );
     }
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
