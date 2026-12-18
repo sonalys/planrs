@@ -251,19 +251,40 @@ function dispatchPaste(view: EditorView, tr: Transaction): boolean {
 }
 
 function markInputRule(regexp: RegExp, markType: MarkType): InputRule {
-  return new InputRule(regexp, (state, match, start, end) => {
-    const captured = match[1]
-    if (!captured) return null
-    const tr = state.tr
-    const textStart = start + match[0].indexOf(captured)
-    const textEnd = textStart + captured.length
-    if (textEnd < end) tr.delete(textEnd, end)
-    if (textStart > start) tr.delete(start, textStart)
-    const markEnd = start + captured.length
-    tr.addMark(start, markEnd, markType.create())
-    tr.removeStoredMark(markType)
-    return tr
-  })
+  return new InputRule(
+    regexp,
+    (state, match, start, end, text) => {
+      const open = match[1]
+      const inner = match[2]
+      const close = match[3]
+      if (!open || !inner || !close) return null
+      const from = start + match[0].length - text.length
+      const openStart =
+        start + match[0].length - open.length - inner.length - close.length
+      if (
+        openStart < 0 ||
+        !state.doc.resolve(openStart).parent.type.allowsMarkType(markType)
+      ) {
+        return null
+      }
+      const textStart = openStart + open.length
+      const textEnd = textStart + inner.length
+      const tr = state.tr
+      if (from >= textEnd) {
+        if (textEnd < end) tr.delete(textEnd, end)
+        tr.delete(openStart, textStart)
+      } else if (from >= textStart) {
+        tr.insertText(inner.slice(from - textStart), from, end)
+        tr.delete(openStart, textStart)
+      } else {
+        tr.insertText(inner, openStart, end)
+      }
+      tr.addMark(openStart, openStart + inner.length, markType.create())
+      tr.removeStoredMark(markType)
+      return tr
+    },
+    { inCodeMark: false },
+  )
 }
 
 export function createFormatInputRulesPlugin(schema: Schema): Plugin {
@@ -333,21 +354,21 @@ export function createFormatInputRulesPlugin(schema: Schema): Plugin {
   }
   const boldType = schema.marks[BOLD_MARK]
   if (boldType) {
-    rules.push(markInputRule(/(?:^|\s)\*\*([^*]+)\*\*$/, boldType))
-    rules.push(markInputRule(/(?:^|\s)__([^_]+)__$/, boldType))
+    rules.push(markInputRule(/(?<=^|[\s\ufffc])(\*\*)([^*]+)(\*\*)$/, boldType))
+    rules.push(markInputRule(/(?<=^|[\s\ufffc])(__)([^_]+)(__)$/, boldType))
   }
   const italicType = schema.marks[ITALIC_MARK]
   if (italicType) {
-    rules.push(markInputRule(/(?:^|\s)\*([^*]+)\*$/, italicType))
-    rules.push(markInputRule(/(?:^|\s)_([^_]+)_$/, italicType))
+    rules.push(markInputRule(/(?<=^|[\s\ufffc])(\*)([^*]+)(\*)$/, italicType))
+    rules.push(markInputRule(/(?<=^|[\s\ufffc])(_)([^_]+)(_)$/, italicType))
   }
   const strikeType = schema.marks[STRIKE_MARK]
   if (strikeType) {
-    rules.push(markInputRule(/(?:^|\s)~~([^~]+)~~$/, strikeType))
+    rules.push(markInputRule(/(?<=^|[\s\ufffc])(~~)([^~]+)(~~)$/, strikeType))
   }
   const codeType = schema.marks[CODE_MARK]
   if (codeType) {
-    rules.push(markInputRule(/(?:^|[^`])`([^`]+)`$/, codeType))
+    rules.push(markInputRule(/(?<=^|[^`])(`)([^`]+)(`)$/, codeType))
   }
   return inputRules({ rules })
 }

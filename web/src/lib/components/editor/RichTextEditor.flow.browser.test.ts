@@ -1123,4 +1123,86 @@ describe('first-focus heading caret placement', () => {
       ).toBe(3)
     })
   })
+
+  it('keeps inline code typed after Shift+Enter on the new line instead of pulling it back', async () => {
+    const textId = '0190a000-0000-7000-8000-000000000812'
+    const { container } = renderFlow(false, undefined, undefined, undefined, [
+      { id: textId, type: 'text', value: '<p></p>' },
+    ])
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const para = editor.querySelector<HTMLElement>(
+      `[data-section-id="${textId}"] p`,
+    )
+    if (!para) throw new Error('paragraph missing')
+    await userEvent.click(para)
+    await userEvent.keyboard('aa')
+    const lineOneTop = editor.editor.view.coordsAtPos(
+      editor.editor.view.state.selection.head,
+    ).top
+
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
+    await userEvent.keyboard('`b`')
+    await waitFor(() => {
+      expect(para.innerHTML).toBe('aa<br><code>b</code>')
+    })
+    const lineTwoTop = editor.editor.view.coordsAtPos(
+      editor.editor.view.state.selection.head,
+    ).top
+    expect(lineTwoTop).toBeGreaterThan(lineOneTop + 10)
+  })
+
+  it('never pops slash, mention, or reference pickers inside a code block', async () => {
+    const textId = '0190a000-0000-7000-8000-000000000813'
+    const onSectionCommand = vi.fn()
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [{ id: textId, type: 'text', value: '<p></p>' }],
+      referenceOptions: [{ id: referenceId, title: 'Reference Label' }],
+      users: [
+        {
+          id: '0190a000-0000-7000-8000-000000000075' as never,
+          username: 'alice',
+        },
+      ],
+      onSectionCommand,
+      onchange: () => {},
+    })
+    const para = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-section-id="${textId}"] p`,
+      )
+      if (!element) throw new Error('paragraph missing')
+      return element
+    })
+    await userEvent.click(para)
+    await userEvent.keyboard('``` ')
+    const code = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-section-id="${textId}"] pre code`,
+      )
+      if (!element) throw new Error('code block missing')
+      return element
+    })
+    await userEvent.keyboard('/table @alice #Ref')
+    await waitFor(() => {
+      expect(code.textContent).toBe('/table @alice #Ref')
+    })
+    expect(document.body.querySelector('.slash-picker')).toBeNull()
+    expect(document.body.querySelector('.mention-picker')).toBeNull()
+    expect(document.body.querySelector('.reference-picker')).toBeNull()
+
+    await userEvent.keyboard('{Enter}/next{Enter}@bob{Enter}#Doc')
+    await waitFor(() => {
+      expect(code.textContent).toContain('#Doc')
+    })
+    expect(document.body.querySelector('.slash-picker')).toBeNull()
+    expect(document.body.querySelector('.mention-picker')).toBeNull()
+    expect(document.body.querySelector('.reference-picker')).toBeNull()
+  })
 })

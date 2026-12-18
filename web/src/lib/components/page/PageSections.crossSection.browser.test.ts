@@ -1188,5 +1188,12 @@ describe('PageSections Delete vs ArrowRight+Backspace parity across text boundar
     })
     const afterTypeCoords = view.coordsAtPos(view.state.selection.head)
     expect(afterTypeCoords.top).toBeGreaterThan(beforeCoords.top + 10)
+
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}`b`')
+    await waitFor(() => {
+      expect(para.innerHTML).toBe('something<br>a<br><code>b</code>')
+    })
+    const afterCodeCoords = view.coordsAtPos(view.state.selection.head)
+    expect(afterCodeCoords.top).toBeGreaterThan(afterTypeCoords.top + 10)
   })
 })
