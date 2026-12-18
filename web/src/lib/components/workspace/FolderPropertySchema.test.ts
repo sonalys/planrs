@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import { resolveFolderPropertySchema } from '@/lib/models/workspace/propertySchemas'
@@ -37,18 +37,27 @@ describe('FolderPropertySchema', () => {
       screen.getByRole('button', { name: /Property schema/i }),
     )
 
-    expect(screen.getByText('Status')).toBeVisible()
-    expect(screen.getByText('Enum<String>')).toBeVisible()
-    expect(screen.getByText('todo')).toBeVisible()
-    expect(screen.getByText('doing')).toBeVisible()
-    expect(screen.getByText('done')).toBeVisible()
-    expect(screen.getByText('Inherited from Workspace')).toBeVisible()
+    const statusRow = screen.getByText('Status').closest('tr')
+    expect(statusRow).not.toBeNull()
+    expect(within(statusRow!).getByText('Enum<String>')).toBeVisible()
+    expect(within(statusRow!).getByText('todo')).toBeVisible()
+    expect(within(statusRow!).getByText('doing')).toBeVisible()
+    expect(within(statusRow!).getByText('done')).toBeVisible()
+    expect(
+      within(statusRow!).getByText('Inherited from Workspace'),
+    ).toBeVisible()
     expect(
       screen.queryByRole('button', { name: 'Remove property Status' }),
     ).toBeNull()
     expect(
-      screen.getByText(/Workspace structural properties \(6 locked\)/i),
+      screen.getByText(/Workspace structural properties \(7 locked\)/i),
     ).toBeVisible()
+    const widthRow = screen.getByText('width').closest('tr')
+    expect(widthRow).not.toBeNull()
+    expect(within(widthRow!).getByText('Enum<String>')).toBeInTheDocument()
+    expect(within(widthRow!).getByText('thin')).toBeInTheDocument()
+    expect(within(widthRow!).getByText('wide')).toBeInTheDocument()
+    expect(within(widthRow!).getByText('full')).toBeInTheDocument()
 
     const nameInput = screen.getByLabelText('Property name')
     const addButton = screen.getByRole('button', { name: 'Add property' })

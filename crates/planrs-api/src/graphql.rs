@@ -14,6 +14,7 @@ pub struct Document {
     pub content_type: Option<String>,
     pub folder: Option<String>,
     pub parent: Option<String>,
+    pub width: Option<String>,
 }
 
 impl Document {
@@ -42,6 +43,7 @@ impl Document {
             content_type: read("content_type"),
             folder: read("folder"),
             parent: read("parent"),
+            width: read("width"),
             properties,
         }
     }
@@ -219,7 +221,8 @@ mod tests {
 
     #[test]
     fn from_parts_extracts_projected_string_properties() {
-        let properties = r#"{"title":"Doc","content_type":"page","folder":"root","parent":"p1"}"#;
+        let properties =
+            r#"{"title":"Doc","content_type":"page","folder":"root","parent":"p1","width":"wide"}"#;
         let doc = Document::from_parts(
             "doc-1".to_string(),
             "2026-12-08T00:00:00Z".to_string(),
@@ -232,6 +235,7 @@ mod tests {
         assert_eq!(doc.content_type.as_deref(), Some("page"));
         assert_eq!(doc.folder.as_deref(), Some("root"));
         assert_eq!(doc.parent.as_deref(), Some("p1"));
+        assert_eq!(doc.width.as_deref(), Some("wide"));
         assert_eq!(doc.properties, properties);
     }
 
@@ -249,6 +253,7 @@ mod tests {
         assert_eq!(doc.content_type, None);
         assert_eq!(doc.folder, None);
         assert_eq!(doc.parent, None);
+        assert_eq!(doc.width, None);
         assert_eq!(doc.deleted_by.as_deref(), Some("user-1"));
     }
 }

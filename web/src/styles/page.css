@@ -1,7 +1,19 @@
 .page {
-  width: min(760px, 100%);
-  margin: 0 auto;
+  --page-width-thin: 760px;
+  --page-width-wide: 1140px;
+  --page-opaque-max-width: 664px;
+  --page-max-width: var(--page-width-thin);
+  inline-size: min(var(--page-max-width), 100%);
+  margin-inline: auto;
   padding: 58px 48px calc(140px + env(safe-area-inset-bottom, 0px));
+}
+
+.page[data-width="wide"] {
+  --page-max-width: var(--page-width-wide);
+}
+
+.page[data-width="full"] {
+  --page-max-width: 100%;
 }
 
 .page-selection-bridge {
@@ -41,8 +53,23 @@
 }
 
 .page-shell > .page {
-  width: min(760px, 100%);
-  margin: 0 auto;
+  inline-size: min(var(--page-max-width), 100%);
+  margin-inline: auto;
+}
+
+.page
+  :is(
+    .canvas-block,
+    .map-section,
+    .embed-section-block,
+    .poll-section,
+    .file-section-block,
+    .math-section,
+    .comments-section,
+    .view-block.canvas-view-block
+  ).page-block {
+  max-inline-size: var(--page-opaque-max-width);
+  margin-inline: auto;
 }
 
 .page-title-row {
@@ -151,9 +178,13 @@
   align-self: stretch;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 24px;
+  margin-top: 12px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
+}
+
+.page-actions:first-child {
+  margin-top: 0;
 }
 
 .page-actions .icon-button.automations-toggle {

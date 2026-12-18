@@ -15,7 +15,6 @@ import type {
   UserDirectoryEntry,
 } from '@/lib/models/types'
 import { memberDisplayName } from '@/lib/models/workspace/users'
-import { formatTime } from '@/lib/utils/format'
 import { accessState, rebuildAccessControl } from './access.svelte'
 import { authState, handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -68,9 +67,6 @@ class DocumentsState {
         ? (this.documentDeletedAt[routingState.selectedId] ?? null)
         : (this.selectedDocument?.deleted_at ?? null)
       : null,
-  )
-  pageEditedLabel = $derived(
-    this.selectedDocument ? formatTime(this.selectedDocument.updated_at) : '',
   )
 }
 

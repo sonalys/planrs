@@ -19,8 +19,9 @@ import {
   WasmCrdtDocument,
   WasmYrsDoc,
 } from '@/lib/api/wasm'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import { type DocumentId, newDocumentId, userId } from '@/lib/models/ids'
 import type { LinkPreview } from '@/lib/models/page/link'
+import { formatTime } from '@/lib/utils/format'
 
 const server = vi.hoisted(() => ({ requestLinkPreview: vi.fn() }))
 const elsewhere = vi.hoisted(() => ({
@@ -51,17 +52,30 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
 
 const {
   addPageProperty,
+  changePropertyType,
   confirmRemovePageProperty,
   pagePropertiesState,
+  PROJECTED_CREATED_AT_KEY,
+  PROJECTED_CREATED_BY_KEY,
+  PROJECTED_OFFLINE_POLICY_KEY,
+  PROJECTED_UPDATED_AT_KEY,
+  PROJECTED_UPDATED_BY_KEY,
   propertyPathLabel,
   renamePageProperty,
   savePageProperties,
   savePropertyValue,
+  setPageWidth,
   startPropertyEdit,
 } = await import('./pageProperties.svelte')
+const { authState } = await import('@/lib/app/core/auth.svelte')
+const { workspace } = await import('@/lib/app/core/connection.svelte')
 const { dialogsState } = await import('@/lib/app/core/dialogs.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { noticesState } = await import('@/lib/app/core/notices.svelte')
+const { offlinePolicyFor, offlineState } = await import(
+  '@/lib/app/core/offline.svelte'
+)
+const { membersState } = await import('@/lib/app/workspace/members.svelte')
 const { pageDocumentState, refreshSnapshot, watchOpenPageRow } = await import(
   './pageDocument.svelte'
 )
@@ -498,5 +512,175 @@ describe('the properties of a page read by id', () => {
 
     expect(rows()).toEqual([{ ...status, name: 'Named' }])
     expect(pagePropertiesState.userPageProperties[0]?.unnamed).toBe(false)
+  })
+  it('updates document width optimistically and rolls back on failure', async () => {
+    vi.spyOn(
+      WasmAccessControl.prototype,
+      'canWriteDocumentById',
+    ).mockReturnValue(true)
+    const page = newDocumentId()
+    const initial = {
+      id: page,
+      created_at: '2026-12-18T00:00:00Z',
+      updated_at: '2026-12-18T00:00:00Z',
+      deleted_at: null,
+      properties: { content_type: 'page', title: 'Spec', width: 'thin' },
+    }
+    documentsState.documents = [initial]
+    routingState.selectedId = page
+
+    const pending = deferred<typeof initial>()
+    const spy = vi
+      .spyOn(workspace, 'updateDocumentProperties')
+      .mockReturnValueOnce(pending.promise)
+
+    const savePromise = setPageWidth(page, 'wide')
+    expect(documentsState.selectedDocument?.properties.width).toBe('wide')
+
+    pending.resolve({
+      ...initial,
+      updated_at: '2026-12-18T00:01:00Z',
+      properties: { ...initial.properties, width: 'wide' },
+    })
+    expect(await savePromise).toBe(true)
+    expect(spy).toHaveBeenCalledWith(page, { width: 'wide' })
+    expect(documentsState.selectedDocument?.properties.width).toBe('wide')
+
+    spy.mockRejectedValueOnce(new Error('Network down'))
+    expect(await setPageWidth(page, 'full')).toBe(false)
+    expect(documentsState.selectedDocument?.properties.width).toBe('wide')
+    expect(noticesState.editorError).toContain('Network down')
+    documentsState.documents = []
+  })
+  it('projects width, per-user offline_policy, and activity metadata before custom properties', async () => {
+    const canWriteSpy = vi
+      .spyOn(WasmAccessControl.prototype, 'canWriteDocumentById')
+      .mockReturnValue(true)
+    const ana = userId('0190a000-0000-7000-8000-000000000001')
+    const page = openDeclaredPage()
+    const createdIso = '2026-12-01T08:00:00Z'
+    const updatedIso = '2026-12-02T09:30:00Z'
+    membersState.userDirectory = [{ id: ana, username: 'ana' }]
+    authState.session = {
+      user_id: ana,
+      username: 'ana',
+      groups: ['member'],
+    }
+    documentsState.documents = [
+      {
+        id: page,
+        created_at: createdIso,
+        updated_at: updatedIso,
+        deleted_at: null,
+        properties: { content_type: 'page', title: 'Notes', width: 'wide' },
+      },
+    ]
+    documentsState.pageActivity = {
+      author: { id: ana, username: 'ana' },
+      author_at: createdIso,
+      last_editor: { id: '*' as never, username: null },
+      last_editor_at: updatedIso,
+      deleted_by: null,
+      deleted_at: null,
+    }
+    await add('Status', 'Open')
+
+    const panel = pagePropertiesState.panelPageProperties
+    expect(panel.map((row) => row.name)).toEqual([
+      'width',
+      'offline_policy',
+      'created_by',
+      'created_at',
+      'updated_by',
+      'updated_at',
+      'Status',
+    ])
+    expect(panel.map((row) => row.displayName ?? row.name)).toEqual([
+      'Width',
+      'Offline policy',
+      'Created by',
+      'Created at',
+      'Updated by',
+      'Updated at',
+      'Status',
+    ])
+    expect(panel[0]?.value).toEqual({ type: 'enum', value: 'wide' })
+    expect(panel[1]).toMatchObject({
+      key: PROJECTED_OFFLINE_POLICY_KEY,
+      value: { type: 'enum', value: 'auto' },
+      projected: true,
+      locked: true,
+      editable: true,
+      enumOptions: ['auto', 'pinned', 'excluded'],
+    })
+    expect(panel[2]).toMatchObject({
+      key: PROJECTED_CREATED_BY_KEY,
+      value: { type: 'user', value: { $user: ana } },
+      editable: false,
+    })
+    expect(panel[3]).toMatchObject({
+      key: PROJECTED_CREATED_AT_KEY,
+      value: { type: 'date', value: formatTime(createdIso) },
+      editable: false,
+    })
+    expect(panel[4]).toMatchObject({
+      key: PROJECTED_UPDATED_BY_KEY,
+      value: { type: 'string', value: 'Guest' },
+      editable: false,
+    })
+    expect(panel[5]).toMatchObject({
+      key: PROJECTED_UPDATED_AT_KEY,
+      value: { type: 'date', value: formatTime(updatedIso) },
+      editable: false,
+    })
+
+    accessState.pageCanWrite = false
+    canWriteSpy.mockReturnValue(false)
+    const updateDocSpy = vi.spyOn(workspace, 'updateDocumentProperties')
+    sent = []
+    expect(
+      await savePropertyValue(PROJECTED_OFFLINE_POLICY_KEY, {
+        type: 'enum',
+        value: 'pinned',
+      }),
+    ).toBe(true)
+    expect(offlinePolicyFor(page)).toBe('pinned')
+    expect(updateDocSpy).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    expect(
+      await savePropertyValue(PROJECTED_CREATED_AT_KEY, {
+        type: 'date',
+        value: '2026-01-01',
+      }),
+    ).toBe(false)
+
+    await renamePageProperty('width', 'size', false)
+    await changePropertyType('width', 'string')
+    confirmRemovePageProperty('width')
+    await renamePageProperty(PROJECTED_OFFLINE_POLICY_KEY, 'cache', false)
+    await changePropertyType(PROJECTED_OFFLINE_POLICY_KEY, 'string')
+    confirmRemovePageProperty(PROJECTED_OFFLINE_POLICY_KEY)
+    expect(errors()).toEqual([
+      'Property "width" is a structural property and cannot be renamed.',
+      'Property "width" is a structural property and its type cannot be changed.',
+      'Property "width" is a structural property and cannot be deleted.',
+      'Property "offline_policy" is a projected property and cannot be renamed.',
+      'Property "offline_policy" is a projected property and its type cannot be changed.',
+      'Property "offline_policy" is a projected property and cannot be deleted.',
+    ])
+
+    documentsState.documentDeletedAt = { [page]: '2026-12-03T00:00:00Z' }
+    expect(
+      pagePropertiesState.panelPageProperties.some(
+        (row) => row.key === PROJECTED_OFFLINE_POLICY_KEY,
+      ),
+    ).toBe(false)
+
+    documentsState.documentDeletedAt = {}
+    documentsState.documents = []
+    documentsState.pageActivity = null
+    membersState.userDirectory = []
+    authState.session = null
+    offlineState.offlinePolicies = {}
   })
 })

@@ -110,6 +110,16 @@ describe('propertySchemas', () => {
           entry.name === 'content_type' && entry.structural && entry.inherited,
       ),
     ).toBe(true)
+    expect(
+      resolvedWorkspace.inherited.find((entry) => entry.name === 'width'),
+    ).toMatchObject({
+      name: 'width',
+      type: 'enum',
+      options: ['thin', 'wide', 'full'],
+      default_value: { type: 'enum', value: 'thin' },
+      inherited: true,
+      structural: true,
+    })
 
     const resolvedChild = resolveFolderPropertySchema(CHILD_FOLDER, records)
     expect(resolvedChild.effective_version).toBe(5)
@@ -155,6 +165,16 @@ describe('propertySchemas', () => {
       resolved.own,
     )
     expect(structuralOverride.ok).toBe(false)
+
+    const widthOverride = validateNewSchemaEntry(
+      'width',
+      'string',
+      'string',
+      [],
+      resolved.inherited,
+      resolved.own,
+    )
+    expect(widthOverride.ok).toBe(false)
 
     const inheritedOverride = validateNewSchemaEntry(
       'Owner',

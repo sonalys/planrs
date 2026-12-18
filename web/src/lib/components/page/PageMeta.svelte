@@ -4,11 +4,8 @@
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
 
-  type OfflineStatus = 'idle' | 'caching' | 'cached' | 'error'
-
   interface Props {
     pageActivity: DocumentActivity | null
-    pageEditedLabel: string
     selectedDeletedAt: string | null
     session: WhoAmI | null
     isAdmin: boolean
@@ -23,10 +20,6 @@
     activityName: (person: ActivityPerson | null | undefined) => string
     openUserProfile: (userId: UserId | null | undefined) => void
     canSharePage?: boolean
-    selectedOffline?: boolean
-    selectedOfflineLabel?: string
-    selectedOfflineStatus?: OfflineStatus
-    offlineMenuOpen?: boolean
     bulkBusy?: boolean
     automationsErrored?: boolean
     favorited?: boolean
@@ -34,13 +27,11 @@
     onsharepage?: () => void
     onopenautomations?: () => void
     oncopypagelink?: () => void
-    onopenofflinemenu?: (event: MouseEvent) => void
     ontrashpage?: () => void
   }
 
   let {
     pageActivity,
-    pageEditedLabel,
     selectedDeletedAt,
     session,
     isAdmin,
@@ -52,10 +43,6 @@
     activityName,
     openUserProfile,
     canSharePage = false,
-    selectedOffline = false,
-    selectedOfflineLabel = 'Will be available offline after it loads',
-    selectedOfflineStatus = 'idle',
-    offlineMenuOpen = false,
     bulkBusy = false,
     automationsErrored = false,
     favorited = false,
@@ -63,7 +50,6 @@
     onsharepage,
     onopenautomations,
     oncopypagelink,
-    onopenofflinemenu,
     ontrashpage,
   }: Props = $props()
 
@@ -73,7 +59,6 @@
         (canSharePage && onsharepage) ||
         (session && !selectedDeletedAt && onopenautomations) ||
         oncopypagelink ||
-        (!selectedDeletedAt && onopenofflinemenu) ||
         (session && pageCanWrite && ontrashpage),
     ),
   )
@@ -93,25 +78,8 @@
   {/if}
 {/snippet}
 
+{#if selectedDeletedAt || !pageCanWrite || showActions}
 <div class="page-meta">
-  {#if pageActivity?.author}
-    <span>
-      Created by {@render personLink(pageActivity.author)}
-      {#if pageActivity.author_at}
-        at {formatTime(pageActivity.author_at)}
-      {/if}
-    </span>
-  {/if}
-  {#if pageActivity?.last_editor}
-    <span>
-      Updated by {@render personLink(pageActivity.last_editor)}
-      {#if pageActivity.last_editor_at}
-        at {formatTime(pageActivity.last_editor_at)}
-      {/if}
-    </span>
-  {:else if pageEditedLabel && !selectedDeletedAt}
-    <span>Updated {pageEditedLabel}</span>
-  {/if}
   {#if selectedDeletedAt}
     <span>
       <strong class="trash-meta-label">In Trash</strong>
@@ -194,23 +162,6 @@
           {/if}
         </button>
       {/if}
-      {#if !selectedDeletedAt && onopenofflinemenu}
-        <button
-          type="button"
-          class="icon-button borderless offline-toggle"
-          class:active={selectedOffline}
-          class:error={selectedOffline && selectedOfflineStatus === 'error'}
-          class:caching={selectedOfflineStatus === 'caching'}
-          title={selectedOfflineLabel}
-          aria-label={selectedOfflineLabel}
-          aria-haspopup="menu"
-          aria-expanded={offlineMenuOpen}
-          disabled={!session}
-          onclick={onopenofflinemenu}
-        >
-          <Icon name="offline" saved={selectedOffline} />
-        </button>
-      {/if}
       {#if session && pageCanWrite && ontrashpage}
         <button
           type="button"
@@ -226,3 +177,4 @@
     </div>
   {/if}
 </div>
+{/if}

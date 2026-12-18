@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyPropertyPatch,
+  DEFAULT_DOCUMENT_WIDTH,
   defaultTablePropertyValue,
+  DOCUMENT_WIDTH_PROPERTY,
+  DOCUMENT_WIDTH_VALUES,
+  documentWidthFromProperties,
   editedLink,
   isColorValue,
+  isReservedPropertyName,
   newPropertyProblem,
   normalizeColor,
+  parseDocumentWidth,
   parsePropertyValue,
   PROPERTY_TYPE_OPTIONS,
   propertyInputValue,
   propertyValueHtml,
   renamePropertyKey,
+  STRUCTURAL_PROPERTY_KEYS,
   urlPropertyLink,
 } from './properties'
 import {
@@ -436,5 +443,29 @@ describe('color properties', () => {
     ).toBe(
       '<ul><li><a href="https://a.test/" target="_blank" rel="noopener noreferrer">https://a.test/</a></li><li></li></ul>',
     )
+  })
+})
+
+describe('document width structural property helpers', () => {
+  it('treats width as a reserved structural property with thin/wide/full values', () => {
+    expect(STRUCTURAL_PROPERTY_KEYS.has('width')).toBe(true)
+    expect(isReservedPropertyName('width')).toBe(true)
+    expect(newPropertyProblem('width', 'string', 'thin', [])).toEqual({
+      field: 'name',
+      message: 'That property name is reserved.',
+    })
+    expect(DEFAULT_DOCUMENT_WIDTH).toBe('thin')
+    expect(parseDocumentWidth('thin')).toBe('thin')
+    expect(parseDocumentWidth('wide')).toBe('wide')
+    expect(parseDocumentWidth('full')).toBe('full')
+    expect(parseDocumentWidth('narrow')).toBeNull()
+    expect(parseDocumentWidth(null)).toBeNull()
+    expect(documentWidthFromProperties(undefined)).toBe('thin')
+    expect(documentWidthFromProperties({})).toBe('thin')
+    expect(documentWidthFromProperties({ width: 'invalid' })).toBe('thin')
+    expect(documentWidthFromProperties({ width: 'wide' })).toBe('wide')
+    expect(documentWidthFromProperties({ width: 'full' })).toBe('full')
+    expect(DOCUMENT_WIDTH_PROPERTY).toBe('width')
+    expect(DOCUMENT_WIDTH_VALUES).toEqual(['thin', 'wide', 'full'])
   })
 })

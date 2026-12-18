@@ -24,6 +24,7 @@ pub use notifications::{
     merge_read_cursors_monotonic, parse_notification_page_cursor, validate_read_cursor_input,
 };
 pub use property_schema::{
+    DEFAULT_DOCUMENT_WIDTH, DOCUMENT_WIDTH_OPTIONS, DOCUMENT_WIDTH_PROPERTY, DocumentWidth,
     EffectivePropertySchemaEntry, FolderPropertySchemaRecord, ListItemType, MAX_ENUM_OPTIONS,
     MAX_FOLDER_SCHEMA_PROPERTIES, MAX_SCHEMA_PROPERTY_NAME_LEN, PropertySchemaEntry, PropertyType,
     ResolvedFolderPropertySchema, SYSTEM_SCHEMA_SOURCE, WORKSPACE_ROOT_FOLDER_KEY,

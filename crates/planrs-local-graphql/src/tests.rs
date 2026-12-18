@@ -1074,16 +1074,25 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
         .contains("\"replaceDocuments\":true")
     );
     let moved: serde_json::Value = serde_json::from_str(&execute(
-        "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id folder properties } }",
-        &json!({ "id": doc_id, "props": json!({ "folder": format!("/{dest}/") }).to_string() }).to_string(),
+        "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id folder width properties } }",
+        &json!({ "id": doc_id, "props": json!({ "folder": format!("/{dest}/"), "width": "wide" }).to_string() }).to_string(),
     ))
     .unwrap();
     assert_eq!(moved["data"]["updateDocumentProperties"]["folder"], dest);
+    assert_eq!(moved["data"]["updateDocumentProperties"]["width"], "wide");
     assert!(
         moved["data"]["updateDocumentProperties"]["properties"]
             .as_str()
             .unwrap()
             .contains("\"title\":\"Spec\"")
+    );
+    let invalid_width = execute(
+        "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id } }",
+        &json!({ "id": doc_id, "props": json!({ "width": "huge" }).to_string() }).to_string(),
+    );
+    assert!(
+        invalid_width.contains("Invalid document width"),
+        "{invalid_width}"
     );
     let trashed_err = execute(
         "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id } }",

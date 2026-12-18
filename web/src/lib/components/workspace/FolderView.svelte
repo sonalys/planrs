@@ -66,6 +66,7 @@
     'title',
     'source',
     'path',
+    'width',
   ])
 
   interface Props {

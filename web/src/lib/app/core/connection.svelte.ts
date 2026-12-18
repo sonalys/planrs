@@ -25,6 +25,7 @@ import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { errorText } from '@/lib/api/wasm'
 import { WorkspaceClient } from '@/lib/api/workspaceSocket'
 import {
+  accessState,
   filterReadableDocuments,
   rebuildAccessControl,
   refreshAccessRelations,
@@ -133,6 +134,12 @@ export const workspace = new WorkspaceClient({
     if (documentsState.documentMetadata[updated.id]) {
       documentsState.documentMetadata = {
         ...documentsState.documentMetadata,
+        [updated.id]: updated,
+      }
+    }
+    if (accessState.hydratedDocuments[updated.id]) {
+      accessState.hydratedDocuments = {
+        ...accessState.hydratedDocuments,
         [updated.id]: updated,
       }
     }

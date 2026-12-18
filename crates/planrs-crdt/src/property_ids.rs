@@ -9,13 +9,14 @@ use super::{
     CrdtDocument, CrdtError, any_to_json, check_js_integers, encodes_as_bigint, json_to_any,
 };
 pub const PROPERTY_NAMES_ROOT: &str = "map:property-names";
-pub const SYSTEM_PROPERTY_KEYS: [&str; 6] = [
+pub const SYSTEM_PROPERTY_KEYS: [&str; 7] = [
     "title",
     "folder",
     "parent",
     "content_type",
     "source",
     "path",
+    "width",
 ];
 pub const PROPERTY_ID_NAMESPACE: Uuid = Uuid::from_u128(0x3bc9_7b97_d2d8_5c47_b0c6_48f9_8cb3_3459);
 const NAME_SPACE: [char; 26] = [

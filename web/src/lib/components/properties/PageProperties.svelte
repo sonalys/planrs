@@ -24,9 +24,16 @@
   interface PanelProperty {
     key: string;
     name: string;
+    displayName?: string;
     value: unknown;
 
     unnamed?: boolean;
+    projected?: boolean;
+    locked?: boolean;
+    lockTitle?: string;
+    typeLabel?: string;
+    enumOptions?: readonly string[];
+    editable?: boolean;
   }
 
   const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
@@ -130,6 +137,7 @@
   const rowLabels = $derived(propertyRowLabels(properties));
 
   function schemaSourceLabel(entry: EffectivePropertySchemaEntry): string {
+    if (entry.structural) return "Workspace (structural)";
     if (entry.source_folder_key === WORKSPACE_FOLDER_KEY) {
       return folderNameByKey?.(WORKSPACE_FOLDER_KEY) ?? "Workspace";
     }
@@ -146,7 +154,9 @@
       newPropertyName,
       newPropertyType,
       newPropertyValue,
-      properties.map((property) => property.name),
+      properties
+        .filter((property) => !property.projected)
+        .map((property) => property.name),
     );
     await addPageProperty(
       draftProblem ? { suppressValidationNotice: true } : undefined,
@@ -226,7 +236,11 @@
     }
   }
 
-  function handleRowKeydown(event: KeyboardEvent, key: string): void {
+  function handleRowKeydown(
+    event: KeyboardEvent,
+    key: string,
+    rowCanEdit: boolean,
+  ): void {
     if (editingProperty === key && event.key === "Escape") {
       event.preventDefault();
       void closePropertyEdit(key);
@@ -254,7 +268,7 @@
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
-      pageCanWrite &&
+      rowCanEdit &&
       editingProperty !== key
     ) {
       event.preventDefault();
@@ -292,31 +306,40 @@
         </tr>
       </thead>
       <tbody>
-        {#each properties as { key, name, value, unnamed } (key)}
+        {#each properties as property (property.key)}
+          {@const { key, name, value, unnamed } = property}
           {@const entry = propertyEntry(value)}
-          {@const label = rowLabels.get(key) ?? name}
-          {@const enforced = schemaByName?.get(name)}
-          {@const locked = enforced !== undefined}
-          {@const lockTitle = enforced
-            ? `Enforced by ${schemaSourceLabel(enforced)}`
-            : undefined}
+          {@const label = property.displayName ?? rowLabels.get(key) ?? name}
+          {@const enforced = property.projected
+            ? undefined
+            : schemaByName?.get(name)}
+          {@const locked = property.locked === true || enforced !== undefined}
+          {@const rowCanEdit = property.editable ?? pageCanWrite}
+          {@const lockTitle =
+            property.lockTitle ??
+            (enforced ? `Enforced by ${schemaSourceLabel(enforced)}` : undefined)}
+          {@const lockedTypeLabel =
+            property.typeLabel ??
+            (enforced ? formatSchemaEntryType(enforced) : null)}
+          {@const rowEnumOptions =
+            property.enumOptions ?? enforced?.options ?? undefined}
           <tr
             data-property-row={key}
             data-property-stop
             tabindex="-1"
-            aria-keyshortcuts={pageCanWrite && editingProperty !== key
+            aria-keyshortcuts={rowCanEdit && editingProperty !== key
               ? "Enter"
               : undefined}
             class:property-editing={editingProperty === key}
-            class:property-row-editable={pageCanWrite &&
+            class:property-row-editable={rowCanEdit &&
               editingProperty !== key}
             class:property-row-locked={locked}
             onclick={(event) => beginPropertyRowEdit(event, key)}
             onfocusout={(event) => handleRowFocusOut(event, key)}
-            onkeydown={(event) => handleRowKeydown(event, key)}
+            onkeydown={(event) => handleRowKeydown(event, key, rowCanEdit)}
           >
             <td data-property-name-cell>
-              {#if editingProperty === key && pageCanWrite && !locked}
+              {#if editingProperty === key && rowCanEdit && !locked}
                 <input
                   class="property-name-input"
                   data-property-name-input={key}
@@ -355,13 +378,13 @@
                   <span class="property-unnamed muted">{label}</span>
                 {:else if locked}
                   <span class="property-name-locked" title={lockTitle}>
-                    <code title={name}>{name}</code>
+                    <code title={label}>{label}</code>
                     <span class="property-schema-lock" aria-label={lockTitle}>
                       <Icon name="lock" size={11} />
                     </span>
                   </span>
                 {:else}
-                  <code title={name}>{name}</code>
+                  <code title={label}>{label}</code>
                 {/if}
               {/if}
             </td>
@@ -370,7 +393,7 @@
                 <span class="property-type-reserve" aria-hidden="true">
                   {PROPERTY_TYPE_RESERVE}
                 </span>
-                {#if editingProperty === key && pageCanWrite && !locked}
+                {#if editingProperty === key && rowCanEdit && !locked}
                   <Select
                     ariaLabel={`Type of ${label}`}
                     value={entry.type}
@@ -378,13 +401,12 @@
                     onchange={(value) =>
                       void changePropertyType(key, value as PropertyType)}
                   />
-                {:else if enforced}
-                  {@const schemaTypeLabel = formatSchemaEntryType(enforced)}
+                {:else if lockedTypeLabel}
                   <span
                     class="property-type-label property-type-locked"
-                    title={schemaTypeLabel}
+                    title={lockedTypeLabel}
                   >
-                    {schemaTypeLabel}
+                    {lockedTypeLabel}
                   </span>
                 {:else}
                   {@const typeLabel = propertyTypeLabel(entry.type)}
@@ -395,16 +417,16 @@
               </span>
             </td>
             <td class="property-value-cell">
-              {#if editingProperty === key && pageCanWrite}
+              {#if editingProperty === key && rowCanEdit}
                 <div class="property-editor-shell" data-property-editor={key}>
                   <PropertyValueEditor
                     {value}
                     documents={linkOptions}
                     users={propertyUserOptions}
-                    readOnly={!pageCanWrite}
+                    readOnly={!rowCanEdit}
                     showType={false}
                     lockedItemType={enforced?.type === "list"}
-                    enumOptions={enforced?.options ?? undefined}
+                    enumOptions={rowEnumOptions}
                     commitInPlace
                     linkDisplayToggle
                     ondone={() => void closePropertyEdit(key)}
@@ -425,7 +447,7 @@
                   {onOpenUser}
                   booleanLabel={label}
                   linkLoading={linkPreviewPending?.(key) ?? false}
-                  onToggleBoolean={pageCanWrite
+                  onToggleBoolean={rowCanEdit
                     ? (next) =>
                         void savePropertyValue(key, {
                           type: "boolean",
@@ -436,7 +458,7 @@
               {/if}
             </td>
             <td>
-              {#if editingProperty === key && pageCanWrite}
+              {#if editingProperty === key && rowCanEdit}
                 {#if locked}
                   <span
                     class="row-action property-row-lock-indicator"
@@ -455,7 +477,7 @@
                     <Icon name="trash" />
                   </button>
                 {/if}
-              {:else if pageCanWrite}
+              {:else if rowCanEdit}
                 <button
                   type="button"
                   class="row-action property-row-edit"

@@ -6,14 +6,14 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use planrs_api::search::{DocumentSearchScorer, SEARCH_DOC_MARKER_PREFIX, SearchTagKind};
 use planrs_api::{
     BlobKindFilter, CollectionFilterGroup, DEFAULT_SNIPPET_MAX_CHARS, DocumentGroupBy, DocumentId,
-    DocumentQueryCursor, DocumentSortBy, FolderPropertySchemaRecord, MAX_USER_VIEW_PREFERENCES,
-    ObjectId, ParsedSearchQuery, PropertySchemaEntry, QueryOrdering, SearchableDocument,
-    SearchableUser, SortDirection, SubjectId, UserId, UserViewPreferenceRecord, clamp_blob_limit,
-    clamp_document_search_limit, clamp_query_limit, compare_documents, cursor_for_document,
-    expand_search_query_tags, extract_search_snippet_resolved, format_blob_cursor, is_after_cursor,
-    matches_blob_search, matches_collection_filter, parse_blob_cursor, parse_blob_kind,
-    parse_blob_search_tokens, parse_document_search_query, resolve_folder_property_schema,
-    validate_favorites,
+    DocumentQueryCursor, DocumentSortBy, DocumentWidth, FolderPropertySchemaRecord,
+    MAX_USER_VIEW_PREFERENCES, ObjectId, ParsedSearchQuery, PropertySchemaEntry, QueryOrdering,
+    SearchableDocument, SearchableUser, SortDirection, SubjectId, UserId, UserViewPreferenceRecord,
+    clamp_blob_limit, clamp_document_search_limit, clamp_query_limit, compare_documents,
+    cursor_for_document, expand_search_query_tags, extract_search_snippet_resolved,
+    format_blob_cursor, is_after_cursor, matches_blob_search, matches_collection_filter,
+    parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens, parse_document_search_query,
+    resolve_folder_property_schema, validate_favorites,
 };
 use planrs_auth::{
     AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, DocumentMeta,
@@ -114,6 +114,7 @@ struct RawExtractedFields<'de> {
     folder: Option<&'de RawValue>,
     parent: Option<&'de RawValue>,
     title: Option<&'de RawValue>,
+    width: Option<&'de RawValue>,
     referrers: Option<&'de RawValue>,
 }
 
@@ -144,6 +145,9 @@ impl<'de> Deserialize<'de> for RawExtractedFields<'de> {
                         "title" => {
                             fields.title = Some(map.next_value::<&'de RawValue>()?);
                         }
+                        "width" => {
+                            fields.width = Some(map.next_value::<&'de RawValue>()?);
+                        }
                         "referrers" => {
                             fields.referrers = Some(map.next_value::<&'de RawValue>()?);
                         }
@@ -165,6 +169,7 @@ struct ExtractedDocFields {
     folder: PropField,
     parent: PropField,
     title: PropField,
+    width: PropField,
     referrers: Vec<DocumentId>,
 }
 
@@ -175,6 +180,7 @@ impl Default for ExtractedDocFields {
             folder: PropField::None,
             parent: PropField::None,
             title: PropField::None,
+            width: PropField::None,
             referrers: Vec::new(),
         }
     }
@@ -237,6 +243,7 @@ fn extract_document_fields(properties: &str) -> (ExtractedDocFields, bool) {
             let folder = raw_to_prop_field(properties, raw.folder);
             let parent = raw_to_prop_field(properties, raw.parent);
             let title = raw_to_prop_field(properties, raw.title);
+            let width = raw_to_prop_field(properties, raw.width);
             let referrers = if content_type.as_str(properties) == Some(BLOB_CONTENT_TYPE)
                 && let Some(raw_ref) = raw.referrers
             {
@@ -250,6 +257,7 @@ fn extract_document_fields(properties: &str) -> (ExtractedDocFields, bool) {
                     folder,
                     parent,
                     title,
+                    width,
                     referrers,
                 },
                 true,
@@ -278,6 +286,7 @@ struct StoredDocument {
     folder: PropField,
     parent: PropField,
     title: PropField,
+    width: PropField,
     referrers: Vec<DocumentId>,
     is_standalone_page: bool,
 }
@@ -323,6 +332,7 @@ impl StoredDocument {
             folder: fields.folder,
             parent: fields.parent,
             title: fields.title,
+            width: fields.width,
             referrers: fields.referrers,
             is_standalone_page,
         }
@@ -346,6 +356,10 @@ impl StoredDocument {
 
     fn title(&self) -> Option<&str> {
         self.title.as_str(&self.properties)
+    }
+
+    fn width(&self) -> Option<&str> {
+        self.width.as_str(&self.properties)
     }
 
     fn created_at_dt(&self) -> DateTime<Utc> {
@@ -378,6 +392,7 @@ impl StoredDocument {
             content_type: self.content_type().map(str::to_owned),
             folder: self.folder().map(str::to_owned),
             parent: self.parent().map(str::to_owned),
+            width: self.width().map(str::to_owned),
         }
     }
 
@@ -721,6 +736,11 @@ fn document_matches(stored: &StoredDocument, filter: &BTreeMap<String, String>) 
             }
             "title" => {
                 if stored.title() != Some(expected.as_str()) {
+                    return false;
+                }
+            }
+            "width" => {
+                if stored.width() != Some(expected.as_str()) {
                     return false;
                 }
             }
@@ -2756,6 +2776,16 @@ impl LocalDatabase {
                 return Err("Invalid folder key".to_string());
             };
             updates.insert("folder".to_string(), JsonValue::from(normalized));
+        }
+        if let Some(width_value) = updates.get("width")
+            && width_value
+                .as_str()
+                .and_then(DocumentWidth::parse)
+                .is_none()
+        {
+            return Err(
+                "Invalid document width; expected \"thin\", \"wide\", or \"full\"".to_string(),
+            );
         }
         let canonical = canonical_document_id(id);
         let Some(existing) = self.store.documents.get(&canonical) else {

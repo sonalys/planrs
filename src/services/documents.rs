@@ -651,6 +651,7 @@ pub(crate) async fn ensure_user_profile_document_service(
         properties: json!({
             "content_type": USER_PROFILE_CONTENT_TYPE,
             "owner_user_id": actor_id.to_string(),
+            "width": planrs_api::DEFAULT_DOCUMENT_WIDTH,
         }),
         update: Some(initial.encode_state()),
         relations: vec![(principal.subject_id.clone(), "owner".to_string())],

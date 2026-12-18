@@ -82,6 +82,7 @@ async fn workspace_and_child_schemas_enforce_inheritance_enums_and_mandatory_str
         "title",
         "source",
         "path",
+        "width",
     ] {
         assert!(
             workspace_initial
@@ -91,6 +92,20 @@ async fn workspace_and_child_schemas_enforce_inheritance_enums_and_mandatory_str
             "expected structural property {structural_key} on workspace root"
         );
     }
+    let width_schema = workspace_initial
+        .inherited_entries
+        .iter()
+        .find(|entry| entry.name == "width")
+        .unwrap();
+    assert_eq!(width_schema.property_type, PropertyType::Enum);
+    assert_eq!(
+        width_schema.options.as_deref(),
+        Some(&["thin".to_string(), "wide".to_string(), "full".to_string()][..])
+    );
+    assert_eq!(
+        width_schema.default_value,
+        Some(json!({ "type": "enum", "value": "thin" }))
+    );
 
     let overwrite_structural = set_folder_property_schema_service(
         &state,

@@ -1,4 +1,5 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
+import type { OfflinePagePolicy } from '@/lib/api/offline'
 import { workspaceCoreUpdateDocumentProperties } from '@/lib/api/workspaceCore'
 import {
   removePageProperty,
@@ -17,7 +18,12 @@ import {
 import type { DocumentId } from '@/lib/models/ids'
 import {
   applyPropertyPatch,
+  DOCUMENT_WIDTH_PROPERTY,
+  documentWidthFromProperties,
+  parseDocumentWidth,
+  propertyEntry,
   STRUCTURAL_PROPERTY_KEYS,
+  type DocumentWidth,
 } from '@/lib/models/page/properties'
 import {
   formatSchemaEntryType,
@@ -25,13 +31,16 @@ import {
 } from '@/lib/models/workspace/propertySchemas'
 import type { DocumentSummary } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
-import { requireLocalWrite } from '@/lib/app/core/access.svelte'
+import { accessState, requireLocalWrite } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
 import {
   documentsState,
+  documentSummary,
   touchSelectedDocument,
 } from '@/lib/app/core/documents.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
+import { setOfflinePolicy } from '@/lib/app/core/offline.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { linkPreviewKey, newLinkHref, storeLinkPreview } from './linkPreviews'
 import {
@@ -40,6 +49,20 @@ import {
   sendPageUpdate,
 } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
+
+export const PROJECTED_PROPERTY_PREFIX = '__projected:'
+export const PROJECTED_OFFLINE_POLICY_KEY = `${PROJECTED_PROPERTY_PREFIX}offline_policy`
+export const PROJECTED_CREATED_BY_KEY = `${PROJECTED_PROPERTY_PREFIX}created_by`
+export const PROJECTED_CREATED_AT_KEY = `${PROJECTED_PROPERTY_PREFIX}created_at`
+export const PROJECTED_UPDATED_BY_KEY = `${PROJECTED_PROPERTY_PREFIX}updated_by`
+export const PROJECTED_UPDATED_AT_KEY = `${PROJECTED_PROPERTY_PREFIX}updated_at`
+export const OFFLINE_POLICY_VALUES = ['auto', 'pinned', 'excluded'] as const
+
+function parseOfflinePolicy(value: unknown): OfflinePagePolicy | null {
+  return value === 'auto' || value === 'pinned' || value === 'excluded'
+    ? value
+    : null
+}
 
 export function propertyWriteError(error: unknown): string {
   const text = errorText(error)
@@ -70,14 +93,16 @@ function applyLocalProperties(
       [id]: apply(summary),
     }
   }
+  const hydrated = accessState.hydratedDocuments[id]
+  if (hydrated) {
+    accessState.hydratedDocuments = {
+      ...accessState.hydratedDocuments,
+      [id]: apply(hydrated),
+    }
+  }
 }
 
-export async function updateDocumentProperties(
-  id: DocumentId,
-  properties: Record<string, unknown>,
-): Promise<DocumentSummary | null> {
-  if (!requireLocalWrite(id)) return null
-  const updated = await workspace.updateDocumentProperties(id, properties)
+function storeDocumentSummary(id: DocumentId, updated: DocumentSummary): void {
   documentsState.documents = documentsState.documents.map((document) =>
     document.id === id ? updated : document,
   )
@@ -87,6 +112,69 @@ export async function updateDocumentProperties(
       [id]: updated,
     }
   }
+  if (accessState.hydratedDocuments[id]) {
+    accessState.hydratedDocuments = {
+      ...accessState.hydratedDocuments,
+      [id]: updated,
+    }
+  }
+}
+
+const widthUpdateTokens = new Map<DocumentId, number>()
+
+export async function setPageWidth(
+  id: DocumentId,
+  width: DocumentWidth,
+): Promise<boolean> {
+  if (!requireLocalWrite(id)) return false
+  const current = documentSummary(id)
+  if (documentWidthFromProperties(current?.properties) === width) return true
+  const previousDoc = documentsState.documents.find(
+    (document) => document.id === id,
+  )
+  const previousMeta = documentsState.documentMetadata[id]
+  const previousHydrated = accessState.hydratedDocuments[id]
+  const token = (widthUpdateTokens.get(id) ?? 0) + 1
+  widthUpdateTokens.set(id, token)
+  applyLocalProperties(id, { width })
+  try {
+    const updated = await workspace.updateDocumentProperties(id, { width })
+    if (widthUpdateTokens.get(id) === token) {
+      storeDocumentSummary(id, updated)
+    }
+    return true
+  } catch (error) {
+    if (widthUpdateTokens.get(id) === token) {
+      if (previousDoc) {
+        documentsState.documents = documentsState.documents.map((document) =>
+          document.id === id ? previousDoc : document,
+        )
+      }
+      if (previousMeta) {
+        documentsState.documentMetadata = {
+          ...documentsState.documentMetadata,
+          [id]: previousMeta,
+        }
+      }
+      if (previousHydrated) {
+        accessState.hydratedDocuments = {
+          ...accessState.hydratedDocuments,
+          [id]: previousHydrated,
+        }
+      }
+      noticesState.editorError = errorText(error)
+    }
+    return false
+  }
+}
+
+export async function updateDocumentProperties(
+  id: DocumentId,
+  properties: Record<string, unknown>,
+): Promise<DocumentSummary | null> {
+  if (!requireLocalWrite(id)) return null
+  const updated = await workspace.updateDocumentProperties(id, properties)
+  storeDocumentSummary(id, updated)
   return updated
 }
 
@@ -177,6 +265,36 @@ export async function savePropertyValue(
   key: string,
   value: unknown,
 ): Promise<boolean> {
+  if (key === DOCUMENT_WIDTH_PROPERTY) {
+    const width = parseDocumentWidth(propertyEntry(value).value)
+    if (!width) {
+      noticesState.editorError =
+        'Property "width" must be one of "thin" | "wide" | "full".'
+      return false
+    }
+    if (!routingState.selectedId) return false
+    return setPageWidth(routingState.selectedId, width)
+  }
+  if (key === PROJECTED_OFFLINE_POLICY_KEY) {
+    if (
+      !authState.session ||
+      documentsState.selectedDeletedAt ||
+      !routingState.selectedId
+    ) {
+      return false
+    }
+    const policy = parseOfflinePolicy(propertyEntry(value).value)
+    if (!policy) {
+      noticesState.editorError =
+        'Property "offline_policy" must be one of "auto" | "pinned" | "excluded".'
+      return false
+    }
+    setOfflinePolicy(routingState.selectedId, policy)
+    return true
+  }
+  if (key.startsWith(PROJECTED_PROPERTY_PREFIX)) {
+    return false
+  }
   if (!pageDocumentState.readsById) {
     const enforced = pagePropertiesState.pageSchemaByName.get(key)
     if (enforced && !propertyValueMatchesSchemaEntry(value, enforced)) {
@@ -242,6 +360,17 @@ export function renameOpenPagePropertyById(
 }
 
 export async function removeOpenPageProperty(key: string): Promise<void> {
+  if (key === DOCUMENT_WIDTH_PROPERTY) {
+    throw new Error(
+      'Property "width" is a structural property and cannot be deleted.',
+    )
+  }
+  if (key.startsWith(PROJECTED_PROPERTY_PREFIX)) {
+    const name = key.slice(PROJECTED_PROPERTY_PREFIX.length)
+    throw new Error(
+      `Property "${name}" is a projected property and cannot be deleted.`,
+    )
+  }
   const currentName =
     pagePropertiesState.userPageProperties.find(
       (property) => property.key === key,

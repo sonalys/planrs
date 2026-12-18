@@ -822,7 +822,19 @@
                   </span>
                 </td>
                 <td class="folder-schema-cell-type">
-                  <span class="folder-schema-type-label">{formatSchemaEntryType(entry)}</span>
+                  <div class="folder-schema-details-stack">
+                    <span class="folder-schema-type-label">{formatSchemaEntryType(entry)}</span>
+                    {#if entry.type === 'enum' && entry.options && entry.options.length > 0}
+                      <ul
+                        class="folder-schema-enum-pills"
+                        aria-label={`Options for ${entry.name}`}
+                      >
+                        {#each entry.options as option (option)}
+                          <li class="folder-schema-enum-pill">{option}</li>
+                        {/each}
+                      </ul>
+                    {/if}
+                  </div>
                 </td>
                 <td class="folder-schema-cell-source">{sourceLabel(entry)}</td>
               </tr>

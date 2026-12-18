@@ -744,6 +744,8 @@
     class="block page-block view-block"
     class:table-block={viewTarget?.status === "ready" &&
       viewTarget.block.type === "table"}
+    class:canvas-view-block={viewTarget?.status === "ready" &&
+      viewTarget.block.type === "canvas"}
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}

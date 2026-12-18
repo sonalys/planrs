@@ -20,6 +20,7 @@ pub const INTERNAL_NON_CUSTOM_PROPERTY_KEYS: &[&str] = &[
     "title",
     "source",
     "path",
+    "width",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

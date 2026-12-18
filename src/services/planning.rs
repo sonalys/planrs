@@ -186,6 +186,20 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
                 target.insert(key.clone(), value.clone());
             }
         }
+        let content_type = target
+            .get("content_type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !matches!(
+            content_type,
+            crate::auth::BLOB_CONTENT_TYPE | "workspace-index" | "access-index"
+        ) && !target.contains_key(planrs_api::DOCUMENT_WIDTH_PROPERTY)
+        {
+            target.insert(
+                planrs_api::DOCUMENT_WIDTH_PROPERTY.to_string(),
+                Value::from(planrs_api::DEFAULT_DOCUMENT_WIDTH),
+            );
+        }
     }
     normalize_folder_property(merged)
 }
