@@ -1738,7 +1738,8 @@
   min-height: 0;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--canvas-line);
+  border: 1px solid
+    color-mix(in oklab, var(--canvas-ink) 52%, var(--canvas-island));
   border-radius: 50%;
   cursor: pointer;
 }

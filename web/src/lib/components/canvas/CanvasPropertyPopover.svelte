@@ -739,6 +739,7 @@
       : part === "fill"
         ? "Background"
         : "Text colour"}
+  {@const paintPart = part === "fill" ? "fill" : "stroke"}
   {@const currentInk =
     part === "text_color" ? textStyle.text_color : panelStyle[part]}
   <div class="canvas-swatches" role="group" aria-label={field}>
@@ -751,7 +752,7 @@
         aria-label={`${field} ${choice.label.toLowerCase()}`}
         title={choice.label}
         data-ink={choice.name}
-        style:--swatch={canvasPaint(choice.name, "stroke")}
+        style:--swatch={canvasPaint(choice.name, paintPart)}
         onclick={() =>
           onApplyStyle(
             part === "stroke"
