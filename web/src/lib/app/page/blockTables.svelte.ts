@@ -275,10 +275,16 @@ function sameOpenPage(pageId: DocumentId): boolean {
   return routingState.selectedId === pageId
 }
 
+export interface TableRowHistoryHooks {
+  onUndo?: () => Promise<void> | void
+  onRedo?: () => Promise<void> | void
+}
+
 export function addTableRowBlock(
   sectionId: string,
   rowId: TableRowKey = newRowId(),
   beforeRowId: string | null = null,
+  historyHooks?: TableRowHistoryHooks,
 ): PageBlocksWrite {
   const state = blockTableForSection(sectionId)
   if (!state || state.source.view) return { sent: false, refused: null }
@@ -300,7 +306,7 @@ export function addTableRowBlock(
     pushPageHistory({
       undo: () => {
         if (!sameOpenPage(source.pageId)) return
-        writePageBlocksOutcome((document, made) => {
+        const undone = writePageBlocksOutcome((document, made) => {
           const current = readBlock(document, rowId)
           if (!current || current.parent !== source.blockId) return
           capturedRow = stripParent(current)
@@ -311,10 +317,11 @@ export function addTableRowBlock(
           )
           made(document.removeBlockTrees(JSON.stringify([rowId])))
         })
+        if (undone.sent) return historyHooks?.onUndo?.()
       },
       redo: () => {
         if (!sameOpenPage(source.pageId)) return
-        writePageBlocksOutcome((document, made) => {
+        const redone = writePageBlocksOutcome((document, made) => {
           const tableId = ensureWritableTable(document, source, made)
           if (!tableId) return
           const before = beforeIfShown(document, tableId, undoBeforeId)
@@ -324,6 +331,7 @@ export function addTableRowBlock(
             ),
           )
         })
+        if (redone.sent) return historyHooks?.onRedo?.()
       },
     })
   }

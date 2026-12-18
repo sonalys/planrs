@@ -36,7 +36,10 @@
     onRowDragEnd: () => void;
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void;
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
-    onAddRow?: (options?: { allowBlank?: boolean }) => void;
+    onAddRow?: (options?: {
+      allowBlank?: boolean
+      beforeRowId?: TableRowKey | null
+    }) => void;
     headerSnippet: Snippet<
       [
         {

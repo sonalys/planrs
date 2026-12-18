@@ -210,7 +210,7 @@
     activateTableSection: (sectionId: string) => void;
     addTableRow?: (
       sectionId: string,
-      options?: { allowBlank?: boolean },
+      options?: { allowBlank?: boolean; beforeRowId?: TableRowKey | null },
     ) => void;
     tableColumnDrag: TableProps["columnDrag"];
     tableColumnDrop: TableProps["columnDrop"];

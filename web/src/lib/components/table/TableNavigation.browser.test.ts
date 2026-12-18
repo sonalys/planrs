@@ -256,8 +256,8 @@ describe('table arrow navigation scrolling', () => {
     )
   })
 
-  it('creates a new row on Ctrl+Enter from a cell, column header, or active cell editor', async () => {
-    const { columns } = openWideTable(2, 1)
+  it('creates a new row above the current row on Ctrl+Enter from a cell or active cell editor and appends from a header', async () => {
+    const { columns, rows } = openWideTable(2, 1)
     const { container } = render(TableNavigationHarness, {
       sectionId: SECTION,
       pageWidth: 520,
@@ -274,6 +274,12 @@ describe('table arrow navigation scrolling', () => {
     await waitFor(() =>
       expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(2),
     )
+    const rowRefsAfterHeader = () =>
+      [...container.querySelectorAll<HTMLElement>('tbody tr[data-table-row-ref]')].map(
+        (tr) => tr.dataset.tableRowRef,
+      )
+    expect(rowRefsAfterHeader()[0]).toBe(rows[0])
+    const appendedRowId = rowRefsAfterHeader()[1]
     const secondRowCells = [
       ...container.querySelectorAll<HTMLElement>(
         'tbody tr[data-table-row-ref]:nth-child(2) .table-cell',
@@ -297,15 +303,148 @@ describe('table arrow navigation scrolling', () => {
       expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(3),
     )
     expect(container.querySelector('.table-cell-editor')).toBeNull()
-    expect(secondRowCells[0]?.textContent).toContain('Typed row')
-    const thirdRowFirstCell = container.querySelector<HTMLElement>(
-      'tbody tr[data-table-row-ref]:nth-child(3) .table-cell',
+    const refsAfterEditor = rowRefsAfterHeader()
+    expect(refsAfterEditor[0]).toBe(rows[0])
+    expect(refsAfterEditor[2]).toBe(appendedRowId)
+    const insertedAboveId = refsAfterEditor[1]
+    expect(
+      container.querySelector(
+        `tr[data-table-row-ref="${appendedRowId}"] .table-cell`,
+      )?.textContent,
+    ).toContain('Typed row')
+    const insertedRowFirstCell = container.querySelector<HTMLElement>(
+      `tr[data-table-row-ref="${insertedAboveId}"] .table-cell`,
     )
-    expect(document.activeElement).toBe(thirdRowFirstCell)
+    expect(document.activeElement).toBe(insertedRowFirstCell)
 
     await userEvent.keyboard('{Control>}{Enter}{/Control}')
     await waitFor(() =>
       expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(4),
     )
+    const refsAfterCell = rowRefsAfterHeader()
+    expect(refsAfterCell[0]).toBe(rows[0])
+    expect(refsAfterCell[2]).toBe(insertedAboveId)
+    expect(refsAfterCell[3]).toBe(appendedRowId)
+    expect(document.activeElement).toBe(
+      container.querySelector(
+        `tr[data-table-row-ref="${refsAfterCell[1]}"] .table-cell`,
+      ),
+    )
+  })
+
+  it('restores focus to the previous cell or header when undoing table row creation so navigation continues', async () => {
+    const { columns, rows } = openWideTable(2, 2)
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 520,
+      mainHeight: 320,
+    })
+
+    const targetCell = container.querySelector<HTMLElement>(
+      `[data-table-row-ref="${rows[1]}"][data-table-column-id="${columns[1]}"]`,
+    )
+    const leftCell = container.querySelector<HTMLElement>(
+      `[data-table-row-ref="${rows[1]}"][data-table-column-id="${columns[0]}"]`,
+    )
+    if (!targetCell || !leftCell) throw new Error('target cells missing')
+    targetCell.focus()
+
+    await userEvent.keyboard('{Control>}{Enter}{/Control}')
+    await waitFor(() =>
+      expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(3),
+    )
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() =>
+      expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(2),
+    )
+    await waitFor(() => expect(document.activeElement).toBe(targetCell))
+
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(leftCell)
+
+    await userEvent.keyboard('{Control>}{Shift>}Z{/Shift}{/Control}')
+    await waitFor(() =>
+      expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(3),
+    )
+    const redoneRow = container.querySelector<HTMLElement>(
+      'tbody tr[data-table-row-ref]:nth-child(2)',
+    )
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        redoneRow?.querySelector('.table-cell'),
+      ),
+    )
+
+    const secondHeader = container.querySelector<HTMLElement>(
+      `[data-table-column="${columns[1]}"]`,
+    )
+    if (!secondHeader) throw new Error('second header missing')
+    secondHeader.focus()
+    await userEvent.keyboard('{Control>}{Enter}{/Control}')
+    await waitFor(() =>
+      expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(4),
+    )
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() =>
+      expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(3),
+    )
+    await waitFor(() => expect(document.activeElement).toBe(secondHeader))
+  })
+
+  it('closes an open cell editor when clicking back into the cell', async () => {
+    const { columns, rows } = openWideTable(2, 2)
+    crdt?.setBlockFields(
+      rows[0] as string,
+      JSON.stringify({
+        [columns[1] as string]:
+          'Line one\nLine two\nLine three\nLine four\nLine five',
+      }),
+    )
+    refreshSnapshot()
+    pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 520,
+      mainHeight: 320,
+    })
+
+    const cell = container.querySelector<HTMLElement>(
+      `[data-table-row-ref="${rows[0]}"][data-table-column-id="${columns[0]}"]`,
+    )
+    const row2Cell = container.querySelector<HTMLElement>(
+      `[data-table-row-ref="${rows[1]}"][data-table-column-id="${columns[0]}"]`,
+    )
+    if (!cell || !row2Cell) throw new Error('cells missing')
+    cell.style.height = '120px'
+
+    cell.focus()
+    await userEvent.keyboard('{Enter}')
+    const textarea = await waitFor(() => {
+      const el = container.querySelector<HTMLTextAreaElement>(
+        '.table-cell-editor textarea',
+      )
+      if (!el) throw new Error('editor textarea missing')
+      return el
+    })
+    await userEvent.type(textarea, ' updated')
+
+    const cellRect = cell.getBoundingClientRect()
+    await userEvent.click(cell, {
+      position: {
+        x: Math.round(cellRect.width / 2),
+        y: Math.round(cellRect.height - 6),
+      },
+    })
+
+    await waitFor(() =>
+      expect(container.querySelector('.table-cell-editor')).toBeNull(),
+    )
+    expect(document.activeElement).toBe(cell)
+    expect(cell.textContent).toContain('updated')
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(row2Cell)
   })
 })

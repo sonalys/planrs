@@ -519,14 +519,15 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     expect(tabBackward.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(cellA)
   })
-  it('creates a new row on Ctrl+Enter and Cmd+Enter from a focused cell or active cell editor', () => {
+  it('creates a new row above the current row on Ctrl+Enter and Cmd+Enter from a focused cell or active cell editor', () => {
     const colA: TableColumnConfig = {
       id: newColumnId(),
       name: 'Name',
       type: 'string',
     }
-    const row = newRowId()
-    openTablePage([colA], [{ id: row, cells: {} }])
+    const row1 = newRowId()
+    const row2 = newRowId()
+    openTablePage([colA], [{ id: row1, cells: {} }, { id: row2, cells: {} }])
 
     const cell = document.createElement('div')
     cell.tabIndex = 0
@@ -539,13 +540,17 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     })
     Object.defineProperty(cellCtrlEnter, 'target', { value: cell })
     Object.defineProperty(cellCtrlEnter, 'currentTarget', { value: cell })
-    handleTableCellKeydown(cellCtrlEnter, row, colA, SECTION, cell)
+    handleTableCellKeydown(cellCtrlEnter, row2, colA, SECTION, cell)
     expect(cellCtrlEnter.defaultPrevented).toBe(true)
-    expect(blockTableConfig(SECTION).rows).toHaveLength(2)
+    const afterCell = blockTableConfig(SECTION).rows.map((entry) => entry.id)
+    expect(afterCell).toHaveLength(3)
+    expect(afterCell[0]).toBe(row1)
+    expect(afterCell[2]).toBe(row2)
+    const insertedAboveRow2 = afterCell[1]
 
     tableCellsState.tableCellEdit = {
       sectionId: SECTION,
-      rowRef: row,
+      rowRef: row2,
       columnId: colA.id,
     }
     const editor = document.createElement('div')
@@ -561,10 +566,14 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
       cancelable: true,
     })
     Object.defineProperty(editorMetaEnter, 'currentTarget', { value: editor })
-    handleTableCellEditorKeydown(editorMetaEnter, row, colA, SECTION)
+    handleTableCellEditorKeydown(editorMetaEnter, row2, colA, SECTION)
     expect(editorMetaEnter.defaultPrevented).toBe(true)
     expect(tableCellsState.tableCellEdit).toBeNull()
-    expect(blockTableConfig(SECTION).rows).toHaveLength(3)
+    const afterEditor = blockTableConfig(SECTION).rows.map((entry) => entry.id)
+    expect(afterEditor).toHaveLength(4)
+    expect(afterEditor[0]).toBe(row1)
+    expect(afterEditor[1]).toBe(insertedAboveRow2)
+    expect(afterEditor[3]).toBe(row2)
 
     accessState.pageCanWrite = false
     const readOnlyEnter = new KeyboardEvent('keydown', {
@@ -574,10 +583,58 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     })
     Object.defineProperty(readOnlyEnter, 'target', { value: cell })
     Object.defineProperty(readOnlyEnter, 'currentTarget', { value: cell })
-    handleTableCellKeydown(readOnlyEnter, row, colA, SECTION, cell)
+    handleTableCellKeydown(readOnlyEnter, row2, colA, SECTION, cell)
     expect(readOnlyEnter.defaultPrevented).toBe(false)
-    expect(blockTableConfig(SECTION).rows).toHaveLength(3)
+    expect(blockTableConfig(SECTION).rows).toHaveLength(4)
     cell.remove()
     editor.remove()
+  })
+
+  it('closes an open cell editor without reopening when clicking back into the cell', () => {
+    const colA: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const row = newRowId()
+    openTablePage([colA], [{ id: row, cells: {} }])
+    tableCellsState.tableCellEdit = {
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: colA.id,
+    }
+
+    const cell = document.createElement('div')
+    cell.className = 'table-cell is-editing'
+    cell.tabIndex = -1
+    const editor = document.createElement('div')
+    editor.className = 'table-cell-editor'
+    const input = document.createElement('input')
+    editor.append(input)
+    cell.append(editor)
+    document.body.append(cell)
+    input.focus()
+
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      button: 0,
+      pointerType: 'mouse',
+    })
+    Object.defineProperty(down, 'target', { value: cell })
+    Object.defineProperty(down, 'currentTarget', { value: cell })
+    handleTableCellPointerDown(down, cell)
+
+    tableCellsState.tableCellEdit = null
+    cell.classList.remove('is-editing')
+    cell.tabIndex = 0
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    Object.defineProperty(click, 'target', { value: cell })
+    Object.defineProperty(click, 'currentTarget', { value: cell })
+    handleTableCellClick(click, row, colA, false, false, SECTION, cell)
+
+    expect(tableCellsState.tableCellEdit).toBeNull()
+    expect(document.activeElement).toBe(cell)
+    cell.remove()
   })
 })

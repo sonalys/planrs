@@ -1,4 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte'
+import { page } from 'vitest/browser'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import TableBlockHarness from '@/test/TableBlockHarness.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
@@ -518,6 +519,154 @@ describe('TableBlock layout', () => {
     await waitFor(() => {
       expect(shell.classList.contains('can-scroll-left')).toBe(true)
     })
+
+    host.remove()
+  })
+  it('freezes the ghost tools column on horizontal scroll including rows past row 30', async () => {
+    await page.viewport(800, 600)
+    const host = document.createElement('div')
+    host.style.width = '480px'
+    host.style.margin = '24px'
+    document.body.append(host)
+    const noop = () => {}
+    const base = wideConfig(7)
+    const config: TableSectionConfig = {
+      columns: base.columns,
+      rows: Array.from({ length: 36 }, () => ({ id: newRowId(), cells: {} })),
+    }
+
+    render(
+      TableBlockHarness,
+      {
+        config,
+        pageCanWrite: true,
+        dragEnabled: false,
+        withTools: true,
+        columnDrag: null,
+        columnDrop: null,
+        rowDrag: null,
+        rowDrop: null,
+        onColumnDragStart: noop,
+        onColumnDragEnd: noop,
+        onColumnDragOver: noop,
+        onColumnDrop: noop,
+        onRowDragStart: noop,
+        onRowDragEnd: noop,
+        onRowDragOver: noop,
+        onRowDrop: noop,
+        onAddRow: noop,
+      },
+      { baseElement: host },
+    )
+
+    const shell = host.querySelector<HTMLElement>('.data-table-shell')
+    const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
+    const toolsHead = host.querySelector<HTMLElement>('th.table-tools-head')
+    const toolsCells = [
+      ...host.querySelectorAll<HTMLElement>('td.table-tools-cell'),
+    ]
+    const firstToolsCell = toolsCells[0]
+    const row35ToolsCell = toolsCells[34]
+    if (!shell || !wrap || !toolsHead || !firstToolsCell || !row35ToolsCell) {
+      throw new Error('sticky tools elements missing')
+    }
+
+    await waitFor(() => {
+      expect(wrap.classList.contains('is-scrollable')).toBe(true)
+      expect(shell.classList.contains('has-sticky-tools')).toBe(true)
+    })
+    expect(getComputedStyle(toolsHead).position).toBe('sticky')
+    expect(getComputedStyle(firstToolsCell).position).toBe('sticky')
+    expect(getComputedStyle(row35ToolsCell).position).toBe('sticky')
+
+    const wrapRect = wrap.getBoundingClientRect()
+    expect(toolsHead.getBoundingClientRect().right).toBeCloseTo(
+      wrapRect.right,
+      0,
+    )
+    expect(firstToolsCell.getBoundingClientRect().right).toBeCloseTo(
+      wrapRect.right,
+      0,
+    )
+
+    wrap.scrollLeft = 180
+    wrap.dispatchEvent(new Event('scroll'))
+    await waitFor(() => expect(wrap.scrollLeft).toBeGreaterThanOrEqual(170))
+    expect(toolsHead.getBoundingClientRect().right).toBeCloseTo(
+      wrapRect.right,
+      0,
+    )
+    expect(firstToolsCell.getBoundingClientRect().right).toBeCloseTo(
+      wrapRect.right,
+      0,
+    )
+    const headBox = toolsHead.getBoundingClientRect()
+    const headHit = document.elementFromPoint(
+      headBox.left + headBox.width / 2,
+      headBox.top + headBox.height / 2,
+    )
+    expect(headHit && toolsHead.contains(headHit)).toBe(true)
+
+    row35ToolsCell.scrollIntoView({ block: 'center' })
+    await waitFor(() =>
+      expect(row35ToolsCell.getBoundingClientRect().right).toBeCloseTo(
+        wrapRect.right,
+        0,
+      ),
+    )
+
+    host.remove()
+  })
+  it('scrolls unbreakable cell content horizontally without overflowing neighboring cells', async () => {
+    const host = document.createElement('div')
+    host.style.width = '500px'
+    document.body.append(host)
+    renderTable(host, wideConfig(3), 'table-cell-overflow')
+    await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
+    dragEdge(resizer(host, 'Column 1'), -2000)
+    dragEdge(resizer(host, 'Column 2'), -2000)
+    await waitFor(() => {
+      expect(headerWidths(host)[0]).toBeLessThan(90)
+      expect(headerWidths(host)[1]).toBeLessThan(90)
+    })
+
+    const td = host.querySelector<HTMLElement>('tbody tr td:first-child')
+    if (!td) throw new Error('first cell td missing')
+    const cell = document.createElement('div')
+    cell.className = 'table-cell'
+    const display = document.createElement('span')
+    display.className = 'property-display'
+    const badge = document.createElement('span')
+    badge.className = 'property-enum-badge'
+    badge.textContent = 'very-long-unbreakable-enum-option-label'
+    display.append(badge)
+    cell.append(display)
+    td.replaceChildren(cell)
+
+    expect(getComputedStyle(cell).overflowX).toBe('auto')
+    expect(cell.scrollWidth).toBeGreaterThan(cell.clientWidth)
+    expect(cell.getBoundingClientRect().right).toBeLessThanOrEqual(
+      td.getBoundingClientRect().right + 1,
+    )
+    expect(cell.scrollHeight).toBeLessThanOrEqual(cell.clientHeight + 1)
+    cell.scrollLeft = 40
+    expect(cell.scrollLeft).toBeGreaterThan(0)
+
+    const td2 = host.querySelector<HTMLElement>('tbody tr td:nth-child(2)')
+    if (!td2) throw new Error('second cell td missing')
+    const wrapCell = document.createElement('div')
+    wrapCell.className = 'table-cell'
+    const wrapDisplay = document.createElement('span')
+    wrapDisplay.className = 'property-display'
+    const text = document.createElement('span')
+    text.textContent = 'supercalifragilisticexpialidocious'
+    wrapDisplay.append(text)
+    wrapCell.append(wrapDisplay)
+    td2.replaceChildren(wrapCell)
+    expect(wrapCell.scrollWidth).toBeLessThanOrEqual(wrapCell.clientWidth + 1)
+    expect(text.getBoundingClientRect().height).toBeGreaterThan(
+      Number.parseFloat(getComputedStyle(text).lineHeight) * 2,
+    )
 
     host.remove()
   })

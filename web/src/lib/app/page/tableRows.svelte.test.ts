@@ -182,4 +182,46 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
     expect(blockTableConfig(SECTION).rows[0]?.id).toBe(filledRow)
     expect(blockTableConfig(SECTION).rows[1]?.id).not.toBe(filledRow)
   })
+  it('inserts a new row above beforeRowId and restores focus to the previous cell on undo', async () => {
+    const colName: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const row1 = newRowId()
+    const row2 = newRowId()
+    openTablePage(
+      [colName],
+      [
+        { id: row1, cells: {} },
+        { id: row2, cells: {} },
+      ],
+    )
+    const section = document.createElement('section')
+    section.dataset.pageSection = SECTION
+    const prevCell = document.createElement('div')
+    prevCell.className = 'table-cell'
+    prevCell.tabIndex = 0
+    prevCell.dataset.tableCell = `${row2}|${colName.id}`
+    prevCell.dataset.tableRowRef = row2
+    prevCell.dataset.tableColumnId = colName.id
+    section.append(prevCell)
+    document.body.append(section)
+    prevCell.focus()
+
+    addTableRow(SECTION, { allowBlank: true, beforeRowId: row2 })
+    const afterInsert = blockTableConfig(SECTION).rows.map((row) => row.id)
+    expect(afterInsert).toHaveLength(3)
+    expect(afterInsert[0]).toBe(row1)
+    expect(afterInsert[2]).toBe(row2)
+
+    prevCell.blur()
+    await stepPageHistory('undo')
+    expect(blockTableConfig(SECTION).rows.map((row) => row.id)).toEqual([
+      row1,
+      row2,
+    ])
+    expect(document.activeElement).toBe(prevCell)
+    section.remove()
+  })
 })
