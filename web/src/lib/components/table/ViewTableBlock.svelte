@@ -153,18 +153,24 @@
 {#if status === "error"}
   <p class="muted small">{error}</p>
 {:else if config}
-    <div
-    class="data-table-wrap"
-    class:resizing={resize.active !== null}
-    use:resize.requests
-    onkeydowncapture={(event) =>
-      resize.key(
-        event,
-        (columnId) =>
-          config?.columns.find((column) => column.id === columnId)?.name ??
-          "Column",
-      )}
+  <div
+    class="table-block-frame"
+    style:--table-frame-width={layout.width === null
+      ? undefined
+      : `${layout.width + 2}px`}
   >
+    <div
+      class="data-table-wrap"
+      class:resizing={resize.active !== null}
+      use:resize.requests
+      onkeydowncapture={(event) =>
+        resize.key(
+          event,
+          (columnId) =>
+            config?.columns.find((column) => column.id === columnId)?.name ??
+            "Column",
+        )}
+    >
     <span class="table-width-status" role="status">{resize.announcement}</span>
         <table
       class="data-table"
@@ -235,6 +241,7 @@
         {/if}
       </tbody>
     </table>
+    </div>
   </div>
 {:else}
   <p class="muted small">Loading linked table…</p>

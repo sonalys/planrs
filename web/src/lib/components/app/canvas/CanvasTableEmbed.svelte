@@ -169,6 +169,12 @@
     outline-offset: -2px;
   }
 
+  .canvas-table-embed :global(.table-block-frame) {
+    inline-size: var(--table-frame-width, 100%);
+    max-inline-size: none;
+    margin-inline: 0;
+  }
+
   .canvas-table-embed :global(.data-table-wrap) {
     inline-size: auto;
     margin: 0;
