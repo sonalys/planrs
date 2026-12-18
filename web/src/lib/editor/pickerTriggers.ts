@@ -714,13 +714,32 @@ export function createPickerTriggersController(
     openSlashPicker(current)
   }
 
+  function isInCodeBlock(current: Editor): boolean {
+    const { $from, $to } = current.state.selection
+    return Boolean($from.parent.type.spec.code || $to.parent.type.spec.code)
+  }
+
+  function closeCodeBlockPickers(): void {
+    if (state.slashOpen) closeSlashPicker()
+    if (state.mentionOpen) closeMentionPicker()
+    if (state.referenceOpen && !state.referenceEditing) closeReferencePicker()
+  }
+
   function detectTriggers(current: Editor): void {
+    if (isInCodeBlock(current)) {
+      closeCodeBlockPickers()
+      return
+    }
     detectReferenceTrigger(current)
     detectMentionTrigger(current)
     detectSlashTrigger(current)
   }
 
   function syncOpenPickersOnSelectionUpdate(current: Editor): void {
+    if (isInCodeBlock(current)) {
+      closeCodeBlockPickers()
+      return
+    }
     if (state.slashOpen) {
       const { from, to } = current.state.selection
       if (slashStart === null || from !== to || from <= slashStart) {

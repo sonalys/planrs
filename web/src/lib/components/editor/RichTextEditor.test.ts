@@ -1459,4 +1459,50 @@ describe('RichTextEditor', () => {
     await userEvent.click(memberBtn)
     expect(onOpenUser).toHaveBeenCalledExactlyOnceWith(users[6].id)
   })
+
+  it('does not open slash, mention, or reference pickers inside a code block and closes open pickers on toggle', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000096')
+    const mentionUserId = '0190a000-0000-7000-8000-000000000076' as never
+    const onSectionCommand = vi.fn()
+    const { editor } = await setup({
+      value: '',
+      onSectionCommand,
+      referenceOptions: [{ id: referenceId, title: 'Roadmap' }],
+      users: [{ id: mentionUserId, username: 'alice' }],
+    })
+    const pm = (
+      editor as HTMLElement & {
+        editor: {
+          commands: {
+            toggleCodeBlock: () => boolean
+            insertContent: (content: string) => boolean
+          }
+        }
+      }
+    ).editor
+
+    await userEvent.type(editor, '/')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+
+    pm.commands.toggleCodeBlock()
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).toBeNull(),
+    )
+
+    pm.commands.insertContent('table')
+    expect(document.querySelector('.slash-picker')).toBeNull()
+
+    pm.commands.insertContent(' @')
+    pm.commands.insertContent('alice')
+    expect(document.querySelector('.mention-picker')).toBeNull()
+
+    pm.commands.insertContent(' #')
+    pm.commands.insertContent('Road')
+    expect(document.querySelector('.reference-picker')).toBeNull()
+    expect(editor.querySelector('pre code')?.textContent).toBe(
+      '/table @alice #Road',
+    )
+  })
 })
