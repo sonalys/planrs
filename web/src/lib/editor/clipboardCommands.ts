@@ -347,6 +347,17 @@ function elementOf(node: EventTarget | Node | null): Element | null {
 
 function selectionTarget(): Element | null {
   const selection = window.getSelection()
+  if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+    return elementOf(selection.getRangeAt(0).startContainer)
+  }
+  const active = elementOf(document.activeElement)
+  if (
+    active &&
+    active !== document.body &&
+    active !== document.documentElement
+  ) {
+    return active
+  }
   return elementOf(
     selection && selection.rangeCount > 0
       ? selection.getRangeAt(0).startContainer

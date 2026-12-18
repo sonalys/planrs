@@ -9,7 +9,10 @@
   import { propertyLabel } from "@/lib/models/page/properties";
   import type { PageSectionEntry } from "@/lib/models/types";
   import { referenceDisplayAccess } from "@/lib/app/core/access.svelte";
-  import { canvasObjects } from "@/lib/app/canvas/canvas.svelte";
+  import {
+    canvasObjects,
+    copyCanvasObjects,
+  } from "@/lib/app/canvas/canvas.svelte";
   import { pageTitle } from "@/lib/app/core/documents.svelte";
   import { pagePropertiesState } from "@/lib/app/page/pageProperties.svelte";
   import { focusAdjacentPageSection } from "@/lib/app/page/pageSections.svelte";
@@ -70,6 +73,8 @@
         columnX: null,
       })}
     onblockend={() => focusBlockEnd(section.id, 1)}
+    oncopyobjects={(ids) =>
+      copyCanvasObjects(canvas.id, ids, section.view?.$ref)}
     {blockContent}
     inView
   />

@@ -1,17 +1,13 @@
-import { htmlIsLoneLink } from '@/lib/editor/clipboardHtml'
-import { transferImageFiles } from '@/lib/editor/imageFiles'
 import {
   type ArrowRoute,
   CANVAS_ARROW_STYLES,
   type CanvasArrowStyle,
   type CanvasObject,
   type Point,
-  toCanvasPoint,
   type Viewport,
   withGroups,
 } from '@/lib/models/canvas/canvas'
 import type { CanvasObjectId } from '@/lib/models/ids'
-import { loneLink } from '@/lib/models/page/link'
 import { type Draft, isLocked, type Tool } from './canvasGestures'
 
 export const TOOLS: Array<{
@@ -56,7 +52,6 @@ export interface CanvasKeyboardContext {
   setNextPanelCollapsed: (next: boolean) => void
   setSpaceHeld: (held: boolean) => void
   getViewport: () => Viewport
-  viewCenter: () => Point
   getObjects: () => CanvasObject[]
   getShown: () => CanvasObject[]
   getSelected: () => CanvasObject[]
@@ -80,7 +75,6 @@ export interface CanvasKeyboardContext {
   bumpCreateGeneration: () => void
   cancelActiveGesture: () => void
   commitDrafts: () => void
-  isRecentMiddleClick: () => boolean
   openMenu: (screen: Point) => void
   chooseTool: (tool: Tool) => void
   groupSelected: () => void
@@ -96,8 +90,6 @@ export interface CanvasKeyboardContext {
     | ((direction: -1 | 1, sideways?: boolean) => unknown)
     | undefined
   getOnBlockEnd: () => (() => boolean) | undefined
-  getOnPasteFiles: () => ((files: File[], at: Point) => void) | undefined
-  getOnPasteLink: () => ((href: string, at: Point) => void) | undefined
 }
 
 export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
@@ -515,39 +507,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       ctx.closeValueEditor()
     }
   }
-  function handlePaste(event: ClipboardEvent): void {
-    if (
-      event.target !== ctx.getSurface() ||
-      ctx.hasEditing() ||
-      !ctx.getCanWrite()
-    ) {
-      return
-    }
-    if (ctx.isRecentMiddleClick()) {
-      event.preventDefault()
-      event.stopPropagation()
-      return
-    }
-    const data = event.clipboardData
-    const at = toCanvasPoint(ctx.getViewport(), ctx.viewCenter())
-    const files = transferImageFiles(data)
-    if (files.length > 0) {
-      const onpastefiles = ctx.getOnPasteFiles()
-      if (!onpastefiles) return
-      event.preventDefault()
-      event.stopPropagation()
-      onpastefiles(files, at)
-      return
-    }
-    const href = loneLink(data?.getData('text/plain') ?? '')
-    const onpastelink = ctx.getOnPasteLink()
-    if (!href || !onpastelink) return
-    const html = data?.getData('text/html') ?? ''
-    if (html && !htmlIsLoneLink(html, href)) return
-    event.preventDefault()
-    event.stopPropagation()
-    onpastelink(href, at)
-  }
 
   return {
     flushNudge,
@@ -559,6 +518,5 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     handleEditorKeydown,
     handleTitleKeydown,
     handleValueEditorKeydown,
-    handlePaste,
   }
 }

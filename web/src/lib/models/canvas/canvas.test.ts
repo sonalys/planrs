@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest'
 import {
   anchorPoint,
   anchorStoredValue,
-  atLeastSize,
+  arrowDashArray,
   arrowHead,
+  arrowHeadSvgPath,
   arrowLineStyle,
   arrowPath,
+  arrowPolylineSvgPath,
+  arrowRenderStrokeWidth,
   arrowRoute,
+  arrowSvgBox,
+  atLeastSize,
+  snapRectToTargets,
   CANVAS_ANCHORS,
   CANVAS_FONT_SIZES,
   type CanvasAnchor,
@@ -1732,5 +1738,77 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
     expect(medium).toBeDefined()
     expect(xlarge).toBeDefined()
     expect(xlarge?.px ?? 0).toBeGreaterThan(medium?.px ?? 0)
+  })
+  it('floors arrow stroke width in world space at low zoom while keeping exact widths at >= 1x', () => {
+    expect(arrowRenderStrokeWidth(1, 1)).toBe(1)
+    expect(arrowRenderStrokeWidth(2, 1)).toBe(2)
+    expect(arrowRenderStrokeWidth(4, 1)).toBe(4)
+    expect(arrowRenderStrokeWidth(1, 2)).toBe(1)
+
+    const atQuarter = arrowRenderStrokeWidth(1, 0.25)
+    expect(atQuarter * 0.25).toBeGreaterThanOrEqual(1.25)
+    const atMin = arrowRenderStrokeWidth(1, 0.1)
+    expect(atMin * 0.1).toBeGreaterThanOrEqual(1.25)
+    expect(arrowRenderStrokeWidth(4, 0.5)).toBeGreaterThan(
+      arrowRenderStrokeWidth(1, 0.5),
+    )
+
+    expect(arrowDashArray('solid', 4)).toBeUndefined()
+    expect(arrowDashArray('dashed', 4)).toBe('14 10')
+    expect(arrowDashArray('dotted', 5)).toBe('0.5 12')
+    expect(
+      arrowPolylineSvgPath([
+        { x: 10, y: 20 },
+        { x: 50, y: 20 },
+      ]),
+    ).toBe('M 10 20 L 50 20')
+    expect(
+      arrowHeadSvgPath(
+        [
+          { x: 0, y: 0 },
+          { x: 100, y: 0 },
+        ],
+        5,
+      ),
+    ).toMatch(/^M .+ L 100 0 L .+$/)
+    const box = arrowSvgBox({ x: 10, y: 20, width: 100, height: 0 }, 5)
+    expect(box.x).toBeLessThan(10)
+    expect(box.y).toBeLessThan(20)
+    expect(box.width).toBeGreaterThan(100)
+    expect(box.height).toBeGreaterThan(20)
+  })
+  it('snaps moving rectangles magnetically to target edges and centers within tolerance', () => {
+    const targetA: Rect = { x: 200, y: 100, width: 100, height: 60 }
+    const targetB: Rect = { x: 400, y: 260, width: 80, height: 40 }
+
+    const snapLeftTop = snapRectToTargets(
+      { x: 204, y: 263, width: 80, height: 40 },
+      [targetA, targetB],
+      6,
+    )
+    expect(snapLeftTop.dx).toBe(-4)
+    expect(snapLeftTop.dy).toBe(-3)
+    expect(snapLeftTop.guides).toEqual([
+      { axis: 'x', at: 200, from: 100, to: 300 },
+      { axis: 'y', at: 260, from: 200, to: 480 },
+    ])
+
+    const snapCenter = snapRectToTargets(
+      { x: 213, y: 210, width: 80, height: 40 },
+      [targetA],
+      6,
+    )
+    expect(snapCenter.dx).toBe(-3)
+    expect(snapCenter.dy).toBe(0)
+    expect(snapCenter.guides).toEqual([
+      { axis: 'x', at: 250, from: 100, to: 250 },
+    ])
+
+    const outOfTolerance = snapRectToTargets(
+      { x: 240, y: 210, width: 80, height: 40 },
+      [targetA],
+      6,
+    )
+    expect(outOfTolerance).toEqual({ dx: 0, dy: 0, guides: [] })
   })
 })

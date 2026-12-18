@@ -117,6 +117,48 @@ export interface CanvasClipboardConfig {
   objects: CanvasClipboardObject[]
 }
 
+export const CANVAS_CLIPBOARD_MIME = 'application/x-planrs-canvas+json'
+
+export interface CanvasObjectsClipboardPayload {
+  version: 1
+  sourceSectionId?: string
+  objects: CanvasClipboardObject[]
+}
+
+export function serializeCanvasObjectsClipboard(
+  objects: readonly CanvasClipboardObject[],
+  sourceSectionId?: string,
+): string {
+  return JSON.stringify({
+    version: PAGE_CLIPBOARD_VERSION,
+    ...(sourceSectionId ? { sourceSectionId } : {}),
+    objects,
+  })
+}
+
+export function parseCanvasObjectsClipboard(
+  raw: string,
+): CanvasObjectsClipboardPayload | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed) || parsed.version !== PAGE_CLIPBOARD_VERSION) {
+      return null
+    }
+    const canvas = parseCanvas({ objects: parsed.objects })
+    if (!canvas || canvas.objects.length === 0) return null
+    return {
+      version: 1,
+      ...(typeof parsed.sourceSectionId === 'string' &&
+      parsed.sourceSectionId !== ''
+        ? { sourceSectionId: parsed.sourceSectionId }
+        : {}),
+      objects: canvas.objects,
+    }
+  } catch {
+    return null
+  }
+}
+
 export interface MapClipboardObject {
   id: MapObjectId
   fields: Record<string, unknown>
