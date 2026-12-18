@@ -46,6 +46,7 @@ const SYSTEM_PROPERTY_KEYS = new Set([
   'title',
   'source',
   'path',
+  'width',
 ])
 
 export type CollectionPropertyKind =

@@ -44,7 +44,6 @@ type MetaProps = ComponentProps<typeof PageMeta>
 function metaProps(overrides: Partial<MetaProps> = {}): MetaProps {
   return {
     pageActivity: activity,
-    pageEditedLabel: '',
     selectedDeletedAt: null,
     session,
     isAdmin: true,
@@ -61,12 +60,11 @@ function metaProps(overrides: Partial<MetaProps> = {}): MetaProps {
 }
 
 describe('PageMeta', () => {
-  it('credits the author and last editor', () => {
-    render(PageMeta, metaProps())
-    expect(screen.getByText(/Created by/)).toBeVisible()
-    expect(screen.getByText('ana')).toBeVisible()
-    expect(screen.getByText(/Updated by/)).toBeVisible()
-    expect(screen.getByText('bo')).toBeVisible()
+  it('shows read-only indicator when user cannot write and omits created/updated lines', () => {
+    render(PageMeta, metaProps({ pageCanWrite: false }))
+    expect(screen.getByText('Read-only')).toBeVisible()
+    expect(screen.queryByText(/Created by/)).toBeNull()
+    expect(screen.queryByText(/Updated by/)).toBeNull()
   })
 
   it('marks a trashed page read-only and restores it', async () => {
@@ -86,34 +84,23 @@ describe('PageMeta', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
     expect(restoreTrashedPage).toHaveBeenCalledOnce()
   })
-  it('renders page actions after the updated line and invokes each handler', async () => {
+  it('renders page actions and invokes each handler', async () => {
     const onsharepage = vi.fn()
     const onopenautomations = vi.fn()
     const oncopypagelink = vi.fn()
-    const onopenofflinemenu = vi.fn()
     const ontrashpage = vi.fn()
     render(
       PageMeta,
       metaProps({
         canSharePage: true,
-        selectedOffline: true,
-        selectedOfflineLabel: 'Saved offline',
-        selectedOfflineStatus: 'cached',
-        offlineMenuOpen: false,
         onsharepage,
         onopenautomations,
         oncopypagelink,
-        onopenofflinemenu,
         ontrashpage,
       }),
     )
 
-    const updated = screen.getByText(/Updated by/)
     const actions = screen.getByRole('group', { name: 'Page actions' })
-    expect(
-      updated.compareDocumentPosition(actions) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
     const actionButtons = within(actions).getAllByRole('button')
     expect(actionButtons[0]).toHaveAccessibleName('Copy link to page')
 
@@ -122,19 +109,14 @@ describe('PageMeta', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Copy link to page' }),
     )
-    const offlineButton = screen.getByRole('button', { name: 'Saved offline' })
-    expect(offlineButton).toHaveAttribute('aria-haspopup', 'menu')
-    expect(offlineButton).toHaveAttribute('aria-expanded', 'false')
-    await fireEvent.click(offlineButton)
     await fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }))
 
     expect(onsharepage).toHaveBeenCalledOnce()
     expect(onopenautomations).toHaveBeenCalledOnce()
     expect(oncopypagelink).toHaveBeenCalledOnce()
-    expect(onopenofflinemenu).toHaveBeenCalledOnce()
     expect(ontrashpage).toHaveBeenCalledOnce()
   })
-  it('omits destructive page actions without write access and hides automations/offline on trashed pages', () => {
+  it('omits destructive page actions without write access and hides automations on trashed pages', () => {
     const { unmount } = render(
       PageMeta,
       metaProps({
@@ -142,7 +124,6 @@ describe('PageMeta', () => {
         onsharepage: vi.fn(),
         onopenautomations: vi.fn(),
         oncopypagelink: vi.fn(),
-        onopenofflinemenu: vi.fn(),
         ontrashpage: vi.fn(),
       }),
     )
@@ -161,16 +142,10 @@ describe('PageMeta', () => {
         pageCanWrite: false,
         onopenautomations: vi.fn(),
         oncopypagelink: vi.fn(),
-        onopenofflinemenu: vi.fn(),
         ontrashpage: vi.fn(),
       }),
     )
     expect(screen.queryByRole('button', { name: 'Automations' })).toBeNull()
-    expect(
-      screen.queryByRole('button', {
-        name: 'Will be available offline after it loads',
-      }),
-    ).toBeNull()
     expect(
       screen.getByRole('button', { name: 'Copy link to page' }),
     ).toBeVisible()

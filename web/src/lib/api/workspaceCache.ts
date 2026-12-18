@@ -11,6 +11,11 @@ import type {
   AutomationServerStatus,
   PluginCatalog,
 } from '@/lib/models/automations/automations'
+import {
+  DEFAULT_DOCUMENT_WIDTH,
+  parseDocumentWidth,
+  STRUCTURAL_PROPERTY_KEYS,
+} from '@/lib/models/page/properties'
 import type { ThemeCatalog, UserAppearance } from '@/lib/models/theme/schema'
 import type {
   NotificationPage,
@@ -545,13 +550,6 @@ export function fromBase64(value: string): Uint8Array {
   return outIndex === outLen ? out : out.subarray(0, outIndex)
 }
 
-const STRUCTURAL_PROPERTIES = new Set([
-  'content_type',
-  'folder',
-  'parent',
-  'owner_user_id',
-])
-
 function withContentProperties(
   id: string,
   properties: Record<string, unknown>,
@@ -564,7 +562,7 @@ function withContentProperties(
       for (const [name, value] of Object.entries(
         parseSnapshot(document).properties,
       )) {
-        if (!STRUCTURAL_PROPERTIES.has(name)) merged[name] = value
+        if (!STRUCTURAL_PROPERTY_KEYS.has(name)) merged[name] = value
       }
       return merged
     } finally {
@@ -739,7 +737,15 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     id: DocumentId,
   ): Promise<DocumentSummary> {
     await initWasm()
-    let storedProperties = properties
+    const contentType =
+      typeof properties.content_type === 'string' ? properties.content_type : ''
+    let storedProperties: Record<string, unknown> =
+      contentType !== 'blob' &&
+      contentType !== 'workspace-index' &&
+      contentType !== 'access-index' &&
+      !('width' in properties)
+        ? { ...properties, width: DEFAULT_DOCUMENT_WIDTH }
+        : properties
     let initialState: Uint8Array
     const crdt = new WasmCrdtDocument()
     try {
@@ -915,6 +921,11 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary> {
+    if ('width' in properties && parseDocumentWidth(properties.width) === null) {
+      throw new Error(
+        'Invalid document width; expected "thin", "wide", or "full"',
+      )
+    }
     const now = new Date().toISOString()
     const current = cachedDocuments()
     const existing = current.find((document) => document.id === id)

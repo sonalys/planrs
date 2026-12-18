@@ -1058,7 +1058,9 @@ macro_rules! projected_properties {
             $row,
             "->'parent', 'owner_user_id', ",
             $row,
-            "->'owner_user_id')), ",
+            "->'owner_user_id', 'width', ",
+            $row,
+            "->'width')), ",
             $row,
             ")"
         )

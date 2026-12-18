@@ -27,7 +27,6 @@
   } from '@/lib/app/automations/automations.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { connectionState } from '@/lib/app/core/connection.svelte'
-  import { dialogsState, openContextMenu } from '@/lib/app/core/dialogs.svelte'
   import { documentsState } from '@/lib/app/core/documents.svelte'
   import {
     layoutState,
@@ -35,7 +34,6 @@
     setContentsOpen,
     toggleContents,
   } from '@/lib/app/core/layout.svelte'
-  import { offlineState } from '@/lib/app/core/offline.svelte'
   import {
     linkPreviewKey,
     linkPreviewPending,
@@ -155,6 +153,7 @@
 >
 <article
   class="page"
+  data-width={pagePropertiesState.documentWidth}
   class:reordering={arrangeState.pageReorderMode}
   onpointerdown={handleArrangePointerDown}
   onpointerup={handleArrangePointerUp}
@@ -191,7 +190,6 @@
   {:else}
     <PageMeta
       pageActivity={documentsState.pageActivity}
-      pageEditedLabel={documentsState.pageEditedLabel}
       selectedDeletedAt={documentsState.selectedDeletedAt}
       session={authState.session}
       isAdmin={authState.isAdmin}
@@ -204,10 +202,6 @@
         activityName(person, membersState.userDirectory)}
       {openUserProfile}
       canSharePage={canSharePage(pageId)}
-      selectedOffline={offlineState.selectedOffline}
-      selectedOfflineLabel={offlineState.selectedOfflineLabel}
-      selectedOfflineStatus={offlineState.selectedOfflineStatus}
-      offlineMenuOpen={dialogsState.contextMenu?.target.kind === 'offline-page'}
       bulkBusy={sidebarActionsState.bulkBusy}
       automationsErrored={Boolean(
         !documentsState.selectedDeletedAt && anyPageAutomationErrored(),
@@ -217,21 +211,18 @@
       onsharepage={shareCurrentPage}
       onopenautomations={openAutomations}
       oncopypagelink={copyPageLink}
-      onopenofflinemenu={(event) => {
-        openContextMenu(event, { kind: 'offline-page', pageId })
-      }}
       ontrashpage={trashCurrentPage}
     />
 
-    {#if pagePropertiesState.userPageProperties.length > 0 || accessState.pageCanWrite}
+    {#if pagePropertiesState.panelPageProperties.length > 0 || accessState.pageCanWrite}
       <PageProperties
         bind:propertyNameDraft={pagePropertiesState.propertyNameDraft}
         bind:newPropertyName={pageDocumentState.newPropertyName}
         bind:newPropertyType={pagePropertiesState.newPropertyType}
         bind:newPropertyValue={pagePropertiesState.newPropertyValue}
         bind:newPropertyReference={pagePropertiesState.newPropertyReference}
-        properties={pagePropertiesState.userPageProperties}
-        schemaByName={pagePropertiesState.pageSchemaByName}
+        properties={pagePropertiesState.panelPageProperties}
+        schemaByName={pagePropertiesState.panelSchemaByName}
         folderNameByKey={(key) => folderNameMap.get(key) ?? null}
         pageCanWrite={accessState.pageCanWrite}
         propertiesOpen={pagePropertiesState.propertiesOpen}

@@ -4,6 +4,10 @@ import { errorText, trimPropertyName } from '@/lib/api/wasm'
 import { tryDocumentId, tryUserId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/page/link'
 import {
+  DEFAULT_DOCUMENT_WIDTH,
+  DOCUMENT_WIDTH_PROPERTY,
+  DOCUMENT_WIDTH_VALUES,
+  documentWidthFromProperties,
   INTERNAL_PROPERTY_KEYS,
   isReservedPropertyName,
   parsePropertyValue,
@@ -14,13 +18,20 @@ import {
   propertyValueAtPath,
   renamePropertyKey,
 } from '@/lib/models/page/properties'
+import type {
+  ActivityPerson,
+  EffectivePropertySchemaEntry,
+} from '@/lib/models/types'
 import {
   CIRCULAR_REFERENCE,
   referenceValueKey,
 } from '@/lib/models/page/references'
+import { activityName } from '@/lib/models/workspace/users'
 import { glueLeadingIcon } from '@/lib/table/tableCells'
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
+import { formatTime } from '@/lib/utils/format'
 import { accessState, canReadReference } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
 import {
   documentsState,
@@ -29,11 +40,19 @@ import {
   userUsername,
 } from '@/lib/app/core/documents.svelte'
 import { showError } from '@/lib/app/core/notices.svelte'
+import { offlinePolicyFor } from '@/lib/app/core/offline.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { customSchemaByNameForFolder } from '@/lib/app/workspace/propertySchemas.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
   createOpenPagePropertyById,
+  OFFLINE_POLICY_VALUES,
+  PROJECTED_CREATED_AT_KEY,
+  PROJECTED_CREATED_BY_KEY,
+  PROJECTED_OFFLINE_POLICY_KEY,
+  PROJECTED_UPDATED_AT_KEY,
+  PROJECTED_UPDATED_BY_KEY,
   propertyWriteError,
   removeOpenPageProperty,
   renameOpenPagePropertyById,
@@ -42,18 +61,61 @@ import {
 } from './pagePropertyStore'
 
 export {
+  OFFLINE_POLICY_VALUES,
+  PROJECTED_CREATED_AT_KEY,
+  PROJECTED_CREATED_BY_KEY,
+  PROJECTED_OFFLINE_POLICY_KEY,
+  PROJECTED_UPDATED_AT_KEY,
+  PROJECTED_UPDATED_BY_KEY,
   removeOpenPageProperty,
   savePageProperties,
   savePropertyValue,
+  setPageWidth,
   updateDocumentProperties,
 } from './pagePropertyStore'
 
 export interface PanelProperty {
   key: string
   name: string
+  displayName?: string
   value: unknown
 
   unnamed: boolean
+  projected?: boolean
+  locked?: boolean
+  lockTitle?: string
+  typeLabel?: string
+  enumOptions?: readonly string[]
+  editable?: boolean
+}
+
+function projectedActivityUserValue(
+  person: ActivityPerson | null | undefined,
+): unknown {
+  if (!person) return { type: 'user', value: null }
+  if (person.id === '*') return { type: 'string', value: 'Guest' }
+  const id = tryUserId(person.id)
+  if (
+    id &&
+    (person.username?.trim() ||
+      membersState.userDirectory.some((entry) => entry.id === id))
+  ) {
+    return { type: 'user', value: { $user: id } }
+  }
+  return {
+    type: 'string',
+    value: activityName(person, membersState.userDirectory),
+  }
+}
+
+const WIDTH_SCHEMA_ENTRY: EffectivePropertySchemaEntry = {
+  name: DOCUMENT_WIDTH_PROPERTY,
+  type: 'enum',
+  options: [...DOCUMENT_WIDTH_VALUES],
+  default_value: { type: 'enum', value: DEFAULT_DOCUMENT_WIDTH },
+  source_folder_key: 'system',
+  inherited: true,
+  structural: true,
 }
 
 class PagePropertiesState {
@@ -115,6 +177,97 @@ class PagePropertiesState {
       left.username.localeCompare(right.username),
     ),
   )
+  documentWidth = $derived(
+    documentWidthFromProperties(documentsState.selectedDocument?.properties),
+  )
+  panelPageProperties = $derived.by((): PanelProperty[] => {
+    const selectedId = routingState.selectedId
+    const selected = documentsState.selectedDocument
+    const activity = documentsState.pageActivity
+    const createdAt = activity?.author_at ?? selected?.created_at ?? null
+    const updatedAt = activity?.last_editor_at ?? selected?.updated_at ?? null
+    const rows: PanelProperty[] = [
+      {
+        key: DOCUMENT_WIDTH_PROPERTY,
+        name: DOCUMENT_WIDTH_PROPERTY,
+        displayName: 'Width',
+        value: { type: 'enum', value: this.documentWidth },
+        unnamed: false,
+      },
+    ]
+    if (selectedId && !documentsState.selectedDeletedAt) {
+      rows.push({
+        key: PROJECTED_OFFLINE_POLICY_KEY,
+        name: 'offline_policy',
+        displayName: 'Offline policy',
+        value: { type: 'enum', value: offlinePolicyFor(selectedId) },
+        unnamed: false,
+        projected: true,
+        locked: true,
+        lockTitle: 'Per-user device preference',
+        typeLabel: 'Enum<String>',
+        enumOptions: OFFLINE_POLICY_VALUES,
+        editable: authState.session !== null,
+      })
+    }
+    rows.push(
+      {
+        key: PROJECTED_CREATED_BY_KEY,
+        name: 'created_by',
+        displayName: 'Created by',
+        value: projectedActivityUserValue(activity?.author),
+        unnamed: false,
+        projected: true,
+        locked: true,
+        lockTitle: 'Document metadata (read-only)',
+        typeLabel: 'User',
+        editable: false,
+      },
+      {
+        key: PROJECTED_CREATED_AT_KEY,
+        name: 'created_at',
+        displayName: 'Created at',
+        value: {
+          type: 'date',
+          value: createdAt ? formatTime(createdAt) : '',
+        },
+        unnamed: false,
+        projected: true,
+        locked: true,
+        lockTitle: 'Document metadata (read-only)',
+        typeLabel: 'Timestamp',
+        editable: false,
+      },
+      {
+        key: PROJECTED_UPDATED_BY_KEY,
+        name: 'updated_by',
+        displayName: 'Updated by',
+        value: projectedActivityUserValue(activity?.last_editor),
+        unnamed: false,
+        projected: true,
+        locked: true,
+        lockTitle: 'Document metadata (read-only)',
+        typeLabel: 'User',
+        editable: false,
+      },
+      {
+        key: PROJECTED_UPDATED_AT_KEY,
+        name: 'updated_at',
+        displayName: 'Updated at',
+        value: {
+          type: 'date',
+          value: updatedAt ? formatTime(updatedAt) : '',
+        },
+        unnamed: false,
+        projected: true,
+        locked: true,
+        lockTitle: 'Document metadata (read-only)',
+        typeLabel: 'Timestamp',
+        editable: false,
+      },
+    )
+    return [...rows, ...this.userPageProperties]
+  })
   pageSchemaByName = $derived.by(() => {
     const selected = documentsState.selectedDocument
     const props = selected?.properties
@@ -127,19 +280,49 @@ class PagePropertiesState {
     const folder = typeof props.folder === 'string' ? props.folder.trim() : ''
     return customSchemaByNameForFolder(folder === '' ? null : folder)
   })
+  panelSchemaByName = $derived.by(() => {
+    const map = new Map(this.pageSchemaByName)
+    map.set(DOCUMENT_WIDTH_PROPERTY, WIDTH_SCHEMA_ENTRY)
+    return map
+  })
 }
 
 export const pagePropertiesState = new PagePropertiesState()
 
 function panelProperty(key: string): PanelProperty | undefined {
-  return pagePropertiesState.userPageProperties.find(
+  return pagePropertiesState.panelPageProperties.find(
     (property) => property.key === key,
   )
 }
 
 function enforcedSchemaForKey(key: string) {
-  const name = panelProperty(key)?.name ?? key
-  return pagePropertiesState.pageSchemaByName.get(name)
+  const property = panelProperty(key)
+  if (property?.projected) return undefined
+  const name = property?.name ?? key
+  return pagePropertiesState.panelSchemaByName.get(name)
+}
+
+function isLockedPanelProperty(key: string): boolean {
+  const property = panelProperty(key)
+  return property?.locked === true || enforcedSchemaForKey(key) !== undefined
+}
+
+function canEditPanelProperty(key: string): boolean {
+  const property = panelProperty(key)
+  if (property?.editable !== undefined) return property.editable
+  return accessState.pageCanWrite
+}
+
+function lockedPropertyReason(key: string, verb: string): string | null {
+  const property = panelProperty(key)
+  if (property?.projected) {
+    return `Property "${property.name}" is a projected property and ${verb}.`
+  }
+  const enforced = enforcedSchemaForKey(key)
+  if (!enforced) return null
+  return enforced.structural
+    ? `Property "${enforced.name}" is a structural property and ${verb}.`
+    : `Property "${enforced.name}" is enforced by the directory schema and ${verb}.`
 }
 
 export function pagePropertyKey(name: string): string {
@@ -156,7 +339,7 @@ export function toggleProperties(): void {
 }
 
 export function beginPropertyRowEdit(event: MouseEvent, name: string): void {
-  if (!accessState.pageCanWrite || pagePropertiesState.editingProperty === name)
+  if (!canEditPanelProperty(name) || pagePropertiesState.editingProperty === name)
     return
   const target = event.target as HTMLElement | null
   if (target?.closest('a, button, input, select, textarea')) return
@@ -168,14 +351,14 @@ export async function startPropertyEdit(
   name: string,
   focusName = false,
 ): Promise<void> {
-  if (!accessState.pageCanWrite) return
+  if (!canEditPanelProperty(name)) return
   pagePropertiesState.editingProperty = name
   const property = panelProperty(name)
   pagePropertiesState.propertyNameDraft = property?.unnamed
     ? ''
     : (property?.name ?? name)
   await tick()
-  if (focusName && !enforcedSchemaForKey(name)) {
+  if (focusName && !isLockedPanelProperty(name)) {
     document
       .querySelector<HTMLInputElement>(
         `[data-property-name-input="${CSS.escape(name)}"]`,
@@ -248,12 +431,10 @@ export async function renamePageProperty(
   keepEditing: boolean,
 ): Promise<void> {
   if (pagePropertiesState.propertyRenamePending !== null) return
-  const enforced = enforcedSchemaForKey(key)
-  if (enforced) {
-    pagePropertiesState.propertyNameDraft = enforced.name
-    showError(
-      `Property "${enforced.name}" is enforced by the directory schema and cannot be renamed.`,
-    )
+  const lockReason = lockedPropertyReason(key, 'cannot be renamed')
+  if (lockReason) {
+    pagePropertiesState.propertyNameDraft = panelProperty(key)?.name ?? key
+    showError(lockReason)
     return
   }
   if (pageDocumentState.readsById) {
@@ -481,11 +662,9 @@ export async function changePropertyType(
   type: PropertyType,
 ): Promise<void> {
   if (name === 'title') return
-  const enforced = enforcedSchemaForKey(name)
-  if (enforced) {
-    showError(
-      `Property "${enforced.name}" is enforced by the directory schema and its type cannot be changed.`,
-    )
+  const lockReason = lockedPropertyReason(name, 'its type cannot be changed')
+  if (lockReason) {
+    showError(lockReason)
     return
   }
   try {
@@ -613,11 +792,9 @@ async function addPropertyById(
 }
 
 export function confirmRemovePageProperty(key: string): void {
-  const enforced = enforcedSchemaForKey(key)
-  if (enforced) {
-    showError(
-      `Property "${enforced.name}" is enforced by the directory schema and cannot be deleted.`,
-    )
+  const lockReason = lockedPropertyReason(key, 'cannot be deleted')
+  if (lockReason) {
+    showError(lockReason)
     return
   }
   const label =

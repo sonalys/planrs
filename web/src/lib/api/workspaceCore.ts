@@ -987,6 +987,7 @@ function toCoreDocumentJson(
     content_type: readString('content_type'),
     folder: readString('folder'),
     parent: readString('parent'),
+    width: readString('width'),
   }
 }
 

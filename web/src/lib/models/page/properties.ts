@@ -44,11 +44,27 @@ export const LIST_ITEM_TYPES = [
 ] as const
 export type ListItemType = (typeof LIST_ITEM_TYPES)[number]
 
+export const DOCUMENT_WIDTH_PROPERTY = 'width'
+export const DOCUMENT_WIDTH_VALUES = ['thin', 'wide', 'full'] as const
+export type DocumentWidth = (typeof DOCUMENT_WIDTH_VALUES)[number]
+export const DEFAULT_DOCUMENT_WIDTH: DocumentWidth = 'thin'
+
+export function parseDocumentWidth(value: unknown): DocumentWidth | null {
+  return value === 'thin' || value === 'wide' || value === 'full' ? value : null
+}
+
+export function documentWidthFromProperties(
+  properties: Record<string, unknown> | undefined,
+): DocumentWidth {
+  return parseDocumentWidth(properties?.width) ?? DEFAULT_DOCUMENT_WIDTH
+}
+
 export const STRUCTURAL_PROPERTY_KEYS = new Set([
   'content_type',
   'folder',
   'parent',
   'owner_user_id',
+  'width',
 ])
 
 const SOURCE_PROPERTY_KEY = 'source'
@@ -70,6 +86,7 @@ const PROPERTY_LABELS: Record<string, string> = {
   content_type: 'Content type',
   folder: 'Folder',
   parent: 'Parent',
+  width: 'Width',
   done: 'Done',
 }
 

@@ -10,6 +10,44 @@ pub const MAX_SCHEMA_PROPERTY_NAME_LEN: usize = 128;
 pub const MAX_ENUM_OPTIONS: usize = 64;
 pub const SYSTEM_SCHEMA_SOURCE: &str = "system";
 pub const WORKSPACE_ROOT_FOLDER_KEY: &str = "0190a000-0000-7000-8000-000000000001";
+pub const DOCUMENT_WIDTH_PROPERTY: &str = "width";
+pub const DEFAULT_DOCUMENT_WIDTH: &str = "thin";
+pub const DOCUMENT_WIDTH_OPTIONS: [&str; 3] = ["thin", "wide", "full"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentWidth {
+    #[default]
+    Thin,
+    Wide,
+    Full,
+}
+
+impl DocumentWidth {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Thin => "thin",
+            Self::Wide => "wide",
+            Self::Full => "full",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "thin" => Some(Self::Thin),
+            "wide" => Some(Self::Wide),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_valid(raw: &str) -> bool {
+        Self::parse(raw).is_some()
+    }
+}
 
 const NAME_SPACE: [char; 26] = [
     '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{0085}', '\u{00A0}',
@@ -214,15 +252,38 @@ impl ResolvedFolderPropertySchema {
 pub fn workspace_structural_schema_entries() -> Vec<EffectivePropertySchemaEntry> {
     INTERNAL_NON_CUSTOM_PROPERTY_KEYS
         .iter()
-        .map(|name| EffectivePropertySchemaEntry {
-            name: (*name).to_string(),
-            property_type: PropertyType::String,
-            item_type: None,
-            options: None,
-            default_value: None,
-            source_folder_key: SYSTEM_SCHEMA_SOURCE.to_string(),
-            inherited: true,
-            structural: true,
+        .map(|name| {
+            if *name == DOCUMENT_WIDTH_PROPERTY {
+                EffectivePropertySchemaEntry {
+                    name: (*name).to_string(),
+                    property_type: PropertyType::Enum,
+                    item_type: None,
+                    options: Some(
+                        DOCUMENT_WIDTH_OPTIONS
+                            .iter()
+                            .map(|option| (*option).to_string())
+                            .collect(),
+                    ),
+                    default_value: Some(json!({
+                        "type": "enum",
+                        "value": DEFAULT_DOCUMENT_WIDTH,
+                    })),
+                    source_folder_key: SYSTEM_SCHEMA_SOURCE.to_string(),
+                    inherited: true,
+                    structural: true,
+                }
+            } else {
+                EffectivePropertySchemaEntry {
+                    name: (*name).to_string(),
+                    property_type: PropertyType::String,
+                    item_type: None,
+                    options: None,
+                    default_value: None,
+                    source_folder_key: SYSTEM_SCHEMA_SOURCE.to_string(),
+                    inherited: true,
+                    structural: true,
+                }
+            }
         })
         .collect()
 }
@@ -859,6 +920,33 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            validate_schema_extension(
+                &[entry("width", PropertyType::String)],
+                &root_resolved.inherited_entries
+            )
+            .is_err()
+        );
+        let width_entry = root_resolved
+            .inherited_entries
+            .iter()
+            .find(|item| item.name == "width")
+            .expect("expected width structural property");
+        assert!(width_entry.structural);
+        assert!(width_entry.inherited);
+        assert_eq!(width_entry.property_type, PropertyType::Enum);
+        assert_eq!(
+            width_entry.options.as_deref(),
+            Some(&["thin".to_string(), "wide".to_string(), "full".to_string()][..])
+        );
+        assert_eq!(
+            width_entry.default_value,
+            Some(json!({ "type": "enum", "value": "thin" }))
+        );
+        assert_eq!(DocumentWidth::parse("thin"), Some(DocumentWidth::Thin));
+        assert_eq!(DocumentWidth::parse("wide"), Some(DocumentWidth::Wide));
+        assert_eq!(DocumentWidth::parse("full"), Some(DocumentWidth::Full));
+        assert_eq!(DocumentWidth::parse("narrow"), None);
 
         let resolved = resolve_folder_property_schema(&grand, &records);
         assert_eq!(resolved.version, 5);

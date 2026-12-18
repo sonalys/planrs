@@ -2386,3 +2386,97 @@ async fn user_profile_document_lifecycle_and_strict_self_write_access() {
         .unwrap();
     assert!(created_docs.items.is_empty());
 }
+
+#[tokio::test]
+async fn document_width_structural_property_defaults_validates_and_persists_across_crdt_updates() {
+    let state = test_state();
+    let admin_id = UserId::new();
+    let admin = admin_principal(admin_id);
+    grant_admin_relations(&state).await;
+
+    let created = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Width test" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.properties["width"], json!("thin"));
+
+    let wide_created = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "width": "wide" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(wide_created.properties["width"], json!("wide"));
+
+    let invalid_create = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "width": "huge" }),
+    )
+    .await;
+    assert!(matches!(invalid_create, Err(ServiceError::BadRequest(_))));
+
+    let updated =
+        update_document_properties_service(&state, &admin, created.id, json!({ "width": "full" }))
+            .await
+            .unwrap();
+    assert_eq!(updated.properties["width"], json!("full"));
+
+    let invalid_update = update_document_properties_service(
+        &state,
+        &admin,
+        created.id,
+        json!({ "width": "narrow" }),
+    )
+    .await;
+    assert!(matches!(invalid_update, Err(ServiceError::BadRequest(_))));
+
+    let null_update = update_document_properties_service(
+        &state,
+        &admin,
+        created.id,
+        json!({ "width": Value::Null }),
+    )
+    .await;
+    assert!(matches!(null_update, Err(ServiceError::BadRequest(_))));
+
+    let cloned = clone_document_service(&state, &admin, updated.id, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(cloned.properties["width"], json!("full"));
+
+    let mut crdt = crate::crdt::CrdtDocument::new();
+    crdt.set_property("title", &json!("Renamed")).unwrap();
+    let title_update = crdt.encode_state();
+    state
+        .dependencies
+        .document_repository
+        .append_update(updated.id, admin_id, &title_update)
+        .await
+        .unwrap();
+    let after_crdt = state
+        .dependencies
+        .document_repository
+        .get_document_summary(updated.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_crdt.properties["width"], json!("full"));
+    assert_eq!(after_crdt.properties["title"], json!("Renamed"));
+
+    let crdt_width = crdt.set_property("width", &json!("thin"));
+    assert!(matches!(
+        crdt_width,
+        Err(crate::crdt::CrdtError::StructuralProperty(ref key)) if key == "width"
+    ));
+
+    let index_doc =
+        create_document_service(&state, &admin, json!({ "content_type": "workspace-index" }))
+            .await
+            .unwrap();
+    assert!(index_doc.properties.get("width").is_none());
+}

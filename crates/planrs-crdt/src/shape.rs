@@ -17,8 +17,8 @@ use crate::{
 
 pub(crate) const SHAPE_DEFINITION: &str = "definition";
 pub const PROPERTIES_SECTION: &str = "properties";
-pub const STRUCTURAL_PROPERTY_KEYS: [&str; 4] =
-    ["content_type", "folder", "parent", "owner_user_id"];
+pub const STRUCTURAL_PROPERTY_KEYS: [&str; 5] =
+    ["content_type", "folder", "parent", "owner_user_id", "width"];
 pub const PAGE_KEYS_BY_NAME: [&str; 3] = ["title", "source", "path"];
 pub const SHAPE_ROOT: &str = "map:shape";
 pub const SECTIONS_ROOT: &str = "map:sections";

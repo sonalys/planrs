@@ -169,9 +169,38 @@ async fn validate_pending_blob(
     }
     Ok(())
 }
+fn validate_document_width(object: &serde_json::Map<String, Value>) -> Result<(), ServiceError> {
+    if let Some(width) = object.get(planrs_api::DOCUMENT_WIDTH_PROPERTY)
+        && width
+            .as_str()
+            .and_then(planrs_api::DocumentWidth::parse)
+            .is_none()
+    {
+        return Err(ServiceError::BadRequest(
+            "Invalid document width; expected \"thin\", \"wide\", or \"full\"".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn stored_creation_properties(properties: Value) -> Value {
-    if properties.get("content_type").and_then(Value::as_str) != Some(BLOB_CONTENT_TYPE) {
-        return crate::services::planning::normalize_folder_property(properties);
+    let content_type = properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if content_type != BLOB_CONTENT_TYPE {
+        let needs_default_width = !matches!(content_type, "workspace-index" | "access-index");
+        let mut normalized = crate::services::planning::normalize_folder_property(properties);
+        if needs_default_width
+            && let Some(object) = normalized.as_object_mut()
+            && !object.contains_key(planrs_api::DOCUMENT_WIDTH_PROPERTY)
+        {
+            object.insert(
+                planrs_api::DOCUMENT_WIDTH_PROPERTY.to_string(),
+                Value::from(planrs_api::DEFAULT_DOCUMENT_WIDTH),
+            );
+        }
+        return normalized;
     }
     let mut stored = serde_json::Map::new();
     stored.insert("content_type".to_string(), Value::from(BLOB_CONTENT_TYPE));
@@ -246,6 +275,7 @@ pub(super) async fn validate_document_placement_among(
         }
         return validate_pending_blob(state, principal, object, pending, cache).await;
     }
+    validate_document_width(object)?;
     if matches!(content_type, "workspace-index" | "access-index") {
         let is_admin = match cache {
             Some(cache) => cache.is_admin(),
@@ -397,6 +427,7 @@ pub(super) async fn validate_structural_update(
     {
         return Ok(());
     }
+    validate_document_width(patch)?;
     let document_id = current.id;
     let text = |properties: &Value, key: &str| {
         properties

@@ -24,7 +24,7 @@ pub use planrs_api::graphql::{
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 7;
+pub(crate) const SNAPSHOT_VERSION: u32 = 8;
 
 pub type DirtySearchChanges = (Vec<(String, Vec<u8>)>, Vec<String>);
 

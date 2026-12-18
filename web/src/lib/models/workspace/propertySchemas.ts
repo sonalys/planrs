@@ -73,6 +73,15 @@ const WORKSPACE_STRUCTURAL_SCHEMA_ENTRIES: readonly EffectivePropertySchemaEntry
       inherited: true,
       structural: true,
     },
+    {
+      name: 'width',
+      type: 'enum',
+      options: ['thin', 'wide', 'full'],
+      default_value: { type: 'enum', value: 'thin' },
+      source_folder_key: SYSTEM_SCHEMA_SOURCE,
+      inherited: true,
+      structural: true,
+    },
   ]
 
 export function folderAncestorsChain(folderKey: string): string[] {

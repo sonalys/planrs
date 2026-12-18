@@ -67,6 +67,7 @@
     'title',
     'source',
     'path',
+    'width',
   ])
 
   const ALL_BUILTIN_PROPERTIES = [
