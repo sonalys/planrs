@@ -457,13 +457,49 @@ describe('PropertyValueEditor links', () => {
     expect(stacked).toHaveAttribute('aria-pressed', 'true')
     expect(onchange).not.toHaveBeenCalled()
 
-    const field = screen.getByRole('textbox', { name: 'Property value' })
+    const field = screen.getByRole('textbox', { name: 'URL' })
+    const textField = screen.getByRole('textbox', { name: 'Text' })
+    await fireEvent.input(textField, { target: { value: 'Draft Docs' } })
+    await fireEvent.blur(textField)
+    expect(onchange).not.toHaveBeenCalled()
+
     await fireEvent.input(field, { target: { value: 'https://a.test' } })
     await fireEvent.blur(field)
     expect(onchange).toHaveBeenCalledWith({
       type: 'url',
-      value: { href: 'https://a.test/', display: 'preview', layout: 'stacked' },
+      value: {
+        href: 'https://a.test/',
+        label: 'Draft Docs',
+        display: 'preview',
+        layout: 'stacked',
+      },
     })
+  })
+  it('edits and clears custom display text while preserving href, layout, and preview', async () => {
+    const onchange = vi.fn()
+    const { rerender } = render(PropertyValueEditor, {
+      value: { type: 'url', value: stored },
+      documents: [],
+      linkDisplayToggle: true,
+      onchange,
+    })
+    const textField = screen.getByRole('textbox', { name: 'Text' })
+    expect(textField).toHaveValue('')
+
+    await fireEvent.input(textField, { target: { value: 'Custom Title' } })
+    await fireEvent.blur(textField)
+    const labeled = {
+      type: 'url',
+      value: { ...stored, label: 'Custom Title' },
+    }
+    expect(onchange).toHaveBeenLastCalledWith(labeled)
+
+    await rerender({ value: labeled })
+    expect(textField).toHaveValue('Custom Title')
+
+    await fireEvent.input(textField, { target: { value: '   ' } })
+    await fireEvent.blur(textField)
+    expect(onchange).toHaveBeenLastCalledWith({ type: 'url', value: stored })
   })
   it('keeps the stored preview for the same href and drops it for a new one', async () => {
     const onchange = vi.fn()
@@ -473,7 +509,7 @@ describe('PropertyValueEditor links', () => {
       linkDisplayToggle: true,
       onchange,
     })
-    const field = screen.getByRole('textbox', { name: 'Property value' })
+    const field = screen.getByRole('textbox', { name: 'URL' })
     await fireEvent.input(field, { target: { value: 'https://example.com' } })
     await fireEvent.blur(field)
     expect(onchange).toHaveBeenLastCalledWith({ type: 'url', value: stored })

@@ -105,7 +105,7 @@ export function tableCellSelectionText(
   if (type === 'url') {
     const link = parseLinkValue(inner)
     if (!link) return ''
-    return link.preview ? null : link.href
+    return link.preview || link.label ? null : link.href
   }
   if (type === 'integer' || type === 'float') {
     if (typeof inner === 'number') return String(inner)

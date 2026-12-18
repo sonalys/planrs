@@ -416,6 +416,7 @@ fn collect_link_object(collector: &mut SearchTextCollector, link: &Value) {
     let Some(object) = link.as_object() else {
         return;
     };
+    collector.push_field_str(object, "label");
     if let Some(preview) = object.get("preview").and_then(Value::as_object) {
         collector.push_field_str(preview, "title");
         collector.push_field_str(preview, "description");
@@ -1276,6 +1277,7 @@ mod tests {
                 "type": "link",
                 "link": {
                     "href": "https://example.com/specs",
+                    "label": "Architecture Spec Alias",
                     "preview": {
                         "title": "RFC Spec",
                         "description": "Search indexing notes"
@@ -1292,6 +1294,7 @@ mod tests {
         assert!(text.contains("Architecture Goals"));
         assert!(text.contains("Verify offline cache pruning"));
         assert!(text.contains("Looks solid & fast!"));
+        assert!(text.contains("Architecture Spec Alias"));
         assert!(text.contains("RFC Spec"));
         assert!(text.contains("Search indexing notes"));
         assert!(text.contains("In Review"));
