@@ -1205,4 +1205,84 @@ describe('first-focus heading caret placement', () => {
     expect(document.body.querySelector('.mention-picker')).toBeNull()
     expect(document.body.querySelector('.reference-picker')).toBeNull()
   })
+
+  it('clears ProseMirror-hideselection on blur and restores a visible caret when dismissing reference editing', async () => {
+    const textId = '0190a000-0000-7000-8000-000000000814'
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: textId,
+          type: 'text',
+          value: `<p>Before <span data-doc-ref="${referenceId}" class="document-reference">Reference Label</span> after</p>`,
+        },
+      ],
+      referenceOptions: [{ id: referenceId, title: 'Reference Label' }],
+      loadReferenceTarget: async () => ({
+        properties: [{ path: 'title', label: 'title', depth: 0, value: 'Reference Label', type: 'string' }],
+        sections: [],
+      }),
+      onchange: () => {},
+    })
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const refEl = await waitFor(() => {
+      const element = editor.querySelector<HTMLElement>(
+        `span[data-doc-ref="${referenceId}"]`,
+      )
+      if (!element) throw new Error('reference missing')
+      return element
+    })
+
+    const refPos = editor.editor.view.posAtDOM(refEl, 0)
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside'
+    container.append(outside)
+
+    refEl.dispatchEvent(
+      new CustomEvent('planrs-edit-reference', {
+        bubbles: true,
+        detail: { position: refPos, clientX: 20, clientY: 20 },
+      }),
+    )
+    await waitFor(() => {
+      expect(editor.classList.contains('ProseMirror-hideselection')).toBe(true)
+    })
+
+    outside.focus()
+    await waitFor(() => {
+      expect(editor.classList.contains('ProseMirror-hideselection')).toBe(false)
+    })
+    expect(getComputedStyle(editor).caretColor).not.toBe('rgba(0, 0, 0, 0)')
+
+    refEl.dispatchEvent(
+      new CustomEvent('planrs-edit-reference', {
+        bubbles: true,
+        detail: { position: refPos, clientX: 20, clientY: 20 },
+      }),
+    )
+    await waitFor(() => {
+      expect(container.querySelector('.reference-picker')).not.toBeNull()
+      expect(editor.classList.contains('ProseMirror-hideselection')).toBe(true)
+    })
+
+    await userEvent.keyboard('{Escape}')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(container.querySelector('.reference-picker')).toBeNull()
+      expect(editor.classList.contains('ProseMirror-hideselection')).toBe(false)
+    })
+    expect(getComputedStyle(editor).caretColor).not.toBe('rgba(0, 0, 0, 0)')
+    expect(editor.editor.state.selection.visible).toBe(true)
+
+    await userEvent.keyboard('!')
+    await waitFor(() => {
+      expect(editor.textContent).toContain('Reference Label! after')
+    })
+  })
 })
