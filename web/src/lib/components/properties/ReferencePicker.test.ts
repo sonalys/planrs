@@ -142,4 +142,128 @@ describe('ReferencePicker', () => {
     await fireEvent.pointerMove(third, { clientX: 60, clientY: 95 })
     expect(onactive).toHaveBeenCalledWith(2)
   })
+
+  it('renders a 2D table grid with sticky headers, crosshair highlights, current checkmarks, and preview bar', async () => {
+    const onselectRow = vi.fn()
+    const table = {
+      id: 'tbl-1',
+      name: 'Budget',
+      columns: [
+        { id: 'c1', name: 'Task' },
+        { id: 'c2', name: 'Cost' },
+      ],
+      rows: [
+        {
+          id: 'r1',
+          index: 1,
+          cells: [
+            { columnId: 'c1', key: 'r1:c1', value: 'Launch' },
+            { columnId: 'c2', key: 'r1:c2', value: '420' },
+          ],
+        },
+        {
+          id: 'r2',
+          index: 2,
+          cells: [
+            { columnId: 'c1', key: 'r2:c1', value: 'Follow-up' },
+            { columnId: 'c2', key: 'r2:c2', value: '' },
+          ],
+        },
+      ],
+    }
+
+    render(ReferencePicker, {
+      props: {
+        stage: 'table',
+        target: { id: 'doc-1', title: 'Tracker' },
+        documents: [],
+        activeTable: table,
+        activeCell: { row: 1, col: 0 },
+        fallbackSection: 'r1:c2',
+        anchor,
+        onchooseDocument: vi.fn(),
+        onback: vi.fn(),
+        onselectRow,
+        ontablequery: vi.fn(),
+      },
+    })
+
+    expect(
+      await screen.findByRole('grid', { name: 'Budget' }),
+    ).toBeInTheDocument()
+    const activeCell = screen.getByRole('button', {
+      name: 'Task, row 2: Follow-up',
+    })
+    expect(activeCell).toHaveClass('active')
+    expect(activeCell).toHaveAttribute('tabindex', '0')
+
+    const currentCell = screen.getByRole('button', {
+      name: 'Cost, row 1: 420',
+    })
+    expect(currentCell).toHaveClass('current')
+    expect(currentCell).toHaveAttribute('aria-current', 'true')
+    expect(currentCell).toHaveAttribute('tabindex', '-1')
+
+    expect(
+      document.querySelector('.reference-picker-cell-coords')?.textContent,
+    ).toContain('Row 2 · Task')
+    expect(
+      document.querySelector('.reference-picker-cell-value')?.textContent,
+    ).toContain('Follow-up')
+
+    await fireEvent.click(currentCell)
+    expect(onselectRow).toHaveBeenCalledWith({
+      type: 'cell',
+      name: 'Cost #1',
+      value: '420',
+      section: 'r1:c2',
+      property: null,
+      depth: 0,
+    })
+  })
+
+  it('renders submenu search and type filter chips when multiple types are available', async () => {
+    const onsectionquery = vi.fn()
+    const onsectiontype = vi.fn()
+    render(ReferencePicker, {
+      props: {
+        stage: 'section',
+        target: { id: 'doc-1', title: 'Tracker' },
+        documents: [],
+        rows: [
+          {
+            type: 'table',
+            name: 'Task, Cost',
+            value: '2 rows',
+            section: null,
+            property: null,
+            tableId: 'tbl-1',
+            depth: 0,
+          },
+          {
+            type: 'checklist',
+            name: '',
+            value: 'Buy milk',
+            section: 'chk-1',
+            property: null,
+            depth: 0,
+          },
+        ],
+        availableTypes: ['table', 'checklist', 'string'],
+        anchor,
+        onchooseDocument: vi.fn(),
+        onback: vi.fn(),
+        onselectRow: vi.fn(),
+        onsectionquery,
+        onsectiontype,
+      },
+    })
+
+    const search = screen.getByLabelText('Filter sections and properties')
+    await fireEvent.input(search, { target: { value: 'milk' } })
+    expect(onsectionquery).toHaveBeenCalledWith('milk')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'table' }))
+    expect(onsectiontype).toHaveBeenCalledWith('table')
+  })
 })

@@ -10,6 +10,7 @@ import {
   type EditorState,
   Plugin,
   PluginKey,
+  TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
 import {
@@ -797,6 +798,49 @@ function initProseMirrorDocFromBridge(
     : docFromJsonOrEmpty(json, schema)
 }
 
+function computeDiffRange(
+  oldContent: Fragment,
+  nextContent: Fragment,
+): { start: number; endA: number; endB: number } | null {
+  const start = oldContent.findDiffStart(nextContent)
+  if (start === null) return null
+  const diffEnd = oldContent.findDiffEnd(nextContent)
+  let endA = diffEnd ? diffEnd.a : oldContent.size
+  let endB = diffEnd ? diffEnd.b : nextContent.size
+  if (endA < start || endB < start) {
+    const shift = start - Math.min(endA, endB)
+    endA += shift
+    endB += shift
+  }
+  return { start, endA, endB }
+}
+
+function replaceNodeContentDiff(
+  tr: Transaction,
+  contentStart: number,
+  oldNode: ProseMirrorNode,
+  nextNode: ProseMirrorNode,
+): void {
+  const diff = computeDiffRange(oldNode.content, nextNode.content)
+  if (!diff) return
+  const slice = nextNode.slice(diff.start, diff.endB)
+  tr.replace(contentStart + diff.start, contentStart + diff.endA, slice)
+}
+
+function replaceNodePreservingMarkup(
+  tr: Transaction,
+  from: number,
+  to: number,
+  nextNode: ProseMirrorNode,
+): void {
+  const oldNode = tr.doc.nodeAt(from)
+  if (!oldNode || from + oldNode.nodeSize !== to || !oldNode.sameMarkup(nextNode)) {
+    tr.replaceWith(from, to, nextNode)
+    return
+  }
+  replaceNodeContentDiff(tr, from + 1, oldNode, nextNode)
+}
+
 function applyRemotePatchToTransaction(
   tr: Transaction,
   schema: Schema,
@@ -815,7 +859,7 @@ function applyRemotePatchToTransaction(
     if (!bridge) return
     const fullDoc = initProseMirrorDocFromBridge(bridge, schema, validate)
     if (!fullDoc.eq(tr.doc)) {
-      tr.replaceWith(0, tr.doc.content.size, fullDoc.content)
+      replaceNodeContentDiff(tr, 0, tr.doc, fullDoc)
     }
   }
 
@@ -840,7 +884,7 @@ function applyRemotePatchToTransaction(
           applyFull()
           return tr.docChanged
         }
-        tr.replaceWith(range.from, range.to, item.node)
+        replaceNodePreservingMarkup(tr, range.from, range.to, item.node)
       }
       return tr.docChanged
     } catch {
@@ -883,9 +927,13 @@ function applyRemotePatchToTransaction(
         ) {
           const empty = schema.topNodeType.createAndFill()
           if (empty) {
-            tr.replaceWith(0, tr.doc.content.size, empty.content)
+            replaceNodeContentDiff(tr, 0, tr.doc, empty)
             continue
           }
+        }
+        if (splice.delete === 1 && splice.nodes.length === 1 && splice.nodes[0]) {
+          replaceNodePreservingMarkup(tr, from, to, splice.nodes[0])
+          continue
         }
         tr.replaceWith(from, to, Fragment.from(splice.nodes))
       }
@@ -900,7 +948,7 @@ function applyRemotePatchToTransaction(
   const fullDoc = validate
     ? validatedDocFromJson(patch.doc, schema)
     : docFromJsonOrEmpty(patch.doc, schema)
-  tr.replaceWith(0, tr.doc.content.size, fullDoc.content)
+  replaceNodeContentDiff(tr, 0, tr.doc, fullDoc)
   return tr.docChanged
 }
 
@@ -976,10 +1024,19 @@ export function stepBridgeHistory(
     if (!result.changed) return false
     const update = result.update
     const patchJson = result.patchJson
+    const prevDoc = state.doc
     const meta: YrsEditorSyncMeta = { isRemote: true, isUndo: true }
     tr.setMeta(yrsEditorSyncPluginKey, meta)
     tr.setMeta('addToHistory', false)
     applyRemotePatchToTransaction(tr, state.schema, patchJson, meta, bridge)
+    if (tr.docChanged) {
+      const diff = computeDiffRange(prevDoc.content, tr.doc.content)
+      if (diff) {
+        const targetPos = Math.max(0, Math.min(diff.endB, tr.doc.content.size))
+        tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos), -1))
+        tr.scrollIntoView()
+      }
+    }
     dispatch(tr)
     if (doc && update.byteLength > 0) {
       emitCrdtLocalUpdate(doc, update, { origin: 'undo', fromBridge: true })

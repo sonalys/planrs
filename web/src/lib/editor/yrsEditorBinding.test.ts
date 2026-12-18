@@ -8,6 +8,12 @@ import {
 import { createEditorPlugins, createEditorSchema } from './editorSchema'
 import { PmEditor as Editor } from './pmEditor'
 import {
+  REF_DOC_ATTR,
+  REF_NODE,
+  REF_PROPERTY_ATTR,
+  REF_SECTION_ATTR,
+} from './storedNames'
+import {
   base64ToBytes,
   bytesToBase64,
   createYrsCollaborationPlugins,
@@ -138,5 +144,51 @@ describe('yrsEditorBinding', () => {
     expect(editor.getText()).toBe('xStart!')
     expect(editor.commands.undo()).toBe(true)
     expect(editor.getText()).toBe('Start!')
+  })
+
+  it('keeps the caret on the same line when undoing an inline reference replacement above another paragraph', () => {
+    const doc = new WasmCrdtDocument()
+    docs.push(doc)
+    const { editor, bridge } = mount(doc)
+
+    editor.commands.setContent('<p>First line</p><p>Next line</p>')
+    bridge.stopCapturing()
+    const lineEnd = 1 + editor.state.doc.child(0).content.size
+    editor.commands.setTextSelection(lineEnd)
+    editor.view.dispatch(editor.state.tr.insertText(' $Tra', lineEnd))
+    bridge.stopCapturing()
+
+    const refStart = lineEnd + 1
+    const refEnd = refStart + '$Tra'.length
+    const refNode = editor.state.schema.nodes[REF_NODE].create({
+      [REF_DOC_ATTR]: '0190a000-0000-7000-8000-000000000901',
+      [REF_SECTION_ATTR]: null,
+      [REF_PROPERTY_ATTR]: 'title',
+      label: 'Tracker',
+    })
+    const spaceNode = editor.state.schema.text(' ')
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(refStart, refEnd, [refNode, spaceNode]),
+    )
+    bridge.stopCapturing()
+
+    expect(editor.state.doc.child(0).textContent).toBe('First line  ')
+    expect(editor.state.doc.child(1).textContent).toBe('Next line')
+
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.state.doc.child(0).textContent).toBe('First line $Tra')
+    expect(editor.state.doc.child(1).textContent).toBe('Next line')
+    const caret = editor.state.doc.resolve(editor.state.selection.from)
+    expect(caret.index(0)).toBe(0)
+    expect(caret.parent.textContent).toBe('First line $Tra')
+    expect(caret.parentOffset).toBe('First line $Tra'.length)
+
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.state.doc.child(0).textContent).toBe('First line')
+    const caretAfterSecondUndo = editor.state.doc.resolve(
+      editor.state.selection.from,
+    )
+    expect(caretAfterSecondUndo.index(0)).toBe(0)
+    expect(caretAfterSecondUndo.parent.textContent).toBe('First line')
   })
 })

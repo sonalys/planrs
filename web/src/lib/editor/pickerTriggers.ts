@@ -1,12 +1,23 @@
+import { closeHistory } from '@tiptap/pm/history'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { PmEditor as Editor } from './pmEditor'
+import { yrsEditorSyncPluginKey } from './yrsEditorBinding'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import {
+  clampTableCellPosition,
+  filterReferencePickerRows,
+  filterReferenceTable,
+  findReferenceTableCell,
   type ReferenceDocumentOption,
   type ReferencePickerRow,
+  type ReferenceTableCellPosition,
+  type ReferenceTableOption,
   type ReferenceTargetDetails,
   referencePickerRows,
+  referencePickerRowTypes,
+  referencePickerTables,
+  stepTableCellNavigation,
 } from '@/lib/models/page/referencePicker'
 import {
   filterSectionCommands,
@@ -53,12 +64,17 @@ interface PickerAnchor {
 
 export interface PickerState {
   referenceOpen: boolean
-  referenceStage: 'document' | 'section'
+  referenceStage: 'document' | 'section' | 'table'
   referenceQuery: string
+  referenceSectionQuery: string
+  referenceSectionType: string | null
   referenceAnchor: PickerAnchor | null
   referenceIndex: number
   referenceDoc: ReferenceDocumentOption | null
   referenceSectionIndex: number
+  referenceTableId: string | null
+  referenceTableCell: ReferenceTableCellPosition
+  referenceTableQuery: string
   referenceFallbackSection: string | null
   referenceFallbackProperty: string | null
   referenceLoading: boolean
@@ -82,10 +98,15 @@ export function createInitialPickerState(): PickerState {
     referenceOpen: false,
     referenceStage: 'document',
     referenceQuery: '',
+    referenceSectionQuery: '',
+    referenceSectionType: null,
     referenceAnchor: null,
     referenceIndex: 0,
     referenceDoc: null,
     referenceSectionIndex: 0,
+    referenceTableId: null,
+    referenceTableCell: { row: 0, col: 0 },
+    referenceTableQuery: '',
     referenceFallbackSection: null,
     referenceFallbackProperty: null,
     referenceLoading: false,
@@ -218,6 +239,9 @@ export interface PickerTriggersController {
   isAnyOpen: () => boolean
   currentReferenceOptions: () => ReferenceDocumentOption[]
   referenceSectionOptions: () => ReferencePickerRow[]
+  referenceSectionTypes: () => string[]
+  activeReferenceTable: () => ReferenceTableOption | null
+  currentReferenceTableId: () => string | null
   currentMentionOptions: () => MentionOption[]
   currentSectionCommandOptions: () => SectionCommand[]
   closeReferencePicker: (dismiss?: boolean) => void
@@ -228,6 +252,7 @@ export interface PickerTriggersController {
   positionSlashPicker: () => void
   chooseReferenceDocument: (option: ReferenceDocumentOption) => void
   backToReferenceDocuments: () => void
+  selectReferenceRow: (row: ReferencePickerRow) => void
   openReferenceEditor: (
     element: HTMLElement,
     range: { from: number; to: number },
@@ -279,13 +304,60 @@ export function createPickerTriggersController(
       .slice(0, 100)
   }
 
-  function referenceSectionOptions(): ReferencePickerRow[] {
+  function referenceTables(): ReferenceTableOption[] {
+    return referencePickerTables(state.referenceDetails)
+  }
+
+  function allReferenceSectionOptions(): ReferencePickerRow[] {
     return referencePickerRows(
       state.referenceDetails,
       state.referenceDoc,
       state.referenceFallbackSection,
       state.referenceFallbackProperty,
     )
+  }
+
+  function referenceSectionTypes(): string[] {
+    return referencePickerRowTypes(allReferenceSectionOptions())
+  }
+
+  function referenceSectionOptions(): ReferencePickerRow[] {
+    return filterReferencePickerRows(
+      allReferenceSectionOptions(),
+      state.referenceSectionQuery,
+      referenceTables(),
+      state.referenceSectionType,
+    )
+  }
+
+  function activeReferenceTable(): ReferenceTableOption | null {
+    if (!state.referenceTableId) return null
+    return (
+      referenceTables().find((table) => table.id === state.referenceTableId) ??
+      null
+    )
+  }
+
+  function currentReferenceTableId(): string | null {
+    return (
+      findReferenceTableCell(referenceTables(), state.referenceFallbackSection)
+        ?.table.id ?? null
+    )
+  }
+
+  function openReferenceTable(tableId: string): void {
+    const table = referenceTables().find((entry) => entry.id === tableId)
+    if (!table) return
+    const match = findReferenceTableCell(
+      [table],
+      state.referenceFallbackSection,
+    )
+    state.referenceTableId = table.id
+    state.referenceTableQuery = ''
+    state.referenceTableCell = match
+      ? { row: match.rowIndex, col: match.colIndex }
+      : { row: 0, col: 0 }
+    state.referenceStage = 'table'
   }
 
   function closeReferencePicker(dismiss = false): void {
@@ -298,12 +370,17 @@ export function createPickerTriggersController(
     state.referenceOpen = false
     state.referenceStage = 'document'
     state.referenceQuery = ''
+    state.referenceSectionQuery = ''
+    state.referenceSectionType = null
     referenceStart = null
     referenceEnd = null
     referenceOriginalDocId = null
     state.referenceIndex = 0
     state.referenceDoc = null
     state.referenceSectionIndex = 0
+    state.referenceTableId = null
+    state.referenceTableCell = { row: 0, col: 0 }
+    state.referenceTableQuery = ''
     state.referenceFallbackSection = null
     state.referenceFallbackProperty = null
     state.referenceLoading = false
@@ -337,9 +414,14 @@ export function createPickerTriggersController(
     referenceEnd = null
     referenceOriginalDocId = null
     state.referenceQuery = ''
+    state.referenceSectionQuery = ''
+    state.referenceSectionType = null
     state.referenceIndex = 0
     state.referenceDoc = null
     state.referenceSectionIndex = 0
+    state.referenceTableId = null
+    state.referenceTableCell = { row: 0, col: 0 }
+    state.referenceTableQuery = ''
     state.referenceFallbackSection = null
     state.referenceFallbackProperty = null
     state.referenceLoading = false
@@ -384,6 +466,21 @@ export function createPickerTriggersController(
     state.referenceFallbackSection = targetSection
     state.referenceFallbackProperty = targetProperty
     const sections = referenceSectionOptions()
+    const tableMatch = findReferenceTableCell(referenceTables(), targetSection)
+    if (tableMatch) {
+      const tableRowIndex = sections.findIndex(
+        (entry) => entry.tableId === tableMatch.table.id,
+      )
+      state.referenceSectionIndex = Math.max(tableRowIndex, 0)
+      state.referenceTableId = tableMatch.table.id
+      state.referenceTableCell = {
+        row: tableMatch.rowIndex,
+        col: tableMatch.colIndex,
+      }
+      state.referenceTableQuery = ''
+      state.referenceStage = 'table'
+      return
+    }
     const index = sections.findIndex(
       (entry) =>
         entry.section === targetSection && entry.property === targetProperty,
@@ -407,6 +504,11 @@ export function createPickerTriggersController(
     state.referenceDoc = option
     state.referenceStage = 'section'
     state.referenceSectionIndex = 0
+    state.referenceSectionQuery = ''
+    state.referenceSectionType = null
+    state.referenceTableId = null
+    state.referenceTableCell = { row: 0, col: 0 }
+    state.referenceTableQuery = ''
     state.referenceFallbackSection = null
     state.referenceFallbackProperty = null
     state.referenceQuery = ''
@@ -414,9 +516,28 @@ export function createPickerTriggersController(
   }
 
   function backToReferenceDocuments(): void {
+    if (state.referenceStage === 'table') {
+      const previousTableId = state.referenceTableId
+      state.referenceStage = 'section'
+      state.referenceTableId = null
+      state.referenceTableCell = { row: 0, col: 0 }
+      state.referenceTableQuery = ''
+      if (previousTableId) {
+        const index = referenceSectionOptions().findIndex(
+          (entry) => entry.tableId === previousTableId,
+        )
+        if (index >= 0) state.referenceSectionIndex = index
+      }
+      return
+    }
     state.referenceStage = 'document'
     state.referenceQuery = ''
+    state.referenceSectionQuery = ''
+    state.referenceSectionType = null
     state.referenceSectionIndex = 0
+    state.referenceTableId = null
+    state.referenceTableCell = { row: 0, col: 0 }
+    state.referenceTableQuery = ''
   }
 
   function openReferenceEditor(
@@ -442,7 +563,12 @@ export function createPickerTriggersController(
     state.referenceStage = 'section'
     state.referenceEditing = true
     state.referenceQuery = ''
+    state.referenceSectionQuery = ''
+    state.referenceSectionType = null
     state.referenceSectionIndex = 0
+    state.referenceTableId = null
+    state.referenceTableCell = { row: 0, col: 0 }
+    state.referenceTableQuery = ''
     state.referenceFallbackSection = null
     state.referenceFallbackProperty = null
     referenceStart = range.from
@@ -461,6 +587,19 @@ export function createPickerTriggersController(
 
   function detectReferenceTrigger(current: Editor): void {
     if (!current.isFocused) return
+    if (state.referenceOpen && state.referenceEditing) {
+      const { selection } = current.state
+      if (
+        !(selection instanceof NodeSelection) ||
+        referenceStart === null ||
+        referenceEnd === null ||
+        selection.from !== referenceStart ||
+        selection.to !== referenceEnd
+      ) {
+        closeReferencePicker()
+      }
+      return
+    }
     if (state.referenceOpen && !state.referenceEditing) {
       const { from, to } = current.state.selection
       if (from !== to || referenceStart === null || from < referenceStart) {
@@ -795,6 +934,19 @@ export function createPickerTriggersController(
         }
       }
     }
+    if (state.referenceOpen && state.referenceEditing) {
+      const { selection } = current.state
+      if (
+        !(selection instanceof NodeSelection) ||
+        referenceStart === null ||
+        referenceEnd === null ||
+        selection.from !== referenceStart ||
+        selection.to !== referenceEnd
+      ) {
+        closeReferencePicker()
+      }
+      return
+    }
     if (state.referenceOpen && !state.referenceEditing) {
       const { from, to } = current.state.selection
       if (referenceStart === null || from !== to || from < referenceStart) {
@@ -918,6 +1070,35 @@ export function createPickerTriggersController(
     pending.cancel()
   }
 
+  function closeHistoryBoundary(editor: Editor): void {
+    const bridge = yrsEditorSyncPluginKey.getState(editor.state)?.bridge
+    if (bridge) {
+      bridge.stopCapturing()
+      return
+    }
+    editor.view.dispatch(closeHistory(editor.state.tr))
+  }
+
+  function replaceRangeWithInlineNodes(
+    editor: Editor,
+    from: number,
+    to: number,
+    content: readonly Record<string, unknown>[],
+  ): void {
+    const nodes = content.map((item) => editor.state.schema.nodeFromJSON(item))
+    closeHistoryBoundary(editor)
+    const tr = editor.state.tr.replaceWith(from, to, nodes)
+    const insertedSize = nodes.reduce((sum, node) => sum + node.nodeSize, 0)
+    const caretPos = Math.max(
+      0,
+      Math.min(from + insertedSize, tr.doc.content.size),
+    )
+    tr.setSelection(TextSelection.near(tr.doc.resolve(caretPos), -1))
+    editor.view.focus()
+    editor.view.dispatch(tr.scrollIntoView())
+    closeHistoryBoundary(editor)
+  }
+
   function insertMention(option: MentionOption): void {
     const editor = host.getEditor()
     if (!editor || mentionStart === null) return
@@ -935,21 +1116,16 @@ export function createPickerTriggersController(
       option.kind === 'group' ? groupMentionId(option.name) : option.user.id
     const targetLabel =
       option.kind === 'group' ? option.name : option.user.username
-    editor
-      .chain()
-      .focus()
-      .deleteRange({ from: start, to: end })
-      .insertContent([
-        {
-          type: MENTION_NODE,
-          attrs: {
-            [MENTION_USER_ATTR]: targetId,
-            label: withoutForbidden(targetLabel),
-          },
+    replaceRangeWithInlineNodes(editor, start, end, [
+      {
+        type: MENTION_NODE,
+        attrs: {
+          [MENTION_USER_ATTR]: targetId,
+          label: withoutForbidden(targetLabel),
         },
-        ...(needsSpace ? [{ type: 'text' as const, text: ' ' }] : []),
-      ])
-      .run()
+      },
+      ...(needsSpace ? [{ type: 'text' as const, text: ' ' }] : []),
+    ])
   }
 
   async function insertReference(
@@ -1030,16 +1206,23 @@ export function createPickerTriggersController(
     const content = editing
       ? [reference]
       : [reference, { type: 'text' as const, text: ' ' }]
-    editor
-      .chain()
-      .focus()
-      .deleteRange({
-        from: start,
-        to: editing ? (originalEnd ?? selectionEnd) : selectionEnd,
-      })
-      .insertContent(content)
-      .run()
+    replaceRangeWithInlineNodes(
+      editor,
+      start,
+      editing ? (originalEnd ?? selectionEnd) : selectionEnd,
+      content,
+    )
     host.reportReferences()
+  }
+
+  function selectReferenceRow(row: ReferencePickerRow): void {
+    if (row.tableId) {
+      openReferenceTable(row.tableId)
+      return
+    }
+    const option = state.referenceDoc
+    if (!option) return
+    void insertReference(option, row.section, row.property)
   }
 
   function insertSelectedReferenceSection(): void {
@@ -1047,11 +1230,28 @@ export function createPickerTriggersController(
     if (!option) return
     const sections = referenceSectionOptions()
     const selected = sections[state.referenceSectionIndex]
+    if (!selected) return
+    if (selected.tableId) {
+      openReferenceTable(selected.tableId)
+      return
+    }
     void insertReference(
       option,
-      selected?.section ?? null,
-      selected?.property ?? null,
+      selected.section ?? null,
+      selected.property ?? null,
     )
+  }
+
+  function insertSelectedReferenceCell(): void {
+    const option = state.referenceDoc
+    const rawTable = activeReferenceTable()
+    if (!option || !rawTable) return
+    const filtered = filterReferenceTable(rawTable, state.referenceTableQuery)
+    if (filtered.rows.length === 0 || filtered.columns.length === 0) return
+    const position = clampTableCellPosition(filtered, state.referenceTableCell)
+    const cell = filtered.rows[position.row]?.cells[position.col]
+    if (!cell) return
+    void insertReference(option, cell.key, null)
   }
 
   function editReference(event: Event): void {
@@ -1190,12 +1390,80 @@ export function createPickerTriggersController(
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        if (state.referenceStage === 'section') {
-          backToReferenceDocuments()
+        if (state.referenceStage === 'table') {
+          if (state.referenceTableQuery.trim() !== '') {
+            state.referenceTableQuery = ''
+            state.referenceTableCell = { row: 0, col: 0 }
+          } else {
+            backToReferenceDocuments()
+          }
+        } else if (state.referenceStage === 'section') {
+          if (
+            state.referenceSectionQuery.trim() !== '' ||
+            state.referenceSectionType !== null
+          ) {
+            state.referenceSectionQuery = ''
+            state.referenceSectionType = null
+            state.referenceSectionIndex = 0
+          } else {
+            backToReferenceDocuments()
+          }
         } else {
           closeReferencePicker(true)
         }
         return true
+      }
+      if (state.referenceStage === 'table') {
+        if (!event.altKey && !event.ctrlKey && !event.metaKey) {
+          const rawTable = activeReferenceTable()
+          if (rawTable) {
+            const filtered = filterReferenceTable(
+              rawTable,
+              state.referenceTableQuery,
+            )
+            const next = stepTableCellNavigation(
+              filtered,
+              state.referenceTableCell,
+              event.key,
+            )
+            if (next) {
+              event.preventDefault()
+              state.referenceTableCell = next
+              return true
+            }
+          }
+          if (
+            event.key === 'ArrowDown' ||
+            event.key === 'ArrowUp' ||
+            event.key === 'ArrowLeft' ||
+            event.key === 'ArrowRight' ||
+            event.key === 'Home' ||
+            event.key === 'End'
+          ) {
+            event.preventDefault()
+            return true
+          }
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          insertSelectedReferenceCell()
+          return true
+        }
+        return false
+      }
+      if (
+        state.referenceStage === 'section' &&
+        event.key === 'ArrowRight' &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey
+      ) {
+        const selected = referenceSectionOptions()[state.referenceSectionIndex]
+        if (selected?.tableId) {
+          event.preventDefault()
+          openReferenceTable(selected.tableId)
+          return true
+        }
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -1250,6 +1518,9 @@ export function createPickerTriggersController(
       state.referenceOpen || state.mentionOpen || state.slashOpen,
     currentReferenceOptions,
     referenceSectionOptions,
+    referenceSectionTypes,
+    activeReferenceTable,
+    currentReferenceTableId,
     currentMentionOptions,
     currentSectionCommandOptions,
     closeReferencePicker,
@@ -1260,6 +1531,7 @@ export function createPickerTriggersController(
     positionSlashPicker,
     chooseReferenceDocument,
     backToReferenceDocuments,
+    selectReferenceRow,
     openReferenceEditor,
     editReference,
     detectTriggers,

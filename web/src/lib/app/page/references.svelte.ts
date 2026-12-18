@@ -58,6 +58,7 @@ import {
   referenceIdentity,
   type ReferenceState,
 } from '@/lib/models/page/referenceState'
+import type { ReferenceTableOption } from '@/lib/models/page/referencePicker'
 import {
   type CoreBlock,
   isReferenceAnnotation,
@@ -325,11 +326,60 @@ function appendTableSections(
   })
 }
 
-function modernPageSectionsFromCrdt(
+function appendReferenceTable(
+  id: string,
+  name: string,
+  children: readonly CoreBlock[],
+  mode: PlainTextMode,
+  insertAt: number,
+  tables: ReferenceTableOption[],
+): void {
+  const table = tableFromBlocks(children)
+  if (table.columns.length === 0 || table.rows.length === 0) return
+  const columns = table.columns.map((column) => ({
+    id: column.id,
+    name: column.name.trim() || 'Column',
+    type: column.type,
+  }))
+  const rows = table.rows.map((row, rowIndex) => ({
+    id: row.id,
+    index: rowIndex + 1,
+    cells: columns.map((column) => {
+      const extracted = tableCellPlainText(row.cells[column.id], mode)
+      const text = extracted.text.replace(/\s+/g, ' ').trim()
+      return {
+        columnId: column.id,
+        key: tableCellReferenceSection(row.id, column.id),
+        value: text,
+      }
+    }),
+  }))
+  tables.push({
+    id,
+    name,
+    columns,
+    rows,
+    insertAt,
+  })
+}
+
+function normalizeTableNames(tables: ReferenceTableOption[]): void {
+  const unnamed = tables.filter((table) => table.name.trim() === '')
+  if (unnamed.length === 1) {
+    unnamed[0].name = 'Table'
+    return
+  }
+  unnamed.forEach((table, index) => {
+    table.name = `Table ${index + 1}`
+  })
+}
+
+function collectModernPageFromCrdt(
   crdt: WasmCrdtDocument,
   fallbackBlocks: readonly PageSectionEntry[] = [],
   mode: PlainTextMode = 'preview',
-): ModernSectionEntry[] {
+  collectTables = false,
+): { sections: ModernSectionEntry[]; tables: ReferenceTableOption[] } {
   try {
     const snapshot = parseSnapshot(crdt)
     const shown = (snapshot.blocks ?? []).flatMap((entry) => {
@@ -337,11 +387,14 @@ function modernPageSectionsFromCrdt(
       return block ? [block] : []
     })
     const blocks = shown.length > 0 ? shown : fallbackBlocks
-    if (blocks.length === 0) return []
+    if (blocks.length === 0) return { sections: [], tables: [] }
     const inside = snapshot.inside ?? {}
     const result: ModernSectionEntry[] = []
+    const tables: ReferenceTableOption[] = []
+    let previousHeading = ''
     for (const block of blocks) {
       if (block.type === 'recurring') {
+        previousHeading = ''
         const tasks = inside[block.id] ?? []
         for (const task of tasks) {
           if (task.type !== 'recurring_task') continue
@@ -357,27 +410,58 @@ function modernPageSectionsFromCrdt(
         continue
       }
       if (block.type === 'checklist') {
+        previousHeading = ''
         appendChecklistSections(crdt, inside[block.id] ?? [], mode, result)
         continue
       }
       if (block.type === 'table') {
-        appendTableSections(inside[block.id] ?? [], mode, result)
+        if (collectTables) {
+          appendReferenceTable(
+            block.id,
+            previousHeading,
+            inside[block.id] ?? [],
+            mode,
+            result.length,
+            tables,
+          )
+        } else {
+          appendTableSections(inside[block.id] ?? [], mode, result)
+        }
+        previousHeading = ''
         continue
       }
       if (block.type === 'canvas') {
+        previousHeading = ''
         for (const child of inside[block.id] ?? []) {
           if (!isCanvasObjectBlock(child)) continue
           if (child.type === 'checklist') {
             appendChecklistSections(crdt, inside[child.id] ?? [], mode, result)
           } else if (child.type === 'table') {
-            appendTableSections(inside[child.id] ?? [], mode, result)
+            if (collectTables) {
+              appendReferenceTable(
+                child.id,
+                '',
+                inside[child.id] ?? [],
+                mode,
+                result.length,
+                tables,
+              )
+            } else {
+              appendTableSections(inside[child.id] ?? [], mode, result)
+            }
           }
         }
         continue
       }
-      if (block.type !== 'text' && block.type !== 'heading') continue
+      if (block.type !== 'text' && block.type !== 'heading') {
+        previousHeading = ''
+        continue
+      }
       const content = sectionContentFromCrdt(crdt, block.id, blocks)
-      if (!content) continue
+      if (!content) {
+        previousHeading = ''
+        continue
+      }
       const extracted: PlainTextResult =
         content.kind === 'heading'
           ? { text: content.text, offlineUnavailable: false }
@@ -385,7 +469,11 @@ function modernPageSectionsFromCrdt(
             ? htmlPlainTextWithRedaction(content.doc, mode)
             : jsonContentPlainText(content.doc, mode)
       const text = extracted.text.replace(/\s+/g, ' ').trim()
-      if (text === '' && !extracted.offlineUnavailable) continue
+      if (text === '' && !extracted.offlineUnavailable) {
+        previousHeading = ''
+        continue
+      }
+      previousHeading = content.kind === 'heading' ? text : ''
       result.push({
         key: block.id,
         label: content.kind === 'heading' ? 'Heading' : 'Text',
@@ -393,30 +481,49 @@ function modernPageSectionsFromCrdt(
         offlineUnavailable: extracted.offlineUnavailable,
       })
     }
-    return result
+    if (collectTables) normalizeTableNames(tables)
+    return { sections: result, tables }
   } catch {
-    return []
+    return { sections: [], tables: [] }
   }
 }
 
-function modernPageSections(
+function modernPageSectionsFromCrdt(
+  crdt: WasmCrdtDocument,
+  fallbackBlocks: readonly PageSectionEntry[] = [],
+  mode: PlainTextMode = 'preview',
+): ModernSectionEntry[] {
+  return collectModernPageFromCrdt(crdt, fallbackBlocks, mode, false).sections
+}
+
+function modernPageTarget(
   state: Uint8Array,
   fallbackBlocks: readonly PageSectionEntry[] = [],
   mode: PlainTextMode = 'preview',
-): Array<{ key: string; label: string; name?: string; value: string }> {
+): {
+  sections: Array<{ key: string; label: string; name?: string; value: string }>
+  tables: ReferenceTableOption[]
+} {
   const crdt = new WasmCrdtDocument()
   try {
     crdt.mergeTrustedUpdate(state)
-    return modernPageSectionsFromCrdt(crdt, fallbackBlocks, mode).map(
-      ({ key, label, name, value }) => ({
+    const { sections, tables } = collectModernPageFromCrdt(
+      crdt,
+      fallbackBlocks,
+      mode,
+      true,
+    )
+    return {
+      sections: sections.map(({ key, label, name, value }) => ({
         key,
         label,
         ...(name !== undefined ? { name } : {}),
         value,
-      }),
-    )
+      })),
+      tables,
+    }
   } catch {
-    return []
+    return { sections: [], tables: [] }
   } finally {
     if (typeof crdt.free === 'function') crdt.free()
   }
@@ -641,6 +748,7 @@ function referenceProperties(id: DocumentId) {
 export async function loadReferenceTarget(id: DocumentId): Promise<{
   properties: ReturnType<typeof referencePropertyOptions>
   sections: Array<{ key: string; label: string; name?: string; value: string }>
+  tables: ReferenceTableOption[]
   fields: Array<{ path: string; label: string; type: string }>
 }> {
   let summary = documentSummary(id)
@@ -659,6 +767,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
     name?: string
     value: string
   }> = []
+  let tables: ReferenceTableOption[] = []
   let sectionFields: Array<{ path: string; label: string; type: string }> = []
   try {
     const live = id === routingState.selectedId ? activePageCrdt() : null
@@ -709,14 +818,16 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
             : ''
         return { key, label, value }
       })
-    const pageBodySections = modernPageSections(state, snapshot.blocks ?? [])
-    const seenSectionKeys = new Set(pageBodySections.map((entry) => entry.key))
+    const pageBody = modernPageTarget(state, snapshot.blocks ?? [])
+    const seenSectionKeys = new Set(pageBody.sections.map((entry) => entry.key))
     sections = [
-      ...pageBodySections,
+      ...pageBody.sections,
       ...legacySections.filter((entry) => !seenSectionKeys.has(entry.key)),
     ]
+    tables = pageBody.tables
   } catch {
     sections = []
+    tables = []
     sectionFields = []
   }
   const fields: Array<{ path: string; label: string; type: string }> = []
@@ -736,6 +847,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
   return {
     properties: referencePropertyOptions(properties),
     sections,
+    tables,
     fields,
   }
 }

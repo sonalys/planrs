@@ -369,6 +369,7 @@
   const editorHost = $derived<HTMLElement | null>(mountTarget ?? editorElement);
   let rootElement = $state<HTMLDivElement | null>(null);
   let toolbarElement = $state<HTMLDivElement | null>(null);
+  let referencePickerElement = $state<HTMLDivElement | null>(null);
   let mentionPickerElement = $state<HTMLDivElement | null>(null);
   let slashPickerElement = $state<HTMLDivElement | null>(null);
   let editor: Editor | null = null;
@@ -1021,6 +1022,17 @@
     );
   }
 
+  function ownsOverlay(node: Node | null): boolean {
+    return Boolean(
+      node &&
+        (referencePickerElement?.contains(node) ||
+          mentionPickerElement?.contains(node) ||
+          slashPickerElement?.contains(node) ||
+          toolbarElement?.contains(node) ||
+          codeBlockExitElement?.contains(node)),
+    );
+  }
+
   function syncCodeBlockExitAnchor(current: Editor | null): void {
     if (
       !current ||
@@ -1538,8 +1550,12 @@
           if (flowMode) flowSync.emitFlowSections();
           else onchange?.(current.getHTML());
         }
+        const isHistoryTransaction =
+          transaction.getMeta("history$") !== undefined ||
+          isYrsEditorUndo(transaction);
         if (!isLocked() && !current.view.composing) {
-          pickers.detectTriggers(current);
+          if (isHistoryTransaction) pickers.closeAllPickers();
+          else pickers.detectTriggers(current);
         }
         syncCodeBlockExitAnchor(current);
         reportReferences();
@@ -1600,7 +1616,7 @@
           const related = event?.relatedTarget;
           if (
             related instanceof Node &&
-            (ownsElement(related) || Boolean(toolbarElement?.contains(related)))
+            (ownsOverlay(related) || Boolean(current.view.dom.contains(related)))
           ) {
             return;
           }
@@ -1608,7 +1624,7 @@
             const active = document.activeElement;
             if (
               active instanceof Node &&
-              (ownsElement(active) || Boolean(toolbarElement?.contains(active)))
+              (ownsOverlay(active) || Boolean(current.view.dom.contains(active)))
             ) {
               return;
             }
@@ -2233,7 +2249,8 @@
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (ownsElement(target)) return;
+      if (referencePickerElement?.contains(target)) return;
+      if (!pickerState.referenceEditing && ownsElement(target)) return;
       pickers.closeReferencePicker(true);
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -2286,8 +2303,38 @@
   function handleRootFocusOut(event: FocusEvent): void {
     if (isLocked()) return;
     const next = event.relatedTarget;
-    if (next instanceof Element && ownsElement(next)) return;
-    if (next instanceof Element && toolbarElement?.contains(next)) return;
+    const staysInEditor = Boolean(
+      next instanceof Node && editor?.view.dom.contains(next),
+    );
+    if (
+      pickerState.referenceOpen &&
+      pickerState.referenceEditing &&
+      !(next instanceof Node && referencePickerElement?.contains(next))
+    ) {
+      if (
+        next === null &&
+        event.target instanceof Element &&
+        !event.target.isConnected
+      ) {
+        queueMicrotask(() => {
+          const active = document.activeElement;
+          if (
+            active instanceof Node &&
+            (referencePickerElement?.contains(active) ||
+              Boolean(editor?.view.dom.contains(active)))
+          ) {
+            return;
+          }
+          pickers.closeReferencePicker(true);
+        });
+        return;
+      }
+      pickers.closeReferencePicker(true);
+      if (staysInEditor || (next instanceof Element && ownsOverlay(next))) {
+        return;
+      }
+    }
+    if (next instanceof Element && (ownsOverlay(next) || staysInEditor)) return;
     if (
       next === null &&
       event.target instanceof Element &&
@@ -2296,9 +2343,12 @@
     ) {
       queueMicrotask(() => {
         const active = document.activeElement;
-        if (active instanceof Element && ownsElement(active)) return;
-        if (active instanceof Element && toolbarElement?.contains(active))
+        if (
+          active instanceof Element &&
+          (ownsOverlay(active) || Boolean(editor?.view.dom.contains(active)))
+        ) {
           return;
+        }
         pickers.closeAllPickers();
       });
       return;
@@ -2726,11 +2776,19 @@
   {/if}
   {#if !locked && pickerState.referenceOpen && pickerState.referenceAnchor}
     <ReferencePicker
+      bind:element={referencePickerElement}
       editing={pickerState.referenceEditing}
       stage={pickerState.referenceStage}
       target={pickerState.referenceDoc}
       documents={pickers.currentReferenceOptions()}
       rows={pickers.referenceSectionOptions()}
+      availableTypes={pickers.referenceSectionTypes()}
+      sectionQuery={pickerState.referenceSectionQuery}
+      sectionType={pickerState.referenceSectionType}
+      activeTable={pickers.activeReferenceTable()}
+      activeCell={pickerState.referenceTableCell}
+      tableQuery={pickerState.referenceTableQuery}
+      currentTableId={pickers.currentReferenceTableId()}
       query={pickerState.referenceQuery}
       loading={pickerState.referenceLoading}
       error={pickerState.referenceLoadError}
@@ -2747,6 +2805,18 @@
         pickerState.referenceQuery = value;
         pickerState.referenceIndex = 0;
       }}
+      onsectionquery={(value) => {
+        pickerState.referenceSectionQuery = value;
+        pickerState.referenceSectionIndex = 0;
+      }}
+      onsectiontype={(type) => {
+        pickerState.referenceSectionType = type;
+        pickerState.referenceSectionIndex = 0;
+      }}
+      ontablequery={(value) => {
+        pickerState.referenceTableQuery = value;
+        pickerState.referenceTableCell = { row: 0, col: 0 };
+      }}
       onactive={(index) => {
         if (pickerState.referenceStage === "document") {
           pickerState.referenceIndex = index;
@@ -2754,14 +2824,12 @@
           pickerState.referenceSectionIndex = index;
         }
       }}
+      onactiveCell={(position) => {
+        pickerState.referenceTableCell = position;
+      }}
       onchooseDocument={pickers.chooseReferenceDocument}
       onback={pickers.backToReferenceDocuments}
-      onselectRow={(row) =>
-        void pickers.insertReference(
-          pickerState.referenceDoc!,
-          row.section,
-          row.property,
-        )}
+      onselectRow={pickers.selectReferenceRow}
       onkeydown={(event) => {
         const wasOpen = pickerState.referenceOpen;
         if (pickers.handlePickerKeyDown(event)) {

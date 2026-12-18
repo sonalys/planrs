@@ -807,25 +807,53 @@ afterEach(() => {
         label: 'Checklist',
         value: `Check ${OFFLINE_REFERENCE}`,
       },
-      { key: cellLaunchKey, label: 'Table cell', name: 'Task #1', value: 'Launch' },
-      { key: cellLinkKey, label: 'Table cell', name: 'Link #1', value: 'Docs' },
+    ])
+    expect(target.tables).toEqual([
       {
-        key: cellSecretKey,
-        label: 'Table cell',
-        name: 'Ref #1',
-        value: REDACTED_REFERENCE,
-      },
-      {
-        key: tableCellReferenceSection(row2Id, nameColId),
-        label: 'Table cell',
-        name: 'Task #2',
-        value: 'Follow-up',
-      },
-      {
-        key: cellOfflineKey,
-        label: 'Table cell',
-        name: 'Ref #2',
-        value: OFFLINE_REFERENCE,
+        id: tableId,
+        name: 'Table',
+        insertAt: 3,
+        columns: [
+          { id: nameColId, name: 'Task', type: 'string' },
+          { id: linkColId, name: 'Link', type: 'url' },
+          { id: refColId, name: 'Ref', type: 'reference' },
+        ],
+        rows: [
+          {
+            id: row1Id,
+            index: 1,
+            cells: [
+              { columnId: nameColId, key: cellLaunchKey, value: 'Launch' },
+              { columnId: linkColId, key: cellLinkKey, value: 'Docs' },
+              {
+                columnId: refColId,
+                key: cellSecretKey,
+                value: REDACTED_REFERENCE,
+              },
+            ],
+          },
+          {
+            id: row2Id,
+            index: 2,
+            cells: [
+              {
+                columnId: nameColId,
+                key: tableCellReferenceSection(row2Id, nameColId),
+                value: 'Follow-up',
+              },
+              {
+                columnId: linkColId,
+                key: tableCellReferenceSection(row2Id, linkColId),
+                value: '',
+              },
+              {
+                columnId: refColId,
+                key: cellOfflineKey,
+                value: OFFLINE_REFERENCE,
+              },
+            ],
+          },
+        ],
       },
     ])
 
