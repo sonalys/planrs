@@ -466,6 +466,14 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
     if (!sourceEditor) return
+    if (
+      event.type === 'pointerdown' &&
+      selectionBridgeActive &&
+      !bridgeAnchor &&
+      !bridgeBlank
+    ) {
+      deactivatePageSelectionBridge(true)
+    }
     if (usePageRoot && event.type === 'mousedown' && bridgeBlank) {
       event.preventDefault()
       return
@@ -1327,12 +1335,21 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
       if (!selectionBridgeActive) return
       restoreBridgeSelection()
       if (!deps.isUsePageRoot()) return
+      const idleBridge = !bridgeAnchor && !bridgeStart && !bridgeBlank
       const selection = window.getSelection()
-      if (!selection || selection.rangeCount === 0) return
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        if (idleBridge) deactivatePageSelectionBridge(true)
+        return
+      }
       const range = selection.getRangeAt(0)
       const startEditor = editorHost(range.startContainer)
       const endEditor = editorHost(range.endContainer)
-      if (startEditor && startEditor === endEditor) return
+      if (startEditor && startEditor === endEditor) {
+        if (idleBridge && !opaqueSelectionBoundary(deps.getElement(), selection)) {
+          deactivatePageSelectionBridge(true)
+        }
+        return
+      }
       const inWidget = (editor: Element | null): boolean => {
         if (!editor) return false
         return editor.closest('[data-section-widget-frame]') !== null
@@ -1367,6 +1384,10 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
       }
       return
     }
+    const collapsedRange =
+      selection && selection.rangeCount > 0 && selection.isCollapsed
+        ? selection.getRangeAt(0).cloneRange()
+        : null
     setBridgeActive(false)
     bridge?.removeAttribute('contenteditable')
     bridge?.removeAttribute('data-selection-bridge')
@@ -1375,27 +1396,36 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     ) ?? []) {
       frame.setAttribute('contenteditable', 'false')
     }
-    if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+    if (!collapsedRange) {
       return
     }
     const anchor =
-      selection.anchorNode instanceof Element
-        ? selection.anchorNode
-        : selection.anchorNode?.parentElement
+      collapsedRange.startContainer instanceof Element
+        ? collapsedRange.startContainer
+        : collapsedRange.startContainer.parentElement
     const editor = anchor?.closest<HTMLElement>('.rich-text-content')
     if (!editor) return
     const frame = anchor?.closest('[data-section-widget-frame]')
     if (frame && !frame.contains(editor)) return
-    const range = selection.getRangeAt(0).cloneRange()
+    if (
+      document.activeElement === editor &&
+      selection &&
+      selection.rangeCount > 0 &&
+      selection.isCollapsed &&
+      selection.anchorNode &&
+      editor.contains(selection.anchorNode)
+    ) {
+      return
+    }
     const handle = [...deps.getFlowSelectionHandles().values()].find(
       (entry) => entry.dom === editor,
     )
-    if (handle?.focusRange(range)) return
+    if (handle?.focusRange(collapsedRange)) return
     if (document.activeElement !== editor) {
       editor.focus({ preventScroll: true })
     }
-    selection.removeAllRanges()
-    selection.addRange(range)
+    selection?.removeAllRanges()
+    selection?.addRange(collapsedRange)
     document.dispatchEvent(new Event('selectionchange'))
   }
 

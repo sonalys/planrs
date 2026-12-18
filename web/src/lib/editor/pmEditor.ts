@@ -246,6 +246,7 @@ export class PmEditor {
   private focused = false
   private suppressUpdate = false
   private readonly mountElement: HTMLElement | null
+  private hideSelectionCleanup: (() => void) | null = null
   private readonly listeners = new Map<
     EventName,
     Set<(payload: never) => void>
@@ -296,6 +297,7 @@ export class PmEditor {
         const prevSelection = self.viewRef.state.selection
         const nextState = self.viewRef.state.apply(transaction)
         self.viewRef.updateState(nextState)
+        self.syncHideSelectionClass()
         self.options.onTransaction?.({ editor: self, transaction })
         self.emit('transaction', { editor: self, transaction })
         if (!prevSelection.eq(nextState.selection)) {
@@ -311,6 +313,7 @@ export class PmEditor {
         ...existingDomEvents,
         focus: (view, event) => {
           this.focused = true
+          this.syncHideSelectionClass()
           const handled = userFocus?.(view, event) ?? false
           this.options.onFocus?.({ editor: this, event })
           this.emit('focus', { editor: this, event })
@@ -318,6 +321,7 @@ export class PmEditor {
         },
         blur: (view, event) => {
           this.focused = false
+          view.dom.classList.remove('ProseMirror-hideselection')
           const handled = userBlur?.(view, event) ?? false
           this.options.onBlur?.({ editor: this, event })
           this.emit('blur', { editor: this, event })
@@ -327,6 +331,14 @@ export class PmEditor {
     }
 
     this.viewRef = new EditorView(mountTarget, viewProps)
+    const ownerDoc = this.viewRef.dom.ownerDocument
+    const onSelectionChange = (): void => {
+      this.syncHideSelectionClass()
+    }
+    ownerDoc.addEventListener('selectionchange', onSelectionChange)
+    this.hideSelectionCleanup = () => {
+      ownerDoc.removeEventListener('selectionchange', onSelectionChange)
+    }
     ;(this.viewRef.dom as HTMLElement & { editor?: PmEditor }).editor = this
     if (this.mountElement) {
       ;(this.mountElement as HTMLElement & { editor?: PmEditor }).editor = this
@@ -781,9 +793,20 @@ export class PmEditor {
     }
   }
 
+  private syncHideSelectionClass(): void {
+    if (this.destroyed || !this.viewRef) return
+    const dom = this.viewRef.dom
+    if (!dom.classList.contains('ProseMirror-hideselection')) return
+    if (!this.viewRef.hasFocus() || this.viewRef.state.selection.visible) {
+      dom.classList.remove('ProseMirror-hideselection')
+    }
+  }
+
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
+    this.hideSelectionCleanup?.()
+    this.hideSelectionCleanup = null
     const dom = this.viewRef.dom as HTMLElement & { editor?: PmEditor }
     if (dom.editor === this) delete dom.editor
     if (this.mountElement) {

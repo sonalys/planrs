@@ -1,3 +1,4 @@
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { PmEditor as Editor } from './pmEditor'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
@@ -287,6 +288,7 @@ export function createPickerTriggersController(
 
   function closeReferencePicker(dismiss = false): void {
     const editor = host.getEditor()
+    const wasEditing = state.referenceEditing
     if (dismiss) {
       dismissedReferenceAt =
         referenceStart ?? (editor ? editor.state.selection.from - 1 : null)
@@ -307,6 +309,21 @@ export function createPickerTriggersController(
     state.referenceLoadError = ''
     state.referenceDetails = null
     referenceLoadToken += 1
+    if (
+      dismiss &&
+      wasEditing &&
+      editor &&
+      !editor.isDestroyed &&
+      editor.state.selection instanceof NodeSelection
+    ) {
+      const after = TextSelection.near(
+        editor.state.doc.resolve(editor.state.selection.to),
+        1,
+      )
+      editor.view.dispatch(
+        editor.state.tr.setSelection(after).setMeta('addToHistory', false),
+      )
+    }
   }
 
   function openReferencePicker(current: Editor): void {

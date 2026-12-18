@@ -2329,3 +2329,47 @@ describe('PageSections drag from the margin without blinking', () => {
   })
 })
 
+describe('PageSections selection bridge cleanup and caret visibility', () => {
+  it('clears the selection bridge and widget frame editability once a bridged selection collapses or moves inside one editor', async () => {
+    const container = setup()
+    const { flow, labels } = await flowAndLabels(container)
+    const [first] = labels
+    const bridge = container.querySelector<HTMLElement>('.page-selection-bridge')
+    const frame = first?.closest<HTMLElement>('[data-section-widget-frame]')
+    const paragraph = flow.querySelector<HTMLElement>('p')
+    if (!first || !bridge || !frame || !paragraph) {
+      throw new Error('selection elements missing')
+    }
+
+    await userEvent.click(first)
+    await userEvent.keyboard('{End}')
+    await userEvent.keyboard('{Shift>}{ArrowUp}{ArrowUp}{/Shift}')
+    await waitFor(() => {
+      expect(bridge).toHaveAttribute('data-selection-bridge', 'true')
+      expect(bridge).toHaveAttribute('contenteditable', 'true')
+      expect(frame).toHaveAttribute('contenteditable', 'true')
+    })
+
+    const textNode = paragraph.firstChild
+    if (!(textNode instanceof Text)) throw new Error('paragraph text missing')
+    const selection = window.getSelection()
+    selection?.setBaseAndExtent(textNode, 0, textNode, 5)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    await waitFor(() => {
+      expect(bridge).not.toHaveAttribute('data-selection-bridge')
+      expect(bridge).not.toHaveAttribute('contenteditable')
+      expect(frame).toHaveAttribute('contenteditable', 'false')
+    })
+
+    await userEvent.click(paragraph)
+    await waitFor(() => expect(document.activeElement).toBe(flow))
+    expect(getComputedStyle(flow).caretColor).not.toBe('rgba(0, 0, 0, 0)')
+    expect(bridge).not.toHaveAttribute('contenteditable')
+    expect(frame).toHaveAttribute('contenteditable', 'false')
+
+    await userEvent.keyboard('Z')
+    await waitFor(() => expect(paragraph.textContent).toContain('Z'))
+  })
+})
+
