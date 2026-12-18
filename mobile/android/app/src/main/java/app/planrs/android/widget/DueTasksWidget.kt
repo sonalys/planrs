@@ -641,11 +641,7 @@ internal fun formatTaskScheduleLine(
         }
         WidgetTaskVisualState.DUE_NOW -> {
             val parts = mutableListOf<String>()
-            if (dueDateLabel.isNotEmpty()) {
-                parts.add(dueDateLabel)
-            } else if (task.scheduleMode == "after_completion") {
-                parts.add("After completion")
-            }
+            if (dueDateLabel.isNotEmpty()) parts.add(dueDateLabel)
             if (cadence.isNotEmpty()) parts.add(cadence)
             parts.joinToString(" · ")
         }
@@ -664,38 +660,20 @@ internal fun formatTaskMetaLine(
 ): String {
     val parts = mutableListOf<String>()
     val poolSize = maxOf(task.assigneePoolCount, task.assigneePool.size)
+    val isPooled = poolSize > 1 || task.rotatesToOther
     when (task.rotationMode) {
         "unassigned" -> parts.add("Anyone")
         "random" -> {
-            if (poolSize <= 1 && !task.rotatesToOther) {
-                parts.add("Only you")
-            } else {
-                parts.add("Pooled")
-            }
-        }
-        "rotate" -> {
-            if (poolSize <= 1 && !task.rotatesToOther) {
-                parts.add("Only you")
-            } else {
-                if (state != WidgetTaskVisualState.PENDING_COMPLETE && task.nextAssigneeName.isNotEmpty()) {
-                    parts.add("Next: ${task.nextAssigneeName}")
-                }
-                parts.add("Pooled")
-            }
+            if (isPooled) parts.add("Pooled")
         }
         else -> {
-            if (poolSize > 1 || task.rotatesToOther) {
+            if (isPooled) {
                 if (state != WidgetTaskVisualState.PENDING_COMPLETE && task.nextAssigneeName.isNotEmpty()) {
                     parts.add("Next: ${task.nextAssigneeName}")
                 }
                 parts.add("Pooled")
-            } else if (task.assigneeName.isNotEmpty() || poolSize == 1) {
-                parts.add("Only you")
             }
         }
-    }
-    if (task.scheduleMode == "after_completion" && state != WidgetTaskVisualState.DUE_NOW) {
-        parts.add("After done")
     }
     if (task.documentTitle.isNotBlank()) {
         parts.add(task.documentTitle.trim())

@@ -274,7 +274,7 @@ class WidgetSnapshotStoreTest {
         assertTrue(overdueSchedule.startsWith("5m ago · "))
         assertTrue(overdueSchedule.endsWith(" · Every minute"))
         assertEquals(
-            "Next: bob · Pooled · After done · Home",
+            "Next: bob · Pooled · Home",
             formatTaskMetaLine(overdueRotating, WidgetTaskVisualState.OVERDUE)
         )
 
@@ -333,7 +333,7 @@ class WidgetSnapshotStoreTest {
         )
         assertEquals(WidgetTaskVisualState.DUE_NOW, classifyTaskVisualState(fixedSingle, nowMs))
         assertEquals("Due now", formatTaskStatusBadge(fixedSingle, WidgetTaskVisualState.DUE_NOW, false, nowMs))
-        assertEquals("Only you · Work", formatTaskMetaLine(fixedSingle, WidgetTaskVisualState.DUE_NOW))
+        assertEquals("Work", formatTaskMetaLine(fixedSingle, WidgetTaskVisualState.DUE_NOW))
     }
 
     @Test
