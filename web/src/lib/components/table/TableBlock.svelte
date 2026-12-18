@@ -46,7 +46,7 @@
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
     onAddRow?: (options?: {
       allowBlank?: boolean
-      beforeRowId?: TableRowKey | null
+      afterRowId?: TableRowKey | null
     }) => void;
 
     tableId?: string;
@@ -493,8 +493,8 @@
     }
     event.preventDefault();
     event.stopPropagation();
-    const beforeRowId = rowRefFromEvent(event);
-    onAddRow({ allowBlank: true, beforeRowId });
+    const afterRowId = rowRefFromEvent(event);
+    onAddRow({ allowBlank: true, afterRowId });
   }
 </script>
 

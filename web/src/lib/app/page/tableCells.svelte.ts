@@ -261,7 +261,7 @@ export function handleTableCellEditorKeydown(
     finishTableCellEdit()
     addTableRow(targetSectionId, {
       allowBlank: true,
-      beforeRowId: rowRef,
+      afterRowId: rowRef,
       returnFocus: { kind: 'cell', rowRef, columnId: column.id },
     })
     return
@@ -482,7 +482,7 @@ export function handleTableCellKeydown(
       event.stopPropagation()
       addTableRow(targetSectionId, {
         allowBlank: true,
-        beforeRowId: rowRef,
+        afterRowId: rowRef,
         returnFocus: { kind: 'cell', rowRef, columnId: column.id },
       })
     } else if (

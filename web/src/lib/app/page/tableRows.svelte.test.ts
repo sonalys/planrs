@@ -182,7 +182,7 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
     expect(blockTableConfig(SECTION).rows[0]?.id).toBe(filledRow)
     expect(blockTableConfig(SECTION).rows[1]?.id).not.toBe(filledRow)
   })
-  it('inserts a new row above beforeRowId and restores focus to the previous cell on undo', async () => {
+  it('inserts a new row after afterRowId and restores focus to the previous cell on undo', async () => {
     const colName: TableColumnConfig = {
       id: newColumnId(),
       name: 'Name',
@@ -202,14 +202,14 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
     const prevCell = document.createElement('div')
     prevCell.className = 'table-cell'
     prevCell.tabIndex = 0
-    prevCell.dataset.tableCell = `${row2}|${colName.id}`
-    prevCell.dataset.tableRowRef = row2
+    prevCell.dataset.tableCell = `${row1}|${colName.id}`
+    prevCell.dataset.tableRowRef = row1
     prevCell.dataset.tableColumnId = colName.id
     section.append(prevCell)
     document.body.append(section)
     prevCell.focus()
 
-    addTableRow(SECTION, { allowBlank: true, beforeRowId: row2 })
+    addTableRow(SECTION, { allowBlank: true, afterRowId: row1 })
     const afterInsert = blockTableConfig(SECTION).rows.map((row) => row.id)
     expect(afterInsert).toHaveLength(3)
     expect(afterInsert[0]).toBe(row1)
@@ -222,6 +222,12 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
       row2,
     ])
     expect(document.activeElement).toBe(prevCell)
+
+    addTableRow(SECTION, { allowBlank: true, afterRowId: row2 })
+    const afterLast = blockTableConfig(SECTION).rows.map((row) => row.id)
+    expect(afterLast).toHaveLength(3)
+    expect(afterLast[0]).toBe(row1)
+    expect(afterLast[1]).toBe(row2)
     section.remove()
   })
 })
