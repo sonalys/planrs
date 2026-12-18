@@ -66,25 +66,29 @@ describe('column widths', () => {
     expect(readColumnWidths(undefined)).toEqual({})
   })
   it('leaves the table to size itself while no column has a width', () => {
-    expect(columnLayout({}, ['a', 'b'], true)).toEqual({
+    expect(columnLayout({}, ['a', 'b'])).toEqual({
       fixed: false,
       width: null,
       minWidth: null,
     })
-  })
-  it('makes the table as wide as its columns when all have a width', () => {
-    expect(columnLayout({ a: 200, b: 100 }, ['a', 'b'], true)).toEqual({
-      fixed: true,
-      width: 344,
-      minWidth: null,
-    })
-    expect(columnLayout({ a: 200, b: 100 }, ['a', 'b'], false).width).toBe(300)
-  })
-  it('lets a column without a width take what is left, down to its minimum', () => {
-    expect(columnLayout({ a: 200 }, ['a', 'b', 'c'], true)).toEqual({
+    expect(columnLayout({}, ['a', 'b'], true)).toEqual({
       fixed: true,
       width: null,
-      minWidth: 200 + 120 + 120 + 44,
+      minWidth: 240,
+    })
+  })
+  it('makes the table as wide as its columns when all have a width', () => {
+    expect(columnLayout({ a: 200, b: 100 }, ['a', 'b'])).toEqual({
+      fixed: true,
+      width: 300,
+      minWidth: null,
+    })
+  })
+  it('lets a column without a width take what is left, down to its minimum', () => {
+    expect(columnLayout({ a: 200 }, ['a', 'b', 'c'])).toEqual({
+      fixed: true,
+      width: null,
+      minWidth: 200 + 120 + 120,
     })
   })
 })

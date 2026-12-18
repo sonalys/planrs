@@ -4,6 +4,7 @@ import type { TableColumnTypeChange } from './tableCells'
 
 export type ColumnMenuAction =
   | 'edit'
+  | 'toggle-wrap'
   | 'insert-left'
   | 'insert-right'
   | 'move-left'
@@ -12,12 +13,20 @@ export type ColumnMenuAction =
   | 'reset-all-widths'
   | 'delete'
 
+export type RowMenuAction =
+  | 'insert-above'
+  | 'insert-below'
+  | 'move-up'
+  | 'move-down'
+  | 'delete'
+
 export interface TableColumnEditorState {
   mode: 'new' | 'edit'
   columnId: ColumnId | null
   anchor: string
   name: string
   type: PropertyType
+  wrap: boolean
 
   change: TableColumnTypeChange | null
   insertIndex: number | null

@@ -6,6 +6,7 @@
   import type { DocumentId } from "@/lib/models/ids";
   import {
     defaultTablePropertyValue,
+    isTextualColumnType,
     propertyEntry,
     tableColumnType,
   } from "@/lib/models/page/properties";
@@ -130,6 +131,8 @@
       : cellValue}
   {@const cellEmpty = tableCellDisplayEmpty(cellDisplayValue)}
   {@const cellDisplayEntry = cellEmpty ? null : propertyEntry(cellDisplayValue)}
+  {@const cellNoWrap =
+    isTextualColumnType(column.type) && column.wrap === false}
   {@const cellShowsLink =
     !cellRedacted &&
     cellDisplayEntry !== null &&
@@ -139,6 +142,7 @@
   <div
     class="table-cell"
     class:is-editing={editing}
+    class:no-wrap={cellNoWrap}
     class:read-only={!accessState.pageCanWrite}
     class:is-redacted={cellRedacted}
     class:remote-cell-focus={cellFocusUsers.length > 0}
@@ -147,7 +151,7 @@
     title={cellTypeMismatch
       ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
       : canWrite && cellShowsLink
-        ? "Click link again to open, or press Enter to edit"
+        ? "Click link again to open, or click outside link to edit"
         : undefined}
     data-table-cell={cellSelectionKey}
     data-table-section-id={sectionId}

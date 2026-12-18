@@ -6,14 +6,16 @@
   import ColorField from "@/lib/components/forms/ColorField.svelte";
   import ColorPicker from "@/lib/components/forms/ColorPicker.svelte";
   import Select from "@/lib/components/forms/Select.svelte";
+  import LinkLayoutChoice from "@/lib/components/media/LinkLayoutChoice.svelte";
   import {
     type ReferencePropertyOption,
     type ReferenceTargetDetails,
   } from "@/lib/models/page/referencePicker";
   import {
-    linkDisplay,
-    type LinkDisplay,
+    linkShownAs,
+    type LinkShownAs,
     type LinkValue,
+    withLinkShownAs,
   } from "@/lib/models/page/link";
   import {
     editedLink,
@@ -91,9 +93,9 @@
 
   let entry = $derived(propertyEntry(value));
   let link = $derived(entry.type === "url" ? urlPropertyLink(value) : null);
-  let draftDisplay = $state<LinkDisplay | undefined>(undefined);
-  let shownDisplay = $derived<LinkDisplay>(
-    link ? linkDisplay(link) : (draftDisplay ?? "compact"),
+  let draftShownAs = $state<LinkShownAs | undefined>(undefined);
+  let shownAs = $derived<LinkShownAs>(
+    link ? linkShownAs(link) : (draftShownAs ?? "link"),
   );
 
   function rootText(): string {
@@ -253,23 +255,25 @@
   function parsedRoot(raw: string): unknown {
     const next = parsePropertyValue(entry.type, raw);
     if (entry.type !== "url") return next;
-    const saved = editedLink(
-      link,
-      next as LinkValue | null,
-      link ? link.display : draftDisplay,
-    );
-    if (saved) draftDisplay = undefined;
+    const chosen = link ? linkShownAs(link) : draftShownAs;
+    const display =
+      chosen === undefined
+        ? undefined
+        : chosen === "link"
+          ? link?.display
+          : "preview";
+    const layout = chosen === "stacked" ? "stacked" : undefined;
+    const saved = editedLink(link, next as LinkValue | null, display, layout);
+    if (saved) draftShownAs = undefined;
     return saved;
   }
 
-  function toggleLinkDisplay(): void {
-    const next: LinkDisplay =
-      shownDisplay === "preview" ? "compact" : "preview";
+  function chooseLinkDisplay(choice: LinkShownAs): void {
     if (!link) {
-      draftDisplay = next;
+      draftShownAs = choice;
       return;
     }
-    emit("url", { ...link, display: next });
+    emit("url", withLinkShownAs(link, choice));
   }
 
   function setScalar(raw: string): void {
@@ -510,15 +514,12 @@
         onblur={(event) => commitRoot(event.currentTarget)}
         onkeydown={handleTextKeydown}
       />
-      <button
-        type="button"
-        class="secondary small property-link-toggle"
-        aria-pressed={shownDisplay === "preview"}
+      <LinkLayoutChoice
+        current={shownAs}
+        label="Link display"
         disabled={readOnly}
-        onclick={toggleLinkDisplay}
-      >
-        Show preview
-      </button>
+        onchoose={chooseLinkDisplay}
+      />
     </div>
   {:else if multiline && entry.type === "string"}
     <textarea

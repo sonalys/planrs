@@ -4,6 +4,7 @@
   import Select from "@/lib/components/forms/Select.svelte";
   import { floatAnchoredPanel, focusOnMount } from "@/lib/utils/actions";
   import {
+    isTextualColumnType,
     PROPERTY_TYPE_OPTIONS,
     type PropertyType,
     tableColumnType,
@@ -25,6 +26,7 @@
     onchange: (draft: {
       name?: string;
       type?: PropertyType;
+      wrap?: boolean;
       change?: TableColumnTypeChange;
     }) => void;
     onSave: () => void;
@@ -98,6 +100,16 @@
         onchange={(value) => onchange({ type: tableColumnType(value) })}
       />
     </label>
+    {#if isTextualColumnType(editor.type)}
+      <label class="table-column-wrap-field">
+        <input
+          type="checkbox"
+          checked={editor.wrap}
+          onchange={(event) => onchange({ wrap: event.currentTarget.checked })}
+        />
+        <span>Wrap text</span>
+      </label>
+    {/if}
     {#if choices.length > 0}
       <fieldset class="table-column-values">
         <legend>Existing values</legend>

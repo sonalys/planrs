@@ -384,7 +384,7 @@ describe('PropertyValueEditor links', () => {
     display: 'preview',
     preview: { title: 'Example' },
   }
-  it('switches the display with Show preview, keeping the href and the preview', async () => {
+  it('switches across link, side preview, and stacked preview while keeping the href and preview', async () => {
     const onchange = vi.fn()
     const { rerender } = render(PropertyValueEditor, {
       value: { type: 'url', value: stored },
@@ -392,28 +392,42 @@ describe('PropertyValueEditor links', () => {
       linkDisplayToggle: true,
       onchange,
     })
-    const toggle = screen.getByRole('button', { name: 'Show preview' })
-    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    const asLink = screen.getByRole('button', { name: 'Show as link' })
+    const side = screen.getByRole('button', { name: 'Image beside text' })
+    const stacked = screen.getByRole('button', { name: 'Image on top' })
+    expect(side).toHaveAttribute('aria-pressed', 'true')
+    expect(asLink).toHaveAttribute('aria-pressed', 'false')
+    expect(stacked).toHaveAttribute('aria-pressed', 'false')
 
-    await fireEvent.click(toggle)
+    await fireEvent.click(stacked)
+    const stackedVal = {
+      type: 'url',
+      value: { ...stored, display: 'preview', layout: 'stacked' },
+    }
+    expect(onchange).toHaveBeenLastCalledWith(stackedVal)
+
+    await rerender({ value: stackedVal })
+    expect(stacked).toHaveAttribute('aria-pressed', 'true')
+
+    await fireEvent.click(asLink)
     const compact = { type: 'url', value: { ...stored, display: 'compact' } }
     expect(onchange).toHaveBeenLastCalledWith(compact)
 
     await rerender({ value: compact })
-    expect(toggle).toHaveAttribute('aria-pressed', 'false')
-    await fireEvent.click(toggle)
+    expect(asLink).toHaveAttribute('aria-pressed', 'true')
+    await fireEvent.click(side)
     expect(onchange).toHaveBeenLastCalledWith({
       type: 'url',
       value: { ...stored, display: 'preview' },
     })
   })
-  it('offers the toggle only where it is asked for, disabled for a reader', async () => {
+  it('offers the 3-way display chooser only where it is asked for, disabled for a reader', async () => {
     const { unmount } = render(PropertyValueEditor, {
       value: { type: 'url', value: stored },
       documents: [],
       onchange: vi.fn(),
     })
-    expect(screen.queryByRole('button', { name: 'Show preview' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Link display' })).toBeNull()
     unmount()
 
     render(PropertyValueEditor, {
@@ -423,9 +437,11 @@ describe('PropertyValueEditor links', () => {
       linkDisplayToggle: true,
       onchange: vi.fn(),
     })
-    expect(screen.getByRole('button', { name: 'Show preview' })).toBeDisabled()
+    for (const label of ['Show as link', 'Image beside text', 'Image on top']) {
+      expect(screen.getByRole('button', { name: label })).toBeDisabled()
+    }
   })
-  it('keeps the display chosen before a link is entered', async () => {
+  it('keeps the display layout chosen before a link is entered', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
       value: { type: 'url', value: null },
@@ -433,10 +449,12 @@ describe('PropertyValueEditor links', () => {
       linkDisplayToggle: true,
       onchange,
     })
-    const toggle = screen.getByRole('button', { name: 'Show preview' })
-    expect(toggle).toHaveAttribute('aria-pressed', 'false')
-    await fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    const stacked = screen.getByRole('button', { name: 'Image on top' })
+    expect(
+      screen.getByRole('button', { name: 'Show as link' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await fireEvent.click(stacked)
+    expect(stacked).toHaveAttribute('aria-pressed', 'true')
     expect(onchange).not.toHaveBeenCalled()
 
     const field = screen.getByRole('textbox', { name: 'Property value' })
@@ -444,7 +462,7 @@ describe('PropertyValueEditor links', () => {
     await fireEvent.blur(field)
     expect(onchange).toHaveBeenCalledWith({
       type: 'url',
-      value: { href: 'https://a.test/', display: 'preview' },
+      value: { href: 'https://a.test/', display: 'preview', layout: 'stacked' },
     })
   })
   it('keeps the stored preview for the same href and drops it for a new one', async () => {

@@ -8,10 +8,11 @@
   } from "@/lib/models/ids";
   import type { TableRowConfig } from "@/lib/models/types";
   import { isNoopReorder } from "@/lib/drag/reorder";
-  import { flushSync, untrack } from "svelte";
+  import { flushSync, untrack, type Snippet } from "svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
+  import { watchLongPress } from "@/lib/utils/longPress";
   import {
     getTableBodyEventHandlers,
     REVEAL_TABLE_ROW_EVENT,
@@ -46,8 +47,13 @@
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
     onAddRow?: (options?: {
       allowBlank?: boolean
+      beforeRowId?: TableRowKey | null
       afterRowId?: TableRowKey | null
     }) => void;
+    onOpenRowMenu?: (rowRef: TableRowKey, point: { x: number; y: number }) => void;
+    rowHandleSnippet?: Snippet<[{ row: TableRowConfig }]>;
+    addColumnSnippet?: Snippet;
+    hasNoWrap?: boolean;
 
     tableId?: string;
 
@@ -71,24 +77,22 @@
     onRowDragOver,
     onRowDrop,
     onAddRow,
+    onOpenRowMenu,
+    rowHandleSnippet,
+    addColumnSnippet,
+    hasNoWrap = false,
     tableId,
     columnNames = {},
   }: Props = $props();
   const bodyHandlers = getTableBodyEventHandlers();
   const resize = new ColumnResize(untrack(() => tableId));
   let columnIds = $derived(
-    table
-      .getAllLeafColumns()
-      .map((column) => column.id)
-      .filter((id) => id !== "__tools"),
+    table.getAllLeafColumns().map((column) => column.id),
   );
   let colCount = $derived(Math.max(1, table.getAllLeafColumns().length));
   let allRows = $derived(table.getRowModel().rows);
   let virtualized = $derived(allRows.length > VIRTUAL_TABLE_ROW_THRESHOLD);
-  let hasTools = $derived(
-    table.getAllLeafColumns().some((column) => column.id === "__tools"),
-  );
-  let layout = $derived(columnLayout(resize.widths, columnIds, hasTools));
+  let layout = $derived(columnLayout(resize.widths, columnIds, hasNoWrap));
 
   let shellEl = $state<HTMLDivElement | null>(null);
   let wrapEl = $state<HTMLDivElement | null>(null);
@@ -451,6 +455,47 @@
     if (ref !== null) onRowDrop(event, ref);
   }
 
+  function handleBodyContextMenu(event: MouseEvent): void {
+    if (!pageCanWrite || !onOpenRowMenu) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest(".table-cell-editor") !== null
+    ) {
+      return;
+    }
+    const ref = rowRefFromEvent(event);
+    if (ref === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onOpenRowMenu(ref, { x: event.clientX, y: event.clientY });
+  }
+
+  function bindRowLongPress(node: HTMLTableSectionElement) {
+    return {
+      destroy: watchLongPress<{
+        rowRef: TableRowKey;
+        x: number;
+        y: number;
+      }>(node, {
+        accept(target, event) {
+          if (!pageCanWrite || !onOpenRowMenu) return null;
+          if (
+            target.closest(".table-cell-editor, [data-table-row-drag]") !== null
+          ) {
+            return null;
+          }
+          const row = target.closest<HTMLElement>("tr[data-table-row-ref]");
+          const rowRef = tryTableRowKey(row?.dataset.tableRowRef);
+          if (rowRef === null) return null;
+          return { rowRef, x: event.clientX, y: event.clientY };
+        },
+        onLongPress({ rowRef, x, y }) {
+          onOpenRowMenu?.(rowRef, { x, y });
+        },
+      }),
+    };
+  }
+
   function columnDropSide(columnId: string): "before" | "after" | null {
     if (!columnDrop || columnDrop.columnId !== columnId || !columnDrag) {
       return null;
@@ -500,6 +545,7 @@
 
 <div
   class="table-block-frame"
+  data-fixed-width={layout.width === null ? undefined : ""}
   style:--table-frame-width={layout.width === null
     ? undefined
     : `${layout.width + 2}px`}
@@ -507,7 +553,6 @@
   <div
     class="data-table-shell"
     class:is-scrollable={scrollable}
-    class:has-sticky-tools={scrollable && hasTools}
     class:can-scroll-left={canScrollLeft}
     class:can-scroll-right={canScrollRight}
     bind:this={shellEl}
@@ -532,7 +577,6 @@
       class="data-table"
       class:fixed-columns={layout.fixed}
       class:is-virtualized={virtualized}
-      class:has-sticky-tools={scrollable && hasTools}
       bind:this={tableEl}
       style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
       style:min-width={layout.minWidth === null
@@ -546,24 +590,17 @@
               {#if !header.isPlaceholder}
                 {@const dropSide = columnDropSide(header.column.id)}
                 <th
-                  class:table-tools-head={header.column.id === "__tools"}
                   class:dragging={columnDrag === header.column.id}
                   class:drop-before={dropSide === "before"}
                   class:drop-after={dropSide === "after"}
-                  draggable={dragEnabled && header.column.id !== "__tools"}
-                  data-touch-drag={dragEnabled && header.column.id !== "__tools"
-                    ? "hold"
-                    : undefined}
-                  data-column-id={header.column.id === "__tools"
-                    ? undefined
-                    : header.column.id}
-                  aria-keyshortcuts={header.column.id === "__tools"
-                    ? undefined
-                    : "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+Home"}
+                  draggable={dragEnabled}
+                  data-touch-drag={dragEnabled ? "hold" : undefined}
+                  data-column-id={header.column.id}
+                  aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+Home"
                   style:width={resize.widths[header.column.id] === undefined
                     ? undefined
                     : `${resize.widths[header.column.id]}px`}
-                  ondragstart={dragEnabled && header.column.id !== "__tools"
+                  ondragstart={dragEnabled
                     ? (event) => {
                         if (resize.active !== null) {
                           event.preventDefault();
@@ -581,13 +618,11 @@
                     : undefined}
                 >
                   <FlexRender {header} />
-                  {#if header.column.id !== "__tools"}
-                    <ColumnResizer
-                      {resize}
-                      columnId={header.column.id}
-                      name={columnNames[header.column.id] ?? ""}
-                    />
-                  {/if}
+                  <ColumnResizer
+                    {resize}
+                    columnId={header.column.id}
+                    name={columnNames[header.column.id] ?? ""}
+                  />
                 </th>
               {/if}
             {/each}
@@ -597,6 +632,8 @@
       <tbody
         bind:this={tbodyEl}
         use:bindBodyEvents
+        use:bindRowLongPress
+        oncontextmenu={handleBodyContextMenu}
         onfocusin={handleBodyFocusIn}
         onfocusout={handleBodyFocusOut}
         ondragstart={dragEnabled ? handleBodyDragStart : undefined}
@@ -619,19 +656,25 @@
             {/if}
             <tr
               class:dragging={rowDrag === row.original.id}
-              data-touch-drag={dragEnabled ? "hold" : undefined}
               data-table-row-ref={row.original.id}
               data-row-even={virtualized && entry.index % 2 === 1
                 ? ""
                 : undefined}
             >
-              {#each row.getAllCells() as cell (cell.id)}
-                <td class:table-tools-cell={cell.column.id === "__tools"}>
+              {#each row.getAllCells() as cell, cellIndex (cell.id)}
+                <td>
+                  {#if cellIndex === 0 && pageCanWrite && rowHandleSnippet}
+                    {@render rowHandleSnippet({ row: row.original })}
+                  {/if}
                   <FlexRender {cell} />
                 </td>
               {/each}
               {#if row.getAllCells().length === 0}
-                <td class="table-empty-row-cell"></td>
+                <td class="table-empty-row-cell">
+                  {#if pageCanWrite && rowHandleSnippet}
+                    {@render rowHandleSnippet({ row: row.original })}
+                  {/if}
+                </td>
               {/if}
             </tr>
             {#if dropSide === "after"}
@@ -645,17 +688,24 @@
     </table>
     </div>
   </div>
-  {#if pageCanWrite && onAddRow}
-    <button
-      type="button"
-      class="table-ghost-add table-add-row"
-      title="Add row (Ctrl+Enter)"
-      aria-label="Add row"
-      onclick={() => onAddRow?.()}
-      onkeydown={handleWrapKeydown}
-    >
-      <span aria-hidden="true">+</span>
-      <span>Add row</span>
-    </button>
+  {#if pageCanWrite && (onAddRow || addColumnSnippet)}
+    <div class="table-footer-actions">
+      {#if onAddRow}
+        <button
+          type="button"
+          class="table-ghost-add table-add-row"
+          title="Add row (Ctrl+Enter)"
+          aria-label="Add row"
+          onclick={() => onAddRow?.()}
+          onkeydown={handleWrapKeydown}
+        >
+          <span aria-hidden="true">+</span>
+          <span>Add row</span>
+        </button>
+      {/if}
+      {#if addColumnSnippet}
+        {@render addColumnSnippet()}
+      {/if}
+    </div>
   {/if}
 </div>

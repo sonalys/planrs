@@ -26,6 +26,7 @@ import {
   tableCellDisplayEmpty,
   tableCellKey,
 } from '@/lib/table/tableCells'
+import type { RowMenuAction } from '@/lib/table/tableEditors'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import {
   addTableRowBlock,
@@ -41,7 +42,16 @@ import {
 } from './tableCells.svelte'
 import { tableDataState } from './tableData.svelte'
 
+export interface TableRowMenuState {
+  sectionId: string
+  rowRef: TableRowKey
+  anchor: HTMLElement | null
+  point: { x: number; y: number } | null
+  enter: boolean
+}
+
 class TableRowsState {
+  tableRowMenu = $state<TableRowMenuState | null>(null)
   tableRowDrag = $state<TableRowKey | null>(null)
   tableRowDragSection = $state<string | null>(null)
   tableRowDrop = $state<{
@@ -63,6 +73,7 @@ export type TableRowReturnFocus =
 
 export interface AddTableRowOptions {
   allowBlank?: boolean
+  beforeRowId?: TableRowKey | null
   afterRowId?: TableRowKey | null
   returnFocus?: TableRowReturnFocus | null
 }
@@ -90,19 +101,6 @@ function captureTableFocus(sectionId: string): TableRowReturnFocus | null {
     return {
       kind: 'selector',
       selector: `[data-table-row-drag="${CSS.escape(dragHandle.dataset.tableRowDrag)}"]`,
-    }
-  }
-  const rowDelete = active.closest<HTMLElement>('.table-row-delete')
-  if (rowDelete) {
-    const rowRef = tryTableRowKey(
-      rowDelete.closest<HTMLElement>('tr[data-table-row-ref]')?.dataset
-        .tableRowRef,
-    )
-    if (rowRef) {
-      return {
-        kind: 'selector',
-        selector: `tr[data-table-row-ref="${CSS.escape(rowRef)}"] .table-row-delete`,
-      }
     }
   }
   if (active.closest('.table-add-row')) {
@@ -186,9 +184,16 @@ export function addTableRow(
   const config = blockTableConfig(sectionId)
   const column = config.columns[0]
   if (!column) return
-  const afterRowId = options.afterRowId ?? null
+  const explicitBeforeRowId = options.beforeRowId ?? null
+  const afterRowId = explicitBeforeRowId ? null : (options.afterRowId ?? null)
   const last = config.rows[config.rows.length - 1]
-  if (!options.allowBlank && !afterRowId && last && isTableRowEmpty(last)) {
+  if (
+    !options.allowBlank &&
+    !explicitBeforeRowId &&
+    !afterRowId &&
+    last &&
+    isTableRowEmpty(last)
+  ) {
     focusTableCell(last.id, column.id, sectionId, 1)
     startTableCellEdit(last.id, column, sectionId)
     return
@@ -197,9 +202,10 @@ export function addTableRow(
     ? config.rows.findIndex((row) => row.id === afterRowId)
     : -1
   const beforeRowId =
-    afterIndex >= 0 ? (config.rows[afterIndex + 1]?.id ?? null) : null
+    explicitBeforeRowId ??
+    (afterIndex >= 0 ? (config.rows[afterIndex + 1]?.id ?? null) : null)
   const rowId = newRowId()
-  const scrollDirection: ScrollDirection = 1
+  const scrollDirection: ScrollDirection = explicitBeforeRowId ? -1 : 1
   const fallbackColumnId =
     returnFocus?.kind === 'cell' || returnFocus?.kind === 'column'
       ? returnFocus.columnId
@@ -212,7 +218,7 @@ export function addTableRow(
       return restoreTableFocusAfterRowUndo(
         sectionId,
         returnFocus,
-        afterRowId ?? last?.id ?? null,
+        explicitBeforeRowId ?? afterRowId ?? last?.id ?? null,
         fallbackColumnId,
       )
     },
@@ -270,6 +276,104 @@ export function moveViewTableCellFocus(
   if (direction === 'up') focusAdjacentPageSection(sectionId, -1)
   else if (direction === 'down' && !focusAdjacentPageSection(sectionId, 1)) {
     focusBlockEnd(sectionId, 1)
+  }
+}
+
+export function openTableRowMenu(
+  sectionId: string,
+  rowRef: TableRowKey,
+  options: {
+    anchor?: HTMLElement | null
+    point?: { x: number; y: number } | null
+    enter?: boolean
+  } = {},
+): void {
+  if (!accessState.pageCanWrite) return
+  activateTableSection(sectionId)
+  tableRowsState.tableRowMenu = {
+    sectionId,
+    rowRef,
+    anchor: options.anchor ?? null,
+    point: options.point ?? null,
+    enter: options.enter ?? false,
+  }
+}
+
+export function toggleTableRowMenu(
+  sectionId: string,
+  rowRef: TableRowKey,
+  anchor: HTMLElement,
+  enter: boolean,
+): void {
+  if (!accessState.pageCanWrite) return
+  if (
+    tableRowsState.tableRowMenu?.sectionId === sectionId &&
+    tableRowsState.tableRowMenu?.rowRef === rowRef &&
+    tableRowsState.tableRowMenu?.anchor === anchor
+  ) {
+    closeTableRowMenu(true)
+    return
+  }
+  openTableRowMenu(sectionId, rowRef, { anchor, enter })
+}
+
+export function closeTableRowMenu(restoreFocus: boolean): void {
+  const menu = tableRowsState.tableRowMenu
+  tableRowsState.tableRowMenu = null
+  if (!restoreFocus || !menu) return
+  if (menu.anchor?.isConnected) {
+    menu.anchor.focus({ preventScroll: true })
+    revealCaretInView(menu.anchor, 0)
+    return
+  }
+  const firstColumn = blockTableConfig(menu.sectionId).columns[0]
+  if (firstColumn) {
+    focusTableCell(menu.rowRef, firstColumn.id, menu.sectionId, 0)
+  }
+}
+
+export function runTableRowMenuAction(action: RowMenuAction): void {
+  const menu = tableRowsState.tableRowMenu
+  if (!menu) return
+  const { sectionId, rowRef, anchor } = menu
+  const config = blockTableConfig(sectionId)
+  const index = config.rows.findIndex((entry) => entry.id === rowRef)
+  const row = config.rows[index]
+  tableRowsState.tableRowMenu = null
+  if (!row) return
+  const firstColumn = config.columns[0]
+  const moveRefocus = anchor
+    ? `[data-table-row-drag="${CSS.escape(rowRef)}"]`
+    : firstColumn
+      ? tableCellSelector(rowRef, firstColumn.id)
+      : undefined
+  switch (action) {
+    case 'insert-above':
+      addTableRow(sectionId, { allowBlank: true, beforeRowId: rowRef })
+      break
+    case 'insert-below':
+      addTableRow(sectionId, { allowBlank: true, afterRowId: rowRef })
+      break
+    case 'move-up':
+      void moveTableRow(rowRef, -1, moveRefocus, sectionId)
+      break
+    case 'move-down':
+      void moveTableRow(rowRef, 1, moveRefocus, sectionId)
+      break
+    case 'delete': {
+      void removeTableRow(row, sectionId).then(async () => {
+        await tick()
+        const after = blockTableConfig(sectionId)
+        const nextRow =
+          after.rows[index] ?? after.rows[Math.max(0, index - 1)] ?? null
+        const col = after.columns[0]
+        if (nextRow && col && focusTableCell(nextRow.id, col.id, sectionId, 0)) {
+          return
+        }
+        focusSectionSelector(sectionId, '.table-add-row')
+      })
+      break
+    }
   }
 }
 

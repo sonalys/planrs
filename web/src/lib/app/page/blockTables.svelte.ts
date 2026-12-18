@@ -14,6 +14,7 @@ import {
   type TableRowKey,
 } from '@/lib/models/ids'
 import {
+  isTextualColumnType,
   type PropertyType,
   tableColumnType,
 } from '@/lib/models/page/properties'
@@ -139,7 +140,10 @@ function reuseTableConfig(
   const columns = next.columns.map((column, index) => {
     const prior = previousColumns.get(column.id)
     const kept =
-      prior && prior.name === column.name && prior.type === column.type
+      prior &&
+      prior.name === column.name &&
+      prior.type === column.type &&
+      prior.wrap === column.wrap
         ? prior
         : column
     if (columnsSame && previous.columns[index] !== kept) columnsSame = false
@@ -492,7 +496,7 @@ function restoreColumnWithCells(
 
 export function addTableColumnBlock(
   sectionId: string,
-  column: { id: ColumnId; name: string; type: PropertyType },
+  column: { id: ColumnId; name: string; type: PropertyType; wrap?: boolean },
   beforeColumnId: string | null = null,
 ): PageBlocksWrite {
   const state = blockTableForSection(sectionId)
@@ -503,6 +507,9 @@ export function addTableColumnBlock(
     type: 'column',
     name: column.name,
     columnType: column.type,
+    ...(isTextualColumnType(column.type) && column.wrap === false
+      ? { wrap: false }
+      : {}),
   }
   let capturedCells: Array<{ rowId: string; value: unknown }> = []
   let undoBeforeId: string | null = beforeColumnId
@@ -559,6 +566,7 @@ export function updateTableColumnBlock(
   update: {
     name: string
     type: PropertyType
+    wrap?: boolean
     change: TableColumnTypeChange | null
   },
 ): PageBlocksWrite {
@@ -580,9 +588,14 @@ export function updateTableColumnBlock(
     const oldType = tableColumnType(
       typeof existing.columnType === 'string' ? existing.columnType : 'string',
     )
+    const oldWrap = existing.wrap !== false
+    const nextWrap = isTextualColumnType(update.type)
+      ? (update.wrap ?? oldWrap)
+      : true
     const nameChanged = oldName !== update.name
     const typeChanged = oldType !== update.type
-    if (!nameChanged && !typeChanged) return
+    const wrapChanged = oldWrap !== nextWrap
+    if (!nameChanged && !typeChanged && !wrapChanged) return
 
     const colForward: Record<string, unknown> = {}
     const colUndo: Record<string, unknown> = {}
@@ -593,6 +606,10 @@ export function updateTableColumnBlock(
     if (typeChanged) {
       colForward.columnType = update.type
       colUndo.columnType = oldType
+    }
+    if (wrapChanged) {
+      colForward.wrap = nextWrap
+      colUndo.wrap = oldWrap
     }
     forwardUpdates.push({ id: columnId, fields: colForward })
     undoUpdates.push({ id: columnId, fields: colUndo })

@@ -41,15 +41,15 @@
   <span>{args.sectionId} cell {args.context.row.index + 1}</span>
 {/snippet}
 
-{#snippet actionsSnippet(_args: {
+{#snippet rowHandleSnippet(args: {
   sectionId: string
-  context: CellContext<typeof features, TableRowConfig, unknown>
+  row: TableRowConfig
 })}
-  <span>actions</span>
+  <span>handle {args.row.id}</span>
 {/snippet}
 
-{#snippet toolsHeaderSnippet()}
-  <span>tools</span>
+{#snippet addColumnSnippet(args: { sectionId: string })}
+  <span>add-column {args.sectionId}</span>
 {/snippet}
 
 <LocalTableView
@@ -71,6 +71,6 @@
   onRowDrop={() => {}}
   {headerSnippet}
   {cellSnippet}
-  {actionsSnippet}
-  {toolsHeaderSnippet}
+  {rowHandleSnippet}
+  {addColumnSnippet}
 />

@@ -53,6 +53,10 @@
     closeTableColumnMenu,
     tableColumnsState,
   } from "@/lib/app/page/tableColumns.svelte";
+  import {
+    closeTableRowMenu,
+    tableRowsState,
+  } from "@/lib/app/page/tableRows.svelte";
   import { getViewChrome } from "@/lib/components/navigation/viewChrome.svelte";
 
   const viewChrome = getViewChrome();
@@ -227,6 +231,10 @@
       }
       if (connectionState.connectionMenuOpen) {
         connectionState.connectionMenuOpen = false;
+        return;
+      }
+      if (tableRowsState.tableRowMenu) {
+        closeTableRowMenu(true);
         return;
       }
       if (tableColumnsState.tableColumnMenu) {

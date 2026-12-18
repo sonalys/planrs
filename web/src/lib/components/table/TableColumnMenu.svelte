@@ -12,6 +12,9 @@
     canMoveLeft: boolean;
     canMoveRight: boolean;
 
+    canWrap?: boolean;
+    wrapText?: boolean;
+
     hasWidth: boolean;
 
     anyWidth: boolean;
@@ -27,6 +30,8 @@
     enter,
     canMoveLeft,
     canMoveRight,
+    canWrap = false,
+    wrapText = true,
     hasWidth,
     anyWidth,
     onclose,
@@ -51,6 +56,19 @@
   <button type="button" role="menuitem" onclick={() => onaction("edit")}>
     Edit name and type…
   </button>
+  {#if canWrap}
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={wrapText}
+      onclick={() => onaction("toggle-wrap")}
+    >
+      <span>Wrap text</span>
+      {#if wrapText}
+        <span class="menu-check" aria-hidden="true">✓</span>
+      {/if}
+    </button>
+  {/if}
   <hr aria-hidden="true" />
   <button type="button" role="menuitem" onclick={() => onaction("insert-left")}>
     Insert column left

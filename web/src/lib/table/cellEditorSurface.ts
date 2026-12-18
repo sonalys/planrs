@@ -20,7 +20,7 @@ const MARGIN = 8
 export function cellEditorMinWidth(type: string): number {
   const value = tableColumnType(type)
   if (value === 'list' || value === 'dict') return 320
-  if (value === 'reference' || value === 'color') return 260
+  if (value === 'reference' || value === 'color' || value === 'url') return 260
   return 220
 }
 

@@ -3,6 +3,7 @@
   import { tryDocumentId, tryUserId } from "@/lib/models/ids";
   import type { DocumentId, UserId } from "@/lib/models/ids";
   import {
+    linkBlockLayout,
     linkDisplay,
     linkText,
     parseLinkValue,
@@ -409,7 +410,11 @@
     {:else if reference}
       <span>{linkText(link)}</span>
     {:else if showsCard(link, interactive)}
-            <LinkPreviewCard {link} loading={linkLoading} />
+      <LinkPreviewCard
+        {link}
+        loading={linkLoading}
+        layout={linkBlockLayout(link)}
+      />
     {:else}
       <a
         class="property-display-link"

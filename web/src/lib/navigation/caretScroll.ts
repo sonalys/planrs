@@ -57,29 +57,6 @@ export function topOcclusionInset(
   return Math.max(0, headRect.bottom - containerRect.top)
 }
 
-function rightOcclusionInset(container: HTMLElement, anchor?: Element): number {
-  if (
-    !anchor ||
-    anchor.closest('.table-tools-head, .table-tools-cell') !== null
-  ) {
-    return 0
-  }
-  const stickyTools = container.querySelector<HTMLElement>(
-    '.table-tools-head, .table-tools-cell',
-  )
-  if (!stickyTools || getComputedStyle(stickyTools).position !== 'sticky') {
-    return 0
-  }
-  const toolsRect = stickyTools.getBoundingClientRect()
-  if (toolsRect.width <= 0) return 0
-  const containerRect = container.getBoundingClientRect()
-  const visibleRight = Math.min(
-    containerRect.right,
-    containerRect.left + container.clientLeft + container.clientWidth,
-  )
-  return Math.max(0, visibleRight - toolsRect.left)
-}
-
 function nonEmptyRect(rect: DOMRect): CaretViewportRect | null {
   return rect.height > 0 || rect.width > 0 ? rect : null
 }
@@ -384,10 +361,10 @@ export function revealRectInView(
         curRight !== null
       ) {
         const rawLeft = cRect.left + current.clientLeft * scaleX
-        const rightInset = rightOcclusionInset(current, anchor)
-        const rawRight =
-          Math.min(cRect.right, rawLeft + current.clientWidth * scaleX) -
-          rightInset
+        const rawRight = Math.min(
+          cRect.right,
+          rawLeft + current.clientWidth * scaleX,
+        )
         dx = computeHorizontalDelta(curLeft, curRight, rawLeft, rawRight)
       }
 

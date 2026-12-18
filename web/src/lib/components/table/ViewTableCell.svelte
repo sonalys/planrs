@@ -16,6 +16,7 @@
   interface Props {
     rowRef: TableRowKey;
     columnId: ColumnId;
+    noWrap?: boolean;
     remoteFocused?: boolean;
     remoteFocusColor?: string | null;
 
@@ -28,6 +29,7 @@
   let {
     rowRef,
     columnId,
+    noWrap = false,
     remoteFocused = false,
     remoteFocusColor = null,
     remoteSelectionColor = null,
@@ -95,6 +97,7 @@
 <div
   bind:this={cell}
   class="table-cell"
+  class:no-wrap={noWrap}
   class:remote-cell-focus={remoteFocused}
   class:remote-selection-tint={remoteSelectionColor !== null}
   data-table-cell={cellKey}

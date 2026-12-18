@@ -295,6 +295,24 @@ describe('PropertyValueDisplay links', () => {
     ).toHaveAttribute('href', 'https://example.com/')
     expect(card).toHaveTextContent('An example.')
   })
+  it('shows a stacked previewed link with data-layout="stacked"', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: {
+          href: 'https://example.com/',
+          display: 'preview',
+          layout: 'stacked',
+          preview,
+        },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    const card = screen.getByRole('article')
+    expect(card).toHaveClass('link-card')
+    expect(card).toHaveAttribute('data-layout', 'stacked')
+  })
   it('shows a preview display without a preview as a compact link', () => {
     render(PropertyValueDisplay, {
       value: {

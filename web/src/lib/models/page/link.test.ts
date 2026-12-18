@@ -7,10 +7,12 @@ import {
   linkHref,
   linkImageBlob,
   linkPreviewFromAnswer,
+  linkShownAs,
   linkText,
   loneLink,
   parseLinkPreview,
   parseLinkValue,
+  withLinkShownAs,
 } from './link'
 
 const BLOB = '0b7f3c4e-5a8d-4c1e-9f2a-1d3b5c7e9a0b'
@@ -91,6 +93,53 @@ describe('link values', () => {
     expect(
       linkDisplay({ href: 'https://example.com/', display: 'preview' }),
     ).toBe('preview')
+    expect(linkShownAs({ href: 'https://example.com/' })).toBe('link')
+    expect(
+      linkShownAs({ href: 'https://example.com/', display: 'preview' }),
+    ).toBe('side')
+    expect(
+      linkShownAs({
+        href: 'https://example.com/',
+        display: 'preview',
+        layout: 'stacked',
+      }),
+    ).toBe('stacked')
+    const base = {
+      href: 'https://example.com/',
+      preview: { title: 'Example' },
+    }
+    expect(withLinkShownAs(base, 'side')).toEqual({
+      href: 'https://example.com/',
+      display: 'preview',
+      preview: { title: 'Example' },
+    })
+    expect(withLinkShownAs(base, 'stacked')).toEqual({
+      href: 'https://example.com/',
+      display: 'preview',
+      layout: 'stacked',
+      preview: { title: 'Example' },
+    })
+    expect(
+      withLinkShownAs(
+        { ...base, display: 'preview', layout: 'stacked' },
+        'link',
+      ),
+    ).toEqual({
+      href: 'https://example.com/',
+      display: 'compact',
+      preview: { title: 'Example' },
+    })
+    expect(
+      parseLinkValue({
+        href: 'https://example.com/',
+        display: 'preview',
+        layout: 'stacked',
+      }),
+    ).toEqual({
+      href: 'https://example.com/',
+      display: 'preview',
+      layout: 'stacked',
+    })
   })
   it('reads a link block layout, side unless it says stacked', () => {
     expect(

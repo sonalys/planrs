@@ -169,8 +169,8 @@
 {#snippet dropzone(_index: number)}{/snippet}
 {#snippet tableColumnEditor()}{/snippet}
 {#snippet viewSourceEditor()}{/snippet}
-{#snippet tableActionsSnippet()}{/snippet}
-{#snippet tableToolsHeaderSnippet()}{/snippet}
+{#snippet tableRowHandleSnippet()}{/snippet}
+{#snippet tableAddColumnSnippet()}{/snippet}
 
 {#snippet tableHeaderSnippet({ config, context }: TableHeaderArg)}
   {@const column = config.columns.find((item) => item.id === context.column.id)}
@@ -298,8 +298,8 @@
     loadReferenceTarget={async () => ({ properties: [], sections: [] })}
     {tableHeaderSnippet}
     {tableCellSnippet}
-    {tableActionsSnippet}
-    {tableToolsHeaderSnippet}
+    {tableRowHandleSnippet}
+    {tableAddColumnSnippet}
     activateTableSection={noop}
     tableColumnDrag={null}
     tableColumnDrop={null}

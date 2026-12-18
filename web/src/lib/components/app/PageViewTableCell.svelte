@@ -3,6 +3,7 @@
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import ViewTableCell from '@/lib/components/table/ViewTableCell.svelte'
+  import { isTextualColumnType } from '@/lib/models/page/properties'
   import type {
     TableColumnConfig,
     TableRowConfig,
@@ -66,6 +67,7 @@
   <ViewTableCell
     rowRef={row.id}
     columnId={column.id}
+    noWrap={isTextualColumnType(column.type) && column.wrap === false}
     remoteFocused={cellFocusUsers.length > 0}
     remoteFocusColor={cellFocusUsers[0]?.color}
     remoteSelectionColor={cellReferenceColor}

@@ -193,6 +193,7 @@ export function activateTableSection(sectionId: string): void {
   tableColumnsState.tableColumnMenu = null
   tableColumnsState.tableColumnDrag = null
   tableColumnsState.tableColumnDrop = null
+  tableRowsState.tableRowMenu = null
   tableRowsState.tableRowDrag = null
   tableRowsState.tableRowDragSection = null
   tableRowsState.tableRowDrop = null

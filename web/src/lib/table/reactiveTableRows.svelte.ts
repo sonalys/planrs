@@ -14,7 +14,14 @@ function sameColumns(
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index]
     const b = right[index]
-    if (!a || !b || a.id !== b.id || a.name !== b.name || a.type !== b.type) {
+    if (
+      !a ||
+      !b ||
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.type !== b.type ||
+      a.wrap !== b.wrap
+    ) {
       return false
     }
   }

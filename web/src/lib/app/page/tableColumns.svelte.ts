@@ -2,7 +2,10 @@ import { tick } from 'svelte'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import { moveItemByOffset, reorderItems } from '@/lib/drag/reorder'
 import { type ColumnId, newColumnId } from '@/lib/models/ids'
-import { tableColumnType } from '@/lib/models/page/properties'
+import {
+  isTextualColumnType,
+  tableColumnType,
+} from '@/lib/models/page/properties'
 import type { TableColumnConfig } from '@/lib/models/types'
 import {
   revealCaretInView,
@@ -37,7 +40,7 @@ import {
 } from './pageSections.svelte'
 import { tableCellCanWrite, tableCellsState } from './tableCells.svelte'
 import { tableDataState } from './tableData.svelte'
-import { addTableRow, refocusInTable } from './tableRows.svelte'
+import { addTableRow, refocusInTable, tableRowsState } from './tableRows.svelte'
 
 class TableColumnsState {
   tableColumnEditor = $state<TableColumnEditorState | null>(null)
@@ -76,6 +79,7 @@ export function openNewTableColumn(
     anchor,
     name: '',
     type: 'string',
+    wrap: true,
     change: null,
     insertIndex,
     error: '',
@@ -94,6 +98,7 @@ function openEditTableColumn(column: TableColumnConfig): void {
     anchor: `[data-table-column="${CSS.escape(column.id)}"]`,
     name: column.name,
     type: tableColumnType(column.type),
+    wrap: column.wrap !== false,
     change: null,
     insertIndex: null,
     error: '',
@@ -119,6 +124,7 @@ export function toggleTableColumnMenu(
     return
   }
   if (tableColumnsState.tableColumnEditor) closeTableColumnEditor()
+  tableRowsState.tableRowMenu = null
   const cell = header.closest('th')
   tableColumnsState.tableColumnMenu = {
     columnId,
@@ -174,6 +180,18 @@ export function runTableColumnMenuAction(action: ColumnMenuAction): void {
     (entry) => entry.id === menu.columnId,
   )
   const column = tableDataState.tableConfig.columns[index]
+  if (action === 'toggle-wrap') {
+    const sectionId = tableDataState.tableSection?.id
+    if (column && sectionId && isTextualColumnType(column.type)) {
+      updateTableColumnBlock(sectionId, column.id, {
+        name: column.name,
+        type: column.type,
+        wrap: column.wrap === false,
+        change: null,
+      })
+    }
+    return
+  }
   closeTableColumnMenu(true)
   if (!column) return
   const header = document.querySelector(menu.anchor)
@@ -309,7 +327,7 @@ export function tableColumnEditorUnpublished(
   editor: NonNullable<typeof tableColumnsState.tableColumnEditor>,
 ): boolean {
   if (editor.mode === 'new') {
-    return editor.name !== '' || editor.type !== 'string'
+    return editor.name !== '' || editor.type !== 'string' || !editor.wrap
   }
   const column = tableDataState.tableConfig.columns.find(
     (entry) => entry.id === editor.columnId,
@@ -317,7 +335,8 @@ export function tableColumnEditorUnpublished(
   return (
     !column ||
     column.name !== editor.name.trim() ||
-    tableColumnType(column.type) !== editor.type
+    tableColumnType(column.type) !== editor.type ||
+    (isTextualColumnType(editor.type) && (column.wrap !== false) !== editor.wrap)
   )
 }
 
@@ -354,14 +373,18 @@ export async function saveTableColumn(): Promise<void> {
     }
     const choices = tableColumnTypeChangeChoices(config, nextColumn)
     const change = tableColumnTypeChangeChosen(choices, editor.change)
+    const nextWrap = isTextualColumnType(editor.type) ? editor.wrap : true
     const unchanged =
-      existing.name === name && tableColumnType(existing.type) === editor.type
+      existing.name === name &&
+      tableColumnType(existing.type) === editor.type &&
+      (existing.wrap !== false) === nextWrap
     if (unchanged) {
       ok = true
     } else {
       const write = updateTableColumnBlock(sectionId, editor.columnId, {
         name,
         type: editor.type,
+        wrap: nextWrap,
         change,
       })
       ok = write.sent && write.refused === null
@@ -378,7 +401,12 @@ export async function saveTableColumn(): Promise<void> {
     const beforeColumnId = config.columns[index]?.id ?? null
     const write = addTableColumnBlock(
       sectionId,
-      { id: savedColumnId, name, type: editor.type },
+      {
+        id: savedColumnId,
+        name,
+        type: editor.type,
+        wrap: isTextualColumnType(editor.type) ? editor.wrap : true,
+      },
       beforeColumnId,
     )
     ok = write.sent && write.refused === null

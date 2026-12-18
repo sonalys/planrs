@@ -29,12 +29,17 @@ describe('LocalTableView', () => {
     expect(screen.queryByText('table-a cell 1')).not.toBeInTheDocument()
   })
 
-  it('adds the tools column only when the page is writable', () => {
-    const rendered = render(LocalTableViewHarness, { config: config() })
-    expect(screen.queryByText('tools')).not.toBeInTheDocument()
+  it('renders row handles and add-column action only when the page is writable without a ghost column', () => {
+    const table = config()
+    const rendered = render(LocalTableViewHarness, { config: table })
+    expect(rendered.container.querySelectorAll('thead th')).toHaveLength(1)
+    expect(screen.queryByText(/handle /)).not.toBeInTheDocument()
+    expect(screen.queryByText('add-column section-one')).not.toBeInTheDocument()
 
-    rendered.rerender({ config: config(), pageCanWrite: true })
-    expect(screen.getByText('tools')).toBeInTheDocument()
+    rendered.rerender({ config: table, pageCanWrite: true })
+    expect(rendered.container.querySelectorAll('thead th')).toHaveLength(1)
+    expect(screen.getAllByText(/handle /)).toHaveLength(2)
+    expect(screen.getByText('add-column section-one')).toBeInTheDocument()
   })
   it('keeps a row element when the rows are reordered', async () => {
     const table = config()

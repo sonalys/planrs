@@ -22,6 +22,10 @@ function setup(
     rowDrag?: TableRowKey | null
     rowDrop?: { rowRef: TableRowKey; after: boolean } | null
     onAddRow?: () => void
+    onOpenRowMenu?: (
+      rowRef: TableRowKey,
+      point: { x: number; y: number },
+    ) => void
   } = {},
 ) {
   const columnId = options.columnId ?? newColumnId()
@@ -69,6 +73,7 @@ function setup(
     onRowDragOver,
     onRowDrop,
     onAddRow: options.onAddRow,
+    onOpenRowMenu: options.onOpenRowMenu,
   })
 
   return {
@@ -108,7 +113,8 @@ describe('TableBlock', () => {
     await fireEvent.drop(header)
     expect(onColumnDrop).toHaveBeenCalledWith(expect.anything(), columnId)
   })
-  it('keeps rows off the native drag path but available to touch holds', async () => {
+  it('keeps rows off the native and touch-hold drag paths while forwarding handle drags and row context menu', async () => {
+    const onOpenRowMenu = vi.fn()
     const {
       columnId,
       documentRow,
@@ -116,15 +122,18 @@ describe('TableBlock', () => {
       onColumnDragEnd,
       onRowDragStart,
       onRowDragEnd,
-    } = setup()
+    } = setup({ onOpenRowMenu })
     const header = screen.getByRole('columnheader', { name: 'Priority' })
     const row = screen.getByText('Cell 1').closest('tr')
     if (!row) throw new Error('row not found')
 
     expect(header).toHaveAttribute('data-touch-drag', 'hold')
     expect(header).toHaveAttribute('draggable', 'true')
-    expect(row).toHaveAttribute('data-touch-drag', 'hold')
+    expect(row).not.toHaveAttribute('data-touch-drag')
     expect(row).not.toHaveAttribute('draggable')
+
+    await fireEvent.contextMenu(row, { clientX: 120, clientY: 80 })
+    expect(onOpenRowMenu).toHaveBeenCalledWith(documentRow, { x: 120, y: 80 })
 
     await fireEvent.dragStart(header)
     expect(onColumnDragStart).toHaveBeenCalledWith(expect.anything(), columnId)

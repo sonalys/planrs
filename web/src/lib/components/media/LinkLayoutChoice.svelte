@@ -9,6 +9,8 @@
 
     label: string;
 
+    disabled?: boolean;
+
     onchoose: (choice: LinkShownAs) => void;
   }
 
@@ -16,6 +18,7 @@
     current,
     choices = ["link", "side", "stacked"],
     label,
+    disabled = false,
     onchoose,
   }: Props = $props();
 
@@ -36,8 +39,9 @@
       aria-label={OPTIONS[choice].label}
       aria-pressed={current === choice}
       title={OPTIONS[choice].label}
+      {disabled}
       onclick={() => {
-        if (choice !== current) onchoose(choice);
+        if (!disabled && choice !== current) onchoose(choice);
       }}
     >
       <Icon name={OPTIONS[choice].icon} size={16} />
