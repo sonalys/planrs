@@ -26,6 +26,7 @@ async function setup(
     anchor: '[data-test-anchor]',
     name: 'Status',
     type: 'string',
+    wrap: true,
     change: null,
     insertIndex: null,
     error: '',
@@ -93,6 +94,15 @@ describe('TableColumnEditorPanel', () => {
     )
     expect(onchange).toHaveBeenCalledWith({ type: 'integer' })
     expect(editor.type).toBe('string')
+
+    const wrap = screen.getByRole('checkbox', { name: 'Wrap text' })
+    expect(wrap).toBeChecked()
+    await userEvent.click(wrap)
+    expect(onchange).toHaveBeenCalledWith({ wrap: false })
+  })
+  it('hides the Wrap text checkbox for non-textual column types', async () => {
+    await setup({ type: 'integer' })
+    expect(screen.queryByRole('checkbox', { name: 'Wrap text' })).toBeNull()
   })
   it('shows a name problem on the field', async () => {
     const { name } = await setup({

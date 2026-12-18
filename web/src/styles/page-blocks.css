@@ -414,16 +414,20 @@
   --rail-gap: 8px;
 }
 
-.page.reordering .checklist,
-.page.reordering .data-table-wrap {
+.page.reordering .checklist {
   width: 100%;
   margin-right: 0;
   padding-right: 0;
 }
 
+.page.reordering .data-table-wrap {
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
 .page.reordering .check-drag,
-.page.reordering .table-row-drag,
-.page.reordering .table-row-drag-outside {
+.page.reordering .table-row-drag {
   display: none;
 }
 

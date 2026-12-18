@@ -5,6 +5,7 @@ import {
   normalizeColumn,
   normalizeRow,
 } from './blockFields'
+import { isTextualColumnType } from './properties'
 import {
   type ColumnId,
   newColumnId,
@@ -93,6 +94,9 @@ export function tableConfigToBlocks(
         type: 'column',
         name: column.name,
         columnType: column.type,
+        ...(isTextualColumnType(column.type) && column.wrap === false
+          ? { wrap: false }
+          : {}),
       },
       parent: tableId,
     })

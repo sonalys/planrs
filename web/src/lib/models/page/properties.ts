@@ -1,4 +1,11 @@
-import { linkHref, linkText, parseLinkValue, type LinkValue } from './link'
+import {
+  linkHref,
+  linkText,
+  parseLinkValue,
+  type LinkCardLayout,
+  type LinkDisplay,
+  type LinkValue,
+} from './link'
 import { PROPERTY_TYPES, type PropertyType } from '@/lib/models/types'
 
 export type { PropertyType }
@@ -122,6 +129,10 @@ export function propertyEntry(value: unknown): {
   return { type: 'string', value, itemType: 'string' }
 }
 
+export function isTextualColumnType(type: PropertyType): boolean {
+  return type === 'string' || type === 'url' || type === 'reference'
+}
+
 export function propertyInputValue(value: unknown): string {
   const entry = propertyEntry(value)
   if (entry.type === 'reference') {
@@ -155,11 +166,15 @@ export function urlPropertyLink(value: unknown): LinkValue | null {
 export function editedLink(
   current: LinkValue | null,
   next: LinkValue | null,
-  display = current?.display,
+  display: LinkDisplay | undefined = current?.display,
+  layout: LinkCardLayout | undefined = current?.layout,
 ): LinkValue | null {
   if (!next) return null
   if (current && current.href === next.href) return current
-  return display ? { href: next.href, display } : { href: next.href }
+  const result: LinkValue = { href: next.href }
+  if (display) result.display = display
+  if (display === 'preview' && layout === 'stacked') result.layout = 'stacked'
+  return result
 }
 
 export function applyPropertyPatch(

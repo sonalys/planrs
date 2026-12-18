@@ -49,6 +49,7 @@ const BLOCK_MOVE_EXCLUSION_SELECTOR = [
   '.table-cell-editor',
   '.table-column-editor',
   '.table-column-menu',
+  '.table-row-menu',
   '.table-block:not(.view-block) [data-table-cell]',
   '.table-block:not(.view-block) [data-table-row-drag]',
   '.table-block:not(.view-block) tbody [data-table-row-ref]',

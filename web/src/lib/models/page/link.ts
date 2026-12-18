@@ -80,6 +80,9 @@ export function parseLinkValue(value: unknown): LinkValue | null {
   if (value.display === 'compact' || value.display === 'preview') {
     link.display = value.display
   }
+  if (value.layout === 'stacked') {
+    link.layout = 'stacked'
+  }
   const preview = parseLinkPreview(value.preview)
   if (preview) link.preview = preview
   return link
@@ -106,6 +109,24 @@ export function linkDisplay(link: LinkValue): LinkDisplay {
   return link.display === 'preview' ? 'preview' : 'compact'
 }
 
+export function linkShownAs(link: LinkValue): LinkShownAs {
+  if (linkDisplay(link) !== 'preview') return 'link'
+  return linkBlockLayout(link)
+}
+
+export function withLinkShownAs(
+  link: LinkValue,
+  choice: LinkShownAs,
+): LinkValue {
+  const next: LinkValue = {
+    href: link.href,
+    display: choice === 'link' ? 'compact' : 'preview',
+  }
+  if (choice === 'stacked') next.layout = 'stacked'
+  if (link.preview) next.preview = link.preview
+  return next
+}
+
 export function linkText(link: LinkValue): string {
   return link.preview?.title ?? link.href
 }
@@ -119,7 +140,7 @@ export function linkHost(href: string): string {
 }
 
 export function linkImageBlob(
-  link: LinkValue | null | undefined,
+  link: { href?: string; preview?: LinkPreview } | null | undefined,
 ): DocumentId | null {
   return link?.preview?.image?.blob ?? null
 }

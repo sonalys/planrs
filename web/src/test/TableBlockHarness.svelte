@@ -25,9 +25,13 @@
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void;
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
     onAddRow?: () => void;
+    onOpenRowMenu?: (
+      rowRef: TableRowKey,
+      point: { x: number; y: number },
+    ) => void;
+    withRowHandle?: boolean;
+    hasNoWrap?: boolean;
     tableId?: string;
-
-    withTools?: boolean;
   }
 
   let {
@@ -47,21 +51,22 @@
     onRowDragOver,
     onRowDrop,
     onAddRow,
+    onOpenRowMenu,
+    withRowHandle = false,
+    hasNoWrap = false,
     tableId,
-    withTools = false,
   }: Props = $props();
 
   const features = tableFeatures({});
-  const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>([
-    ...config.columns.map(
+  const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>(
+    config.columns.map(
       (column): ColumnDef<typeof features, TableRowConfig> => ({
         id: column.id,
         header: () => column.name,
         cell: (context) => `Cell ${context.row.index + 1}`,
       }),
     ),
-    ...(withTools ? [{ id: "__tools", header: () => "", cell: () => "" }] : []),
-  ]);
+  );
   const table = createTable({
     features,
     get columns() {
@@ -73,9 +78,23 @@
   });
 </script>
 
+{#snippet rowHandleSnippet(args: { row: TableRowConfig })}
+  <button
+    type="button"
+    class="table-row-drag"
+    tabindex="-1"
+    draggable={dragEnabled}
+    data-touch-drag={dragEnabled ? "immediate" : undefined}
+    data-mouse-drag-fallback
+    data-table-row-drag={args.row.id}
+    aria-label={`Reorder row ${args.row.id}`}
+  ></button>
+{/snippet}
+
 <TableBlock
   {table}
   {tableId}
+  {hasNoWrap}
   columnNames={Object.fromEntries(
     config.columns.map((column) => [column.id, column.name]),
   )}
@@ -94,4 +113,6 @@
   {onRowDragOver}
   {onRowDrop}
   {onAddRow}
+  {onOpenRowMenu}
+  rowHandleSnippet={withRowHandle ? rowHandleSnippet : undefined}
 />

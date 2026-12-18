@@ -27,6 +27,7 @@
     dragOverTableRow,
     dropTableRow,
     endTableRowDrag,
+    openTableRowMenu,
     tableRowsState,
   } from "@/lib/app/page/tableRows.svelte";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
@@ -56,15 +57,20 @@
   <PageTableColumnHeader config={args.config} context={args.context} />
 {/snippet}
 
-{#snippet toolsHeaderSnippet(args: { sectionId: string })}
+{#snippet addColumnSnippet(args: { sectionId: string })}
   <PageTableAddColumn sectionId={args.sectionId} />
 {/snippet}
 
-{#snippet actionsSnippet(args: {
+{#snippet rowHandleSnippet(args: {
   sectionId: string;
-  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
+  row: TableRowConfig;
+  firstColumnId: ColumnId | null;
 })}
-  <PageTableRowActions sectionId={args.sectionId} context={args.context} />
+  <PageTableRowActions
+    sectionId={args.sectionId}
+    row={args.row}
+    firstColumnId={args.firstColumnId}
+  />
 {/snippet}
 
 {#snippet cellSnippet(args: {
@@ -136,10 +142,11 @@
       onRowDragOver={(event, rowRef) => dragOverTableRow(event, rowRef)}
       onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
       onAddRow={(options) => addTableRow(id, options)}
+      onOpenRowMenu={(rowRef, point) => openTableRowMenu(id, rowRef, { point })}
       {headerSnippet}
       {cellSnippet}
-      {actionsSnippet}
-      {toolsHeaderSnippet}
+      {rowHandleSnippet}
+      {addColumnSnippet}
     />
   {:else}
         <LinkedTableView
@@ -198,34 +205,18 @@
     background: color-mix(in srgb, var(--bg) 70%, var(--page));
   }
 
-  .canvas-table-embed :global(.data-table .table-tools-cell) {
-    inline-size: 52px;
-    min-inline-size: 52px;
-    white-space: nowrap;
-  }
-
-  .canvas-table-embed :global(.table-row-drag-outside) {
-    position: static;
-    display: inline-grid;
-    inline-size: 18px;
-    block-size: 22px;
-    border: 0;
-    border-radius: 4px;
-    vertical-align: middle;
-  }
-
-  .canvas-table-embed :global(.table-tools-cell .table-row-tools) {
-    display: inline-flex;
-    vertical-align: middle;
+  .canvas-table-embed :global(.table-row-drag) {
+    inset-inline-start: 1px;
+    inline-size: 10px;
   }
 
   @media (hover: none), (pointer: coarse) {
-    .canvas-table-embed :global(.table-row-drag-outside) {
+    .canvas-table-embed :global(.table-row-drag) {
       display: none;
     }
   }
 
-  .canvas-table-embed :global(.table-add-row) {
-    inline-size: 100%;
+  .canvas-table-embed :global(.table-footer-actions) {
+    margin-top: 0;
   }
 </style>

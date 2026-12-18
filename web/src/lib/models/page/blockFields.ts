@@ -16,7 +16,10 @@ import { parseLinkValue } from './link'
 import { parseMathConfig } from './math'
 import { parsePollConfig } from './poll'
 import { parseRecurringConfig } from './recurring'
-import { tableColumnType } from './properties'
+import {
+  isTextualColumnType,
+  tableColumnType,
+} from './properties'
 import type {
   CoreBlock,
   ImageBlockConfig,
@@ -226,13 +229,18 @@ export function isRowBlock(block: CoreBlock): boolean {
 }
 
 export function normalizeColumn(block: CoreBlock): TableColumnConfig {
-  return {
+  const type = tableColumnType(
+    typeof block.columnType === 'string' ? block.columnType : 'string',
+  )
+  const column: TableColumnConfig = {
     id: block.id as ColumnId,
     name: typeof block.name === 'string' ? block.name : '',
-    type: tableColumnType(
-      typeof block.columnType === 'string' ? block.columnType : 'string',
-    ),
+    type,
   }
+  if (isTextualColumnType(type) && block.wrap === false) {
+    column.wrap = false
+  }
+  return column
 }
 
 export function normalizeRow(block: CoreBlock): TableRowConfig {

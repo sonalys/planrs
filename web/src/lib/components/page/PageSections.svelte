@@ -335,16 +335,25 @@
     loadReferenceTarget: ChecklistProps["loadReferenceTarget"];
     tableHeaderSnippet: ComponentProps<typeof LocalTableView>["headerSnippet"];
     tableCellSnippet: ComponentProps<typeof LocalTableView>["cellSnippet"];
-    tableActionsSnippet: ComponentProps<
+    tableRowHandleSnippet?: ComponentProps<
       typeof LocalTableView
-    >["actionsSnippet"];
-    tableToolsHeaderSnippet: ComponentProps<
+    >["rowHandleSnippet"];
+    tableAddColumnSnippet?: ComponentProps<
       typeof LocalTableView
-    >["toolsHeaderSnippet"];
+    >["addColumnSnippet"];
     activateTableSection: (sectionId: string) => void;
     addTableRow?: (
       sectionId: string,
-      options?: { allowBlank?: boolean; afterRowId?: TableRowKey | null },
+      options?: {
+        allowBlank?: boolean;
+        beforeRowId?: TableRowKey | null;
+        afterRowId?: TableRowKey | null;
+      },
+    ) => void;
+    openTableRowMenu?: (
+      sectionId: string,
+      rowRef: TableRowKey,
+      point: { x: number; y: number },
     ) => void;
     tableColumnDrag: TableProps["columnDrag"];
     tableColumnDrop: TableProps["columnDrop"];
@@ -587,10 +596,11 @@
     loadReferenceTarget,
     tableHeaderSnippet,
     tableCellSnippet,
-    tableActionsSnippet,
-    tableToolsHeaderSnippet,
+    tableRowHandleSnippet,
+    tableAddColumnSnippet,
     activateTableSection,
     addTableRow,
+    openTableRowMenu,
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
@@ -1175,10 +1185,11 @@
     {tableConfigFor}
     {tableHeaderSnippet}
     {tableCellSnippet}
-    {tableActionsSnippet}
-    {tableToolsHeaderSnippet}
+    {tableRowHandleSnippet}
+    {tableAddColumnSnippet}
     {activateTableSection}
     {addTableRow}
+    {openTableRowMenu}
     {tableColumnDrag}
     {tableColumnDrop}
     {tableRowDrag}

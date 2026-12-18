@@ -2,7 +2,7 @@ export const LONG_PRESS_MS = 500
 const LONG_PRESS_SLOP = 10
 
 export interface LongPressOptions<T> {
-  accept: (target: Element) => T | null
+  accept: (target: Element, event: PointerEvent) => T | null
 
   onLongPress: (held: T) => void
 }
@@ -60,7 +60,7 @@ export function watchLongPress<T>(
     cancel()
     if (event.pointerType === 'mouse' || !event.isPrimary) return
     if (!(event.target instanceof Element)) return
-    const target = options.accept(event.target)
+    const target = options.accept(event.target, event)
     if (target === null) return
     press = {
       id: event.pointerId,

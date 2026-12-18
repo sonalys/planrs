@@ -19,7 +19,7 @@
     watchBlobQueue,
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { ColumnId, DocumentId } from '@/lib/models/ids'
   import { showError } from '@/lib/app/core/notices.svelte'
   import type {
     PageSectionEntry,
@@ -187,6 +187,7 @@
     dragOverTableRow,
     dropTableRow,
     endTableRowDrag,
+    openTableRowMenu,
     tableRowsState,
   } from '@/lib/app/page/tableRows.svelte'
   import {
@@ -206,15 +207,20 @@
   <PageTableColumnHeader config={args.config} context={args.context} />
 {/snippet}
 
-{#snippet tableToolsHeaderSnippet(args: { sectionId: string })}
+{#snippet tableAddColumnSnippet(args: { sectionId: string })}
   <PageTableAddColumn sectionId={args.sectionId} />
 {/snippet}
 
-{#snippet tableActionsSnippet(args: {
+{#snippet tableRowHandleSnippet(args: {
   sectionId: string
-  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
+  row: TableRowConfig
+  firstColumnId: ColumnId | null
 })}
-  <PageTableRowActions sectionId={args.sectionId} context={args.context} />
+  <PageTableRowActions
+    sectionId={args.sectionId}
+    row={args.row}
+    firstColumnId={args.firstColumnId}
+  />
 {/snippet}
 
 {#snippet tableCellSnippet(args: {
@@ -369,10 +375,12 @@
   {loadReferenceTarget}
   {tableHeaderSnippet}
   {tableCellSnippet}
-  {tableActionsSnippet}
-  {tableToolsHeaderSnippet}
+  {tableRowHandleSnippet}
+  {tableAddColumnSnippet}
   {activateTableSection}
   {addTableRow}
+  openTableRowMenu={(sectionId, rowRef, point) =>
+    openTableRowMenu(sectionId, rowRef, { point })}
   tableColumnDrag={tableColumnsState.tableColumnDrag}
   tableColumnDrop={tableColumnsState.tableColumnDrop}
   tableRowDrag={tableRowsState.tableRowDrag}

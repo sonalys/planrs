@@ -72,6 +72,7 @@ export interface LinkValue {
   href: string
 
   display?: LinkDisplay
+  layout?: 'stacked'
   preview?: LinkPreview
 }
 
@@ -307,6 +308,7 @@ export interface TableColumnConfig {
   id: ColumnId
   name: string
   type: PropertyType
+  wrap?: boolean
 }
 
 export interface TableRowConfig {

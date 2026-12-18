@@ -2,6 +2,7 @@
   import { FlexRender } from "@tanstack/svelte-table";
   import type { Table_Core } from "@tanstack/table-core";
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { isTextualColumnType } from "@/lib/models/page/properties";
   import { flushSync, untrack } from "svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
@@ -32,11 +33,16 @@
 
   let { table, config, status, error, tableId }: Props = $props();
   const resize = new ColumnResize(untrack(() => tableId));
+  let hasNoWrap = $derived(
+    (config?.columns ?? []).some(
+      (column) => isTextualColumnType(column.type) && column.wrap === false,
+    ),
+  );
   let layout = $derived(
     columnLayout(
       resize.widths,
       (config?.columns ?? []).map((column) => column.id),
-      false,
+      hasNoWrap,
     ),
   );
   let tableEl = $state<HTMLTableElement | null>(null);
@@ -155,6 +161,7 @@
 {:else if config}
   <div
     class="table-block-frame"
+    data-fixed-width={layout.width === null ? undefined : ""}
     style:--table-frame-width={layout.width === null
       ? undefined
       : `${layout.width + 2}px`}

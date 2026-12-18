@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { accessState } from '@/lib/app/core/access.svelte'
@@ -13,6 +13,7 @@ import { pageSectionsState } from '@/lib/app/page/pageSections.svelte'
 import { tableCellsState } from '@/lib/app/page/tableCells.svelte'
 import { tableColumnsState } from '@/lib/app/page/tableColumns.svelte'
 import { tableDataState } from '@/lib/app/page/tableData.svelte'
+import { tableRowsState } from '@/lib/app/page/tableRows.svelte'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   type ColumnId,
@@ -87,6 +88,7 @@ describe('table arrow navigation scrolling', () => {
     tableCellsState.tableCellEdit = null
     tableColumnsState.tableColumnEditor = null
     tableColumnsState.tableColumnMenu = null
+    tableRowsState.tableRowMenu = null
     localStorage.clear()
   })
 
@@ -126,7 +128,9 @@ describe('table arrow navigation scrolling', () => {
       const wrapRect = wrap.getBoundingClientRect()
       const headerRect = active.getBoundingClientRect()
       expect(headerRect.left).toBeGreaterThanOrEqual(wrapRect.left)
-      expect(headerRect.right).toBeLessThanOrEqual(wrapRect.right - 18)
+      expect(headerRect.right).toBeLessThanOrEqual(
+        step === columns.length - 1 ? wrapRect.right : wrapRect.right - 18,
+      )
     }
     expect(wrap.scrollLeft).toBeGreaterThan(0)
 
@@ -161,11 +165,12 @@ describe('table arrow navigation scrolling', () => {
     const cells = [
       ...container.querySelectorAll<HTMLElement>('tbody tr:first-child .table-cell'),
     ]
-    const lastCell = cells[columns.length - 1]
-    const prevCell = cells[columns.length - 2]
-    if (!lastCell || !prevCell) throw new Error('cells missing')
+    const targetCell = cells[columns.length - 2]
+    const prevCell = cells[columns.length - 3]
+    if (!targetCell || !prevCell) throw new Error('cells missing')
 
-    const textNode = lastCell.querySelector('span')?.firstChild ?? lastCell.firstChild
+    const textNode =
+      targetCell.querySelector('span')?.firstChild ?? targetCell.firstChild
     if (!textNode) throw new Error('text node missing')
     const selection = window.getSelection()
     selection?.collapse(textNode, 0)
@@ -173,9 +178,9 @@ describe('table arrow navigation scrolling', () => {
     wrap.scrollLeft = 0
     prevCell.focus({ preventScroll: true })
     await userEvent.keyboard('{ArrowRight}')
-    expect(document.activeElement).toBe(lastCell)
+    expect(document.activeElement).toBe(targetCell)
     const wrapRect = wrap.getBoundingClientRect()
-    const cellRect = lastCell.getBoundingClientRect()
+    const cellRect = targetCell.getBoundingClientRect()
     expect(cellRect.right).toBeLessThanOrEqual(wrapRect.right - 18)
     expect(cellRect.left).toBeGreaterThanOrEqual(wrapRect.left)
   })
@@ -452,5 +457,336 @@ describe('table arrow navigation scrolling', () => {
 
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(row2Cell)
+  })
+
+  it('opens the row menu on right-click, touch hold, and left drag pin click to delete or insert rows without a ghost column', async () => {
+    await page.viewport(900, 700)
+    const { columns, rows } = openWideTable(2, 2)
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 520,
+      mainHeight: 360,
+    })
+
+    expect(container.querySelectorAll('thead th')).toHaveLength(2)
+    expect(container.querySelector('.table-tools-head')).toBeNull()
+    expect(container.querySelector('.table-tools-cell')).toBeNull()
+    expect(
+      container.querySelector(`[data-table-add-column="${SECTION}"]`),
+    ).not.toBeNull()
+
+    const row1Cell = container.querySelector<HTMLElement>(
+      `[data-table-row-ref="${rows[0]}"][data-table-column-id="${columns[0]}"]`,
+    )
+    if (!row1Cell) throw new Error('row 1 cell missing')
+    const row1Rect = row1Cell.getBoundingClientRect()
+    row1Cell.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: row1Rect.left + 12,
+        clientY: row1Rect.top + 12,
+      }),
+    )
+
+    const deleteItem = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '#table-row-menu [role="menuitem"].danger',
+      )
+      if (!el) throw new Error('row context menu missing')
+      return el
+    })
+    expect(deleteItem.textContent?.trim()).toBe('Delete row')
+    await userEvent.click(deleteItem)
+    await waitFor(() =>
+      expect(
+        container.querySelectorAll('tbody tr[data-table-row-ref]'),
+      ).toHaveLength(1),
+    )
+
+    const remainingCell = container.querySelector<HTMLElement>(
+      `[data-table-row-ref="${rows[1]}"][data-table-column-id="${columns[0]}"]`,
+    )
+    if (!remainingCell) throw new Error('remaining cell missing')
+    const remainingRect = remainingCell.getBoundingClientRect()
+    remainingCell.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 9,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: remainingRect.left + 12,
+        clientY: remainingRect.top + 12,
+      }),
+    )
+    remainingCell.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: remainingRect.left + 12,
+        clientY: remainingRect.top + 12,
+      }),
+    )
+    remainingCell.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 9,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: remainingRect.left + 12,
+        clientY: remainingRect.top + 12,
+      }),
+    )
+    const insertBelow = await waitFor(() => {
+      const items = [
+        ...document.querySelectorAll<HTMLElement>(
+          '#table-row-menu [role="menuitem"]',
+        ),
+      ]
+      const item = items.find(
+        (entry) => entry.textContent?.trim() === 'Insert row below',
+      )
+      if (!item) throw new Error('touch-hold row menu missing')
+      return item
+    })
+    await userEvent.click(insertBelow)
+    await waitFor(() =>
+      expect(
+        container.querySelectorAll('tbody tr[data-table-row-ref]'),
+      ).toHaveLength(2),
+    )
+    const insertedRowFirstCell = container.querySelector<HTMLElement>(
+      'tbody tr[data-table-row-ref]:nth-child(2) .table-cell',
+    )
+    await waitFor(() => expect(document.activeElement).toBe(insertedRowFirstCell))
+
+    const wrap = container.querySelector<HTMLElement>('.data-table-wrap')
+    if (wrap) {
+      wrap.style.paddingLeft = '18px'
+      wrap.style.marginLeft = '-18px'
+      wrap.style.width = 'calc(100% + 18px)'
+    }
+    const pin = container.querySelector<HTMLElement>(
+      `[data-table-row-drag="${rows[1]}"]`,
+    )
+    if (!pin) throw new Error('row drag pin missing')
+    pin.style.display = 'grid'
+    pin.style.opacity = '1'
+    await userEvent.click(pin)
+    await waitFor(() =>
+      expect(document.querySelector('#table-row-menu')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(document.querySelector('#table-row-menu')).toBeNull(),
+    )
+  })
+
+  it('opens the cell editor when clicking a link preview cell outside the link and lets you pick any of the 3 link layouts', async () => {
+    await page.viewport(900, 700)
+    crdt?.free()
+    crdt = new WasmCrdtDocument()
+    crdt.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    crdt.insertPageBlock(0, JSON.stringify({ id: SECTION, type: 'table' }))
+    const colId = newColumnId()
+    const rowId = newRowId()
+    crdt.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: colId,
+            type: 'column',
+            name: 'Website',
+            columnType: 'url',
+          },
+          parent: SECTION,
+        },
+        {
+          block: {
+            id: rowId,
+            type: 'row',
+            [colId]: {
+              type: 'url',
+              value: {
+                href: 'https://example.com/',
+                display: 'preview',
+                preview: {
+                  title: 'Example',
+                  description: 'A long description line below the title.',
+                  site: 'example.com',
+                },
+              },
+            },
+          },
+          parent: SECTION,
+        },
+      ]),
+    )
+    routingState.selectedId = PAGE_ID
+    pageDocumentState.crdt = crdt
+    pageDocumentState.socket = {
+      sendUpdate: () => {},
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+    pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+    tableDataState.activeTableSectionId = SECTION
+
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 520,
+      mainHeight: 400,
+    })
+
+    const cell = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-table-row-ref="${rowId}"][data-table-column-id="${colId}"]`,
+      )
+      if (!el) throw new Error('link cell missing')
+      return el
+    })
+    const card = cell.querySelector<HTMLElement>('article.link-card')
+    const desc = cell.querySelector<HTMLElement>('.link-card-description')
+    const anchor = cell.querySelector<HTMLAnchorElement>('a.card-link')
+    if (!card || !desc || !anchor) throw new Error('link card parts missing')
+    expect(card.dataset.layout).toBe('side')
+
+    const followed = vi.fn((event: MouseEvent) => event.preventDefault())
+    anchor.addEventListener('click', followed)
+
+    const descRect = desc.getBoundingClientRect()
+    const hitOnDesc = document.elementFromPoint(
+      descRect.left + 8,
+      descRect.top + descRect.height / 2,
+    )
+    expect(hitOnDesc?.closest('a')).toBeNull()
+
+    await userEvent.click(desc)
+    expect(followed).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(cell)
+
+    await userEvent.click(desc)
+    expect(followed).not.toHaveBeenCalled()
+    const editor = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.table-cell-editor')
+      if (!el) throw new Error('link cell editor did not open')
+      return el
+    })
+
+    const stackedBtn = editor.querySelector<HTMLButtonElement>(
+      'button[aria-label="Image on top"]',
+    )
+    const linkBtn = editor.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show as link"]',
+    )
+    const sideBtn = editor.querySelector<HTMLButtonElement>(
+      'button[aria-label="Image beside text"]',
+    )
+    if (!stackedBtn || !linkBtn || !sideBtn) {
+      throw new Error('3-way link layout buttons missing')
+    }
+    expect(sideBtn.getAttribute('aria-pressed')).toBe('true')
+
+    await userEvent.click(stackedBtn)
+    await waitFor(() => {
+      expect(
+        cell.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+      ).toBe('stacked')
+    })
+
+    await userEvent.click(linkBtn)
+    await waitFor(() => {
+      expect(cell.querySelector('article.link-card')).toBeNull()
+      expect(cell.querySelector('a.property-display-link')).not.toBeNull()
+    })
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(container.querySelector('.table-cell-editor')).toBeNull(),
+    )
+    const compactAnchor = cell.querySelector<HTMLAnchorElement>(
+      'a.property-display-link',
+    )
+    if (!compactAnchor) throw new Error('compact link anchor missing')
+    const compactFollowed = vi.fn((event: MouseEvent) => event.preventDefault())
+    compactAnchor.addEventListener('click', compactFollowed)
+    const cellRect = cell.getBoundingClientRect()
+    const compactRect = compactAnchor.getBoundingClientRect()
+    expect(cellRect.right - compactRect.right).toBeGreaterThan(20)
+    await userEvent.click(cell, {
+      position: {
+        x: Math.round(cellRect.width - 8),
+        y: Math.round(cellRect.height / 2),
+      },
+    })
+    expect(compactFollowed).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(container.querySelector('.table-cell-editor')).not.toBeNull(),
+    )
+  })
+
+  it('toggles single-line ellipsis (no wrap) on a textual column from its header menu', async () => {
+    await page.viewport(900, 700)
+    const { columns, rows } = openWideTable(2, 1)
+    crdt?.setBlockFields(
+      rows[0] as string,
+      JSON.stringify({
+        [columns[0] as string]:
+          'A very long textual paragraph that definitely wraps across multiple lines inside a normal column cell',
+      }),
+    )
+    refreshSnapshot()
+    pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 420,
+      mainHeight: 360,
+    })
+
+    const cell = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-table-row-ref="${rows[0]}"][data-table-column-id="${columns[0]}"]`,
+      )
+      if (!el) throw new Error('text cell missing')
+      return el
+    })
+    const wrappedHeight = cell.getBoundingClientRect().height
+    expect(wrappedHeight).toBeGreaterThan(50)
+
+    const headerBtn = container.querySelector<HTMLElement>(
+      `[data-table-column="${columns[0]}"]`,
+    )
+    if (!headerBtn) throw new Error('header button missing')
+    await userEvent.click(headerBtn)
+
+    const wrapItem = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '#table-column-menu [role="menuitemcheckbox"]',
+      )
+      if (!el) throw new Error('wrap text toggle missing')
+      return el
+    })
+    expect(wrapItem.getAttribute('aria-checked')).toBe('true')
+    await userEvent.click(wrapItem)
+
+    await waitFor(() => {
+      expect(cell.classList.contains('no-wrap')).toBe(true)
+      expect(wrapItem.getAttribute('aria-checked')).toBe('false')
+    })
+    const display = cell.querySelector<HTMLElement>('.property-display')
+    if (!display) throw new Error('property display missing')
+    const displayStyle = getComputedStyle(display)
+    expect(displayStyle.whiteSpace).toBe('nowrap')
+    expect(displayStyle.textOverflow).toBe('ellipsis')
+    expect(displayStyle.overflowX).toBe('hidden')
+    expect(cell.getBoundingClientRect().height).toBeLessThan(wrappedHeight - 15)
+
+    await userEvent.click(wrapItem)
+    await waitFor(() => {
+      expect(cell.classList.contains('no-wrap')).toBe(false)
+      expect(cell.getBoundingClientRect().height).toBeGreaterThan(50)
+    })
   })
 })

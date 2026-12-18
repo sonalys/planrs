@@ -406,11 +406,11 @@ describe('TableBlock layout', () => {
     expect(getComputedStyle(wrap).overflowX).toBe('auto')
     host.remove()
   })
-  it('spans the page column and hangs the row grip in the margin past it', async () => {
+  it('spans the page column and hangs the vertical drag pin in the left margin without a ghost column', async () => {
     const margin = 40
     const host = document.createElement('div')
     host.style.width = `${600 + margin}px`
-    host.style.paddingRight = `${margin}px`
+    host.style.paddingLeft = `${margin}px`
     document.body.append(host)
     const noop = () => {}
     render(
@@ -419,7 +419,7 @@ describe('TableBlock layout', () => {
         config: wideConfig(2),
         pageCanWrite: true,
         dragEnabled: true,
-        withTools: true,
+        withRowHandle: true,
         columnDrag: null,
         columnDrop: null,
         rowDrag: null,
@@ -442,24 +442,24 @@ describe('TableBlock layout', () => {
       if (!element) throw new Error('table missing')
       return element
     })
-    const tools = host.querySelector<HTMLElement>('td.table-tools-cell')
-    if (!tools) throw new Error('row tools missing')
-    const grip = document.createElement('button')
-    grip.className = 'table-row-drag table-row-drag-outside'
-    tools.append(grip)
+    expect(host.querySelectorAll('thead th')).toHaveLength(2)
+    expect(host.querySelector('.table-tools-head')).toBeNull()
+    expect(host.querySelector('.table-tools-cell')).toBeNull()
+    const grip = host.querySelector<HTMLElement>('.table-row-drag')
+    if (!grip) throw new Error('row drag pin missing')
 
     const column = host.getBoundingClientRect()
-    const columnRight = column.right - margin
+    const columnLeft = column.left + margin
     const box = table.getBoundingClientRect()
-    expect(box.left).toBeCloseTo(column.left, 0)
-    expect(box.right).toBeCloseTo(columnRight, 0)
+    expect(box.left).toBeCloseTo(columnLeft, 0)
+    expect(box.right).toBeCloseTo(column.right, 0)
     const handle = grip.getBoundingClientRect()
     if (matchMedia('(hover: none), (pointer: coarse)').matches) {
       expect(handle.width).toBe(0)
     } else {
       expect(handle.width).toBeGreaterThan(0)
-      expect(handle.left).toBeGreaterThanOrEqual(box.right - 1)
-      expect(handle.right).toBeLessThanOrEqual(column.right + 1)
+      expect(handle.right).toBeLessThanOrEqual(box.left + 1)
+      expect(handle.left).toBeGreaterThanOrEqual(column.left - 1)
     }
 
     const addRow = host.querySelector<HTMLElement>('.table-add-row')
@@ -481,7 +481,7 @@ describe('TableBlock layout', () => {
         config: wideConfig(7),
         pageCanWrite: true,
         dragEnabled: false,
-        withTools: true,
+        withRowHandle: true,
         columnDrag: null,
         columnDrop: null,
         rowDrag: null,
@@ -523,7 +523,7 @@ describe('TableBlock layout', () => {
 
     host.remove()
   })
-  it('freezes the ghost tools column on horizontal scroll including rows past row 30', async () => {
+  it('renders no ghost column on horizontal scroll and tucks the left drag pin inside the scrollable edge', async () => {
     await page.viewport(800, 600)
     const host = document.createElement('div')
     host.style.width = '480px'
@@ -541,8 +541,8 @@ describe('TableBlock layout', () => {
       {
         config,
         pageCanWrite: true,
-        dragEnabled: false,
-        withTools: true,
+        dragEnabled: true,
+        withRowHandle: true,
         columnDrag: null,
         columnDrop: null,
         rowDrag: null,
@@ -560,61 +560,22 @@ describe('TableBlock layout', () => {
       { baseElement: host },
     )
 
-    const shell = host.querySelector<HTMLElement>('.data-table-shell')
     const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
-    const toolsHead = host.querySelector<HTMLElement>('th.table-tools-head')
-    const toolsCells = [
-      ...host.querySelectorAll<HTMLElement>('td.table-tools-cell'),
-    ]
-    const firstToolsCell = toolsCells[0]
-    const row35ToolsCell = toolsCells[34]
-    if (!shell || !wrap || !toolsHead || !firstToolsCell || !row35ToolsCell) {
-      throw new Error('sticky tools elements missing')
-    }
+    const grip = host.querySelector<HTMLElement>('.table-row-drag')
+    if (!wrap || !grip) throw new Error('table elements missing')
 
     await waitFor(() => {
       expect(wrap.classList.contains('is-scrollable')).toBe(true)
-      expect(shell.classList.contains('has-sticky-tools')).toBe(true)
     })
-    expect(getComputedStyle(toolsHead).position).toBe('sticky')
-    expect(getComputedStyle(firstToolsCell).position).toBe('sticky')
-    expect(getComputedStyle(row35ToolsCell).position).toBe('sticky')
-
+    expect(host.querySelectorAll('thead th')).toHaveLength(7)
+    expect(host.querySelector('.table-tools-head')).toBeNull()
+    expect(host.querySelector('.table-tools-cell')).toBeNull()
+    grip.style.display = 'grid'
+    grip.style.opacity = '1'
     const wrapRect = wrap.getBoundingClientRect()
-    expect(toolsHead.getBoundingClientRect().right).toBeCloseTo(
-      wrapRect.right,
-      0,
-    )
-    expect(firstToolsCell.getBoundingClientRect().right).toBeCloseTo(
-      wrapRect.right,
-      0,
-    )
-
-    wrap.scrollLeft = 180
-    wrap.dispatchEvent(new Event('scroll'))
-    await waitFor(() => expect(wrap.scrollLeft).toBeGreaterThanOrEqual(170))
-    expect(toolsHead.getBoundingClientRect().right).toBeCloseTo(
-      wrapRect.right,
-      0,
-    )
-    expect(firstToolsCell.getBoundingClientRect().right).toBeCloseTo(
-      wrapRect.right,
-      0,
-    )
-    const headBox = toolsHead.getBoundingClientRect()
-    const headHit = document.elementFromPoint(
-      headBox.left + headBox.width / 2,
-      headBox.top + headBox.height / 2,
-    )
-    expect(headHit && toolsHead.contains(headHit)).toBe(true)
-
-    row35ToolsCell.scrollIntoView({ block: 'center' })
-    await waitFor(() =>
-      expect(row35ToolsCell.getBoundingClientRect().right).toBeCloseTo(
-        wrapRect.right,
-        0,
-      ),
-    )
+    const gripRect = grip.getBoundingClientRect()
+    expect(gripRect.width).toBeGreaterThan(0)
+    expect(gripRect.left).toBeGreaterThanOrEqual(wrapRect.left)
 
     host.remove()
   })
@@ -675,7 +636,7 @@ describe('TableBlock layout', () => {
     const host = document.createElement('div')
     host.style.boxSizing = 'border-box'
     host.style.width = '360px'
-    host.style.paddingRight = '40px'
+    host.style.paddingLeft = '40px'
     document.body.append(host)
     const noop = () => {}
     const rows = Array.from({ length: 40 }, () => ({
@@ -696,7 +657,7 @@ describe('TableBlock layout', () => {
         config,
         pageCanWrite: true,
         dragEnabled: true,
-        withTools: true,
+        withRowHandle: true,
         columnDrag: null,
         columnDrop: null,
         rowDrag: null,
@@ -730,7 +691,7 @@ describe('TableBlock layout', () => {
     expect(getComputedStyle(row31).containIntrinsicBlockSize).toBe('auto 34px')
     expect(getComputedStyle(row35).contentVisibility).toBe('auto')
     const attachCell = (row: HTMLTableRowElement) => {
-      const td = row.querySelector<HTMLElement>('td:not(.table-tools-cell)')
+      const td = row.querySelector<HTMLElement>('td:nth-child(2)')
       if (!td) throw new Error('missing table cell td')
       const cell = document.createElement('div')
       cell.className = 'table-cell'
@@ -756,15 +717,13 @@ describe('TableBlock layout', () => {
     expect(getComputedStyle(row35).contentVisibility).toBe('auto')
     const wrapEl = host.querySelector<HTMLElement>('.data-table-wrap')
     if (!wrapEl) throw new Error('missing table wrap')
-    wrapEl.style.width = 'calc(100% + 27px)'
-    wrapEl.style.paddingRight = '27px'
-    const tools35 = row35.querySelector<HTMLElement>('td.table-tools-cell')
-    if (!tools35) throw new Error('missing row 35 tools cell')
-    const grip35 = document.createElement('button')
-    grip35.className = 'table-row-drag table-row-drag-outside'
+    wrapEl.style.width = 'calc(100% + 18px)'
+    wrapEl.style.marginLeft = '-18px'
+    wrapEl.style.paddingLeft = '18px'
+    const grip35 = row35.querySelector<HTMLElement>('.table-row-drag')
+    if (!grip35) throw new Error('missing row 35 drag pin')
     grip35.style.display = 'grid'
     grip35.style.opacity = '1'
-    tools35.append(grip35)
     row35.scrollIntoView({ block: 'center' })
     const gripRect = grip35.getBoundingClientRect()
     expect(gripRect.width).toBeGreaterThan(0)
@@ -792,7 +751,7 @@ describe('TableBlock layout', () => {
 
     host.remove()
   })
-  it('centers the table and Add row together on wide and full pages when narrower than the page column, and restores full-width scrolling when widened', async () => {
+  it('centers the table, Add row, and block carets together on wide and full pages when narrower than the page column, and restores full-width scrolling when widened', async () => {
     await page.viewport(1480, 900)
     localStorage.clear()
     const outer = document.createElement('div')
@@ -808,7 +767,11 @@ describe('TableBlock layout', () => {
     section.className = 'block table-block page-block'
     const content = document.createElement('div')
     content.className = 'page-block-content'
-    section.append(content)
+    const startCaret = document.createElement('span')
+    startCaret.className = 'block-start-caret'
+    const endCaret = document.createElement('span')
+    endCaret.className = 'block-end-caret'
+    section.append(content, startCaret, endCaret)
     article.append(section)
     shellEl.append(article)
     outer.append(shellEl)
@@ -823,7 +786,7 @@ describe('TableBlock layout', () => {
           tableId: 'table-wide-align',
           pageCanWrite: true,
           dragEnabled: true,
-          withTools: true,
+          withRowHandle: true,
           columnDrag: null,
           columnDrop: null,
           rowDrag: null,
@@ -846,11 +809,10 @@ describe('TableBlock layout', () => {
       await waitFor(() => expect(localStorage.length).toBe(1))
 
       const frame = content.querySelector<HTMLElement>('.table-block-frame')
-      const tableShell = content.querySelector<HTMLElement>('.data-table-shell')
       const wrap = content.querySelector<HTMLElement>('.data-table-wrap')
       const table = content.querySelector<HTMLElement>('.data-table')
       const addRow = content.querySelector<HTMLElement>('.table-add-row')
-      if (!frame || !tableShell || !wrap || !table || !addRow) {
+      if (!frame || !wrap || !table || !addRow) {
         throw new Error('table elements missing')
       }
 
@@ -861,19 +823,26 @@ describe('TableBlock layout', () => {
       for (const pageWidth of ['wide', 'full'] as const) {
         article.dataset.width = pageWidth
         await waitFor(() => {
-          const contentRect = content.getBoundingClientRect()
+          const articleRect = article.getBoundingClientRect()
+          const articleInnerWidth = articleRect.width - 96
+          const sectionRect = section.getBoundingClientRect()
           const frameRect = frame.getBoundingClientRect()
           const tableRect = table.getBoundingClientRect()
           const addRowRect = addRow.getBoundingClientRect()
-          expect(contentRect.width).toBeGreaterThan(expectedWidth + 300)
+          const startCaretRect = startCaret.getBoundingClientRect()
+          const endCaretRect = endCaret.getBoundingClientRect()
+          expect(articleInnerWidth).toBeGreaterThan(expectedWidth + 300)
+          expect(sectionRect.width).toBeCloseTo(expectedWidth, 0)
           expect(frameRect.width).toBeCloseTo(expectedWidth, 0)
           expect(tableRect.width).toBeCloseTo(expectedWidth, 0)
           expect(addRowRect.width).toBeCloseTo(expectedWidth, 0)
           expect(addRowRect.left).toBeCloseTo(tableRect.left, 0)
           expect(addRowRect.right).toBeCloseTo(tableRect.right, 0)
-          const contentCenter = contentRect.left + contentRect.width / 2
+          expect(startCaretRect.right).toBeCloseTo(tableRect.left - 3, 0)
+          expect(endCaretRect.left).toBeCloseTo(tableRect.right + 3, 0)
+          const articleCenter = articleRect.left + articleRect.width / 2
           const frameCenter = frameRect.left + frameRect.width / 2
-          expect(Math.abs(frameCenter - contentCenter)).toBeLessThanOrEqual(1)
+          expect(Math.abs(frameCenter - articleCenter)).toBeLessThanOrEqual(1)
         })
         expect(wrap.classList.contains('is-scrollable')).toBe(false)
         expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth)
@@ -883,19 +852,17 @@ describe('TableBlock layout', () => {
       dragEdge(resizer(content, 'Column 2'), 600)
       await waitFor(() => {
         expect(wrap.classList.contains('is-scrollable')).toBe(true)
-        expect(tableShell.classList.contains('has-sticky-tools')).toBe(true)
       })
-      const wideContentRect = content.getBoundingClientRect()
+      const wideArticleRect = article.getBoundingClientRect()
+      const wideInnerLeft = wideArticleRect.left + 48
+      const wideInnerRight = wideArticleRect.right - 48
       expect(frame.getBoundingClientRect().width).toBeCloseTo(
-        wideContentRect.width,
+        wideInnerRight - wideInnerLeft,
         0,
       )
-      expect(addRow.getBoundingClientRect().left).toBeCloseTo(
-        wideContentRect.left,
-        0,
-      )
+      expect(addRow.getBoundingClientRect().left).toBeCloseTo(wideInnerLeft, 0)
       expect(addRow.getBoundingClientRect().right).toBeCloseTo(
-        wideContentRect.right,
+        wideInnerRight,
         0,
       )
 
@@ -904,20 +871,22 @@ describe('TableBlock layout', () => {
         expect(wrap.classList.contains('is-scrollable')).toBe(false)
         const tableRect = table.getBoundingClientRect()
         const addRowRect = addRow.getBoundingClientRect()
+        const startCaretRect = startCaret.getBoundingClientRect()
         expect(addRowRect.width).toBeCloseTo(tableRect.width, 0)
         expect(addRowRect.left).toBeCloseTo(tableRect.left, 0)
         expect(addRowRect.right).toBeCloseTo(tableRect.right, 0)
-        const contentRect = content.getBoundingClientRect()
-        const contentCenter = contentRect.left + contentRect.width / 2
+        expect(startCaretRect.right).toBeCloseTo(tableRect.left - 3, 0)
+        const articleRect = article.getBoundingClientRect()
+        const articleCenter = articleRect.left + articleRect.width / 2
         const tableCenter = tableRect.left + tableRect.width / 2
-        expect(Math.abs(tableCenter - contentCenter)).toBeLessThanOrEqual(1)
+        expect(Math.abs(tableCenter - articleCenter)).toBeLessThanOrEqual(1)
       })
     } finally {
       outer.remove()
       localStorage.clear()
     }
   })
-  it('centers a linked ViewTableBlock on a wide page when its columns are narrower than the page column', async () => {
+  it('centers a linked ViewTableBlock and its block carets on a wide page when its columns are narrower than the page column', async () => {
     await page.viewport(1480, 900)
     localStorage.clear()
     const config = wideConfig(2)
@@ -941,7 +910,9 @@ describe('TableBlock layout', () => {
     section.className = 'block page-block view-block table-block'
     const content = document.createElement('div')
     content.className = 'page-block-content'
-    section.append(content)
+    const startCaret = document.createElement('span')
+    startCaret.className = 'block-start-caret'
+    section.append(content, startCaret)
     article.append(section)
     shellEl.append(article)
     outer.append(shellEl)
@@ -963,15 +934,18 @@ describe('TableBlock layout', () => {
         const frame = content.querySelector<HTMLElement>('.table-block-frame')
         const table = content.querySelector<HTMLElement>('.data-table')
         if (!frame || !table) throw new Error('view table elements missing')
-        const contentRect = content.getBoundingClientRect()
+        const articleRect = article.getBoundingClientRect()
+        const sectionRect = section.getBoundingClientRect()
         const frameRect = frame.getBoundingClientRect()
         const tableRect = table.getBoundingClientRect()
+        const startCaretRect = startCaret.getBoundingClientRect()
         expect(frameRect.width).toBeCloseTo(442, 0)
         expect(tableRect.width).toBeCloseTo(442, 0)
         expect(tableRect.left).toBeCloseTo(frameRect.left, 0)
-        const contentCenter = contentRect.left + contentRect.width / 2
-        const tableCenter = tableRect.left + tableRect.width / 2
-        expect(Math.abs(tableCenter - contentCenter)).toBeLessThanOrEqual(1)
+        expect(startCaretRect.right).toBeCloseTo(sectionRect.left - 3, 0)
+        const articleCenter = articleRect.left + articleRect.width / 2
+        const sectionCenter = sectionRect.left + sectionRect.width / 2
+        expect(Math.abs(sectionCenter - articleCenter)).toBeLessThanOrEqual(1)
       })
     } finally {
       outer.remove()

@@ -292,6 +292,13 @@ describe('parsePropertyValue validation', () => {
     expect(
       editedLink(null, { href: 'https://other.test/' }, 'preview'),
     ).toEqual({ href: 'https://other.test/', display: 'preview' })
+    expect(
+      editedLink(null, { href: 'https://other.test/' }, 'preview', 'stacked'),
+    ).toEqual({
+      href: 'https://other.test/',
+      display: 'preview',
+      layout: 'stacked',
+    })
     expect(editedLink(stored, null)).toBeNull()
   })
   it('rejects an integer that cannot be stored exactly', () => {

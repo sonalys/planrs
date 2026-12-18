@@ -9,6 +9,7 @@
   } from "@tanstack/svelte-table";
   import { untrack, type Snippet } from "svelte";
   import type { ColumnId, TableRowKey } from "@/lib/models/ids";
+  import { isTextualColumnType } from "@/lib/models/page/properties";
   import type {
     TableColumnConfig,
     TableRowConfig,
@@ -38,8 +39,13 @@
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
     onAddRow?: (options?: {
       allowBlank?: boolean
+      beforeRowId?: TableRowKey | null
       afterRowId?: TableRowKey | null
     }) => void;
+    onOpenRowMenu?: (
+      rowRef: TableRowKey,
+      point: { x: number; y: number },
+    ) => void;
     headerSnippet: Snippet<
       [
         {
@@ -59,15 +65,16 @@
         },
       ]
     >;
-    actionsSnippet: Snippet<
+    rowHandleSnippet?: Snippet<
       [
         {
           sectionId: string;
-          context: CellContext<typeof features, TableRowConfig, unknown>;
+          row: TableRowConfig;
+          firstColumnId: ColumnId | null;
         },
       ]
     >;
-    toolsHeaderSnippet: Snippet<[{ sectionId: string }]>;
+    addColumnSnippet?: Snippet<[{ sectionId: string }]>;
   }
 
   let {
@@ -88,10 +95,11 @@
     onRowDragOver,
     onRowDrop,
     onAddRow,
+    onOpenRowMenu,
     headerSnippet,
     cellSnippet,
-    actionsSnippet,
-    toolsHeaderSnippet,
+    rowHandleSnippet,
+    addColumnSnippet,
   }: Props = $props();
 
   const model = new ReactiveTableModel(untrack(() => config), true);
@@ -118,13 +126,18 @@
     lastColumnNames = next;
     return next;
   });
+  const firstColumnId = $derived<ColumnId | null>(
+    model.columns[0]?.id ?? null,
+  );
+  const hasNoWrap = $derived(
+    model.columns.some(
+      (column) => isTextualColumnType(column.type) && column.wrap === false,
+    ),
+  );
   const columns = $derived.by(() => {
     const ids = columnKey === "" ? [] : columnKey.split("\0");
-    const writable = pageCanWrite;
     const header = headerSnippet;
     const cell = cellSnippet;
-    const toolsHeader = toolsHeaderSnippet;
-    const actions = actionsSnippet;
     const stableConfig = model.config;
     const result: Array<ColumnDef<typeof features, TableRowConfig>> = ids.map(
       (id) => ({
@@ -150,24 +163,6 @@
           }),
       }),
     );
-    if (writable) {
-      result.push({
-        id: "__tools",
-        header: () =>
-          renderSnippet(toolsHeader, {
-            get sectionId() {
-              return sectionId;
-            },
-          }),
-        cell: (context) =>
-          renderSnippet(actions, {
-            get sectionId() {
-              return sectionId;
-            },
-            context,
-          }),
-      });
-    }
     return result;
   });
 
@@ -183,10 +178,27 @@
   });
 </script>
 
+{#snippet boundRowHandle(args: { row: TableRowConfig })}
+  {#if rowHandleSnippet}
+    {@render rowHandleSnippet({
+      sectionId,
+      row: args.row,
+      firstColumnId,
+    })}
+  {/if}
+{/snippet}
+
+{#snippet boundAddColumn()}
+  {#if addColumnSnippet}
+    {@render addColumnSnippet({ sectionId })}
+  {/if}
+{/snippet}
+
 <TableBlock
   {table}
   tableId={sectionId}
   {columnNames}
+  {hasNoWrap}
   {pageCanWrite}
   {dragEnabled}
   {columnDrag}
@@ -202,4 +214,7 @@
   {onRowDragOver}
   {onRowDrop}
   {onAddRow}
+  {onOpenRowMenu}
+  rowHandleSnippet={rowHandleSnippet ? boundRowHandle : undefined}
+  addColumnSnippet={addColumnSnippet ? boundAddColumn : undefined}
 />

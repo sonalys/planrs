@@ -186,9 +186,8 @@ describe('Page block rails', () => {
     const tbody = document.createElement('tbody')
     const row = document.createElement('tr')
     const cell = document.createElement('td')
-    cell.className = 'table-tools-cell'
     const handle = document.createElement('button')
-    handle.className = 'table-row-drag table-row-drag-outside'
+    handle.className = 'table-row-drag'
     cell.append(handle)
     row.append(cell)
     tbody.append(row)
@@ -198,7 +197,7 @@ describe('Page block rails', () => {
     document.body.append(host)
 
     expect(getComputedStyle(handle).display).toBe('none')
-    expect(getComputedStyle(wrap).paddingRight).toBe('0px')
+    expect(getComputedStyle(wrap).paddingLeft).toBe('0px')
     expect(rect(row).right).toBeGreaterThanOrEqual(rect(wrap).right - 1)
 
     host.remove()

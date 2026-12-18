@@ -2,6 +2,7 @@
   import type { CellContext, HeaderContext } from "@tanstack/svelte-table";
   import PageTableAddColumn from "@/lib/components/app/PageTableAddColumn.svelte";
   import PageTableCell from "@/lib/components/app/PageTableCell.svelte";
+  import PageTableColumnEditor from "@/lib/components/app/PageTableColumnEditor.svelte";
   import PageTableColumnHeader from "@/lib/components/app/PageTableColumnHeader.svelte";
   import PageTableRowActions from "@/lib/components/app/PageTableRowActions.svelte";
   import LocalTableView from "@/lib/components/table/LocalTableView.svelte";
@@ -12,8 +13,12 @@
     tableCellsState,
     tableFeatureSet,
   } from "@/lib/app/page/tableCells.svelte";
-  import { addTableRow } from "@/lib/app/page/tableRows.svelte";
+  import {
+    addTableRow,
+    openTableRowMenu,
+  } from "@/lib/app/page/tableRows.svelte";
   import { installArrowTrail } from "@/lib/navigation/arrowTrail";
+  import type { ColumnId } from "@/lib/models/ids";
   import type {
     TableColumnConfig,
     TableRowConfig,
@@ -54,15 +59,20 @@
   <PageTableColumnHeader config={args.config} context={args.context} />
 {/snippet}
 
-{#snippet toolsHeaderSnippet(args: { sectionId: string })}
+{#snippet addColumnSnippet(args: { sectionId: string })}
   <PageTableAddColumn sectionId={args.sectionId} />
 {/snippet}
 
-{#snippet actionsSnippet(args: {
+{#snippet rowHandleSnippet(args: {
   sectionId: string;
-  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
+  row: TableRowConfig;
+  firstColumnId: ColumnId | null;
 })}
-  <PageTableRowActions sectionId={args.sectionId} context={args.context} />
+  <PageTableRowActions
+    sectionId={args.sectionId}
+    row={args.row}
+    firstColumnId={args.firstColumnId}
+  />
 {/snippet}
 
 {#snippet cellSnippet(args: {
@@ -121,13 +131,16 @@
               onRowDragOver={() => {}}
               onRowDrop={() => {}}
               onAddRow={(options) => addTableRow(sectionId, options)}
+              onOpenRowMenu={(rowRef, point) =>
+                openTableRowMenu(sectionId, rowRef, { point })}
               {headerSnippet}
               {cellSnippet}
-              {actionsSnippet}
-              {toolsHeaderSnippet}
+              {rowHandleSnippet}
+              {addColumnSnippet}
             />
           </div>
         </section>
+        <PageTableColumnEditor />
       </article>
     </div>
   </main>

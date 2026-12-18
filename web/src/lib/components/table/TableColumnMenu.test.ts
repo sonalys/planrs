@@ -48,6 +48,17 @@ const names = () =>
 const action = (name: string | RegExp) => screen.getByRole('menuitem', { name })
 
 describe('TableColumnMenu', () => {
+  it('offers the Wrap text menuitemcheckbox only for textual columns', async () => {
+    const { onaction, user } = setup({ canWrap: true, wrapText: true })
+    const toggle = screen.getByRole('menuitemcheckbox', { name: /Wrap text/ })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    await user.click(toggle)
+    expect(onaction).toHaveBeenCalledWith('toggle-wrap')
+  })
+  it('hides Wrap text when canWrap is false', () => {
+    setup({ canWrap: false })
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  })
   it('lists the column actions under the column name', () => {
     setup()
 

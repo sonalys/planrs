@@ -25,6 +25,7 @@ const { routingState } = await import('@/lib/app/core/routing.svelte')
 const {
   handleTableColumnHeaderKeydown,
   removeTableColumn,
+  runTableColumnMenuAction,
   saveTableColumn,
   tableColumnsState,
   tableColumnTypeChangeChoicesFor,
@@ -99,6 +100,7 @@ function editColumn(
     anchor: '[data-test-anchor]',
     name: column.name,
     type,
+    wrap: column.wrap !== false,
     change,
     insertIndex: null,
     error: '',
@@ -221,6 +223,7 @@ describe('saving a column type change synchronously', () => {
       anchor: '[data-table-add-column]',
       name: 'Title',
       type: 'string',
+      wrap: true,
       change: null,
       insertIndex: null,
       error: '',
@@ -233,6 +236,31 @@ describe('saving a column type change synchronously', () => {
       'Name',
       'Title',
     ])
+  })
+  it('toggles text wrapping from the column menu with undo/redo while keeping the menu open', async () => {
+    const col: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Notes',
+      type: 'string',
+    }
+    openTablePage([col], [{ id: newRowId(), cells: {} }])
+    tableColumnsState.tableColumnMenu = {
+      columnId: col.id,
+      anchor: `[data-table-column="${col.id}"]`,
+      enter: false,
+      hasWidth: false,
+      anyWidth: false,
+    }
+
+    runTableColumnMenuAction('toggle-wrap')
+    expect(tableColumnsState.tableColumnMenu).not.toBeNull()
+    expect(blockTableConfig(SECTION).columns[0]?.wrap).toBe(false)
+
+    await stepPageHistory('undo')
+    expect(blockTableConfig(SECTION).columns[0]?.wrap).toBeUndefined()
+
+    await stepPageHistory('redo')
+    expect(blockTableConfig(SECTION).columns[0]?.wrap).toBe(false)
   })
 })
 

@@ -4,7 +4,6 @@ export const COLUMN_MIN_WIDTH = 80
 export const COLUMN_MAX_WIDTH = 960
 
 const COLUMN_AUTO_MIN_WIDTH = 120
-const TOOLS_COLUMN_WIDTH = 44
 
 export const COLUMN_WIDTH_STEP = 16
 
@@ -58,19 +57,27 @@ export function saveColumnWidths(
 export function columnLayout(
   widths: ColumnWidths,
   columnIds: readonly string[],
-  hasTools: boolean,
+  forceFixed = false,
 ): ColumnLayout {
   const sized = columnIds.filter((columnId) => widths[columnId] !== undefined)
-  if (sized.length === 0) return { fixed: false, width: null, minWidth: null }
-  const tools = hasTools ? TOOLS_COLUMN_WIDTH : 0
+  if (sized.length === 0) {
+    if (forceFixed && columnIds.length > 0) {
+      return {
+        fixed: true,
+        width: null,
+        minWidth: columnIds.length * COLUMN_AUTO_MIN_WIDTH,
+      }
+    }
+    return { fixed: false, width: null, minWidth: null }
+  }
   const sum = sized.reduce((total, id) => total + (widths[id] ?? 0), 0)
   if (sized.length === columnIds.length) {
-    return { fixed: true, width: sum + tools, minWidth: null }
+    return { fixed: true, width: sum, minWidth: null }
   }
   const unsized = columnIds.length - sized.length
   return {
     fixed: true,
     width: null,
-    minWidth: sum + unsized * COLUMN_AUTO_MIN_WIDTH + tools,
+    minWidth: sum + unsized * COLUMN_AUTO_MIN_WIDTH,
   }
 }
