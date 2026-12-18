@@ -385,4 +385,46 @@ describe('yrsEditorBinding', () => {
     expect(reloaded.state.doc.child(0).child(0).type.name).toBe(REF_NODE)
     expect(reloaded.state.doc.child(0).textContent).toBe(' tail!')
   })
+
+  it('syncs and undoes/redoes Shift-Enter from a heading into non-heading text', () => {
+    const docA = new WasmCrdtDocument()
+    const docB = new WasmCrdtDocument()
+    docs.push(docA, docB)
+
+    const unsubA = onCrdtLocalUpdate(docA, (update) => {
+      applyRemoteCrdtUpdate(docB, update)
+    })
+    const unsubB = onCrdtLocalUpdate(docB, (update) => {
+      applyRemoteCrdtUpdate(docA, update)
+    })
+
+    const { editor: a, bridge: bridgeA } = mount(docA)
+    const { editor: b } = mount(docB)
+
+    a.commands.setContent('<h1>Heading</h1>')
+    bridgeA.stopCapturing()
+    a.commands.setTextSelection(1 + 'Heading'.length)
+    a.commands.keyboardShortcut('Shift-Enter')
+    expect(a.getHTML()).toBe('<h1>Heading</h1><p></p>')
+    expect(b.getHTML()).toBe('<h1>Heading</h1><p></p>')
+
+    a.view.dispatch(a.state.tr.insertText('Body', a.state.selection.from))
+    bridgeA.stopCapturing()
+    expect(a.getHTML()).toBe('<h1>Heading</h1><p>Body</p>')
+    expect(b.getHTML()).toBe('<h1>Heading</h1><p>Body</p>')
+
+    expect(a.commands.undo()).toBe(true)
+    expect(a.getHTML()).toBe('<h1>Heading</h1><p></p>')
+    expect(a.commands.undo()).toBe(true)
+    expect(a.getHTML()).toBe('<h1>Heading</h1>')
+    expect(b.getHTML()).toBe('<h1>Heading</h1>')
+
+    expect(a.commands.redo()).toBe(true)
+    expect(a.commands.redo()).toBe(true)
+    expect(a.getHTML()).toBe('<h1>Heading</h1><p>Body</p>')
+    expect(b.getHTML()).toBe('<h1>Heading</h1><p>Body</p>')
+
+    unsubA()
+    unsubB()
+  })
 })

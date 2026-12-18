@@ -404,4 +404,93 @@ describe('markdown block input rules', () => {
       '<ul><li><p>Parent</p><ul><li><p>Child</p></li></ul></li></ul><p></p>',
     )
   })
+
+  it('keeps headings single-line on the first line of a block and turns Shift-Enter in a heading into non-heading text', () => {
+    const editor = createEditor(
+      '<section data-section-id="s1" data-section-kind="text"><p></p></section>',
+      { flow: true, heading: true },
+    )
+    editor.commands.setTextSelection(2)
+    typeText(editor, '# Title')
+    expect(editor.state.doc.firstChild?.childCount).toBe(1)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('Title')
+    expect(editor.commands.setHardBreak()).toBe(false)
+
+    editor.commands.keyboardShortcut('Shift-Enter')
+    expect(editor.state.doc.firstChild?.childCount).toBe(2)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('Title')
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+    expect(editor.state.doc.firstChild?.child(1).textContent).toBe('')
+
+    typeText(editor, '# Not a heading')
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+    expect(editor.state.doc.firstChild?.child(1).textContent).toBe(
+      '# Not a heading',
+    )
+    expect(editor.commands.toggleHeading({ level: 2 })).toBe(false)
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+
+    editor.commands.setTextSelection(4)
+    editor.commands.keyboardShortcut('Shift-Enter')
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('Ti')
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+    expect(editor.state.doc.firstChild?.child(1).textContent).toBe('tle')
+
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('Title')
+    expect(editor.state.doc.firstChild?.childCount).toBe(2)
+
+    editor.commands.setContent(
+      '<section data-section-id="h1" data-section-kind="heading"><h2>Locked</h2></section>',
+    )
+    editor.commands.setTextSelection(8)
+    editor.commands.keyboardShortcut('Shift-Enter')
+    expect(editor.state.doc.firstChild?.childCount).toBe(1)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).childCount).toBe(1)
+  })
+
+  it('splits at the first hard break when converting multi-line text to a heading and when backspacing into a heading', () => {
+    const editor = createEditor(
+      '<section data-section-id="s1" data-section-kind="text"><p>Line one<br>Line two</p></section>',
+      { flow: true, heading: true },
+    )
+    const lineTwoPos = 2 + 'Line one'.length + 1
+    editor.commands.setTextSelection(lineTwoPos)
+    expect(editor.commands.toggleHeading({ level: 1 })).toBe(false)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('p')
+
+    editor.commands.setTextSelection(2)
+    typeText(editor, '## ')
+    expect(editor.state.doc.firstChild?.childCount).toBe(2)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).attrs.level).toBe(2)
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('Line one')
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+    expect(editor.state.doc.firstChild?.child(1).textContent).toBe('Line two')
+
+    editor.commands.setContent(
+      '<section data-section-id="s1" data-section-kind="text"><p>Alpha<br>Beta<br>Gamma</p></section>',
+    )
+    editor.commands.setTextSelection(4)
+    expect(editor.commands.toggleHeading({ level: 1 })).toBe(true)
+    expect(editor.state.doc.firstChild?.childCount).toBe(2)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('Alpha')
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+    expect(editor.state.doc.firstChild?.child(1).textContent).toBe('BetaGamma')
+
+    const secondParaStart =
+      1 + (editor.state.doc.firstChild?.child(0).nodeSize ?? 0) + 1
+    editor.commands.setTextSelection(secondParaStart)
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.state.doc.firstChild?.childCount).toBe(2)
+    expect(editor.state.doc.firstChild?.child(0).type.name).toBe('h')
+    expect(editor.state.doc.firstChild?.child(0).textContent).toBe('AlphaBeta')
+    expect(editor.state.doc.firstChild?.child(1).type.name).toBe('p')
+    expect(editor.state.doc.firstChild?.child(1).textContent).toBe('Gamma')
+  })
 })

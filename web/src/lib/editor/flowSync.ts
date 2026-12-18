@@ -45,6 +45,7 @@ import {
   BREAK_NODE,
   BULLET_LIST_NODE,
   CODE_BLOCK_NODE,
+  HEADING_NODE,
   MENTION_NODE,
   ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
@@ -2271,6 +2272,11 @@ export function createFlowSyncController(
     }
 
     if (!canRemoveSection) return false
+    const leftBlockIsHeading = $leftEnd.parent.type.name === HEADING_NODE
+    const inlineBreak =
+      leftBlockIsHeading && !rightIsHeading
+        ? firstBreakOffset(mergeTarget.sourceBlock)
+        : null
     const fragment = inlineFragmentForTarget(
       view,
       mergeTarget.sourceBlock,
@@ -2278,9 +2284,25 @@ export function createFlowSyncController(
       $leftEnd.parent,
       false,
       0,
-      mergeTarget.sourceBlock.content.size,
+      inlineBreak ? inlineBreak.before : mergeTarget.sourceBlock.content.size,
     )
+    const splitRestNode =
+      inlineBreak && view.state.schema.nodes[PARAGRAPH_NODE]
+        ? view.state.schema.nodes[PARAGRAPH_NODE].create(
+            null,
+            inlineFragmentForTarget(
+              view,
+              mergeTarget.sourceBlock,
+              mergeTarget.sourceStartPos,
+              $leftEnd.parent,
+              false,
+              inlineBreak.after,
+              mergeTarget.sourceBlock.content.size,
+            ),
+          )
+        : null
     const tailChildren = [
+      ...(splitRestNode ? [splitRestNode] : []),
       ...mergeTarget.replacementForFirst,
       ...mergeTarget.remainingSectionChildren,
     ]
@@ -2460,6 +2482,7 @@ export function createFlowSyncController(
     ) {
       return false
     }
+    const inHeading = selection.$from.parent.type.name === HEADING_NODE
     if (host.isFlowMode()) {
       const section = sectionAt(view.state.doc, selection.from)
       const range = section ? sectionRange(view.state.doc, section.id) : null
@@ -2468,7 +2491,7 @@ export function createFlowSyncController(
       if (
         section &&
         section.kind !== 'widget' &&
-        (section.kind === 'heading' || atSectionEnd)
+        (section.kind === 'heading' || inHeading || atSectionEnd)
       ) {
         event.preventDefault()
         onEnterAtEnd(section.id)
@@ -2477,7 +2500,7 @@ export function createFlowSyncController(
       return false
     }
     const atEndOfDocument = selection.from === view.state.doc.content.size - 1
-    if (atEndOfDocument) {
+    if (atEndOfDocument || inHeading) {
       event.preventDefault()
       onEnterAtEnd()
       return true

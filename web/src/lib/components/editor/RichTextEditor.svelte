@@ -78,6 +78,7 @@
     createPickerTriggersController,
     type PickerState,
   } from "@/lib/editor/pickerTriggers";
+  import { canBeHeadingAt } from "@/lib/editor/pmCommands";
   import { PmEditor as Editor } from "@/lib/editor/pmEditor";
   import { createPlaceholderPlugin } from "@/lib/editor/pmPlaceholder";
   import { getMarkRange, type JSONContent } from "@/lib/editor/pmTypes";
@@ -659,6 +660,11 @@
   function isHeading(level: number): boolean {
     revision;
     return editor?.isActive(HEADING_NODE, { level }) ?? false;
+  }
+
+  function canToggleHeading(): boolean {
+    revision;
+    return Boolean(editor && canBeHeadingAt(editor.state.selection.$from, true));
   }
 
   function currentColor(): string {
@@ -2583,6 +2589,7 @@
             type="button"
             class:active={isHeading(1)}
             aria-pressed={isHeading(1)}
+            disabled={!canToggleHeading()}
             title="Heading 1"
             aria-label="Heading 1"
             onclick={() =>
@@ -2596,6 +2603,7 @@
             type="button"
             class:active={isHeading(2)}
             aria-pressed={isHeading(2)}
+            disabled={!canToggleHeading()}
             title="Heading 2"
             aria-label="Heading 2"
             onclick={() =>
@@ -2609,6 +2617,7 @@
             type="button"
             class:active={isHeading(3)}
             aria-pressed={isHeading(3)}
+            disabled={!canToggleHeading()}
             title="Heading 3"
             aria-label="Heading 3"
             onclick={() =>

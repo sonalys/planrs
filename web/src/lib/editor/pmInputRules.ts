@@ -1,10 +1,9 @@
 import {
   InputRule,
   inputRules,
-  textblockTypeInputRule,
   wrappingInputRule,
 } from '@tiptap/pm/inputrules'
-import type { MarkType, ResolvedPos, Schema } from '@tiptap/pm/model'
+import type { MarkType, Schema } from '@tiptap/pm/model'
 import {
   type EditorState,
   Plugin,
@@ -15,6 +14,11 @@ import {
 import { canJoin, findWrapping } from '@tiptap/pm/transform'
 import type { EditorView } from '@tiptap/pm/view'
 import { OFFERED_HEADING_LEVELS, withoutForbidden } from './formatConstraints'
+import {
+  canBeHeadingAt,
+  convertBlockToHeading,
+  inHeadingSection,
+} from './pmCommands'
 import { codeLanguage, isAllowedLinkUri } from './pmSchema'
 import type { JSONContent } from './pmTypes'
 import {
@@ -23,7 +27,6 @@ import {
   CODE_BLOCK_NODE,
   CODE_LANG_ATTR,
   CODE_MARK,
-  HEADING_LEVEL_ATTR,
   HEADING_NODE,
   ITALIC_MARK,
   LINK_MARK,
@@ -32,7 +35,6 @@ import {
   PARAGRAPH_NODE,
   QUOTE_NODE,
   RULE_NODE,
-  SECTION_NODE,
   STRIKE_MARK,
 } from './storedNames'
 
@@ -236,16 +238,6 @@ function parseOrderedListPaste(text: string): JSONContent | null {
   )
 }
 
-export function inHeadingSection($pos: ResolvedPos): boolean {
-  for (let depth = $pos.depth; depth > 0; depth -= 1) {
-    const node = $pos.node(depth)
-    if (node.type.name === SECTION_NODE && node.attrs.kind === 'heading') {
-      return true
-    }
-  }
-  return false
-}
-
 export function matchCodeBlockFence(
   state: EditorState,
 ): { lang: string | null } | null {
@@ -341,11 +333,21 @@ export function createFormatInputRulesPlugin(schema: Schema): Plugin {
   if (headingType) {
     const maxHeadingLevel = Math.max(...OFFERED_HEADING_LEVELS)
     rules.push(
-      textblockTypeInputRule(new RegExp(`^(#{1,${maxHeadingLevel}})\\s$`), {
-        nodeType: headingType,
-        getAttrs: (match) => ({ [HEADING_LEVEL_ATTR]: match[1]?.length ?? 1 }),
-        inCodeMark: false,
-      }),
+      new InputRule(
+        new RegExp(`^(#{1,${maxHeadingLevel}})\\s$`),
+        (state, match, start, end) => {
+          const $start = state.doc.resolve(start)
+          if (!canBeHeadingAt($start)) return null
+          const level = match[1]?.length ?? 1
+          const tr = state.tr.delete(start, end)
+          const blockPos = tr.doc.resolve(start).before()
+          if (!convertBlockToHeading(tr, blockPos, level, 0, 0)) {
+            return null
+          }
+          return tr
+        },
+        { inCodeMark: false },
+      ),
     )
   }
   const bulletType = schema.nodes[BULLET_LIST_NODE]
