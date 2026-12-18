@@ -36,7 +36,7 @@
     acquireLabelUndo,
     type CollaborationConfig,
     createCollaborationCaretPlugins,
-    createHardBreakFillPlugin,
+    createTrailingBreakCaretPlugin,
     createOpaqueInlineMarksPlugin,
     flowContentSchema,
     seedCollaborationFragment,
@@ -1104,7 +1104,7 @@
         listKeymap: writable,
         hasSectionHostContext: Boolean(sectionContext),
       }),
-      createHardBreakFillPlugin(),
+      createTrailingBreakCaretPlugin(),
       ...(writable ? [createOpaqueInlineMarksPlugin()] : []),
       ...(writable && flowMode ? [imageDropPreviewPlugin(emptyTextSection)] : []),
       ...(writable

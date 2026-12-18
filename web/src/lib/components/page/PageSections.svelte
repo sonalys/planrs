@@ -1313,7 +1313,6 @@
             sectionContext={flowSectionContext}
             onFlowSectionsChange={handleFlowChange}
             onFlowBlur={handleFlowBlur}
-            onDiscardEmptySection={(id) => saveSection(id, "")}
             onBackspaceEmptySection={caretNav.handleBackspaceEmptySection}
             onDeleteEmptySection={removeEmptyTextSection}
             onRemoveCoveredSections={removeCoveredSections}

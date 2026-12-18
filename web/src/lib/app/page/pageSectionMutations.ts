@@ -12,7 +12,6 @@ import {
   saveCanvasSection,
 } from '@/lib/app/canvas/canvasSections.svelte'
 import {
-  accessState,
   requireLocalWrite,
   requirePageWrite,
 } from '@/lib/app/core/access.svelte'
@@ -198,23 +197,6 @@ export async function addSectionBefore(
   if (!saved) return
   await tick()
   void focusTextSection(id)
-}
-
-export function discardEmptyLastSection(id: string): boolean {
-  if (!activePageCrdt()) return false
-  if (!accessState.pageCanWrite) return false
-  const section = findPageSection(id)
-  if (!section) return false
-  if (section.type !== 'text' && section.type !== 'heading') return false
-  if (pageSectionsState.pageSections.length <= 1) return false
-  if (
-    pageSectionsState.pageSections[pageSectionsState.pageSections.length - 1]
-      ?.id !== id
-  )
-    return false
-  void removeSection(section)
-  pageSectionsState.flowRevision += 1
-  return true
 }
 
 export function removeEmptyTextSection(id: string): void {

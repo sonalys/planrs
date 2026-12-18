@@ -1046,4 +1046,81 @@ describe('first-focus heading caret placement', () => {
       expect(selection.$from.parentOffset).toBeGreaterThan(0)
     }
   })
+
+  it('moves the caret to the next line on Shift+Enter at the end of a text block and keeps typed text on that line', async () => {
+    const textId = '0190a000-0000-7000-8000-000000000811'
+    const { container } = renderFlow(false, undefined, undefined, undefined, [
+      { id: textId, type: 'text', value: '<p></p>' },
+    ])
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const para = editor.querySelector<HTMLElement>(
+      `[data-section-id="${textId}"] p`,
+    )
+    if (!para) throw new Error('paragraph missing')
+    await userEvent.click(para)
+    await userEvent.keyboard('something')
+    await waitFor(() => expect(para.textContent).toBe('something'))
+    const view = editor.editor.view
+    const singleLineHeight = para.getBoundingClientRect().height
+    const beforeCoords = view.coordsAtPos(view.state.selection.head)
+
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
+    await waitFor(() => {
+      expect(para.querySelectorAll('br').length).toBe(2)
+      expect(para.querySelector('.hard-break-fill')).toBeNull()
+    })
+    const twoLineHeight = para.getBoundingClientRect().height
+    expect(twoLineHeight).toBeGreaterThan(singleLineHeight + 10)
+    const afterBreakCoords = view.coordsAtPos(view.state.selection.head)
+    expect(afterBreakCoords.top).toBeGreaterThan(beforeCoords.top + 10)
+
+    const selection = window.getSelection()
+    if (!selection) throw new Error('selection missing')
+    const anchorNode = selection.anchorNode
+    const anchorOffset = selection.anchorOffset
+    expect(anchorNode).toBe(para)
+    expect(anchorOffset).toBe(2)
+
+    selection.modify('extend', 'backward', 'lineboundary')
+    expect(selection.toString()).toBe('')
+    if (anchorNode) {
+      const range = document.createRange()
+      range.setStart(anchorNode, anchorOffset)
+      range.collapse(true)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+
+    await userEvent.keyboard('{Home}')
+    expect(window.getSelection()?.anchorNode).toBe(para)
+    expect(window.getSelection()?.anchorOffset).toBe(2)
+
+    await userEvent.keyboard('a')
+    await waitFor(() => {
+      expect(para.innerHTML).toBe('something<br>a')
+    })
+    const afterTypeCoords = view.coordsAtPos(view.state.selection.head)
+    expect(afterTypeCoords.top).toBeGreaterThan(beforeCoords.top + 10)
+    expect(Math.abs(afterTypeCoords.top - afterBreakCoords.top)).toBeLessThan(4)
+
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}{Shift>}{Enter}{/Shift}')
+    await waitFor(() => {
+      expect(para.querySelectorAll('br').length).toBe(4)
+    })
+    const fourLineCoords = view.coordsAtPos(view.state.selection.head)
+    expect(fourLineCoords.top).toBeGreaterThan(afterTypeCoords.top + 20)
+    await userEvent.keyboard('b')
+    await waitFor(() => {
+      expect(para.textContent).toBe('somethingab')
+      expect(
+        para.querySelectorAll('br:not(.ProseMirror-trailingBreak)').length,
+      ).toBe(3)
+    })
+  })
 })
