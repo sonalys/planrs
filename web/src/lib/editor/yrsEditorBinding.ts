@@ -44,6 +44,8 @@ export interface YrsEditorSyncState {
   isUndoRedoOperation: boolean
 }
 
+export const HISTORY_BOUNDARY_META = 'planrsHistoryBoundary'
+
 export const yrsEditorSyncPluginKey = new PluginKey<YrsEditorSyncState>(
   'yrsEditorSync',
 )
@@ -1199,11 +1201,14 @@ function createYrsEditorPlugin(options: YrsEditorPluginOptions): Plugin {
         }
         if (ops.length === 0) return nextState
 
+        const historyBoundary = Boolean(tr.getMeta(HISTORY_BOUNDARY_META))
+        if (recordHistory && historyBoundary) bridge.stopCapturing()
         const update = !recordHistory
           ? bridge.applyLocalBatchNoHistory(JSON.stringify(ops))
           : ops.length === 1 && ops[0]
             ? dispatchSingleOp(bridge, ops[0])
             : bridge.applyLocalBatch(JSON.stringify(ops))
+        if (recordHistory && historyBoundary) bridge.stopCapturing()
         if (labelId && doc) {
           notifyLabelEdited(doc)
         }
