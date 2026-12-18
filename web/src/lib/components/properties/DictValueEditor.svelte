@@ -144,7 +144,15 @@
       if (invalidField === `key-${key}`) clearError();
       return;
     }
-    if (event.key !== "Enter" || isImeEnter(event)) return;
+    if (
+      event.key !== "Enter" ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isImeEnter(event)
+    ) {
+      return;
+    }
     event.preventDefault();
     if (!commitKey(key, input)) return;
     input
@@ -271,7 +279,15 @@
           if (invalidField === "new-key") clearError();
         }}
         onkeydown={(event) => {
-          if (event.key !== "Enter" || isImeEnter(event)) return;
+          if (
+            event.key !== "Enter" ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
+            isImeEnter(event)
+          ) {
+            return;
+          }
           event.preventDefault();
           if (newKey.trim() === "") {
             newKey = "";

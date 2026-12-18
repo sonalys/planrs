@@ -469,6 +469,32 @@ describe('app shell', () => {
         expect(getComputedStyle(search).borderTopWidth).toBe('1px')
         expect(getComputedStyle(searchLabel).display).not.toBe('none')
       })
+      const withTocRightGap =
+        topbar.getBoundingClientRect().right -
+        search.getBoundingClientRect().right
+      await mounted.rerender({
+        mobileSidebarOpen: false,
+        breadcrumbItems: [
+          { id: 'ws', label: 'Workspace' },
+          { id: 'p1', label: 'Welcome to planrs' },
+        ],
+        onmobiletoggle: () => {},
+        onopenbreadcrumbpage: () => {},
+        onopensearch: () => {},
+        actions: undefined,
+      })
+      await vi.waitFor(() => {
+        expect(shell.querySelector('.toc-toggle')).toBeNull()
+      })
+      const withoutTocRightGap =
+        topbar.getBoundingClientRect().right -
+        search.getBoundingClientRect().right
+      expect(withoutTocRightGap).toBeLessThan(withTocRightGap - 20)
+      expect(withoutTocRightGap).toBeCloseTo(
+        Number.parseFloat(getComputedStyle(topbar).paddingRight) +
+          Number.parseFloat(getComputedStyle(topbar).borderRightWidth),
+        0,
+      )
     } finally {
       mounted.unmount()
     }

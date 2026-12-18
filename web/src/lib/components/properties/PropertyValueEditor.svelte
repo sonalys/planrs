@@ -113,7 +113,13 @@
       revertText("value", target, rootText());
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
       if (isImeEnter(event)) return;
       event.preventDefault();
       if (!commitInPlace) {
@@ -296,7 +302,15 @@
       clearError();
       return;
     }
-    if (event.key !== "Enter" || isImeEnter(event)) return;
+    if (
+      event.key !== "Enter" ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isImeEnter(event)
+    ) {
+      return;
+    }
     if (!(event.target instanceof HTMLInputElement)) return;
     if (event.target.type !== "text") return;
     if (checkColorText(event.target) && commitInPlace) ondone?.();

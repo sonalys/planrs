@@ -135,7 +135,7 @@
       onRowDragEnd={endTableRowDrag}
       onRowDragOver={(event, rowRef) => dragOverTableRow(event, rowRef)}
       onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
-      onAddRow={() => addTableRow(id)}
+      onAddRow={(options) => addTableRow(id, options)}
       {headerSnippet}
       {cellSnippet}
       {actionsSnippet}

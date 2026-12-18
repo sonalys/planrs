@@ -70,6 +70,7 @@ import {
 } from './tableColumns.svelte'
 import { tableDataState } from './tableData.svelte'
 import {
+  addTableRow,
   moveTableRow,
   tableCellSelector,
   tableRowsState,
@@ -242,6 +243,23 @@ export function handleTableCellEditorKeydown(
   if (event.key === 'Escape') {
     event.preventDefault()
     finishTableCellEdit(true)
+    return
+  }
+  if (
+    !event.defaultPrevented &&
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    event.key === 'Enter'
+  ) {
+    const targetSectionId = activeSectionId(sectionId)
+    if (!targetSectionId || !tableCellCanWrite(targetSectionId)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!commitTableCellEditor()) return
+    finishTableCellEdit()
+    addTableRow(targetSectionId, { allowBlank: true })
     return
   }
   if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) {
@@ -437,6 +455,16 @@ export function handleTableCellKeydown(
     } else if (event.key === 'v' || event.key === 'V') {
       event.preventDefault()
       void pasteTableCellValue(rowRef, column, targetSectionId)
+    } else if (
+      !event.shiftKey &&
+      !event.isComposing &&
+      event.key === 'Enter' &&
+      targetSectionId &&
+      tableCellCanWrite(targetSectionId)
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      addTableRow(targetSectionId, { allowBlank: true })
     } else if (
       event.key === 'z' ||
       event.key === 'Z' ||

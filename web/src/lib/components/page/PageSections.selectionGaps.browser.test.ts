@@ -1,4 +1,5 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
@@ -1019,6 +1020,13 @@ describe('opaque blocks selected tint vs focused outline', () => {
       checklistItems: items,
       checklistSupported: true,
       tableConfigFor: () => tableCfg,
+      tableHeaderSnippet: createRawSnippet(() => ({
+        render: () =>
+          '<button type="button" class="table-column-button">Column</button>',
+      })) as never,
+      tableCellSnippet: createRawSnippet(() => ({
+        render: () => '<div class="table-cell" tabindex="0">Cell</div>',
+      })) as never,
       viewTableConfigs: { [tableViewId]: tableCfg },
       viewTableStatuses: { [tableViewId]: 'ready' },
       resolveView: (view) => {
@@ -1211,10 +1219,30 @@ describe('opaque blocks selected tint vs focused outline', () => {
       expect(hasOutline(card), id).toBe(false)
       expect(overlayTint(contentOf(id)), id).toBeNull()
     }
-    const tableHeader = container.querySelector<HTMLElement>(
+    const tableElement = container.querySelector<HTMLElement>(
       `[data-page-section="${tableId}"] .data-table`,
     )
-    expect(tableHeader).not.toBeNull()
+    const tableColumnButton = container.querySelector<HTMLElement>(
+      `[data-page-section="${tableId}"] .table-column-button`,
+    )
+    const tableCell = container.querySelector<HTMLElement>(
+      `[data-page-section="${tableId}"] .table-cell`,
+    )
+    if (!tableElement || !tableColumnButton || !tableCell) {
+      throw new Error('table missing')
+    }
+    const restingTableBorder = getComputedStyle(tableElement).borderTopColor
+    tableCell.focus()
+    expect(hasOutline(tableCell)).toBe(true)
+    expect(hasOutline(tableElement)).toBe(false)
+    expect(hasOutline(contentOf(tableId))).toBe(false)
+    expect(getComputedStyle(tableElement).borderTopColor).toBe(
+      restingTableBorder,
+    )
+    tableColumnButton.focus()
+    expect(getComputedStyle(tableElement).borderTopColor).toBe(
+      restingTableBorder,
+    )
     expect(overlayTint(contentOf(tableId))).toBeNull()
     expect(overlayTint(contentOf(linkId))).toBeNull()
   })

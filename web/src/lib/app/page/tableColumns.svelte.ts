@@ -35,9 +35,9 @@ import {
   focusAdjacentPageSection,
   removeBlockAtEnd,
 } from './pageSections.svelte'
-import { tableCellsState } from './tableCells.svelte'
+import { tableCellCanWrite, tableCellsState } from './tableCells.svelte'
 import { tableDataState } from './tableData.svelte'
-import { refocusInTable } from './tableRows.svelte'
+import { addTableRow, refocusInTable } from './tableRows.svelte'
 
 class TableColumnsState {
   tableColumnEditor = $state<TableColumnEditorState | null>(null)
@@ -149,7 +149,10 @@ export function dismissTableColumnEditor(): void {
   if (!editor || !inside) return
   const anchor = editor.anchor
   void tick().then(() => {
-    document.querySelector<HTMLElement>(anchor)?.focus()
+    const target = document.querySelector<HTMLElement>(anchor)
+    if (!target) return
+    target.focus({ preventScroll: true })
+    revealCaretInView(target, 0)
   })
 }
 
@@ -157,7 +160,10 @@ export function closeTableColumnMenu(restoreFocus: boolean): void {
   const menu = tableColumnsState.tableColumnMenu
   tableColumnsState.tableColumnMenu = null
   if (restoreFocus && menu) {
-    document.querySelector<HTMLElement>(menu.anchor)?.focus()
+    const target = document.querySelector<HTMLElement>(menu.anchor)
+    if (!target) return
+    target.focus({ preventScroll: true })
+    revealCaretInView(target, 0)
   }
 }
 
@@ -203,6 +209,25 @@ export function handleTableColumnHeaderKeydown(
   event: KeyboardEvent,
   columnId: ColumnId,
 ): void {
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    event.key === 'Enter'
+  ) {
+    const sectionId =
+      (event.currentTarget as HTMLElement).closest<HTMLElement>(
+        '[data-page-section]',
+      )?.dataset.pageSection ?? tableDataState.tableSection?.id
+    if (sectionId && tableCellCanWrite(sectionId)) {
+      event.preventDefault()
+      event.stopPropagation()
+      tableColumnsState.tableColumnMenu = null
+      addTableRow(sectionId, { allowBlank: true })
+    }
+    return
+  }
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
   if (event.altKey) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return

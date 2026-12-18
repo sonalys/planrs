@@ -347,4 +347,18 @@ describe('column header keys', () => {
     expect(dialog()?.confirmLabel).toBe('Delete column')
     dialogsState.confirmDialog = null
   })
+  it('creates a new row on Ctrl+Enter from a column header when writable', () => {
+    const { headers, press } = headerRow()
+    const first = headers[0] as HTMLElement
+    first.focus()
+
+    const event = press(first, 'Enter', { ctrlKey: true })
+    expect(event.defaultPrevented).toBe(true)
+    expect(blockTableConfig(SECTION).rows).toHaveLength(2)
+
+    accessState.pageCanWrite = false
+    const readOnlyEvent = press(first, 'Enter', { ctrlKey: true })
+    expect(readOnlyEvent.defaultPrevented).toBe(false)
+    expect(blockTableConfig(SECTION).rows).toHaveLength(2)
+  })
 })

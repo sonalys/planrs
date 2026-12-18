@@ -443,12 +443,6 @@ div.table-column-button {
   outline-offset: -2px;
 }
 
-.table-block
-  > .page-block-content:not([data-in-selection])
-  .data-table:focus-within {
-  border-color: var(--accent);
-}
-
 .table-block > .page-block-content[data-in-selection] .table-cell:focus,
 .table-block
   > .page-block-content[data-in-selection]
@@ -457,12 +451,6 @@ div.table-column-button {
 }
 
 @media (forced-colors: active) {
-  .table-block
-    > .page-block-content:not([data-in-selection])
-    .data-table:focus-within {
-    border-color: Highlight;
-  }
-
   .table-cell:focus,
   .table-column-button:focus-visible,
   .data-table-wrap.is-scrollable:focus-visible {
@@ -550,6 +538,7 @@ div.table-column-button {
   border: 0;
   border-radius: 0;
   background: transparent;
+  backdrop-filter: none;
   font: inherit;
   line-height: 1.5;
   resize: none;
@@ -566,6 +555,7 @@ div.table-column-button {
   border: 0;
   border-radius: 0;
   background: transparent;
+  backdrop-filter: none;
   box-shadow: none;
   font: inherit;
   line-height: 1.5;

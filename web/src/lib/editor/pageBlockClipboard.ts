@@ -453,6 +453,19 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
   }
 
   function copyPageSelection({ target, cut, data }: CopyRequest): boolean {
+    const active = document.activeElement
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      target.closest('.table-cell-editor') !== null ||
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLSelectElement ||
+      active?.closest('.table-cell-editor') != null
+    ) {
+      return false
+    }
     const bridge = deps.getBridgeElement()
     const selection = window.getSelection()
     if (!deps.isBridgeActive() && !bridge?.contains(target)) {

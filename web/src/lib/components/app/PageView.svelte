@@ -111,7 +111,7 @@
   const topbarPresenceId = Symbol('page-view:topbar-presence')
 
   $effect(() => {
-    if (!viewChrome) return
+    if (!viewChrome || !layoutState.tocAvailable) return
     return viewChrome.registerTopbarActions(topbarActionsId, pageTopbarActions)
   })
 
@@ -145,8 +145,6 @@
     >
       <Icon name="list" />
     </button>
-  {:else}
-    <span class="toc-toggle-slot" aria-hidden="true"></span>
   {/if}
 {/snippet}
 

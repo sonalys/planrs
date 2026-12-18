@@ -128,7 +128,9 @@ function items(
   }))
 }
 
-function setup(): HTMLElement {
+function setup(
+  extra: Partial<Parameters<typeof render<typeof PageStructureHarness>>[1]> = {},
+): HTMLElement {
   const { container } = render(PageStructureHarness, {
     sections: allFeatures(),
     lists: {
@@ -155,6 +157,7 @@ function setup(): HTMLElement {
         { id: sourceTable, type: 'table' },
       ],
     },
+    ...extra,
   })
   return container
 }
@@ -786,6 +789,43 @@ describe('PageSections clipboard commands', () => {
     paragraph.dispatchEvent(clipboardEvent('paste', new DataTransfer()))
     announce(paragraph, 'insertFromPaste')
     expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
+    expect(structure(container)).toEqual(before)
+  })
+  it('does not remove the table block when pressing Ctrl+X inside a table cell editor', async () => {
+    const container = setup({
+      tableCellSnippet: createRawSnippet(() => ({
+        render: () =>
+          '<div class="table-cell"><div class="table-cell-editor"><textarea>Hello cell</textarea><button type="button">Chip</button></div></div>',
+      })) as never,
+    })
+    const before = await settled(container)
+    await selectAll(container)
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      `[data-page-section="${localTable}"] .table-cell-editor textarea`,
+    )
+    const button = container.querySelector<HTMLButtonElement>(
+      `[data-page-section="${localTable}"] .table-cell-editor button`,
+    )
+    if (!textarea || !button) throw new Error('table cell editor missing')
+
+    textarea.focus()
+    textarea.select()
+    await userEvent.keyboard('{Control>}x{/Control}')
+    expect(textarea.value).toBe('')
+    expect(structure(container)).toEqual(before)
+
+    await selectAll(container)
+    textarea.value = 'Still here'
+    textarea.focus()
+    textarea.setSelectionRange(5, 5)
+    await userEvent.keyboard('{Control>}x{/Control}')
+    expect(textarea.value).toBe('Still here')
+    expect(structure(container)).toEqual(before)
+
+    await selectAll(container)
+    button.focus()
+    await userEvent.keyboard('{Control>}x{/Control}')
     expect(structure(container)).toEqual(before)
   })
 })

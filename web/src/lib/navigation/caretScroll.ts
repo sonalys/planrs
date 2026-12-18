@@ -11,7 +11,7 @@ export interface CaretViewportRect {
 export type ScrollDirection = -1 | 0 | 1
 const CARET_TOP_MARGIN = 8
 const CARET_BOTTOM_MARGIN = 16
-const CARET_HORIZONTAL_MARGIN = 12
+const CARET_HORIZONTAL_MARGIN = 24
 const TALL_TARGET_SLICE = 80
 
 let cancelScrollTracking: (() => void) | null = null
@@ -31,15 +31,30 @@ export function stopScrollTracking(): void {
   cancelScrollTracking = null
 }
 
-export function topOcclusionInset(container: HTMLElement): number {
-  if (!container.classList.contains('main')) return 0
-  const shell = container.closest('.app-shell')
-  const topbar = shell?.querySelector<HTMLElement>(':scope > .topbar')
-  if (!topbar) return 0
-  const barRect = topbar.getBoundingClientRect()
-  if (barRect.height <= 0) return 0
+export function topOcclusionInset(
+  container: HTMLElement,
+  anchor?: Element,
+): number {
+  if (container.classList.contains('main')) {
+    const shell = container.closest('.app-shell')
+    const topbar = shell?.querySelector<HTMLElement>(':scope > .topbar')
+    if (!topbar) return 0
+    const barRect = topbar.getBoundingClientRect()
+    if (barRect.height <= 0) return 0
+    const containerRect = container.getBoundingClientRect()
+    return Math.max(0, barRect.bottom - containerRect.top)
+  }
+  if (!anchor || anchor.closest('thead') !== null) return 0
+  const stickyHead = container.querySelector<HTMLElement>('thead th')
+  if (!stickyHead || getComputedStyle(stickyHead).position !== 'sticky') {
+    return 0
+  }
+  const head = stickyHead.closest('thead')
+  if (!head) return 0
+  const headRect = head.getBoundingClientRect()
+  if (headRect.height <= 0) return 0
   const containerRect = container.getBoundingClientRect()
-  return Math.max(0, barRect.bottom - containerRect.top)
+  return Math.max(0, headRect.bottom - containerRect.top)
 }
 
 function nonEmptyRect(rect: DOMRect): CaretViewportRect | null {
@@ -60,12 +75,18 @@ function measureTextCharRect(
   return rect.height > 0 ? rect : null
 }
 
-function caretAnchorElement(fallback: HTMLElement): Element {
-  if (
+function isBoxCaretTarget(fallback: HTMLElement): boolean {
+  return (
     isBlockCaret(fallback) ||
     fallback instanceof HTMLInputElement ||
-    fallback instanceof HTMLTextAreaElement
-  ) {
+    fallback instanceof HTMLTextAreaElement ||
+    fallback instanceof HTMLButtonElement ||
+    fallback.matches('.table-cell, [data-table-column]')
+  )
+}
+
+function caretAnchorElement(fallback: HTMLElement): Element {
+  if (isBoxCaretTarget(fallback)) {
     return fallback
   }
   const selection = window.getSelection()
@@ -84,13 +105,7 @@ function caretAnchorElement(fallback: HTMLElement): Element {
 export function measureCaretRect(
   fallback: HTMLElement,
 ): CaretViewportRect | null {
-  if (isBlockCaret(fallback)) {
-    return nonEmptyRect(fallback.getBoundingClientRect())
-  }
-  if (
-    fallback instanceof HTMLInputElement ||
-    fallback instanceof HTMLTextAreaElement
-  ) {
+  if (isBoxCaretTarget(fallback)) {
     return nonEmptyRect(fallback.getBoundingClientRect())
   }
   const selection = window.getSelection()
@@ -319,7 +334,7 @@ export function revealRectInView(
 
       let dy = 0
       if (canScrollY && cRect.height > 0) {
-        const topInset = topOcclusionInset(current)
+        const topInset = topOcclusionInset(current, anchor)
         const rawTop = cRect.top + topInset
         const rawBottom = Math.min(
           cRect.bottom,
@@ -341,10 +356,10 @@ export function revealRectInView(
         curLeft !== null &&
         curRight !== null
       ) {
-        const rawLeft = cRect.left
+        const rawLeft = cRect.left + current.clientLeft * scaleX
         const rawRight = Math.min(
           cRect.right,
-          cRect.left + current.clientWidth * scaleX,
+          rawLeft + current.clientWidth * scaleX,
         )
         dx = computeHorizontalDelta(curLeft, curRight, rawLeft, rawRight)
       }

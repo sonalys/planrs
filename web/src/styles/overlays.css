@@ -388,6 +388,7 @@ dialog:modal::backdrop {
   padding: 4px 2px;
   border: 0;
   background: transparent;
+  backdrop-filter: none;
   color: var(--text);
   font: inherit;
   font-size: var(--text-base);

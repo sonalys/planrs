@@ -342,7 +342,10 @@
       typeof LocalTableView
     >["toolsHeaderSnippet"];
     activateTableSection: (sectionId: string) => void;
-    addTableRow?: (sectionId: string) => void;
+    addTableRow?: (
+      sectionId: string,
+      options?: { allowBlank?: boolean },
+    ) => void;
     tableColumnDrag: TableProps["columnDrag"];
     tableColumnDrop: TableProps["columnDrop"];
     tableRowDrag: TableProps["rowDrag"];

@@ -56,6 +56,12 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToLong
 
+internal enum class TasksWidgetBodyMode {
+    LOADING_OR_SIGN_IN,
+    EMPTY,
+    TASKS
+}
+
 internal enum class WidgetTaskVisualState {
     OVERDUE,
     DUE_NOW,
@@ -160,6 +166,7 @@ private fun DueTasksWidgetContent(
 ) {
     val openHome = openRouteIntent(context, "/#/")
     val sortedTasks = snapshot?.let { WidgetSnapshotStore.sortTasksForWidget(it.dueTasks, nowMs) }.orEmpty()
+    val bodyMode = resolveTasksWidgetBodyMode(snapshot, nowMs)
     val isSyncing = manualSyncing || (
         snapshot != null &&
             snapshot.isSyncing &&
@@ -272,7 +279,7 @@ private fun DueTasksWidgetContent(
                 .background(rowDivider)
         ) {}
 
-        if (snapshot == null) {
+        if (bodyMode == TasksWidgetBodyMode.LOADING_OR_SIGN_IN) {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
@@ -295,7 +302,7 @@ private fun DueTasksWidgetContent(
                     )
                 )
             }
-        } else if (sortedTasks.isEmpty() && snapshot.recentNotifications.isEmpty()) {
+        } else if (bodyMode == TasksWidgetBodyMode.EMPTY) {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
@@ -514,53 +521,18 @@ private fun DueTasksWidgetContent(
                         }
                     }
                 }
-                if (sortedTasks.isEmpty()) {
-                    itemsIndexed(
-                        items = snapshot.recentNotifications,
-                        itemId = { _, item -> "$renderVersion:${item.id}".hashCode().toLong() }
-                    ) { index, notif ->
-                        Column(modifier = GlanceModifier.fillMaxWidth()) {
-                            Column(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .background(upcomingRowBg)
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .clickable(actionStartActivity(openRouteIntent(context, notif.url)))
-                            ) {
-                                Text(
-                                    text = notif.title,
-                                    maxLines = 1,
-                                    style = TextStyle(
-                                        color = primaryText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                )
-                                if (notif.body.isNotBlank()) {
-                                    Text(
-                                        text = notif.body,
-                                        maxLines = 1,
-                                        style = TextStyle(
-                                            color = mutedText,
-                                            fontSize = 11.sp
-                                        )
-                                    )
-                                }
-                            }
-                            if (index < snapshot.recentNotifications.lastIndex) {
-                                Box(
-                                    modifier = GlanceModifier
-                                        .fillMaxWidth()
-                                        .height(1.dp)
-                                        .background(rowDivider)
-                                ) {}
-                            }
-                        }
-                    }
-                }
             }
         }
     }
+}
+
+internal fun resolveTasksWidgetBodyMode(
+    snapshot: WidgetSnapshot?,
+    nowMs: Long
+): TasksWidgetBodyMode {
+    if (snapshot == null) return TasksWidgetBodyMode.LOADING_OR_SIGN_IN
+    val tasks = WidgetSnapshotStore.sortTasksForWidget(snapshot.dueTasks, nowMs)
+    return if (tasks.isEmpty()) TasksWidgetBodyMode.EMPTY else TasksWidgetBodyMode.TASKS
 }
 
 internal fun classifyTaskVisualState(
