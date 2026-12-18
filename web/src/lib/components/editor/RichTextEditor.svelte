@@ -64,6 +64,7 @@
     adoptNativeSelection,
     createFlowSyncController,
     editorIsYBound,
+    exitTrailingCodeBlockBelow,
     focusViewSelection,
     ownsDOMPosition,
     sectionTextRange,
@@ -166,6 +167,7 @@
   } from "@/lib/models/workspace/users";
   import { watchLongPress } from "@/lib/utils/longPress";
   import AlignmentMenu from "./AlignmentMenu.svelte";
+  import CodeBlockExitPill from "./CodeBlockExitPill.svelte";
   import GroupMentionPopover from "./GroupMentionPopover.svelte";
   import LinkHoverPopup from "./LinkHoverPopup.svelte";
   import MentionPicker from "./MentionPicker.svelte";
@@ -406,6 +408,9 @@
   let linkTriggerEl = $state<HTMLButtonElement | null>(null);
   let linkLabel = $state("");
   let linkUrl = $state("");
+  let codeBlockAnchor = $state<HTMLElement | null>(null);
+  let codeBlockAnchorVersion = $state(0);
+  let codeBlockExitElement = $state<HTMLDivElement | null>(null);
   const pickerState = $state<PickerState>(createInitialPickerState());
   let pointerPlacingSelection = false;
   let lastReferenceIds = "";
@@ -1009,8 +1014,45 @@
 
   function ownsElement(node: Node | null): boolean {
     return Boolean(
-      node && (rootElement?.contains(node) || mountTarget?.contains(node)),
+      node &&
+        (rootElement?.contains(node) ||
+          mountTarget?.contains(node) ||
+          codeBlockExitElement?.contains(node)),
     );
+  }
+
+  function syncCodeBlockExitAnchor(current: Editor | null): void {
+    if (
+      !current ||
+      current.isDestroyed ||
+      isLocked() ||
+      singleLine ||
+      inlineOnly ||
+      !current.isFocused
+    ) {
+      codeBlockAnchor = null;
+      return;
+    }
+    const { $from: fromPos, empty } = current.state.selection;
+    if (!empty || fromPos.parent.type.name !== CODE_BLOCK_NODE) {
+      codeBlockAnchor = null;
+      return;
+    }
+    try {
+      const dom = current.view.nodeDOM(fromPos.before());
+      if (dom instanceof HTMLElement) {
+        codeBlockAnchor = dom;
+        codeBlockAnchorVersion += 1;
+        return;
+      }
+    } catch {}
+    codeBlockAnchor = null;
+  }
+
+  function exitCodeBlockFromPill(): void {
+    if (!editor || isLocked()) return;
+    editor.chain().focus().exitCodeBlock().run();
+    syncCodeBlockExitAnchor(editor);
   }
 
   function mountEditor(host: HTMLElement, writable: boolean): () => void {
@@ -1499,6 +1541,7 @@
         if (!isLocked() && !current.view.composing) {
           pickers.detectTriggers(current);
         }
+        syncCodeBlockExitAnchor(current);
         reportReferences();
         decorateReferenceLabels(
           editor,
@@ -1516,6 +1559,7 @@
         }
         pickers.syncOpenPickersOnSelectionUpdate(current);
         if (flowMode) flowSync.trackFlowSectionFocus(current);
+        syncCodeBlockExitAnchor(current);
       },
       onFocus: ({ editor: current }) => {
         editedSinceFocus = false;
@@ -1525,6 +1569,7 @@
             : null,
         );
         if (!isLocked()) activateToolbarSync();
+        syncCodeBlockExitAnchor(current);
         onfocus?.();
       },
       onBlur: ({ editor: current, event }) => {
@@ -1568,6 +1613,7 @@
               return;
             }
             pickers.closeAllPickers();
+            codeBlockAnchor = null;
           });
           bubbleMenu.scheduleToolbarRelease();
         }
@@ -1773,6 +1819,19 @@
     };
     const selectAllContent = () => {
       if (!editor) return;
+      const { $from: fromPos, $to: toPos, from, to } = editor.state.selection;
+      if (
+        fromPos.parent.type.name === CODE_BLOCK_NODE &&
+        toPos.parent.type.name === CODE_BLOCK_NODE &&
+        fromPos.sameParent(toPos)
+      ) {
+        const start = fromPos.start();
+        const end = fromPos.end();
+        if (start < end && (from !== start || to !== end)) {
+          editor.chain().focus().setTextSelection({ from: start, to: end }).run();
+          return;
+        }
+      }
       if (flowMode) {
         const id = sectionIdAt(editor.state.doc, editor.state.selection.from);
         const range = id ? sectionTextRange(editor.state.doc, id) : null;
@@ -1795,10 +1854,66 @@
       event.preventDefault();
       focusSection(detail.id, detail.atEnd ?? false, detail.columnX ?? null);
     };
+    const trailingClickScope = host.closest<HTMLElement>(".page") ?? host;
+    let trailingPointerDown: { x: number; y: number } | null = null;
+    const recordTrailingPointerDown = (event: PointerEvent) => {
+      trailingPointerDown = { x: event.clientX, y: event.clientY };
+    };
+    const handleTrailingCodeBlockClick = (event: MouseEvent) => {
+      const down = trailingPointerDown;
+      trailingPointerDown = null;
+      if (
+        !editor ||
+        editor.isDestroyed ||
+        isLocked() ||
+        singleLine ||
+        inlineOnly ||
+        !editor.view.editable
+      ) {
+        return;
+      }
+      if (
+        event.button !== 0 ||
+        event.shiftKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (trailingClickScope.classList.contains("reordering")) return;
+      if (
+        down !== null &&
+        Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5
+      ) {
+        return;
+      }
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest(
+          'pre, button, a, input, textarea, select, [role="button"], [role="dialog"], [role="menu"], [role="listbox"], .code-block-exit-pill, .rich-text-toolbar, [data-section-widget-frame]',
+        )
+      ) {
+        return;
+      }
+      if (exitTrailingCodeBlockBelow(editor.view, event.clientY, flowMode)) {
+        syncCodeBlockExitAnchor(editor);
+      }
+    };
     document.addEventListener(
       "selectionchange",
       clipboard.syncNativeSelectionToView,
     );
+    trailingClickScope.addEventListener(
+      "pointerdown",
+      recordTrailingPointerDown,
+    );
+    trailingClickScope.addEventListener("click", handleTrailingCodeBlockClick);
     host.addEventListener("pointerdown", recordAtomPointerDown);
     host.addEventListener("click", openLink);
     host.addEventListener("planrs-select-all", selectAllContent);
@@ -1892,6 +2007,7 @@
       colorOpen = false;
       alignOpen = false;
       linkOpen = false;
+      codeBlockAnchor = null;
       bubbleMenu.resetOnUnmount();
       pickers.clearCommandUndo();
       appliedDoc = null;
@@ -1900,6 +2016,14 @@
       document.removeEventListener(
         "selectionchange",
         clipboard.syncNativeSelectionToView,
+      );
+      trailingClickScope.removeEventListener(
+        "pointerdown",
+        recordTrailingPointerDown,
+      );
+      trailingClickScope.removeEventListener(
+        "click",
+        handleTrailingCodeBlockClick,
       );
       host.removeEventListener("pointerdown", recordAtomPointerDown);
       host.removeEventListener("click", openLink);
@@ -2022,6 +2146,7 @@
       colorOpen = false;
       alignOpen = false;
       linkOpen = false;
+      codeBlockAnchor = null;
       hideLinkPopup();
       linkSheet = null;
       pickers.closeAllPickers();
@@ -2182,6 +2307,7 @@
     if (colorOpen) colorOpen = false;
     if (alignOpen) alignOpen = false;
     if (linkOpen) linkOpen = false;
+    codeBlockAnchor = null;
     pickers.closeAllPickers();
     bubbleMenu.scheduleToolbarRelease();
   }
@@ -2673,6 +2799,14 @@
       bind:element={slashPickerElement}
       onhover={(index) => (pickerState.slashIndex = index)}
       onselect={pickers.chooseSectionCommand}
+    />
+  {/if}
+  {#if !locked && codeBlockAnchor}
+    <CodeBlockExitPill
+      anchor={codeBlockAnchor}
+      version={codeBlockAnchorVersion}
+      bind:element={codeBlockExitElement}
+      onexit={exitCodeBlockFromPill}
     />
   {/if}
   {#if activeGroupMention}

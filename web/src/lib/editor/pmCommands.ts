@@ -340,6 +340,47 @@ export function toggleCodeBlockCommand(language?: string | null): Command {
   }
 }
 
+export function exitCodeBlockAfter(
+  tr: Transaction,
+  codeBlockEnd: number,
+  paraType: NodeType,
+): boolean {
+  const mappedEnd = tr.mapping.map(codeBlockEnd)
+  const $after = tr.doc.resolve(mappedEnd)
+  const parent = $after.parent
+  const nextIndex = $after.index()
+  const nextSibling =
+    nextIndex < parent.childCount ? parent.child(nextIndex) : null
+  if (
+    nextSibling &&
+    nextSibling.type === paraType &&
+    nextSibling.content.size === 0
+  ) {
+    tr.setSelection(TextSelection.near(tr.doc.resolve(mappedEnd + 1)))
+    return true
+  }
+  if (!parent.canReplaceWith(nextIndex, nextIndex, paraType)) {
+    return false
+  }
+  tr.insert(mappedEnd, paraType.create())
+  tr.setSelection(TextSelection.near(tr.doc.resolve(mappedEnd + 1)))
+  return true
+}
+
+export function exitCodeBlockCommand(): Command {
+  return (state, dispatch) => {
+    const codeBlockType = state.schema.nodes[CODE_BLOCK_NODE]
+    const paraType = state.schema.nodes[PARAGRAPH_NODE]
+    if (!codeBlockType || !paraType) return false
+    const { $from } = state.selection
+    if ($from.parent.type !== codeBlockType) return false
+    const tr = state.tr
+    if (!exitCodeBlockAfter(tr, $from.after(), paraType)) return false
+    if (dispatch) dispatch(tr.scrollIntoView())
+    return true
+  }
+}
+
 export function setHorizontalRuleCommand(): Command {
   return (state, dispatch) => {
     const hrType = state.schema.nodes[RULE_NODE]

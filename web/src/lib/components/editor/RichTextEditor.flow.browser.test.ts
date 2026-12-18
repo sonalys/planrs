@@ -1189,17 +1189,17 @@ describe('first-focus heading caret placement', () => {
       if (!element) throw new Error('code block missing')
       return element
     })
-    await userEvent.keyboard('/table @alice #Ref')
+    await userEvent.keyboard('/table @alice $Ref')
     await waitFor(() => {
-      expect(code.textContent).toBe('/table @alice #Ref')
+      expect(code.textContent).toBe('/table @alice $Ref')
     })
     expect(document.body.querySelector('.slash-picker')).toBeNull()
     expect(document.body.querySelector('.mention-picker')).toBeNull()
     expect(document.body.querySelector('.reference-picker')).toBeNull()
 
-    await userEvent.keyboard('{Enter}/next{Enter}@bob{Enter}#Doc')
+    await userEvent.keyboard('{Enter}/next{Enter}@bob{Enter}$Doc')
     await waitFor(() => {
-      expect(code.textContent).toContain('#Doc')
+      expect(code.textContent).toContain('$Doc')
     })
     expect(document.body.querySelector('.slash-picker')).toBeNull()
     expect(document.body.querySelector('.mention-picker')).toBeNull()
@@ -1286,7 +1286,7 @@ describe('first-focus heading caret placement', () => {
     })
   })
 
-  it('inserts and opens # references to checklist entries and table cells', async () => {
+  it('inserts and opens $ references to checklist entries and table cells', async () => {
     const textId = '0190a000-0000-7000-8000-000000000815'
     const entryId = '0190a000-0000-7000-8000-000000000816'
     const rowId = '0190a000-0000-7000-8000-000000000817'
@@ -1334,7 +1334,7 @@ describe('first-focus heading caret placement', () => {
     })
 
     await userEvent.click(para)
-    await userEvent.keyboard('#Tra')
+    await userEvent.keyboard('$Tra')
     const docOption = await waitFor(() => {
       const button = container.querySelector<HTMLButtonElement>(
         '.reference-picker-list button',
@@ -1365,7 +1365,7 @@ describe('first-focus heading caret placement', () => {
     })
     expect(cellRef.textContent).toBe('420')
 
-    await userEvent.keyboard('#Tra')
+    await userEvent.keyboard('$Tra')
     const docOption2 = await waitFor(() => {
       const button = container.querySelector<HTMLButtonElement>(
         '.reference-picker-list button',
@@ -1399,5 +1399,232 @@ describe('first-focus heading caret placement', () => {
     expect(onOpenReference).toHaveBeenCalledWith(referenceId, cellSection, null)
     await userEvent.click(entryRef)
     expect(onOpenReference).toHaveBeenCalledWith(referenceId, entryId, null)
+  })
+
+  it('transforms markdown #, ##, ###, *, and ``` triggers at a new line without triggering references or premature Enter exit', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000831'
+    const s2 = '0190a000-0000-7000-8000-000000000832'
+    const s3 = '0190a000-0000-7000-8000-000000000833'
+    const s4 = '0190a000-0000-7000-8000-000000000834'
+    const s5 = '0190a000-0000-7000-8000-000000000835'
+    const onEnterAtEnd = vi.fn()
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        { id: s1, type: 'text', value: '<p></p>' },
+        { id: s2, type: 'text', value: '<p></p>' },
+        { id: s3, type: 'text', value: '<p></p>' },
+        { id: s4, type: 'text', value: '<p></p>' },
+        { id: s5, type: 'text', value: '<p></p>' },
+      ],
+      referenceOptions: [{ id: referenceId, title: 'Roadmap' }],
+      onEnterAtEnd,
+      onchange: () => {},
+    })
+
+    const paragraphOf = (id: string) =>
+      waitFor(() => {
+        const el = container.querySelector<HTMLElement>(
+          `[data-section-id="${id}"] p`,
+        )
+        if (!el) throw new Error(`paragraph ${id} missing`)
+        return el
+      })
+
+    await userEvent.click(await paragraphOf(s1))
+    await userEvent.keyboard('# Heading one')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s1}"] h1`)?.textContent,
+      ).toBe('Heading one')
+    })
+    expect(document.body.querySelector('.reference-picker')).toBeNull()
+
+    await userEvent.click(await paragraphOf(s2))
+    await userEvent.keyboard('## Heading two')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s2}"] h2`)?.textContent,
+      ).toBe('Heading two')
+    })
+
+    await userEvent.click(await paragraphOf(s3))
+    await userEvent.keyboard('### Heading three')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s3}"] h3`)?.textContent,
+      ).toBe('Heading three')
+    })
+
+    await userEvent.click(await paragraphOf(s4))
+    await userEvent.keyboard('* List item')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s4}"] ul li p`)
+          ?.textContent,
+      ).toBe('List item')
+    })
+
+    await userEvent.click(await paragraphOf(s5))
+    await userEvent.keyboard('```ts{Enter}const a = 1{Enter}const b = 2')
+    await waitFor(() => {
+      const code = container.querySelector<HTMLElement>(
+        `[data-section-id="${s5}"] pre code`,
+      )
+      expect(code?.className).toBe('language-ts')
+      expect(code?.textContent).toBe('const a = 1\nconst b = 2')
+    })
+    expect(onEnterAtEnd).not.toHaveBeenCalled()
+
+    await userEvent.keyboard('{Enter}{Enter}{Enter}after code')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s5}"] p`)?.textContent,
+      ).toBe('after code')
+    })
+  })
+
+  it('exits a code block via closing fence, focused Exit pill, and tapping below, and scopes Ctrl+A inside code first', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000841'
+    const s2 = '0190a000-0000-7000-8000-000000000842'
+    const onEnterAtEnd = vi.fn()
+    const host = document.createElement('article')
+    host.className = 'page'
+    host.style.paddingBottom = '140px'
+    document.body.append(host)
+    try {
+      const { container } = render(RichTextEditor, {
+        target: host,
+        props: {
+          value: '',
+          flowSections: [
+            { id: s1, type: 'text', value: '<p>Intro line</p>' },
+            { id: s2, type: 'text', value: '<p></p>' },
+          ],
+          onEnterAtEnd,
+          onchange: () => {},
+        },
+      })
+      const para = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>(
+          `[data-section-id="${s2}"] p`,
+        )
+        if (!el) throw new Error('paragraph missing')
+        return el
+      })
+      await userEvent.click(para)
+      await userEvent.keyboard('```{Enter}alpha{Enter}beta')
+      const code = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>(
+          `[data-section-id="${s2}"] pre code`,
+        )
+        if (!el) throw new Error('code block missing')
+        expect(el.textContent).toBe('alpha\nbeta')
+        return el
+      })
+
+      await waitFor(() => {
+        expect(
+          document.body.querySelector<HTMLButtonElement>(
+            '.code-block-exit-btn',
+          ),
+        ).not.toBeNull()
+      })
+
+      await userEvent.keyboard('{Control>}a{/Control}')
+      await waitFor(() => {
+        expect(window.getSelection()?.toString()).toBe('alpha\nbeta')
+        expect(document.body.querySelector('.code-block-exit-btn')).toBeNull()
+      })
+
+      await userEvent.keyboard('{Control>}a{/Control}')
+      await waitFor(() => {
+        const selected = window.getSelection()?.toString() ?? ''
+        expect(selected).toContain('Intro line')
+        expect(selected).toContain('alpha')
+      })
+
+      await userEvent.click(code)
+      const activeExit = await waitFor(() => {
+        const btn = document.body.querySelector<HTMLButtonElement>(
+          '.code-block-exit-btn',
+        )
+        if (!btn) throw new Error('exit pill missing after click')
+        return btn
+      })
+      await userEvent.click(activeExit)
+      await waitFor(() => {
+        expect(document.body.querySelector('.code-block-exit-btn')).toBeNull()
+      })
+      await userEvent.keyboard('below pill')
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-section-id="${s2}"] p`)?.textContent,
+        ).toBe('below pill')
+      })
+
+      const pAfter = container.querySelector<HTMLElement>(
+        `[data-section-id="${s2}"] p`,
+      )
+      if (!pAfter) throw new Error('paragraph below missing')
+      await userEvent.click(code)
+      await userEvent.keyboard('{ArrowDown}{End}{Enter}```{Enter}after fence')
+      await waitFor(() => {
+        expect(code.textContent).toBe('alpha\nbeta')
+        const paragraphs = [
+          ...container.querySelectorAll(`[data-section-id="${s2}"] p`),
+        ].map((el) => el.textContent)
+        expect(paragraphs).toContain('after fence')
+      })
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('creates a normal paragraph when clicking empty page space below a trailing code block', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000843'
+    const host = document.createElement('article')
+    host.className = 'page'
+    host.style.paddingBottom = '160px'
+    document.body.append(host)
+    try {
+      const { container } = render(RichTextEditor, {
+        target: host,
+        props: {
+          value: '',
+          flowSections: [
+            { id: s1, type: 'text', value: '<pre><code>only code</code></pre>' },
+          ],
+          onchange: () => {},
+        },
+      })
+      const pre = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>(
+          `[data-section-id="${s1}"] pre`,
+        )
+        if (!el) throw new Error('pre missing')
+        return el
+      })
+      const preRect = pre.getBoundingClientRect()
+      const hostRect = host.getBoundingClientRect()
+      await userEvent.pointer([
+        {
+          target: host,
+          coords: {
+            x: Math.round(preRect.left - hostRect.left + 20),
+            y: Math.round(preRect.bottom - hostRect.top + 36),
+          },
+          keys: '[MouseLeft]',
+        },
+      ])
+      await userEvent.keyboard('tapped below')
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-section-id="${s1}"] p`)?.textContent,
+        ).toBe('tapped below')
+      })
+    } finally {
+      host.remove()
+    }
   })
 })

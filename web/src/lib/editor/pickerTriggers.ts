@@ -42,6 +42,8 @@ import {
   sectionRange,
 } from './virtualSections'
 
+const REFERENCE_TRIGGER = '$'
+
 interface PickerAnchor {
   left: number
   right: number
@@ -471,13 +473,18 @@ export function createPickerTriggersController(
         '\n',
         '\0',
       )
-      if (!text.startsWith('#')) {
+      if (!text.startsWith(REFERENCE_TRIGGER)) {
         closeReferencePicker()
         return
       }
       if (state.referenceStage === 'document') {
-        state.referenceQuery = text.slice(1)
+        const query = text.slice(1)
+        state.referenceQuery = query
         const options = currentReferenceOptions()
+        if (query.trim() !== '' && /\s/.test(query) && options.length === 0) {
+          closeReferencePicker(true)
+          return
+        }
         if (state.referenceIndex >= options.length) state.referenceIndex = 0
       }
       return
@@ -492,7 +499,7 @@ export function createPickerTriggersController(
           : ''
       if (
         selection.from <= dismissedReferenceAt ||
-        !token.startsWith('#') ||
+        !token.startsWith(REFERENCE_TRIGGER) ||
         /\s/.test(token.slice(1))
       ) {
         dismissedReferenceAt = null
@@ -502,7 +509,7 @@ export function createPickerTriggersController(
     }
     const from = selection.from
     const previous = current.state.doc.textBetween(from - 1, from)
-    if (previous !== '#') return
+    if (previous !== REFERENCE_TRIGGER) return
     const before =
       from >= 2 ? current.state.doc.textBetween(from - 2, from - 1) : ''
     if (before !== '' && !/[\s([{"']/.test(before)) return
@@ -799,7 +806,7 @@ export function createPickerTriggersController(
           '\n',
           '\0',
         )
-        if (!text.startsWith('#')) closeReferencePicker()
+        if (!text.startsWith(REFERENCE_TRIGGER)) closeReferencePicker()
         else if (state.referenceStage === 'document') {
           state.referenceQuery = text.slice(1)
         }
@@ -1009,7 +1016,7 @@ export function createPickerTriggersController(
         '\n',
         '\0',
       )
-      if (!query.startsWith('#')) return
+      if (!query.startsWith(REFERENCE_TRIGGER)) return
     }
     const reference = {
       type: REF_NODE,
@@ -1208,11 +1215,22 @@ export function createPickerTriggersController(
         return true
       }
       if (event.key === 'Enter') {
-        event.preventDefault()
         if (state.referenceStage === 'document') {
           const option = currentReferenceOptions()[state.referenceIndex]
-          if (option) chooseReferenceDocument(option)
-        } else if (!state.referenceLoading) {
+          if (!option) {
+            if (event.target instanceof HTMLInputElement) {
+              event.preventDefault()
+              return true
+            }
+            closeReferencePicker(true)
+            return false
+          }
+          event.preventDefault()
+          chooseReferenceDocument(option)
+          return true
+        }
+        event.preventDefault()
+        if (!state.referenceLoading) {
           insertSelectedReferenceSection()
         }
         return true
