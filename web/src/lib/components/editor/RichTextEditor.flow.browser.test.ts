@@ -1,6 +1,9 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { WasmCrdtDocument } from '@/lib/api/wasm'
+import { Awareness } from '@/lib/collab/collabAwareness'
+import { disposeCrdtChannel } from '@/lib/collab/crdtBus'
 import type { PmEditor as Editor } from '@/lib/editor/pmEditor'
 import { sectionIdAt } from '@/lib/editor/virtualSections'
 import RichTextEditor from './RichTextEditor.svelte'
@@ -1880,5 +1883,104 @@ describe('first-focus heading caret placement', () => {
         ),
       ).toBeNull()
     })
+  })
+
+  it('removes a single-letter reference permanently across collaborative CRDT reload via Backspace and Delete', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000841'
+    const sectionKey = `flow:${s1}`
+    const doc = new WasmCrdtDocument()
+    const awareness = new Awareness(doc)
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: s1,
+          type: 'text',
+          value: `<p>a <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">e</span></p>`,
+        },
+      ],
+      collaboration: {
+        doc,
+        section: sectionKey,
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+
+    try {
+      const editorEl = await waitFor(() => {
+        const el = rendered.container.querySelector<
+          HTMLElement & { editor: Editor }
+        >('[data-flow-editor]')
+        if (!el?.editor) throw new Error('editor missing')
+        return el
+      })
+      await waitFor(() => {
+        expect(
+          rendered.container.querySelector(`span[data-doc-ref="${referenceId}"]`),
+        ).not.toBeNull()
+      })
+
+      editorEl.editor.commands.focus()
+      editorEl.editor.commands.setTextSelection(4)
+      await userEvent.keyboard('{Backspace}{Backspace}')
+      await waitFor(() => {
+        expect(
+          rendered.container.querySelector(`[data-section-id="${s1}"] p`)
+            ?.textContent,
+        ).toBe('e')
+      })
+
+      await userEvent.keyboard('{Delete}')
+      await waitFor(() => {
+        expect(
+          rendered.container.querySelector(`span[data-doc-ref="${referenceId}"]`),
+        ).toBeNull()
+      })
+
+      const snapshot = doc.encodeState()
+      rendered.unmount()
+
+      const reloadedDoc = new WasmCrdtDocument()
+      const reloadedAwareness = new Awareness(reloadedDoc)
+      reloadedDoc.loadSnapshot(snapshot)
+      const reloaded = render(RichTextEditor, {
+        value: '',
+        flowSections: [{ id: s1, type: 'text', value: '<p></p>' }],
+        collaboration: {
+          doc: reloadedDoc,
+          section: sectionKey,
+          awareness: reloadedAwareness,
+          user: { name: 'Alice', color: '#ff0000' },
+        },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+      })
+      try {
+        await waitFor(() => {
+          expect(
+            reloaded.container.querySelector(`[data-section-id="${s1}"] p`),
+          ).not.toBeNull()
+        })
+        expect(
+          reloaded.container.querySelector(`span[data-doc-ref="${referenceId}"]`),
+        ).toBeNull()
+        expect(
+          reloaded.container.querySelector(`[data-section-id="${s1}"] p`)
+            ?.textContent,
+        ).toBe('')
+      } finally {
+        reloaded.unmount()
+        reloadedAwareness.destroy()
+        disposeCrdtChannel(reloadedDoc)
+        reloadedDoc.free()
+      }
+    } finally {
+      awareness.destroy()
+      disposeCrdtChannel(doc)
+      doc.free()
+    }
   })
 })
