@@ -60,7 +60,11 @@ class PinnedPagesWidget : GlanceAppWidget() {
             val renderVersion = maxOf(stateRevision, liveRevision)
             val snapshot = WidgetSnapshotStore.read(context)
             val hasSession = RecurringCheckWorker.hasSessionCookie(context)
-            val themeConfig = WidgetThemeStore.readConfig(context, appWidgetId)
+            val themeConfig = WidgetThemeStore.readConfig(
+                context,
+                appWidgetId,
+                WidgetThemeStore.DEFAULT_PINNED_CORNER_RADIUS_DP
+            )
             val appTheme = WidgetThemeStore.readAppTheme(context)
             val theme = WidgetThemeStore.resolveTheme(themeConfig, appTheme)
             GlanceTheme {
@@ -69,7 +73,8 @@ class PinnedPagesWidget : GlanceAppWidget() {
                     snapshot = snapshot,
                     hasSession = hasSession,
                     renderVersion = renderVersion,
-                    theme = theme
+                    theme = theme,
+                    cornerRadiusDp = WidgetThemeStore.clampCornerRadiusDp(themeConfig.cornerRadiusDp)
                 )
             }
         }
@@ -82,7 +87,8 @@ private fun PinnedPagesWidgetContent(
     snapshot: WidgetSnapshot?,
     hasSession: Boolean,
     renderVersion: Long,
-    theme: ResolvedWidgetTheme
+    theme: ResolvedWidgetTheme,
+    cornerRadiusDp: Int
 ) {
     val openHome = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -96,7 +102,13 @@ private fun PinnedPagesWidgetContent(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(surfaceBg)
-            .cornerRadius(16.dp)
+            .then(
+                if (cornerRadiusDp > 0) {
+                    GlanceModifier.cornerRadius(cornerRadiusDp.dp)
+                } else {
+                    GlanceModifier
+                }
+            )
             .padding(12.dp)
     ) {
         Text(

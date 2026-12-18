@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { userId } from '@/lib/models/ids'
 import * as androidBridge from '@/lib/utils/androidBridge'
-import { stopAndroidWidgetSync, syncAndroidWidgets } from './androidWidgets'
+import {
+  flushAndroidWidgetSync,
+  stopAndroidWidgetSync,
+  syncAndroidWidgets,
+} from './androidWidgets'
 import { clearNotificationsState, notificationsState } from './notifications.svelte'
 
 const ALICE_ID = userId('0190a000-0000-7000-8000-000000000010')
@@ -232,6 +236,60 @@ describe('syncAndroidWidgets', () => {
             syncedAtMs: 1_700_000_065_000,
           }),
         ],
+      }),
+      { preserveDueTasks: false },
+    )
+  })
+
+  it('flushes pending debounced widget snapshots immediately when backgrounded', () => {
+    vi.spyOn(androidBridge, 'isAndroidNative').mockReturnValue(true)
+    const updateSpy = vi
+      .spyOn(androidBridge, 'updateAndroidWidgetSnapshot')
+      .mockResolvedValue()
+
+    authState.session = { user_id: ALICE_ID, username: 'alice' }
+    notificationsState.scheduleLoaded = true
+    notificationsState.scheduleUpdatedAtMs = 1_700_000_090_000
+    notificationsState.scheduledTasks = [
+      {
+        docId: '0190a000-0000-7000-8000-000000000020',
+        taskId: '0190a000-0000-7000-8000-000000000099',
+        title: 'Offline task',
+        dueAtMs: 1_700_000_090_000,
+        occurrenceKey: 'count:1@1700000090000',
+        dedupKey: 'recurring:0190a000-0000-7000-8000-000000000020:Task due: Offline task:count:1@1700000090000',
+        url: '/#/p/0190a000-0000-7000-8000-000000000020/b/0190a000-0000-7000-8000-000000000099',
+        status: 'due',
+        completedCount: 0,
+        syncedAtMs: 1_700_000_090_000,
+      },
+    ]
+
+    syncAndroidWidgets()
+    expect(updateSpy).not.toHaveBeenCalled()
+
+    flushAndroidWidgetSync()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        dueTasksUpdatedAtMs: 1_700_000_090_000,
+        dueTasks: [expect.objectContaining({ title: 'Offline task' })],
+      }),
+      { preserveDueTasks: false },
+    )
+
+    vi.runAllTimers()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+
+    notificationsState.scheduleUpdatedAtMs = 1_700_000_095_000
+    notificationsState.scheduledTasks = []
+    syncAndroidWidgets()
+    flushAndroidWidgetSync()
+    expect(updateSpy).toHaveBeenCalledTimes(2)
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        dueTasksUpdatedAtMs: 1_700_000_095_000,
+        dueTasks: [],
       }),
       { preserveDueTasks: false },
     )

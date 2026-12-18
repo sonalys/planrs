@@ -33,6 +33,10 @@ import {
   selectPage,
 } from '@/lib/app/core/routing.svelte'
 import { closeSettings } from './settings.svelte'
+import {
+  refreshRecurringScheduleForDocument,
+  removeRecurringScheduleForDocuments,
+} from './notifications.svelte'
 import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { folderDisplayName } from './share.svelte'
 import { confirmTrashPage, sidebarActionsState } from './sidebarActions.svelte'
@@ -185,6 +189,7 @@ export async function restoreTrashedPage(id: DocumentId): Promise<void> {
       ...documentsState.documentDeletedAt,
       [id]: restored.deleted_at,
     }
+    void refreshRecurringScheduleForDocument(id)
     trashState.trashDocuments = trashState.trashDocuments.filter(
       (page) => page.id !== id,
     )
@@ -226,6 +231,9 @@ export async function deletePageIds(ids: DocumentId[]): Promise<void> {
           lastError = errorText(error)
         }
       }
+    }
+    if (deleted.length > 0) {
+      removeRecurringScheduleForDocuments(deleted)
     }
     if (deleted.length > 0 && indexConnected()) {
       await writeIndex((document) => forgetPages(document, deleted)).catch(

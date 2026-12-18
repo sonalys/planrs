@@ -26,7 +26,8 @@ enum class WidgetAppearance {
 
 data class WidgetThemeConfig(
     val followAppTheme: Boolean = true,
-    val appearance: WidgetAppearance = WidgetAppearance.SYSTEM
+    val appearance: WidgetAppearance = WidgetAppearance.SYSTEM,
+    val cornerRadiusDp: Int = WidgetThemeStore.DEFAULT_CORNER_RADIUS_DP
 )
 
 data class WidgetThemeVariantArgb(
@@ -87,11 +88,17 @@ data class ResolvedWidgetTheme(
 )
 
 object WidgetThemeStore {
+    const val MIN_CORNER_RADIUS_DP = 0
+    const val MAX_CORNER_RADIUS_DP = 32
+    const val DEFAULT_CORNER_RADIUS_DP = 22
+    const val DEFAULT_PINNED_CORNER_RADIUS_DP = 16
+
     private const val PREFS_NAME = "planrs_widget_theme_prefs"
     private const val APP_THEME_FILENAME = "widget_app_theme.json"
     private const val MAX_JSON_BYTES = 16 * 1024
     private const val KEY_FOLLOW_PREFIX = "follow_app_"
     private const val KEY_APPEARANCE_PREFIX = "appearance_"
+    private const val KEY_CORNER_RADIUS_PREFIX = "corner_radius_"
 
     val DEFAULT_APP_LIGHT = WidgetThemeVariantArgb(
         surface = 0xFFFFFFFF.toInt(),
@@ -161,14 +168,26 @@ object WidgetThemeStore {
 
     fun appThemeFile(context: Context): File = File(context.filesDir, APP_THEME_FILENAME)
 
-    fun readConfig(context: Context, appWidgetId: Int): WidgetThemeConfig {
+    fun clampCornerRadiusDp(value: Int): Int = value.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+
+    fun readConfig(
+        context: Context,
+        appWidgetId: Int,
+        defaultCornerRadiusDp: Int = DEFAULT_CORNER_RADIUS_DP
+    ): WidgetThemeConfig {
+        val fallbackRadius = clampCornerRadiusDp(defaultCornerRadiusDp)
         if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
-            return WidgetThemeConfig()
+            return WidgetThemeConfig(cornerRadiusDp = fallbackRadius)
         }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val follow = prefs.getBoolean("$KEY_FOLLOW_PREFIX$appWidgetId", true)
         val appearance = WidgetAppearance.parse(prefs.getString("$KEY_APPEARANCE_PREFIX$appWidgetId", null))
-        return WidgetThemeConfig(followAppTheme = follow, appearance = appearance)
+        val cornerRadiusDp = clampCornerRadiusDp(prefs.getInt("$KEY_CORNER_RADIUS_PREFIX$appWidgetId", fallbackRadius))
+        return WidgetThemeConfig(
+            followAppTheme = follow,
+            appearance = appearance,
+            cornerRadiusDp = cornerRadiusDp
+        )
     }
 
     fun saveConfig(context: Context, appWidgetId: Int, config: WidgetThemeConfig) {
@@ -177,6 +196,7 @@ object WidgetThemeStore {
             .edit()
             .putBoolean("$KEY_FOLLOW_PREFIX$appWidgetId", config.followAppTheme)
             .putString("$KEY_APPEARANCE_PREFIX$appWidgetId", config.appearance.name)
+            .putInt("$KEY_CORNER_RADIUS_PREFIX$appWidgetId", clampCornerRadiusDp(config.cornerRadiusDp))
             .apply()
         WidgetSnapshotStore.bumpRevision()
     }
@@ -187,6 +207,7 @@ object WidgetThemeStore {
         for (id in appWidgetIds) {
             editor.remove("$KEY_FOLLOW_PREFIX$id")
             editor.remove("$KEY_APPEARANCE_PREFIX$id")
+            editor.remove("$KEY_CORNER_RADIUS_PREFIX$id")
         }
         editor.apply()
     }

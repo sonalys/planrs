@@ -8,13 +8,16 @@ import {
 } from '@/lib/api/offline'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { documentsState } from '@/lib/app/core/documents.svelte'
 import {
   clearPushMetaDb,
   readPendingNotificationReads,
+  readRecurringSchedule,
   writeRecurringSchedule,
 } from '@/lib/app/core/pushMetaDb'
 import * as pushNotifications from '@/lib/app/core/pushNotifications.svelte'
 import * as routing from '@/lib/app/core/routing.svelte'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import {
@@ -33,10 +36,12 @@ import {
   openMobileNotificationTarget,
   performNotificationAction,
   recordOfflineAutomationNotifications,
+  removeRecurringScheduleForDocuments,
   startOfflineNotificationScanner,
   stopOfflineNotificationScanner,
   syncNotificationsFromStorage,
   toggleNotificationsPopover,
+  watchOpenPageRecurringNotifications,
 } from './notifications.svelte'
 
 const ALICE_ID = userId('0190a000-0000-7000-8000-000000000010')
@@ -947,6 +952,259 @@ describe('notifications store', () => {
 
     deferred.resolve?.(true)
     await pending
+    await clearPushMetaDb()
+  })
+
+  it('propagates newly added offline after_completion and default-pool tasks without wiping during page loads', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = false
+    const nowMs = Date.parse('2026-12-18T08:30:00.000Z')
+    const sectionId = newSectionId()
+    const afterCompletionTaskId = newSectionId()
+    const rotatingAllWritersTaskId = newSectionId()
+    const snapshot: Snapshot = {
+      shape: null,
+      properties: { title: 'Chores' },
+      sections: {},
+      blocks: [{ id: sectionId, type: 'recurring' }],
+      inside: {
+        [sectionId]: [
+          {
+            id: afterCompletionTaskId,
+            type: 'recurring_task',
+            parent: sectionId,
+            title: 'Take vitamins',
+            schedule: { every_minutes: 1440 },
+            scheduleMode: 'after_completion',
+            rotationMode: 'rotate',
+            assignees: [ALICE_ID],
+            rotateAfter: 1,
+            createdAt: '2026-12-18T08:25:00.000Z',
+          },
+          {
+            id: rotatingAllWritersTaskId,
+            type: 'recurring_task',
+            parent: sectionId,
+            title: 'Check mail',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'fixed',
+            rotationMode: 'rotate',
+            assignees: [],
+            rotateAfter: 1,
+            createdAt: '2026-12-18T08:00:00.000Z',
+          },
+        ],
+      },
+    }
+
+    const collected = collectScheduledRecurringTasksFromSnapshot(
+      DOC_ID,
+      snapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(collected.map((item) => item.taskId)).toEqual([
+      afterCompletionTaskId,
+      rotatingAllWritersTaskId,
+    ])
+    expect(collected[0]?.status).toBe('due')
+    expect(collected[0]?.dueAtMs).toBe(Date.parse('2026-12-18T08:25:00.000Z'))
+    expect(collected[1]?.assigneeName).toBe('alice')
+
+    const dueNotifs = collectDueRecurringNotificationsFromSnapshot(
+      DOC_ID,
+      snapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(dueNotifs.map((item) => item.action.block_id)).toEqual([
+      afterCompletionTaskId,
+    ])
+
+    routing.routingState.selectedId = DOC_ID
+    pageDocumentState.snapshot = snapshot
+    watchOpenPageRecurringNotifications()
+    expect(notificationsState.scheduleLoaded).toBe(true)
+    expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(0)
+    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+      expect.arrayContaining([afterCompletionTaskId, rotatingAllWritersTaskId]),
+    )
+
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {},
+      sections: {},
+      blocks: null,
+    }
+    watchOpenPageRecurringNotifications()
+    expect(notificationsState.scheduledTasks).toHaveLength(2)
+
+    routing.routingState.selectedId = null
+    await clearPushMetaDb()
+  })
+
+  it('propagates offline task removals, recurring block removals, and trashed pages without resurrecting cached items', async () => {
+    await clearPushMetaDb()
+    connectionState.networkOnline = false
+    const otherDocId = documentId('0190a000-0000-7000-8000-000000000021')
+    const sectionId = newSectionId()
+    const taskOneId = newSectionId()
+    const taskTwoId = newSectionId()
+    const otherTaskId = newSectionId()
+
+    await writeRecurringSchedule({
+      userId: ALICE_ID,
+      updatedAt: 1_700_000_000_000,
+      items: [
+        {
+          docId: DOC_ID,
+          taskId: taskOneId,
+          title: 'Task due: Wipe counters',
+          dueAtMs: 1_700_000_000_000,
+          occurrenceKey: 'count:1@1700000000000',
+          dedupKey: `recurring:${DOC_ID}:Task due: Wipe counters:count:1@1700000000000`,
+          url: `/#/p/${DOC_ID}/b/${taskOneId}`,
+          status: 'due',
+        },
+        {
+          docId: otherDocId,
+          taskId: otherTaskId,
+          title: 'Task due: Pay rent',
+          dueAtMs: 1_700_000_100_000,
+          occurrenceKey: 'count:1@1700000100000',
+          dedupKey: `recurring:${otherDocId}:Task due: Pay rent:count:1@1700000100000`,
+          url: `/#/p/${otherDocId}/b/${otherTaskId}`,
+          status: 'upcoming',
+        },
+      ],
+    })
+
+    routing.routingState.selectedId = DOC_ID
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: { title: 'Chores' },
+      sections: {},
+      blocks: [{ id: sectionId, type: 'recurring' }],
+      inside: {
+        [sectionId]: [
+          {
+            id: taskOneId,
+            type: 'recurring_task',
+            parent: sectionId,
+            title: 'Wipe counters',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'after_completion',
+            rotationMode: 'rotate',
+            assignees: [ALICE_ID],
+            rotateAfter: 1,
+            createdAt: '2026-12-18T08:00:00.000Z',
+          },
+          {
+            id: taskTwoId,
+            type: 'recurring_task',
+            parent: sectionId,
+            title: 'Take out recycling',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'after_completion',
+            rotationMode: 'rotate',
+            assignees: [ALICE_ID],
+            rotateAfter: 1,
+            createdAt: '2026-12-18T08:01:00.000Z',
+          },
+        ],
+      },
+    }
+    watchOpenPageRecurringNotifications()
+    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+      [taskOneId, taskTwoId],
+    )
+    const afterAddTs = notificationsState.scheduleUpdatedAtMs
+
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: { title: 'Chores' },
+      sections: {},
+      blocks: [{ id: sectionId, type: 'recurring' }],
+      inside: {
+        [sectionId]: [
+          {
+            id: taskTwoId,
+            type: 'recurring_task',
+            parent: sectionId,
+            title: 'Take out recycling',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'after_completion',
+            rotationMode: 'rotate',
+            assignees: [ALICE_ID],
+            rotateAfter: 1,
+            createdAt: '2026-12-18T08:01:00.000Z',
+          },
+        ],
+      },
+    }
+    watchOpenPageRecurringNotifications()
+    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+      [taskTwoId],
+    )
+    expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(afterAddTs)
+    const afterRemoveOneTs = notificationsState.scheduleUpdatedAtMs
+
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: { title: 'Chores' },
+      sections: {},
+      blocks: [],
+      inside: {},
+    }
+    watchOpenPageRecurringNotifications()
+    expect(notificationsState.scheduledTasks).toEqual([])
+    expect(notificationsState.scheduleUpdatedAtMs).toBeGreaterThan(
+      afterRemoveOneTs,
+    )
+
+    startOfflineNotificationScanner()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+      [],
+    )
+    stopOfflineNotificationScanner()
+
+    clearNotificationsState()
+    await writeRecurringSchedule({
+      userId: ALICE_ID,
+      updatedAt: 1_700_000_000_000,
+      items: [
+        {
+          docId: otherDocId,
+          taskId: otherTaskId,
+          title: 'Task due: Pay rent',
+          dueAtMs: 1_700_000_100_000,
+          occurrenceKey: 'count:1@1700000100000',
+          dedupKey: `recurring:${otherDocId}:Task due: Pay rent:count:1@1700000100000`,
+          url: `/#/p/${otherDocId}/b/${otherTaskId}`,
+          status: 'upcoming',
+        },
+      ],
+    })
+    startOfflineNotificationScanner()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(notificationsState.scheduledTasks.map((item) => item.taskId)).toEqual(
+      [otherTaskId],
+    )
+
+    documentsState.documentDeletedAt = {
+      ...documentsState.documentDeletedAt,
+      [otherDocId]: '2026-12-18T08:30:00.000Z',
+    }
+    removeRecurringScheduleForDocuments([otherDocId])
+    expect(notificationsState.scheduledTasks).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const storedAfterTrash = await readRecurringSchedule()
+    expect(storedAfterTrash?.items).toEqual([])
+
+    stopOfflineNotificationScanner()
+    documentsState.documentDeletedAt = {}
+    routing.routingState.selectedId = null
     await clearPushMetaDb()
   })
 })

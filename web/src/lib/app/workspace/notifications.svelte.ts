@@ -19,13 +19,15 @@ import {
 } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import type { EmittedNotification } from '@/lib/models/automations/automations'
-import { tryDocumentId, tryUuid } from '@/lib/models/ids'
+import { tryDocumentId, tryUuid, type UserId } from '@/lib/models/ids'
 import {
   evaluateRecurringTask,
   formatRecurringDueNotificationBody,
   normalizeRecurringTask,
   RECURRING_REMINDER_TITLE,
   recurringScheduleSummary,
+  type RecurringTaskEvaluation,
+  type RecurringTaskState,
 } from '@/lib/models/page/recurring'
 import type { CoreBlock, Snapshot } from '@/lib/models/types'
 import {
@@ -51,8 +53,13 @@ import {
 import { canReadReference } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
-import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
+import {
+  documentsState,
+  isDocumentTrashed,
+  pageTitle,
+} from '@/lib/app/core/documents.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import {
   type PendingNotificationReadRef,
   type PushReadFallbackMeta,
@@ -84,7 +91,6 @@ import {
 } from '@/lib/app/page/pageDocument.svelte'
 import { membersState } from './members.svelte'
 import { closeSettings } from './settings.svelte'
-import { closeTrash } from './trash.svelte'
 
 const MAX_OFFLINE_NOTIFICATIONS = 200
 const MAX_OFFLINE_SCAN_DOCS = 64
@@ -129,9 +135,15 @@ let scanning = false
 let checkingDue = false
 let lastScheduleSyncAtMs = 0
 let scheduleWarmedForUser: string | null = null
+let persistedHydratedForUser: string | null = null
+let persistedHydratePromise: Promise<{
+  hasPersisted: boolean
+  skippedAny: boolean
+}> | null = null
 let inFlightLoad: Promise<void> | null = null
 let lastServerLoadAtMs = 0
 const scheduledByDoc = new Map<string, ScheduledRecurringTask[]>()
+const locallySyncedDocIds = new Set<string>()
 const recurringPresenceCache = new Map<
   string,
   { state: Uint8Array; hasRecurring: boolean }
@@ -463,7 +475,10 @@ export function clearNotificationsState(): void {
   stopOfflineNotificationScanner()
   recurringPresenceCache.clear()
   scheduledByDoc.clear()
+  locallySyncedDocIds.clear()
   scheduleWarmedForUser = null
+  persistedHydratedForUser = null
+  persistedHydratePromise = null
   lastScheduleSyncAtMs = 0
   inFlightLoad = null
   lastServerLoadAtMs = 0
@@ -977,7 +992,7 @@ export function openNotifications(pushHistory = true): void {
   notificationsState.popoverOpen = false
   layoutState.mobileSidebarOpen = false
   closeSettings()
-  closeTrash()
+  coreLifecycle.closeTrash()
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   if (routingState.selectedId) {
@@ -1092,6 +1107,38 @@ function notificationActionUrl(notification: UserNotification): string {
   return `/${notificationsRouteHash()}`
 }
 
+function resolveLocalTaskWriters(
+  docId: string,
+  task: RecurringTaskState,
+  currentUserId: string | null,
+): readonly UserId[] | undefined {
+  if (docId === routingState.selectedId && documentsState.pageWriters) {
+    return documentsState.pageWriters
+  }
+  if (
+    currentUserId &&
+    task.rotationMode !== 'unassigned' &&
+    (task.poolMode === 'exclude' || task.assignees.length === 0)
+  ) {
+    return [currentUserId as UserId]
+  }
+  return undefined
+}
+
+function effectiveTriggerDueAtMs(
+  task: RecurringTaskState,
+  evaluated: RecurringTaskEvaluation,
+): number | null {
+  if (evaluated.dueAtMs !== null) return evaluated.dueAtMs
+  if (
+    task.scheduleMode === 'after_completion' &&
+    evaluated.lastCompletion === null
+  ) {
+    return task.createdAtMs
+  }
+  return null
+}
+
 export function collectScheduledRecurringTasksFromSnapshot(
   docId: string,
   snapshot: Snapshot,
@@ -1135,14 +1182,14 @@ export function collectScheduledRecurringTasksFromSnapshot(
         task,
         nowMs,
         nextRecurringOccurrence,
+        resolveLocalTaskWriters(docId, task, currentUserId),
       )
-      if (evaluated.dueAtMs === null) continue
-      if (
-        evaluated.currentAssignee &&
-        evaluated.currentAssignee !== currentUserId
-      ) {
-        continue
-      }
+      const triggerDueAtMs = effectiveTriggerDueAtMs(task, evaluated)
+      if (triggerDueAtMs === null) continue
+      const assignedToUser = evaluated.currentAssignee
+        ? evaluated.currentAssignee === currentUserId
+        : task.rotationMode === 'unassigned'
+      if (!assignedToUser) continue
       const userStatus =
         evaluated.status === 'done' &&
         task.rotationMode !== 'unassigned' &&
@@ -1150,7 +1197,7 @@ export function collectScheduledRecurringTasksFromSnapshot(
         evaluated.lastCompletion.completedBy !== currentUserId
           ? 'upcoming'
           : evaluated.status
-      const occurrenceKey = `count:${evaluated.nextCount}@${evaluated.dueAtMs}`
+      const occurrenceKey = `count:${evaluated.nextCount}@${triggerDueAtMs}`
       const taskTitle = task.title || 'Recurring task'
       const title = `Task due: ${taskTitle}`
       const dedupKey = `recurring:${docId}:${title}:${occurrenceKey}`
@@ -1181,7 +1228,7 @@ export function collectScheduledRecurringTasksFromSnapshot(
         docId,
         taskId: task.id,
         title: taskTitle,
-        dueAtMs: evaluated.dueAtMs,
+        dueAtMs: triggerDueAtMs,
         occurrenceKey,
         dedupKey,
         url,
@@ -1266,14 +1313,30 @@ function earliestUnhandledDueAtMs(): number | null {
 async function persistRecurringSchedule(
   userId: string,
   updatedAtMs = Date.now(),
+  options?: { bumpAfterHydrate?: boolean },
 ): Promise<void> {
-  const items = flattenedScheduledTasks()
+  let items = flattenedScheduledTasks()
+  let finalUpdatedAtMs = updatedAtMs
   notificationsState.scheduledTasks = items
   notificationsState.scheduleLoaded = true
-  notificationsState.scheduleUpdatedAtMs = updatedAtMs
-  const storedUpdatedAt = updatedAtMs > 0 ? updatedAtMs : Date.now()
-  const schedule =
-    items.length > 0 ? { userId, updatedAt: storedUpdatedAt, items } : null
+  notificationsState.scheduleUpdatedAtMs = finalUpdatedAtMs
+  if (persistedHydratePromise) {
+    await persistedHydratePromise
+    if (authState.session?.user_id !== userId) return
+    items = flattenedScheduledTasks()
+    finalUpdatedAtMs = options?.bumpAfterHydrate
+      ? Math.max(
+          Date.now(),
+          updatedAtMs,
+          notificationsState.scheduleUpdatedAtMs + 1,
+        )
+      : Math.max(updatedAtMs, notificationsState.scheduleUpdatedAtMs)
+    notificationsState.scheduledTasks = items
+    notificationsState.scheduleLoaded = true
+    notificationsState.scheduleUpdatedAtMs = finalUpdatedAtMs
+  }
+  const storedUpdatedAt = finalUpdatedAtMs > 0 ? finalUpdatedAtMs : Date.now()
+  const schedule = { userId, updatedAt: storedUpdatedAt, items }
   await writeRecurringSchedule(schedule)
   if (isAndroidNative()) {
     void syncAndroidRecurringSchedule(schedule)
@@ -1419,6 +1482,7 @@ export async function checkDueRecurringTasksWithSync(
         }
       }
 
+      persistedHydratedForUser = currentUserId
       scheduledByDoc.clear()
       for (const task of outcome.tasks) {
         const entry: ScheduledRecurringTask = {
@@ -1599,8 +1663,14 @@ async function backfillRecurringScheduleFromCache(
   for (const rawId of cachedIds) {
     if (authState.session?.user_id !== currentUserId) return
     if (scannedCount >= MAX_OFFLINE_SCAN_DOCS) break
+    if (locallySyncedDocIds.has(rawId)) continue
     const docId = tryDocumentId(rawId)
-    if (!docId || !canReadReference(docId)) continue
+    if (!docId) continue
+    if (isDocumentTrashed(docId)) {
+      scheduledByDoc.delete(rawId)
+      continue
+    }
+    if (!canReadReference(docId)) continue
     scannedCount += 1
     try {
       const state = await readCachedState(rawId)
@@ -1643,21 +1713,41 @@ async function backfillRecurringScheduleFromCache(
       }
     } catch {}
   }
-  await persistRecurringSchedule(currentUserId, 0)
+  await persistRecurringSchedule(
+    currentUserId,
+    notificationsState.scheduleUpdatedAtMs,
+  )
   rescheduleNextRecurringWakeup()
   void checkDueRecurringTasksWithSync()
 }
 
-async function warmRecurringScheduleFromCache(
+async function hydratePersistedSchedule(
   currentUserId: string,
-  nowMs = Date.now(),
-): Promise<void> {
-  if (scheduleWarmedForUser === currentUserId) return
-  scheduleWarmedForUser = currentUserId
-  const persisted = await readRecurringSchedule()
-  if (persisted && persisted.userId === currentUserId) {
-    lastScheduleSyncAtMs = persisted.updatedAt
+): Promise<{ hasPersisted: boolean; skippedAny: boolean }> {
+  if (persistedHydratedForUser === currentUserId) {
+    return { hasPersisted: false, skippedAny: false }
+  }
+  if (persistedHydratePromise) return persistedHydratePromise
+  const run = (async () => {
+    const persisted = await readRecurringSchedule()
+    if (authState.session?.user_id !== currentUserId) {
+      return { hasPersisted: false, skippedAny: false }
+    }
+    persistedHydratedForUser = currentUserId
+    if (!persisted || persisted.userId !== currentUserId) {
+      return { hasPersisted: false, skippedAny: false }
+    }
+    lastScheduleSyncAtMs = Math.max(lastScheduleSyncAtMs, persisted.updatedAt)
+    let skippedAny = false
     for (const item of persisted.items) {
+      const parsedDocId = tryDocumentId(item.docId)
+      if (
+        locallySyncedDocIds.has(item.docId) ||
+        (parsedDocId !== null && isDocumentTrashed(parsedDocId))
+      ) {
+        skippedAny = true
+        continue
+      }
       const list = scheduledByDoc.get(item.docId) ?? []
       if (!list.some((existing) => existing.taskId === item.taskId)) {
         list.push({
@@ -1669,7 +1759,37 @@ async function warmRecurringScheduleFromCache(
     }
     notificationsState.scheduledTasks = flattenedScheduledTasks()
     notificationsState.scheduleLoaded = true
-    notificationsState.scheduleUpdatedAtMs = persisted.updatedAt
+    notificationsState.scheduleUpdatedAtMs = Math.max(
+      notificationsState.scheduleUpdatedAtMs,
+      persisted.updatedAt,
+    )
+    return { hasPersisted: true, skippedAny }
+  })().finally(() => {
+    if (persistedHydratePromise === run) {
+      persistedHydratePromise = null
+    }
+  })
+  persistedHydratePromise = run
+  return run
+}
+
+async function warmRecurringScheduleFromCache(
+  currentUserId: string,
+  nowMs = Date.now(),
+): Promise<void> {
+  if (scheduleWarmedForUser === currentUserId) return
+  scheduleWarmedForUser = currentUserId
+  const { hasPersisted, skippedAny } =
+    await hydratePersistedSchedule(currentUserId)
+  if (authState.session?.user_id !== currentUserId) return
+  if (hasPersisted) {
+    if (skippedAny) {
+      const changedAtMs = Math.max(
+        Date.now(),
+        notificationsState.scheduleUpdatedAtMs + 1,
+      )
+      await persistRecurringSchedule(currentUserId, changedAtMs)
+    }
     void syncPeriodicRecurringCheck(earliestUnhandledDueAtMs())
     rescheduleNextRecurringWakeup(nowMs)
     void checkDueRecurringTasksWithSync(nowMs, { forceServerSync: true })
@@ -1752,11 +1872,13 @@ export function collectDueRecurringNotificationsFromSnapshot(
         task,
         nowMs,
         nextRecurringOccurrence,
+        resolveLocalTaskWriters(docId, task, currentUserId),
       )
+      const triggerDueAtMs = effectiveTriggerDueAtMs(task, evaluated)
       if (
         (evaluated.status !== 'due' && evaluated.status !== 'overdue') ||
-        evaluated.dueAtMs === null ||
-        evaluated.dueAtMs > nowMs
+        triggerDueAtMs === null ||
+        triggerDueAtMs > nowMs
       ) {
         continue
       }
@@ -1770,8 +1892,8 @@ export function collectDueRecurringNotificationsFromSnapshot(
       if (!evaluated.currentAssignee && !currentUserId) {
         continue
       }
-      const dueIso = new Date(evaluated.dueAtMs).toISOString()
-      const occurrenceKey = `count:${evaluated.nextCount}@${evaluated.dueAtMs}`
+      const dueIso = new Date(triggerDueAtMs).toISOString()
+      const occurrenceKey = `count:${evaluated.nextCount}@${triggerDueAtMs}`
       const taskTitle = task.title || 'Recurring task'
       const dedupKey = `recurring:${docId}:Task due: ${taskTitle}:${occurrenceKey}`
       out.push({
@@ -1806,7 +1928,11 @@ export async function scanOfflineDueRecurringTasks(
     const found: UserNotification[] = []
     const scannedIds = new Set<string>()
     const selectedId = routingState.selectedId
-    if (selectedId && pageDocumentState.snapshot.blocks) {
+    if (
+      selectedId &&
+      !isDocumentTrashed(selectedId) &&
+      pageDocumentState.snapshot.blocks
+    ) {
       scannedIds.add(selectedId)
       found.push(
         ...collectDueRecurringNotificationsFromSnapshot(
@@ -1826,7 +1952,8 @@ export async function scanOfflineDueRecurringTasks(
       if (scannedCount >= MAX_OFFLINE_SCAN_DOCS) break
       if (scannedIds.has(rawId)) continue
       const docId = tryDocumentId(rawId)
-      if (!docId || !canReadReference(docId)) continue
+      if (!docId || isDocumentTrashed(docId) || !canReadReference(docId))
+        continue
       scannedIds.add(rawId)
       scannedCount += 1
       try {
@@ -1935,18 +2062,120 @@ export function stopOfflineNotificationScanner(): void {
   }
 }
 
+export function removeRecurringScheduleForDocuments(
+  docIds: readonly string[],
+): void {
+  const currentUserId = authState.session?.user_id ?? null
+  if (!currentUserId || docIds.length === 0) return
+  let removedAny = false
+  for (const docId of docIds) {
+    locallySyncedDocIds.add(docId)
+    if (scheduledByDoc.delete(docId)) {
+      removedAny = true
+    }
+  }
+  if (!removedAny && !notificationsState.scheduleLoaded) return
+  const changedAtMs = Math.max(
+    Date.now(),
+    notificationsState.scheduleUpdatedAtMs + 1,
+  )
+  void persistRecurringSchedule(currentUserId, changedAtMs, {
+    bumpAfterHydrate: true,
+  })
+  rescheduleNextRecurringWakeup()
+}
+
+export async function refreshRecurringScheduleForDocument(
+  docId: string,
+): Promise<void> {
+  const currentUserId = authState.session?.user_id ?? null
+  if (!currentUserId) return
+  const parsedDocId = tryDocumentId(docId)
+  if (!parsedDocId || isDocumentTrashed(parsedDocId)) return
+  locallySyncedDocIds.add(docId)
+  try {
+    const state = await readCachedState(docId)
+    if (!state || authState.session?.user_id !== currentUserId) return
+    const snapshot = await snapshotFromState(state, docId)
+    if (!snapshot || authState.session?.user_id !== currentUserId) return
+    const hasRecurring =
+      Array.isArray(snapshot.blocks) &&
+      snapshot.blocks.some((block) => block?.type === 'recurring')
+    const scheduled = hasRecurring
+      ? collectScheduledRecurringTasksFromSnapshot(
+          docId,
+          snapshot,
+          currentUserId,
+        )
+      : []
+    const previous = scheduledByDoc.get(docId) ?? []
+    if (!sameScheduledTaskList(previous, scheduled)) {
+      const changedAtMs = Math.max(
+        Date.now(),
+        notificationsState.scheduleUpdatedAtMs + 1,
+      )
+      if (scheduled.length > 0) {
+        scheduledByDoc.set(
+          docId,
+          scheduled.map((entry) => ({ ...entry, syncedAtMs: changedAtMs })),
+        )
+      } else {
+        scheduledByDoc.delete(docId)
+      }
+      await persistRecurringSchedule(currentUserId, changedAtMs, {
+        bumpAfterHydrate: true,
+      })
+      rescheduleNextRecurringWakeup()
+    }
+  } catch {}
+}
+
 export function watchOpenPageRecurringNotifications(): void {
   const id = routingState.selectedId
   const currentUserId = authState.session?.user_id ?? null
   const snapshot = pageDocumentState.snapshot
   const blocks = snapshot.blocks
-  const hasRecurring =
-    Array.isArray(blocks) && blocks.some((block) => block?.type === 'recurring')
-  if (!id || !currentUserId) return
+  const _inside = snapshot.inside
+  const _writers = documentsState.pageWriters
+  const deletedAtMap = documentsState.documentDeletedAt
+  void _inside
+  void _writers
+  if (!currentUserId) return
   untrack(() => {
+    let prunedDeleted = false
+    for (const [docId, deletedAt] of Object.entries(deletedAtMap)) {
+      if (deletedAt == null) continue
+      locallySyncedDocIds.add(docId)
+      if (scheduledByDoc.delete(docId)) {
+        prunedDeleted = true
+      }
+    }
+    if (!id || !Array.isArray(blocks)) {
+      if (prunedDeleted) {
+        const changedAtMs = Math.max(
+          Date.now(),
+          notificationsState.scheduleUpdatedAtMs + 1,
+        )
+        void persistRecurringSchedule(currentUserId, changedAtMs, {
+          bumpAfterHydrate: true,
+        })
+        rescheduleNextRecurringWakeup()
+      }
+      return
+    }
+    locallySyncedDocIds.add(id)
+    const trashed = isDocumentTrashed(id)
+    const hasRecurring =
+      !trashed && blocks.some((block) => block?.type === 'recurring')
     if (!hasRecurring) {
-      if (scheduledByDoc.delete(id)) {
-        void persistRecurringSchedule(currentUserId)
+      if (scheduledByDoc.delete(id) || prunedDeleted) {
+        const changedAtMs = Math.max(
+          Date.now(),
+          notificationsState.scheduleUpdatedAtMs + 1,
+        )
+        void persistRecurringSchedule(currentUserId, changedAtMs, {
+          bumpAfterHydrate: true,
+        })
         rescheduleNextRecurringWakeup()
       }
       return
@@ -1957,8 +2186,11 @@ export function watchOpenPageRecurringNotifications(): void {
       currentUserId,
     )
     const previous = scheduledByDoc.get(id) ?? []
-    if (!sameScheduledTaskList(previous, scheduled)) {
-      const changedAtMs = Date.now()
+    if (!sameScheduledTaskList(previous, scheduled) || prunedDeleted) {
+      const changedAtMs = Math.max(
+        Date.now(),
+        notificationsState.scheduleUpdatedAtMs + 1,
+      )
       if (scheduled.length > 0) {
         scheduledByDoc.set(
           id,
@@ -1967,7 +2199,9 @@ export function watchOpenPageRecurringNotifications(): void {
       } else {
         scheduledByDoc.delete(id)
       }
-      void persistRecurringSchedule(currentUserId, changedAtMs)
+      void persistRecurringSchedule(currentUserId, changedAtMs, {
+        bumpAfterHydrate: true,
+      })
       rescheduleNextRecurringWakeup()
     }
     const dueNow = collectDueRecurringNotificationsFromSnapshot(

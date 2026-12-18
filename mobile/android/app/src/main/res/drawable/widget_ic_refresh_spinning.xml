@@ -1,0 +1,6 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/widget_ic_refresh">
+    <target
+        android:name="refresh_group"
+        android:animation="@animator/widget_refresh_spin" />
+</animated-vector>

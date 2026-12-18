@@ -3,7 +3,10 @@ package app.planrs.android.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.Uri
+import android.os.Build
+import android.widget.RemoteViews
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,7 +20,7 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
-import androidx.glance.appwidget.CircularProgressIndicator
+import androidx.glance.appwidget.AndroidRemoteViews
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -133,11 +136,11 @@ class DueTasksWidget : GlanceAppWidget() {
                     context = context,
                     snapshot = snapshot,
                     hasSession = hasSession,
-                    pendingOpsCount = pendingOps.size,
                     manualSyncing = manualSyncing,
                     renderVersion = renderVersion,
                     nowMs = nowMs,
-                    theme = theme
+                    theme = theme,
+                    cornerRadiusDp = WidgetThemeStore.clampCornerRadiusDp(themeConfig.cornerRadiusDp)
                 )
             }
         }
@@ -149,11 +152,11 @@ private fun DueTasksWidgetContent(
     context: Context,
     snapshot: WidgetSnapshot?,
     hasSession: Boolean,
-    pendingOpsCount: Int,
     manualSyncing: Boolean,
     renderVersion: Long,
     nowMs: Long,
-    theme: ResolvedWidgetTheme
+    theme: ResolvedWidgetTheme,
+    cornerRadiusDp: Int
 ) {
     val openHome = openRouteIntent(context, "/#/")
     val sortedTasks = snapshot?.let { WidgetSnapshotStore.sortTasksForWidget(it.dueTasks, nowMs) }.orEmpty()
@@ -167,7 +170,6 @@ private fun DueTasksWidgetContent(
     val surfaceBg = if (theme.useMaterialSurface) GlanceTheme.colors.surface else theme.surface.toColorProvider()
     val primaryText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurface else theme.text.toColorProvider()
     val mutedText = if (theme.useMaterialSurface) GlanceTheme.colors.onSurfaceVariant else theme.muted.toColorProvider()
-    val accentColor = if (theme.useMaterialSurface) GlanceTheme.colors.primary else theme.accent.toColorProvider()
     val rowDivider = theme.divider.toColorProvider()
     val overdueRowBg = theme.overdueRowBg.toColorProvider()
     val overdueBadgeBg = theme.overdueBadgeBg.toColorProvider()
@@ -189,8 +191,14 @@ private fun DueTasksWidgetContent(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(surfaceBg)
-            .cornerRadius(22.dp)
-            .padding(top = 10.dp, bottom = 6.dp)
+            .then(
+                if (cornerRadiusDp > 0) {
+                    GlanceModifier.cornerRadius(cornerRadiusDp.dp)
+                } else {
+                    GlanceModifier
+                }
+            )
+            .padding(top = 10.dp)
     ) {
         Row(
             modifier = GlanceModifier
@@ -198,45 +206,15 @@ private fun DueTasksWidgetContent(
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = GlanceModifier
-                    .defaultWeight()
-                    .clickable(
-                        onClick = actionStartActivity(openHome),
-                        rippleOverride = R.drawable.widget_no_ripple
-                    ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Tasks",
-                    style = TextStyle(
-                        color = primaryText,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+            Text(
+                text = "Tasks",
+                modifier = GlanceModifier.defaultWeight(),
+                style = TextStyle(
+                    color = primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
                 )
-            }
-            if (pendingOpsCount > 0) {
-                Box(
-                    modifier = GlanceModifier
-                        .background(pendingBadgeBg)
-                        .cornerRadius(8.dp)
-                        .clickable(actionRunCallback<WidgetRefreshAction>())
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "$pendingOpsCount offline",
-                        maxLines = 1,
-                        style = TextStyle(
-                            color = pendingFg,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    )
-                }
-                Spacer(modifier = GlanceModifier.width(4.dp))
-            }
+            )
             Box(
                 modifier = GlanceModifier
                     .size(32.dp)
@@ -251,9 +229,29 @@ private fun DueTasksWidgetContent(
                 contentAlignment = Alignment.Center
             ) {
                 if (isSyncing) {
-                    CircularProgressIndicator(
-                        modifier = GlanceModifier.size(20.dp),
-                        color = accentColor
+                    val spinnerViews = RemoteViews(context.packageName, R.layout.widget_refresh_spinner).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val dayTint = if (theme.useMaterialSurface) {
+                                context.getColor(android.R.color.system_accent1_600)
+                            } else {
+                                theme.accent.day
+                            }
+                            val nightTint = if (theme.useMaterialSurface) {
+                                context.getColor(android.R.color.system_accent1_200)
+                            } else {
+                                theme.accent.night
+                            }
+                            setColorStateList(
+                                R.id.widget_refresh_spinner,
+                                "setIndeterminateTintList",
+                                ColorStateList.valueOf(dayTint),
+                                ColorStateList.valueOf(nightTint)
+                            )
+                        }
+                    }
+                    AndroidRemoteViews(
+                        remoteViews = spinnerViews,
+                        modifier = GlanceModifier.size(18.dp)
                     )
                 } else {
                     Image(
@@ -617,18 +615,21 @@ internal fun formatTaskScheduleLine(
                 parts.add("Next: $nextWho")
             } else if (dueDateLabel.isNotEmpty()) {
                 parts.add("Next $dueDateLabel")
-            } else {
-                parts.add("Pending sync")
             }
-            parts.add("Tap to undo")
+            if (cadence.isNotEmpty()) parts.add(cadence)
             parts.joinToString(" · ")
         }
-        WidgetTaskVisualState.PENDING_UNDO -> "Undo pending sync · Tap to restore"
+        WidgetTaskVisualState.PENDING_UNDO -> {
+            val parts = mutableListOf<String>()
+            if (dueDateLabel.isNotEmpty()) parts.add(dueDateLabel)
+            if (cadence.isNotEmpty()) parts.add(cadence)
+            parts.joinToString(" · ")
+        }
         WidgetTaskVisualState.DONE -> {
             val parts = mutableListOf<String>()
             if (dueDateLabel.isNotEmpty()) parts.add("Next $dueDateLabel")
             if (cadence.isNotEmpty()) parts.add(cadence)
-            if (parts.isEmpty()) "Tap to undo" else parts.joinToString(" · ")
+            parts.joinToString(" · ")
         }
         WidgetTaskVisualState.OVERDUE -> {
             val parts = mutableListOf<String>()
@@ -674,9 +675,6 @@ internal fun formatTaskMetaLine(
     state: WidgetTaskVisualState
 ): String {
     val parts = mutableListOf<String>()
-    if (state == WidgetTaskVisualState.DONE) {
-        parts.add("Tap to undo")
-    }
     when (task.rotationMode) {
         "unassigned" -> parts.add("Anyone")
         "random" -> {

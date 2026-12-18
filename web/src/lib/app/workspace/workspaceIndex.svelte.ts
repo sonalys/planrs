@@ -62,6 +62,7 @@ import {
   confirmAccountAfterReconnect,
   replayAllowed,
 } from '@/lib/app/core/session.svelte'
+import { removeRecurringScheduleForDocuments } from './notifications.svelte'
 import { settingsState } from './settings.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { loadTrash } from './trash.svelte'
@@ -452,6 +453,7 @@ export async function cleanupOrphanedPages(
       }
     }
     if (deleted.length === 0) return
+    removeRecurringScheduleForDocuments(deleted)
     const deletedSet = new Set(deleted)
     documentsState.documents = documentsState.documents.filter(
       (document) => !deletedSet.has(document.id),
