@@ -12,6 +12,7 @@ import {
   type CanvasObjectId,
   userId,
 } from '@/lib/models/ids'
+import { serializeCanvasObjectsClipboard } from '@/lib/editor/pageClipboard'
 import CanvasBlock from './CanvasBlock.svelte'
 import CanvasLinkPanel from './CanvasLinkPanel.svelte'
 import CanvasImageEmbed from '@/lib/components/app/canvas/CanvasImageEmbed.svelte'
@@ -2785,5 +2786,90 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       { id: first, values: { x: 260, y: 80 } },
     ])
     view.unmount()
+  })
+
+  it('copies and pastes selected canvas blocks with real Ctrl+C and Ctrl+V inside an outer contenteditable page flow', async () => {
+    await page.viewport(900, 640)
+    const flowRoot = document.createElement('div')
+    flowRoot.contentEditable = 'true'
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside editable paragraph'
+    const frame = document.createElement('div')
+    frame.setAttribute('data-section-widget-frame', 'canvas-frame')
+    frame.contentEditable = 'false'
+    const canvasHost = document.createElement('div')
+    frame.append(canvasHost)
+    flowRoot.append(outside, frame)
+    document.body.prepend(flowRoot)
+
+    const pastedId = canvasObjectId('0190a000-0000-7000-8000-00000000e099')
+    const sectionId = `canvas-browser-clip-${++block}`
+    const payload = serializeCanvasObjectsClipboard(
+      [
+        {
+          id: first,
+          type: 'canvas_object',
+          fields: {
+            shape: { type: 'string', value: 'rectangle' },
+            x: { type: 'float', value: 80 },
+            y: { type: 'float', value: 80 },
+            width: { type: 'float', value: 120 },
+            height: { type: 'float', value: 60 },
+          },
+        },
+      ],
+      sectionId,
+    )
+    const oncopyobjects = vi.fn(() => ({ payload, plain: '' }))
+    const onpasteobjects = vi.fn(async () => [pastedId])
+    const view = render(CanvasBlock, {
+      target: canvasHost,
+      props: {
+        sectionId,
+        objects: [shape(first, { x: 80, y: 80, width: 120, height: 60 })],
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oncopyobjects,
+        onpasteobjects,
+      },
+    })
+    try {
+      await userEvent.click(outside)
+      const boxEl = view.container.querySelector<HTMLElement>(
+        `[data-canvas-object="${first}"]`,
+      )
+      if (!boxEl) throw new Error('canvas box missing')
+      const rect = boxEl.getBoundingClientRect()
+      await mouse('mousePressed', {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      })
+      await mouse('mouseReleased', {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      })
+
+      await userEvent.keyboard('{Control>}c{/Control}')
+      await expect.poll(() => oncopyobjects.mock.calls.length).toBe(1)
+
+      await userEvent.keyboard('{Control>}v{/Control}')
+      await expect.poll(() => onpasteobjects.mock.calls.length).toBe(1)
+    } finally {
+      view.unmount()
+      flowRoot.remove()
+    }
   })
 })

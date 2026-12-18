@@ -587,4 +587,47 @@ describe('form fields and table cell editors keep native clipboard actions', () 
       canvasSurface.remove()
     }
   })
+
+  it('routes paste dispatched on document.body or a stale external node to a focused canvas owner', () => {
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside'
+    const canvasRoot = document.createElement('div')
+    canvasRoot.setAttribute('data-canvas', 'c1')
+    canvasRoot.setAttribute('data-canvas-paste', '')
+    const surface = document.createElement('div')
+    surface.tabIndex = 0
+    canvasRoot.append(surface)
+    document.body.append(outside, canvasRoot)
+    surface.focus()
+
+    const paste = vi.fn(({ target }) => {
+      expect(target).toBe(surface)
+      return true
+    })
+    const release = registerClipboardOwner(canvasRoot, {
+      order: 'target',
+      paste,
+    })
+    try {
+      const bodyPaste = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(bodyPaste, 'clipboardData', {
+        value: { types: [], getData: () => '' },
+      })
+      document.body.dispatchEvent(bodyPaste)
+      expect(bodyPaste.defaultPrevented).toBe(true)
+      expect(paste).toHaveBeenCalledTimes(1)
+
+      const stalePaste = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(stalePaste, 'clipboardData', {
+        value: { types: [], getData: () => '' },
+      })
+      outside.dispatchEvent(stalePaste)
+      expect(stalePaste.defaultPrevented).toBe(true)
+      expect(paste).toHaveBeenCalledTimes(2)
+    } finally {
+      release()
+      outside.remove()
+      canvasRoot.remove()
+    }
+  })
 })

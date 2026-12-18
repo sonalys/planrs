@@ -1153,7 +1153,9 @@ describe('first-focus heading caret placement', () => {
     await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
     await userEvent.keyboard('`b`')
     await waitFor(() => {
-      expect(para.innerHTML).toBe('aa<br><code>b</code>')
+      expect(para.querySelector('br')).not.toBeNull()
+      expect(para.querySelector('code')?.textContent).toBe('b')
+      expect(para.textContent).toBe('aab')
     })
     const lineTwoTop = editor.editor.view.coordsAtPos(
       editor.editor.view.state.selection.head,
@@ -2110,14 +2112,16 @@ describe('first-focus heading caret placement', () => {
     })
   })
 
-  it('exits inline code to the right on ArrowRight and to the left on ArrowLeft without jumping lines or blocks', async () => {
+  it('steps through all four inline code boundary positions with visibly distinct carets before and after the pill', async () => {
     const s1 = '0190a000-0000-7000-8000-000000000971'
     const s2 = '0190a000-0000-7000-8000-000000000972'
     const s3 = '0190a000-0000-7000-8000-000000000973'
+    const s4 = '0190a000-0000-7000-8000-000000000974'
     const { container } = renderFlow(false, undefined, undefined, undefined, [
       { id: s1, type: 'text', value: '<p><code>block</code><br>Next line</p>' },
       { id: s2, type: 'text', value: '<p><code>tail</code></p>' },
       { id: s3, type: 'text', value: '<p><code>head</code></p>' },
+      { id: s4, type: 'text', value: '<p>hi <code>mid</code> bye</p>' },
     ])
     const editorEl = await waitFor(() => {
       const el = container.querySelector<HTMLElement & { editor: Editor }>(
@@ -2132,11 +2136,49 @@ describe('first-focus heading caret placement', () => {
       ).not.toBeNull()
     })
 
+    const caretX = (): number => {
+      const sel = window.getSelection()
+      if (!sel || sel.rangeCount === 0) throw new Error('selection missing')
+      const range = sel.getRangeAt(0)
+      const rect = range.getClientRects()[0] ?? range.getBoundingClientRect()
+      if (rect.height > 0 || rect.left > 0) return rect.left
+      if (range.startContainer.nodeType === Node.ELEMENT_NODE) {
+        const before = range.startContainer.childNodes[range.startOffset - 1]
+        if (before instanceof Element) {
+          return before.getBoundingClientRect().right
+        }
+        const after = range.startContainer.childNodes[range.startOffset]
+        if (after instanceof Element) {
+          return after.getBoundingClientRect().left
+        }
+      }
+      return editorEl.editor.view.coordsAtPos(
+        editorEl.editor.state.selection.from,
+      ).left
+    }
+
     const endOfBlock = 2 + 'block'.length
     editorEl.editor.commands.focus()
     editorEl.editor.commands.setTextSelection(endOfBlock)
+    const insideRightX = caretX()
+    expect(
+      container.querySelector(`[data-section-id="${s1}"] code .code-mark-active`),
+    ).not.toBeNull()
     await userEvent.keyboard('{ArrowRight}')
     expect(editorEl.editor.state.selection.from).toBe(endOfBlock)
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    expect(
+      container.querySelector(`[data-section-id="${s1}"] code .code-mark-active`),
+    ).toBeNull()
+    const outsideRightX = caretX()
+    expect(outsideRightX).toBeGreaterThan(insideRightX + 2)
+
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(editorEl.editor.state.selection.from).toBe(endOfBlock)
+    expect(editorEl.editor.isActive('code')).toBe(true)
+    expect(Math.abs(caretX() - insideRightX)).toBeLessThan(1.5)
+
+    await userEvent.keyboard('{ArrowRight}')
     expect(editorEl.editor.isActive('code')).toBe(false)
     await userEvent.keyboard(' after')
     await waitFor(() => {
@@ -2148,10 +2190,19 @@ describe('first-focus heading caret placement', () => {
     const s2Start = editorEl.editor.state.doc.child(0).nodeSize + 2
     const s2End = s2Start + 'tail'.length
     editorEl.editor.commands.setTextSelection(s2End)
+    const tailInsideX = caretX()
     await userEvent.keyboard('{ArrowRight}')
     expect(editorEl.editor.state.selection.from).toBe(s2End)
     expect(editorEl.editor.isActive('code')).toBe(false)
-    await userEvent.keyboard('!')
+    expect(caretX()).toBeGreaterThan(tailInsideX + 2)
+    await userEvent.keyboard('{Backspace}')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s2}"] code`)?.textContent,
+      ).toBe('tai')
+    })
+    await userEvent.keyboard('l')
+    await userEvent.keyboard('{ArrowRight}!')
     await waitFor(() => {
       expect(
         container.querySelector(`[data-section-id="${s2}"] p`)?.innerHTML,
@@ -2163,22 +2214,89 @@ describe('first-focus heading caret placement', () => {
       editorEl.editor.state.doc.child(1).nodeSize +
       2
     editorEl.editor.commands.setTextSelection(s3Start)
+    const headInsideX = caretX()
     await userEvent.keyboard('{ArrowLeft}')
     expect(editorEl.editor.state.selection.from).toBe(s3Start)
     expect(editorEl.editor.isActive('code')).toBe(false)
-    await userEvent.keyboard('pre ')
+    expect(caretX()).toBeLessThan(headInsideX - 2)
+    await userEvent.keyboard('{Delete}')
     await waitFor(() => {
       expect(
-        container.querySelector(`[data-section-id="${s3}"] p`)?.innerHTML,
-      ).toBe('pre <code>head</code>')
+        container.querySelector(`[data-section-id="${s3}"] code`)?.textContent,
+      ).toBe('ead')
+    })
+    await userEvent.keyboard('h')
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}pre ')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s3}"] p`)?.textContent,
+      ).toBe('pre head')
+      expect(
+        container.querySelector(`[data-section-id="${s3}"] code`)?.textContent,
+      ).toBe('head')
     })
 
-    const s2CodeEnd =
-      editorEl.editor.state.doc.child(0).nodeSize + 2 + 'tail'.length
-    editorEl.editor.commands.setTextSelection(s2CodeEnd)
+    const s4Start =
+      editorEl.editor.state.doc.child(0).nodeSize +
+      editorEl.editor.state.doc.child(1).nodeSize +
+      editorEl.editor.state.doc.child(2).nodeSize +
+      2
+    const afterFirstCodeChar = s4Start + 'hi '.length + 1
+    editorEl.editor.commands.setTextSelection(afterFirstCodeChar)
+    expect(editorEl.editor.isActive('code')).toBe(true)
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(editorEl.editor.state.selection.from).toBe(s4Start + 'hi '.length)
+    expect(editorEl.editor.isActive('code')).toBe(true)
+    const midInsideLeftX = caretX()
+    await userEvent.keyboard('X')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s4}"] code`)?.textContent,
+      ).toBe('Xmid')
+    })
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}')
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    const midOutsideLeftX = caretX()
+    expect(midOutsideLeftX).toBeLessThan(midInsideLeftX - 2)
+    await userEvent.keyboard('Y')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s4}"] p`)?.textContent,
+      ).toBe('hi YXmid bye')
+      expect(
+        container.querySelector(`[data-section-id="${s4}"] code`)?.textContent,
+      ).toBe('Xmid')
+    })
+
+    const beforeEnterInsideLeftX = caretX()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(editorEl.editor.isActive('code')).toBe(true)
+    expect(caretX()).toBeGreaterThan(beforeEnterInsideLeftX + 2)
+    await userEvent.keyboard('Z')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s4}"] code`)?.textContent,
+      ).toBe('ZXmid')
+    })
+
+    const afterCodeSpace = s4Start + 'hi YZXmid '.length
+    editorEl.editor.commands.setTextSelection(afterCodeSpace)
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    const midOutsideRightX = caretX()
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(editorEl.editor.isActive('code')).toBe(true)
+    const midInsideRightX = caretX()
+    expect(midOutsideRightX).toBeGreaterThan(midInsideRightX + 2)
+    await userEvent.keyboard('!')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s4}"] code`)?.textContent,
+      ).toBe('ZXmid!')
+    })
     await userEvent.keyboard('{ArrowRight}')
     expect(editorEl.editor.isActive('code')).toBe(false)
-    await userEvent.keyboard('{ArrowRight}')
-    expect(editorEl.editor.state.selection.from).toBeGreaterThan(s2CodeEnd)
+    expect(caretX()).toBeGreaterThan(midInsideRightX + 2)
   })
 })

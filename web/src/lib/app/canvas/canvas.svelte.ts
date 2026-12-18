@@ -178,12 +178,19 @@ function serializeCanvasBlockForClipboard(
   const page = viewSourcePageId ? null : pageDocumentState.crdt
   const inside = pageDocumentState.snapshot.inside
   const { id, type, parent: _parent, ...rest } = block
+  const embed = readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
+  const effectiveType =
+    embed?.type === 'checklist' || type === 'checklist'
+      ? 'checklist'
+      : embed?.type === 'table' || type === 'table'
+        ? 'table'
+        : 'canvas_object'
   const copied: CanvasClipboardObject = {
     id: id as CanvasObjectId,
-    type: type === 'checklist' || type === 'table' ? type : 'canvas_object',
+    type: effectiveType,
     fields: $state.snapshot(rest),
   }
-  if (type === 'checklist') {
+  if (effectiveType === 'checklist') {
     const children = viewSourcePageId
       ? viewSourceBlocksInside(viewSourcePageId, id)
       : page
@@ -198,7 +205,6 @@ function serializeCanvasBlockForClipboard(
         : page
           ? entryLabelHtml(readLabelRichText(page, child.id))
           : ''
-      if (html === '' && text === '') continue
       const indent =
         typeof child.indent === 'number' && child.indent > 0
           ? child.indent
@@ -212,7 +218,7 @@ function serializeCanvasBlockForClipboard(
       })
     }
     if (entries.length > 0) copied.entries = entries
-  } else if (type === 'table') {
+  } else if (effectiveType === 'table') {
     const children = viewSourcePageId
       ? viewSourceBlocksInside(viewSourcePageId, id)
       : page

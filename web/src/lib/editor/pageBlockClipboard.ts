@@ -466,6 +466,14 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     ) {
       return false
     }
+    const activeCanvas = active?.closest('[data-canvas]') ?? null
+    if (
+      activeCanvas &&
+      target.closest('[data-canvas]') === activeCanvas &&
+      !deps.isBridgeActive()
+    ) {
+      return false
+    }
     const bridge = deps.getBridgeElement()
     const selection = window.getSelection()
     if (!deps.isBridgeActive() && !bridge?.contains(target)) {

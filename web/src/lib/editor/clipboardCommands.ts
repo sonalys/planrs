@@ -346,11 +346,15 @@ function elementOf(node: EventTarget | Node | null): Element | null {
 }
 
 function selectionTarget(): Element | null {
+  const active = elementOf(document.activeElement)
+  const activeCanvas = active?.closest('[data-canvas]') ?? null
   const selection = window.getSelection()
   if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
-    return elementOf(selection.getRangeAt(0).startContainer)
+    const anchor = elementOf(selection.getRangeAt(0).startContainer)
+    if (!activeCanvas || (anchor && activeCanvas.contains(anchor))) {
+      return anchor
+    }
   }
-  const active = elementOf(document.activeElement)
   if (
     active &&
     active !== document.body &&
@@ -363,6 +367,24 @@ function selectionTarget(): Element | null {
       ? selection.getRangeAt(0).startContainer
       : document.activeElement,
   )
+}
+
+function clipboardEventTarget(raw: EventTarget | null): Element | null {
+  const direct = elementOf(raw)
+  const active = elementOf(document.activeElement)
+  if (
+    active &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    (!direct ||
+      direct === document.body ||
+      direct === document.documentElement ||
+      (!active.contains(direct) &&
+        active.closest('[data-canvas-paste]') !== null))
+  ) {
+    return active
+  }
+  return direct ?? active
 }
 
 function isField(target: EventTarget | null): boolean {
@@ -447,9 +469,17 @@ function install(): () => void {
       if (key === 'x') event.preventDefault()
       return
     }
-    if (!access.canWrite()) return
     const target = selectionTarget()
-    const content = target ? copy(target, key === 'x') : null
+    if (!target) return
+    if (!access.canWrite()) {
+      if (target.closest('[data-canvas]') === null) return
+      const content = copy(target, key === 'x')
+      if (!content) return
+      event.preventDefault()
+      copyThroughBrowser(content)
+      return
+    }
+    const content = copy(target, key === 'x')
     if (!content) return
     event.preventDefault()
     write(content)
@@ -472,7 +502,7 @@ function install(): () => void {
       return
     }
     if (isField(event.target)) return
-    const target = elementOf(event.target)
+    const target = clipboardEventTarget(event.target)
     const content = target ? copy(target, event.type === 'cut') : null
     if (!content) return
     event.preventDefault()
@@ -484,7 +514,7 @@ function install(): () => void {
   function handlePaste(event: ClipboardEvent): void {
     pasteDelivered = true
     if (isTextField(event.target)) return
-    const target = elementOf(event.target)
+    const target = clipboardEventTarget(event.target)
     if (!target) return
     const data = ClipboardContent.fromDataTransfer(event.clipboardData)
     if (paste(target, data, shiftHeld, event)) {

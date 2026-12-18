@@ -994,6 +994,17 @@
   font-size: 0.88em;
 }
 
+.rich-text-content.ProseMirror-focused code:has(.code-mark-active) {
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+@media (forced-colors: active) {
+  .rich-text-content.ProseMirror-focused code:has(.code-mark-active) {
+    outline: 1px solid Highlight;
+  }
+}
+
 .rich-text-content pre code {
   padding: 0;
   background: none;
