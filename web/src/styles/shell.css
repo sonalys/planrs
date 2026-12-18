@@ -160,6 +160,59 @@
   pointer-events: none;
 }
 
+.main-scrollbar-touch-track {
+  display: none;
+}
+
+.main-scrollbar-touch-thumb {
+  position: absolute;
+  top: 0;
+  right: 3px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+  opacity: 0.48;
+  pointer-events: none;
+  will-change: transform;
+  transition:
+    width 120ms ease,
+    right 120ms ease,
+    opacity 140ms ease;
+}
+
+.app-shell > .main-scrollbar-proxy.is-scrolling .main-scrollbar-touch-thumb {
+  opacity: 0.85;
+}
+
+.app-shell > .main-scrollbar-proxy.is-dragging .main-scrollbar-touch-thumb {
+  right: 2px;
+  width: 8px;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-scrollbar-touch-thumb {
+    transition: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .main-scrollbar-touch-thumb {
+    opacity: 0.85;
+  }
+}
+
+@media (forced-colors: active) {
+  .main-scrollbar-touch-thumb {
+    background: CanvasText;
+    opacity: 1;
+  }
+
+  .app-shell > .main-scrollbar-proxy.is-dragging .main-scrollbar-touch-thumb {
+    background: Highlight;
+  }
+}
+
 .app-shell:has(> .main-scrollbar-proxy):not(.auth-mode) > .main {
   scrollbar-width: none;
 }

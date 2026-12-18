@@ -9,6 +9,8 @@
 
   let proxyElement = $state<HTMLElement | null>(null);
   let spacerElement = $state<HTMLElement | null>(null);
+  let touchTrackElement = $state<HTMLElement | null>(null);
+  let touchThumbElement = $state<HTMLElement | null>(null);
 
   $effect(() => {
     const main = target;
@@ -17,6 +19,8 @@
     if (!main || !proxy || !spacer) return;
     const binding = bindMainScrollbarProxy(main, proxy, spacer, {
       deferInitialSync: true,
+      touchTrack: touchTrackElement,
+      touchThumb: touchThumbElement,
     });
     return () => {
       binding.destroy();
@@ -31,4 +35,7 @@
   bind:this={proxyElement}
 >
   <div class="main-scrollbar-proxy-spacer" bind:this={spacerElement}></div>
+  <div class="main-scrollbar-touch-track" bind:this={touchTrackElement}>
+    <div class="main-scrollbar-touch-thumb" bind:this={touchThumbElement}></div>
+  </div>
 </div>
