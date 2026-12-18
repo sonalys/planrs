@@ -3,11 +3,13 @@ import { documentId, userId } from '@/lib/models/ids'
 import {
   ApiError,
   api,
+  NetworkError,
   requestLinkPreview,
   UnexpectedResponseError,
 } from './client'
 import { graphqlErrorStatus } from './errors'
 import { graphqlMe, graphqlRequest } from './graphql'
+import { isNetworkError } from './offline'
 import { isSessionEndedError } from './sessionEnd'
 
 afterEach(() => {
@@ -44,21 +46,75 @@ describe('logout', () => {
 })
 
 describe('an ended session', () => {
-  it('turns a GraphQL HTTP 401 into an ApiError with status 401', async () => {
+  it('turns an acknowledged GraphQL HTTP 401 into a session-ended ApiError while treating proxy 401 as offline', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(
         async () =>
-          new Response(JSON.stringify({ errors: [{ message: 'ended' }] }), {
-            status: 401,
-            headers: { 'Content-Type': 'application/json' },
-          }),
+          new Response(
+            JSON.stringify({
+              planrs_error: true,
+              code: 'SESSION_EXPIRED',
+              error: 'Session expired',
+            }),
+            {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ),
       ),
     )
     const error = await graphqlMe().catch((reason: unknown) => reason)
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).status).toBe(401)
+    expect((error as ApiError).acknowledged).toBe(true)
     expect(isSessionEndedError(error)).toBe(true)
+    expect(isNetworkError(error)).toBe(false)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<!doctype html><html><body>Proxy Auth</body></html>', {
+            status: 401,
+            headers: { 'Content-Type': 'text/html' },
+          }),
+      ),
+    )
+    const proxyError = await graphqlMe().catch((reason: unknown) => reason)
+    expect(proxyError).toBeInstanceOf(ApiError)
+    expect((proxyError as ApiError).status).toBe(401)
+    expect((proxyError as ApiError).acknowledged).toBe(false)
+    expect(isSessionEndedError(proxyError)).toBe(false)
+    expect(isNetworkError(proxyError)).toBe(true)
+  })
+
+  it('treats server 5xx, INTERNAL, NetworkError, and unacknowledged 403 identically to offline', () => {
+    expect(isNetworkError(new NetworkError(new Error('dropped')))).toBe(true)
+    expect(isNetworkError(new UnexpectedResponseError('bad json'))).toBe(true)
+    expect(isNetworkError(new ApiError(500, 'Internal error'))).toBe(true)
+    expect(
+      isNetworkError(
+        new ApiError(200, 'Internal error', 'INTERNAL', undefined, true),
+      ),
+    ).toBe(true)
+    expect(isNetworkError(new ApiError(403, 'Proxy blocked'))).toBe(true)
+    expect(
+      isNetworkError(
+        new ApiError(403, 'Forbidden', 'FORBIDDEN', undefined, true),
+      ),
+    ).toBe(false)
+    expect(
+      isNetworkError(
+        new ApiError(
+          401,
+          'Invalid credentials',
+          'INVALID_CREDENTIALS',
+          undefined,
+          true,
+        ),
+      ),
+    ).toBe(false)
   })
 })
 
@@ -122,11 +178,22 @@ describe('GraphQL error status mapping and ported API operations (DR-0111)', () 
     expect(graphqlErrorStatus('FORBIDDEN', 'Unauthorized', 502)).toBe(502)
 
     expect(
-      isSessionEndedError(new ApiError(200, 'Unauthorized', 'FORBIDDEN')),
+      isSessionEndedError(
+        new ApiError(200, 'Unauthorized', 'FORBIDDEN', undefined, true),
+      ),
     ).toBe(true)
     expect(
+      isSessionEndedError(new ApiError(200, 'Unauthorized', 'FORBIDDEN')),
+    ).toBe(false)
+    expect(
       isSessionEndedError(
-        new ApiError(200, 'You do not have access to this data.', 'FORBIDDEN'),
+        new ApiError(
+          200,
+          'You do not have access to this data.',
+          'FORBIDDEN',
+          undefined,
+          true,
+        ),
       ),
     ).toBe(false)
   })

@@ -114,6 +114,13 @@ object WidgetSnapshotStore {
     private val revisionCounter = AtomicLong(1L)
     private val _revisionFlow = MutableStateFlow(1L)
     val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
+    private val _manualSyncingFlow = MutableStateFlow(false)
+    val manualSyncingFlow: StateFlow<Boolean> = _manualSyncingFlow.asStateFlow()
+
+    fun setManualSyncing(active: Boolean) {
+        _manualSyncingFlow.value = active
+        bumpRevision()
+    }
 
     fun bumpRevision(): Long {
         val next = revisionCounter.incrementAndGet()

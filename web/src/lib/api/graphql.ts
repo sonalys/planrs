@@ -1,4 +1,11 @@
-import { ApiError, httpErrorMessage, UnexpectedResponseError } from './errors'
+import {
+  ApiError,
+  httpErrorMessage,
+  isHtmlErrorResponse,
+  parsePlanrsErrorBody,
+  parsePlanrsErrorObject,
+  UnexpectedResponseError,
+} from './errors'
 import { userId } from '@/lib/models/ids'
 import type { MemberProfile, WhoAmI } from '@/lib/models/types'
 
@@ -7,6 +14,7 @@ interface GraphqlError {
 
   extensions?: {
     code?: unknown
+    planrs_error?: unknown
     problems?: unknown
   } | null
 }
@@ -75,15 +83,42 @@ export async function graphqlRequest<T>(
       .catch(() => null)) as GraphqlResponse<T> | null
   }
   if (!response.ok || (body?.errors && body.errors.length > 0)) {
-    const codes = (body?.errors ?? []).map((error) => error.extensions?.code)
-    const code = codes.includes('INTERNAL') ? 'INTERNAL' : codes[0]
-    const problems = extractProblems(body?.errors)
+    if (body?.errors && body.errors.length > 0) {
+      const codes = body.errors.map((error) => error.extensions?.code)
+      const code = codes.includes('INTERNAL') ? 'INTERNAL' : codes[0]
+      const problems = extractProblems(body.errors)
+      const acknowledged = body.errors.some(
+        (error) => error.extensions?.planrs_error === true,
+      )
+      throw new ApiError(
+        response.status,
+        body.errors.map((error) => error.message).join('; ') ||
+          httpErrorMessage(response, text),
+        typeof code === 'string' ? code : undefined,
+        problems,
+        acknowledged,
+        false,
+      )
+    }
+    const acknowledged =
+      parsePlanrsErrorBody(text) ?? parsePlanrsErrorObject(body)
+    if (acknowledged) {
+      throw new ApiError(
+        response.status,
+        acknowledged.message,
+        acknowledged.code,
+        undefined,
+        true,
+        false,
+      )
+    }
     throw new ApiError(
       response.status,
-      body?.errors?.map((error) => error.message).join('; ') ||
-        httpErrorMessage(response, text),
-      typeof code === 'string' ? code : undefined,
-      problems,
+      httpErrorMessage(response, text),
+      undefined,
+      undefined,
+      false,
+      isHtmlErrorResponse(response, text),
     )
   }
   if (!body || typeof body !== 'object' || body.data == null) {
@@ -108,12 +143,14 @@ function memberProfile(user: GraphqlProfile): MemberProfile {
   }
 }
 
-export async function graphqlMe(): Promise<WhoAmI | null> {
+export async function graphqlMe(
+  options: { signal?: AbortSignal } = {},
+): Promise<WhoAmI | null> {
   const data = await graphqlRequest<{
     me:
       | ({ id: string; username: string; groups: string[] } & GraphqlProfile)
       | null
-  }>(`query Me { me { id username groups ${PROFILE_FIELDS} } }`)
+  }>(`query Me { me { id username groups ${PROFILE_FIELDS} } }`, {}, undefined, options)
   return data.me
     ? {
         user_id: userId(data.me.id),

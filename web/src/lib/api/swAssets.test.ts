@@ -1245,4 +1245,81 @@ describe('public/sw.js lifecycle and cache pruning', () => {
     expect(pushFirstSw.showNotification).toHaveBeenCalledOnce()
     await clearPushMetaDb()
   })
+
+  it('serves cached shell immediately offline, falls back on server errors, and prevents stamped shell cache poisoning', async () => {
+    const shellCache = createFakeCache({
+      '/': new Response('<html>v1-root</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+      '/index.html': new Response('<html>v1-index</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    })
+
+    const offlineSw = bootServiceWorker({
+      version: 'v1',
+      activeWorker: true,
+      navigatorOnline: false,
+      initialCaches: { 'planrs-shell-v2': shellCache },
+      manifest: { version: 'v1', assets: [] },
+    })
+    const offlineRes = await offlineSw.dispatch('fetch', {
+      request: {
+        url: 'https://planrs.test/',
+        method: 'GET',
+        mode: 'navigate',
+      },
+    })
+    expect(await offlineRes?.clone().text()).toBe('<html>v1-root</html>')
+    expect(offlineSw.fetchFn).not.toHaveBeenCalled()
+
+    const errorSw = bootServiceWorker({
+      version: 'v1',
+      activeWorker: true,
+      navigatorOnline: true,
+      initialCaches: { 'planrs-shell-v2': shellCache },
+      manifest: { version: 'v1', assets: [] },
+      fetchOverride() {
+        return new Response('<html>502 Bad Gateway</html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      },
+    })
+    const errorRes = await errorSw.dispatch('fetch', {
+      request: {
+        url: 'https://planrs.test/',
+        method: 'GET',
+        mode: 'navigate',
+      },
+    })
+    expect(await errorRes?.clone().text()).toBe('<html>v1-root</html>')
+
+    const upgradeSw = bootServiceWorker({
+      version: 'v1',
+      activeWorker: true,
+      navigatorOnline: true,
+      initialCaches: { 'planrs-shell-v2': shellCache },
+      manifest: { version: 'v1', assets: [] },
+      fetchOverride() {
+        return new Response('<html>v2-new-build</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      },
+    })
+    const upgradeRes = await upgradeSw.dispatch('fetch', {
+      request: {
+        url: 'https://planrs.test/',
+        method: 'GET',
+        mode: 'navigate',
+      },
+    })
+    expect(await upgradeRes?.text()).toBe('<html>v2-new-build</html>')
+    expect(
+      await shellCache.entries.get('https://planrs.test/')?.text(),
+    ).toBe('<html>v1-root</html>')
+  })
 })

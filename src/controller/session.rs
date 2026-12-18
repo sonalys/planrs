@@ -1,4 +1,4 @@
-use super::error::{HandlerError, client_message};
+use super::error::{ApiErrorCode, HandlerError, HttpApiError, api_error_response, client_message};
 use super::events::end_session_connections;
 use super::router::AppState;
 use crate::{
@@ -231,7 +231,11 @@ pub(super) async fn recover_session(
                 if path == "/ws" {
                     request.extensions_mut().insert(EndedSession);
                 } else if !works_signed_out(path) {
-                    return StatusCode::UNAUTHORIZED.into_response();
+                    return api_error_response(
+                        StatusCode::UNAUTHORIZED,
+                        ApiErrorCode::SessionExpired,
+                        "Session expired",
+                    );
                 }
             }
             Err(error) => {
@@ -297,11 +301,10 @@ pub(super) struct LoginRequest {
 pub(super) async fn login(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<LoginRequest>,
-) -> Result<Response, (StatusCode, String)> {
+) -> Result<Response, HttpApiError> {
     if super::oidc::password_login_disabled(&state) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            super::oidc::PASSWORD_LOGIN_DISABLED.to_string(),
+        return Err(HttpApiError::forbidden(
+            super::oidc::PASSWORD_LOGIN_DISABLED,
         ));
     }
     let user = state
@@ -319,9 +322,10 @@ pub(super) async fn login(
             username = %payload.username,
             "Login failed"
         );
-        return Err((
+        return Err(HttpApiError::new(
             StatusCode::UNAUTHORIZED,
-            "Invalid username or password".to_string(),
+            ApiErrorCode::InvalidCredentials,
+            "Invalid username or password",
         ));
     };
 

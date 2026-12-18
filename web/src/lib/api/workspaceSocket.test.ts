@@ -866,7 +866,7 @@ describe('WorkspaceClient relation outbox', () => {
 
     online = true
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
-      new ApiError(403, 'Unauthorized'),
+      new ApiError(403, 'Unauthorized', 'FORBIDDEN', undefined, true),
     )
     await client.flushMutations()
 
@@ -951,7 +951,8 @@ describe('WorkspaceClient relation outbox', () => {
 describe('WorkspaceClient after the session ended', () => {
   const sessionEnded = vi.fn()
   const page = documentId('0190a000-0000-7000-8000-00000000f001')
-  const ended = () => new ApiError(401, 'Unauthorized')
+  const ended = () =>
+    new ApiError(401, 'Session expired', 'SESSION_EXPIRED', undefined, true)
 
   beforeEach(() => {
     sessionEnded.mockReset()
@@ -1283,7 +1284,9 @@ describe('documents made offline', () => {
     const kept = await client.createDocument({ content_type: 'page' })
     online = true
     vi.mocked(graphqlRequest)
-      .mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
+      .mockRejectedValueOnce(
+        new ApiError(403, 'Forbidden', 'FORBIDDEN', undefined, true),
+      )
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
 
     await client.flushDocumentMutations()
@@ -1614,7 +1617,7 @@ describe('documents made offline', () => {
     await client.deleteDocument(page)
     online = true
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
-      new ApiError(403, 'Forbidden'),
+      new ApiError(403, 'Forbidden', 'FORBIDDEN', undefined, true),
     )
 
     await client.flushDocumentMutations()
@@ -2328,7 +2331,7 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     })
     online = true
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
-      new ApiError(200, 'Unauthorized', 'FORBIDDEN'),
+      new ApiError(200, 'Unauthorized', 'FORBIDDEN', undefined, true),
     )
     expect(await client.flushAppearancePatch()).toBe(false)
     expect(readAppearancePatch()?.patch).toEqual({
@@ -2355,12 +2358,16 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     expect(graphqlRequest).not.toHaveBeenCalled()
     expect(readPropertyPatches()).toHaveLength(2)
 
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(401, 'ended'))
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(401, 'Session expired', 'SESSION_EXPIRED', undefined, true),
+    )
     await client.updateDocumentProperties(docB, { folder: 'f3' })
     expect(readPropertyPatches()).toHaveLength(3)
 
     vi.mocked(graphqlRequest)
-      .mockRejectedValueOnce(new ApiError(403, 'Forbidden', 'FORBIDDEN'))
+      .mockRejectedValueOnce(
+        new ApiError(403, 'Forbidden', 'FORBIDDEN', undefined, true),
+      )
       .mockResolvedValueOnce({
         updateDocumentProperties: {
           id: docA,

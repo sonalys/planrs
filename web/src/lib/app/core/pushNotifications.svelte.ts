@@ -1,3 +1,4 @@
+import { parsePlanrsErrorBody } from '@/lib/api/errors'
 import {
   type AndroidNotificationOpenPayload,
   type AndroidPushReceivedPayload,
@@ -1011,7 +1012,16 @@ export async function fetchUserRecurringTasks(
       },
     )
     if (response.status === 401) {
-      return { status: 'unauthorized' }
+      const text = await response.text().catch(() => '')
+      const parsed = parsePlanrsErrorBody(text)
+      if (
+        parsed &&
+        (parsed.code === 'SESSION_EXPIRED' ||
+          parsed.code === 'UNAUTHENTICATED')
+      ) {
+        return { status: 'unauthorized' }
+      }
+      return { status: 'unreachable' }
     }
     if (!response.ok) {
       return { status: 'unreachable' }

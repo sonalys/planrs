@@ -1,3 +1,4 @@
+use super::error::{ApiErrorCode, api_error_response};
 use super::events::end_live_sessions;
 use super::router::AppState;
 use super::session::{issue_session_cookie, session_cookie_secure};
@@ -483,7 +484,11 @@ pub(super) async fn oidc_exchange(
         .mobile_oidc_codes
         .redeem(payload.code.trim(), payload.verifier.trim())
     else {
-        return (StatusCode::UNAUTHORIZED, "Invalid or expired sign-in code").into_response();
+        return api_error_response(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::InvalidCredentials,
+            "Invalid or expired sign-in code",
+        );
     };
     let user = match state
         .dependencies
@@ -493,7 +498,11 @@ pub(super) async fn oidc_exchange(
     {
         Ok(Some(user)) => user,
         Ok(None) => {
-            return (StatusCode::UNAUTHORIZED, "Account is no longer available").into_response();
+            return api_error_response(
+                StatusCode::UNAUTHORIZED,
+                ApiErrorCode::InvalidCredentials,
+                "Account is no longer available",
+            );
         }
         Err(error) => {
             tracing::error!(

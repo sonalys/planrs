@@ -180,9 +180,12 @@ function cachedAuthMethods(): AuthMethods {
   }
 }
 
-export async function refreshAuthMethods(): Promise<void> {
+export async function refreshAuthMethods(
+  options: { signal?: AbortSignal } = {},
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
   try {
-    const methods = await api.authMethods()
+    const methods = await api.authMethods(options)
     authState.authMethods = methods
     cacheJson('authMethods', methods)
   } catch {}
@@ -500,7 +503,15 @@ export async function login(): Promise<void> {
   try {
     await api.login(authState.loginUsername, authState.loginPassword)
     const fresh = await graphqlMe()
-    if (!fresh) throw new ApiError(401, 'Invalid username or password')
+    if (!fresh) {
+      throw new ApiError(
+        401,
+        'Invalid username or password',
+        'INVALID_CREDENTIALS',
+        undefined,
+        true,
+      )
+    }
     if ((await confirmSignedInAccount(fresh)) === 'blocked') return
     authState.session = fresh
     connectionState.networkOnline = true
@@ -515,7 +526,7 @@ export async function login(): Promise<void> {
     await flushWorkspaceQueues()
     await coreLifecycle.loadWorkspace()
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
+    if (error instanceof ApiError && error.acknowledged && error.status === 401) {
       authState.loginError = 'Invalid username or password'
     } else if (isNetworkError(error)) {
       connectionState.networkOnline = false

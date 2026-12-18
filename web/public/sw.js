@@ -25,6 +25,7 @@ const PERIODIC_SYNC_TAG = 'planrs-recurring-check'
 const VERIFY_DUE_URL = '/api/push/verify-due'
 const MARK_READ_URL = '/api/push/read'
 const VERIFY_TIMEOUT_MS = 5000
+const NAVIGATE_NETWORK_TIMEOUT_MS = 2500
 const MIN_PERIODIC_REFRESH_MS = 3 * 60 * 60 * 1000
 const MAX_VERIFY_CANDIDATES = 64
 const MAX_NOTIFIED_TAGS = 200
@@ -327,30 +328,64 @@ async function manifestWithQueryColors(response, url) {
   }
 }
 
+async function findCachedFallback(
+  cache,
+  request,
+  fallbackUrl,
+  isNavigate,
+  pathname,
+) {
+  const cached = await cache.match(request, MATCH_OPTIONS)
+  if (
+    cached &&
+    (isNavigate || isValidNonNavigateResponse(pathname, cached))
+  ) {
+    return cached
+  }
+  if (fallbackUrl) {
+    const fallback = await cache.match(fallbackUrl, MATCH_OPTIONS)
+    if (fallback) return fallback
+  }
+  if (isNavigate) {
+    const root = await cache.match('/', MATCH_OPTIONS)
+    if (root) return root
+  }
+  return null
+}
+
 async function networkFirst(cache, request, fallbackUrl) {
   const pathname = new URL(request.url).pathname
   const isNavigate = request.mode === 'navigate'
+  const cachedFallback = await findCachedFallback(
+    cache,
+    request,
+    fallbackUrl,
+    isNavigate,
+    pathname,
+  )
+  if (self.navigator?.onLine === false && cachedFallback) {
+    return cachedFallback
+  }
   try {
-    const response = await fetch(request)
+    const response =
+      isNavigate && cachedFallback
+        ? await fetchWithTimeout(request, undefined, NAVIGATE_NETWORK_TIMEOUT_MS)
+        : await fetch(request)
     if (
       response.ok &&
       (isNavigate || isValidNonNavigateResponse(pathname, response))
     ) {
-      await cache.put(request, response.clone())
+      if (!isNavigate || !IS_STAMPED_BUILD || !cachedFallback) {
+        await cache.put(request, response.clone())
+      }
+      return response
+    }
+    if (cachedFallback) {
+      return cachedFallback
     }
     return response
   } catch (error) {
-    const cached = await cache.match(request, MATCH_OPTIONS)
-    if (
-      cached &&
-      (isNavigate || isValidNonNavigateResponse(pathname, cached))
-    ) {
-      return cached
-    }
-    if (fallbackUrl) {
-      const fallback = await cache.match(fallbackUrl, MATCH_OPTIONS)
-      if (fallback) return fallback
-    }
+    if (cachedFallback) return cachedFallback
     throw error
   }
 }
@@ -824,6 +859,20 @@ self.addEventListener('notificationclick', (event) => {
   )
 })
 
+async function isAcknowledgedUnauthenticated(response) {
+  if (response.status !== 401) return false
+  try {
+    const parsed = await response.clone().json()
+    return (
+      parsed?.planrs_error === true &&
+      (parsed.code === 'SESSION_EXPIRED' ||
+        parsed.code === 'UNAUTHENTICATED')
+    )
+  } catch {
+    return false
+  }
+}
+
 async function fetchWithTimeout(url, init, timeoutMs) {
   if (typeof AbortController === 'undefined') {
     return fetch(url, init)
@@ -907,7 +956,7 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
         },
         VERIFY_TIMEOUT_MS,
       )
-      if (response.status === 401 || response.status === 403) {
+      if (await isAcknowledgedUnauthenticated(response)) {
         await writePushMeta(SCHEDULE_KEY, null)
         await writePushMeta(LAST_SYNC_KEY, null)
         return

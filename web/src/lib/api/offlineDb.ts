@@ -4,6 +4,7 @@ import {
   listJsonKeys,
   markDeviceWritesStopped,
 } from '@/lib/storage/jsonCache'
+import { ApiError, NetworkError, UnexpectedResponseError } from './errors'
 
 const DB_NAME = 'planrs-offline'
 const DB_VERSION = 8
@@ -431,14 +432,38 @@ export function persistWorkspaceCoreDelta(
   )
 }
 
+function isTransientHttpStatus(status: unknown): boolean {
+  return (
+    typeof status === 'number' &&
+    (status >= 500 ||
+      status === 408 ||
+      status === 425 ||
+      status === 429 ||
+      status === 0)
+  )
+}
+
 export function isNetworkError(error: unknown): boolean {
   if (error instanceof TypeError) return true
-  if (error !== null && typeof error === 'object' && 'status' in error) {
-    const status = (error as { status: unknown }).status
-    if (status === 502 || status === 503 || status === 504) return true
+  if (error instanceof NetworkError) return true
+  if (error instanceof UnexpectedResponseError) return true
+  if (error instanceof Error && error.name === 'TimeoutError') return true
+  if (error instanceof ApiError) {
+    if (isTransientHttpStatus(error.status)) return true
+    if (error.code === 'INTERNAL') return true
+    if (
+      !error.acknowledged &&
+      (error.status === 401 || error.status === 403 || error.fromHtml)
+    ) {
+      return true
+    }
+  } else if (error !== null && typeof error === 'object' && 'status' in error) {
+    if (isTransientHttpStatus((error as { status: unknown }).status)) {
+      return true
+    }
   }
   const message = error instanceof Error ? error.message : String(error)
-  return /failed to fetch|networkerror|load failed|network request failed|offline|bad gateway/i.test(
+  return /failed to fetch|networkerror|load failed|network request failed|offline|bad gateway|service unavailable|gateway timeout/i.test(
     message,
   )
 }

@@ -11,7 +11,7 @@ use self::headers::{
 use super::access::{
     AccessPrincipal, document_access_by_id, document_access_with_relations, effective_relations,
 };
-use super::error::{ServiceError, service_backend};
+use super::error::{ApiErrorCode, ServiceError, api_error_response, service_backend};
 use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
@@ -242,10 +242,18 @@ pub(super) async fn upload_blob(
     body: Body,
 ) -> Response {
     let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return api_error_response(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthenticated,
+            "Authentication required",
+        );
     };
     if from_another_origin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+        return api_error_response(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            "Cross-origin request forbidden",
+        );
     }
     let principal = AccessPrincipal::from_user(&user).with_relations_memo();
     let Ok(Query(query)) = query else {

@@ -685,10 +685,17 @@ describe('an image queued on this device', () => {
     })
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
       init.method === 'POST'
-        ? new Response(JSON.stringify({ error: 'refused' }), {
-            status: 403,
-            headers: { 'Content-Type': 'application/json' },
-          })
+        ? new Response(
+            JSON.stringify({
+              planrs_error: true,
+              code: 'FORBIDDEN',
+              error: 'refused',
+            }),
+            {
+              status: 403,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          )
         : bytes(404),
     )
     await drainBlobQueue({ owner: null })

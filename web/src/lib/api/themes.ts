@@ -73,7 +73,14 @@ async function themeGraphql<T>(
           status >= 400 ? status : 422,
         )
       }
-      throw new ApiError(status, error.message, error.code, error.problems)
+      throw new ApiError(
+        status,
+        error.message,
+        error.code,
+        error.problems,
+        error.acknowledged,
+        error.fromHtml,
+      )
     }
     throw new NetworkError(error)
   }

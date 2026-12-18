@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '@/lib/api/client'
+import { ApiError, api } from '@/lib/api/client'
 import { graphqlMe } from '@/lib/api/graphql'
-import { resetWorkspaceCaches } from '@/lib/api/offline'
+import { cacheJson, resetWorkspaceCaches } from '@/lib/api/offline'
 import { subscribeConnectionStatus, type SocketStatus } from '@/lib/api/socket'
 import { initWasm } from '@/lib/api/wasm'
 import type { UserId } from '@/lib/models/ids'
@@ -271,5 +271,45 @@ describe('startApp parallel boot waterfall', () => {
     await Promise.resolve()
     expect(settingsState.settingsOpen).toBe(true)
     settingsState.settingsOpen = false
+  })
+
+  it('boots immediately into cached workspace when offline or when server returns 500 or proxy 401', async () => {
+    vi.mocked(initWasm).mockResolvedValue(undefined)
+    cacheJson('session', ada)
+    const setupSpy = vi.spyOn(api, 'setupStatus')
+    const methodsSpy = vi.spyOn(api, 'authMethods')
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+
+    stop = startApp()
+    await vi.waitFor(() => {
+      expect(authState.booting).toBe(false)
+      expect(authState.session?.user_id).toBe(ada.user_id)
+    })
+    expect(connectionState.networkOnline).toBe(false)
+    expect(setupSpy).not.toHaveBeenCalled()
+    expect(methodsSpy).not.toHaveBeenCalled()
+    expect(graphqlMe).not.toHaveBeenCalled()
+    expect(loadWorkspace).toHaveBeenCalledOnce()
+
+    stop()
+    stop = null
+    authState.booting = true
+    authState.session = null
+    connectionState.networkOnline = true
+    vi.mocked(loadWorkspace).mockClear()
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+    setupSpy.mockRejectedValue(new ApiError(500, 'Server crashed'))
+    methodsSpy.mockRejectedValue(new ApiError(502, 'Bad Gateway'))
+    vi.mocked(graphqlMe).mockRejectedValue(
+      new ApiError(401, 'Proxy login required', undefined, undefined, false, true),
+    )
+
+    stop = startApp()
+    await vi.waitFor(() => {
+      expect(authState.booting).toBe(false)
+      expect(authState.session?.user_id).toBe(ada.user_id)
+    })
+    expect(connectionState.networkOnline).toBe(false)
+    expect(loadWorkspace).toHaveBeenCalledOnce()
   })
 })

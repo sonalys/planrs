@@ -1,3 +1,55 @@
+export interface PlanrsApiErrorPayload {
+  code: string
+  message: string
+}
+
+export function parsePlanrsErrorObject(
+  value: unknown,
+): PlanrsApiErrorPayload | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as {
+    planrs_error?: unknown
+    code?: unknown
+    error?: unknown
+  }
+  if (record.planrs_error !== true || typeof record.code !== 'string') {
+    return null
+  }
+  const code = record.code.trim()
+  if (!code) return null
+  const message =
+    typeof record.error === 'string' && record.error.trim() !== ''
+      ? record.error.trim()
+      : code
+  return { code, message }
+}
+
+export function parsePlanrsErrorBody(
+  text: string,
+): PlanrsApiErrorPayload | null {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    return parsePlanrsErrorObject(JSON.parse(trimmed))
+  } catch {
+    return null
+  }
+}
+
+export function isHtmlErrorResponse(response: Response, text: string): boolean {
+  const trimmed = text.trim()
+  const contentType = response.headers?.get('content-type')?.toLowerCase() ?? ''
+  const lower = trimmed.toLowerCase()
+  return (
+    contentType.includes('text/html') ||
+    contentType.includes('application/xhtml') ||
+    lower.startsWith('<!doctype html') ||
+    lower.startsWith('<html') ||
+    lower.startsWith('<head') ||
+    lower.startsWith('<body')
+  )
+}
+
 export class ApiError extends Error {
   readonly status: number
 
@@ -7,17 +59,25 @@ export class ApiError extends Error {
     | ReadonlyArray<{ field: string; message: string }>
     | undefined
 
+  readonly acknowledged: boolean
+
+  readonly fromHtml: boolean
+
   constructor(
     status: number,
     message: string,
     code?: string,
     problems?: ReadonlyArray<{ field: string; message: string }>,
+    acknowledged = false,
+    fromHtml = false,
   ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.problems = problems
+    this.acknowledged = acknowledged
+    this.fromHtml = fromHtml
   }
 }
 
@@ -37,16 +97,7 @@ export class UnexpectedResponseError extends Error {
 
 export function httpErrorMessage(response: Response, text: string): string {
   const trimmed = text.trim()
-  const contentType = response.headers?.get('content-type')?.toLowerCase() ?? ''
-  const lower = trimmed.toLowerCase()
-  const isHtml =
-    contentType.includes('text/html') ||
-    contentType.includes('application/xhtml') ||
-    lower.startsWith('<!doctype html') ||
-    lower.startsWith('<html') ||
-    lower.startsWith('<head') ||
-    lower.startsWith('<body')
-  if (isHtml) {
+  if (isHtmlErrorResponse(response, text)) {
     if (
       response.status === 502 ||
       response.status === 503 ||
@@ -70,6 +121,10 @@ export function graphqlErrorStatus(
   switch (code) {
     case 'BAD_REQUEST':
       return 400
+    case 'SESSION_EXPIRED':
+    case 'UNAUTHENTICATED':
+    case 'INVALID_CREDENTIALS':
+      return 401
     case 'FORBIDDEN':
       return message === 'Unauthorized' ? 401 : 403
     case 'NOT_FOUND':

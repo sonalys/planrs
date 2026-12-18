@@ -1,3 +1,4 @@
+use super::error::{ApiErrorCode, api_error_response};
 use super::router::AppState;
 use super::session::issue_session_cookie;
 use super::users::{USERNAME_RULE, hash_new_password, valid_username};
@@ -55,7 +56,11 @@ pub(super) async fn create_initial_admin(
     Json(payload): Json<SetupRequest>,
 ) -> Response {
     if super::oidc::password_login_disabled(&state) {
-        return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
+        return api_error_response(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            super::oidc::PASSWORD_LOGIN_DISABLED,
+        );
     }
     let username = payload.username.trim().to_string();
     if username.is_empty() {

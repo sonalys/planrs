@@ -123,7 +123,8 @@ class RecurringCheckWorker(
 
             try {
                 httpClient.newCall(request).execute().use { response ->
-                    if (response.code == 401) {
+                    val rawBody = response.body?.string().orEmpty()
+                    if (PlanrsApiError.isAcknowledgedUnauthenticated(response.code, rawBody)) {
                         handleSignedOut(context)
                         return Result.success()
                     }
@@ -134,7 +135,15 @@ class RecurringCheckWorker(
                         scheduleNextDueOneShot(context, items, nowMs)
                         return Result.retry()
                     }
-                    val json = JSONObject(response.body?.string().orEmpty())
+                    val json = try {
+                        JSONObject(rawBody)
+                    } catch (_: Exception) {
+                        notifyOfflineFallback(context, dueCandidates)
+                        WidgetSnapshotStore.setSyncing(context, false)
+                        WidgetSnapshotStore.refreshAllWidgets(context)
+                        scheduleNextDueOneShot(context, items, nowMs)
+                        return Result.retry()
+                    }
                     val checkedAtMs = json.optLong("checked_at_ms", nowMs)
                     PlanrsPushStore.setLastVerifySyncAt(context, checkedAtMs)
 
@@ -337,26 +346,30 @@ class RecurringCheckWorker(
                 .build()
             return try {
                 httpClient.newCall(request).execute().use { response ->
-                    when (response.code) {
-                        in 200..299 -> {
-                            val raw = response.body?.string().orEmpty()
+                    val raw = response.body?.string().orEmpty()
+                    when {
+                        response.code in 200..299 -> {
                             val parsed = try {
                                 if (raw.isNotBlank()) JSONObject(raw) else null
                             } catch (_: Exception) {
                                 null
                             }
-                            FlushOutcome.Synced(
-                                assignedToUser = parsed?.optBoolean("assigned_to_user", true) ?: true,
-                                nextAssigneeName = parsed?.optString("assignee_name", "")
-                                    ?.takeIf { it.isNotBlank() && it != "null" }
-                                    .orEmpty(),
-                                title = parsed?.optString("title", "")
-                                    ?.takeIf { it.isNotBlank() && it != "null" }
-                                    .orEmpty()
-                            )
+                            if (raw.isNotBlank() && parsed == null) {
+                                FlushOutcome.Retry
+                            } else {
+                                FlushOutcome.Synced(
+                                    assignedToUser = parsed?.optBoolean("assigned_to_user", true) ?: true,
+                                    nextAssigneeName = parsed?.optString("assignee_name", "")
+                                        ?.takeIf { it.isNotBlank() && it != "null" }
+                                        .orEmpty(),
+                                    title = parsed?.optString("title", "")
+                                        ?.takeIf { it.isNotBlank() && it != "null" }
+                                        .orEmpty()
+                                )
+                            }
                         }
-                        401 -> FlushOutcome.Unauthorized
-                        400, 403, 404 -> FlushOutcome.Drop
+                        PlanrsApiError.isAcknowledgedUnauthenticated(response.code, raw) -> FlushOutcome.Unauthorized
+                        PlanrsApiError.isAcknowledgedClientRejection(response.code, raw) -> FlushOutcome.Drop
                         else -> FlushOutcome.Retry
                     }
                 }

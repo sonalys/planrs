@@ -44,6 +44,7 @@ import {
   checkForAppUpdate,
   currentBuildVersion,
   prepareAppUpdateBeforeWasm,
+  SKIP_WAITING_FALLBACK_MS,
   startAppUpdateWatcher,
 } from '@/lib/app/core/appUpdate.svelte'
 import {
@@ -381,6 +382,18 @@ export function installPageLifecycle(onIdle?: () => void): void {
   }
 }
 
+const BOOT_REQUEST_TIMEOUT_MS = 4_000
+
+function bootTimeoutSignal(): AbortSignal | undefined {
+  if (
+    typeof AbortSignal !== 'undefined' &&
+    typeof AbortSignal.timeout === 'function'
+  ) {
+    return AbortSignal.timeout(BOOT_REQUEST_TIMEOUT_MS)
+  }
+  return undefined
+}
+
 async function continueSignedOut(staleCookie: boolean): Promise<void> {
   await handleSessionEnded(staleCookie)
   if (sessionState.ended) return
@@ -555,6 +568,12 @@ export function startApp() {
     if (status === 'open') hadOpenTransport = true
     connectionState.transportStatus = status
     connectionState.transportDetail = detail
+    if (
+      opened &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      connectionState.networkOnline = true
+    }
     if (connectionState.connectionMenuOpen) void refreshPendingSyncCount()
     if (opened) {
       if ((reconnected || !replayAllowed()) && authState.session) {
@@ -582,7 +601,11 @@ export function startApp() {
     const wasmReady = (
       currentBuildVersion()
         ? prepareAppUpdateBeforeWasm().then((updating) =>
-            updating ? new Promise<void>(() => {}) : initWasm(),
+            updating
+              ? new Promise<void>((resolve) => {
+                  setTimeout(resolve, SKIP_WAITING_FALLBACK_MS + 1_500)
+                }).then(() => initWasm())
+              : initWasm(),
           )
         : initWasm()
     )
@@ -592,10 +615,16 @@ export function startApp() {
       .catch((error) => {
         authState.bootError = `WASM failed to load: ${errorText(error)}`
       })
+    const browserOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false
+    if (browserOffline) connectionState.networkOnline = false
+    const bootSignal = browserOffline ? undefined : bootTimeoutSignal()
     const ssoErrorCode = readSsoError(location.search)
     if (ssoErrorCode !== null) dropSsoErrorFromAddress()
     adoptSignOutFromAddress()
-    const methodsRequest = refreshAuthMethods().then(() => {
+    const methodsRequest = refreshAuthMethods(
+      bootSignal ? { signal: bootSignal } : {},
+    ).then(() => {
       if (ssoErrorCode !== null) {
         authState.ssoError = ssoErrorMessage(
           ssoErrorCode,
@@ -605,10 +634,14 @@ export function startApp() {
     })
     const pendingInvite = routingState.pendingRoute?.inviteCode ?? null
     const cachedSession = readJson<WhoAmI | null>('session', null)
-    const prefetchCached = Boolean(cachedSession && !pendingInvite)
-    const setupRequest = api.setupStatus()
+    const prefetchCached = Boolean(
+      cachedSession && !pendingInvite && !browserOffline,
+    )
+    const setupRequest = browserOffline
+      ? null
+      : api.setupStatus(bootSignal ? { signal: bootSignal } : {})
     const cachedMeRequest = prefetchCached
-      ? graphqlMe().then(
+      ? graphqlMe(bootSignal ? { signal: bootSignal } : {}).then(
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
         )
@@ -616,10 +649,12 @@ export function startApp() {
     const cachedRelationsRequest = prefetchCached
       ? workspace.relations().catch(() => null)
       : null
-    try {
-      authState.setupRequired = (await setupRequest).required
-    } catch (error) {
-      if (isNetworkError(error)) connectionState.networkOnline = false
+    if (setupRequest) {
+      try {
+        authState.setupRequired = (await setupRequest).required
+      } catch (error) {
+        if (isNetworkError(error)) connectionState.networkOnline = false
+      }
     }
     if (authState.setupRequired) {
       await Promise.all([methodsRequest, resetWorkspaceCaches(), wasmReady])
@@ -641,27 +676,29 @@ export function startApp() {
       let fresh: WhoAmI | null = null
       let ended = false
       let staleCookie = false
-      if (cachedMeRequest) {
-        const result = await cachedMeRequest
-        if (result.ok) {
-          fresh = result.value
-          ended = fresh === null
-        } else if (isSessionEndedError(result.error)) {
-          ended = true
-          staleCookie = true
-        } else if (isNetworkError(result.error)) {
-          connectionState.networkOnline = false
-        }
-      } else {
-        try {
-          fresh = await graphqlMe()
-          ended = fresh === null
-        } catch (error) {
-          if (isSessionEndedError(error)) {
+      if (!browserOffline) {
+        if (cachedMeRequest) {
+          const result = await cachedMeRequest
+          if (result.ok) {
+            fresh = result.value
+            ended = fresh === null
+          } else if (isSessionEndedError(result.error)) {
             ended = true
             staleCookie = true
-          } else if (isNetworkError(error)) {
+          } else {
             connectionState.networkOnline = false
+          }
+        } else {
+          try {
+            fresh = await graphqlMe(bootSignal ? { signal: bootSignal } : {})
+            ended = fresh === null
+          } catch (error) {
+            if (isSessionEndedError(error)) {
+              ended = true
+              staleCookie = true
+            } else {
+              connectionState.networkOnline = false
+            }
           }
         }
       }
@@ -704,14 +741,18 @@ export function startApp() {
       updateLocalAuthIdentity()
       refreshCollaborationIdentity()
       applyOfflineAccessContext()
-      const prefetchedRelations = cachedRelationsRequest
-        ? await cachedRelationsRequest
-        : null
-      if (prefetchedRelations) {
-        applyAccessRelations(prefetchedRelations)
-        await wasmReady
+      if (fresh) {
+        const prefetchedRelations = cachedRelationsRequest
+          ? await cachedRelationsRequest
+          : null
+        if (prefetchedRelations) {
+          applyAccessRelations(prefetchedRelations)
+          await wasmReady
+        } else {
+          await Promise.all([refreshAccessRelations(), wasmReady])
+        }
       } else {
-        await Promise.all([refreshAccessRelations(), wasmReady])
+        await wasmReady
       }
       rebuildAccessControl()
       try {
@@ -723,8 +764,21 @@ export function startApp() {
       return
     }
 
+    if (browserOffline) {
+      await Promise.all([wasmReady, methodsRequest])
+      if (authState.localAuth) {
+        authState.offlineLoginAvailable = true
+        authState.loginUsername = authState.localAuth.username
+      } else {
+        authState.bootError =
+          'You are offline and this workspace has not been cached yet.'
+      }
+      authState.booting = false
+      return
+    }
+
     try {
-      const fresh = await graphqlMe()
+      const fresh = await graphqlMe(bootSignal ? { signal: bootSignal } : {})
       if (!fresh) {
         await Promise.all([wasmReady, methodsRequest])
         void loadThemes({ signedIn: false })

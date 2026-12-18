@@ -1,7 +1,11 @@
 package app.planrs.android
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.view.ViewGroup
@@ -29,6 +33,7 @@ import kotlinx.coroutines.launch
 class MainActivity : BridgeActivity() {
     private var activeServerOrigin: String? = null
     private var needsServerSetup: Boolean = false
+    private var planrsWebViewClient: PlanrsWebViewClient? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val origin = ServerOriginStore.getOrigin(this)
@@ -55,6 +60,7 @@ class MainActivity : BridgeActivity() {
         if (needsServerSetup) return
         val origin = activeServerOrigin ?: return
         val host = Uri.parse(origin).host ?: ""
+        preconfigureWebViewForBoot()
         this.config = CapConfig.Builder(this)
             .setServerUrl(origin)
             .setAllowNavigation(arrayOf(host))
@@ -64,6 +70,7 @@ class MainActivity : BridgeActivity() {
             .setErrorPath("index.html")
             .create()
         super.load()
+        installWebViewClient(origin)
     }
 
     override fun onResume() {
@@ -122,7 +129,11 @@ class MainActivity : BridgeActivity() {
     fun reloadPinnedServer() {
         val origin = activeServerOrigin ?: return
         runOnUiThread {
-            bridge?.webView?.loadUrl(origin)
+            planrsWebViewClient?.resetCacheFallback()
+            bridge?.webView?.let { webView ->
+                webView.settings.cacheMode = initialCacheMode(this)
+                webView.loadUrl(origin)
+            }
         }
     }
 
@@ -138,6 +149,24 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    private fun preconfigureWebViewForBoot() {
+        val webView = findViewById<WebView>(com.getcapacitor.android.R.id.webview) ?: return
+        webView.settings.apply {
+            domStorageEnabled = true
+            javaScriptEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = initialCacheMode(this@MainActivity)
+        }
+    }
+
+    private fun installWebViewClient(origin: String) {
+        val currentBridge = bridge ?: return
+        val client = PlanrsWebViewClient(currentBridge, origin, this)
+        planrsWebViewClient = client
+        currentBridge.setWebViewClient(client)
+    }
+
     private fun configureWebView(origin: String) {
         val currentBridge = bridge ?: return
         val webView = currentBridge.webView ?: return
@@ -146,7 +175,6 @@ class MainActivity : BridgeActivity() {
             javaScriptEnabled = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            cacheMode = WebSettings.LOAD_DEFAULT
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
@@ -155,7 +183,9 @@ class MainActivity : BridgeActivity() {
             params.setMargins(0, 0, 0, 0)
             webView.layoutParams = params
         }
-        currentBridge.setWebViewClient(PlanrsWebViewClient(currentBridge, origin, this))
+        if (planrsWebViewClient == null) {
+            installWebViewClient(origin)
+        }
     }
 
     private fun configureInsets() {
@@ -246,6 +276,26 @@ class MainActivity : BridgeActivity() {
         const val EXTRA_NOTIFICATION_DOC_ID = "planrs_notification_doc_id"
         const val EXTRA_NOTIFICATION_BLOCK_ID = "planrs_notification_block_id"
         const val EXTRA_NOTIFICATION_CREATED_AT = "planrs_notification_created_at"
+
+        fun isNetworkConnected(context: Context): Boolean {
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return true
+                val active = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(active) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } catch (_: Exception) {
+                true
+            }
+        }
+
+        fun initialCacheMode(context: Context): Int {
+            return if (isNetworkConnected(context)) {
+                WebSettings.LOAD_DEFAULT
+            } else {
+                WebSettings.LOAD_CACHE_ELSE_NETWORK
+            }
+        }
     }
 }
 
@@ -254,6 +304,14 @@ private class PlanrsWebViewClient(
     private val pinnedOrigin: String,
     private val activity: MainActivity
 ) : BridgeWebViewClient(bridge) {
+    private var triedCacheFallback: Boolean = false
+    private var lastLoadFailed: Boolean = false
+
+    fun resetCacheFallback() {
+        triedCacheFallback = false
+        lastLoadFailed = false
+    }
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         return handleNavigation(view, request.url)
     }
@@ -263,13 +321,28 @@ private class PlanrsWebViewClient(
         return handleNavigation(view, Uri.parse(url))
     }
 
+    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+        if (url != null && ServerOriginStore.isSameOrigin(url, pinnedOrigin)) {
+            lastLoadFailed = false
+        }
+        super.onPageStarted(view, url, favicon)
+    }
+
+    override fun onPageFinished(view: WebView, url: String?) {
+        if (!lastLoadFailed && url != null && ServerOriginStore.isSameOrigin(url, pinnedOrigin)) {
+            triedCacheFallback = false
+            view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        super.onPageFinished(view, url)
+    }
+
     override fun onReceivedError(
         view: WebView,
         request: WebResourceRequest,
         error: WebResourceError
     ) {
         if (request.isForMainFrame && request.url?.host != "localhost") {
-            view.loadUrl("https://localhost/index.html")
+            handleMainFrameLoadFailure(view)
             return
         }
         super.onReceivedError(view, request, error)
@@ -283,7 +356,24 @@ private class PlanrsWebViewClient(
         if (request.isForMainFrame && request.url?.host == "localhost") {
             return
         }
+        if (request.isForMainFrame) {
+            handleMainFrameLoadFailure(view)
+            return
+        }
         super.onReceivedHttpError(view, request, errorResponse)
+    }
+
+    private fun handleMainFrameLoadFailure(view: WebView) {
+        lastLoadFailed = true
+        if (!triedCacheFallback) {
+            triedCacheFallback = true
+            view.settings.cacheMode = WebSettings.LOAD_CACHE_ONLY
+            view.loadUrl(pinnedOrigin)
+            return
+        }
+        triedCacheFallback = false
+        view.settings.cacheMode = MainActivity.initialCacheMode(activity)
+        view.loadUrl("https://localhost/index.html")
     }
 
     private fun handleNavigation(view: WebView, uri: Uri?): Boolean {
