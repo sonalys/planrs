@@ -599,4 +599,41 @@ describe('PropertyValueDisplay nested compounds', () => {
     ).map((chip) => chip.textContent?.trim())
     expect(chips).toEqual(['alpha', 'beta'])
   })
+
+  it('shows custom link display text in both compact links and preview cards', () => {
+    const compact = render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: {
+          href: 'https://example.com/',
+          label: 'Custom label',
+          display: 'compact',
+          preview: { title: 'Fetched title' },
+        },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(
+      compact.getByRole('link', { name: 'Custom label' }),
+    ).toHaveAttribute('href', 'https://example.com/')
+    compact.unmount()
+
+    const card = render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: {
+          href: 'https://example.com/',
+          label: 'Card custom label',
+          display: 'preview',
+          preview: { title: 'Fetched title' },
+        },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(
+      card.getByRole('link', { name: 'Card custom label' }),
+    ).toHaveAttribute('href', 'https://example.com/')
+  })
 })

@@ -13,8 +13,10 @@
   } from "@/lib/models/page/referencePicker";
   import {
     linkShownAs,
+    parseLinkLabelInput,
     type LinkShownAs,
     type LinkValue,
+    withLinkLabel,
     withLinkShownAs,
   } from "@/lib/models/page/link";
   import {
@@ -91,15 +93,25 @@
   let invalidField = $state<string | null>(null);
   let enterCommit: { input: TextField; raw: string } | null = null;
 
+  const fieldId = $props.id();
+  const linkUrlId = `${fieldId}-url`;
+  const linkLabelId = `${fieldId}-label`;
+  const errorId = `${fieldId}-error`;
+
   let entry = $derived(propertyEntry(value));
   let link = $derived(entry.type === "url" ? urlPropertyLink(value) : null);
   let draftShownAs = $state<LinkShownAs | undefined>(undefined);
+  let draftLabel = $state<string | undefined>(undefined);
   let shownAs = $derived<LinkShownAs>(
     link ? linkShownAs(link) : (draftShownAs ?? "link"),
   );
 
   function rootText(): string {
     return propertyInputValue(value);
+  }
+
+  function linkLabelText(): string {
+    return link ? (link.label ?? "") : (draftLabel ?? "");
   }
 
   function datePickerValue(): string {
@@ -263,9 +275,78 @@
           ? link?.display
           : "preview";
     const layout = chosen === "stacked" ? "stacked" : undefined;
-    const saved = editedLink(link, next as LinkValue | null, display, layout);
-    if (saved) draftShownAs = undefined;
+    const label = link ? link.label : draftLabel;
+    const saved = editedLink(
+      link,
+      next as LinkValue | null,
+      display,
+      layout,
+      label,
+    );
+    if (saved) {
+      draftShownAs = undefined;
+      draftLabel = undefined;
+    }
     return saved;
+  }
+
+  function commitLinkLabel(
+    input: HTMLInputElement,
+    viaEnter = false,
+  ): boolean {
+    return commitText(
+      "label",
+      input,
+      linkLabelText,
+      (raw) => {
+        if (!link) {
+          draftLabel = parseLinkLabelInput(raw);
+          return;
+        }
+        emit("url", withLinkLabel(link, raw));
+      },
+      viaEnter,
+    );
+  }
+
+  function handleLinkLabelKeydown(event: KeyboardEvent): void {
+    const target = event.currentTarget as HTMLInputElement;
+    if (event.key === "Escape") {
+      revertText("label", target, linkLabelText());
+      return;
+    }
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      if (isImeEnter(event)) return;
+      event.preventDefault();
+      if (!commitInPlace) {
+        target.blur();
+        return;
+      }
+      if (commitLinkLabel(target, true)) ondone?.();
+      return;
+    }
+    if (
+      !onNavigate ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      onNavigate(-1);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      onNavigate(1);
+    }
   }
 
   function chooseLinkDisplay(choice: LinkShownAs): void {
@@ -504,22 +585,51 @@
     </div>
   {:else if entry.type === "url" && linkDisplayToggle}
     <div class="property-link-editor">
+      <label class="property-link-editor-label" for={linkUrlId}>URL</label>
       <input
-        type="text"
+        id={linkUrlId}
+        type="url"
+        inputmode="url"
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
         value={rootText()}
         readonly={readOnly}
-        aria-label="Property value"
+        placeholder={placeholder ?? "https://..."}
         aria-invalid={invalidField === "value" ? "true" : undefined}
+        aria-describedby={invalidField === "value" ? errorId : undefined}
         use:preserveTextSelection
+        oninput={() => {
+          if (invalidField === "value") clearError();
+        }}
         onblur={(event) => commitRoot(event.currentTarget)}
         onkeydown={handleTextKeydown}
       />
-      <LinkLayoutChoice
-        current={shownAs}
-        label="Link display"
-        disabled={readOnly}
-        onchoose={chooseLinkDisplay}
+      <label class="property-link-editor-label" for={linkLabelId}>Text</label>
+      <input
+        id={linkLabelId}
+        type="text"
+        value={linkLabelText()}
+        readonly={readOnly}
+        placeholder={link?.preview?.title || "Display text"}
+        aria-invalid={invalidField === "label" ? "true" : undefined}
+        aria-describedby={invalidField === "label" ? errorId : undefined}
+        use:preserveTextSelection
+        oninput={() => {
+          if (invalidField === "label") clearError();
+        }}
+        onblur={(event) => commitLinkLabel(event.currentTarget)}
+        onkeydown={handleLinkLabelKeydown}
       />
+      <div class="property-link-editor-display">
+        <span class="property-link-editor-label" aria-hidden="true">Show</span>
+        <LinkLayoutChoice
+          current={shownAs}
+          label="Link display"
+          disabled={readOnly}
+          onchoose={chooseLinkDisplay}
+        />
+      </div>
     </div>
   {:else if multiline && entry.type === "string"}
     <textarea
@@ -546,5 +656,5 @@
       onkeydown={handleTextKeydown}
     />
   {/if}
-  {#if error}<p class="error small" role="alert">{error}</p>{/if}
+  {#if error}<p id={errorId} class="error small" role="alert">{error}</p>{/if}
 </div>

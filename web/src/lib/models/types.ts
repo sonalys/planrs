@@ -70,6 +70,7 @@ export interface ResolvedFolderPropertySchema {
 
 export interface LinkValue {
   href: string
+  label?: string
 
   display?: LinkDisplay
   layout?: 'stacked'

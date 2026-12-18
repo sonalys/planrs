@@ -35,7 +35,7 @@
 
   const preview = $derived(link.preview);
   const host = $derived(linkHost(link.href));
-  const title = $derived(preview?.title ?? host);
+  const title = $derived(link.label ?? preview?.title ?? host);
   const site = $derived(preview ? (preview.site ?? host) : link.href);
   const description = $derived(preview?.description);
   const imageBlob = $derived(linkImageBlob(link));
@@ -72,15 +72,17 @@
     />
   {/if}
   <p class="link-card-title">
-    <a
-      class="card-link"
-      href={link.href}
-      target="_blank"
-      rel="noopener noreferrer"
-      referrerpolicy="no-referrer"
-    >
-      {title}
-    </a>
+    <span class="link-card-title-text">
+      <a
+        class="card-link"
+        href={link.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        referrerpolicy="no-referrer"
+      >
+        {title}
+      </a>
+    </span>
   </p>
   {#if loading && !preview}
     <span class="skeleton link-card-skeleton" aria-hidden="true"></span>

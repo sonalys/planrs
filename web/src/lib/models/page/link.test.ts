@@ -10,8 +10,10 @@ import {
   linkShownAs,
   linkText,
   loneLink,
+  parseLinkLabelInput,
   parseLinkPreview,
   parseLinkValue,
+  withLinkLabel,
   withLinkShownAs,
 } from './link'
 
@@ -132,14 +134,59 @@ describe('link values', () => {
     expect(
       parseLinkValue({
         href: 'https://example.com/',
+        label: '  Custom Docs  ',
         display: 'preview',
         layout: 'stacked',
       }),
     ).toEqual({
       href: 'https://example.com/',
+      label: 'Custom Docs',
       display: 'preview',
       layout: 'stacked',
     })
+    expect(
+      parseLinkValue({
+        href: 'https://example.com/',
+        label: '   ',
+      }),
+    ).toEqual({ href: 'https://example.com/' })
+    expect(
+      linkText({
+        href: 'https://example.com/',
+        label: 'Docs',
+        preview: { title: 'Example' },
+      }),
+    ).toBe('Docs')
+    expect(
+      withLinkShownAs(
+        { ...base, label: 'Docs', display: 'preview', layout: 'stacked' },
+        'link',
+      ),
+    ).toEqual({
+      href: 'https://example.com/',
+      label: 'Docs',
+      display: 'compact',
+      preview: { title: 'Example' },
+    })
+    expect(withLinkLabel(base, '  Custom Docs  ')).toEqual({
+      href: 'https://example.com/',
+      label: 'Custom Docs',
+      preview: { title: 'Example' },
+    })
+    expect(
+      withLinkLabel(
+        { ...base, label: 'Custom Docs', display: 'preview', layout: 'stacked' },
+        '   ',
+      ),
+    ).toEqual({
+      href: 'https://example.com/',
+      display: 'preview',
+      layout: 'stacked',
+      preview: { title: 'Example' },
+    })
+    expect(() => parseLinkLabelInput('x'.repeat(301))).toThrow(
+      'Display text must be 300 characters or fewer',
+    )
   })
   it('reads a link block layout, side unless it says stacked', () => {
     expect(

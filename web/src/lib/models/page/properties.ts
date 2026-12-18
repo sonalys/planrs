@@ -1,5 +1,6 @@
 import {
   linkHref,
+  linkLabel,
   linkText,
   parseLinkValue,
   type LinkCardLayout,
@@ -168,12 +169,31 @@ export function editedLink(
   next: LinkValue | null,
   display: LinkDisplay | undefined = current?.display,
   layout: LinkCardLayout | undefined = current?.layout,
+  label: string | undefined = current?.label,
 ): LinkValue | null {
   if (!next) return null
-  if (current && current.href === next.href) return current
+  const normalizedLabel = linkLabel(label)
+  const nextLayout =
+    display === 'preview' && layout === 'stacked' ? 'stacked' : undefined
+  if (current && current.href === next.href) {
+    if (
+      current.display === display &&
+      current.layout === nextLayout &&
+      current.label === normalizedLabel
+    ) {
+      return current
+    }
+    const updated: LinkValue = { href: current.href }
+    if (normalizedLabel !== undefined) updated.label = normalizedLabel
+    if (display) updated.display = display
+    if (nextLayout) updated.layout = nextLayout
+    if (current.preview) updated.preview = current.preview
+    return updated
+  }
   const result: LinkValue = { href: next.href }
+  if (normalizedLabel !== undefined) result.label = normalizedLabel
   if (display) result.display = display
-  if (display === 'preview' && layout === 'stacked') result.layout = 'stacked'
+  if (nextLayout) result.layout = nextLayout
   return result
 }
 

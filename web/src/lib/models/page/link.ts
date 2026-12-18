@@ -72,11 +72,28 @@ export function parseLinkPreview(value: unknown): LinkPreview | null {
   return preview
 }
 
+export function linkLabel(value: unknown): string | undefined {
+  return previewText(value, LINK_TITLE_LIMIT)
+}
+
+export function parseLinkLabelInput(raw: string): string | undefined {
+  const text = raw.trim()
+  if (text === '') return undefined
+  if (Array.from(text).length > LINK_TITLE_LIMIT) {
+    throw new Error(
+      `Display text must be ${LINK_TITLE_LIMIT} characters or fewer`,
+    )
+  }
+  return text
+}
+
 export function parseLinkValue(value: unknown): LinkValue | null {
   if (!isRecord(value)) return null
   const href = linkHref(value.href)
   if (href === null) return null
   const link: LinkValue = { href }
+  const label = linkLabel(value.label)
+  if (label !== undefined) link.label = label
   if (value.display === 'compact' || value.display === 'preview') {
     link.display = value.display
   }
@@ -122,13 +139,24 @@ export function withLinkShownAs(
     href: link.href,
     display: choice === 'link' ? 'compact' : 'preview',
   }
+  if (link.label !== undefined) next.label = link.label
   if (choice === 'stacked') next.layout = 'stacked'
   if (link.preview) next.preview = link.preview
   return next
 }
 
+export function withLinkLabel(link: LinkValue, raw: string): LinkValue {
+  const label = parseLinkLabelInput(raw)
+  const next: LinkValue = { href: link.href }
+  if (label !== undefined) next.label = label
+  if (link.display) next.display = link.display
+  if (link.layout === 'stacked') next.layout = 'stacked'
+  if (link.preview) next.preview = link.preview
+  return next
+}
+
 export function linkText(link: LinkValue): string {
-  return link.preview?.title ?? link.href
+  return link.label ?? link.preview?.title ?? link.href
 }
 
 export function linkHost(href: string): string {

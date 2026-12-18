@@ -417,6 +417,16 @@ div.table-column-button {
   scrollbar-width: thin;
 }
 
+.table-cell:not(.is-editing)
+  > .property-display:has(> .property-display-link) {
+  display: block;
+  align-content: center;
+}
+
+.table-cell:not(.is-editing) > .property-display > .property-display-link {
+  display: inline;
+}
+
 .table-cell.no-wrap:not(.is-editing) {
   overflow: hidden;
 }

@@ -789,4 +789,154 @@ describe('table arrow navigation scrolling', () => {
       expect(cell.getBoundingClientRect().height).toBeGreaterThan(50)
     })
   })
+
+  it('edits display text on a table link cell and opens wrapped links only when clicking on text', async () => {
+    await page.viewport(900, 700)
+    const { columns, rows } = openWideTable(2, 1)
+    crdt?.setBlockFields(
+      columns[0] as string,
+      JSON.stringify({ columnType: 'url', width: 170 }),
+    )
+    crdt?.setBlockFields(
+      rows[0] as string,
+      JSON.stringify({
+        [columns[0] as string]: {
+          type: 'url',
+          value: {
+            href: 'https://example.com/docs',
+            label: 'Short alpha supercalifragilisticexpialidocious',
+            display: 'compact',
+            preview: { title: 'Short alpha supercalifragilisticexpialidocious' },
+          },
+        },
+      }),
+    )
+    refreshSnapshot()
+    pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 420,
+      mainHeight: 400,
+    })
+
+    const cell = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-table-row-ref="${rows[0]}"][data-table-column-id="${columns[0]}"]`,
+      )
+      if (!el) throw new Error('link cell missing')
+      return el
+    })
+    const anchor = cell.querySelector<HTMLAnchorElement>(
+      'a.property-display-link',
+    )
+    if (!anchor) throw new Error('compact link missing')
+
+    const lineRects = [...anchor.getClientRects()].filter(
+      (rect) => rect.width > 0 && rect.height > 0,
+    )
+    expect(lineRects.length).toBeGreaterThanOrEqual(2)
+    const cellRect = cell.getBoundingClientRect()
+    const firstLine = lineRects[0]
+    if (!firstLine) throw new Error('first line rect missing')
+    expect(cellRect.right - firstLine.right).toBeGreaterThan(20)
+
+    const gapX = firstLine.right + (cellRect.right - firstLine.right) / 2
+    const gapY = firstLine.top + firstLine.height / 2
+    const hitInGap = document.elementFromPoint(gapX, gapY)
+    expect(hitInGap?.closest('a')).toBeNull()
+
+    const hitOnText = document.elementFromPoint(
+      firstLine.left + 8,
+      firstLine.top + firstLine.height / 2,
+    )
+    expect(hitOnText?.closest('a')).toBe(anchor)
+
+    const followed = vi.fn((event: MouseEvent) => event.preventDefault())
+    anchor.addEventListener('click', followed)
+
+    await userEvent.click(cell, {
+      position: {
+        x: Math.round(gapX - cellRect.left),
+        y: Math.round(gapY - cellRect.top),
+      },
+    })
+    expect(followed).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(cell)
+
+    await userEvent.click(cell, {
+      position: {
+        x: Math.round(gapX - cellRect.left),
+        y: Math.round(gapY - cellRect.top),
+      },
+    })
+    expect(followed).not.toHaveBeenCalled()
+
+    const editor = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.table-cell-editor')
+      if (!el) throw new Error('cell editor missing')
+      return el
+    })
+    const textInput = editor.querySelector<HTMLInputElement>(
+      'input[type="text"]',
+    )
+    if (!textInput) throw new Error('display text input missing')
+    expect(textInput.value).toBe(
+      'Short alpha supercalifragilisticexpialidocious',
+    )
+
+    await userEvent.click(textInput)
+    await userEvent.fill(
+      textInput,
+      'Short beta supercalifragilisticexpialidocious',
+    )
+    await userEvent.keyboard('{Enter}')
+
+    await waitFor(() => {
+      expect(container.querySelector('.table-cell-editor')).toBeNull()
+      expect(
+        cell.querySelector('a.property-display-link')?.textContent?.trim(),
+      ).toBe('Short beta supercalifragilisticexpialidocious')
+    })
+
+    await userEvent.click(cell, {
+      position: {
+        x: Math.round(gapX - cellRect.left),
+        y: Math.round(gapY - cellRect.top),
+      },
+    })
+    const editor2 = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.table-cell-editor')
+      if (!el) throw new Error('cell editor 2 missing')
+      return el
+    })
+    const sideBtn = editor2.querySelector<HTMLButtonElement>(
+      'button[aria-label="Image beside text"]',
+    )
+    if (!sideBtn) throw new Error('side layout button missing')
+    await userEvent.click(sideBtn)
+    await userEvent.keyboard('{Escape}')
+
+    const cardLink = await waitFor(() => {
+      const el = cell.querySelector<HTMLAnchorElement>('.link-card .card-link')
+      if (!el) throw new Error('card link missing')
+      return el
+    })
+    expect(cardLink.textContent?.trim()).toBe(
+      'Short beta supercalifragilisticexpialidocious',
+    )
+    const cardRects = [...cardLink.getClientRects()].filter(
+      (rect) => rect.width > 0 && rect.height > 0,
+    )
+    const titleBox = cell
+      .querySelector<HTMLElement>('.link-card-title')
+      ?.getBoundingClientRect()
+    if (!titleBox || !cardRects[0]) throw new Error('card title box missing')
+    expect(titleBox.right - cardRects[0].right).toBeGreaterThan(20)
+    const cardGapHit = document.elementFromPoint(
+      cardRects[0].right + (titleBox.right - cardRects[0].right) / 2,
+      cardRects[0].top + cardRects[0].height / 2,
+    )
+    expect(cardGapHit?.closest('a')).toBeNull()
+  })
 })

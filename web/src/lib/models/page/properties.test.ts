@@ -293,11 +293,28 @@ describe('parsePropertyValue validation', () => {
       editedLink(null, { href: 'https://other.test/' }, 'preview'),
     ).toEqual({ href: 'https://other.test/', display: 'preview' })
     expect(
-      editedLink(null, { href: 'https://other.test/' }, 'preview', 'stacked'),
+      editedLink(
+        null,
+        { href: 'https://other.test/' },
+        'preview',
+        'stacked',
+        'Custom Docs',
+      ),
     ).toEqual({
       href: 'https://other.test/',
+      label: 'Custom Docs',
       display: 'preview',
       layout: 'stacked',
+    })
+    expect(
+      editedLink(
+        { ...stored, label: 'Docs' },
+        { href: 'https://other.test/' },
+      ),
+    ).toEqual({
+      href: 'https://other.test/',
+      label: 'Docs',
+      display: 'preview',
     })
     expect(editedLink(stored, null)).toBeNull()
   })
