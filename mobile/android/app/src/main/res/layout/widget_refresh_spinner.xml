@@ -1,0 +1,13 @@
+<ProgressBar xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_refresh_spinner"
+    android:layout_width="18dp"
+    android:layout_height="18dp"
+    android:minWidth="18dp"
+    android:minHeight="18dp"
+    android:maxWidth="18dp"
+    android:maxHeight="18dp"
+    android:indeterminate="true"
+    android:indeterminateOnly="true"
+    android:indeterminateDrawable="@drawable/widget_ic_refresh_spinning"
+    android:indeterminateTint="#FF6EA8FF"
+    android:indeterminateTintMode="src_in" />

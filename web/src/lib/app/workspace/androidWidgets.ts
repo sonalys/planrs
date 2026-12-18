@@ -17,9 +17,16 @@ import { notificationsState } from './notifications.svelte'
 const MAX_WIDGET_DUE_TASKS = 24
 const MAX_WIDGET_PINNED_PAGES = 12
 const MAX_WIDGET_NOTIFICATIONS = 8
-const WIDGET_SYNC_DEBOUNCE_MS = 1_000
+const WIDGET_SYNC_DEBOUNCE_MS = 250
+
+interface PendingWidgetSync {
+  snapshot: AndroidWidgetSnapshot
+  preserveDueTasks: boolean
+  dueTasksSignature: string
+}
 
 let widgetSyncTimer: ReturnType<typeof setTimeout> | null = null
+let pendingWidgetSync: PendingWidgetSync | null = null
 let lastSerializedSignature = ''
 let lastSyncedDueTasksSignature = ''
 
@@ -177,18 +184,32 @@ export function syncAndroidWidgets(): void {
     clearTimeout(widgetSyncTimer)
     widgetSyncTimer = null
   }
+  pendingWidgetSync = null
   if (!snapshot) {
     lastSyncedDueTasksSignature = ''
     void updateAndroidWidgetSnapshot(null)
     return
   }
+  pendingWidgetSync = { snapshot, preserveDueTasks, dueTasksSignature }
   widgetSyncTimer = setTimeout(() => {
-    widgetSyncTimer = null
-    if (!preserveDueTasks) {
-      lastSyncedDueTasksSignature = dueTasksSignature
-    }
-    void updateAndroidWidgetSnapshot(snapshot, { preserveDueTasks })
+    flushAndroidWidgetSync()
   }, WIDGET_SYNC_DEBOUNCE_MS)
+}
+
+export function flushAndroidWidgetSync(): void {
+  if (widgetSyncTimer !== null) {
+    clearTimeout(widgetSyncTimer)
+    widgetSyncTimer = null
+  }
+  const pending = pendingWidgetSync
+  pendingWidgetSync = null
+  if (!pending) return
+  if (!pending.preserveDueTasks) {
+    lastSyncedDueTasksSignature = pending.dueTasksSignature
+  }
+  void updateAndroidWidgetSnapshot(pending.snapshot, {
+    preserveDueTasks: pending.preserveDueTasks,
+  })
 }
 
 export function stopAndroidWidgetSync(): void {
@@ -196,6 +217,7 @@ export function stopAndroidWidgetSync(): void {
     clearTimeout(widgetSyncTimer)
     widgetSyncTimer = null
   }
+  pendingWidgetSync = null
   lastSerializedSignature = ''
   lastSyncedDueTasksSignature = ''
 }

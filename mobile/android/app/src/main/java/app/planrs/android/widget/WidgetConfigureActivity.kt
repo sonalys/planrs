@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class WidgetConfigureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,8 +73,6 @@ class WidgetConfigureActivity : ComponentActivity() {
             return
         }
 
-        val initialConfig = WidgetThemeStore.readConfig(this, appWidgetId)
-        val appTheme = WidgetThemeStore.readAppTheme(this)
         val isPinnedPages = try {
             AppWidgetManager.getInstance(this)
                 .getAppWidgetInfo(appWidgetId)
@@ -82,6 +82,13 @@ class WidgetConfigureActivity : ComponentActivity() {
         } catch (_: Exception) {
             false
         }
+        val defaultRadius = if (isPinnedPages) {
+            WidgetThemeStore.DEFAULT_PINNED_CORNER_RADIUS_DP
+        } else {
+            WidgetThemeStore.DEFAULT_CORNER_RADIUS_DP
+        }
+        val initialConfig = WidgetThemeStore.readConfig(this, appWidgetId, defaultRadius)
+        val appTheme = WidgetThemeStore.readAppTheme(this)
 
         setContent {
             val darkTheme = isSystemInDarkTheme()
@@ -123,11 +130,15 @@ private fun WidgetConfigureScreen(
     val scope = rememberCoroutineScope()
     var followAppTheme by remember { mutableStateOf(initialConfig.followAppTheme) }
     var appearance by remember { mutableStateOf(initialConfig.appearance) }
+    var cornerRadiusDp by remember {
+        mutableStateOf(WidgetThemeStore.clampCornerRadiusDp(initialConfig.cornerRadiusDp))
+    }
     var saving by remember { mutableStateOf(false) }
 
     val currentConfig = WidgetThemeConfig(
         followAppTheme = followAppTheme,
-        appearance = appearance
+        appearance = appearance,
+        cornerRadiusDp = cornerRadiusDp
     )
     val resolved = remember(currentConfig, appTheme) {
         WidgetThemeStore.resolveTheme(currentConfig, appTheme)
@@ -159,7 +170,8 @@ private fun WidgetConfigureScreen(
             WidgetThemePreviewCard(
                 resolved = resolved,
                 systemDark = systemDark,
-                isPinnedPages = isPinnedPages
+                isPinnedPages = isPinnedPages,
+                cornerRadiusDp = cornerRadiusDp
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -251,6 +263,66 @@ private fun WidgetConfigureScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Corner radius",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (cornerRadiusDp == 0) "Square" else "${cornerRadiusDp} dp",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Slider(
+                        value = cornerRadiusDp.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 2f).roundToInt()) * 2
+                            cornerRadiusDp = WidgetThemeStore.clampCornerRadiusDp(snapped)
+                        },
+                        valueRange = WidgetThemeStore.MIN_CORNER_RADIUS_DP.toFloat()..WidgetThemeStore.MAX_CORNER_RADIUS_DP.toFloat(),
+                        steps = ((WidgetThemeStore.MAX_CORNER_RADIUS_DP - WidgetThemeStore.MIN_CORNER_RADIUS_DP) / 2) - 1,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Square",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Round",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(24.dp))
 
             Row(
@@ -320,7 +392,8 @@ private fun AppearanceRadioRow(
 private fun WidgetThemePreviewCard(
     resolved: ResolvedWidgetTheme,
     systemDark: Boolean,
-    isPinnedPages: Boolean
+    isPinnedPages: Boolean,
+    cornerRadiusDp: Int
 ) {
     val surfaceColor = if (resolved.useMaterialSurface) {
         MaterialTheme.colorScheme.surface
@@ -346,13 +419,15 @@ private fun WidgetThemePreviewCard(
     val upcomingFg = resolved.upcomingFg.forDarkMode(systemDark)
     val checkboxOutline = resolved.checkboxOutline.forDarkMode(systemDark)
 
+    val previewShape = RoundedCornerShape(cornerRadiusDp.dp)
+
     if (isPinnedPages) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(previewShape)
                 .background(surfaceColor)
-                .border(1.dp, dividerColor, RoundedCornerShape(16.dp))
+                .border(1.dp, dividerColor, previewShape)
                 .padding(12.dp)
         ) {
             Text(
@@ -403,10 +478,10 @@ private fun WidgetThemePreviewCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(previewShape)
             .background(surfaceColor)
-            .border(1.dp, dividerColor, RoundedCornerShape(20.dp))
-            .padding(top = 10.dp, bottom = 6.dp)
+            .border(1.dp, dividerColor, previewShape)
+            .padding(top = 10.dp)
     ) {
         Row(
             modifier = Modifier

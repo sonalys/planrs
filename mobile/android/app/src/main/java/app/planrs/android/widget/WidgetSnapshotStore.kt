@@ -743,6 +743,8 @@ object WidgetSnapshotStore {
                 if (seenKeys.contains(pair)) continue
                 if (prev.syncedAtMs > 0L && (incomingUpdatedAtMs <= 0L || prev.syncedAtMs > incomingUpdatedAtMs)) {
                     merged.add(prev)
+                } else if (incomingUpdatedAtMs > 0L) {
+                    activeDismissed[taskKey(prev.docId, prev.taskId)] = incomingUpdatedAtMs
                 }
             }
         }
@@ -907,6 +909,22 @@ object WidgetSnapshotStore {
         )
     }
 
+    fun filterStalePendingOpsAfterAppMerge(
+        pending: List<PendingTaskOp>,
+        mergedTasks: List<WidgetDueTask>,
+        incomingUpdatedAtMs: Long,
+        preserveDueTasks: Boolean
+    ): List<PendingTaskOp> {
+        if (preserveDueTasks || incomingUpdatedAtMs <= 0L || pending.isEmpty()) {
+            return pending
+        }
+        val mergedKeys = mergedTasks.mapTo(HashSet()) { it.docId to it.taskId }
+        return pending.filterNot { op ->
+            !mergedKeys.contains(op.docId to op.taskId) &&
+                incomingUpdatedAtMs > op.createdAtMs
+        }
+    }
+
     fun saveFromApp(
         context: Context,
         origin: String,
@@ -924,7 +942,8 @@ object WidgetSnapshotStore {
             }
             val parsed = parseJson(payload.toString()) ?: return
             val existing = readFromFile(snapshotFile(context))
-            val pending = readPendingOpsFromFile(pendingOpsFile(context))
+            val pendingFile = pendingOpsFile(context)
+            val pending = readPendingOpsFromFile(pendingFile)
             val mergedDue = mergeIncomingDueTasks(
                 existing = existing,
                 incomingTasks = parsed.dueTasks,
@@ -932,6 +951,15 @@ object WidgetSnapshotStore {
                 preserveDueTasks = preserveDueTasks,
                 nowMs = nowMs
             )
+            val effectivePending = filterStalePendingOpsAfterAppMerge(
+                pending = pending,
+                mergedTasks = mergedDue.tasks,
+                incomingUpdatedAtMs = parsed.dueTasksUpdatedAtMs,
+                preserveDueTasks = preserveDueTasks
+            )
+            if (effectivePending.size != pending.size) {
+                savePendingOpsToFile(pendingFile, effectivePending)
+            }
             val keepBanner = existing != null &&
                 existing.statusMessage.isNotEmpty() &&
                 existing.statusMessageAtMs > 0L &&
@@ -944,7 +972,7 @@ object WidgetSnapshotStore {
                     dueTasksUpdatedAtMs = mergedDue.dueTasksUpdatedAtMs,
                     dismissedTasks = mergedDue.dismissedTasks
                 ),
-                pending = pending,
+                pending = effectivePending,
                 nowMs = nowMs,
                 previousTasks = existing?.dueTasks.orEmpty()
             )

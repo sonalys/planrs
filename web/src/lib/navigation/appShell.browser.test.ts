@@ -243,8 +243,18 @@ describe('app shell', () => {
       floatingPopover.remove()
       await page.viewport(390, 800)
       await vi.waitFor(() => {
-        expect(getComputedStyle(proxy).display).toBe('none')
-        expect(getComputedStyle(main).scrollbarWidth).not.toBe('none')
+        const mobileBar = topbar.getBoundingClientRect()
+        const mobileProxy = proxy.getBoundingClientRect()
+        expect(getComputedStyle(proxy).display).not.toBe('none')
+        expect(getComputedStyle(proxy).pointerEvents).toBe('none')
+        expect(getComputedStyle(main).scrollbarWidth).toBe('none')
+        expect(proxy.classList.contains('inactive')).toBe(false)
+        expect(mobileProxy.top).toBeCloseTo(mobileBar.bottom, 0)
+        expect(mobileProxy.right).toBeCloseTo(mobileBar.right, 0)
+      })
+      main.scrollTop = 500
+      await vi.waitFor(() => {
+        expect(proxy.scrollTop).toBeCloseTo(500, 0)
       })
     } finally {
       handle.destroy()

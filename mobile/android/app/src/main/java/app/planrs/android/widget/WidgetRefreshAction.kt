@@ -37,6 +37,6 @@ class WidgetRefreshAction : ActionCallback {
     }
 
     companion object {
-        private const val MIN_SPIN_DURATION_MS = 750L
+        private const val MIN_SPIN_DURATION_MS = 850L
     }
 }

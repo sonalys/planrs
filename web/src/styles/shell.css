@@ -160,15 +160,13 @@
   pointer-events: none;
 }
 
-@media (min-width: 861px), (pointer: fine) {
-  .app-shell:has(> .main-scrollbar-proxy):not(.auth-mode) > .main {
-    scrollbar-width: none;
-  }
+.app-shell:has(> .main-scrollbar-proxy):not(.auth-mode) > .main {
+  scrollbar-width: none;
+}
 
-  .app-shell:has(> .main-scrollbar-proxy):not(.auth-mode)
-    > .main::-webkit-scrollbar {
-    display: none;
-  }
+.app-shell:has(> .main-scrollbar-proxy):not(.auth-mode)
+  > .main::-webkit-scrollbar {
+  display: none;
 }
 
 @media print {

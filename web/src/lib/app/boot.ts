@@ -181,7 +181,10 @@ import {
   openTrash,
   trashState,
 } from '@/lib/app/workspace/trash.svelte'
-import { stopAndroidWidgetSync } from '@/lib/app/workspace/androidWidgets'
+import {
+  flushAndroidWidgetSync,
+  stopAndroidWidgetSync,
+} from '@/lib/app/workspace/androidWidgets'
 import {
   applySyncedNotification,
   applySyncedNotificationCursor,
@@ -359,7 +362,10 @@ export function registerAppLifecycle(): () => void {
 export function installPageLifecycle(onIdle?: () => void): void {
   registerAppLifecycle()
   if (typeof window !== 'undefined') {
-    const flush = () => flushCollabUpdates()
+    const flush = () => {
+      flushCollabUpdates()
+      flushAndroidWidgetSync()
+    }
     window.addEventListener('pagehide', flush)
     window.addEventListener('beforeunload', flush)
     document.addEventListener('visibilitychange', () => {

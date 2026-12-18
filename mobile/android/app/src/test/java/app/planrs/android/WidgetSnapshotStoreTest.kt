@@ -205,7 +205,7 @@ class WidgetSnapshotStoreTest {
         assertTrue(WidgetSnapshotStore.isTaskChecked(heldTask, nowMs))
         assertEquals(WidgetTaskVisualState.PENDING_COMPLETE, classifyTaskVisualState(heldTask, nowMs))
         assertEquals("Offline", formatTaskStatusBadge(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
-        assertEquals("Next: bob · Tap to undo", formatTaskScheduleLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
+        assertEquals("Next: bob · Every week", formatTaskScheduleLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE, false, nowMs))
         assertEquals("Pool: alice, bob, carol +1 · Home Chores", formatTaskMetaLine(heldTask, WidgetTaskVisualState.PENDING_COMPLETE))
 
         val pendingOps = listOf(
@@ -313,7 +313,7 @@ class WidgetSnapshotStoreTest {
         assertEquals(WidgetTaskVisualState.DONE, classifyTaskVisualState(doneUnassigned, nowMs))
         assertEquals("Done", formatTaskStatusBadge(doneUnassigned, WidgetTaskVisualState.DONE, false, nowMs))
         assertEquals(
-            "Tap to undo · Anyone · Home",
+            "Anyone · Home",
             formatTaskMetaLine(doneUnassigned, WidgetTaskVisualState.DONE)
         )
 
@@ -830,5 +830,127 @@ class WidgetSnapshotStoreTest {
         WidgetSnapshotStore.setManualSyncing(false)
         assertFalse(WidgetSnapshotStore.manualSyncingFlow.value)
         assertTrue(WidgetSnapshotStore.revisionFlow.value > during)
+    }
+
+    @Test
+    fun offlineAppTaskRemovalDismissesTaskClearsOlderPendingOpAndBlocksStaleResurrection() {
+        val baseNow = 6_000_000L
+        val taskA = WidgetDueTask(
+            docId = "doc-a",
+            taskId = "task-a",
+            title = "Take out trash",
+            dueAtMs = baseNow - 30_000L,
+            url = "/#/p/doc-a/b/task-a",
+            status = "overdue",
+            syncedAtMs = baseNow
+        )
+        val taskB = WidgetDueTask(
+            docId = "doc-b",
+            taskId = "task-b",
+            title = "Water plants",
+            dueAtMs = baseNow + 60_000L,
+            url = "/#/p/doc-b/b/task-b",
+            status = "upcoming",
+            syncedAtMs = baseNow
+        )
+        val existing = WidgetSnapshot(
+            serverOrigin = "https://notes.example.com",
+            updatedAtMs = baseNow,
+            unreadCount = 0,
+            dueTasks = listOf(taskA, taskB),
+            pinnedPages = emptyList(),
+            recentNotifications = emptyList(),
+            dueTasksUpdatedAtMs = baseNow
+        )
+        val pendingOps = listOf(
+            PendingTaskOp(
+                kind = PendingTaskOpKind.COMPLETE,
+                docId = "doc-a",
+                taskId = "task-a",
+                title = "Take out trash",
+                occurrenceKey = "count:1@5970000",
+                dedupKey = "d-a",
+                createdAtMs = baseNow + 1_000L
+            )
+        )
+
+        val deleteAtMs = baseNow + 5_000L
+        val mergedAfterDelete = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = existing,
+            incomingTasks = listOf(taskB.copy(syncedAtMs = deleteAtMs)),
+            incomingUpdatedAtMs = deleteAtMs,
+            preserveDueTasks = false,
+            nowMs = deleteAtMs
+        )
+        assertEquals(listOf("task-b"), mergedAfterDelete.tasks.map { it.taskId })
+        assertEquals(deleteAtMs, mergedAfterDelete.dismissedTasks["doc-a:task-a"])
+
+        val filteredPending = WidgetSnapshotStore.filterStalePendingOpsAfterAppMerge(
+            pending = pendingOps,
+            mergedTasks = mergedAfterDelete.tasks,
+            incomingUpdatedAtMs = deleteAtMs,
+            preserveDueTasks = false
+        )
+        assertTrue(filteredPending.isEmpty())
+
+        val overlaidAfterDelete = WidgetSnapshotStore.applyPendingOverlays(
+            snapshot = existing.copy(
+                dueTasks = mergedAfterDelete.tasks,
+                dueTasksUpdatedAtMs = mergedAfterDelete.dueTasksUpdatedAtMs,
+                dismissedTasks = mergedAfterDelete.dismissedTasks
+            ),
+            pending = filteredPending,
+            nowMs = deleteAtMs,
+            previousTasks = existing.dueTasks
+        )
+        assertEquals(listOf("task-b"), overlaidAfterDelete.dueTasks.map { it.taskId })
+
+        val staleResurrectionAttempt = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = overlaidAfterDelete,
+            incomingTasks = listOf(taskA.copy(syncedAtMs = baseNow + 2_000L), taskB.copy(syncedAtMs = deleteAtMs)),
+            incomingUpdatedAtMs = baseNow + 2_000L,
+            preserveDueTasks = false,
+            nowMs = deleteAtMs + 1_000L
+        )
+        assertEquals(listOf("task-b"), staleResurrectionAttempt.tasks.map { it.taskId })
+
+        val keptPendingWhenIncomingOlderThanOp = WidgetSnapshotStore.filterStalePendingOpsAfterAppMerge(
+            pending = pendingOps,
+            mergedTasks = listOf(taskB),
+            incomingUpdatedAtMs = baseNow + 500L,
+            preserveDueTasks = false
+        )
+        assertEquals(pendingOps, keptPendingWhenIncomingOlderThanOp)
+
+        val keptPendingWhenPreservingDueTasks = WidgetSnapshotStore.filterStalePendingOpsAfterAppMerge(
+            pending = pendingOps,
+            mergedTasks = emptyList(),
+            incomingUpdatedAtMs = deleteAtMs,
+            preserveDueTasks = true
+        )
+        assertEquals(pendingOps, keptPendingWhenPreservingDueTasks)
+
+        val restoredLater = WidgetSnapshotStore.mergeIncomingDueTasks(
+            existing = overlaidAfterDelete,
+            incomingTasks = listOf(
+                taskA.copy(syncedAtMs = deleteAtMs + 2_000L),
+                taskB.copy(syncedAtMs = deleteAtMs + 2_000L)
+            ),
+            incomingUpdatedAtMs = deleteAtMs + 2_000L,
+            preserveDueTasks = false,
+            nowMs = deleteAtMs + 2_000L
+        )
+        assertEquals(listOf("task-a", "task-b"), restoredLater.tasks.map { it.taskId })
+        assertFalse(restoredLater.dismissedTasks.containsKey("doc-a:task-a"))
+    }
+
+    @Test
+    fun clampsWidgetCornerRadiusBoundsAndDefaults() {
+        assertEquals(WidgetThemeStore.DEFAULT_CORNER_RADIUS_DP, WidgetThemeConfig().cornerRadiusDp)
+        assertEquals(0, WidgetThemeStore.clampCornerRadiusDp(-10))
+        assertEquals(0, WidgetThemeStore.clampCornerRadiusDp(0))
+        assertEquals(16, WidgetThemeStore.clampCornerRadiusDp(16))
+        assertEquals(32, WidgetThemeStore.clampCornerRadiusDp(32))
+        assertEquals(32, WidgetThemeStore.clampCornerRadiusDp(64))
     }
 }
