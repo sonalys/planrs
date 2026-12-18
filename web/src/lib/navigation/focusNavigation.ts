@@ -49,6 +49,7 @@ export function placeEditorCaret(
   node: Node,
   offset: number,
   selectNode = false,
+  inlineCode?: boolean,
 ): boolean {
   const target = node instanceof Element ? node : node.parentElement
   if (!target) return false
@@ -56,6 +57,7 @@ export function placeEditorCaret(
     node,
     offset,
     ...(selectNode ? { selectNode: true } : {}),
+    ...(inlineCode !== undefined ? { inlineCode } : {}),
     placed: false,
   }
   target.dispatchEvent(

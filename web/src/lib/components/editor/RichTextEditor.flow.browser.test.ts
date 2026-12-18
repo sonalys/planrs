@@ -2109,4 +2109,76 @@ describe('first-focus heading caret placement', () => {
       ).toBe('Second line')
     })
   })
+
+  it('exits inline code to the right on ArrowRight and to the left on ArrowLeft without jumping lines or blocks', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000971'
+    const s2 = '0190a000-0000-7000-8000-000000000972'
+    const s3 = '0190a000-0000-7000-8000-000000000973'
+    const { container } = renderFlow(false, undefined, undefined, undefined, [
+      { id: s1, type: 'text', value: '<p><code>block</code><br>Next line</p>' },
+      { id: s2, type: 'text', value: '<p><code>tail</code></p>' },
+      { id: s3, type: 'text', value: '<p><code>head</code></p>' },
+    ])
+    const editorEl = await waitFor(() => {
+      const el = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!el?.editor) throw new Error('editor missing')
+      return el
+    })
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s1}"] code`),
+      ).not.toBeNull()
+    })
+
+    const endOfBlock = 2 + 'block'.length
+    editorEl.editor.commands.focus()
+    editorEl.editor.commands.setTextSelection(endOfBlock)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(editorEl.editor.state.selection.from).toBe(endOfBlock)
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    await userEvent.keyboard(' after')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s1}"] p`)?.innerHTML,
+      ).toBe('<code>block</code> after<br>Next line')
+    })
+
+    const s2Start = editorEl.editor.state.doc.child(0).nodeSize + 2
+    const s2End = s2Start + 'tail'.length
+    editorEl.editor.commands.setTextSelection(s2End)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(editorEl.editor.state.selection.from).toBe(s2End)
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    await userEvent.keyboard('!')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s2}"] p`)?.innerHTML,
+      ).toBe('<code>tail</code>!')
+    })
+
+    const s3Start =
+      editorEl.editor.state.doc.child(0).nodeSize +
+      editorEl.editor.state.doc.child(1).nodeSize +
+      2
+    editorEl.editor.commands.setTextSelection(s3Start)
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(editorEl.editor.state.selection.from).toBe(s3Start)
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    await userEvent.keyboard('pre ')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-section-id="${s3}"] p`)?.innerHTML,
+      ).toBe('pre <code>head</code>')
+    })
+
+    const s2CodeEnd =
+      editorEl.editor.state.doc.child(0).nodeSize + 2 + 'tail'.length
+    editorEl.editor.commands.setTextSelection(s2CodeEnd)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(editorEl.editor.isActive('code')).toBe(false)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(editorEl.editor.state.selection.from).toBeGreaterThan(s2CodeEnd)
+  })
 })

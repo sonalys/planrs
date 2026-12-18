@@ -316,6 +316,10 @@
       editor: LinkBlockEditorSource,
     ) => void;
 
+    currentDocumentId?: string | null;
+
+    viewBlockAdded?: (replaced: string | null) => void;
+
     setImageLayout?: (
       id: SectionId,
       layout: ImageLayout,
@@ -581,6 +585,8 @@
     setLinkBlockLayout,
     setLinkBlockAlign,
     linkBlockAdded,
+    currentDocumentId = null,
+    viewBlockAdded,
     setImageLayout,
     collaborationFor,
     remoteSelections,
@@ -680,19 +686,8 @@
   const usePageRoot = $derived(!pageReorderMode);
   const pageBodyCollaboration = $derived(collaborationFor(PAGE_BODY_ROOT));
 
-  function showsText(section: PageSectionEntry | undefined): boolean {
-    if (section?.type !== "view" || section.draft || !section.view) {
-      return false;
-    }
-    const target = resolveView(section.view);
-    return (
-      target.status === "ready" &&
-      (target.block.type === "text" || target.block.type === "heading")
-    );
-  }
-
   function hasBlockCarets(section: PageSectionEntry | undefined): boolean {
-    return isOpaqueSection(section) && !showsText(section);
+    return isOpaqueSection(section);
   }
 
   const caretNav = createPageBlockCaretNav({
@@ -872,9 +867,6 @@
     return entries;
   });
 
-  const sectionIndex = (id: string): number =>
-    sectionEntryById.get(id)?.index ?? -1;
-
   const flowDraftTargets = new Map<string, HTMLElement>();
   let flowDraftTargetRevision = $state(0);
 
@@ -1019,14 +1011,10 @@
     axis: ArrowAxis,
   ): void {
     if (axis === "character") {
-      const index = sectionIndex(sectionId);
-      const next = index >= 0 ? pageSections[index + direction] : undefined;
       if (
-        hasBlockCarets(next) &&
-        next &&
-        (direction > 0
-          ? focusBlockStart(next.id, 1)
-          : focusBlockEnd(next.id, -1))
+        direction < 0
+          ? focusBlockStart(sectionId, -1)
+          : focusBlockEnd(sectionId, 1)
       ) {
         return;
       }
@@ -1036,7 +1024,9 @@
       });
       return;
     }
-    focusAdjacentPageSection(sectionId, direction);
+    if (focusAdjacentPageSection(sectionId, direction)) return;
+    if (direction > 0) focusBlockEnd(sectionId, 1);
+    else focusBlockStart(sectionId, -1);
   }
 
   function leaveRecurringSection(
@@ -1355,6 +1345,8 @@
             onlinkblockadded={linkBlockAdded
               ? (id, replaced) => linkBlockAdded(id, replaced, linkBlockEditor)
               : undefined}
+            {currentDocumentId}
+            onviewblockadded={viewBlockAdded}
             onselectionhandle={(handle) =>
               registerFlowSelectionHandle(key, handle)}
             onchange={() => {}}

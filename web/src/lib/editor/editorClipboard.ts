@@ -14,6 +14,7 @@ import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { newSectionId } from '@/lib/models/ids'
 import { type LinkCardLayout, loneLink } from '@/lib/models/page/link'
 import type { MentionUser } from '@/lib/models/workspace/users'
+import { isInsideInlineCode } from './caretColumn'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   type ChecklistClipboardEntry,
@@ -66,6 +67,7 @@ import type {
 } from './richTextSelection'
 import {
   BREAK_NODE,
+  CODE_MARK,
   LINK_MARK,
   PARAGRAPH_NODE,
   SECTION_NODE,
@@ -307,6 +309,7 @@ export interface EditorClipboardHost {
   getOnLinkBlockAdded: () =>
     | ((id: string, replaced: string | null) => void)
     | undefined
+  getOnViewBlockAdded?: () => ((replaced: string | null) => void) | undefined
 }
 
 export interface EditorClipboardController {
@@ -328,6 +331,13 @@ export interface EditorClipboardController {
     to: number,
     href: string,
     layout?: LinkCardLayout,
+  ) => { id: string; replaced: string | null } | null
+  canPlaceViewBlock: () => boolean
+  placeViewBlock: (
+    from: number,
+    to: number,
+    docId: string,
+    targetBlockId: string,
   ) => { id: string; replaced: string | null } | null
   replaceBlockWithLink: (id: string, href: string) => boolean
   handleDrop: (view: EditorView, event: DragEvent, moved: boolean) => boolean
@@ -517,6 +527,172 @@ export function createEditorClipboardController(
     page.bridge.stopCapturing()
     if (!tailSection) focusBlockEndOnceShown(blockId)
     return { id: blockId, replaced: keep ? null : sectionId }
+  }
+
+  function canPlaceViewBlock(): boolean {
+    const editor = host.getEditor()
+    return Boolean(
+      host.isFlowMode() &&
+        host.hasSectionContext() &&
+        !host.isReadOnly() &&
+        editor?.view.editable &&
+        host.flowSync.recordsPageStructure(),
+    )
+  }
+
+  function placeViewBlock(
+    from: number,
+    to: number,
+    docId: string,
+    targetBlockId: string,
+  ): { id: string; replaced: string | null } | null {
+    const page = host.flowSync.pageStructureHistory()
+    const editor = host.getEditor()
+    if (!canPlaceViewBlock() || !page || !editor) return null
+    const view = editor.view
+    const { doc, schema } = view.state
+    const flowSection = schema.nodes[SECTION_NODE]
+    const sectionWidget = schema.nodes[WIDGET_NODE]
+    if (!flowSection || !sectionWidget) return null
+    if (from < 0 || to > doc.content.size || from > to) return null
+    const resolved = doc.resolve(from)
+    if (resolved.depth < 2 || !resolved.sameParent(doc.resolve(to))) return null
+    const section = resolved.node(1)
+    if (section.type.name !== SECTION_NODE || !section.attrs.id) return null
+    const sectionId = String(section.attrs.id)
+    const blockId = newSectionId()
+    const viewBlock = {
+      id: blockId,
+      type: 'view',
+      view: { $ref: docId, block: targetBlockId },
+    }
+    const place = linkBlockPlace(from, to)
+    if (place) {
+      const { paragraph } = place
+      const paragraphStart = resolved.start()
+      const paragraphEnd = resolved.end()
+      const paragraphIndex = resolved.index(1)
+      let start = from
+      let end = to
+      while (
+        start > paragraphStart &&
+        /\s/.test(doc.textBetween(start - 1, start))
+      ) {
+        start -= 1
+      }
+      while (end < paragraphEnd && /\s/.test(doc.textBetween(end, end + 1))) {
+        end += 1
+      }
+      const before: ProseMirrorNode[] = []
+      const after: ProseMirrorNode[] = []
+      section.forEach((child, _offset, index) => {
+        if (index < paragraphIndex) before.push(child)
+        else if (index > paragraphIndex) after.push(child)
+      })
+      const head = paragraph.cut(0, start - paragraphStart)
+      const tail = paragraph.cut(end - paragraphStart)
+      if (!blankParagraph(head)) before.push(head)
+      if (!blankParagraph(tail)) after.unshift(tail)
+      const tailId = after.length > 0 ? newSectionId() : null
+      const keep = before.length > 0
+      const kept = keep ? flowSection.create(section.attrs, before) : null
+      const widget = sectionWidget.create({ id: blockId, kind: 'view' })
+      const nodes = [
+        ...(kept ? [kept] : []),
+        widget,
+        ...(tailId
+          ? [flowSection.create({ ...section.attrs, id: tailId }, after)]
+          : []),
+      ]
+      const sectionFrom = resolved.before(1)
+      page.bridge.stopCapturing()
+      const transaction = view.state.tr
+        .setMeta(flowStructureUpdate, true)
+        .replaceWith(sectionFrom, resolved.after(1), nodes)
+      const afterBlock = sectionFrom + (kept?.nodeSize ?? 0) + widget.nodeSize
+      transaction.setSelection(
+        Selection.near(transaction.doc.resolve(afterBlock), 1),
+      )
+      view.dispatch(transaction.scrollIntoView())
+      const tailSection = tailId
+        ? serializeFlowSections(view.state.doc).find(
+            (entry) => entry.id === tailId,
+          )
+        : undefined
+      const added: object[] = [viewBlock]
+      if (tailSection) {
+        added.push({
+          id: tailSection.id,
+          type: 'text',
+          value: tailSection.value,
+        })
+      }
+      const hasAnchor = page.doc.block(sectionId) !== 'null'
+      const ops: EditorBlockOp[] = [
+        {
+          op: 'insertBlocks',
+          blocks: added,
+          ...(hasAnchor
+            ? keep
+              ? { after: sectionId }
+              : { before: sectionId }
+            : {}),
+        },
+      ]
+      if (!keep && hasAnchor) {
+        ops.push({ op: 'removeTrees', ids: [sectionId] })
+      }
+      applyEditorPageBlockOps(page.doc, ops, true)
+      page.bridge.stopCapturing()
+      const replaced = keep ? null : sectionId
+      host.getOnViewBlockAdded?.()?.(replaced)
+      if (!tailSection) focusBlockEndOnceShown(blockId)
+      return { id: blockId, replaced }
+    }
+    let start = from
+    let end = to
+    const parentStart = resolved.start()
+    const parentEnd = resolved.end()
+    if (
+      start > parentStart &&
+      end === parentEnd &&
+      /\s/.test(doc.textBetween(start - 1, start))
+    ) {
+      start -= 1
+    } else if (
+      start === parentStart &&
+      end < parentEnd &&
+      /\s/.test(doc.textBetween(end, end + 1))
+    ) {
+      end += 1
+    }
+    const widget = sectionWidget.create({ id: blockId, kind: 'view' })
+    page.bridge.stopCapturing()
+    const transaction = view.state.tr
+      .setMeta(flowStructureUpdate, true)
+      .delete(start, end)
+    const insertAt = transaction.mapping.map(resolved.after(1))
+    transaction.insert(insertAt, widget)
+    transaction.setSelection(
+      Selection.near(transaction.doc.resolve(insertAt + widget.nodeSize), 1),
+    )
+    view.dispatch(transaction.scrollIntoView())
+    const hasAnchor = page.doc.block(sectionId) !== 'null'
+    applyEditorPageBlockOps(
+      page.doc,
+      [
+        {
+          op: 'insertBlocks',
+          blocks: [viewBlock],
+          ...(hasAnchor ? { after: sectionId } : {}),
+        },
+      ],
+      true,
+    )
+    page.bridge.stopCapturing()
+    host.getOnViewBlockAdded?.()?.(null)
+    focusBlockEndOnceShown(blockId)
+    return { id: blockId, replaced: null }
   }
 
   function replaceBlockWithLink(id: string, href: string): boolean {
@@ -749,7 +925,7 @@ export function createEditorClipboardController(
         view.dispatch(transaction)
         return true
       },
-      focusRange(range) {
+      focusRange(range, inlineCode) {
         if (!view.dom.contains(range.startContainer)) return false
         try {
           const size = view.state.doc.content.size
@@ -770,6 +946,40 @@ export function createEditorClipboardController(
               : TextSelection.near(view.state.doc.resolve(from))
           if (!selection) return false
           focusViewSelection(view, selection)
+          if (
+            range.collapsed &&
+            selection instanceof TextSelection &&
+            selection.empty
+          ) {
+            const codeMarkType = view.state.schema.marks[CODE_MARK]
+            const targetInCode =
+              inlineCode ?? isInsideInlineCode(range.startContainer, view.dom)
+            if (codeMarkType) {
+              const hasCode = selection.$from
+                .marks()
+                .some((mark) => mark.type === codeMarkType)
+              if (!targetInCode && hasCode) {
+                view.dispatch(view.state.tr.removeStoredMark(codeMarkType))
+              } else if (targetInCode && !hasCode) {
+                view.dispatch(
+                  view.state.tr.addStoredMark(codeMarkType.create()),
+                )
+              }
+            }
+            const domSelection = view.dom.ownerDocument.getSelection()
+            if (domSelection) {
+              const currentInCode =
+                domSelection.focusNode !== null &&
+                isInsideInlineCode(domSelection.focusNode, view.dom)
+              if (currentInCode !== targetInCode) {
+                const next = view.dom.ownerDocument.createRange()
+                next.setStart(range.startContainer, range.startOffset)
+                next.collapse(true)
+                domSelection.removeAllRanges()
+                domSelection.addRange(next)
+              }
+            }
+          }
           return true
         } catch {
           return false
@@ -1097,6 +1307,8 @@ export function createEditorClipboardController(
     copySelectionToClipboard,
     linkBlockPlace,
     placeLinkBlock,
+    canPlaceViewBlock,
+    placeViewBlock,
     replaceBlockWithLink,
     handleDrop,
     handlePaste,

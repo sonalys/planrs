@@ -232,6 +232,14 @@ export interface PickerTriggersHost {
         ) => { replaced: boolean } | null,
       ) => (() => void) | undefined)
     | undefined
+  getCurrentDocumentId?: () => string | null
+  canPlaceViewBlock?: () => boolean
+  placeViewBlock?: (
+    from: number,
+    to: number,
+    docId: string,
+    blockId: string,
+  ) => { id: string; replaced: string | null } | null
   flowSync: FlowSyncController
   reportReferences: () => void
 }
@@ -315,6 +323,11 @@ export function createPickerTriggersController(
       state.referenceDoc,
       state.referenceFallbackSection,
       state.referenceFallbackProperty,
+      {
+        allowViewBlocks:
+          !state.referenceEditing && Boolean(host.canPlaceViewBlock?.()),
+        currentDocumentId: host.getCurrentDocumentId?.() ?? null,
+      },
     )
   }
 
@@ -1219,6 +1232,33 @@ export function createPickerTriggersController(
     host.reportReferences()
   }
 
+  function insertViewForReference(
+    option: ReferenceDocumentOption,
+    section: string,
+  ): void {
+    const editor = host.getEditor()
+    if (!editor || referenceStart === null || referenceEnd !== null) return
+    const start = referenceStart
+    const selectionEnd = editor.state.selection.from
+    if (
+      !editor.state.selection.empty ||
+      start < 0 ||
+      selectionEnd < start ||
+      selectionEnd > editor.state.doc.content.size
+    ) {
+      return
+    }
+    const query = editor.state.doc.textBetween(
+      start,
+      Math.min(selectionEnd, editor.state.doc.content.size),
+      '\n',
+      '\0',
+    )
+    if (!query.startsWith(REFERENCE_TRIGGER)) return
+    closeReferencePicker()
+    host.placeViewBlock?.(start, selectionEnd, option.id, section)
+  }
+
   function selectReferenceRow(row: ReferencePickerRow): void {
     if (row.tableId) {
       openReferenceTable(row.tableId)
@@ -1226,6 +1266,10 @@ export function createPickerTriggersController(
     }
     const option = state.referenceDoc
     if (!option) return
+    if (row.insertAsView && row.section) {
+      insertViewForReference(option, row.section)
+      return
+    }
     void insertReference(option, row.section, row.property)
   }
 
@@ -1237,6 +1281,10 @@ export function createPickerTriggersController(
     if (!selected) return
     if (selected.tableId) {
       openReferenceTable(selected.tableId)
+      return
+    }
+    if (selected.insertAsView && selected.section) {
+      insertViewForReference(option, selected.section)
       return
     }
     void insertReference(

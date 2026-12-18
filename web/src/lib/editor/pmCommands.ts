@@ -17,6 +17,8 @@ import {
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
+import { isInsideInlineCode } from './caretColumn'
 import { HEADING_LEVELS, storedColor } from './formatConstraints'
 import { codeLanguage, parseHtmlWithSchema } from './pmSchema'
 import { getMarkRange, type JSONContent } from './pmTypes'
@@ -44,6 +46,86 @@ import {
   UNDERLINE_MARK,
 } from './storedNames'
 import { storedTextAlign, type TextAlignChoice } from './textAlign'
+
+function placeDomCaretOutsideCode(
+  view: EditorView,
+  pos: number,
+  side: 'left' | 'right',
+): void {
+  const domSelection = view.dom.ownerDocument.defaultView?.getSelection()
+  if (!domSelection) return
+  let codeEl: HTMLElement | null = null
+  try {
+    const domPos = view.domAtPos(pos, side === 'right' ? -1 : 1)
+    const node =
+      domPos.node.nodeType === Node.ELEMENT_NODE
+        ? (domPos.node.childNodes[domPos.offset] ??
+          domPos.node.childNodes[domPos.offset - 1] ??
+          domPos.node)
+        : domPos.node
+    const element = node instanceof Element ? node : node.parentElement
+    const candidate = element?.closest('code') ?? null
+    if (
+      candidate instanceof HTMLElement &&
+      isInsideInlineCode(candidate, view.dom)
+    ) {
+      codeEl = candidate
+    }
+  } catch {
+    return
+  }
+  if (!codeEl?.parentNode) return
+  const parent = codeEl.parentNode
+  const index = Array.prototype.indexOf.call(parent.childNodes, codeEl)
+  if (index < 0) return
+  let targetNode: Node = parent
+  let targetOffset = side === 'right' ? index + 1 : index
+  if (side === 'right' && codeEl.nextSibling?.nodeType === Node.TEXT_NODE) {
+    targetNode = codeEl.nextSibling
+    targetOffset = 0
+  } else if (
+    side === 'left' &&
+    codeEl.previousSibling?.nodeType === Node.TEXT_NODE
+  ) {
+    targetNode = codeEl.previousSibling
+    targetOffset = codeEl.previousSibling.textContent?.length ?? 0
+  }
+  const range = view.dom.ownerDocument.createRange()
+  range.setStart(targetNode, targetOffset)
+  range.collapse(true)
+  domSelection.removeAllRanges()
+  domSelection.addRange(range)
+}
+
+export function exitInlineCodeMark(direction: 'left' | 'right'): Command {
+  return (state, dispatch, view) => {
+    if (view && !view.editable) return false
+    const codeMarkType = state.schema.marks[CODE_MARK]
+    if (!codeMarkType) return false
+    const { selection } = state
+    if (!(selection instanceof TextSelection) || !selection.empty) return false
+    const { $from } = selection
+    if (!$from.parent.isTextblock || $from.parent.type.spec.code) return false
+    if ($from.textOffset !== 0) return false
+    if (!isMarkActive(state, codeMarkType)) return false
+    const beforeHasCode = Boolean(
+      $from.nodeBefore?.marks.some((mark) => mark.type === codeMarkType),
+    )
+    const afterHasCode = Boolean(
+      $from.nodeAfter?.marks.some((mark) => mark.type === codeMarkType),
+    )
+    const atEdge =
+      direction === 'right'
+        ? beforeHasCode && !afterHasCode
+        : !beforeHasCode && afterHasCode
+    if (!atEdge) return false
+    if (dispatch) {
+      dispatch(state.tr.removeStoredMark(codeMarkType))
+      if (view) placeDomCaretOutsideCode(view, selection.from, direction)
+    }
+    return true
+  }
+}
 
 export function isMarkActive(
   state: EditorState,

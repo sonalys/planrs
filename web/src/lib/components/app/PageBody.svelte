@@ -194,6 +194,7 @@
     discardViewDraft,
     openViewSourceEditor,
     resolveViewTarget,
+    viewBlockAdded,
   } from '@/lib/app/page/viewSource.svelte'
 
   setTableBodyEventHandlers(createPageTableCellHandlers())
@@ -357,6 +358,8 @@
   {setLinkBlockLayout}
   {setLinkBlockAlign}
   {linkBlockAdded}
+  currentDocumentId={routingState.selectedId}
+  {viewBlockAdded}
   {setImageLayout}
   checklistIndent={(item, direction, sectionId) =>
     void indentChecklistItem(item, direction, sectionId)}

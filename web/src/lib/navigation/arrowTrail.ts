@@ -1,6 +1,7 @@
 import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
   currentGoalColumn,
+  isInsideInlineCode,
   leafPoint,
   measuredCaretColumnX,
   selectedInlineAtom,
@@ -26,6 +27,8 @@ interface CaretSpot {
   element: Element
 
   caret: { node: Node; offset: number } | null
+
+  inCode: boolean
 
   atom: HTMLElement | null
 
@@ -68,7 +71,7 @@ function caretSpot(): CaretSpot | 'selection' | null {
   if (isTextField(element)) {
     const caret = fieldCaret(element)
     if (caret === 'selection') return 'selection'
-    return { element, caret: null, atom: null, field: caret }
+    return { element, caret: null, inCode: false, atom: null, field: caret }
   }
   const selection = window.getSelection()
   const anchor = selection?.anchorNode ?? null
@@ -78,21 +81,30 @@ function caretSpot(): CaretSpot | 'selection' | null {
     focus !== null &&
     (element.contains(anchor) || element.contains(focus))
   if (!selection || !inside) {
-    return { element, caret: null, atom: null, field: null }
+    return { element, caret: null, inCode: false, atom: null, field: null }
   }
   if (!selection.isCollapsed) {
     const atom = selectedInlineAtom(selection)
     if (atom && element.contains(atom)) {
-      return { element, caret: null, atom, field: null }
+      return { element, caret: null, inCode: false, atom, field: null }
     }
     return 'selection'
   }
   if (!focus || !element.contains(focus)) {
-    return { element, caret: null, atom: null, field: null }
+    return { element, caret: null, inCode: false, atom: null, field: null }
   }
+  const inCode = element.matches('[data-flow-editor], .rich-text-content')
+    ? element.hasAttribute('data-inline-code-active')
+    : isInsideInlineCode(focus, element)
+  const leaf = leafPoint(focus, selection.focusOffset)
+  const caret =
+    !inCode && isInsideInlineCode(leaf.node, element)
+      ? { node: focus, offset: selection.focusOffset }
+      : leaf
   return {
     element,
-    caret: leafPoint(focus, selection.focusOffset),
+    caret,
+    inCode,
     atom: null,
     field: null,
   }
@@ -150,7 +162,12 @@ function equivalentCaretPoints(
 }
 
 function sameCaretSpot(a: CaretSpot, b: CaretSpot): boolean {
-  if (a.element !== b.element || a.field !== b.field || a.atom !== b.atom) {
+  if (
+    a.element !== b.element ||
+    a.field !== b.field ||
+    a.atom !== b.atom ||
+    a.inCode !== b.inCode
+  ) {
     return false
   }
   if (a.caret?.node === b.caret?.node && a.caret?.offset === b.caret?.offset) {
@@ -182,7 +199,7 @@ function restoreCaretSpot(
       element.focus({ preventScroll: true })
     }
   } else if (caret && !isBlockCaret(element)) {
-    if (!placeEditorCaret(caret.node, caret.offset)) {
+    if (!placeEditorCaret(caret.node, caret.offset, false, spot.inCode)) {
       const selection = window.getSelection()
       if (!selection) return false
       selection.setBaseAndExtent(

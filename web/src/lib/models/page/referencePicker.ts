@@ -53,7 +53,13 @@ export interface ReferenceTableCellMatch {
 
 export interface ReferenceTargetDetails {
   properties: ReferencePropertyOption[]
-  sections: Array<{ key: string; label: string; name?: string; value?: string }>
+  sections: Array<{
+    key: string
+    label: string
+    blockType?: 'text' | 'heading'
+    name?: string
+    value?: string
+  }>
   tables?: ReferenceTableOption[]
 }
 
@@ -66,12 +72,30 @@ export interface ReferencePickerRow {
   tableId?: string | null
   depth: number
   missing?: boolean
+  insertAsView?: boolean
+}
+
+export interface ReferencePickerRowsOptions {
+  allowViewBlocks?: boolean
+  currentDocumentId?: string | null
 }
 
 export interface ReferenceValue {
   $ref: string
   section?: string
   property?: string
+}
+
+function isTextOrHeadingSection(entry: {
+  label: string
+  blockType?: 'text' | 'heading'
+}): boolean {
+  return (
+    entry.blockType === 'text' ||
+    entry.blockType === 'heading' ||
+    entry.label === 'Text' ||
+    entry.label === 'Heading'
+  )
 }
 
 function sectionRowType(label: string): string {
@@ -376,6 +400,7 @@ export function referencePickerRows(
   doc: ReferenceDocumentOption | null,
   fallbackSection: string | null = null,
   fallbackProperty: string | null = null,
+  options: ReferencePickerRowsOptions = {},
 ): ReferencePickerRow[] {
   const properties = details?.properties ?? doc?.properties ?? []
   const tables = referencePickerTables(details)
@@ -403,6 +428,28 @@ export function referencePickerRows(
     if (insertedTables) rows.push(...insertedTables)
     const section = sections[index]
     if (!section) continue
+    if (isTextOrHeadingSection(section)) {
+      const canInsertView = Boolean(
+        options.allowViewBlocks &&
+          doc &&
+          doc.id !== (options.currentDocumentId ?? null),
+      )
+      if (!canInsertView) continue
+      const kindName =
+        section.blockType === 'heading' || section.label === 'Heading'
+          ? 'Heading'
+          : 'Text'
+      rows.push({
+        type: 'view',
+        name: section.name || kindName,
+        value: section.value ?? '',
+        section: section.key,
+        property: null,
+        depth: 0,
+        insertAsView: true,
+      })
+      continue
+    }
     rows.push({
       type: sectionRowType(section.label),
       name: section.name ?? '',

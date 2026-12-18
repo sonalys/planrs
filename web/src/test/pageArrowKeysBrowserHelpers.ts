@@ -607,8 +607,7 @@ export function expectedBlockContract(
   block: PageSectionEntry,
   shown?: PageSectionEntry,
 ): { fields: number; hasBlockEdges: boolean } {
-  const viewed = block.type === 'view' ? shown : block
-  const hasBlockEdges = !(viewed && isFlowBlock(viewed))
+  const hasBlockEdges = !isFlowBlock(block)
   const fields =
     block.type === 'heading' || block.type === 'map'
       ? 1

@@ -260,8 +260,18 @@ afterEach(() => {
     const target = await loadReferenceTarget(pageId)
 
     expect(target.sections).toEqual([
-      { key: headingId, label: 'Heading', value: 'Overview' },
-      { key: textId, label: 'Text', value: 'Launch timeline notes' },
+      {
+        key: headingId,
+        label: 'Heading',
+        blockType: 'heading',
+        value: 'Overview',
+      },
+      {
+        key: textId,
+        label: 'Text',
+        blockType: 'text',
+        value: 'Launch timeline notes',
+      },
     ])
     const related = target.properties.find((prop) => prop.path === 'related')
     const meta = target.properties.find((prop) => prop.path === 'meta')
@@ -667,10 +677,16 @@ afterEach(() => {
     pageStates.set(outerId, state)
     const target = await loadReferenceTarget(outerId)
     expect(target.sections).toEqual([
-      { key: deniedBlockId, label: 'Text', value: `See ${REDACTED_REFERENCE}` },
+      {
+        key: deniedBlockId,
+        label: 'Text',
+        blockType: 'text',
+        value: `See ${REDACTED_REFERENCE}`,
+      },
       {
         key: offlineBlockId,
         label: 'Text',
+        blockType: 'text',
         value: `Read ${OFFLINE_REFERENCE}`,
       },
     ])

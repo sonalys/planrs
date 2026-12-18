@@ -87,6 +87,22 @@
     onLinkBlockAdded?: ComponentProps<
       typeof PageSectionsHarness
     >["onLinkBlockAdded"];
+    currentDocumentId?: ComponentProps<
+      typeof PageSectionsHarness
+    >["currentDocumentId"];
+    onViewBlockAdded?: ComponentProps<
+      typeof PageSectionsHarness
+    >["onViewBlockAdded"];
+    linkOptions?: ComponentProps<typeof PageSectionsHarness>["linkOptions"];
+    loadReferenceTarget?: ComponentProps<
+      typeof PageSectionsHarness
+    >["loadReferenceTarget"];
+    onAddSectionAfter?: ComponentProps<
+      typeof PageSectionsHarness
+    >["onAddSectionAfter"];
+    onAddSectionBefore?: ComponentProps<
+      typeof PageSectionsHarness
+    >["onAddSectionBefore"];
     recurringTasksFor?: ComponentProps<
       typeof PageSectionsHarness
     >["recurringTasksFor"];
@@ -116,6 +132,12 @@
     onSetLinkBlockLayout,
     onSetLinkBlockAlign,
     onLinkBlockAdded,
+    currentDocumentId,
+    onViewBlockAdded,
+    linkOptions,
+    loadReferenceTarget,
+    onAddSectionAfter,
+    onAddSectionBefore,
     recurringTasksFor,
     onAddRecurringTask,
   }: Props = $props();
@@ -372,6 +394,12 @@
   {onSetLinkBlockLayout}
   {onSetLinkBlockAlign}
   {onLinkBlockAdded}
+  {currentDocumentId}
+  {onViewBlockAdded}
+  {linkOptions}
+  {loadReferenceTarget}
+  {onAddSectionAfter}
+  {onAddSectionBefore}
   {recurringTasksFor}
   {onAddRecurringTask}
   onSetImageLayout={setImageLayout}
