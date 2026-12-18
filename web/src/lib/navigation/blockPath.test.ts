@@ -5,6 +5,7 @@ import {
   newRowId,
   newSectionId,
 } from '@/lib/models/ids'
+import { tableCellReferenceSection } from '@/lib/models/page/references'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { owningCanvasSectionId, resolvePageBlock } from './blockPath'
 
@@ -113,6 +114,25 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
       sectionId: tableId,
       columnId: topColId,
     })
+    expect(
+      resolvePageBlock(
+        sections,
+        inside,
+        tableCellReferenceSection(topRowId, topColId),
+      ),
+    ).toEqual({
+      kind: 'table-cell',
+      sectionId: tableId,
+      rowId: topRowId,
+      columnId: topColId,
+    })
+    expect(
+      resolvePageBlock(
+        sections,
+        inside,
+        tableCellReferenceSection(topRowId, canvasColId),
+      ),
+    ).toBeNull()
     expect(resolvePageBlock(sections, inside, topTaskId)).toEqual({
       kind: 'recurring-task',
       sectionId: recurringId,
@@ -172,6 +192,20 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
       columnId: canvasColId,
     })
     expect(owningCanvasSectionId(nestedCol)).toBe(canvasId)
+
+    const nestedCell = resolvePageBlock(
+      sections,
+      inside,
+      tableCellReferenceSection(canvasRowId, canvasColId),
+    )
+    expect(nestedCell).toEqual({
+      kind: 'canvas-table-cell',
+      sectionId: canvasId,
+      objectId: canvasTableId,
+      rowId: canvasRowId,
+      columnId: canvasColId,
+    })
+    expect(owningCanvasSectionId(nestedCell)).toBe(canvasId)
   })
   it('returns null for unknown, orphaned, cyclic, or bare unlisted canvas children and falls back for unknown checklist children', () => {
     const unknown = newSectionId()

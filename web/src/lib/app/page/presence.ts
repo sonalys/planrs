@@ -28,7 +28,12 @@ import {
   scrollToTarget,
   shouldClearSectionFocus,
 } from '@/lib/navigation/focusNavigation'
-import type { CanvasObjectId } from '@/lib/models/ids'
+import { type CanvasObjectId, tryTableRowKey } from '@/lib/models/ids'
+import {
+  REVEAL_TABLE_ROW_EVENT,
+  type RevealTableRowDetail,
+} from '@/lib/table/tableBodyEvents'
+import { tableCellKey } from '@/lib/table/tableCells'
 import {
   owningCanvasSectionId,
   type ResolvedPageBlock,
@@ -377,7 +382,8 @@ export function reportCanvasRouteSelection(
       (currentResolved &&
         (currentResolved.kind === 'canvas-checklist-entry' ||
           currentResolved.kind === 'canvas-table-row' ||
-          currentResolved.kind === 'canvas-table-column')))
+          currentResolved.kind === 'canvas-table-column' ||
+          currentResolved.kind === 'canvas-table-cell')))
   ) {
     return
   }
@@ -408,11 +414,13 @@ function nestedTargetSelector(
     | { kind: 'checklist-entry' }
     | { kind: 'table-row' }
     | { kind: 'table-column' }
+    | { kind: 'table-cell' }
     | { kind: 'recurring-task' }
     | { kind: 'comment' }
     | { kind: 'canvas-checklist-entry' }
     | { kind: 'canvas-table-row' }
     | { kind: 'canvas-table-column' }
+    | { kind: 'canvas-table-cell' }
   >,
 ): string {
   switch (resolved.kind) {
@@ -425,11 +433,25 @@ function nestedTargetSelector(
     case 'table-column':
     case 'canvas-table-column':
       return `[data-table-column="${CSS.escape(resolved.columnId)}"], [data-column-id="${CSS.escape(resolved.columnId)}"]`
+    case 'table-cell':
+    case 'canvas-table-cell':
+      return `[data-table-cell="${CSS.escape(tableCellKey(resolved.rowId, resolved.columnId))}"]`
     case 'recurring-task':
       return `[data-task-id="${CSS.escape(resolved.taskId)}"]`
     case 'comment':
       return `[data-comment-id="${CSS.escape(resolved.commentId)}"]`
   }
+}
+
+function revealTableRowInScope(scope: Element | null, rowId: string): void {
+  const rowRef = tryTableRowKey(rowId)
+  if (!rowRef) return
+  const table = scope?.querySelector<HTMLElement>('table.data-table')
+  if (!table) return
+  const detail: RevealTableRowDetail = { rowRef, revealed: false }
+  table.dispatchEvent(
+    new CustomEvent<RevealTableRowDetail>(REVEAL_TABLE_ROW_EVENT, { detail }),
+  )
 }
 
 function focusNestedTarget(
@@ -547,7 +569,8 @@ function restoreResolvedBlock(
     resolved &&
     (resolved.kind === 'canvas-checklist-entry' ||
       resolved.kind === 'canvas-table-row' ||
-      resolved.kind === 'canvas-table-column')
+      resolved.kind === 'canvas-table-column' ||
+      resolved.kind === 'canvas-table-cell')
   ) {
     const canvasEl = document.querySelector<HTMLElement>(
       `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,
@@ -579,9 +602,17 @@ function restoreResolvedBlock(
     const objectEl = canvasEl.querySelector<HTMLElement>(
       `[data-canvas-object="${CSS.escape(resolved.objectId)}"]`,
     )
-    const innerEl = objectEl?.querySelector<HTMLElement>(
-      nestedTargetSelector(resolved),
-    )
+    const selector = nestedTargetSelector(resolved)
+    let innerEl = objectEl?.querySelector<HTMLElement>(selector) ?? null
+    if (
+      !innerEl &&
+      objectEl &&
+      (resolved.kind === 'canvas-table-row' ||
+        resolved.kind === 'canvas-table-cell')
+    ) {
+      revealTableRowInScope(objectEl, resolved.rowId)
+      innerEl = objectEl.querySelector<HTMLElement>(selector)
+    }
     if (!innerEl) {
       if (attempt < 40) {
         scheduleRestore(token, () =>
@@ -602,6 +633,10 @@ function restoreResolvedBlock(
       ? scrollIntoContainer(embedContainer, innerEl)
       : undefined
     afterScroll(scrolled, token, key, () => {
+      if (resolved.kind === 'canvas-table-cell') {
+        const wrap = innerEl.closest<HTMLElement>('.data-table-wrap')
+        if (wrap) scrollIntoContainer(wrap, innerEl)
+      }
       flashTarget(innerEl)
       if (focusEditor) focusNestedTarget(innerEl, resolved.kind)
     })
@@ -612,15 +647,23 @@ function restoreResolvedBlock(
     (resolved.kind === 'checklist-entry' ||
       resolved.kind === 'table-row' ||
       resolved.kind === 'table-column' ||
+      resolved.kind === 'table-cell' ||
       resolved.kind === 'recurring-task' ||
       resolved.kind === 'comment')
   ) {
     const sectionEl = document.querySelector<HTMLElement>(
       `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,
     )
-    const innerEl = sectionEl?.querySelector<HTMLElement>(
-      nestedTargetSelector(resolved),
-    )
+    const selector = nestedTargetSelector(resolved)
+    let innerEl = sectionEl?.querySelector<HTMLElement>(selector) ?? null
+    if (
+      !innerEl &&
+      sectionEl &&
+      (resolved.kind === 'table-row' || resolved.kind === 'table-cell')
+    ) {
+      revealTableRowInScope(sectionEl, resolved.rowId)
+      innerEl = sectionEl.querySelector<HTMLElement>(selector)
+    }
     if (!innerEl) {
       if (attempt < 40) {
         scheduleRestore(token, () =>
@@ -646,6 +689,10 @@ function restoreResolvedBlock(
     }
     const scrolled = scrollToTarget(innerEl, { settle: true })
     afterScroll(scrolled, token, key, () => {
+      if (resolved.kind === 'table-cell') {
+        const wrap = innerEl.closest<HTMLElement>('.data-table-wrap')
+        if (wrap) scrollIntoContainer(wrap, innerEl)
+      }
       flashTarget(innerEl)
       if (focusEditor) focusNestedTarget(innerEl, resolved.kind)
     })

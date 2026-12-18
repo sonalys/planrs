@@ -1285,4 +1285,119 @@ describe('first-focus heading caret placement', () => {
       expect(editor.textContent).toContain('Reference Label! after')
     })
   })
+
+  it('inserts and opens # references to checklist entries and table cells', async () => {
+    const textId = '0190a000-0000-7000-8000-000000000815'
+    const entryId = '0190a000-0000-7000-8000-000000000816'
+    const rowId = '0190a000-0000-7000-8000-000000000817'
+    const colId = '0190a000-0000-7000-8000-000000000818'
+    const cellSection = `${rowId}:${colId}`
+    const onOpenReference = vi.fn()
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [{ id: textId, type: 'text', value: '<p></p>' }],
+      referenceOptions: [{ id: referenceId, title: 'Tracker' }],
+      loadReferenceTarget: async () => ({
+        properties: [
+          {
+            path: 'title',
+            label: 'title',
+            depth: 0,
+            value: 'Tracker',
+            type: 'string',
+          },
+        ],
+        sections: [
+          { key: entryId, label: 'Checklist', value: 'Buy milk' },
+          {
+            key: cellSection,
+            label: 'Table cell',
+            name: 'Budget #1',
+            value: '420',
+          },
+        ],
+      }),
+      referenceValueResolver: async (_id, section) => {
+        if (section === entryId) return 'Buy milk'
+        if (section === cellSection) return '420'
+        return ''
+      },
+      onOpenReference,
+      onchange: () => {},
+    })
+    const para = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-section-id="${textId}"] p`,
+      )
+      if (!element) throw new Error('paragraph missing')
+      return element
+    })
+
+    await userEvent.click(para)
+    await userEvent.keyboard('#Tra')
+    const docOption = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        '.reference-picker-list button',
+      )
+      if (!button) throw new Error('document option missing')
+      return button
+    })
+    await userEvent.click(docOption)
+
+    const cellOption = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button.reference-picker-row[title="${cellSection}"]`,
+      )
+      if (!button) throw new Error('table cell option missing')
+      return button
+    })
+    expect(cellOption.textContent).toContain('cell')
+    expect(cellOption.textContent).toContain('Budget #1')
+    expect(cellOption.textContent).toContain('420')
+    await userEvent.click(cellOption)
+
+    const cellRef = await waitFor(() => {
+      const span = container.querySelector<HTMLElement>(
+        `span[data-doc-ref="${referenceId}"][data-doc-section="${cellSection}"]`,
+      )
+      if (!span) throw new Error('table cell ref missing')
+      return span
+    })
+    expect(cellRef.textContent).toBe('420')
+
+    await userEvent.keyboard('#Tra')
+    const docOption2 = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        '.reference-picker-list button',
+      )
+      if (!button) throw new Error('second document option missing')
+      return button
+    })
+    await userEvent.click(docOption2)
+
+    const entryOption = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button.reference-picker-row[title="${entryId}"]`,
+      )
+      if (!button) throw new Error('checklist option missing')
+      return button
+    })
+    expect(entryOption.textContent).toContain('checklist')
+    expect(entryOption.textContent).toContain('Buy milk')
+    await userEvent.click(entryOption)
+
+    const entryRef = await waitFor(() => {
+      const span = container.querySelector<HTMLElement>(
+        `span[data-doc-ref="${referenceId}"][data-doc-section="${entryId}"]`,
+      )
+      if (!span) throw new Error('checklist ref missing')
+      return span
+    })
+    expect(entryRef.textContent).toBe('Buy milk')
+
+    await userEvent.click(cellRef)
+    expect(onOpenReference).toHaveBeenCalledWith(referenceId, cellSection, null)
+    await userEvent.click(entryRef)
+    expect(onOpenReference).toHaveBeenCalledWith(referenceId, entryId, null)
+  })
 })

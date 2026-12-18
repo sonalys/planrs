@@ -279,6 +279,12 @@ describe('page routes', () => {
       `#/p/${pageId}`,
     )
 
+    const row = newRowId()
+    const col = newColumnId()
+    expect(routeHash(WORKSPACE_FOLDER_KEY, pageId, `${row}:${col}`)).toBe(
+      `#/p/${pageId}/b/${row}`,
+    )
+
     cacheRoute(withBlock)
     expect(readCachedRoute()).toBe(`#/p/${pageId}/b/${blockId}`)
   })

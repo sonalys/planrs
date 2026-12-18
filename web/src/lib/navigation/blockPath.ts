@@ -1,5 +1,6 @@
 import { isCanvasObjectBlock } from '@/lib/models/canvas/canvasBlock'
-import type { CanvasObjectId } from '@/lib/models/ids'
+import type { CanvasObjectId, ColumnId, TableRowKey } from '@/lib/models/ids'
+import { parseTableCellReferenceSection } from '@/lib/models/page/references'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 
 export type ResolvedPageBlock =
@@ -22,6 +23,12 @@ export type ResolvedPageBlock =
       kind: 'table-column'
       sectionId: string
       columnId: string
+    }
+  | {
+      kind: 'table-cell'
+      sectionId: string
+      rowId: TableRowKey
+      columnId: ColumnId
     }
   | {
       kind: 'recurring-task'
@@ -57,6 +64,13 @@ export type ResolvedPageBlock =
       objectId: CanvasObjectId
       columnId: string
     }
+  | {
+      kind: 'canvas-table-cell'
+      sectionId: string
+      objectId: CanvasObjectId
+      rowId: TableRowKey
+      columnId: ColumnId
+    }
 
 const MAX_BLOCK_DEPTH = 16
 
@@ -66,6 +80,38 @@ export function resolvePageBlock(
   blockId: string | null | undefined,
 ): ResolvedPageBlock | null {
   if (!blockId) return null
+  const cellRef = parseTableCellReferenceSection(blockId)
+  if (cellRef) {
+    const resolvedRow = resolvePageBlock(sections, inside, cellRef.rowId)
+    if (resolvedRow?.kind === 'table-row') {
+      const hasColumn = (inside?.[resolvedRow.sectionId] ?? []).some(
+        (block) => block.type === 'column' && block.id === cellRef.columnId,
+      )
+      return hasColumn
+        ? {
+            kind: 'table-cell',
+            sectionId: resolvedRow.sectionId,
+            rowId: cellRef.rowId,
+            columnId: cellRef.columnId,
+          }
+        : null
+    }
+    if (resolvedRow?.kind === 'canvas-table-row') {
+      const hasColumn = (inside?.[resolvedRow.objectId] ?? []).some(
+        (block) => block.type === 'column' && block.id === cellRef.columnId,
+      )
+      return hasColumn
+        ? {
+            kind: 'canvas-table-cell',
+            sectionId: resolvedRow.sectionId,
+            objectId: resolvedRow.objectId,
+            rowId: cellRef.rowId,
+            columnId: cellRef.columnId,
+          }
+        : null
+    }
+    return null
+  }
   const sectionById = new Map<string, PageSectionEntry>()
   for (const section of sections) {
     if (section.id === blockId) {
@@ -213,7 +259,8 @@ export function owningCanvasSectionId(
     resolved.kind === 'canvas-object' ||
     resolved.kind === 'canvas-checklist-entry' ||
     resolved.kind === 'canvas-table-row' ||
-    resolved.kind === 'canvas-table-column'
+    resolved.kind === 'canvas-table-column' ||
+    resolved.kind === 'canvas-table-cell'
   ) {
     return resolved.sectionId
   }

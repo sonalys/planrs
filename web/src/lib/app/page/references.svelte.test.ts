@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
-import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { initWasm, setBlockFields, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  applyEditorPageBlockOps,
+  notifyCrdtExternalChange,
+} from '@/lib/collab/crdtBus'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import {
   HEADING_NODE,
@@ -9,14 +13,22 @@ import {
   REF_NODE,
   SECTION_NODE,
 } from '@/lib/editor/storedNames'
-import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
 import {
   OFFLINE_REFERENCE,
   REDACTED_REFERENCE,
   referenceValueKey,
+  tableCellReferenceSection,
 } from '@/lib/models/page/references'
 
 const handlersOf = new Map<string, SocketHandlers>()
+const allHandlersOf = new Map<string, Set<SocketHandlers>>()
 const modesOf = new Map<string, unknown>()
 const requestSectionCalls: Array<{ id: string; section: string }> = []
 const metadataHydrationCalls: string[] = []
@@ -41,10 +53,16 @@ vi.mock('@/lib/api/socket', async (importOriginal) => {
     ) {}
     connect(): void {
       handlersOf.set(this.documentId, this.handlers)
+      const group = allHandlersOf.get(this.documentId) ?? new Set()
+      group.add(this.handlers)
+      allHandlersOf.set(this.documentId, group)
       modesOf.set(this.documentId, this.mode)
     }
     close(): void {
       handlersOf.delete(this.documentId)
+      const group = allHandlersOf.get(this.documentId)
+      group?.delete(this.handlers)
+      if (group && group.size === 0) allHandlersOf.delete(this.documentId)
       modesOf.delete(this.documentId)
     }
     async requestSection(section: string): Promise<unknown> {
@@ -396,6 +414,7 @@ afterEach(() => {
     stopReferenceValueSubscriptions()
     removeRichTextReferences('comment:1')
     handlersOf.clear()
+    allHandlersOf.clear()
     modesOf.clear()
     requestSectionCalls.length = 0
     metadataHydrationCalls.length = 0
@@ -403,6 +422,7 @@ afterEach(() => {
     pageDocs.clear()
     documentsState.documents = []
     routingState.selectedId = null
+    pageDocumentState.crdt = null
     pageDocumentState.snapshot = {
       shape: null,
       properties: {},
@@ -678,5 +698,216 @@ afterEach(() => {
         referenceValueKey(outerId, offlineBlockId)
       ],
     ).toBeUndefined()
+  })
+
+  it('lists, resolves, streams, and redacts checklist entries and table cells', async () => {
+    const targetId = newDocumentId()
+    const secretId = newDocumentId()
+    const offlineId = newDocumentId()
+    const checklistId = newSectionId()
+    const entryPlainId = newSectionId()
+    const entrySecretId = newSectionId()
+    const entryOfflineId = newSectionId()
+    const tableId = newSectionId()
+    const nameColId = newColumnId()
+    const linkColId = newColumnId()
+    const refColId = newColumnId()
+    const row1Id = newRowId()
+    const row2Id = newRowId()
+
+    accessOverrides.canRead = (id) => id !== secretId && id !== offlineId
+    accessOverrides.offlineUnavailable = (id) => id === offlineId
+
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(
+      JSON.stringify([
+        { id: checklistId, type: 'checklist' },
+        { id: tableId, type: 'table' },
+      ]),
+    )
+    applyEditorPageBlockOps(
+      doc,
+      [
+        {
+          op: 'addInside',
+          items: [
+            {
+              parent: checklistId,
+              block: { id: entryPlainId, type: 'entry', label: 'Fallback', checked: false },
+              label: '<rich-text v="1"><p>Ship <b>beta &lt;v1&gt;</b></p></rich-text>',
+            },
+            {
+              parent: checklistId,
+              block: { id: entrySecretId, type: 'entry', label: '', checked: false },
+              label: `<rich-text v="1"><p>Review <ref doc="${secretId}" label="Secret Spec"/></p></rich-text>`,
+            },
+            {
+              parent: checklistId,
+              block: { id: entryOfflineId, type: 'entry', label: '', checked: false },
+              label: `<rich-text v="1"><p>Check <ref doc="${offlineId}" label="Offline Spec"/></p></rich-text>`,
+            },
+            {
+              parent: tableId,
+              block: { id: nameColId, type: 'column', name: 'Task', columnType: 'string' },
+            },
+            {
+              parent: tableId,
+              block: { id: linkColId, type: 'column', name: 'Link', columnType: 'url' },
+            },
+            {
+              parent: tableId,
+              block: { id: refColId, type: 'column', name: 'Ref', columnType: 'reference' },
+            },
+            {
+              parent: tableId,
+              block: {
+                id: row1Id,
+                type: 'row',
+                [nameColId]: { type: 'string', value: 'Launch' },
+                [linkColId]: {
+                  type: 'url',
+                  value: { href: 'https://example.com', label: 'Docs' },
+                },
+                [refColId]: { type: 'reference', value: { $ref: secretId } },
+              },
+            },
+            {
+              parent: tableId,
+              block: {
+                id: row2Id,
+                type: 'row',
+                [nameColId]: { type: 'string', value: 'Follow-up' },
+                [refColId]: { type: 'reference', value: { $ref: offlineId } },
+              },
+            },
+          ],
+        },
+      ],
+      false,
+    )
+
+    const initialState = doc.encodeState()
+    pageStates.set(targetId, initialState)
+
+    const cellLaunchKey = tableCellReferenceSection(row1Id, nameColId)
+    const cellLinkKey = tableCellReferenceSection(row1Id, linkColId)
+    const cellSecretKey = tableCellReferenceSection(row1Id, refColId)
+    const cellOfflineKey = tableCellReferenceSection(row2Id, refColId)
+
+    const target = await loadReferenceTarget(targetId)
+    expect(target.sections).toEqual([
+      { key: entryPlainId, label: 'Checklist', value: 'Ship beta <v1>' },
+      {
+        key: entrySecretId,
+        label: 'Checklist',
+        value: `Review ${REDACTED_REFERENCE}`,
+      },
+      {
+        key: entryOfflineId,
+        label: 'Checklist',
+        value: `Check ${OFFLINE_REFERENCE}`,
+      },
+      { key: cellLaunchKey, label: 'Table cell', name: 'Task #1', value: 'Launch' },
+      { key: cellLinkKey, label: 'Table cell', name: 'Link #1', value: 'Docs' },
+      {
+        key: cellSecretKey,
+        label: 'Table cell',
+        name: 'Ref #1',
+        value: REDACTED_REFERENCE,
+      },
+      {
+        key: tableCellReferenceSection(row2Id, nameColId),
+        label: 'Table cell',
+        name: 'Task #2',
+        value: 'Follow-up',
+      },
+      {
+        key: cellOfflineKey,
+        label: 'Table cell',
+        name: 'Ref #2',
+        value: OFFLINE_REFERENCE,
+      },
+    ])
+
+    expect(await resolveReferenceValue(targetId, entryPlainId)).toBe(
+      'Ship beta <v1>',
+    )
+    expect(await resolveReferenceValue(targetId, entrySecretId)).toBe(
+      `Review ${REDACTED_REFERENCE}`,
+    )
+    expect(await resolveReferenceValue(targetId, entryOfflineId)).toBe('')
+    expect(await resolveReferenceValue(targetId, cellLaunchKey)).toBe('Launch')
+    expect(await resolveReferenceValue(targetId, cellLinkKey)).toBe('Docs')
+    expect(await resolveReferenceValue(targetId, cellSecretKey)).toBe(
+      REDACTED_REFERENCE,
+    )
+    expect(await resolveReferenceValue(targetId, cellOfflineKey)).toBe('')
+    expect(requestSectionCalls).toEqual([])
+
+    updateRichTextReferences('comment:1', [
+      { id: targetId, section: entryPlainId, property: null },
+      { id: targetId, section: cellLaunchKey, property: null },
+      { id: targetId, section: cellOfflineKey, property: null },
+    ])
+    expect(modesOf.get(targetId)).toEqual({ kind: 'stream' })
+
+    const handlersList = [...(allHandlersOf.get(targetId) ?? [])]
+    for (const handler of handlersList) handler.onInitial?.(initialState)
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, entryPlainId)],
+    ).toBe('Ship beta <v1>')
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, cellLaunchKey)],
+    ).toBe('Launch')
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(targetId, cellOfflineKey)
+      ],
+    ).toBeUndefined()
+
+    const cellUpdate = setBlockFields(doc, row1Id, {
+      [nameColId]: { type: 'string', value: 'Launch v2' },
+    })
+    for (const handler of handlersList) handler.onUpdate?.(cellUpdate, null)
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, cellLaunchKey)],
+    ).toBe('Launch v2')
+
+    const labelBridge = doc.createLabelBridge(entryPlainId)
+    const labelUpdate = labelBridge.editText([0, 0], 4, 0, ' fast', '{}', '[]')
+    for (const handler of handlersList) handler.onUpdate?.(labelUpdate, null)
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, entryPlainId)],
+    ).toBe('Ship fast beta <v1>')
+    labelBridge.free()
+
+    removeRichTextReferences('comment:1')
+    handlersOf.clear()
+    allHandlersOf.clear()
+    routingState.selectedId = targetId
+    pageDocumentState.crdt = doc
+    updateRichTextReferences('comment:1', [
+      { id: targetId, section: entryPlainId, property: null },
+      { id: targetId, section: cellLaunchKey, property: null },
+    ])
+    expect(handlersOf.size).toBe(0)
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, entryPlainId)],
+    ).toBe('Ship fast beta <v1>')
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, cellLaunchKey)],
+    ).toBe('Launch v2')
+
+    setBlockFields(doc, row1Id, {
+      [nameColId]: { type: 'string', value: 'Launch live' },
+    })
+    notifyCrdtExternalChange(doc, 'local')
+    expect(
+      referencesState.referenceValues[referenceValueKey(targetId, cellLaunchKey)],
+    ).toBe('Launch live')
+
+    removeRichTextReferences('comment:1')
+    pageDocumentState.crdt = null
+    doc.free()
   })
 })

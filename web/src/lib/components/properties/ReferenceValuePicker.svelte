@@ -8,6 +8,7 @@
     type ReferenceValue,
   } from "@/lib/models/page/referencePicker";
   import { propertyLabel } from "@/lib/models/page/properties";
+  import { parseTableCellReferenceSection } from "@/lib/models/page/references";
 
   interface Props {
     value: unknown;
@@ -87,6 +88,9 @@
       return `${title} · ${propertyLabel(current.property)}`;
     }
     if (current.section) {
+      if (parseTableCellReferenceSection(current.section)) {
+        return `${title} · Table cell`;
+      }
       return `${title} · Section ${current.section.slice(0, 8)}`;
     }
     return title;
