@@ -256,7 +256,7 @@ describe('table arrow navigation scrolling', () => {
     )
   })
 
-  it('creates a new row above the current row on Ctrl+Enter from a cell or active cell editor and appends from a header', async () => {
+  it('creates a new row after the current row on Ctrl+Enter from a cell or active cell editor and appends from a header', async () => {
     const { columns, rows } = openWideTable(2, 1)
     const { container } = render(TableNavigationHarness, {
       sectionId: SECTION,
@@ -287,6 +287,12 @@ describe('table arrow navigation scrolling', () => {
     ]
     expect(document.activeElement).toBe(secondRowCells[0])
 
+    const firstRowCell = container.querySelector<HTMLElement>(
+      `tr[data-table-row-ref="${rows[0]}"] .table-cell`,
+    )
+    if (!firstRowCell) throw new Error('first row cell missing')
+    firstRowCell.focus()
+
     await userEvent.keyboard('{Enter}')
     const textarea = await waitFor(() => {
       const el = container.querySelector<HTMLTextAreaElement>(
@@ -306,14 +312,14 @@ describe('table arrow navigation scrolling', () => {
     const refsAfterEditor = rowRefsAfterHeader()
     expect(refsAfterEditor[0]).toBe(rows[0])
     expect(refsAfterEditor[2]).toBe(appendedRowId)
-    const insertedAboveId = refsAfterEditor[1]
+    const insertedAfterFirstId = refsAfterEditor[1]
     expect(
       container.querySelector(
-        `tr[data-table-row-ref="${appendedRowId}"] .table-cell`,
+        `tr[data-table-row-ref="${rows[0]}"] .table-cell`,
       )?.textContent,
     ).toContain('Typed row')
     const insertedRowFirstCell = container.querySelector<HTMLElement>(
-      `tr[data-table-row-ref="${insertedAboveId}"] .table-cell`,
+      `tr[data-table-row-ref="${insertedAfterFirstId}"] .table-cell`,
     )
     expect(document.activeElement).toBe(insertedRowFirstCell)
 
@@ -323,11 +329,11 @@ describe('table arrow navigation scrolling', () => {
     )
     const refsAfterCell = rowRefsAfterHeader()
     expect(refsAfterCell[0]).toBe(rows[0])
-    expect(refsAfterCell[2]).toBe(insertedAboveId)
+    expect(refsAfterCell[1]).toBe(insertedAfterFirstId)
     expect(refsAfterCell[3]).toBe(appendedRowId)
     expect(document.activeElement).toBe(
       container.querySelector(
-        `tr[data-table-row-ref="${refsAfterCell[1]}"] .table-cell`,
+        `tr[data-table-row-ref="${refsAfterCell[2]}"] .table-cell`,
       ),
     )
   })
@@ -368,7 +374,7 @@ describe('table arrow navigation scrolling', () => {
       expect(container.querySelectorAll('tbody tr[data-table-row-ref]')).toHaveLength(3),
     )
     const redoneRow = container.querySelector<HTMLElement>(
-      'tbody tr[data-table-row-ref]:nth-child(2)',
+      'tbody tr[data-table-row-ref]:nth-child(3)',
     )
     await waitFor(() =>
       expect(document.activeElement).toBe(

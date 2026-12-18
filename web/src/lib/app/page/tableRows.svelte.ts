@@ -63,7 +63,7 @@ export type TableRowReturnFocus =
 
 export interface AddTableRowOptions {
   allowBlank?: boolean
-  beforeRowId?: TableRowKey | null
+  afterRowId?: TableRowKey | null
   returnFocus?: TableRowReturnFocus | null
 }
 
@@ -186,15 +186,20 @@ export function addTableRow(
   const config = blockTableConfig(sectionId)
   const column = config.columns[0]
   if (!column) return
-  const beforeRowId = options.beforeRowId ?? null
+  const afterRowId = options.afterRowId ?? null
   const last = config.rows[config.rows.length - 1]
-  if (!options.allowBlank && !beforeRowId && last && isTableRowEmpty(last)) {
+  if (!options.allowBlank && !afterRowId && last && isTableRowEmpty(last)) {
     focusTableCell(last.id, column.id, sectionId, 1)
     startTableCellEdit(last.id, column, sectionId)
     return
   }
+  const afterIndex = afterRowId
+    ? config.rows.findIndex((row) => row.id === afterRowId)
+    : -1
+  const beforeRowId =
+    afterIndex >= 0 ? (config.rows[afterIndex + 1]?.id ?? null) : null
   const rowId = newRowId()
-  const scrollDirection: ScrollDirection = beforeRowId ? -1 : 1
+  const scrollDirection: ScrollDirection = 1
   const fallbackColumnId =
     returnFocus?.kind === 'cell' || returnFocus?.kind === 'column'
       ? returnFocus.columnId
@@ -207,7 +212,7 @@ export function addTableRow(
       return restoreTableFocusAfterRowUndo(
         sectionId,
         returnFocus,
-        beforeRowId ?? last?.id ?? null,
+        afterRowId ?? last?.id ?? null,
         fallbackColumnId,
       )
     },

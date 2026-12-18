@@ -519,7 +519,7 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     expect(tabBackward.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(cellA)
   })
-  it('creates a new row above the current row on Ctrl+Enter and Cmd+Enter from a focused cell or active cell editor', () => {
+  it('creates a new row after the current row on Ctrl+Enter and Cmd+Enter from a focused cell or active cell editor', () => {
     const colA: TableColumnConfig = {
       id: newColumnId(),
       name: 'Name',
@@ -540,17 +540,17 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     })
     Object.defineProperty(cellCtrlEnter, 'target', { value: cell })
     Object.defineProperty(cellCtrlEnter, 'currentTarget', { value: cell })
-    handleTableCellKeydown(cellCtrlEnter, row2, colA, SECTION, cell)
+    handleTableCellKeydown(cellCtrlEnter, row1, colA, SECTION, cell)
     expect(cellCtrlEnter.defaultPrevented).toBe(true)
     const afterCell = blockTableConfig(SECTION).rows.map((entry) => entry.id)
     expect(afterCell).toHaveLength(3)
     expect(afterCell[0]).toBe(row1)
     expect(afterCell[2]).toBe(row2)
-    const insertedAboveRow2 = afterCell[1]
+    const insertedAfterRow1 = afterCell[1]
 
     tableCellsState.tableCellEdit = {
       sectionId: SECTION,
-      rowRef: row2,
+      rowRef: row1,
       columnId: colA.id,
     }
     const editor = document.createElement('div')
@@ -566,13 +566,13 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
       cancelable: true,
     })
     Object.defineProperty(editorMetaEnter, 'currentTarget', { value: editor })
-    handleTableCellEditorKeydown(editorMetaEnter, row2, colA, SECTION)
+    handleTableCellEditorKeydown(editorMetaEnter, row1, colA, SECTION)
     expect(editorMetaEnter.defaultPrevented).toBe(true)
     expect(tableCellsState.tableCellEdit).toBeNull()
     const afterEditor = blockTableConfig(SECTION).rows.map((entry) => entry.id)
     expect(afterEditor).toHaveLength(4)
     expect(afterEditor[0]).toBe(row1)
-    expect(afterEditor[1]).toBe(insertedAboveRow2)
+    expect(afterEditor[2]).toBe(insertedAfterRow1)
     expect(afterEditor[3]).toBe(row2)
 
     accessState.pageCanWrite = false
@@ -583,7 +583,7 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     })
     Object.defineProperty(readOnlyEnter, 'target', { value: cell })
     Object.defineProperty(readOnlyEnter, 'currentTarget', { value: cell })
-    handleTableCellKeydown(readOnlyEnter, row2, colA, SECTION, cell)
+    handleTableCellKeydown(readOnlyEnter, row1, colA, SECTION, cell)
     expect(readOnlyEnter.defaultPrevented).toBe(false)
     expect(blockTableConfig(SECTION).rows).toHaveLength(4)
     cell.remove()

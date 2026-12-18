@@ -38,7 +38,7 @@
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
     onAddRow?: (options?: {
       allowBlank?: boolean
-      beforeRowId?: TableRowKey | null
+      afterRowId?: TableRowKey | null
     }) => void;
     headerSnippet: Snippet<
       [
