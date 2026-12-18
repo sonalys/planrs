@@ -18,12 +18,13 @@ pub use self::batch::{
 pub use self::documents::{
     AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
     DocumentActivity, DocumentCommand, DocumentComment, DocumentMention, DocumentRepository,
-    DocumentSectionChange, DocumentSnapshotHistory, DocumentSnapshotHistorySummary,
-    DocumentSummary, DocumentUpdate, DueAutomation, IndexedRecurringTaskTrigger, LoadedDocument,
+    DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
+    DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
+    DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
     MAX_DOCUMENT_STATE_BYTES, NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate,
-    RepoDocumentSearchQuery, RepoTriggerInvocation, ScheduledAutomation, ScheduledRun,
-    ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
-    UserDocumentActivity,
+    RepoDocumentSearchQuery, RepoTriggerInvocation, RestoredDocumentSnapshot, ScheduledAutomation,
+    ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobSummary,
+    UploadedBlobsQuery, UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

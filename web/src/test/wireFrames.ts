@@ -5,8 +5,9 @@ import { decodeClientFrame, encodeServerFrame } from './wireCodec'
 type Message = { type: string } & Record<string, unknown>
 
 const DEFAULTS: Record<string, Record<string, unknown>> = {
-  subscribed: { last_event_id: 0 },
+  subscribed: { last_event_id: 0, since: false, epoch: 0 },
   document_event: { id: 0, resync: false },
+  document_reset: { id: 0, epoch: 0 },
   section_event: { id: 0 },
   update_ack: { id: 0 },
   update_rejected: { update_id: null, message: '', retry: false },

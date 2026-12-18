@@ -45,8 +45,16 @@ impl ClientSocket {
             Message::Text(text) => {
                 let mut value: serde_json::Value = serde_json::from_str(&text)
                     .unwrap_or_else(|error| panic!("{text} is not JSON: {error}"));
-                if value["type"] == "subscribe" && value.get("state_vector").is_none() {
-                    value["state_vector"] = serde_json::Value::String(String::new());
+                if value["type"] == "subscribe" {
+                    if value.get("state_vector").is_none() {
+                        value["state_vector"] = serde_json::Value::String(String::new());
+                    }
+                    if value.get("epoch").is_none() {
+                        value["epoch"] = serde_json::json!(0);
+                    }
+                }
+                if value["type"] == "update" && value.get("epoch").is_none() {
+                    value["epoch"] = serde_json::json!(0);
                 }
                 serde_json::from_value(value)
                     .unwrap_or_else(|error| panic!("{text} is not a message: {error}"))
@@ -56,6 +64,7 @@ impl ClientSocket {
                 WsClientMessage::Update {
                     document_id: DocumentId::from(Uuid::from_slice(id).unwrap()),
                     payload: Bytes::copy_from_slice(payload),
+                    epoch: 0,
                 }
             }
             other => return self.raw.send(other).await,
@@ -84,6 +93,20 @@ impl ClientSocket {
             });
         }
         self.pending.pop_front().map(Ok)
+    }
+
+    pub(super) async fn send_update_with_epoch(
+        &mut self,
+        document_id: DocumentId,
+        payload: &[u8],
+        epoch: i64,
+    ) -> Result<(), Error> {
+        let message = WsClientMessage::Update {
+            document_id,
+            payload: Bytes::copy_from_slice(payload),
+            epoch,
+        };
+        self.raw.send(Message::Binary(client_frame(&message))).await
     }
 
     pub(super) async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {

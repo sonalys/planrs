@@ -24,6 +24,8 @@ pub enum RepositoryError {
     ValidationBusy,
     #[error("Permissions changed while handling the document")]
     PermissionGenerationChanged,
+    #[error("The document was restored to a snapshot; stale update discarded")]
+    SnapshotEpochMismatch,
     #[error("{0}")]
     InvalidCommand(String),
     #[error("The document would be larger than a document may be")]
@@ -73,6 +75,7 @@ impl RepositoryError {
                 | Self::MissingPredecessors
                 | Self::ValidationBusy
                 | Self::PermissionGenerationChanged
+                | Self::SnapshotEpochMismatch
                 | Self::InvalidCommand(_)
                 | Self::DocumentTooLarge
                 | Self::ForeignClient

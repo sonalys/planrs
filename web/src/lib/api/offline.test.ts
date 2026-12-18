@@ -1503,4 +1503,66 @@ describe('lazy CRDT state encoding and dirty mention/commenter tracking', () => 
       await deleteOfflineDatabase()
     }
   })
+
+  it('discards stale pre-restore pending updates when server epoch advances and keeps post-restore updates', async () => {
+    const wasm = await import('./wasm')
+    const offline = await import('./offline')
+    await wasm.initWasm()
+    const docId = documentId('0190a000-0000-7000-8000-0000000009f2')
+    const base = new wasm.WasmCrdtDocument()
+    const restored = new wasm.WasmCrdtDocument()
+    try {
+      base.setProperty('title', JSON.stringify('Initial'))
+      const initialState = base.encodeState()
+      await offline.cacheDocumentInitial(docId, initialState, 0)
+      expect(await offline.readDocumentEpoch(docId)).toBe(0)
+
+      const staleKey = offline.newUpdateKey()
+      const staleUpdate = base.setProperty(
+        'title',
+        JSON.stringify('Offline Before Restore'),
+      )
+      await offline.cacheLocalUpdate(docId, staleKey, staleUpdate, undefined, 0)
+
+      restored.setProperty('title', JSON.stringify('Snapshot #1'))
+      const restoredState = restored.encodeState()
+
+      const cached = await offline.cacheDocumentInitial(
+        docId,
+        restoredState,
+        1,
+      )
+      expect(cached.reset).toBe(true)
+      expect(cached.discardedKeys).toEqual([staleKey])
+      expect(cached.pending).toEqual([])
+      expect(await offline.readDocumentEpoch(docId)).toBe(1)
+      expect(await offline.readPendingUpdates(docId)).toEqual([])
+
+      const verify = new wasm.WasmCrdtDocument()
+      verify.loadSnapshot(cached.state)
+      expect(wasm.parseSnapshot(verify).properties).toMatchObject({
+        title: 'Snapshot #1',
+      })
+      verify.free()
+
+      const freshKey = offline.newUpdateKey()
+      const freshUpdate = restored.setProperty(
+        'title',
+        JSON.stringify('Offline After Restore'),
+      )
+      await offline.cacheLocalUpdate(docId, freshKey, freshUpdate, undefined, 1)
+
+      const synced = await offline.cacheDocumentInitial(
+        docId,
+        restoredState,
+        1,
+      )
+      expect(synced.discardedKeys).toEqual([])
+      expect(synced.pending.map((entry) => entry.key)).toEqual([freshKey])
+    } finally {
+      base.free()
+      restored.free()
+      await deleteOfflineDatabase()
+    }
+  })
 })

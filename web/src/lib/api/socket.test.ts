@@ -271,18 +271,21 @@ describe('document sockets', () => {
         document_id: titleTarget,
         mode: { kind: 'sections', sections: ['title'] },
         state_vector: new Uint8Array(),
+        epoch: 0,
       },
       {
         type: 'subscribe',
         document_id: propertyTarget,
         mode: { kind: 'sections', sections: ['properties'] },
         state_vector: new Uint8Array(),
+        epoch: 0,
       },
       {
         type: 'subscribe',
         document_id: sectionTarget,
         mode: { kind: 'sections', sections: ['overview'] },
         state_vector: new Uint8Array(),
+        epoch: 0,
       },
     ])
   })
@@ -367,6 +370,7 @@ describe('document sockets', () => {
         document_id: indexId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array(),
+        epoch: 0,
       },
     ])
     transport.receiveJSON({
@@ -429,6 +433,7 @@ describe('document sockets', () => {
         document_id: target,
         mode: { kind: 'document' },
         state_vector: new Uint8Array(),
+        epoch: 0,
       },
     ])
     transport.receiveJSON({
@@ -577,6 +582,7 @@ describe('document sockets', () => {
         document_id: indexId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array(),
+        epoch: 0,
       },
     ])
     transport.receiveJSON({
@@ -2905,5 +2911,71 @@ describe('messages sent together', () => {
     const messages = frameMessages(next.sent[0])
     expect(messages).toHaveLength(21)
     expect(messages.every((message) => message.type === 'subscribe')).toBe(true)
+  })
+
+  it('discards stale offline updates when reconnecting after a snapshot restore and applies live document_reset', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-0000000009f9')
+    const v1 = await indexStateWithFolder('V1', 'Offline Stale')
+    const restored = await indexStateWithFolder('Restored', 'Post Restore')
+    const resets: Uint8Array[] = []
+    const refused: Array<{ documentId: string; message: string; keys: string[] }> =
+      []
+    const stopRefused = onUpdatesRefused((event) => refused.push(event))
+
+    try {
+      const socket = open(
+        new DocumentSocket(
+          docId,
+          { kind: 'document' },
+          {
+            canWrite: () => true,
+            onReset(state) {
+              resets.push(state)
+            },
+          },
+        ),
+      )
+      const transport = await openedSocket()
+      transport.receiveJSON({
+        type: 'subscribed',
+        document_id: docId,
+        scope: 'document',
+        last_event_id: 1,
+        since: false,
+        epoch: 0,
+      })
+      transport.receiveBinary(binaryFrame(docId, v1.initial))
+      await waitFor(() => expect(socket.hasInitialState()).toBe(true))
+
+      const staleKey = socket.sendUpdate(v1.update)
+      expect(staleKey).not.toBeNull()
+      await waitFor(() => expect(transport.binaryFrames().length).toBeGreaterThan(0))
+
+      transport.receiveJSON({
+        type: 'document_reset',
+        document_id: docId,
+        id: 5,
+        epoch: 1,
+      })
+      transport.receiveBinary(binaryFrame(docId, restored.initial))
+
+      await waitFor(() => expect(resets).toHaveLength(1))
+      expect(folderName(await snapshotFromState(resets[0]))).toBe('Restored')
+      await waitFor(async () =>
+        expect(await readPendingUpdates(docId)).toEqual([]),
+      )
+      expect(refused.some((event) => event.documentId === docId)).toBe(true)
+
+      const sentBefore = transport.sent.length
+      socket.sendUpdate(restored.update)
+      await waitFor(() => expect(transport.sent.length).toBeGreaterThan(sentBefore))
+      const sentUpdateMessages = transport.sent
+        .slice(sentBefore)
+        .flatMap((frame) => frameMessages(frame))
+        .filter((message) => message.type === 'update')
+      expect(sentUpdateMessages.at(-1)?.epoch).toBe(1)
+    } finally {
+      stopRefused()
+    }
   })
 })

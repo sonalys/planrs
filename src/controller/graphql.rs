@@ -5,7 +5,10 @@ use super::access::{
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
 use super::error::{ApiErrorCode, ApiOpError, ServiceError, api_error_response, client_message};
-use super::events::{NotificationEvent, publish_notification_event};
+use super::events::{
+    NotificationEvent, publish_document_access_change, publish_document_reset,
+    publish_notification_event,
+};
 use super::groups::{create_group_op, delete_group_op};
 use super::invitations::{
     CreatedInvitationResult, archive_invitation_op, create_invitation_op, list_invitations_op,
@@ -30,8 +33,8 @@ use super::users::{create_user_op, delete_user_op, update_user_op};
 use super::ws_session::publish_outcome;
 use crate::{
     ports::repository::{
-        AutomationSchedule, DocumentCommand, DocumentId, DocumentSummary, Invitation,
-        RepositoryError, SubjectId, UserId, UserProfile, UserSummary,
+        AutomationSchedule, DocumentCommand, DocumentId, DocumentSnapshotSummary, DocumentSummary,
+        Invitation, RepositoryError, SubjectId, UserId, UserProfile, UserSummary,
     },
     services::{
         documents::{
@@ -88,7 +91,7 @@ use planrs_api::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
@@ -248,6 +251,31 @@ struct GraphqlDocumentSnapshotHistory {
     event_id: String,
     actor_id: Option<String>,
     created_at: String,
+    snapshot_base64: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnapshotSummary {
+    id: String,
+    counter: i32,
+    actor: Option<GraphqlActivityPerson>,
+    created_at: String,
+    size_bytes: i32,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnapshotPage {
+    items: Vec<GraphqlDocumentSnapshotSummary>,
+    next_cursor: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnapshot {
+    id: String,
+    counter: i32,
+    actor: Option<GraphqlActivityPerson>,
+    created_at: String,
+    size_bytes: i32,
     snapshot_base64: String,
 }
 #[derive(GraphQLObject)]
@@ -1445,6 +1473,93 @@ impl GraphqlQuery {
         }))
     }
 
+    async fn document_snapshots(
+        context: &GraphqlContext,
+        id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlDocumentSnapshotPage> {
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_read() => {}
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let before = before
+            .as_deref()
+            .map(str::parse::<i64>)
+            .transpose()
+            .map_err(|_| graphql_message("Invalid snapshot cursor"))?;
+        let limit = page_size(limit.map(graphql_limit));
+        let mut snapshots = context
+            .state
+            .dependencies
+            .document_repository
+            .list_document_snapshots(document_id, before, i64::from(limit) + 1)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let has_more = snapshots.len() > limit as usize;
+        snapshots.truncate(limit as usize);
+        let next_cursor = has_more
+            .then(|| {
+                snapshots
+                    .last()
+                    .map(|snapshot| snapshot.counter.to_string())
+            })
+            .flatten();
+        let actors = resolve_activity_people_map(
+            context,
+            snapshots.iter().map(|snapshot| snapshot.actor_id),
+        )
+        .await;
+        Ok(GraphqlDocumentSnapshotPage {
+            items: snapshots
+                .into_iter()
+                .map(|snapshot| graphql_document_snapshot_summary(&snapshot, &actors))
+                .collect(),
+            next_cursor,
+        })
+    }
+
+    async fn document_snapshot(
+        context: &GraphqlContext,
+        id: String,
+        snapshot_id: String,
+    ) -> FieldResult<Option<GraphqlDocumentSnapshot>> {
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_read() => {}
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let snapshot_id = snapshot_id
+            .parse::<i64>()
+            .map_err(|_| graphql_message("Invalid snapshot id"))?;
+        let Some(snapshot) = context
+            .state
+            .dependencies
+            .document_repository
+            .get_document_snapshot(document_id, snapshot_id)
+            .await
+            .map_err(graphql_repository_error)?
+        else {
+            return Ok(None);
+        };
+        let actors = resolve_activity_people_map(context, [snapshot.actor_id]).await;
+        Ok(Some(GraphqlDocumentSnapshot {
+            id: snapshot.id.to_string(),
+            counter: i32::try_from(snapshot.counter).unwrap_or(i32::MAX),
+            actor: snapshot
+                .actor_id
+                .and_then(|actor_id| actors.get(&actor_id))
+                .map(graphql_activity_person),
+            created_at: snapshot.created_at.to_rfc3339(),
+            size_bytes: i32::try_from(snapshot.size_bytes).unwrap_or(i32::MAX),
+            snapshot_base64: BASE64.encode(snapshot.snapshot),
+        }))
+    }
+
     async fn folder_property_schemas(
         context: &GraphqlContext,
     ) -> FieldResult<Vec<GraphqlFolderPropertySchema>> {
@@ -2285,6 +2400,104 @@ impl GraphqlMutation {
             size_bytes: i32::try_from(archived.size_bytes).unwrap_or(i32::MAX),
         })
     }
+
+    async fn create_document_snapshot(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<GraphqlDocumentSnapshotSummary> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => {
+                return Err(graphql_field_error(
+                    "Forbidden",
+                    GraphqlErrorCode::Forbidden,
+                ));
+            }
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let summary = context
+            .state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        if summary.deleted_at.is_some() {
+            return Err(graphql_repository_error(RepositoryError::DocumentTrashed));
+        }
+        let snapshot = context
+            .state
+            .dependencies
+            .document_repository
+            .create_document_snapshot(document_id, user.user_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let actors = resolve_activity_people_map(context, [snapshot.actor_id]).await;
+        Ok(graphql_document_snapshot_summary(&snapshot, &actors))
+    }
+
+    async fn restore_document_snapshot(
+        context: &GraphqlContext,
+        id: String,
+        snapshot_id: String,
+    ) -> FieldResult<GraphqlDocumentSnapshotSummary> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => {
+                return Err(graphql_field_error(
+                    "Forbidden",
+                    GraphqlErrorCode::Forbidden,
+                ));
+            }
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let snapshot_id = snapshot_id
+            .parse::<i64>()
+            .map_err(|_| graphql_message("Invalid snapshot id"))?;
+        let summary = context
+            .state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        if summary.deleted_at.is_some() {
+            return Err(graphql_repository_error(RepositoryError::DocumentTrashed));
+        }
+        let restored = context
+            .state
+            .dependencies
+            .document_repository
+            .restore_document_snapshot(document_id, snapshot_id, user.user_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(graphql_not_found)?;
+        let snapshot = restored.snapshot.clone();
+        let _ = publish_document_reset(&context.state, document_id, restored);
+        publish_document_access_change(&context.state, document_id);
+        context.principal.invalidate_relations();
+        let actors = resolve_activity_people_map(context, [snapshot.actor_id]).await;
+        Ok(graphql_document_snapshot_summary(&snapshot, &actors))
+    }
 }
 
 type GraphqlSchema = RootNode<GraphqlQuery, GraphqlMutation, EmptySubscription<GraphqlContext>>;
@@ -2438,6 +2651,61 @@ async fn resolve_activity_people(
             })
     };
     [lookup(ids[0]), lookup(ids[1]), lookup(ids[2])]
+}
+
+fn graphql_activity_person(person: &ActivityPerson) -> GraphqlActivityPerson {
+    GraphqlActivityPerson {
+        id: person.id.clone(),
+        username: person.username.clone(),
+    }
+}
+
+fn graphql_document_snapshot_summary(
+    snapshot: &DocumentSnapshotSummary,
+    actors: &HashMap<UserId, ActivityPerson>,
+) -> GraphqlDocumentSnapshotSummary {
+    GraphqlDocumentSnapshotSummary {
+        id: snapshot.id.to_string(),
+        counter: i32::try_from(snapshot.counter).unwrap_or(i32::MAX),
+        actor: snapshot
+            .actor_id
+            .and_then(|actor_id| actors.get(&actor_id))
+            .map(graphql_activity_person),
+        created_at: snapshot.created_at.to_rfc3339(),
+        size_bytes: i32::try_from(snapshot.size_bytes).unwrap_or(i32::MAX),
+    }
+}
+
+async fn resolve_activity_people_map(
+    context: &GraphqlContext,
+    ids: impl IntoIterator<Item = Option<UserId>>,
+) -> HashMap<UserId, ActivityPerson> {
+    let session_user = context.profile.as_ref().and(context.user.as_ref());
+    let mut resolved = HashMap::new();
+    let mut unique = Vec::new();
+    for id in ids.into_iter().flatten() {
+        if let Some(user) = session_user.filter(|user| user.user_id == id) {
+            resolved.entry(id).or_insert_with(|| ActivityPerson {
+                id: id.to_string(),
+                username: Some(user.username.clone()),
+            });
+            continue;
+        }
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    let fetched =
+        futures_util::future::join_all(unique.into_iter().map(|id| async move {
+            (id, resolve_activity_person(&context.state, Some(id)).await)
+        }))
+        .await;
+    for (id, person) in fetched {
+        if let Some(person) = person {
+            resolved.insert(id, person);
+        }
+    }
+    resolved
 }
 
 #[tracing::instrument(

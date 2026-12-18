@@ -1,7 +1,7 @@
 import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'
 import type { AccessRelation } from '@/lib/models/types'
 
-export const WIRE_VERSION = 11
+export const WIRE_VERSION = 12
 
 export const WIRE_MISMATCH_CLOSE_CODE = 4426
 
@@ -36,6 +36,7 @@ export interface SubscribedMessage {
   last_event_id: number
   sections?: Array<string>
   since: boolean
+  epoch: number
 }
 
 export interface DocumentEventMessage {
@@ -101,6 +102,15 @@ export interface NotificationsChangedMessage {
   read_cursor?: unknown
 }
 
+export interface DocumentResetMessage {
+  type: 'document_reset'
+  document_id: string
+  id: number
+  actor_id?: string
+  created_at?: string
+  epoch: number
+}
+
 export type ServerMessage =
   | UpdateMessage
   | AwarenessMessage
@@ -114,15 +124,17 @@ export type ServerMessage =
   | AccessChangedMessage
   | ErrorMessage
   | NotificationsChangedMessage
+  | DocumentResetMessage
 
 export type ClientMessage =
-  | { type: 'update'; document_id: string; payload: Uint8Array }
+  | { type: 'update'; document_id: string; payload: Uint8Array; epoch: number }
   | { type: 'awareness'; document_id: string; update: Uint8Array }
   | {
       type: 'subscribe'
       document_id: string
       mode: SubscriptionMode
       state_vector: Uint8Array
+      epoch: number
     }
   | { type: 'unsubscribe'; document_id: string; mode: SubscriptionMode }
   | { type: 'awareness_request'; document_id: string }
@@ -199,6 +211,7 @@ function readServerMessage(r: FrameReader): ServerMessage {
         last_event_id: r.i64(),
         sections: r.present() ? r.list(() => r.str()) : undefined,
         since: r.bool(),
+        epoch: r.i64(),
       }
     case 4:
       return {
@@ -260,6 +273,15 @@ function readServerMessage(r: FrameReader): ServerMessage {
         notification: r.present() ? r.json() : undefined,
         read_cursor: r.present() ? r.json() : undefined,
       }
+    case 13:
+      return {
+        type: 'document_reset',
+        document_id: r.id(),
+        id: r.i64(),
+        actor_id: r.present() ? r.id() : undefined,
+        created_at: r.present() ? r.str() : undefined,
+        epoch: r.i64(),
+      }
     default:
       throw new Error(`The server sent an unknown message ${tag}`)
   }
@@ -295,6 +317,7 @@ function writeClientMessage(w: FrameWriter, message: ClientMessage): void {
       w.u8(1)
       w.id(message.document_id)
       w.bytes(message.payload)
+      w.i64(message.epoch)
       break
     case 'awareness':
       w.u8(2)
@@ -306,6 +329,7 @@ function writeClientMessage(w: FrameWriter, message: ClientMessage): void {
       w.id(message.document_id)
       writeSubscriptionMode(w, message.mode)
       w.bytes(message.state_vector)
+      w.i64(message.epoch)
       break
     case 'unsubscribe':
       w.u8(4)

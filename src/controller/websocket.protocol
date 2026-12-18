@@ -1,5 +1,5 @@
 
-version 11
+version 12
 const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426
 
 import rust "crate::crdt::SectionType"
@@ -27,9 +27,9 @@ struct SetSection rust crate::crdt::SetSection (
   value: json,
 )
 client ClientMessage {
-  1 update (document_id: id<DocumentId>, payload: bytes)
+  1 update (document_id: id<DocumentId>, payload: bytes, epoch: i64)
   2 awareness (document_id: id<DocumentId>, update: bytes)
-  3 subscribe (document_id: id<DocumentId>, mode: SubscriptionMode, state_vector: bytes)
+  3 subscribe (document_id: id<DocumentId>, mode: SubscriptionMode, state_vector: bytes, epoch: i64)
   4 unsubscribe (document_id: id<DocumentId>, mode: SubscriptionMode)
   5 awareness_request (document_id: id<DocumentId>)
   6 get_section (document_id: id<DocumentId>, section: str)
@@ -49,6 +49,7 @@ server ServerMessage {
     last_event_id: i64,
     sections: opt<list<str>>,
     since: bool,
+    epoch: i64,
   )
   4 document_event (
     document_id: id<DocumentId>,
@@ -76,4 +77,11 @@ server ServerMessage {
   10 access_changed (relations: list<AccessRelation>)
   11 error (document_id: opt<id<DocumentId>>, message: str)
   12 notifications_changed (notification: opt<json>, read_cursor: opt<json>)
+  13 document_reset (
+    document_id: id<DocumentId>,
+    id: i64,
+    actor_id: opt<id<UserId>>,
+    created_at: opt<str>,
+    epoch: i64,
+  )
 }

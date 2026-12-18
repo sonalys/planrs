@@ -174,12 +174,14 @@ describe('wire format', () => {
         document_id: `019ad6c1-4f3e-7a10-9b2c-${String(index).padStart(12, '0')}`,
         mode: { kind: 'sections', sections: ['properties', 'label', 'done'] },
         state_vector: new Uint8Array(),
+        epoch: 0,
       }),
     )
     const big: ClientMessage = {
       type: 'update',
       document_id: '019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40',
       payload: new Uint8Array(2_000),
+      epoch: 0,
     }
     const sent = [...messages.slice(0, 50), big, ...messages.slice(50)]
     sendClientMessages(sink, sent, 1_024)

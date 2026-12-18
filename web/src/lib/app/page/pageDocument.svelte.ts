@@ -11,6 +11,7 @@ import {
 } from '@/lib/api/socket'
 import {
   errorText,
+  initWasm,
   mergeUpdatesWasm,
   parseSnapshot,
   propertySchemaVersions,
@@ -709,7 +710,10 @@ async function installLoadedDocument(
       if (token !== connectToken) return
       syncOpenPagePropertySchemaContext()
     }
-    accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
+    accessState.pageCanWrite =
+      writeAccess &&
+      !accessState.pageSchemaBlocked &&
+      !accessState.pageSnapshotReadOnly
     createCollaboration(installedDocument, token, nextSocket)
     pageDocumentState.loadError = ''
     pageDocumentState.initialLoaded = true
@@ -806,6 +810,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   documentsState.pageActivity = null
   documentsState.pageWriters = null
   accessState.pageSchemaBlocked = false
+  accessState.pageSnapshotReadOnly = false
   accessState.pageCanWrite = cachedWriteAccess(id)
   void loadPageActivity(id)
   void loadPageWriters(id)
@@ -832,6 +837,99 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   await installLoadedDocument(id, token, nextSocket, loaded, handlers)
 }
 
+export async function loadReadOnlySnapshotDocument(
+  id: DocumentId,
+  bytes: Uint8Array,
+): Promise<void> {
+  flushMentionReconcile()
+  destroyCollaboration()
+  const token = ++connectToken
+  waitingForInitialToken = -1
+  installingToken = -1
+  incomingUpdateQueues.clear()
+  if (documentsState.pageMetaRefreshTimer) {
+    clearTimeout(documentsState.pageMetaRefreshTimer)
+    documentsState.pageMetaRefreshTimer = null
+  }
+  if (pageTitleState.titleSaveTimer) {
+    clearTimeout(pageTitleState.titleSaveTimer)
+    pageTitleState.titleSaveTimer = null
+  }
+  for (const timer of sectionSaveTimers.values()) clearTimeout(timer)
+  sectionSaveTimers.clear()
+  pageSectionsState.sectionDrafts.value = {}
+  pageSectionsState.headingDrafts.value = {}
+  pagePropertiesState.propertyDrafts.value = {}
+  if (pagePropertiesState.propertyBlurTimer) {
+    clearTimeout(pagePropertiesState.propertyBlurTimer)
+    pagePropertiesState.propertyBlurTimer = null
+  }
+  pagePropertiesState.editingProperty = null
+  pagePropertiesState.propertyNameDraft = ''
+  pagePropertiesState.propertyRenamePending = null
+  pageDocumentState.newPropertyName = ''
+  pagePropertiesState.newPropertyValue = ''
+  pagePropertiesState.newPropertyType = 'string'
+  checklistEntriesState.checklistDraft = null
+  stopReferenceValueSubscriptions()
+  referencesState.richTextReferences = {}
+  stopReferenceResolvers(true)
+  stopTableSubscriptions()
+  closeViewSourceEditor(false)
+  pageDocumentState.socket?.close()
+  pageDocumentState.socket = null
+  const previousCrdt: WasmCrdtDocument | null = activePageCrdt()
+  pageDocumentState.crdt = null
+  disposeCrdt(previousCrdt)
+  clearPageHistory()
+  routingState.focusedSectionKey = null
+  arrangeState.pageReorderMode = false
+  arrangeState.arrangeActiveSection = null
+  endChecklistDrag()
+  activeDocumentId = id
+  routingState.selectedId = id
+  accessState.pageSchemaBlocked = false
+  accessState.pageSnapshotReadOnly = true
+  accessState.pageCanWrite = false
+  pageDocumentState.initialLoaded = false
+  pageDocumentState.loadError = ''
+  pageTitleState.titleDraft.value = ''
+  pageTitleState.titleEditing = false
+  clearNotices()
+
+  let nextDocument: WasmCrdtDocument | null = null
+  try {
+    await initWasm()
+    if (token !== connectToken) return
+    nextDocument = loadedCopy(bytes, id)
+    nextDocument.setActorId?.(
+      authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
+    )
+    nextDocument.setDocumentWriters?.(
+      documentsState.pageWriters
+        ? JSON.stringify(documentsState.pageWriters)
+        : null,
+    )
+    nextDocument.setAutomationUsers?.(JSON.stringify(automationUserNames()))
+    nextDocument.setAutomationGroups?.(JSON.stringify(automationGroupMembers()))
+    const installedDocument = nextDocument
+    pageDocumentState.crdt = installedDocument
+    nextDocument = null
+    createCollaboration(installedDocument, token, null)
+    pageDocumentState.loadError = ''
+    pageDocumentState.initialLoaded = true
+    loadedToken = token
+    refreshSnapshot()
+    pageDocumentState.tracesVersion += 1
+  } catch (error) {
+    disposeCrdt(nextDocument)
+    if (token !== connectToken) return
+    const message = errorText(error)
+    pageDocumentState.loadError = message
+    noticesState.editorError = message
+  }
+}
+
 let snapshotRefreshFrame: number | null = null
 
 function scheduleSnapshotRefresh(): void {
@@ -845,7 +943,7 @@ function scheduleSnapshotRefresh(): void {
 function declareOpenPageFromRow(): void {
   const id = routingState.selectedId
   const crdt = pageDocumentState.crdt
-  if (!id || !crdt) return
+  if (!id || !crdt || accessState.pageSnapshotReadOnly) return
   if (declareFromRow(crdt, id)) refreshSnapshot()
 }
 
@@ -858,6 +956,7 @@ export function watchOpenPageRow(): void {
   void pageDocumentState.initialLoaded
   void propertySchemasState.records
   untrack(() => {
+    if (accessState.pageSnapshotReadOnly) return
     declareOpenPageFromRow()
     syncOpenPagePropertySchemaContext()
   })
@@ -902,7 +1001,7 @@ export function refreshSnapshot(): void {
         : ''
   if (!pageTitleState.titleEditing) pageTitleState.titleDraft.value = nextTitle
 
-  if (routingState.selectedId) {
+  if (routingState.selectedId && !accessState.pageSnapshotReadOnly) {
     const selectedId = routingState.selectedId
     const sidebarTitle = nextTitle.trim() || 'Untitled'
     if (documentsState.pageTitles[selectedId] !== sidebarTitle) {
@@ -1105,6 +1204,7 @@ export function closeSelectedPage(expectedId?: DocumentId): void {
   documentsState.pageActivity = null
   documentsState.pageWriters = null
   accessState.pageSchemaBlocked = false
+  accessState.pageSnapshotReadOnly = false
   accessState.pageCanWrite = true
   pageDocumentState.snapshot = {
     shape: null,

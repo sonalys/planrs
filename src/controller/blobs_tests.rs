@@ -2394,3 +2394,88 @@ async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_li
     assert_eq!(items[0]["id"], json!(pending_id));
     assert_eq!(items[0]["name"], json!("Resynced.png"));
 }
+
+#[tokio::test]
+async fn snapshot_referenced_blob_survives_maintenance_and_remains_readable_to_page_readers() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("snap_blob_alice", "member").await;
+    let bob = workspace.member("snap_blob_bob", "member").await;
+    let outsider = workspace.member("snap_blob_outsider", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(bob.id),
+            "document",
+            &page.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let upload = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={page}&name=frozen.png"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(upload.status(), StatusCode::CREATED);
+    let uploaded_body = json_body(upload).await;
+    let blob_id = DocumentId::parse(uploaded_body["id"].as_str().unwrap()).unwrap();
+
+    let documents = &workspace.state.dependencies.document_repository;
+    let loaded = documents.load_document(page).await.unwrap().unwrap();
+    let mut crdt = crate::crdt::CrdtDocument::rebuild(loaded.state());
+    crdt.declare_page(&page.to_string()).unwrap();
+    let sv = crdt.state_vector();
+    crdt.insert_page_block(
+        0,
+        &json!({
+            "id": "img-frozen",
+            "type": "image",
+            "blob": blob_id.to_string(),
+        }),
+    )
+    .unwrap();
+    let update = crdt.encode_state_since(&sv);
+    documents
+        .append_update(page, alice.id, &update)
+        .await
+        .unwrap();
+    documents
+        .create_document_snapshot(page, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut props = documents
+        .get_document_summary(blob_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .properties;
+    props["referrers"] = json!([]);
+    documents
+        .update_document_properties(blob_id, &props)
+        .await
+        .unwrap();
+
+    let later = SystemTime::now() + BLOB_GRACE_PERIOD + Duration::from_secs(60);
+    let maintained = workspace.maintain(later).await;
+    assert_eq!(maintained.documents, 0);
+
+    let bob_download = workspace
+        .download_with(Some(&bob), &blob_id.to_string(), None)
+        .await;
+    assert_eq!(bob_download.status(), StatusCode::OK);
+    assert_eq!(body_bytes(bob_download).await, PNG);
+
+    let outsider_download = workspace
+        .download_with(Some(&outsider), &blob_id.to_string(), None)
+        .await;
+    assert_eq!(outsider_download.status(), StatusCode::NOT_FOUND);
+}

@@ -155,14 +155,26 @@ class RoutingState {
     }
     if (pageId) {
       const automationsOpen = Boolean(coreLifecycle.getAutomationsRoute())
+      const snapshotId = coreLifecycle.getViewingSnapshotId()
+      const snapshotCounter = coreLifecycle.getViewingSnapshotCounter()
       items.push({
         id: `page:${pageId}`,
         label: pageTitle(pageId),
         ...(automationsOpen
           ? { onSelect: () => coreLifecycle.closeAutomations() }
-          : {}),
+          : snapshotId
+            ? { onSelect: () => void coreLifecycle.exitSnapshotView() }
+            : {}),
       })
-      if (automationsOpen) {
+      if (snapshotId) {
+        items.push({
+          id: `snapshot:${snapshotId}`,
+          label:
+            snapshotCounter !== null
+              ? `Snapshot #${snapshotCounter}`
+              : 'Snapshot',
+        })
+      } else if (automationsOpen) {
         items.push({
           id: 'automations',
           label: 'Automations',
@@ -297,6 +309,8 @@ export function currentRouteHash(): string {
       routingState.selectedId,
       routingState.focusedSectionKey,
       coreLifecycle.getAutomationsRoute(),
+      null,
+      coreLifecycle.getViewingSnapshotId(),
     )
   }
   const folder = findFolderById(
@@ -567,6 +581,16 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     routingState.selectedFolderId = null
   }
   routingState.focusedSectionKey = route.focus
+  if (route.snapshotId) {
+    coreLifecycle.showAutomations(null)
+    if (coreLifecycle.getViewingSnapshotId() !== route.snapshotId) {
+      await coreLifecycle.openSnapshotById(route.pageId, route.snapshotId, false)
+    }
+    return true
+  }
+  if (coreLifecycle.getViewingSnapshotId()) {
+    await coreLifecycle.exitSnapshotView(false)
+  }
   if (
     route.automations &&
     authState.session &&

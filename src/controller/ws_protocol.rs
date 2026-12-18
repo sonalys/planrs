@@ -21,7 +21,7 @@ const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
 const _: () = assert!(MAX_WS_UPDATE_SIZE >= crate::ports::repository::MAX_DOCUMENT_STATE_BYTES);
 
 pub(super) const WS_CHUNK_MAGIC: &[u8; 8] = b"YRSCHNK1";
-const UPDATE_MESSAGE_HEAD: usize = 1 + 16 + 4;
+const UPDATE_MESSAGE_HEAD: usize = 1 + 16 + 4 + 8;
 pub(super) const MAX_CLIENT_FRAME: usize =
     UPDATE_MESSAGE_HEAD + WS_CHUNK_HEADER_SIZE + WS_CHUNK_SIZE;
 
@@ -602,6 +602,7 @@ mod tests {
                         last_event_id: 48_213,
                         sections: None,
                         since: false,
+                        epoch: 0,
                     },
                     WsServerMessage::Update {
                         document_id,
@@ -617,6 +618,7 @@ mod tests {
                     last_event_id: 0,
                     sections: Some(vec!["properties".into(), "checked".into()]),
                     since: false,
+                    epoch: 2,
                 }],
             ),
             (
@@ -758,13 +760,29 @@ mod tests {
                     read_cursor: None,
                 }],
             ),
+            (
+                "document_reset",
+                vec![
+                    WsServerMessage::DocumentReset {
+                        document_id,
+                        id: 48_220,
+                        actor_id: Some(UserId::parse(ACTOR).unwrap()),
+                        created_at: Some("2026-12-18T21:00:00+00:00".into()),
+                        epoch: 3,
+                    },
+                    WsServerMessage::Update {
+                        document_id,
+                        payload: Bytes::from_static(&[0, 0]),
+                    },
+                ],
+            ),
         ]
     }
     fn client_vectors() -> Vec<(&'static str, Value)> {
         vec![
             (
                 "update",
-                json!({ "type": "update", "document_id": DOCUMENT, "payload": "AQID+g==" }),
+                json!({ "type": "update", "document_id": DOCUMENT, "payload": "AQID+g==", "epoch": 1 }),
             ),
             (
                 "awareness",
@@ -772,15 +790,15 @@ mod tests {
             ),
             (
                 "subscribe_stream",
-                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "stream" }, "state_vector": "AQUD" }),
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "stream" }, "state_vector": "AQUD", "epoch": 1 }),
             ),
             (
                 "subscribe_document",
-                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "document" }, "state_vector": "" }),
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "document" }, "state_vector": "", "epoch": 0 }),
             ),
             (
                 "subscribe_sections",
-                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "sections", "sections": ["properties", "checked"] }, "state_vector": "" }),
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "sections", "sections": ["properties", "checked"] }, "state_vector": "", "epoch": 0 }),
             ),
             (
                 "unsubscribe_sections",

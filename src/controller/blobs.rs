@@ -9,14 +9,18 @@ use self::headers::{
     not_found, protect_blob_response, too_large, upload_response,
 };
 use super::access::{
-    AccessPrincipal, document_access_by_id, document_access_with_relations, effective_relations,
+    AccessPrincipal, document_access_by_id, document_access_contexts_with_relations,
+    document_access_with_relations, effective_access, effective_relations,
 };
 use super::error::{ApiErrorCode, ServiceError, api_error_response, service_backend};
 use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
-    auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, BLOB_STORED, MAX_BLOB_REFERRERS, blob_referrers},
+    auth::{
+        AccessLevel, BLOB_CONTENT_TYPE, BLOB_PENDING, BLOB_STORED, MAX_BLOB_REFERRERS,
+        blob_referrers,
+    },
     ports::{
         blob_store::{BlobKey, BlobStore, BlobStoreError, BlobStream, PutBlob},
         repository::{
@@ -469,11 +473,45 @@ async fn readable_blob_summary(
     {
         return Err(ServiceError::NotFound);
     }
-    let access = document_access_with_relations(state, principal, &document, relations)
+    let access = document_access_with_relations(state, principal, &document, relations.clone())
         .await
         .map_err(service_backend)?;
     if !access.can_read() {
-        return Err(ServiceError::NotFound);
+        let blob_access =
+            effective_access(principal, AccessLevel::Read, document.deleted_at.is_some());
+        if !blob_access.can_read() {
+            return Err(ServiceError::NotFound);
+        }
+        let referrers = state
+            .dependencies
+            .document_repository
+            .list_snapshot_referrer_document_ids(document.id)
+            .await
+            .map_err(service_backend)?;
+        if referrers.is_empty() {
+            return Err(ServiceError::NotFound);
+        }
+        let summaries = state
+            .dependencies
+            .document_repository
+            .get_document_summaries(&referrers)
+            .await
+            .map_err(service_backend)?;
+        let (control, chains) =
+            document_access_contexts_with_relations(state, principal, &summaries, relations)
+                .await
+                .map_err(service_backend)?;
+        let readable_via_snapshot = summaries.iter().zip(chains).any(|(summary, chain)| {
+            effective_access(
+                principal,
+                control.document_access(&chain[0]),
+                summary.deleted_at.is_some(),
+            )
+            .can_read()
+        });
+        if !readable_via_snapshot {
+            return Err(ServiceError::NotFound);
+        }
     }
     Ok(document)
 }

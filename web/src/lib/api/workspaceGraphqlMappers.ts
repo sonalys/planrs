@@ -37,6 +37,8 @@ import type {
   DocumentQueryPage,
   DocumentSearchHit,
   DocumentSearchOptions,
+  DocumentSnapshot,
+  DocumentSnapshotSummary,
   DocumentSortBy,
   DocumentSummary,
   EffectivePropertySchemaEntry,
@@ -586,6 +588,154 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
         update_base64: event.updateBase64,
       })),
       next_cursor: data.documentEvents.nextCursor,
+    }
+  }
+
+  async documentSnapshots(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSnapshotSummary>> {
+    const data = await graphqlRequest<{
+      documentSnapshots: {
+        items: Array<{
+          id: string
+          counter: number
+          actor: { id: string; username: string | null } | null
+          createdAt: string
+          sizeBytes: number
+        }>
+        nextCursor: string | null
+      }
+    }>(
+      `query DocumentSnapshots($id: String!, $before: String, $limit: Int) {
+        documentSnapshots(id: $id, before: $before, limit: $limit) {
+          items {
+            id
+            counter
+            actor { id username }
+            createdAt
+            sizeBytes
+          }
+          nextCursor
+        }
+      }`,
+      { id, before, limit },
+    )
+    return {
+      items: data.documentSnapshots.items.map((item) => ({
+        id: item.id,
+        counter: item.counter,
+        actor: parseActivityPerson(item.actor),
+        created_at: item.createdAt,
+        size_bytes: item.sizeBytes,
+      })),
+      next_cursor: data.documentSnapshots.nextCursor,
+    }
+  }
+
+  async documentSnapshot(
+    id: DocumentId,
+    snapshotId: string,
+  ): Promise<DocumentSnapshot | null> {
+    const data = await graphqlRequest<{
+      documentSnapshot: {
+        id: string
+        counter: number
+        actor: { id: string; username: string | null } | null
+        createdAt: string
+        sizeBytes: number
+        snapshotBase64: string
+      } | null
+    }>(
+      `query DocumentSnapshot($id: String!, $snapshotId: String!) {
+        documentSnapshot(id: $id, snapshotId: $snapshotId) {
+          id
+          counter
+          actor { id username }
+          createdAt
+          sizeBytes
+          snapshotBase64
+        }
+      }`,
+      { id, snapshotId },
+    )
+    const snapshot = data.documentSnapshot
+    if (!snapshot) return null
+    return {
+      id: snapshot.id,
+      counter: snapshot.counter,
+      actor: parseActivityPerson(snapshot.actor),
+      created_at: snapshot.createdAt,
+      size_bytes: snapshot.sizeBytes,
+      snapshot_base64: snapshot.snapshotBase64,
+    }
+  }
+
+  async createDocumentSnapshot(
+    id: DocumentId,
+  ): Promise<DocumentSnapshotSummary> {
+    const data = await graphqlRequest<{
+      createDocumentSnapshot: {
+        id: string
+        counter: number
+        actor: { id: string; username: string | null } | null
+        createdAt: string
+        sizeBytes: number
+      }
+    }>(
+      `mutation CreateDocumentSnapshot($id: String!) {
+        createDocumentSnapshot(id: $id) {
+          id
+          counter
+          actor { id username }
+          createdAt
+          sizeBytes
+        }
+      }`,
+      { id },
+    )
+    const created = data.createDocumentSnapshot
+    return {
+      id: created.id,
+      counter: created.counter,
+      actor: parseActivityPerson(created.actor),
+      created_at: created.createdAt,
+      size_bytes: created.sizeBytes,
+    }
+  }
+
+  async restoreDocumentSnapshot(
+    id: DocumentId,
+    snapshotId: string,
+  ): Promise<DocumentSnapshotSummary> {
+    const data = await graphqlRequest<{
+      restoreDocumentSnapshot: {
+        id: string
+        counter: number
+        actor: { id: string; username: string | null } | null
+        createdAt: string
+        sizeBytes: number
+      }
+    }>(
+      `mutation RestoreDocumentSnapshot($id: String!, $snapshotId: String!) {
+        restoreDocumentSnapshot(id: $id, snapshotId: $snapshotId) {
+          id
+          counter
+          actor { id username }
+          createdAt
+          sizeBytes
+        }
+      }`,
+      { id, snapshotId },
+    )
+    const restored = data.restoreDocumentSnapshot
+    return {
+      id: restored.id,
+      counter: restored.counter,
+      actor: parseActivityPerson(restored.actor),
+      created_at: restored.createdAt,
+      size_bytes: restored.sizeBytes,
     }
   }
 

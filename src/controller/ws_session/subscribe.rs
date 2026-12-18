@@ -22,7 +22,9 @@ use crate::{
         },
     },
     crdt::CrdtDocument,
-    ports::repository::{DocumentId, DocumentSectionChange, DocumentSummary, LoadedDocument},
+    ports::repository::{
+        DocumentId, DocumentSectionChange, DocumentSummary, KnownDocumentState, LoadedDocument,
+    },
 };
 use axum::extract::ws::WebSocket;
 use bytes::Bytes;
@@ -177,16 +179,19 @@ impl WsSession<'_> {
     pub(super) async fn activate_subscriptions(
         &mut self,
         socket: &mut WebSocket,
-        requests: Vec<(DocumentId, WsSubscriptionMode, Bytes)>,
+        requests: Vec<(DocumentId, WsSubscriptionMode, Bytes, i64)>,
     ) -> bool {
         let mut requests: Vec<SubscribeRequest> = requests
             .into_iter()
-            .map(|(document_id, mode, state_vector)| SubscribeRequest {
-                refusal: invalid_subscription(&mode),
-                document_id,
-                mode,
-                state_vector,
-            })
+            .map(
+                |(document_id, mode, state_vector, epoch)| SubscribeRequest {
+                    refusal: invalid_subscription(&mode),
+                    document_id,
+                    mode,
+                    state_vector,
+                    epoch,
+                },
+            )
             .collect();
         let loaded = match start_subscriptions(
             self.state,
@@ -322,10 +327,15 @@ impl WsSession<'_> {
                 if !self.subscriptions.contains_key(&key) {
                     return true;
                 }
-                match resync(self.state, socket, document_id, mode).await {
-                    Ok(event_id) => {
+                let previous_epoch = self
+                    .subscriptions
+                    .get(&key)
+                    .map_or(0, |subscription| subscription.snapshot_epoch);
+                match resync(self.state, socket, document_id, mode, previous_epoch).await {
+                    Ok((event_id, snapshot_epoch)) => {
                         if let Some(subscription) = self.subscriptions.get_mut(&key) {
                             subscription.holds_through(event_id);
+                            subscription.snapshot_epoch = snapshot_epoch;
                         }
                         true
                     }
@@ -344,12 +354,15 @@ impl WsSession<'_> {
                     mode,
                     event: update,
                 } = &event
-                    && self
-                        .subscriptions
-                        .get(&(*document_id, mode.clone()))
-                        .is_some_and(|subscription| subscription.already_holds(update.id))
+                    && let Some(subscription) =
+                        self.subscriptions.get_mut(&(*document_id, mode.clone()))
                 {
-                    return true;
+                    if subscription.already_holds(update.id) {
+                        return true;
+                    }
+                    if let Some(epoch) = update.reset_epoch() {
+                        subscription.snapshot_epoch = epoch;
+                    }
                 }
                 match relay_hub_event(socket, event).await {
                     Ok(()) => true,
@@ -369,6 +382,7 @@ struct SubscribeRequest {
     document_id: DocumentId,
     mode: WsSubscriptionMode,
     state_vector: Bytes,
+    epoch: i64,
     refusal: Option<String>,
 }
 fn refuse(
@@ -476,13 +490,13 @@ async fn start_subscriptions(
             .collect();
         let mut loaded = HashMap::with_capacity(readable_ids.len());
         let mut failed = HashMap::new();
-        let mut known: HashMap<DocumentId, Option<&Bytes>> = HashMap::new();
+        let mut known: HashMap<DocumentId, Option<(&Bytes, i64)>> = HashMap::new();
         for request in requests.iter().filter(|request| {
             request.refusal.is_none() && readable.contains_key(&request.document_id)
         }) {
             let named = (!request.state_vector.is_empty()
                 && !matches!(request.mode, WsSubscriptionMode::Sections { .. }))
-            .then_some(&request.state_vector);
+            .then_some((&request.state_vector, request.epoch));
             known
                 .entry(request.document_id)
                 .and_modify(|held| {
@@ -492,9 +506,18 @@ async fn start_subscriptions(
                 })
                 .or_insert(named);
         }
-        let known: HashMap<DocumentId, Vec<u8>> = known
+        let known: HashMap<DocumentId, KnownDocumentState> = known
             .into_iter()
-            .filter_map(|(id, vector)| Some((id, vector?.to_vec())))
+            .filter_map(|(id, state)| {
+                let (vector, snapshot_epoch) = state?;
+                Some((
+                    id,
+                    KnownDocumentState {
+                        state_vector: vector.to_vec(),
+                        snapshot_epoch,
+                    },
+                ))
+            })
             .collect();
         for (document_id, document) in repository
             .load_documents_since(&readable_ids, &known)
@@ -561,6 +584,7 @@ async fn start_subscriptions(
                     metas: readable.metas.clone(),
                     task,
                     state_through: document.last_event_id,
+                    snapshot_epoch: document.snapshot_epoch,
                 },
             );
         }
@@ -584,6 +608,7 @@ fn subscription_frames(
             _ => None,
         },
         since: loaded.is_since(),
+        epoch: loaded.snapshot_epoch,
     })?;
     match mode {
         WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
@@ -682,7 +707,8 @@ async fn resync(
     socket: &mut WebSocket,
     document_id: DocumentId,
     mode: WsSubscriptionMode,
-) -> Result<i64, HandlerError> {
+    previous_epoch: i64,
+) -> Result<(i64, i64), HandlerError> {
     let loaded = state
         .dependencies
         .document_repository
@@ -690,16 +716,38 @@ async fn resync(
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
     let mut head = FrameWriter::new();
+    let epoch_changed = loaded.snapshot_epoch != previous_epoch;
     let frames = match mode {
-        WsSubscriptionMode::Stream => frames_with_update(head, document_id, loaded.state())?,
+        WsSubscriptionMode::Stream => {
+            if epoch_changed {
+                head.message(&WsServerMessage::DocumentReset {
+                    document_id,
+                    id: loaded.last_event_id,
+                    actor_id: None,
+                    created_at: None,
+                    epoch: loaded.snapshot_epoch,
+                })?;
+            }
+            frames_with_update(head, document_id, loaded.state())?
+        }
         WsSubscriptionMode::Document => {
-            head.message(&WsServerMessage::DocumentEvent {
-                document_id,
-                id: loaded.last_event_id,
-                actor_id: None,
-                created_at: None,
-                resync: true,
-            })?;
+            if epoch_changed {
+                head.message(&WsServerMessage::DocumentReset {
+                    document_id,
+                    id: loaded.last_event_id,
+                    actor_id: None,
+                    created_at: None,
+                    epoch: loaded.snapshot_epoch,
+                })?;
+            } else {
+                head.message(&WsServerMessage::DocumentEvent {
+                    document_id,
+                    id: loaded.last_event_id,
+                    actor_id: None,
+                    created_at: None,
+                    resync: true,
+                })?;
+            }
             frames_with_update(head, document_id, loaded.state())?
         }
         WsSubscriptionMode::Sections { sections } => {
@@ -714,7 +762,7 @@ async fn resync(
         }
     };
     send_frames(socket, frames).await?;
-    Ok(loaded.last_event_id)
+    Ok((loaded.last_event_id, loaded.snapshot_epoch))
 }
 
 async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), HandlerError> {

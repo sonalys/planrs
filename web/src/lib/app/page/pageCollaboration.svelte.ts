@@ -388,11 +388,14 @@ export function applyRemoteAwarenessUpdate(
 export function createCollaboration(
   crdt: WasmCrdtDocument,
   token: number,
-  pageSocket: DocumentSocket,
+  pageSocket: DocumentSocket | null,
 ): void {
   destroyCollaboration()
   const awareness = new Awareness(crdt)
   const user = collaborationIdentity()
+  collabUser = user
+  pageDocumentState.collabAwareness = awareness
+  if (!pageSocket) return
   awareness.setLocalStateField('user', user)
   const activeFocus = focusKeyFromTarget(document.activeElement)
   if (activeFocus !== null && caretPublishingAllowed()) {
@@ -404,8 +407,6 @@ export function createCollaboration(
     presenceState.collabCellFocusKey = activeCellFocus
     awareness.setLocalStateField(CELL_FOCUS_FIELD, { key: activeCellFocus })
   }
-  collabUser = user
-  pageDocumentState.collabAwareness = awareness
   refreshAwarenessUsers(awareness)
   refreshCollabSelection()
 

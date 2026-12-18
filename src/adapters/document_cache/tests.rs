@@ -68,6 +68,7 @@ impl Tables {
             document,
             created_at: row.created_at,
             snapshot_event_id: row.snapshot_event_id,
+            snapshot_epoch: 0,
             snapshot_current: tail.is_empty(),
             tail: tail.into_iter().map(|(event, _)| event).collect(),
             newest_update_at: None,
@@ -1139,7 +1140,7 @@ async fn a_load_naming_what_the_reader_holds_returns_the_rest() {
         let cache = &cache;
         async move {
             let mut loaded = cache
-                .load_many_since(&[id], &HashMap::from([(id, known)]))
+                .load_many_since(&[id], &HashMap::from([(id, (known, 0))]))
                 .await
                 .unwrap();
             loaded.remove(&id).unwrap().unwrap()

@@ -2,6 +2,7 @@ import { tryDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { AccessRelation } from '@/lib/models/types'
 import { CHUNK_SIZE, MAX_UPDATE_SIZE } from './chunks'
 import {
+  applyEpochReset,
   cacheDocumentUpdate,
   discardForRollback,
   discardPendingFrom,
@@ -10,6 +11,7 @@ import {
   hasQueuedCreations,
   isUnsyncedDocument,
   noteRollback,
+  peekDocumentEpoch,
   pendingDocumentIds,
   readPendingUpdates,
   rebuildDocumentState,
@@ -78,7 +80,7 @@ export interface HubSocket {
   hubSubscribed(message: SubscribedMessage): void
   hubAdoptSubscription(): void
   hubPreparingResync(): void
-  hubState(state: Uint8Array): void
+  hubState(state: Uint8Array, epoch?: number, forceReset?: boolean): void
   hubLocalUpdate(update: Uint8Array): void
   hubReset(state: Uint8Array): void
   hubBinary(documentId: string, update: Uint8Array): void
@@ -103,6 +105,8 @@ export interface HubGroup {
 
   stateSince: boolean
 
+  stateEpoch: number
+
   emitted: Map<string, string>
 
   unanswered: number
@@ -115,7 +119,7 @@ export interface ReplayHost {
   isOffline(): boolean
   isSessionEnded(): boolean
   markOffline(detail?: string): void
-  sendBinary(documentId: string, update: Uint8Array): void
+  sendBinary(documentId: string, update: Uint8Array, epoch: number): void
   sendSubscribe(group: HubGroup): void
   applyReplicaIfPresent(documentId: string, update: Uint8Array): void
   hasLiveReplica(documentId: string): boolean
@@ -167,6 +171,9 @@ const DEVICE_REPLAY_CONCURRENCY = 3
 const NO_STATE_VECTOR = new Uint8Array()
 
 export const DOCUMENT_UNAVAILABLE = 'The document is no longer available'
+
+const SNAPSHOT_RESTORE_DISCARD_MESSAGE =
+  'The document was restored to a snapshot; unsynced edits were discarded.'
 
 export function isDocumentRefused(message: string): boolean {
   return (
@@ -342,7 +349,14 @@ interface AckEntry {
 
   update: Uint8Array
 
+  epoch: number
+
   chunked: boolean
+}
+
+interface UnackedEntry {
+  update: Uint8Array
+  epoch: number
 }
 
 interface Rollback {
@@ -356,7 +370,9 @@ interface Rollback {
 export class SocketReplayController {
   private readonly confirmed = new Map<string, YrsReplicaDoc>()
 
-  private readonly unacked = new Map<string, Map<string, Uint8Array>>()
+  private readonly confirmedEpoch = new Map<string, number>()
+
+  private readonly unacked = new Map<string, Map<string, UnackedEntry>>()
 
   private readonly recordsRead = new Set<string>()
 
@@ -398,10 +414,16 @@ export class SocketReplayController {
           documentId?: unknown
           update?: unknown
           key?: unknown
+          epoch?: unknown
           rollback?: unknown
+          epochReset?: unknown
           acked?: unknown
         } | null
         if (!data || typeof data.documentId !== 'string') return
+        if (typeof data.epochReset === 'number') {
+          void this.applyPeerEpochReset(data.documentId, data.epochReset)
+          return
+        }
         if (typeof data.rollback === 'string') {
           void this.applyPeerRollback(data.documentId, data.rollback)
           return
@@ -424,6 +446,7 @@ export class SocketReplayController {
           data.documentId,
           update,
           typeof data.key === 'string' ? data.key : null,
+          typeof data.epoch === 'number' ? data.epoch : undefined,
         )
       }
     }
@@ -450,8 +473,25 @@ export class SocketReplayController {
   dropDocumentState(documentId: string): void {
     this.confirmed.get(documentId)?.free()
     this.confirmed.delete(documentId)
+    this.confirmedEpoch.delete(documentId)
     this.forgetRecords(documentId)
     this.replayedDocuments.delete(documentId)
+  }
+
+  confirmedEpochFor(documentId: string): number | undefined {
+    return this.confirmedEpoch.get(documentId)
+  }
+
+  heldEpoch(documentId: string): number {
+    return this.confirmedEpoch.get(documentId) ?? peekDocumentEpoch(documentId)
+  }
+
+  currentEpoch(documentId: string): number {
+    return this.confirmedEpoch.get(documentId) ?? peekDocumentEpoch(documentId)
+  }
+
+  noteEpoch(documentId: string, epoch: number): void {
+    this.confirmedEpoch.set(documentId, epoch)
   }
 
   dropDocumentFatal(documentId: string): void {
@@ -484,6 +524,7 @@ export class SocketReplayController {
     documentId: string,
     update: Uint8Array,
     key: string,
+    epoch = this.currentEpoch(documentId),
   ): UpdateSend {
     if (addsNothing(update)) return 'held'
     if (this.refuseOversize(documentId, update, key)) return 'refused'
@@ -502,13 +543,19 @@ export class SocketReplayController {
     )
     if (older.length > 0) {
       if (!replayEnabled || this.retries.get(documentId)?.timer) return 'held'
-      for (const [olderKey, olderUpdate] of older) {
-        const sent = this.transmit(socket, documentId, olderUpdate, olderKey)
+      for (const [olderKey, olderEntry] of older) {
+        const sent = this.transmit(
+          socket,
+          documentId,
+          olderEntry.update,
+          olderKey,
+          olderEntry.epoch,
+        )
         if (sent !== 'sent') return sent
         this.replayedDocuments.add(documentId)
       }
     }
-    return this.transmit(socket, documentId, update, key)
+    return this.transmit(socket, documentId, update, key, epoch)
   }
 
   private readRecords(socket: HubSocket, documentId: string): void {
@@ -521,8 +568,13 @@ export class SocketReplayController {
   }
 
   sendUnanswered(socket: HubSocket, documentId: string): void {
-    for (const [key, update] of this.unsent(documentId)) {
-      if (this.transmit(socket, documentId, update, key) !== 'sent') return
+    for (const [key, entry] of this.unsent(documentId)) {
+      if (
+        this.transmit(socket, documentId, entry.update, key, entry.epoch) !==
+        'sent'
+      ) {
+        return
+      }
       this.replayedDocuments.add(documentId)
     }
   }
@@ -531,14 +583,16 @@ export class SocketReplayController {
     return this.unsent(documentId).length > 0
   }
 
-  private unsent(documentId: string): Array<[string, Uint8Array]> {
+  private unsent(documentId: string): Array<[string, UnackedEntry]> {
     const known = this.unacked.get(documentId)
     if (!known) return []
     const inFlight = new Set(
       (this.acks.get(documentId) ?? []).map((entry) => entry.key),
     )
     return [...known]
-      .filter(([key, update]) => !addsNothing(update) && !inFlight.has(key))
+      .filter(
+        ([key, entry]) => !addsNothing(entry.update) && !inFlight.has(key),
+      )
       .toSorted(([left], [right]) => left.localeCompare(right))
   }
 
@@ -561,11 +615,12 @@ export class SocketReplayController {
     documentId: string,
     update: Uint8Array,
     key: string,
+    epoch: number,
   ): 'sent' | 'offline' | 'refused' {
     if (this.refuseOversize(documentId, update, key)) return 'refused'
     try {
       this.host.applyReplicaIfPresent(documentId, update)
-      this.host.sendBinary(documentId, update)
+      this.host.sendBinary(documentId, update, epoch)
       const id = isWasmLoaded() ? computeUpdateId(update) : null
       const list = this.acks.get(documentId) ?? []
       list.push({
@@ -573,6 +628,7 @@ export class SocketReplayController {
         key,
         id,
         update,
+        epoch,
         chunked: update.length > CHUNK_SIZE,
       })
       this.acks.set(documentId, list)
@@ -602,11 +658,14 @@ export class SocketReplayController {
 
   noteUnacked(
     documentId: string,
-    updates: ReadonlyArray<{ key: string; update: Uint8Array }>,
+    updates: ReadonlyArray<{ key: string; update: Uint8Array; epoch?: number }>,
   ): void {
     if (updates.length === 0) return
-    const known = this.unacked.get(documentId) ?? new Map<string, Uint8Array>()
-    for (const { key, update } of updates) known.set(key, update)
+    const fallbackEpoch = this.currentEpoch(documentId)
+    const known = this.unacked.get(documentId) ?? new Map<string, UnackedEntry>()
+    for (const { key, update, epoch } of updates) {
+      known.set(key, { update, epoch: epoch ?? fallbackEpoch })
+    }
     this.unacked.set(documentId, known)
   }
 
@@ -671,13 +730,115 @@ export class SocketReplayController {
     update: Uint8Array,
     isState: boolean,
     inConfirmed: boolean,
+    stateEpoch?: number,
   ): void {
+    if (isState && stateEpoch !== undefined) {
+      const previousEpoch = this.confirmedEpoch.get(documentId)
+      this.confirmedEpoch.set(documentId, stateEpoch)
+      if (previousEpoch !== undefined && previousEpoch !== stateEpoch) {
+        this.confirmed.get(documentId)?.free()
+        this.confirmed.set(documentId, documentFrom(update))
+        this.discardStaleInMemory(documentId, stateEpoch)
+        return
+      }
+    }
     const confirmed = this.confirmed.get(documentId)
     if (confirmed) {
       if (!inConfirmed) confirmed.applyUpdate(update)
     } else if (isState) {
       this.confirmed.set(documentId, documentFrom(update))
     }
+  }
+
+  private discardStaleInMemory(
+    documentId: string,
+    newEpoch: number,
+  ): { staleKeys: string[]; settled: string[] } {
+    const staleKeys: string[] = []
+    const known = this.unacked.get(documentId)
+    if (known) {
+      for (const [key, entry] of known) {
+        if (entry.epoch < newEpoch) staleKeys.push(key)
+      }
+      this.forgetUnacked(documentId, staleKeys)
+    }
+    for (const entry of this.acks.get(documentId) ?? []) {
+      if (entry.epoch < newEpoch) {
+        this.discardedInFlight.add(entry.key)
+        if (!staleKeys.includes(entry.key)) staleKeys.push(entry.key)
+      }
+    }
+    return {
+      staleKeys,
+      settled: this.refuseDiscarded(documentId, staleKeys),
+    }
+  }
+
+  noteEpochDiscarded(
+    documentId: string,
+    newEpoch: number,
+    discardedKeys: readonly string[],
+  ): void {
+    this.confirmedEpoch.set(documentId, newEpoch)
+    this.forgetUnacked(documentId, discardedKeys)
+    const inMemory = this.discardStaleInMemory(documentId, newEpoch)
+    const refused = [
+      ...inMemory.settled,
+      ...this.refuseDiscarded(documentId, discardedKeys),
+    ]
+    this.localUpdates?.postMessage({ documentId, epochReset: newEpoch })
+    if (inMemory.staleKeys.length > 0 || discardedKeys.length > 0) {
+      this.notifyRefused(documentId, SNAPSHOT_RESTORE_DISCARD_MESSAGE, refused)
+    }
+  }
+
+  handleDocumentReset(
+    documentId: string,
+    serverState: Uint8Array,
+    epoch: number,
+  ): void {
+    this.rollbacks.delete(documentId)
+    this.awaitingReset.delete(documentId)
+    this.replayedDocuments.delete(documentId)
+    this.confirmedEpoch.set(documentId, epoch)
+    this.confirmed.get(documentId)?.free()
+    this.confirmed.set(documentId, documentFrom(serverState))
+    const inMemory = this.discardStaleInMemory(documentId, epoch)
+    const kept = [...(this.unacked.get(documentId) ?? new Map<string, UnackedEntry>())]
+      .filter(([, entry]) => entry.epoch >= epoch)
+      .toSorted(([left], [right]) => left.localeCompare(right))
+    const rebuilt = documentFrom(serverState)
+    for (const [, entry] of kept) rebuilt.applyUpdate(entry.update)
+    this.host.resetViews(documentId, rebuilt)
+    this.localUpdates?.postMessage({ documentId, epochReset: epoch })
+    void applyEpochReset(documentId, serverState, epoch).then(
+      ({ discardedKeys, pending }) => {
+        const refused = [
+          ...inMemory.settled,
+          ...this.refuseDiscarded(documentId, discardedKeys),
+        ]
+        if (pending.length > 0) {
+          this.noteUnacked(documentId, pending)
+          this.replayRemaining(documentId)
+        }
+        if (inMemory.staleKeys.length > 0 || discardedKeys.length > 0) {
+          this.notifyRefused(
+            documentId,
+            SNAPSHOT_RESTORE_DISCARD_MESSAGE,
+            refused,
+          )
+        }
+      },
+      () => {
+        if (inMemory.staleKeys.length > 0) {
+          this.notifyRefused(
+            documentId,
+            SNAPSHOT_RESTORE_DISCARD_MESSAGE,
+            inMemory.settled,
+          )
+        }
+      },
+    )
   }
 
   replayPendingContent(): Promise<void> {
@@ -757,16 +918,22 @@ export class SocketReplayController {
     }
   }
 
-  broadcastToPeers(documentId: string, update: Uint8Array, key: string): void {
-    this.localUpdates?.postMessage({ documentId, update, key })
+  broadcastToPeers(
+    documentId: string,
+    update: Uint8Array,
+    key: string,
+    epoch = this.currentEpoch(documentId),
+  ): void {
+    this.localUpdates?.postMessage({ documentId, update, key, epoch })
   }
 
   private async applyPeerUpdate(
     documentId: string,
     update: Uint8Array,
     key: string | null,
+    epoch?: number,
   ): Promise<void> {
-    if (key) this.noteUnacked(documentId, [{ key, update }])
+    if (key) this.noteUnacked(documentId, [{ key, update, epoch }])
     let applied: boolean
     try {
       applied = await cacheDocumentUpdate(documentId, update)
@@ -774,6 +941,20 @@ export class SocketReplayController {
       return
     }
     this.host.fanOutUpdate(documentId, update, Promise.resolve(applied), null)
+  }
+
+  private async applyPeerEpochReset(
+    documentId: string,
+    epoch: number,
+  ): Promise<void> {
+    const current = this.confirmedEpoch.get(documentId) ?? 0
+    if (epoch > current) this.confirmedEpoch.set(documentId, epoch)
+    this.discardStaleInMemory(documentId, epoch)
+    if (this.host.groupsOfDocument(documentId).size === 0) {
+      try {
+        await noteRollback(documentId)
+      } catch {}
+    }
   }
 
   receiveAnswer(message: UpdateAckMessage | UpdateRejectedMessage): void {
@@ -799,11 +980,13 @@ export class SocketReplayController {
       const entry = this.takeAnswered(documentId, message.update_id)
       if (!entry) return
       const discarded = this.discardedInFlight.delete(entry.key)
+      const currentEpoch = this.confirmedEpoch.get(documentId) ?? 0
+      const sameEpoch = entry.epoch === currentEpoch
       const confirmed = this.confirmed.get(documentId)
-      if (confirmed) confirmed.applyUpdate(entry.update)
+      if (confirmed && sameEpoch) confirmed.applyUpdate(entry.update)
       this.forgetUnacked(documentId, [entry.key])
       this.localUpdates?.postMessage({ documentId, acked: entry.key })
-      if (discarded) this.restoreStored(documentId, entry.update)
+      if (discarded && sameEpoch) this.restoreStored(documentId, entry.update)
       settleOutcome(entry.key, 'stored')
       void removePendingUpdates(documentId, [entry.key]).catch(() => {})
       const retry = this.retries.get(documentId)
@@ -971,17 +1154,17 @@ export class SocketReplayController {
     notify: boolean,
     confirmed: YrsReplicaDoc,
   ): Promise<string[]> {
-    const known = this.unacked.get(documentId) ?? new Map<string, Uint8Array>()
+    const known = this.unacked.get(documentId) ?? new Map<string, UnackedEntry>()
     const later = [...known.keys()].filter(
       (candidate) => candidate.localeCompare(key) >= 0,
     )
     this.forgetUnacked(documentId, later)
     const kept = [
-      ...(this.unacked.get(documentId) ?? new Map<string, Uint8Array>()),
+      ...(this.unacked.get(documentId) ?? new Map<string, UnackedEntry>()),
     ].toSorted(([left], [right]) => left.localeCompare(right))
     const confirmedState = confirmed.encodeState()
     const rebuilt = documentFrom(confirmedState)
-    for (const [, update] of kept) rebuilt.applyUpdate(update)
+    for (const [, entry] of kept) rebuilt.applyUpdate(entry.update)
     const refused = [
       ...this.refuseDiscarded(documentId, [key, ...later]),
       ...this.refuseHeld(documentId, key),

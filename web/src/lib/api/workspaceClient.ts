@@ -25,6 +25,8 @@ import type {
   DocumentQueryPage,
   DocumentSearchHit,
   DocumentSearchOptions,
+  DocumentSnapshot,
+  DocumentSnapshotSummary,
   DocumentSummary,
   FolderPropertySchemaRecord,
   GroupSummary,
@@ -842,6 +844,44 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(
       () => this.remote.documentEvents(id, before, limit),
       () => this.local.documentEvents(id, before, limit),
+    )
+  }
+
+  documentSnapshots(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSnapshotSummary>> {
+    return this.call(
+      () => this.remote.documentSnapshots(id, before, limit),
+      () => this.local.documentSnapshots(id, before, limit),
+    )
+  }
+
+  documentSnapshot(
+    id: DocumentId,
+    snapshotId: string,
+  ): Promise<DocumentSnapshot | null> {
+    return this.call(
+      () => this.remote.documentSnapshot(id, snapshotId),
+      () => this.local.documentSnapshot(id, snapshotId),
+    )
+  }
+
+  createDocumentSnapshot(id: DocumentId): Promise<DocumentSnapshotSummary> {
+    return this.call(
+      () => this.remote.createDocumentSnapshot(id),
+      () => this.local.createDocumentSnapshot(id),
+    )
+  }
+
+  restoreDocumentSnapshot(
+    id: DocumentId,
+    snapshotId: string,
+  ): Promise<DocumentSnapshotSummary> {
+    return this.call(
+      () => this.remote.restoreDocumentSnapshot(id, snapshotId),
+      () => this.local.restoreDocumentSnapshot(id, snapshotId),
     )
   }
 

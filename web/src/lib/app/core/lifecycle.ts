@@ -116,6 +116,15 @@ export interface CoreLifecycleHooks {
   showAutomations: (route: AutomationsRoute | null) => void
   closeAutomations: () => void
   showAutomationList: () => void
+
+  getViewingSnapshotId: () => string | null
+  getViewingSnapshotCounter: () => number | null
+  openSnapshotById: (
+    pageId: DocumentId,
+    snapshotId: string,
+    pushHistory?: boolean,
+  ) => Promise<boolean>
+  exitSnapshotView: (pushHistory?: boolean) => Promise<void>
 }
 
 const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
@@ -182,6 +191,11 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   showAutomations: () => {},
   closeAutomations: () => {},
   showAutomationList: () => {},
+
+  getViewingSnapshotId: () => null,
+  getViewingSnapshotCounter: () => null,
+  openSnapshotById: async () => false,
+  exitSnapshotView: async () => {},
 }
 
 export const coreLifecycle: CoreLifecycleHooks = { ...DEFAULT_CORE_LIFECYCLE }

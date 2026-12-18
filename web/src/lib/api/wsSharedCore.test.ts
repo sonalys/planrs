@@ -151,6 +151,7 @@ describe('SharedWsMultiplexer', () => {
         document_id: docId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array(),
+        epoch: 0,
       }),
     })
     sockets[0].deliver(
@@ -160,6 +161,7 @@ describe('SharedWsMultiplexer', () => {
         scope: 'stream',
         last_event_id: 1,
         since: false,
+        epoch: 0,
       },
       {
         type: 'update',
@@ -181,6 +183,7 @@ describe('SharedWsMultiplexer', () => {
         document_id: docId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array([9]),
+        epoch: 0,
       }),
     })
     const largeState = new Uint8Array(CHUNK_SIZE * 2 + 100).fill(7)
@@ -193,6 +196,7 @@ describe('SharedWsMultiplexer', () => {
       scope: 'stream',
       last_event_id: 2,
       since: true,
+      epoch: 0,
     })
     for (const chunk of chunks) {
       sockets[0].deliver({
@@ -256,6 +260,7 @@ describe('SharedWsMultiplexer', () => {
         document_id: docId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array([1]),
+        epoch: 0,
       }),
     })
     mux.handleMessage(id2, {
@@ -265,6 +270,7 @@ describe('SharedWsMultiplexer', () => {
         document_id: docId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array([2]),
+        epoch: 0,
       }),
     })
     mux.detach(id1)
@@ -276,6 +282,7 @@ describe('SharedWsMultiplexer', () => {
         scope: 'stream',
         last_event_id: 1,
         since: true,
+        epoch: 0,
       },
       {
         type: 'update',
@@ -292,6 +299,7 @@ describe('SharedWsMultiplexer', () => {
         scope: 'stream',
         last_event_id: 2,
         since: true,
+        epoch: 0,
       },
       {
         type: 'update',
@@ -306,6 +314,7 @@ describe('SharedWsMultiplexer', () => {
         scope: 'stream',
         last_event_id: 2,
         since: true,
+        epoch: 0,
       },
       {
         type: 'update',
@@ -340,6 +349,7 @@ describe('SharedWsMultiplexer', () => {
           document_id: docId,
           mode: { kind: 'stream' },
           state_vector: new Uint8Array(),
+          epoch: 0,
         }),
       })
     }
@@ -429,6 +439,7 @@ describe('SharedWsMultiplexer', () => {
         document_id: docId,
         mode: { kind: 'stream' },
         state_vector: new Uint8Array(),
+        epoch: 0,
       }),
     })
     sockets[0].sent.length = 0
@@ -495,6 +506,91 @@ describe('SharedWsMultiplexer', () => {
       code: 4401,
       reason: 'session ended',
     })
+  })
+
+  it('broadcasts document_reset and its following chunked state to every subscribed tab', () => {
+    const sockets: MockSocket[] = []
+    const mux = new SharedWsMultiplexer((url) => {
+      const socket = new MockSocket(url)
+      sockets.push(socket)
+      return socket
+    })
+    const docId = newDocumentId()
+    const tab1 = new MockPort()
+    const tab2 = new MockPort()
+    const id1 = mux.attach(tab1)
+    const id2 = mux.attach(tab2)
+
+    mux.handleMessage(id1, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=12',
+    })
+    sockets[0].open()
+    mux.handleMessage(id2, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=12',
+    })
+
+    for (const id of [id1, id2]) {
+      mux.handleMessage(id, {
+        type: 'frame',
+        data: clientFrame({
+          type: 'subscribe',
+          document_id: docId,
+          mode: { kind: 'document' },
+          state_vector: new Uint8Array(),
+          epoch: 0,
+        }),
+      })
+      sockets[0].deliver(
+        {
+          type: 'subscribed',
+          document_id: docId,
+          scope: 'document',
+          last_event_id: 1,
+          since: false,
+          epoch: 0,
+        },
+        {
+          type: 'update',
+          document_id: docId,
+          payload: new Uint8Array([1, 2]),
+        },
+      )
+    }
+    tab1.clear()
+    tab2.clear()
+
+    const resetState = new Uint8Array(CHUNK_SIZE * 2 + 32).fill(9)
+    const chunks = chunkFrames(resetState)
+    expect(chunks.length).toBeGreaterThan(1)
+
+    sockets[0].deliver({
+      type: 'document_reset',
+      document_id: docId,
+      id: 5,
+      epoch: 1,
+    })
+    for (const chunk of chunks) {
+      sockets[0].deliver({
+        type: 'update',
+        document_id: docId,
+        payload: chunk,
+      })
+    }
+
+    for (const tab of [tab1, tab2]) {
+      const messages = tab.serverMessages()
+      expect(messages[0]).toEqual({
+        type: 'document_reset',
+        document_id: docId,
+        id: 5,
+        epoch: 1,
+      })
+      expect(messages.slice(1).map((m) => m.type)).toEqual(
+        chunks.map(() => 'update'),
+      )
+    }
   })
 })
 

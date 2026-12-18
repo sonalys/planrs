@@ -5,10 +5,12 @@
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import GlobalSearchDialog from '@/lib/components/navigation/GlobalSearchDialog.svelte'
+  import PageSnapshotsDialog from '@/lib/components/page/PageSnapshotsDialog.svelte'
   import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
   import { groupSubject, INHERIT_SUBJECT } from '@/lib/models/ids'
   import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
+  import { activityName } from '@/lib/models/workspace/users'
   import {
     canCreateFolderKey,
     canCreateInPageFolder,
@@ -43,8 +45,18 @@
     triggerImmediateGlobalSearch,
   } from '@/lib/app/workspace/globalSearch.svelte'
   import { loadShareUsers, membersState } from '@/lib/app/workspace/members.svelte'
+  import { pageTitle } from '@/lib/app/core/documents.svelte'
   import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/core/offline.svelte'
   import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
+  import {
+    canTakeOrRestoreSnapshot,
+    closeSnapshotsDialog,
+    loadMoreSnapshots,
+    openSnapshotView,
+    pageSnapshotsState,
+    requestRestoreSnapshot,
+    takeDocumentSnapshot,
+  } from '@/lib/app/page/pageSnapshots.svelte'
   import {
     canRemoveEmojiForTarget,
     chooseEmoji,
@@ -159,6 +171,36 @@
     drawer={emojiDrawer}
     showRemove={canRemoveEmojiForTarget(emojiDrawer.open.target)}
     onpick={(emoji) => void chooseEmoji(emoji)}
+  />
+{/if}
+
+{#if pageSnapshotsState.dialogOpen && pageSnapshotsState.documentId}
+  {@const snapshotsDocId = pageSnapshotsState.documentId}
+  <PageSnapshotsDialog
+    pageTitle={pageTitle(snapshotsDocId)}
+    items={pageSnapshotsState.items}
+    nextCursor={pageSnapshotsState.nextCursor}
+    loading={pageSnapshotsState.loading}
+    loadingMore={pageSnapshotsState.loadingMore}
+    taking={pageSnapshotsState.taking}
+    openingId={pageSnapshotsState.openingId}
+    restoringId={pageSnapshotsState.restoringId}
+    viewingId={pageSnapshotsState.viewing?.documentId === snapshotsDocId
+      ? pageSnapshotsState.viewing.snapshot.id
+      : null}
+    canWrite={canTakeOrRestoreSnapshot(snapshotsDocId)}
+    networkOnline={connectionState.networkOnline}
+    error={pageSnapshotsState.error}
+    activityName={(person) => activityName(person, membersState.userDirectory)}
+    onOpenUser={(userId) => {
+      closeSnapshotsDialog()
+      openUserProfile(userId)
+    }}
+    onTake={() => void takeDocumentSnapshot(snapshotsDocId)}
+    onView={(snapshot) => void openSnapshotView(snapshotsDocId, snapshot.id)}
+    onRestore={(snapshot) => requestRestoreSnapshot(snapshotsDocId, snapshot)}
+    onLoadMore={() => void loadMoreSnapshots()}
+    onClose={closeSnapshotsDialog}
   />
 {/if}
 

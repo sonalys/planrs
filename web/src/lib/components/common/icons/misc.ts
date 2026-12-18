@@ -106,6 +106,19 @@ export const miscIcons = {
       { type: 'path', d: 'M8 4.5V8l2.5 1.5' },
     ],
   },
+  history: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M2.25 4.25V7h2.75' },
+      { type: 'path', d: 'M2.65 7A5.5 5.5 0 1 1 4.1 11.9' },
+      { type: 'path', d: 'M8 4.75V8l2.25 1.5' },
+    ],
+  },
   timer: {
     viewBox: '0 0 16 16',
     width: 16,

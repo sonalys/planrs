@@ -2480,3 +2480,332 @@ async fn document_width_structural_property_defaults_validates_and_persists_acro
             .unwrap();
     assert!(index_doc.properties.get("width").is_none());
 }
+
+#[tokio::test]
+async fn graphql_document_snapshots_create_list_view_restore_and_fast_forward() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let admin = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "snap_admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let viewer_id = UserId::new();
+    let viewer = Some(Extension(AuthenticatedUser {
+        user_id: viewer_id,
+        username: "snap_viewer".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let outsider_id = UserId::new();
+    let outsider = Some(Extension(AuthenticatedUser {
+        user_id: outsider_id,
+        username: "snap_outsider".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+
+    let page = create_document_service(
+        &state,
+        &admin_principal(admin_id),
+        json!({ "content_type": "page", "title": "V1" }),
+    )
+    .await
+    .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(viewer_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut crdt = crate::crdt::CrdtDocument::restore(loaded.state(), &[]).unwrap();
+    crdt.declare_page(&page.id.to_string()).unwrap();
+    crdt.enable_update_recording();
+    crdt.set_property("title", &json!("V1")).unwrap();
+    let u1 = crdt.take_recorded_update().unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(page.id, admin_id, &u1)
+        .await
+        .unwrap();
+
+    let viewer_take = execute_graphql(
+        State(state.clone()),
+        viewer.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ createDocumentSnapshot(id: \"{}\") {{ id counter }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let viewer_take_body: Value =
+        serde_json::from_slice(&to_bytes(viewer_take.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(
+        viewer_take_body["errors"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty())
+    );
+
+    let take1 = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ createDocumentSnapshot(id: \"{}\") {{ id counter sizeBytes createdAt actor {{ id username }} }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let take1_body: Value =
+        serde_json::from_slice(&to_bytes(take1.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let snap1 = &take1_body["data"]["createDocumentSnapshot"];
+    assert_eq!(snap1["counter"], json!(1));
+    assert!(snap1["sizeBytes"].as_i64().unwrap() > 0);
+    let snap1_id = snap1["id"].as_str().unwrap().to_string();
+
+    crdt.set_property("title", &json!("V2")).unwrap();
+    let u2 = crdt.take_recorded_update().unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(page.id, admin_id, &u2)
+        .await
+        .unwrap();
+
+    let take2 = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ createDocumentSnapshot(id: \"{}\") {{ id counter sizeBytes createdAt }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let take2_body: Value =
+        serde_json::from_slice(&to_bytes(take2.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let snap2 = &take2_body["data"]["createDocumentSnapshot"];
+    assert_eq!(snap2["counter"], json!(2));
+    let snap2_id = snap2["id"].as_str().unwrap().to_string();
+
+    let viewer_list = execute_graphql(
+        State(state.clone()),
+        viewer.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ documentSnapshots(id: \"{}\", limit: 10) {{ items {{ id counter sizeBytes createdAt actor {{ id username }} }} nextCursor }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let viewer_list_body: Value =
+        serde_json::from_slice(&to_bytes(viewer_list.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let listed = viewer_list_body["data"]["documentSnapshots"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["counter"], json!(2));
+    assert_eq!(listed[1]["counter"], json!(1));
+
+    let viewer_read = execute_graphql(
+        State(state.clone()),
+        viewer.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ documentSnapshot(id: \"{}\", snapshotId: \"{}\") {{ id counter snapshotBase64 }} }}",
+                page.id, snap1_id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let viewer_read_body: Value =
+        serde_json::from_slice(&to_bytes(viewer_read.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(
+        !viewer_read_body["data"]["documentSnapshot"]["snapshotBase64"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+
+    let outsider_list = execute_graphql(
+        State(state.clone()),
+        outsider,
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ documentSnapshots(id: \"{}\", limit: 10) {{ items {{ id }} }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let outsider_body: Value = serde_json::from_slice(
+        &to_bytes(outsider_list.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        outsider_body["errors"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty())
+    );
+
+    let viewer_restore = execute_graphql(
+        State(state.clone()),
+        viewer,
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshot(id: \"{}\", snapshotId: \"{}\") {{ id counter }} }}",
+                page.id, snap1_id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let viewer_restore_body: Value = serde_json::from_slice(
+        &to_bytes(viewer_restore.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        viewer_restore_body["errors"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty())
+    );
+
+    let restore1 = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshot(id: \"{}\", snapshotId: \"{}\") {{ id counter }} }}",
+                page.id, snap1_id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let restore1_body: Value =
+        serde_json::from_slice(&to_bytes(restore1.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        restore1_body["data"]["restoreDocumentSnapshot"]["counter"],
+        json!(1)
+    );
+
+    let after_restore1 = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_restore1.snapshot_epoch, 1);
+    assert_eq!(
+        crate::crdt::CrdtDocument::rebuild(after_restore1.state())
+            .snapshot()
+            .unwrap()
+            .properties
+            .get("title"),
+        Some(&json!("V1"))
+    );
+
+    let after_restore_list = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ documentSnapshots(id: \"{}\", limit: 10) {{ items {{ counter }} }} }}",
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let after_restore_list_body: Value = serde_json::from_slice(
+        &to_bytes(after_restore_list.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        after_restore_list_body["data"]["documentSnapshots"]["items"],
+        json!([{ "counter": 2 }, { "counter": 1 }])
+    );
+
+    let fast_forward = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshot(id: \"{}\", snapshotId: \"{}\") {{ id counter }} }}",
+                page.id, snap2_id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let ff_body: Value = serde_json::from_slice(
+        &to_bytes(fast_forward.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        ff_body["data"]["restoreDocumentSnapshot"]["counter"],
+        json!(2)
+    );
+    let after_ff = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_ff.snapshot_epoch, 2);
+    assert_eq!(
+        crate::crdt::CrdtDocument::rebuild(after_ff.state())
+            .snapshot()
+            .unwrap()
+            .properties
+            .get("title"),
+        Some(&json!("V2"))
+    );
+}
