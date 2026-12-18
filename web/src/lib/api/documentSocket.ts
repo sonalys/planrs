@@ -118,21 +118,23 @@ export class DocumentSocket implements HubSocket {
     if (hub.discardsWrites(this.documentId)) return null
     const key = newUpdateKey()
     trackLocalKey(key, this.documentId)
+    const epoch = hub.currentEpoch(this.documentId)
     const requires = options.requires?.filter((id) => id !== this.documentId)
     const cached: Promise<boolean> = cacheLocalUpdate(
       this.documentId,
       key,
       update,
       requires,
+      epoch,
     ).catch(() => false)
-    hub.noteUnacked(this.documentId, [{ key, update }])
+    hub.noteUnacked(this.documentId, [{ key, update, epoch }])
     hub.localUpdate(this, this.documentId, update, cached)
-    const sent = hub.sendUpdate(this, this.documentId, update, key)
+    const sent = hub.sendUpdate(this, this.documentId, update, key, epoch)
     if (sent === 'refused') return key
     if (sent !== 'sent') {
       if (sent === 'offline') this.handlers.onStatus?.('offline')
       void cached.then((applied) => {
-        if (applied) hub.broadcastToPeers(this.documentId, update, key)
+        if (applied) hub.broadcastToPeers(this.documentId, update, key, epoch)
       })
     }
     return key
@@ -305,19 +307,20 @@ export class DocumentSocket implements HubSocket {
     if (this.initialBytes) this.awaitingResync = true
   }
 
-  hubState(state: Uint8Array): void {
+  hubState(state: Uint8Array, epoch = 0, forceReset = false): void {
     if (this.closedByUser) return
     if (this.mode.kind === 'sections') return
     if (
-      this.installingInitial ||
-      (this.hasInitialState() && this.stateFromServer)
+      !forceReset &&
+      (this.installingInitial ||
+        (this.hasInitialState() && this.stateFromServer))
     ) {
       this.hubBinary(this.documentId, state)
       return
     }
     this.awaitingResync = false
     this.installingInitial = true
-    void this.handleServerInitial(state).finally(() => {
+    void this.handleServerInitial(state, epoch, forceReset).finally(() => {
       this.installingInitial = false
       for (const frame of this.framesDuringInitial.splice(0)) {
         if (frame.local) this.hubLocalUpdate(frame.update)
@@ -450,18 +453,32 @@ export class DocumentSocket implements HubSocket {
     }
   }
 
-  private async handleServerInitial(serverState: Uint8Array): Promise<void> {
+  private async handleServerInitial(
+    serverState: Uint8Array,
+    serverEpoch: number,
+    forceReset: boolean,
+  ): Promise<void> {
     this.clearGrace()
     const resync = this.initialBytes !== null
     const generation = this.resetGeneration
     let state = serverState
     let pending: PendingUpdate[] = []
-    let reset = false
+    let reset = forceReset
+    let discardedKeys: string[] = []
     try {
-      const cached = await cacheDocumentInitial(this.documentId, serverState)
+      const cached = await cacheDocumentInitial(
+        this.documentId,
+        serverState,
+        serverEpoch,
+      )
       state = cached.state
       pending = cached.pending
-      reset = cached.reset
+      reset = cached.reset || forceReset
+      discardedKeys = cached.discardedKeys
+      hub.noteEpoch(this.documentId, serverEpoch)
+      if (discardedKeys.length > 0) {
+        hub.noteEpochDiscarded(this.documentId, serverEpoch, discardedKeys)
+      }
       if (reset) hub.rebuiltFromMarker(this.documentId, state)
       hub.stateInstalled(this.documentId)
       hub.noteUnacked(this.documentId, pending)

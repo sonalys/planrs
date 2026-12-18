@@ -59,6 +59,7 @@ class AccessState {
   pageCanWrite = $state(true)
 
   pageSchemaBlocked = $state(false)
+  pageSnapshotReadOnly = $state(false)
   pageAccessCache = $state<
     Record<DocumentId, { read: boolean; write: boolean }>
   >(readJson('pageAccess', {}))
@@ -320,7 +321,10 @@ function syncSelectedPageAccess(control: WasmAccessControl | null): void {
       cacheJson('pageAccess', accessState.pageAccessCache)
     }
   }
-  accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
+  accessState.pageCanWrite =
+    writeAccess &&
+    !accessState.pageSchemaBlocked &&
+    !accessState.pageSnapshotReadOnly
 }
 
 export function rebuildAccessControl(): void {
@@ -506,6 +510,12 @@ export function canWriteLocally(
   documentId: DocumentId | null | undefined = routingState.selectedId,
 ): boolean {
   if (!documentId) return false
+  if (
+    accessState.pageSnapshotReadOnly &&
+    documentId === routingState.selectedId
+  ) {
+    return false
+  }
   if (isDocumentTrashed(documentId)) return false
   return canWriteReference(documentId)
 }
@@ -513,6 +523,13 @@ export function canWriteLocally(
 export function requireLocalWrite(
   documentId: DocumentId | null | undefined = routingState.selectedId,
 ): boolean {
+  if (
+    accessState.pageSnapshotReadOnly &&
+    documentId === routingState.selectedId
+  ) {
+    showWarning('You are viewing a read-only snapshot.')
+    return false
+  }
   if (accessState.pageSchemaBlocked && documentId === routingState.selectedId) {
     showWarning('This page is read-only until it is reloaded.')
     return false
@@ -686,7 +703,7 @@ export function canWriteReference(id: DocumentId | null | undefined): boolean {
 }
 
 export function checklistItemCanWrite(_item: ChecklistItemState): boolean {
-  return accessState.pageCanWrite
+  return accessState.pageCanWrite && !accessState.pageSnapshotReadOnly
 }
 
 export function canCreateFolderKey(key: string | null | undefined): boolean {

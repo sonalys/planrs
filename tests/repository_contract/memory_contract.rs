@@ -100,6 +100,12 @@ async fn memory_documents_folder_schemas_and_blobs() {
 }
 
 #[tokio::test]
+async fn memory_documents_snapshots() {
+    let backend = MemoryBackend::new();
+    documents_contract::document_snapshots_contract(&backend).await;
+}
+
+#[tokio::test]
 async fn memory_notifications_dedup_and_keyset_pagination() {
     let backend = MemoryBackend::new();
     notifications_contract::dedup_and_keyset_pagination_contract(&backend).await;

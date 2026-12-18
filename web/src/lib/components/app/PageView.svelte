@@ -4,6 +4,7 @@
   import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
   import { getViewChrome } from '@/lib/components/navigation/viewChrome.svelte'
   import PageMeta from '@/lib/components/page/PageMeta.svelte'
+  import PageSnapshotBanner from '@/lib/components/page/PageSnapshotBanner.svelte'
   import PageProperties from '@/lib/components/properties/PageProperties.svelte'
   import PageTitle from '@/lib/components/page/PageTitle.svelte'
   import PageToc from '@/lib/components/page/PageToc.svelte'
@@ -47,6 +48,13 @@
     connectDocument,
     pageDocumentState,
   } from '@/lib/app/page/pageDocument.svelte'
+  import {
+    canTakeOrRestoreSnapshot,
+    exitSnapshotView,
+    openSnapshotsDialog,
+    pageSnapshotsState,
+    requestRestoreSnapshot,
+  } from '@/lib/app/page/pageSnapshots.svelte'
   import {
     addPageProperty,
     beginPropertyRowEdit,
@@ -105,6 +113,11 @@
   )
 
   const viewChrome = getViewChrome()
+  const viewingSnapshot = $derived(
+    pageSnapshotsState.viewing?.documentId === pageId
+      ? pageSnapshotsState.viewing.snapshot
+      : null,
+  )
   const topbarActionsId = Symbol('page-view:topbar-actions')
   const topbarPresenceId = Symbol('page-view:topbar-presence')
 
@@ -159,6 +172,21 @@
   onpointerup={handleArrangePointerUp}
   onfocusin={(event) => noteArrangeTarget(event.target)}
 >
+  {#if viewingSnapshot}
+    <PageSnapshotBanner
+      snapshot={viewingSnapshot}
+      canWrite={canTakeOrRestoreSnapshot(pageId)}
+      networkOnline={connectionState.networkOnline}
+      restoring={pageSnapshotsState.restoringId === viewingSnapshot.id}
+      activityName={(person) =>
+        activityName(person, membersState.userDirectory)}
+      onOpenUser={openUserProfile}
+      onOpenSnapshots={() => void openSnapshotsDialog(pageId)}
+      onRestore={() => requestRestoreSnapshot(pageId, viewingSnapshot)}
+      onExit={() => void exitSnapshotView()}
+    />
+  {/if}
+
   {#if pageDocumentState.initialLoaded}
     <PageTitle
       value={pageTitleState.titleDraft.value}
@@ -188,31 +216,34 @@
       <div class="page-loading">Loading page…</div>
     {/if}
   {:else}
-    <PageMeta
-      pageActivity={documentsState.pageActivity}
-      selectedDeletedAt={documentsState.selectedDeletedAt}
-      session={authState.session}
-      isAdmin={authState.isAdmin}
-      {canWriteReference}
-      selectedId={pageId}
-      networkOnline={connectionState.networkOnline}
-      {restoreTrashedPage}
-      pageCanWrite={accessState.pageCanWrite}
-      activityName={(person) =>
-        activityName(person, membersState.userDirectory)}
-      {openUserProfile}
-      canSharePage={canSharePage(pageId)}
-      bulkBusy={sidebarActionsState.bulkBusy}
-      automationsErrored={Boolean(
-        !documentsState.selectedDeletedAt && anyPageAutomationErrored(),
-      )}
-      favorited={isFavorited('document', pageId)}
-      ontogglefavorite={() => void toggleFavorite('document', pageId)}
-      onsharepage={shareCurrentPage}
-      onopenautomations={openAutomations}
-      oncopypagelink={copyPageLink}
-      ontrashpage={trashCurrentPage}
-    />
+    {#if !viewingSnapshot}
+      <PageMeta
+        pageActivity={documentsState.pageActivity}
+        selectedDeletedAt={documentsState.selectedDeletedAt}
+        session={authState.session}
+        isAdmin={authState.isAdmin}
+        {canWriteReference}
+        selectedId={pageId}
+        networkOnline={connectionState.networkOnline}
+        {restoreTrashedPage}
+        pageCanWrite={accessState.pageCanWrite}
+        activityName={(person) =>
+          activityName(person, membersState.userDirectory)}
+        {openUserProfile}
+        canSharePage={canSharePage(pageId)}
+        bulkBusy={sidebarActionsState.bulkBusy}
+        automationsErrored={Boolean(
+          !documentsState.selectedDeletedAt && anyPageAutomationErrored(),
+        )}
+        favorited={isFavorited('document', pageId)}
+        ontogglefavorite={() => void toggleFavorite('document', pageId)}
+        onsharepage={shareCurrentPage}
+        onopenautomations={openAutomations}
+        onopensnapshots={() => void openSnapshotsDialog(pageId)}
+        oncopypagelink={copyPageLink}
+        ontrashpage={trashCurrentPage}
+      />
+    {/if}
 
     {#if pagePropertiesState.panelPageProperties.length > 0 || accessState.pageCanWrite}
       <PageProperties

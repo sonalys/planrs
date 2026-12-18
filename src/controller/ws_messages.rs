@@ -8,7 +8,7 @@ use bytes::Bytes;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub(super) const WIRE_VERSION: u32 = 11;
+pub(super) const WIRE_VERSION: u32 = 12;
 
 pub(super) const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426;
 
@@ -129,6 +129,7 @@ pub(super) enum ClientMessage {
         document_id: DocumentId,
         #[serde(with = "super::ws_codec::base64_bytes")]
         payload: Bytes,
+        epoch: i64,
     },
     Awareness {
         document_id: DocumentId,
@@ -140,6 +141,7 @@ pub(super) enum ClientMessage {
         mode: SubscriptionMode,
         #[serde(with = "super::ws_codec::base64_bytes")]
         state_vector: Bytes,
+        epoch: i64,
     },
     Unsubscribe {
         document_id: DocumentId,
@@ -169,6 +171,7 @@ impl ClientMessage {
             1 => Ok(Self::Update {
                 document_id: DocumentId::from(r.uuid()?),
                 payload: r.bytes()?,
+                epoch: r.i64()?,
             }),
             2 => Ok(Self::Awareness {
                 document_id: DocumentId::from(r.uuid()?),
@@ -178,6 +181,7 @@ impl ClientMessage {
                 document_id: DocumentId::from(r.uuid()?),
                 mode: read_subscription_mode(r)?,
                 state_vector: r.bytes()?,
+                epoch: r.i64()?,
             }),
             4 => Ok(Self::Unsubscribe {
                 document_id: DocumentId::from(r.uuid()?),
@@ -209,8 +213,9 @@ impl ClientMessage {
             Self::Update {
                 document_id,
                 payload,
+                epoch,
             } => {
-                write_client_update(w, document_id, payload)?;
+                write_client_update(w, document_id, payload, *epoch)?;
             }
             Self::Awareness {
                 document_id,
@@ -222,8 +227,9 @@ impl ClientMessage {
                 document_id,
                 mode,
                 state_vector,
+                epoch,
             } => {
-                write_client_subscribe(w, document_id, mode, state_vector)?;
+                write_client_subscribe(w, document_id, mode, state_vector, *epoch)?;
             }
             Self::Unsubscribe { document_id, mode } => {
                 write_client_unsubscribe(w, document_id, mode)?;
@@ -260,10 +266,12 @@ pub(super) fn write_client_update(
     w: &mut Writer,
     document_id: &DocumentId,
     payload: &[u8],
+    epoch: i64,
 ) -> Result<(), String> {
     w.u8(1);
     w.uuid(AsRef::<Uuid>::as_ref(document_id));
     w.bytes(payload)?;
+    w.i64(epoch);
     Ok(())
 }
 
@@ -285,11 +293,13 @@ pub(super) fn write_client_subscribe(
     document_id: &DocumentId,
     mode: &SubscriptionMode,
     state_vector: &[u8],
+    epoch: i64,
 ) -> Result<(), String> {
     w.u8(3);
     w.uuid(AsRef::<Uuid>::as_ref(document_id));
     write_subscription_mode(w, mode)?;
     w.bytes(state_vector)?;
+    w.i64(epoch);
     Ok(())
 }
 
@@ -369,6 +379,7 @@ pub(super) enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sections: Option<Vec<String>>,
         since: bool,
+        epoch: i64,
     },
     DocumentEvent {
         document_id: DocumentId,
@@ -423,6 +434,15 @@ pub(super) enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         read_cursor: Option<serde_json::Value>,
     },
+    DocumentReset {
+        document_id: DocumentId,
+        id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor_id: Option<UserId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at: Option<String>,
+        epoch: i64,
+    },
 }
 
 impl ServerMessage {
@@ -454,6 +474,7 @@ impl ServerMessage {
                     None
                 },
                 since: r.bool()?,
+                epoch: r.i64()?,
             }),
             4 => Ok(Self::DocumentEvent {
                 document_id: DocumentId::from(r.uuid()?),
@@ -523,6 +544,21 @@ impl ServerMessage {
                 notification: if r.present()? { Some(r.json()?) } else { None },
                 read_cursor: if r.present()? { Some(r.json()?) } else { None },
             }),
+            13 => Ok(Self::DocumentReset {
+                document_id: DocumentId::from(r.uuid()?),
+                id: r.i64()?,
+                actor_id: if r.present()? {
+                    Some(UserId::from(r.uuid()?))
+                } else {
+                    None
+                },
+                created_at: if r.present()? {
+                    Some(r.string()?)
+                } else {
+                    None
+                },
+                epoch: r.i64()?,
+            }),
             tag => Err(format!("unknown message tag {tag}")),
         }
     }
@@ -547,6 +583,7 @@ impl ServerMessage {
                 last_event_id,
                 sections,
                 since,
+                epoch,
             } => {
                 write_subscribed(
                     w,
@@ -555,6 +592,7 @@ impl ServerMessage {
                     *last_event_id,
                     sections.as_deref(),
                     *since,
+                    *epoch,
                 )?;
             }
             Self::DocumentEvent {
@@ -623,6 +661,22 @@ impl ServerMessage {
             } => {
                 write_notifications_changed(w, notification.as_ref(), read_cursor.as_ref())?;
             }
+            Self::DocumentReset {
+                document_id,
+                id,
+                actor_id,
+                created_at,
+                epoch,
+            } => {
+                write_document_reset(
+                    w,
+                    document_id,
+                    *id,
+                    actor_id.as_ref(),
+                    created_at.as_deref(),
+                    *epoch,
+                )?;
+            }
         }
         Ok(())
     }
@@ -657,6 +711,7 @@ pub(super) fn write_subscribed(
     last_event_id: i64,
     sections: Option<&[String]>,
     since: bool,
+    epoch: i64,
 ) -> Result<(), String> {
     w.u8(3);
     w.uuid(AsRef::<Uuid>::as_ref(document_id));
@@ -673,6 +728,7 @@ pub(super) fn write_subscribed(
         None => w.u8(0),
     }
     w.bool(since);
+    w.i64(epoch);
     Ok(())
 }
 
@@ -837,5 +893,34 @@ pub(super) fn write_notifications_changed(
         }
         None => w.u8(0),
     }
+    Ok(())
+}
+
+pub(super) fn write_document_reset(
+    w: &mut Writer,
+    document_id: &DocumentId,
+    id: i64,
+    actor_id: Option<&UserId>,
+    created_at: Option<&str>,
+    epoch: i64,
+) -> Result<(), String> {
+    w.u8(13);
+    w.uuid(AsRef::<Uuid>::as_ref(document_id));
+    w.i64(id);
+    match actor_id {
+        Some(value1) => {
+            w.u8(1);
+            w.uuid(AsRef::<Uuid>::as_ref(value1));
+        }
+        None => w.u8(0),
+    }
+    match created_at {
+        Some(value1) => {
+            w.u8(1);
+            w.str(value1)?;
+        }
+        None => w.u8(0),
+    }
+    w.i64(epoch);
     Ok(())
 }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as ClientMessage;
-use yrs::updates::decoder::Decode;
+use yrs::updates::{decoder::Decode, encoder::Encode};
 
 use super::*;
 use crate::{
@@ -1385,4 +1385,183 @@ async fn websocket_pool_demand_tracks_live_sessions_only() {
     assert_eq!(demand.closed.load(Ordering::Acquire), 2);
 
     server.abort();
+}
+
+#[tokio::test]
+async fn snapshot_restore_broadcasts_reset_and_rejects_stale_epoch_updates() {
+    async fn receive_json(socket: &mut ClientSocket) -> Value {
+        loop {
+            match next_message(socket).await {
+                ClientMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
+                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                other => panic!("expected JSON text frame, got {other:?}"),
+            }
+        }
+    }
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("ws_snap_alice", "member").await;
+    let (bob_id, bob_token) = server.session("ws_snap_bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Initial"}))
+        .await;
+    for user_id in [alice_id, bob_id] {
+        server
+            .grant(
+                &SubjectId::user(user_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let loaded0 = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut crdt = CrdtDocument::rebuild(loaded0.state());
+    crdt.declare_page(&page.id.to_string()).unwrap();
+    let sv0 = crdt.state_vector();
+    crdt.set_property("title", &json!("Snapshot One")).unwrap();
+    let u1 = crdt.encode_state_since(&sv0);
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update_fenced(page.id, alice_id, &u1, None, Some(0))
+        .await
+        .unwrap();
+    let snap1 = server
+        .state
+        .dependencies
+        .document_repository
+        .create_document_snapshot(page.id, alice_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut alice = server.connect(&alice_token).await;
+    consume_initial_access(&mut alice).await;
+    send_json(
+        &mut alice,
+        json!({
+            "type": "subscribe",
+            "document_id": page.id,
+            "mode": { "kind": "document" },
+            "epoch": 0,
+        }),
+    )
+    .await;
+    let sub_reply = receive_json(&mut alice).await;
+    assert_eq!(sub_reply["type"], json!("subscribed"));
+    assert_eq!(sub_reply["epoch"], json!(0));
+    let initial_bytes = receive_binary(&mut alice).await;
+    assert_eq!(&initial_bytes[..DOCUMENT_ID_BYTES], page.id.as_bytes());
+
+    let mut offline_doc = CrdtDocument::rebuild(&initial_bytes[DOCUMENT_ID_BYTES..]);
+    let offline_sv = offline_doc.state_vector();
+    offline_doc
+        .set_property("title", &json!("Offline Stale Edit"))
+        .unwrap();
+    let stale_update = offline_doc.encode_state_since(&offline_sv);
+
+    let sv1 = crdt.state_vector();
+    crdt.set_property("title", &json!("Later Live Edit"))
+        .unwrap();
+    let u2 = crdt.encode_state_since(&sv1);
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update_fenced(page.id, alice_id, &u2, None, Some(0))
+        .await
+        .unwrap();
+
+    let restored = server
+        .state
+        .dependencies
+        .document_repository
+        .restore_document_snapshot(page.id, snap1.id, alice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = crate::controller::events::publish_document_reset(&server.state, page.id, restored);
+
+    let reset_msg = receive_json(&mut alice).await;
+    assert_eq!(reset_msg["type"], json!("document_reset"));
+    assert_eq!(reset_msg["epoch"], json!(1));
+    let reset_bytes = receive_binary(&mut alice).await;
+    let reset_doc = CrdtDocument::rebuild(&reset_bytes[DOCUMENT_ID_BYTES..]);
+    assert_eq!(
+        reset_doc.snapshot().unwrap().properties.get("title"),
+        Some(&json!("Snapshot One"))
+    );
+
+    let mut bob = server.connect(&bob_token).await;
+    consume_initial_access(&mut bob).await;
+    send_json(
+        &mut bob,
+        json!({
+            "type": "subscribe",
+            "document_id": page.id,
+            "mode": { "kind": "document" },
+            "state_vector": base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                offline_sv.encode_v1(),
+            ),
+            "epoch": 0,
+        }),
+    )
+    .await;
+    let bob_sub = receive_json(&mut bob).await;
+    assert_eq!(bob_sub["type"], json!("subscribed"));
+    assert_eq!(bob_sub["since"], json!(false));
+    assert_eq!(bob_sub["epoch"], json!(1));
+    let bob_state = receive_binary(&mut bob).await;
+    let bob_doc = CrdtDocument::rebuild(&bob_state[DOCUMENT_ID_BYTES..]);
+    assert_eq!(
+        bob_doc.snapshot().unwrap().properties.get("title"),
+        Some(&json!("Snapshot One"))
+    );
+
+    bob.send_update_with_epoch(page.id, &stale_update, 0)
+        .await
+        .unwrap();
+    let rejected = receive_json(&mut bob).await;
+    assert_eq!(rejected["type"], json!("update_rejected"));
+    assert_eq!(rejected["retry"], json!(false));
+
+    let after_reject = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        CrdtDocument::rebuild(after_reject.state())
+            .snapshot()
+            .unwrap()
+            .properties
+            .get("title"),
+        Some(&json!("Snapshot One"))
+    );
+
+    let mut next_doc = CrdtDocument::rebuild(&bob_state[DOCUMENT_ID_BYTES..]);
+    let next_sv = next_doc.state_vector();
+    next_doc
+        .set_property("title", &json!("Post Restore Edit"))
+        .unwrap();
+    let fresh_update = next_doc.encode_state_since(&next_sv);
+    bob.send_update_with_epoch(page.id, &fresh_update, 1)
+        .await
+        .unwrap();
+    let acked = receive_json(&mut bob).await;
+    assert_eq!(acked["type"], json!("update_ack"));
 }

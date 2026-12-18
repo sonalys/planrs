@@ -1,7 +1,9 @@
 use std::collections::{BTreeSet, HashSet};
 
+use planrs_api::DocumentId;
 use serde_json::Value;
-use yrs::{Any, Map, ReadTxn, Transact};
+use uuid::Uuid;
+use yrs::{Any, Array, GetString, Map, ReadTxn, Transact, Xml, XmlFragment};
 
 use crate::blocks::{FIELD_KEY_SEPARATOR, FIELDS_ROOT, field_key, page_block_id, split_field_key};
 use crate::{
@@ -11,6 +13,8 @@ pub const REFERENCES_ROOT: &str = "map:references";
 pub const MENTIONS_ROOT: &str = "map:mentions";
 pub const COMMENTERS_ROOT: &str = "map:commenters";
 const USER_VALUE_KEY: &str = "$user";
+const BLOB_VALUE_KEY: &str = "blob";
+const BLOB_URL_PREFIX: &str = "/api/blobs/";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReferenceNeed {
     Properties,
@@ -301,6 +305,107 @@ impl CrdtDocument {
         }
         changed
     }
+    #[must_use]
+    pub fn referenced_blob_ids(&self) -> BTreeSet<DocumentId> {
+        let names: Vec<String> = self
+            .doc
+            .transact()
+            .root_refs()
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        let mut blobs = BTreeSet::new();
+        for name in names {
+            if name == FIELDS_ROOT {
+                let txn = self.doc.transact();
+                for (key, value) in self.fields.iter(&txn) {
+                    let yrs::Out::Any(value) = value else {
+                        continue;
+                    };
+                    if let Some((id, _)) = split_field_key(key)
+                        && self.page_blocks.get(&txn, id).is_some()
+                    {
+                        blobs_in_value(&value, &mut blobs);
+                    }
+                }
+            } else if name.starts_with(update_skim::MAP_ROOT_PREFIX)
+                && name != MENTIONS_ROOT
+                && name != COMMENTERS_ROOT
+                && name != crate::AUTOMATION_TRACES_ROOT
+            {
+                let map = self.doc.get_or_insert_map(name.as_str());
+                let txn = self.doc.transact();
+                for (_, value) in map.iter(&txn) {
+                    if let yrs::Out::Any(value) = value {
+                        blobs_in_value(&value, &mut blobs);
+                    }
+                }
+            } else if name.starts_with(update_skim::LIST_ROOT_PREFIX) {
+                let list = self.doc.get_or_insert_array(name.as_str());
+                let txn = self.doc.transact();
+                for value in list.iter(&txn) {
+                    if let yrs::Out::Any(value) = value {
+                        blobs_in_value(&value, &mut blobs);
+                    }
+                }
+            } else if name.starts_with(update_skim::TEXT_ROOT_PREFIX) {
+                let fragment = self.doc.get_or_insert_xml_fragment(name.as_str());
+                let txn = self.doc.transact();
+                for node in fragment.successors(&txn) {
+                    match node {
+                        yrs::XmlOut::Element(element) => {
+                            for (key, value) in element.attributes(&txn) {
+                                if let yrs::Out::Any(value) = value {
+                                    if key == BLOB_VALUE_KEY
+                                        && let Any::String(raw) = &value
+                                    {
+                                        insert_blob_id(raw, &mut blobs);
+                                    }
+                                    blobs_in_value(&value, &mut blobs);
+                                }
+                            }
+                        }
+                        yrs::XmlOut::Text(text) => {
+                            let content = text.get_string(&txn);
+                            blobs_in_str(&content, &mut blobs);
+                        }
+                        yrs::XmlOut::Fragment(_) => {}
+                    }
+                }
+            }
+        }
+        blobs
+    }
+}
+fn insert_blob_id(raw: &str, blobs: &mut BTreeSet<DocumentId>) {
+    if let Ok(uuid) = Uuid::parse_str(raw.trim()) {
+        blobs.insert(DocumentId::from(uuid));
+    }
+}
+fn blobs_in_str(text: &str, blobs: &mut BTreeSet<DocumentId>) {
+    let mut rest = text;
+    while let Some(pos) = rest.find(BLOB_URL_PREFIX) {
+        let after = &rest[pos + BLOB_URL_PREFIX.len()..];
+        if let Some(candidate) = after.get(..36) {
+            insert_blob_id(candidate, blobs);
+        }
+        rest = after;
+    }
+}
+fn blobs_in_value(value: &Any, blobs: &mut BTreeSet<DocumentId>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Any::Map(entries) => {
+                if let Some(Any::String(id)) = entries.get(BLOB_VALUE_KEY) {
+                    insert_blob_id(id, blobs);
+                }
+                pending.extend(entries.values());
+            }
+            Any::Array(items) => pending.extend(items.iter()),
+            Any::String(text) => blobs_in_str(text, blobs),
+            _ => {}
+        }
+    }
 }
 fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
     let mut pending = vec![value];
@@ -317,5 +422,93 @@ fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
             Any::Array(items) => pending.extend(items.iter()),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn referenced_blob_ids_extracts_live_blocks_properties_and_richtext() {
+        let mut doc = CrdtDocument::new();
+        let doc_id = DocumentId::new();
+        doc.declare_page(&doc_id.to_string()).unwrap();
+
+        let image_blob = DocumentId::new();
+        let file_blob = DocumentId::new();
+        let link_blob = DocumentId::new();
+        let prop_blob = DocumentId::new();
+        let text_blob = DocumentId::new();
+        let removed_blob = DocumentId::new();
+
+        doc.insert_page_block(
+            0,
+            &json!({
+                "id": "img-1",
+                "type": "image",
+                "blob": image_blob.to_string(),
+                "alt": "hero",
+            }),
+        )
+        .unwrap();
+        doc.insert_page_block(
+            1,
+            &json!({
+                "id": "file-1",
+                "type": "file",
+                "blob": file_blob.to_string(),
+                "name": "spec.pdf",
+            }),
+        )
+        .unwrap();
+        doc.insert_page_block(
+            2,
+            &json!({
+                "id": "link-1",
+                "type": "link",
+                "url": "https://example.com",
+                "preview": {
+                    "title": "Example",
+                    "blob": link_blob.to_string(),
+                },
+            }),
+        )
+        .unwrap();
+        doc.insert_page_block(
+            3,
+            &json!({
+                "id": "text-1",
+                "type": "text",
+                "value": format!("<p>See /api/blobs/{text_blob} for details</p>"),
+            }),
+        )
+        .unwrap();
+        doc.insert_page_block(
+            4,
+            &json!({
+                "id": "removed-img",
+                "type": "image",
+                "blob": removed_blob.to_string(),
+            }),
+        )
+        .unwrap();
+        doc.remove_page_block(4).unwrap();
+
+        doc.create_property(
+            &doc_id.to_string(),
+            "attachment",
+            &json!(format!("https://docs.example/api/blobs/{prop_blob}")),
+            1000,
+        )
+        .unwrap();
+
+        let referenced = doc.referenced_blob_ids();
+        assert_eq!(
+            referenced,
+            BTreeSet::from([image_blob, file_blob, link_blob, prop_blob, text_blob])
+        );
+        assert!(!referenced.contains(&removed_blob));
     }
 }

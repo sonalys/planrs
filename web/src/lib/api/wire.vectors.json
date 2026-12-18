@@ -1,9 +1,10 @@
 {
   "client": [
     {
-      "hex": "01019ad6c14f3e7a109b2c5d1e8f7a6b4004000000010203fa",
+      "hex": "01019ad6c14f3e7a109b2c5d1e8f7a6b4004000000010203fa0100000000000000",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "epoch": 1,
         "payload": "AQID+g==",
         "type": "update"
       },
@@ -19,9 +20,10 @@
       "name": "awareness"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400003000000010503",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4000030000000105030100000000000000",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "epoch": 1,
         "mode": {
           "kind": "stream"
         },
@@ -31,9 +33,10 @@
       "name": "subscribe_stream"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400100000000",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4001000000000000000000000000",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "epoch": 0,
         "mode": {
           "kind": "document"
         },
@@ -43,9 +46,10 @@
       "name": "subscribe_document"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002020000000a00000070726f7065727469657307000000636865636b656400000000",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002020000000a00000070726f7065727469657307000000636865636b6564000000000000000000000000",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "epoch": 0,
         "mode": {
           "kind": "sections",
           "sections": [
@@ -141,10 +145,11 @@
       "name": "awareness"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400055bc000000000000000001019ad6c14f3e7a109b2c5d1e8f7a6b40020000000000",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400055bc0000000000000000000000000000000001019ad6c14f3e7a109b2c5d1e8f7a6b40020000000000",
       "messages": [
         {
           "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "epoch": 0,
           "last_event_id": 48213,
           "scope": "stream",
           "since": false,
@@ -159,10 +164,11 @@
       "name": "subscribed_stream_with_state"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002000000000000000001020000000a00000070726f7065727469657307000000636865636b656400",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002000000000000000001020000000a00000070726f7065727469657307000000636865636b6564000200000000000000",
       "messages": [
         {
           "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "epoch": 2,
           "last_event_id": 0,
           "scope": "sections",
           "sections": [
@@ -373,7 +379,26 @@
         }
       ],
       "name": "notifications_changed_empty"
+    },
+    {
+      "hex": "0d019ad6c14f3e7a109b2c5d1e8f7a6b405cbc00000000000001019ad6c10000700080000000000000aa0119000000323032362d31322d31385432313a30303a30302b30303a3030030000000000000001019ad6c14f3e7a109b2c5d1e8f7a6b40020000000000",
+      "messages": [
+        {
+          "actor_id": "019ad6c1-0000-7000-8000-0000000000aa",
+          "created_at": "2026-12-18T21:00:00+00:00",
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "epoch": 3,
+          "id": 48220,
+          "type": "document_reset"
+        },
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "payload": "AAA=",
+          "type": "update"
+        }
+      ],
+      "name": "document_reset"
     }
   ],
-  "version": 11
+  "version": 12
 }

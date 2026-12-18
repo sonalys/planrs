@@ -80,6 +80,15 @@ async fn postgres_contract_documents_folder_schemas_and_blobs() {
 }
 
 #[tokio::test]
+async fn postgres_contract_documents_snapshots() {
+    with_database(|database| async move {
+        let backend = PostgresBackend(&database.repository);
+        documents_contract::document_snapshots_contract(&backend).await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn postgres_contract_notifications_dedup_and_keyset_pagination() {
     with_database(|database| async move {
         let backend = PostgresBackend(&database.repository);

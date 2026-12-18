@@ -35,6 +35,7 @@ impl WsSession<'_> {
         socket: &mut WebSocket,
         document_id: DocumentId,
         payload: &[u8],
+        epoch: i64,
     ) -> bool {
         let update = match assemble_update(self.assemblers, document_id, payload) {
             Ok(None) => return true,
@@ -59,7 +60,7 @@ impl WsSession<'_> {
                 .is_ok();
             }
         };
-        match self.store_update(socket, document_id, &update).await {
+        match self.store_update(socket, document_id, &update, epoch).await {
             Ok(id) => send_ws_message(
                 socket,
                 &WsServerMessage::UpdateAck {
@@ -80,6 +81,7 @@ impl WsSession<'_> {
         socket: &mut WebSocket,
         document_id: DocumentId,
         update: &[u8],
+        epoch: i64,
     ) -> Result<i64, UpdateRefusal> {
         let has_writable_mode = self.subscriptions.values().any(|subscription| {
             subscription.document_id == document_id && subscription.mode.accepts_writes()
@@ -111,6 +113,7 @@ impl WsSession<'_> {
                 actor_id,
                 update,
                 Some(generation),
+                Some(epoch),
             )
             .await
             {
@@ -633,7 +636,7 @@ pub(in crate::controller) async fn persist_update(
     actor_id: UserId,
     update: &[u8],
 ) -> Result<Persisted, HandlerError> {
-    persist_update_fenced_inner(state, None, document_id, actor_id, update, None).await
+    persist_update_fenced_inner(state, None, document_id, actor_id, update, None, None).await
 }
 
 pub(in crate::controller) async fn persist_update_for_actor(
@@ -642,7 +645,16 @@ pub(in crate::controller) async fn persist_update_for_actor(
     actor_id: UserId,
     update: &[u8],
 ) -> Result<Persisted, HandlerError> {
-    persist_update_fenced_inner(state, Some(state), document_id, actor_id, update, None).await
+    persist_update_fenced_inner(
+        state,
+        Some(state),
+        document_id,
+        actor_id,
+        update,
+        None,
+        None,
+    )
+    .await
 }
 
 async fn persist_update_fenced_async(
@@ -651,6 +663,7 @@ async fn persist_update_fenced_async(
     actor_id: UserId,
     update: &[u8],
     expected_permission_generation: Option<i64>,
+    expected_snapshot_epoch: Option<i64>,
 ) -> Result<Persisted, HandlerError> {
     persist_update_fenced_inner(
         state,
@@ -659,6 +672,7 @@ async fn persist_update_fenced_async(
         actor_id,
         update,
         expected_permission_generation,
+        expected_snapshot_epoch,
     )
     .await
 }
@@ -675,6 +689,7 @@ async fn persist_update_fenced_inner(
     actor_id: UserId,
     update: &[u8],
     expected_permission_generation: Option<i64>,
+    expected_snapshot_epoch: Option<i64>,
 ) -> Result<Persisted, HandlerError> {
     let outcome = state
         .dependencies
@@ -684,6 +699,7 @@ async fn persist_update_fenced_inner(
             actor_id,
             update,
             expected_permission_generation,
+            expected_snapshot_epoch,
         )
         .await?
         .ok_or_else(|| "Document not found".to_string())?;

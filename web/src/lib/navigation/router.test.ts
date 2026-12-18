@@ -552,4 +552,21 @@ describe('Settings -> Appearance routes (FR-NAV-019)', () => {
     expect(parseRoute('#/c/')).toBeNull()
     expect(parseRoute(`#/c/${colId}/extra`)).toBeNull()
   })
+
+  it('round-trips snapshot routes, caches live page hash, and rejects malformed snapshot ids', () => {
+    const pageId = documentId('0190a000-0000-7000-8000-00000000d001')
+    const hash = routeHash(null, pageId, null, null, null, '42')
+    expect(hash).toBe(`#/p/${pageId}/snapshots/42`)
+    expect(parseRoute(hash)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+      snapshotId: '42',
+    })
+    cacheRoute(hash)
+    expect(readCachedRoute()).toBe(`#/p/${pageId}`)
+    expect(parseRoute(`#/p/${pageId}/snapshots/`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/snapshots/abc`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/snapshots/42/extra`)).toBeNull()
+  })
 })

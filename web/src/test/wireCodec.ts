@@ -77,6 +77,7 @@ function writeServerMessage(w: FrameWriter, message: ServerMessage): void {
         }
       }
       w.bool(message.since)
+      w.i64(message.epoch)
       break
     case 'document_event':
       w.u8(4)
@@ -199,6 +200,30 @@ function writeServerMessage(w: FrameWriter, message: ServerMessage): void {
         }
       }
       break
+    case 'document_reset':
+      w.u8(13)
+      w.id(message.document_id)
+      w.i64(message.id)
+      {
+        const value1 = message.actor_id
+        if (value1 === undefined) {
+          w.u8(0)
+        } else {
+          w.u8(1)
+          w.id(value1)
+        }
+      }
+      {
+        const value1 = message.created_at
+        if (value1 === undefined) {
+          w.u8(0)
+        } else {
+          w.u8(1)
+          w.str(value1)
+        }
+      }
+      w.i64(message.epoch)
+      break
   }
 }
 
@@ -214,7 +239,12 @@ function readClientMessage(r: FrameReader): ClientMessage {
   const tag = r.u8()
   switch (tag) {
     case 1:
-      return { type: 'update', document_id: r.id(), payload: r.bytes() }
+      return {
+        type: 'update',
+        document_id: r.id(),
+        payload: r.bytes(),
+        epoch: r.i64(),
+      }
     case 2:
       return { type: 'awareness', document_id: r.id(), update: r.bytes() }
     case 3:
@@ -223,6 +253,7 @@ function readClientMessage(r: FrameReader): ClientMessage {
         document_id: r.id(),
         mode: readSubscriptionMode(r),
         state_vector: r.bytes(),
+        epoch: r.i64(),
       }
     case 4:
       return {

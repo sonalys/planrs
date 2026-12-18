@@ -25,10 +25,11 @@ use crate::{
         AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
         DocumentActivity, DocumentBatchEntry, DocumentBatchError, DocumentBatchSource,
         DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
-        DocumentRepository, DocumentSectionChange, DocumentSnapshotHistory,
-        DocumentSnapshotHistorySummary, DocumentSummary, DocumentUpdate, DueAutomation,
-        IndexedRecurringTaskTrigger, LoadedDocument, PlannedDocument, RepoDocumentSearchCandidate,
-        RepoDocumentSearchQuery, RepoTriggerInvocation, RepositoryError, RepositoryResult,
+        DocumentRepository, DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
+        DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
+        DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
+        PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+        RepoTriggerInvocation, RepositoryError, RepositoryResult, RestoredDocumentSnapshot,
         ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobIndex,
         UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
@@ -48,9 +49,23 @@ fn row_limit(limit: i64) -> usize {
     usize::try_from(limit).unwrap_or(0)
 }
 
+#[derive(Clone)]
+struct MemoryDocumentSnapshot {
+    id: i64,
+    document_id: DocumentId,
+    counter: i64,
+    snapshot: Vec<u8>,
+    size_bytes: i64,
+    actor_id: Option<UserId>,
+    created_at: DateTime<Utc>,
+    blob_ids: BTreeSet<DocumentId>,
+}
+
 pub(super) struct MemoryDocument {
     snapshot: Vec<u8>,
     pub(super) snapshot_event_id: i64,
+    snapshot_epoch: i64,
+    next_snapshot_counter: i64,
     events: Vec<DocumentUpdate>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -68,6 +83,7 @@ pub(super) struct MemoryDocument {
     uploaded_blob: Option<UploadedBlobIndex>,
     search_chunks: BTreeMap<String, String>,
     histories: Vec<DocumentSnapshotHistory>,
+    snapshots: Vec<MemoryDocumentSnapshot>,
     seen_notification_keys: HashSet<String>,
 }
 #[derive(Clone, Debug)]
@@ -411,6 +427,7 @@ impl MemoryDocument {
         Ok(LoadedDocument::from_document(
             self.declared(document, id, pages_by_id)?,
             self.last_event_id(),
+            self.snapshot_epoch,
         ))
     }
     fn restored(&self, id: DocumentId, pages_by_id: bool) -> RepositoryResult<CrdtDocument> {
@@ -457,6 +474,7 @@ pub struct InMemoryDocumentRepository {
     property_schemas: Mutex<MemoryPropertySchemas>,
     next_event_id: Mutex<i64>,
     next_history_id: Mutex<i64>,
+    next_snapshot_id: Mutex<i64>,
     reads: DocumentReads,
     panicking_runs: std::sync::Mutex<HashSet<String>>,
     pages_by_id: bool,
@@ -470,6 +488,7 @@ impl Default for InMemoryDocumentRepository {
             property_schemas: Mutex::default(),
             next_event_id: Mutex::default(),
             next_history_id: Mutex::default(),
+            next_snapshot_id: Mutex::default(),
             reads: DocumentReads::default(),
             panicking_runs: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
@@ -695,6 +714,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
             MemoryDocument {
                 snapshot: CrdtDocument::new().encode_state(),
                 snapshot_event_id: 0,
+                snapshot_epoch: 0,
+                next_snapshot_counter: 0,
                 events: Vec::new(),
                 created_at: now,
                 updated_at: now,
@@ -712,6 +733,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 uploaded_blob: None,
                 search_chunks: BTreeMap::new(),
                 histories: Vec::new(),
+                snapshots: Vec::new(),
                 seen_notification_keys: HashSet::new(),
             },
         );
@@ -809,6 +831,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 triggers,
                 snapshot: state,
                 snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
+                snapshot_epoch: 0,
+                next_snapshot_counter: 0,
                 events: event.into_iter().collect(),
                 created_at: now,
                 updated_at: now,
@@ -821,6 +845,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 uploaded_blob: None,
                 search_chunks,
                 histories: Vec::new(),
+                snapshots: Vec::new(),
                 seen_notification_keys: HashSet::new(),
             },
         );
@@ -1032,17 +1057,19 @@ impl DocumentRepository for InMemoryDocumentRepository {
     async fn load_documents_since(
         &self,
         ids: &[DocumentId],
-        known: &HashMap<DocumentId, Vec<u8>>,
+        known: &HashMap<DocumentId, KnownDocumentState>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut loaded = self.load_documents(ids).await?;
-        for (id, bytes) in known {
-            let Some(vector) = crate::crdt::decode_state_vector(bytes) else {
+        for (id, state) in known {
+            let Some(vector) = crate::crdt::decode_state_vector(&state.state_vector) else {
                 continue;
             };
             if let Some(Ok(document)) = loaded.get(id)
+                && document.snapshot_epoch == state.snapshot_epoch
                 && let Some(rest) = document.document().encode_rest(&vector)
             {
-                let since = LoadedDocument::since(rest, document.last_event_id);
+                let since =
+                    LoadedDocument::since(rest, document.last_event_id, document.snapshot_epoch);
                 loaded.insert(*id, Ok(since));
             }
         }
@@ -1115,7 +1142,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        self.append_update_fenced(id, actor_id, update, None).await
+        self.append_update_fenced(id, actor_id, update, None, None)
+            .await
     }
 
     async fn append_update_fenced(
@@ -1124,6 +1152,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         actor_id: UserId,
         update: &[u8],
         expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
         if let (Some(expected), Some(counter)) =
             (expected_permission_generation, &self.permission_generation)
@@ -1143,6 +1172,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
         };
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
+        }
+        if expected_snapshot_epoch.is_some_and(|epoch| epoch != document.snapshot_epoch) {
+            return Err(RepositoryError::SnapshotEpochMismatch);
         }
         let content_type = document
             .properties
@@ -1449,6 +1481,238 @@ impl DocumentRepository for InMemoryDocumentRepository {
             removed += u64::try_from(before_len - document.histories.len()).unwrap_or(0);
         }
         Ok(removed)
+    }
+
+    async fn create_document_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<Option<DocumentSnapshotSummary>> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
+        }
+        let crdt = match &document.live {
+            Some(live) => {
+                let bytes = live.encode_state();
+                let restored = CrdtDocument::restore(&bytes, &[])
+                    .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+                document.declared(restored, id, self.pages_by_id)?
+            }
+            None => document.restored(id, self.pages_by_id)?,
+        };
+        let snapshot = crdt.encode_state();
+        let size_bytes = i64::try_from(snapshot.len()).unwrap_or(i64::MAX);
+        let blob_ids = crdt.referenced_blob_ids();
+        document.next_snapshot_counter += 1;
+        let counter = document.next_snapshot_counter;
+        let mut next = self.next_snapshot_id.lock().await;
+        *next += 1;
+        let snapshot_id = *next;
+        let now = Utc::now();
+        document.snapshots.push(MemoryDocumentSnapshot {
+            id: snapshot_id,
+            document_id: id,
+            counter,
+            snapshot,
+            size_bytes,
+            actor_id: Some(actor_id),
+            created_at: now,
+            blob_ids,
+        });
+        Ok(Some(DocumentSnapshotSummary {
+            id: snapshot_id,
+            document_id: id,
+            counter,
+            actor_id: Some(actor_id),
+            created_at: now,
+            size_bytes,
+        }))
+    }
+
+    async fn list_document_snapshots(
+        &self,
+        id: DocumentId,
+        before_counter: Option<i64>,
+        limit: i64,
+    ) -> RepositoryResult<Option<Vec<DocumentSnapshotSummary>>> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        let items = document
+            .snapshots
+            .iter()
+            .rev()
+            .filter(|snapshot| before_counter.is_none_or(|before| snapshot.counter < before))
+            .take(row_limit(limit))
+            .map(|snapshot| DocumentSnapshotSummary {
+                id: snapshot.id,
+                document_id: snapshot.document_id,
+                counter: snapshot.counter,
+                actor_id: snapshot.actor_id,
+                created_at: snapshot.created_at,
+                size_bytes: snapshot.size_bytes,
+            })
+            .collect();
+        Ok(Some(items))
+    }
+
+    async fn get_document_snapshot(
+        &self,
+        id: DocumentId,
+        snapshot_id: i64,
+    ) -> RepositoryResult<Option<DocumentSnapshot>> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        Ok(document
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.id == snapshot_id)
+            .map(|snapshot| DocumentSnapshot {
+                id: snapshot.id,
+                document_id: snapshot.document_id,
+                counter: snapshot.counter,
+                snapshot: snapshot.snapshot.clone(),
+                size_bytes: snapshot.size_bytes,
+                actor_id: snapshot.actor_id,
+                created_at: snapshot.created_at,
+            }))
+    }
+
+    async fn restore_document_snapshot(
+        &self,
+        id: DocumentId,
+        snapshot_id: i64,
+        actor_id: UserId,
+    ) -> RepositoryResult<Option<RestoredDocumentSnapshot>> {
+        let mut documents = self.documents.lock().await;
+        let source_props = collect_live_source_props(&documents, None);
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
+        }
+        let Some(target) = document
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.id == snapshot_id)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let prev_sections = document
+            .restored(id, self.pages_by_id)?
+            .snapshot_sections()
+            .unwrap_or_default();
+        let restored = CrdtDocument::restore(&target.snapshot, &[]).map_err(
+            RepositoryError::corrupt("Stored document snapshot is invalid"),
+        )?;
+        let crdt = document.declared(restored, id, self.pages_by_id)?;
+        let state = crdt.encode_state();
+        let next_sections = crdt.snapshot_sections().unwrap_or_default();
+        let mut section_keys: HashSet<String> = prev_sections.keys().cloned().collect();
+        section_keys.extend(next_sections.keys().cloned());
+        let section_changes = section_keys
+            .into_iter()
+            .map(|section| DocumentSectionChange {
+                value: next_sections.get(&section).cloned(),
+                section,
+            })
+            .collect::<Vec<_>>();
+        if let Some(projected) = crdt
+            .get_properties()
+            .ok()
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
+        {
+            let mut next = serde_json::Map::new();
+            if let Value::Object(current) = &document.properties {
+                for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
+                    if let Some(value) = current.get(key) {
+                        next.insert(key.to_string(), value.clone());
+                    }
+                }
+            }
+            next.extend(projected);
+            document.properties = Value::Object(next);
+        }
+        let mut next_event_id = self.next_event_id.lock().await;
+        *next_event_id += 1;
+        let event_id = *next_event_id;
+        let now = Utc::now();
+        document.snapshot_epoch += 1;
+        let snapshot_epoch = document.snapshot_epoch;
+        document.events.push(DocumentUpdate {
+            id: event_id,
+            actor_id,
+            created_at: now,
+            update: state.clone(),
+            section_changes: section_changes.clone(),
+            detected_notifications: Vec::new(),
+        });
+        document.mentions = mentions_since(&crdt, &document.mentions, now);
+        document.commenters = commenters_since(&crdt, &document.commenters, now);
+        document.automations = automations_since(&crdt, &document.automations, actor_id, now);
+        let mut props_with_self = source_props;
+        props_with_self.insert(id, document.properties.clone());
+        let doc_id_str = id.to_string();
+        let mut projection = projected_triggers(&crdt, Some(&doc_id_str));
+        resolve_external_trigger_dependencies(&mut projection, &props_with_self);
+        sync_memory_triggers(
+            &mut document.trigger_owners,
+            &mut document.triggers,
+            &projection,
+            now,
+            true,
+        );
+        document.author_id.get_or_insert(actor_id);
+        document.updated_at = now;
+        document.snapshot = state.clone();
+        document.snapshot_event_id = event_id;
+        document.live = None;
+        document.search_chunks = crdt.extract_search_chunks();
+        document.seen_notification_keys.clear();
+        let updated_props = document.properties.clone();
+        refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(&updated_props), now);
+        Ok(Some(RestoredDocumentSnapshot {
+            snapshot: DocumentSnapshotSummary {
+                id: target.id,
+                document_id: target.document_id,
+                counter: target.counter,
+                actor_id: target.actor_id,
+                created_at: target.created_at,
+                size_bytes: target.size_bytes,
+            },
+            event_id,
+            snapshot_epoch,
+            actor_id,
+            created_at: now,
+            state,
+            section_changes,
+        }))
+    }
+
+    async fn list_snapshot_referrer_document_ids(
+        &self,
+        blob_id: DocumentId,
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        let documents = self.documents.lock().await;
+        Ok(documents
+            .iter()
+            .filter_map(|(&doc_id, document)| {
+                document
+                    .snapshots
+                    .iter()
+                    .any(|snapshot| snapshot.blob_ids.contains(&blob_id))
+                    .then_some(doc_id)
+            })
+            .collect())
     }
 
     async fn get_document_activity(
@@ -2008,9 +2272,18 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
         let mut documents = self.documents.lock().await;
+        let protected_blobs: HashSet<DocumentId> = documents
+            .values()
+            .flat_map(|document| document.snapshots.iter())
+            .flat_map(|snapshot| snapshot.blob_ids.iter().copied())
+            .collect();
         let stale = documents
             .iter()
-            .filter(|(_, document)| is_pending_blob(document) && document.created_at < before)
+            .filter(|(id, document)| {
+                is_pending_blob(document)
+                    && document.created_at < before
+                    && !protected_blobs.contains(id)
+            })
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         for id in &stale {
@@ -2021,9 +2294,18 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
         let mut documents = self.documents.lock().await;
+        let protected_blobs: HashSet<DocumentId> = documents
+            .values()
+            .flat_map(|document| document.snapshots.iter())
+            .flat_map(|snapshot| snapshot.blob_ids.iter().copied())
+            .collect();
         let unreferenced = documents
             .iter()
-            .filter(|(_, document)| is_blob_document(document) && document.created_at < before)
+            .filter(|(id, document)| {
+                is_blob_document(document)
+                    && document.created_at < before
+                    && !protected_blobs.contains(id)
+            })
             .filter(|(_, document)| {
                 !crate::auth::blob_referrers(&document.properties)
                     .iter()
@@ -2921,6 +3203,8 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                 MemoryDocument {
                     snapshot: plan.state,
                     snapshot_event_id: events.last().map_or(0, |event| event.id),
+                    snapshot_epoch: 0,
+                    next_snapshot_counter: 0,
                     events,
                     created_at,
                     updated_at,
@@ -2946,6 +3230,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     uploaded_blob: entry.uploaded_blob.clone(),
                     search_chunks: plan.search_chunks,
                     histories: Vec::new(),
+                    snapshots: Vec::new(),
                     seen_notification_keys: HashSet::new(),
                 },
             );

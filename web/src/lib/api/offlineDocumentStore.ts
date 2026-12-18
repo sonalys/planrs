@@ -99,6 +99,7 @@ export interface PendingUpdate {
   id: string
   update: Uint8Array
   createdAt: number
+  epoch?: number
   requires?: string[]
 }
 
@@ -107,12 +108,14 @@ export interface PropertyPatch {
   properties: Record<string, unknown>
   queuedAt: number
   seq?: number
+  epoch?: number
 }
 
 interface DocumentRecord {
   id: string
   state: Uint8Array
   updatedAt: number
+  epoch?: number
   rolledBackFrom?: string
 }
 
@@ -136,8 +139,20 @@ function readPendingRaw(id: string): Promise<PendingUpdate[]> {
 
 async function readStateRaw(id: string): Promise<Uint8Array | null> {
   const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
+  if (record && typeof record.epoch === 'number') {
+    documentEpochs.set(id, record.epoch)
+  }
   if (record?.rolledBackFrom !== undefined) return null
   return record?.state ?? null
+}
+
+async function readStoredEpoch(id: string): Promise<number> {
+  const cached = documentEpochs.get(id)
+  if (cached !== undefined) return cached
+  const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
+  const epoch = typeof record?.epoch === 'number' ? record.epoch : 0
+  documentEpochs.set(id, epoch)
+  return epoch
 }
 
 function writeStateRaw(
@@ -145,7 +160,10 @@ function writeStateRaw(
   state: Uint8Array,
   members: readonly string[] | null,
   commenters: readonly string[] | null,
+  epoch?: number,
 ): Promise<void> {
+  const resolvedEpoch = epoch ?? documentEpochs.get(id) ?? 0
+  documentEpochs.set(id, resolvedEpoch)
   return openDatabase().then(
     (db) =>
       new Promise<void>((resolve, reject) => {
@@ -153,7 +171,12 @@ function writeStateRaw(
           [DOCUMENTS, MENTIONS, COMMENTERS],
           'readwrite',
         )
-        const record: DocumentRecord = { id, state, updatedAt: Date.now() }
+        const record: DocumentRecord = {
+          id,
+          state,
+          updatedAt: Date.now(),
+          epoch: resolvedEpoch,
+        }
         transaction.objectStore(DOCUMENTS).put(record)
         replaceMentions(transaction.objectStore(MENTIONS), id, members)
         replaceCommenters(transaction.objectStore(COMMENTERS), id, commenters)
@@ -171,6 +194,7 @@ const MAX_STATE_CACHE_DOCS = 24
 const MAX_STATE_CACHE_BYTES = 16 * 1024 * 1024
 const MAX_LIVE_CRDT_DOCS = 12
 const stateCache = new Map<string, Uint8Array>()
+const documentEpochs = new Map<string, number>()
 let stateCacheBytes = 0
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const flushingStateCounts = new Map<string, number>()
@@ -373,7 +397,8 @@ async function writeUnlessMarked(
     current.onsuccess = () => {
       const record = current.result as DocumentRecord | undefined
       if (record?.rolledBackFrom !== undefined) return
-      const next: DocumentRecord = { id, state, updatedAt: Date.now() }
+      const epoch = documentEpochs.get(id) ?? record?.epoch ?? 0
+      const next: DocumentRecord = { id, state, updatedAt: Date.now(), epoch }
       documents.put(next)
       if (tagged) projectMentions(transaction.objectStore(MENTIONS), id, tagged)
       if (commented) {
@@ -711,10 +736,19 @@ export function readCachedState(id: string): Promise<Uint8Array | null> {
   return withLock(id, () => loadState(id))
 }
 
+export function readDocumentEpoch(id: string): Promise<number> {
+  return withLock(id, () => readStoredEpoch(id))
+}
+
+export function peekDocumentEpoch(id: string): number {
+  return documentEpochs.get(id) ?? 0
+}
+
 export interface CachedInitial {
   state: Uint8Array
   pending: PendingUpdate[]
   reset: boolean
+  discardedKeys: string[]
 }
 
 async function rollbackMarker(id: string): Promise<string | null> {
@@ -735,13 +769,51 @@ export function readRollbackMarker(id: string): Promise<string | null> {
   return withLock(id, () => rollbackMarker(id))
 }
 
+function discardStalePropertyPatches(id: string, serverEpoch: number): void {
+  const existing = readPropertyPatches()
+  if (existing.length === 0) return
+  const kept = existing.filter(
+    (entry) => entry.id !== id || (entry.epoch ?? 0) >= serverEpoch,
+  )
+  if (kept.length === existing.length) return
+  cacheJson(PROPERTY_PATCHES_KEY, kept)
+  notifyUnsentChange()
+}
+
 async function installServerState(
   id: string,
   serverState: Uint8Array,
   marked: boolean,
-): Promise<{ state: Uint8Array; kept: PendingUpdate[] }> {
-  const kept = await readPendingRaw(id)
-  if (marked) {
+  serverEpoch?: number,
+): Promise<{
+  state: Uint8Array
+  kept: PendingUpdate[]
+  discardedKeys: string[]
+  reset: boolean
+}> {
+  const storedEpoch = await readStoredEpoch(id)
+  const resolvedEpoch = serverEpoch ?? storedEpoch
+  const epochChanged = serverEpoch !== undefined && serverEpoch !== storedEpoch
+  const allPending = await readPendingRaw(id)
+  const kept: PendingUpdate[] = []
+  const discardedKeys: string[] = []
+  for (const entry of allPending) {
+    if ((entry.epoch ?? 0) < resolvedEpoch) {
+      discardedKeys.push(entry.key)
+    } else {
+      kept.push(entry)
+    }
+  }
+  if (discardedKeys.length > 0) {
+    await deleteRecords(PENDING, discardedKeys)
+    notifyUnsentChange()
+  }
+  if (serverEpoch !== undefined && serverEpoch > 0) {
+    discardStalePropertyPatches(id, serverEpoch)
+  }
+  const mustReplace = marked || epochChanged || discardedKeys.length > 0
+  documentEpochs.set(id, resolvedEpoch)
+  if (mustReplace) {
     dropStateMemory(id)
   }
   const { state, members, commenters, title, searchChunks } =
@@ -752,24 +824,50 @@ async function installServerState(
       true,
       searchIndexListeners.size > 0,
     )
-  if (marked) {
-    await writeStateRaw(id, state, members, commenters)
+  if (mustReplace) {
+    await writeStateRaw(id, state, members, commenters, resolvedEpoch)
     setStateCacheEntry(id, state)
   } else {
     publishState(id, state, members, commenters)
   }
   notifySearchChunks(id, title, searchChunks)
-  return { state, kept }
+  return { state, kept, discardedKeys, reset: mustReplace }
 }
 
 export function cacheDocumentInitial(
   id: string,
   serverState: Uint8Array,
+  serverEpoch?: number,
 ): Promise<CachedInitial> {
   return withLock(id, async () => {
     const marked = (await rollbackMarker(id)) !== null
-    const { state, kept } = await installServerState(id, serverState, marked)
-    return { state, pending: kept, reset: marked }
+    const { state, kept, discardedKeys, reset } = await installServerState(
+      id,
+      serverState,
+      marked,
+      serverEpoch,
+    )
+    return { state, pending: kept, reset, discardedKeys }
+  })
+}
+
+export function applyEpochReset(
+  id: string,
+  serverState: Uint8Array,
+  serverEpoch: number,
+): Promise<{
+  state: Uint8Array
+  pending: PendingUpdate[]
+  discardedKeys: string[]
+}> {
+  return withLock(id, async () => {
+    const { state, kept, discardedKeys } = await installServerState(
+      id,
+      serverState,
+      true,
+      serverEpoch,
+    )
+    return { state, pending: kept, discardedKeys }
   })
 }
 
@@ -791,8 +889,9 @@ export function discardForRollback(
       const keys: string[] = []
       const current = documents.get(id)
       current.onsuccess = () => {
-        const earlier = (current.result as DocumentRecord | undefined)
-          ?.rolledBackFrom
+        const currentRecord = current.result as DocumentRecord | undefined
+        const earlier = currentRecord?.rolledBackFrom
+        const epoch = documentEpochs.get(id) ?? currentRecord?.epoch ?? 0
         const marker =
           earlier !== undefined && earlier.localeCompare(floor) < 0
             ? earlier
@@ -808,6 +907,7 @@ export function discardForRollback(
             id,
             state: new Uint8Array(),
             updatedAt: Date.now(),
+            epoch,
             rolledBackFrom: marker,
           }
           documents.put(record)
@@ -865,7 +965,12 @@ export function rollbackToConfirmed(
           } finally {
             document.free()
           }
-          const record: DocumentRecord = { id, state, updatedAt: Date.now() }
+          const record: DocumentRecord = {
+            id,
+            state,
+            updatedAt: Date.now(),
+            epoch: documentEpochs.get(id) ?? 0,
+          }
           transaction.objectStore(DOCUMENTS).put(record)
           replaceMentions(
             transaction.objectStore(MENTIONS),
@@ -932,9 +1037,11 @@ export function cacheLocalUpdate(
   key: string,
   update: Uint8Array,
   requires?: readonly string[],
+  epoch?: number,
 ): Promise<boolean> {
   if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
   const write = withLock(id, async () => {
+    const resolvedEpoch = epoch ?? (await readStoredEpoch(id))
     const marked = (await rollbackMarker(id)) !== null
     if (!marked) {
       const { members, commenters } = await applyIncrementalUpdateToLiveCrdt(
@@ -948,6 +1055,7 @@ export function cacheLocalUpdate(
       id,
       update,
       createdAt: Date.now(),
+      epoch: resolvedEpoch,
       ...(requires && requires.length > 0 ? { requires: [...requires] } : {}),
     }
     await putRecord(PENDING, pending)
@@ -1274,6 +1382,7 @@ async function removeCachedDocument(
 ): Promise<boolean> {
   const clearMemory = () => {
     dropStateMemory(id)
+    documentEpochs.delete(id)
   }
   if (typeof indexedDB === 'undefined') {
     clearMemory()
@@ -1471,6 +1580,7 @@ export function queuePropertyPatch(
     properties,
     queuedAt: Date.now(),
     seq: propertyPatchSeqCounter,
+    epoch: peekDocumentEpoch(id),
   })
   cacheJson(PROPERTY_PATCHES_KEY, patches)
   notifyUnsentChange()
@@ -1923,6 +2033,7 @@ function clearDocumentStoreMemory(): void {
   for (const timer of stateWriteTimers.values()) clearTimeout(timer)
   stateWriteTimers.clear()
   stateCache.clear()
+  documentEpochs.clear()
   stateCacheBytes = 0
   clearAllLiveCrdts()
   resetUnsyncedDocuments()

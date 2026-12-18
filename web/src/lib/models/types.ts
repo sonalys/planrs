@@ -221,6 +221,18 @@ export interface DocumentActivity {
   deleted_at: string | null
 }
 
+export interface DocumentSnapshotSummary {
+  id: string
+  counter: number
+  actor: ActivityPerson | null
+  created_at: string
+  size_bytes: number
+}
+
+export interface DocumentSnapshot extends DocumentSnapshotSummary {
+  snapshot_base64: string
+}
+
 export interface UserActivityEntry {
   document: DocumentSummary
   last_activity_at: string

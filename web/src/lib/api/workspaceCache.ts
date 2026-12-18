@@ -30,6 +30,8 @@ import type {
   DocumentQueryPage,
   DocumentSearchHit,
   DocumentSearchOptions,
+  DocumentSnapshot,
+  DocumentSnapshotSummary,
   DocumentSummary,
   FolderPropertySchemaRecord,
   GroupSummary,
@@ -193,6 +195,20 @@ export interface WorkspaceSocket {
     before: string | null,
     limit: number,
   ): Promise<Page<HistoryEvent>>
+  documentSnapshots(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSnapshotSummary>>
+  documentSnapshot(
+    id: DocumentId,
+    snapshotId: string,
+  ): Promise<DocumentSnapshot | null>
+  createDocumentSnapshot(id: DocumentId): Promise<DocumentSnapshotSummary>
+  restoreDocumentSnapshot(
+    id: DocumentId,
+    snapshotId: string,
+  ): Promise<DocumentSnapshotSummary>
   relations(): Promise<AccessRelation[]>
   objectRelations(
     objectType: 'document' | 'folder',
@@ -1024,6 +1040,42 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     _limit: number,
   ): Promise<Page<HistoryEvent>> {
     throw new OfflineUnavailableError('Document history is not cached offline.')
+  }
+
+  async documentSnapshots(
+    _id: DocumentId,
+    _before: string | null,
+    _limit: number,
+  ): Promise<Page<DocumentSnapshotSummary>> {
+    throw new OfflineUnavailableError(
+      'Document snapshots require a network connection.',
+    )
+  }
+
+  async documentSnapshot(
+    _id: DocumentId,
+    _snapshotId: string,
+  ): Promise<DocumentSnapshot | null> {
+    throw new OfflineUnavailableError(
+      'Document snapshots require a network connection.',
+    )
+  }
+
+  async createDocumentSnapshot(
+    _id: DocumentId,
+  ): Promise<DocumentSnapshotSummary> {
+    throw new OfflineUnavailableError(
+      'Taking a snapshot requires a network connection.',
+    )
+  }
+
+  async restoreDocumentSnapshot(
+    _id: DocumentId,
+    _snapshotId: string,
+  ): Promise<DocumentSnapshotSummary> {
+    throw new OfflineUnavailableError(
+      'Restoring a snapshot requires a network connection.',
+    )
   }
 
   async relations(): Promise<AccessRelation[]> {

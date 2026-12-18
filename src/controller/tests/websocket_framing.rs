@@ -225,6 +225,7 @@ fn subscribe(document_id: DocumentId, mode: WsSubscriptionMode) -> WsClientMessa
         document_id,
         mode,
         state_vector: bytes::Bytes::new(),
+        epoch: 0,
     }
 }
 #[tokio::test]

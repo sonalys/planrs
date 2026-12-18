@@ -18,9 +18,10 @@ use crate::{
         crdt_properties, decode_update,
     },
     ports::repository::{
-        ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
-        LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepoTriggerInvocation, RepositoryError,
-        RepositoryResult, ScheduledAutomation, UpdateOutcome, UserId,
+        ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentSnapshotSummary,
+        DocumentUpdate, LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepoTriggerInvocation,
+        RepositoryError, RepositoryResult, RestoredDocumentSnapshot, ScheduledAutomation,
+        UpdateOutcome, UserId,
     },
     services::{
         planning::{
@@ -39,6 +40,7 @@ pub(crate) struct StoredDocument {
     pub(crate) document: CrdtDocument,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) snapshot_event_id: i64,
+    pub(crate) snapshot_epoch: i64,
     pub(crate) tail: Vec<i64>,
     pub(crate) snapshot_current: bool,
     pub(crate) newest_update_at: Option<DateTime<Utc>>,
@@ -61,6 +63,7 @@ pub(crate) struct Append<'a> {
     pub(crate) claims: &'a [(u64, Option<UserId>)],
     pub(crate) moved_index_folders: &'a [MovedIndexFolder],
     pub(crate) expected_permission_generation: Option<i64>,
+    pub(crate) expected_snapshot_epoch: Option<i64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Appended {
@@ -72,6 +75,28 @@ pub(crate) enum Appended {
     Trashed,
     Stale,
     PermissionChanged,
+    EpochMismatch,
+}
+pub(crate) struct RestoreSnapshotWrite<'a> {
+    pub(crate) id: DocumentId,
+    pub(crate) actor_id: UserId,
+    pub(crate) state: &'a [u8],
+    pub(crate) properties: Option<&'a Map<String, Value>>,
+    pub(crate) mentions: &'a [UserId],
+    pub(crate) commenters: &'a [UserId],
+    pub(crate) automations: &'a [ScheduledAutomation],
+    pub(crate) triggers: &'a DocumentTriggerProjection,
+    pub(crate) search_chunks: &'a BTreeMap<String, String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestoredSnapshotWrite {
+    Stored {
+        event_id: i64,
+        snapshot_epoch: i64,
+        created_at: DateTime<Utc>,
+    },
+    Missing,
+    Trashed,
 }
 pub(crate) struct WriteBack<'a> {
     pub(crate) id: DocumentId,
@@ -104,6 +129,13 @@ pub(crate) trait DocumentStore: Send + Sync + 'static {
     }
     async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended>;
     async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack>;
+    async fn restore_snapshot(
+        &self,
+        restore: RestoreSnapshotWrite<'_>,
+    ) -> RepositoryResult<RestoredSnapshotWrite> {
+        let _ = restore;
+        Ok(RestoredSnapshotWrite::Missing)
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flushed {
@@ -126,6 +158,7 @@ struct Entry {
     document: CrdtDocument,
     created_at: DateTime<Utc>,
     snapshot_event_id: i64,
+    snapshot_epoch: i64,
     tail: Vec<i64>,
     last_event_id: i64,
     dirty: bool,
@@ -152,6 +185,7 @@ impl From<StoredDocument> for Entry {
             document: stored.document,
             created_at: stored.created_at,
             snapshot_event_id: stored.snapshot_event_id,
+            snapshot_epoch: stored.snapshot_epoch,
             last_event_id: stored
                 .tail
                 .last()
@@ -465,7 +499,11 @@ fn apply_client_update_on_entry(
     update: &[u8],
     actor_id: UserId,
     limit: usize,
+    expected_snapshot_epoch: Option<i64>,
 ) -> (Option<Entry>, RepositoryResult<Option<AppliedClientUpdate>>) {
+    if expected_snapshot_epoch.is_some_and(|epoch| epoch != entry.snapshot_epoch) {
+        return (Some(entry), Err(RepositoryError::SnapshotEpochMismatch));
+    }
     let decoded = match decode_update(update).map_err(RepositoryError::from_update_error) {
         Ok(decoded) => decoded,
         Err(error) => return (Some(entry), Err(error)),
@@ -774,9 +812,13 @@ fn ensure_sections(entry: &mut Entry) -> Option<Arc<HashMap<String, Value>>> {
     }
 }
 
-fn loaded_for(entry: &mut Entry, known: Option<&yrs::StateVector>) -> LoadedDocument {
-    match known.and_then(|known| entry.document.encode_rest(known)) {
-        Some(rest) => LoadedDocument::since(rest, entry.last_event_id),
+fn loaded_for(entry: &mut Entry, known: Option<&(yrs::StateVector, i64)>) -> LoadedDocument {
+    match known.and_then(|(sv, epoch)| {
+        (*epoch == entry.snapshot_epoch)
+            .then(|| entry.document.encode_rest(sv))
+            .flatten()
+    }) {
+        Some(rest) => LoadedDocument::since(rest, entry.last_event_id, entry.snapshot_epoch),
         None => loaded_copy(entry),
     }
 }
@@ -791,6 +833,7 @@ fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
     LoadedDocument::new_with_sections(
         state,
         entry.last_event_id,
+        entry.snapshot_epoch,
         entry.document.declared_page(),
         sections,
     )
@@ -893,7 +936,7 @@ impl<S: DocumentStore> DocumentCache<S> {
     pub(crate) async fn load_many_since(
         &self,
         ids: &[DocumentId],
-        known: &HashMap<DocumentId, yrs::StateVector>,
+        known: &HashMap<DocumentId, (yrs::StateVector, i64)>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
@@ -909,7 +952,7 @@ impl<S: DocumentStore> DocumentCache<S> {
     async fn load_slots(
         &self,
         slots: &[(DocumentId, Arc<Slot>)],
-        known: &HashMap<DocumentId, yrs::StateVector>,
+        known: &HashMap<DocumentId, (yrs::StateVector, i64)>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut loaded = HashMap::with_capacity(slots.len());
         let mut missing = Vec::new();
@@ -990,7 +1033,8 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        self.append_update_fenced(id, actor_id, update, None).await
+        self.append_update_fenced(id, actor_id, update, None, None)
+            .await
     }
     pub(crate) async fn append_update_fenced(
         &self,
@@ -998,12 +1042,14 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         update: &[u8],
         expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
         self.append_with_generation(
             id,
             actor_id,
             Change::Update(update),
             expected_permission_generation,
+            expected_snapshot_epoch,
         )
         .await
         .map(|outcome| outcome.map(|(outcome, _)| outcome))
@@ -1084,7 +1130,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         change: Change<'_>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
-        self.append_with_generation(id, actor_id, change, None)
+        self.append_with_generation(id, actor_id, change, None, None)
             .await
     }
     async fn append_with_generation(
@@ -1093,6 +1139,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         change: Change<'_>,
         expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
         let slot = self.touch(id);
         let result = async {
@@ -1106,6 +1153,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                         actor_id,
                         change,
                         expected_permission_generation,
+                        expected_snapshot_epoch,
                     )
                     .await?
                 {
@@ -1114,6 +1162,10 @@ impl<S: DocumentStore> DocumentCache<S> {
                     Err(Appended::Trashed) => return Err(RepositoryError::DocumentTrashed),
                     Err(Appended::PermissionChanged) => {
                         return Err(RepositoryError::PermissionGenerationChanged);
+                    }
+                    Err(Appended::EpochMismatch) => {
+                        *guard = None;
+                        return Err(RepositoryError::SnapshotEpochMismatch);
                     }
                     Err(Appended::Stale) if !reloaded => reloaded = true,
                     Err(Appended::Stale | Appended::Stored { .. }) => {
@@ -1137,6 +1189,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         change: Change<'_>,
         expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Result<Option<AppendOutcome>, Appended>> {
         let Some(_entry) = self.fill(guard, id).await? else {
             return Ok(Ok(None));
@@ -1150,7 +1203,16 @@ impl<S: DocumentStore> DocumentCache<S> {
             let bytes = update.to_vec();
             let limit = self.inner.max_state_bytes;
             let (restored, outcome) = ValidationPool::global()
-                .run(move || apply_client_update_on_entry(id, entry, &bytes, actor_id, limit))
+                .run(move || {
+                    apply_client_update_on_entry(
+                        id,
+                        entry,
+                        &bytes,
+                        actor_id,
+                        limit,
+                        expected_snapshot_epoch,
+                    )
+                })
                 .await
                 .map_err(RepositoryError::from)?;
             match outcome {
@@ -1239,6 +1301,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 claims: &claims,
                 moved_index_folders: &applied.moved_index_folders,
                 expected_permission_generation,
+                expected_snapshot_epoch,
             })
             .await?;
         let Appended::Stored {
@@ -1265,6 +1328,142 @@ impl<S: DocumentStore> DocumentCache<S> {
             }),
             run,
         ))))
+    }
+    pub(crate) async fn restore_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        snapshot: DocumentSnapshotSummary,
+        snapshot_bytes: Vec<u8>,
+    ) -> RepositoryResult<Option<RestoredDocumentSnapshot>> {
+        let slot = self.touch(id);
+        let result = async {
+            let mut guard = slot.entry.lock().await;
+            let Some(entry) = self.fill(&mut guard, id).await? else {
+                return Ok(None);
+            };
+            let declared_page = entry.document.declared_page().map(str::to_owned);
+            let prev_sections = entry.document.snapshot_sections().unwrap_or_default();
+            let limit = self.inner.max_state_bytes;
+            let built = tokio::task::spawn_blocking(move || {
+                let mut document = CrdtDocument::restore(&snapshot_bytes, &[]).map_err(
+                    RepositoryError::corrupt("Stored document snapshot is invalid"),
+                )?;
+                if let Some(page) = declared_page.as_deref() {
+                    document
+                        .declare_page(page)
+                        .map_err(RepositoryError::corrupt(
+                            "Stored document snapshot is invalid",
+                        ))?;
+                }
+                let state = document.encode_state();
+                if state.len() > limit {
+                    return Err(RepositoryError::DocumentTooLarge);
+                }
+                let properties = document
+                    .get_properties()
+                    .ok()
+                    .and_then(|props| crdt_properties(&Value::Object(props)));
+                let mentions = tagged_members(&document);
+                let commenters = commented_members(&document);
+                let automations = scheduled_automations(&document);
+                let triggers = projected_triggers(&document, document.declared_page());
+                let search_chunks = document.extract_search_chunks();
+                let next_sections = document.snapshot_sections().unwrap_or_default();
+                let mut section_keys: HashSet<String> = prev_sections.keys().cloned().collect();
+                section_keys.extend(next_sections.keys().cloned());
+                let section_changes = section_keys
+                    .into_iter()
+                    .map(|section| DocumentSectionChange {
+                        value: next_sections.get(&section).cloned(),
+                        section,
+                    })
+                    .collect::<Vec<_>>();
+                Ok::<_, RepositoryError>((
+                    document,
+                    state,
+                    properties,
+                    mentions,
+                    commenters,
+                    automations,
+                    triggers,
+                    search_chunks,
+                    next_sections,
+                    section_changes,
+                ))
+            })
+            .await
+            .map_err(RepositoryError::storage(
+                "Document snapshot restore task failed",
+            ))??;
+            let (
+                document,
+                state,
+                properties,
+                mentions,
+                commenters,
+                automations,
+                triggers,
+                search_chunks,
+                next_sections,
+                section_changes,
+            ) = built;
+            let stored = self
+                .inner
+                .store
+                .restore_snapshot(RestoreSnapshotWrite {
+                    id,
+                    actor_id,
+                    state: &state,
+                    properties: properties.as_ref(),
+                    mentions: &mentions,
+                    commenters: &commenters,
+                    automations: &automations,
+                    triggers: &triggers,
+                    search_chunks: &search_chunks,
+                })
+                .await?;
+            match stored {
+                RestoredSnapshotWrite::Stored {
+                    event_id,
+                    snapshot_epoch,
+                    created_at,
+                } => {
+                    if let Some(entry) = guard.as_mut() {
+                        let encoded: Arc<[u8]> = state.clone().into();
+                        entry.document = document;
+                        entry.snapshot_event_id = event_id;
+                        entry.last_event_id = event_id;
+                        entry.snapshot_epoch = snapshot_epoch;
+                        entry.tail.clear();
+                        entry.dirty = false;
+                        entry.newest_update_at = None;
+                        entry.state_bytes = Some(encoded.len());
+                        entry.encoded = Some(encoded);
+                        entry.cached_sections = SectionsCache::Ready(Arc::new(next_sections));
+                        entry.notification_snapshot = None;
+                        entry.seen_notification_keys.clear();
+                    }
+                    Ok(Some(RestoredDocumentSnapshot {
+                        snapshot,
+                        event_id,
+                        snapshot_epoch,
+                        actor_id,
+                        created_at,
+                        state,
+                        section_changes,
+                    }))
+                }
+                RestoredSnapshotWrite::Trashed => Err(RepositoryError::DocumentTrashed),
+                RestoredSnapshotWrite::Missing => {
+                    *guard = None;
+                    Ok(None)
+                }
+            }
+        }
+        .await;
+        self.finish(id, slot);
+        result
     }
     async fn write_back(
         &self,
@@ -1523,6 +1722,7 @@ mod section_cache_tests {
                 document,
                 created_at: self.created_at,
                 snapshot_event_id: event_id,
+                snapshot_epoch: 0,
                 tail: Vec::new(),
                 snapshot_current: true,
                 newest_update_at: None,

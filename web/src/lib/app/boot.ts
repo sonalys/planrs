@@ -235,6 +235,14 @@ import {
 import { resetRepositoriesState } from '@/lib/app/repositories/repositories.svelte'
 import { resetThemesAdminState } from '@/lib/app/themes/themes.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+import {
+  clearViewingSnapshot,
+  closeSnapshotsDialog,
+  exitSnapshotView,
+  openSnapshotView,
+  pageSnapshotsState,
+  resetSnapshotsState,
+} from '@/lib/app/page/pageSnapshots.svelte'
 
 export function registerAppLifecycle(): () => void {
   return registerCoreLifecycle({
@@ -274,6 +282,7 @@ export function registerAppLifecycle(): () => void {
       resetThemeStateForSignOut()
       resetThemesAdminState()
       resetRepositoriesState()
+      resetSnapshotsState()
     },
     isSettingsOpen: () => settingsState.settingsOpen,
     getSettingsTab: () => settingsState.settingsTab,
@@ -303,7 +312,10 @@ export function registerAppLifecycle(): () => void {
     isPageInitialLoaded: () => pageDocumentState.initialLoaded,
     hasPageBlocks: () => Array.isArray(pageDocumentState.snapshot.blocks),
     connectDocument: (id) => connectDocument(id),
-    closeSelectedPage: () => closeSelectedPage(),
+    closeSelectedPage: () => {
+      resetSnapshotsState()
+      closeSelectedPage()
+    },
     flushCollabUpdates: () => flushCollabUpdates(),
     refreshCollaborationIdentity: () => refreshCollaborationIdentity(),
     syncReferenceTargets: () => {
@@ -331,6 +343,8 @@ export function registerAppLifecycle(): () => void {
       tableCellsState.tableCellClipboardSnapshot = null
     },
     onBeforeSelectPage: () => {
+      clearViewingSnapshot()
+      closeSnapshotsDialog()
       closeBlobPicker()
       stopScrollTracking()
       canvasState.selectRequest = null
@@ -356,6 +370,13 @@ export function registerAppLifecycle(): () => void {
     showAutomations: (route) => showAutomations(route),
     closeAutomations: () => closeAutomations(),
     showAutomationList: () => showAutomationList(),
+
+    getViewingSnapshotId: () => pageSnapshotsState.viewing?.snapshot.id ?? null,
+    getViewingSnapshotCounter: () =>
+      pageSnapshotsState.viewing?.snapshot.counter ?? null,
+    openSnapshotById: (pageId, snapshotId, pushHistory) =>
+      openSnapshotView(pageId, snapshotId, pushHistory),
+    exitSnapshotView: (pushHistory) => exitSnapshotView(pushHistory),
   })
 }
 

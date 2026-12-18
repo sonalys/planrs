@@ -65,6 +65,7 @@ type ServerSlice =
   | { type: 'awareness_request'; document_id: string; slice: Uint8Array }
   | { type: 'access_changed'; slice: Uint8Array }
   | { type: 'notifications_changed'; slice: Uint8Array }
+  | { type: 'document_reset'; document_id: string; slice: Uint8Array }
   | { type: 'error'; document_id?: string; message: string; slice: Uint8Array }
 
 const SOCKET_CONNECTING = 0
@@ -153,6 +154,7 @@ function decodeClientSlices(frame: Uint8Array): ClientSlice[] {
       case 1: {
         const document_id = r.id()
         r.bytes()
+        r.i64()
         slices.push({
           type: 'update',
           document_id,
@@ -174,6 +176,7 @@ function decodeClientSlices(frame: Uint8Array): ClientSlice[] {
         const document_id = r.id()
         const mode = readSubscriptionMode(r)
         r.bytes()
+        r.i64()
         slices.push({
           type: 'subscribe',
           document_id,
@@ -268,6 +271,7 @@ function decodeServerSlices(frame: Uint8Array): ServerSlice[] {
         r.i64()
         if (r.present()) r.list(() => r.str())
         r.bool()
+        r.i64()
         slices.push({
           type: 'subscribed',
           document_id,
@@ -380,6 +384,19 @@ function decodeServerSlices(frame: Uint8Array): ServerSlice[] {
         })
         break
       }
+      case 13: {
+        const document_id = r.id()
+        r.i64()
+        if (r.present()) r.id()
+        if (r.present()) r.str()
+        r.i64()
+        slices.push({
+          type: 'document_reset',
+          document_id,
+          slice: frame.subarray(start, r.offset),
+        })
+        break
+      }
       default:
         throw new Error(`Unknown ServerMessage ${tag}`)
     }
@@ -401,7 +418,10 @@ export class SharedWsMultiplexer {
   private readonly groupPorts = new Map<string, Set<number>>()
   private readonly docPorts = new Map<string, Set<number>>()
   private readonly pendingSubscribes = new Map<string, number[]>()
-  private readonly pendingInitialUpdate = new Map<string, number[]>()
+  private readonly pendingInitialUpdate = new Map<
+    string,
+    Array<number | 'broadcast'>
+  >()
   private readonly pendingGetSections = new Map<string, number[]>()
   private ws: UnderlyingSocket | null = null
   private wsUrl: string | null = null
@@ -738,20 +758,32 @@ export class SharedWsMultiplexer {
         case 'update': {
           const waiting = this.pendingInitialUpdate.get(item.document_id)
           if (waiting && waiting.length > 0) {
-            const ownerId = waiting[0]
+            const targetId = waiting[0]
             if (endsChunkTransfer(item.payload)) {
               waiting.shift()
               if (waiting.length === 0) {
                 this.pendingInitialUpdate.delete(item.document_id)
               }
             }
-            const target = this.ports.get(ownerId)
-            if (target?.active) this.postFrame(target, copyBuffer(item.slice))
+            if (targetId === 'broadcast') {
+              this.sendToDocPorts(item.document_id, item.slice)
+            } else if (targetId !== undefined) {
+              const target = this.ports.get(targetId)
+              if (target?.active) this.postFrame(target, copyBuffer(item.slice))
+            }
           } else {
             this.sendToDocPorts(item.document_id, item.slice)
           }
           break
         }
+        case 'document_reset':
+          this.enqueue(
+            this.pendingInitialUpdate,
+            item.document_id,
+            'broadcast',
+          )
+          this.sendToDocPorts(item.document_id, item.slice)
+          break
         case 'document_event':
         case 'section_event':
         case 'awareness':
@@ -872,13 +904,13 @@ export class SharedWsMultiplexer {
     }
   }
 
-  private enqueue(map: Map<string, number[]>, key: string, portId: number): void {
+  private enqueue<T>(map: Map<string, T[]>, key: string, item: T): void {
     let list = map.get(key)
     if (!list) {
       list = []
       map.set(key, list)
     }
-    list.push(portId)
+    list.push(item)
   }
 
   private dequeue(map: Map<string, number[]>, key: string): number | undefined {
@@ -901,17 +933,19 @@ export class SharedWsMultiplexer {
   }
 
   private purgePortFromQueues(portId: number): void {
-    for (const map of [
-      this.pendingSubscribes,
-      this.pendingInitialUpdate,
-      this.pendingGetSections,
-    ]) {
+    for (const map of [this.pendingSubscribes, this.pendingGetSections]) {
       for (const [key, list] of map) {
         for (let index = 0; index < list.length; index += 1) {
           if (list[index] === portId) list[index] = 0
         }
         map.set(key, list)
       }
+    }
+    for (const [key, list] of this.pendingInitialUpdate) {
+      for (let index = 0; index < list.length; index += 1) {
+        if (list[index] === portId) list[index] = 0
+      }
+      this.pendingInitialUpdate.set(key, list)
     }
   }
 

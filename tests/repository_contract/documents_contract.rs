@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
     ContractBackend, member,
     planrs::{
         crdt::CrdtDocument,
         ports::repository::{
-            BlobKindFilter, DocumentId, RepoDocumentQuery, RepoDocumentSearchQuery,
-            RepositoryError, SubjectId, UpdateOutcome, UploadedBlobsQuery,
+            BlobKindFilter, DocumentId, KnownDocumentState, RepoDocumentQuery,
+            RepoDocumentSearchQuery, RepositoryError, SubjectId, UpdateOutcome, UploadedBlobsQuery,
         },
     },
 };
@@ -16,6 +16,7 @@ use planrs_api::{
     parse_document_search_query,
 };
 use serde_json::{Value, json};
+use yrs::updates::encoder::Encode;
 
 fn page_text_update(state: &[u8], block_id: &str, text: &str) -> Vec<u8> {
     let mut doc = if state.is_empty() {
@@ -74,7 +75,7 @@ pub(crate) async fn crud_clone_and_fenced_append_contract(backend: &dyn Contract
     let gen_before = access.permission_generation().await.unwrap();
     let update1 = page_text_update(loaded.state(), "blk-1", "unique zebra content");
     let stored = docs
-        .append_update_fenced(id, actor.id, &update1, Some(gen_before))
+        .append_update_fenced(id, actor.id, &update1, Some(gen_before), Some(0))
         .await
         .unwrap()
         .expect("fenced append stored");
@@ -95,13 +96,13 @@ pub(crate) async fn crud_clone_and_fenced_append_contract(backend: &dyn Contract
     let reloaded = docs.load_document(id).await.unwrap().unwrap();
     let update2 = page_text_update(reloaded.state(), "blk-2", "second paragraph");
     assert!(matches!(
-        docs.append_update_fenced(id, actor.id, &update2, Some(gen_before))
+        docs.append_update_fenced(id, actor.id, &update2, Some(gen_before), Some(0))
             .await,
         Err(RepositoryError::PermissionGenerationChanged)
     ));
 
     let retried = docs
-        .append_update_fenced(id, actor.id, &update2, Some(gen_after))
+        .append_update_fenced(id, actor.id, &update2, Some(gen_after), Some(0))
         .await
         .unwrap()
         .expect("fenced retry succeeds");
@@ -663,4 +664,323 @@ pub(crate) async fn folder_property_schemas_and_blobs_contract(backend: &dyn Con
         .await
         .unwrap();
     assert_eq!(referencing, vec![pending_blob.id]);
+}
+
+pub(crate) async fn document_snapshots_contract(backend: &dyn ContractBackend) {
+    let docs = backend.documents();
+    let users = backend.users();
+    users.ensure_group("member").await.unwrap();
+    let alice = member("snap_alice");
+    let bob = member("snap_bob");
+    users.create_user(&alice).await.unwrap();
+    users.create_user(&bob).await.unwrap();
+
+    let page = docs
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": "workspace",
+            "title": "Draft",
+        }))
+        .await
+        .unwrap();
+
+    let blob_id = DocumentId::new();
+    let blob_hash = "b".repeat(64);
+    docs.create_document_with_id(
+        blob_id,
+        &json!({
+            "content_type": "blob",
+            "state": "stored",
+            "path": blob_hash,
+            "sha256": blob_hash,
+            "media_type": "image/png",
+            "name": "snapshot-asset.png",
+            "size": 128,
+            "referrers": [page.id],
+        }),
+    )
+    .await
+    .unwrap();
+
+    let pending_blob_id = DocumentId::new();
+    docs.create_document_with_id(
+        pending_blob_id,
+        &json!({
+            "content_type": "blob",
+            "state": "pending",
+            "referrers": [page.id],
+        }),
+    )
+    .await
+    .unwrap();
+
+    let mut crdt =
+        CrdtDocument::rebuild(docs.load_document(page.id).await.unwrap().unwrap().state());
+    crdt.declare_page(&page.id.to_string()).unwrap();
+    let sv0 = crdt.state_vector();
+    crdt.set_property("title", &json!("State 1")).unwrap();
+    crdt.insert_page_block(
+        0,
+        &json!({ "id": "b1", "type": "image", "blob": blob_id.to_string() }),
+    )
+    .unwrap();
+    crdt.insert_page_block(
+        1,
+        &json!({ "id": "b2", "type": "file", "blob": pending_blob_id.to_string() }),
+    )
+    .unwrap();
+    let u1 = crdt.encode_state_since(&sv0);
+    docs.append_update_fenced(page.id, alice.id, &u1, None, Some(0))
+        .await
+        .unwrap();
+
+    let snap1 = docs
+        .create_document_snapshot(page.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap1.counter, 1);
+    assert_eq!(snap1.actor_id, Some(alice.id));
+    assert!(snap1.size_bytes > 0);
+
+    let mut bob_crdt =
+        CrdtDocument::rebuild(docs.load_document(page.id).await.unwrap().unwrap().state());
+    let sv1 = bob_crdt.state_vector();
+    bob_crdt.set_property("title", &json!("State 2")).unwrap();
+    bob_crdt.remove_page_block(1).unwrap();
+    bob_crdt.remove_page_block(0).unwrap();
+    let u2 = bob_crdt.encode_state_since(&sv1);
+    docs.append_update_fenced(page.id, bob.id, &u2, None, Some(0))
+        .await
+        .unwrap();
+
+    let snap2 = docs
+        .create_document_snapshot(page.id, bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap2.counter, 2);
+    assert_eq!(snap2.actor_id, Some(bob.id));
+
+    let mut alice_crdt2 =
+        CrdtDocument::rebuild(docs.load_document(page.id).await.unwrap().unwrap().state());
+    let sv2 = alice_crdt2.state_vector();
+    alice_crdt2
+        .set_property("title", &json!("State 3"))
+        .unwrap();
+    let u3 = alice_crdt2.encode_state_since(&sv2);
+    docs.append_update_fenced(page.id, alice.id, &u3, None, Some(0))
+        .await
+        .unwrap();
+
+    let snap3 = docs
+        .create_document_snapshot(page.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap3.counter, 3);
+
+    let first_page = docs
+        .list_document_snapshots(page.id, None, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_page.iter().map(|s| s.counter).collect::<Vec<_>>(),
+        vec![3, 2]
+    );
+    let second_page = docs
+        .list_document_snapshots(page.id, Some(2), 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second_page.iter().map(|s| s.counter).collect::<Vec<_>>(),
+        vec![1]
+    );
+
+    let fetched1 = docs
+        .get_document_snapshot(page.id, snap1.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched1.counter, 1);
+    assert_eq!(
+        i64::try_from(fetched1.snapshot.len()).unwrap(),
+        snap1.size_bytes
+    );
+
+    let mut offline_crdt = CrdtDocument::rebuild(&fetched1.snapshot);
+    let offline_sv = offline_crdt.state_vector();
+    offline_crdt
+        .set_property("title", &json!("Stale Offline Title"))
+        .unwrap();
+    let stale_update = offline_crdt.encode_state_since(&offline_sv);
+
+    let restored = docs
+        .restore_document_snapshot(page.id, snap1.id, bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.snapshot.id, snap1.id);
+    assert_eq!(restored.snapshot_epoch, 1);
+
+    let after_restore = docs.load_document(page.id).await.unwrap().unwrap();
+    assert_eq!(after_restore.snapshot_epoch, 1);
+    let restored_doc = CrdtDocument::rebuild(after_restore.state());
+    assert_eq!(
+        restored_doc.snapshot().unwrap().properties.get("title"),
+        Some(&json!("State 1"))
+    );
+
+    let stale_err = docs
+        .append_update_fenced(page.id, alice.id, &stale_update, None, Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(stale_err, RepositoryError::SnapshotEpochMismatch));
+
+    let still_restored = docs.load_document(page.id).await.unwrap().unwrap();
+    let still_doc = CrdtDocument::rebuild(still_restored.state());
+    assert_eq!(
+        still_doc.snapshot().unwrap().properties.get("title"),
+        Some(&json!("State 1"))
+    );
+
+    let stale_since = docs
+        .load_documents_since(
+            &[page.id],
+            &HashMap::from([(
+                page.id,
+                KnownDocumentState {
+                    state_vector: offline_sv.encode_v1(),
+                    snapshot_epoch: 0,
+                },
+            )]),
+        )
+        .await
+        .unwrap();
+    let loaded_stale = stale_since.get(&page.id).unwrap().as_ref().unwrap();
+    assert!(!loaded_stale.is_since());
+    assert_eq!(loaded_stale.snapshot_epoch, 1);
+
+    let current_since = docs
+        .load_documents_since(
+            &[page.id],
+            &HashMap::from([(
+                page.id,
+                KnownDocumentState {
+                    state_vector: restored_doc.state_vector().encode_v1(),
+                    snapshot_epoch: 1,
+                },
+            )]),
+        )
+        .await
+        .unwrap();
+    let loaded_current = current_since.get(&page.id).unwrap().as_ref().unwrap();
+    assert!(loaded_current.is_since());
+    assert_eq!(loaded_current.snapshot_epoch, 1);
+
+    let all_after_restore = docs
+        .list_document_snapshots(page.id, None, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        all_after_restore
+            .iter()
+            .map(|s| s.counter)
+            .collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+
+    let fast_forwarded = docs
+        .restore_document_snapshot(page.id, snap3.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fast_forwarded.snapshot_epoch, 2);
+    let ff_loaded = docs.load_document(page.id).await.unwrap().unwrap();
+    let ff_doc = CrdtDocument::rebuild(ff_loaded.state());
+    assert_eq!(
+        ff_doc.snapshot().unwrap().properties.get("title"),
+        Some(&json!("State 3"))
+    );
+
+    let mut post_ff = CrdtDocument::rebuild(ff_loaded.state());
+    let post_sv = post_ff.state_vector();
+    post_ff.set_property("title", &json!("State 4")).unwrap();
+    let post_update = post_ff.encode_state_since(&post_sv);
+    assert!(matches!(
+        docs.append_update_fenced(page.id, alice.id, &post_update, None, Some(2))
+            .await
+            .unwrap(),
+        Some(UpdateOutcome::Stored(_))
+    ));
+
+    assert_eq!(
+        docs.list_snapshot_referrer_document_ids(blob_id)
+            .await
+            .unwrap(),
+        vec![page.id]
+    );
+
+    docs.update_document_properties(
+        blob_id,
+        &json!({
+            "content_type": "blob",
+            "state": "stored",
+            "path": blob_hash,
+            "sha256": blob_hash,
+            "media_type": "image/png",
+            "name": "snapshot-asset.png",
+            "size": 128,
+            "referrers": [],
+        }),
+    )
+    .await
+    .unwrap();
+    docs.update_document_properties(
+        pending_blob_id,
+        &json!({
+            "content_type": "blob",
+            "state": "pending",
+            "referrers": [],
+        }),
+    )
+    .await
+    .unwrap();
+
+    let future = chrono::Utc::now() + chrono::Duration::days(1);
+    let purged_unreferenced = docs.purge_unreferenced_blobs(future).await.unwrap();
+    assert_eq!(purged_unreferenced, 0);
+    assert!(docs.get_document_summary(blob_id).await.unwrap().is_some());
+
+    let purged_pending = docs.purge_pending_blobs(future).await.unwrap();
+    assert_eq!(purged_pending, 0);
+    assert!(
+        docs.get_document_summary(pending_blob_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    docs.delete_document(page.id, alice.id).await.unwrap();
+    docs.purge_trashed_before(future).await.unwrap();
+    assert!(
+        docs.list_snapshot_referrer_document_ids(blob_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let purged_pending_after = docs.purge_pending_blobs(future).await.unwrap();
+    assert_eq!(purged_pending_after, 1);
+    assert!(
+        docs.get_document_summary(pending_blob_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let purged_after_delete = docs.purge_unreferenced_blobs(future).await.unwrap();
+    assert_eq!(purged_after_delete, 1);
+    assert!(docs.get_document_summary(blob_id).await.unwrap().is_none());
 }

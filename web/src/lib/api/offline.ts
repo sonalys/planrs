@@ -32,6 +32,7 @@ export {
 } from './offlineDb'
 
 export {
+  applyEpochReset,
   cacheDocumentInitial,
   cacheDocumentUpdate,
   cacheLocalUpdate,
@@ -59,6 +60,7 @@ export {
   mergeAppearancePayloads,
   noteRollback,
   onOfflineSearchIndexChange,
+  peekDocumentEpoch,
   pendingDocumentIds,
   pendingDocumentUpdateCount,
   pendingWritesSettled,
@@ -78,6 +80,7 @@ export {
   readCachedNotificationReadIds,
   readCachedServerNotifications,
   readCachedState,
+  readDocumentEpoch,
   readDocumentMutations,
   readOfflineDependencyIds,
   readOfflineDocumentIds,

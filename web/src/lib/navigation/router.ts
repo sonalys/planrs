@@ -65,6 +65,7 @@ export interface AppRoute {
   collectionId?: string | null
   pageId: DocumentId | null
   focus: string | null
+  snapshotId?: string | null
   profileId?: UserId | null
   inviteCode?: string | null
   settingsTab?: SettingsTab | null
@@ -298,12 +299,24 @@ export function parseRoute(hash: string): AppRoute | null {
 
 const AUTOMATIONS = '/automations'
 const BLOCK_SEGMENT = '/b/'
+const SNAPSHOTS_SEGMENT = '/snapshots/'
 
 function parsePageAndFocus(value: string): {
   pageId: DocumentId | null
   focus: string | null
-  extra?: { automations: AutomationsRoute }
+  extra?: { automations?: AutomationsRoute; snapshotId?: string }
 } {
+  const snapshotMarker = value.indexOf(SNAPSHOTS_SEGMENT)
+  if (snapshotMarker >= 0) {
+    const pageId = tryDocumentId(safeDecode(value.slice(0, snapshotMarker)))
+    const tail = value.slice(snapshotMarker + SNAPSHOTS_SEGMENT.length)
+    if (!pageId || tail === '' || tail.includes('/')) {
+      return { pageId: null, focus: null }
+    }
+    const snapshotId = safeDecode(tail)
+    if (!/^\d+$/.test(snapshotId)) return { pageId: null, focus: null }
+    return { pageId, focus: null, extra: { snapshotId } }
+  }
   const marker = value.indexOf(AUTOMATIONS)
   if (marker >= 0) {
     const rest = value.slice(marker + AUTOMATIONS.length)
@@ -430,8 +443,12 @@ export function routeHash(
   focus: string | null = null,
   automations: AutomationsRoute | null = null,
   collectionId: string | null = null,
+  snapshotId: string | null = null,
 ): string {
   if (pageId) {
+    if (snapshotId) {
+      return `#/p/${encodeURIComponent(pageId)}/snapshots/${encodeURIComponent(snapshotId)}`
+    }
     if (automations) {
       return `#/p/${encodeURIComponent(pageId)}${automationsSuffix(automations)}`
     }
@@ -466,13 +483,15 @@ export function cacheRoute(hash: string): void {
   try {
     const parsed = parseRoute(hash)
     const stored =
-      parsed?.automations && parsed.pageId
+      (parsed?.automations || parsed?.snapshotId) && parsed.pageId
         ? routeHash(null, parsed.pageId, null)
         : parsed?.pageId
           ? routeHash(null, parsed.pageId, parsed.focus)
           : parsed
             ? hash
-            : hash.replace(/\/automations(\/.*)?$/, '')
+            : hash
+                .replace(/\/automations(\/.*)?$/, '')
+                .replace(/\/snapshots(\/.*)?$/, '')
     localStorage.setItem(STORAGE_KEY, stored)
   } catch {}
 }

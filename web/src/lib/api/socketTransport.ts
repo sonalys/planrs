@@ -132,6 +132,7 @@ class DocumentHub {
   private forceSharedReconnect = false
   private readonly groups = new GroupIndex()
   private readonly assemblers = new Map<string, ChunkAssembler>()
+  private readonly pendingResetEpochs = new Map<string, number[]>()
   private readonly replica = new Map<string, YrsReplicaDoc>()
   private readonly sectionValues = new Map<
     string,
@@ -180,7 +181,8 @@ class DocumentHub {
       isOffline: () => this.offlineKnown,
       isSessionEnded: () => this.sessionEnded,
       markOffline: (detail) => this.markOffline(detail),
-      sendBinary: (documentId, update) => this.sendBinary(documentId, update),
+      sendBinary: (documentId, update, epoch) =>
+        this.sendBinary(documentId, update, epoch),
       sendSubscribe: (group) => this.sendSubscribe(group),
       applyReplicaIfPresent: (documentId, update) => {
         const replica = this.replica.get(documentId)
@@ -317,6 +319,7 @@ class DocumentHub {
         serverSubscribed: false,
         stateDue: false,
         stateSince: false,
+        stateEpoch: 0,
         emitted: new Map(),
         unanswered: 0,
       }
@@ -372,6 +375,7 @@ class DocumentHub {
     const stillUsed = this.groups.ofDocument(documentId).size > 0
     if (!stillUsed) {
       this.assemblers.delete(documentId)
+      this.pendingResetEpochs.delete(documentId)
       this.dropReplica(documentId)
       this.sectionValues.delete(documentId)
       this.replayController.clearRollback(documentId)
@@ -408,8 +412,31 @@ class DocumentHub {
     documentId: string,
     update: Uint8Array,
     key: string,
+    epoch?: number,
   ): UpdateSend {
-    return this.replayController.sendUpdate(socket, documentId, update, key)
+    return this.replayController.sendUpdate(
+      socket,
+      documentId,
+      update,
+      key,
+      epoch,
+    )
+  }
+
+  currentEpoch(documentId: string): number {
+    return this.replayController.currentEpoch(documentId)
+  }
+
+  noteEpoch(documentId: string, epoch: number): void {
+    this.replayController.noteEpoch(documentId, epoch)
+  }
+
+  noteEpochDiscarded(
+    documentId: string,
+    epoch: number,
+    keys: readonly string[],
+  ): void {
+    this.replayController.noteEpochDiscarded(documentId, epoch, keys)
   }
 
   sendUnanswered(socket: HubSocket, documentId: string): void {
@@ -449,7 +476,7 @@ class DocumentHub {
 
   noteUnacked(
     documentId: string,
-    updates: ReadonlyArray<{ key: string; update: Uint8Array }>,
+    updates: ReadonlyArray<{ key: string; update: Uint8Array; epoch?: number }>,
   ): void {
     this.replayController.noteUnacked(documentId, updates)
   }
@@ -541,8 +568,13 @@ class DocumentHub {
     this.fanOutUpdate(documentId, update, cached, source)
   }
 
-  broadcastToPeers(documentId: string, update: Uint8Array, key: string): void {
-    this.replayController.broadcastToPeers(documentId, update, key)
+  broadcastToPeers(
+    documentId: string,
+    update: Uint8Array,
+    key: string,
+    epoch?: number,
+  ): void {
+    this.replayController.broadcastToPeers(documentId, update, key, epoch)
   }
 
   private fanOutUpdate(
@@ -828,6 +860,7 @@ class DocumentHub {
 
   private forgetInFlight(): void {
     for (const group of this.groups.values()) group.unanswered = 0
+    this.pendingResetEpochs.clear()
     this.replayController.forgetInFlight()
   }
 
@@ -901,6 +934,7 @@ class DocumentHub {
       document_id: group.documentId,
       mode: group.mode,
       state_vector: this.replayController.heldStateVector(group),
+      epoch: this.replayController.heldEpoch(group.documentId),
     })
     group.serverSubscribed = true
     group.unanswered += 1
@@ -945,7 +979,11 @@ class DocumentHub {
     sendClientMessage(ws, message)
   }
 
-  private sendBinary(documentId: string, update: Uint8Array): void {
+  private sendBinary(
+    documentId: string,
+    update: Uint8Array,
+    epoch: number,
+  ): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
@@ -956,6 +994,7 @@ class DocumentHub {
         type: 'update',
         document_id: documentId,
         payload,
+        epoch,
       })
     }
   }
@@ -990,7 +1029,11 @@ class DocumentHub {
       }
       const doc = this.replica.get(group.documentId)
       if (!doc) return
-      socket.hubState(doc.encodeState())
+      socket.hubState(
+        doc.encodeState(),
+        this.replayController.currentEpoch(group.documentId),
+        false,
+      )
     })
   }
 
@@ -1035,12 +1078,25 @@ class DocumentHub {
       const message = error instanceof Error ? error.message : String(error)
       this.forEachSocket((socket) => socket.hubError(message))
       this.assemblers.delete(documentId)
+      this.pendingResetEpochs.delete(documentId)
       for (const group of this.groups.ofDocument(documentId)) {
         if (group.documentId === documentId) group.stateDue = false
       }
       return
     }
     if (!update) return
+    const resetQueue = this.pendingResetEpochs.get(documentId)
+    const resetEpoch = resetQueue?.shift()
+    if (resetEpoch !== undefined) {
+      if (resetQueue && resetQueue.length === 0) {
+        this.pendingResetEpochs.delete(documentId)
+      }
+      for (const group of this.groups.ofDocument(documentId)) {
+        if (group.documentId === documentId) group.stateDue = false
+      }
+      this.replayController.handleDocumentReset(documentId, update, resetEpoch)
+      return
+    }
     let inConfirmed = false
     const partial = [...this.groups.ofDocument(documentId)].filter(
       (group) =>
@@ -1085,19 +1141,33 @@ class DocumentHub {
     ) {
       return
     }
-    const isState = [...this.groups.ofDocument(documentId)].some(
+    const stateGroup = [...this.groups.ofDocument(documentId)].find(
       (group) =>
         group.documentId === documentId &&
         group.mode.kind !== 'sections' &&
         group.stateDue,
     )
+    const isState = stateGroup !== undefined
+    const stateEpoch = stateGroup?.stateEpoch
+    const previousEpoch = this.replayController.confirmedEpochFor(documentId)
+    const epochMismatch =
+      isState &&
+      stateEpoch !== undefined &&
+      previousEpoch !== undefined &&
+      previousEpoch !== stateEpoch
     this.replayController.recordServerFrame(
       documentId,
       update,
       isState,
       inConfirmed,
+      stateEpoch,
     )
-    this.applyReplica(documentId, update)
+    if (epochMismatch) {
+      this.replica.get(documentId)?.free()
+      this.replica.set(documentId, new YrsReplicaDoc(update))
+    } else {
+      this.applyReplica(documentId, update)
+    }
     if (!isState) {
       const replica = this.replica.get(documentId)
       if (replica) {
@@ -1112,7 +1182,7 @@ class DocumentHub {
       const state = group.stateDue
       group.stateDue = false
       for (const socket of group.sockets) {
-        if (state) socket.hubState(update)
+        if (state) socket.hubState(update, group.stateEpoch, epochMismatch)
         else socket.hubBinary(documentId, update)
       }
     }
@@ -1139,6 +1209,7 @@ class DocumentHub {
           ) {
             group.stateDue = true
             group.stateSince = message.since
+            group.stateEpoch = message.epoch
           }
         }
         for (const socket of this.socketsForDocument(message.document_id)) {
@@ -1175,6 +1246,12 @@ class DocumentHub {
           if (group.mode.kind !== 'document') continue
           for (const socket of group.sockets) socket.hubDocumentEvent(message)
         }
+        break
+      }
+      case 'document_reset': {
+        const queue = this.pendingResetEpochs.get(message.document_id) ?? []
+        queue.push(message.epoch)
+        this.pendingResetEpochs.set(message.document_id, queue)
         break
       }
       case 'update_ack':
@@ -1263,6 +1340,7 @@ class DocumentHub {
       for (const socket of group.sockets) socket.hubFatal()
     }
     this.assemblers.delete(documentId)
+    this.pendingResetEpochs.delete(documentId)
     this.dropReplica(documentId)
     this.sectionValues.delete(documentId)
     this.replayController.dropDocumentFatal(documentId)

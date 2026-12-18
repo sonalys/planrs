@@ -119,6 +119,7 @@ pub(super) struct Subscription {
     metas: Vec<DocumentMeta>,
     task: tokio::task::JoinHandle<()>,
     state_through: i64,
+    snapshot_epoch: i64,
 }
 
 impl Subscription {
@@ -137,6 +138,7 @@ impl Subscription {
             metas: Vec::new(),
             task: tokio::spawn(async {}),
             state_through,
+            snapshot_epoch: 0,
         }
     }
     #[cfg(test)]
@@ -532,10 +534,11 @@ impl WsSession<'_> {
                         document_id,
                         mode,
                         state_vector,
+                        epoch,
                     },
                     bytes,
                 )) => {
-                    let mut requests = vec![(document_id, mode, state_vector)];
+                    let mut requests = vec![(document_id, mode, state_vector, epoch)];
                     let mut bytes = bytes;
                     while requests.len() < MAX_SUBSCRIBE_BATCH
                         && let Some(Ok((
@@ -543,13 +546,14 @@ impl WsSession<'_> {
                                 document_id,
                                 mode,
                                 state_vector,
+                                epoch,
                             },
                             more,
                         ))) = messages.next_if(|item| {
                             matches!(item, Ok((WsClientMessage::Subscribe { .. }, _)))
                         })
                     {
-                        requests.push((document_id, mode, state_vector));
+                        requests.push((document_id, mode, state_vector, epoch));
                         bytes += more;
                     }
                     let span =
@@ -562,6 +566,7 @@ impl WsSession<'_> {
                     WsClientMessage::Update {
                         document_id,
                         payload,
+                        epoch,
                     },
                     bytes,
                 )) => {
@@ -572,7 +577,7 @@ impl WsSession<'_> {
                         Some(document_id),
                         bytes,
                     );
-                    self.handle_update(socket, document_id, &payload)
+                    self.handle_update(socket, document_id, &payload, epoch)
                         .instrument(span)
                         .await
                 }
@@ -600,9 +605,10 @@ impl WsSession<'_> {
                 document_id,
                 mode,
                 state_vector,
+                epoch,
             } => {
                 return self
-                    .activate_subscriptions(socket, vec![(document_id, mode, state_vector)])
+                    .activate_subscriptions(socket, vec![(document_id, mode, state_vector, epoch)])
                     .await;
             }
             WsClientMessage::Unsubscribe { document_id, mode } => {

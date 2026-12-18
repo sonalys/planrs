@@ -77,7 +77,7 @@ pub trait DocumentRepository: Sync + Send {
     async fn load_documents_since(
         &self,
         ids: &[DocumentId],
-        known: &HashMap<DocumentId, Vec<u8>>,
+        known: &HashMap<DocumentId, KnownDocumentState>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let _ = known;
         self.load_documents(ids).await
@@ -162,8 +162,9 @@ pub trait DocumentRepository: Sync + Send {
         actor_id: UserId,
         update: &[u8],
         expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        let _ = expected_permission_generation;
+        let _ = (expected_permission_generation, expected_snapshot_epoch);
         self.append_update(id, actor_id, update).await
     }
     async fn apply_command(
@@ -210,6 +211,47 @@ pub trait DocumentRepository: Sync + Send {
     ) -> RepositoryResult<u64> {
         let _ = (before, keep_per_document);
         Ok(0)
+    }
+    async fn create_document_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<Option<DocumentSnapshotSummary>> {
+        let _ = (id, actor_id);
+        Ok(None)
+    }
+    async fn list_document_snapshots(
+        &self,
+        id: DocumentId,
+        before_counter: Option<i64>,
+        limit: i64,
+    ) -> RepositoryResult<Option<Vec<DocumentSnapshotSummary>>> {
+        let _ = (id, before_counter, limit);
+        Ok(Some(Vec::new()))
+    }
+    async fn get_document_snapshot(
+        &self,
+        id: DocumentId,
+        snapshot_id: i64,
+    ) -> RepositoryResult<Option<DocumentSnapshot>> {
+        let _ = (id, snapshot_id);
+        Ok(None)
+    }
+    async fn restore_document_snapshot(
+        &self,
+        id: DocumentId,
+        snapshot_id: i64,
+        actor_id: UserId,
+    ) -> RepositoryResult<Option<RestoredDocumentSnapshot>> {
+        let _ = (id, snapshot_id, actor_id);
+        Ok(None)
+    }
+    async fn list_snapshot_referrer_document_ids(
+        &self,
+        blob_id: DocumentId,
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        let _ = blob_id;
+        Ok(Vec::new())
     }
     async fn get_document_activity(
         &self,
@@ -575,11 +617,18 @@ pub type ClientOwners = HashMap<u64, Option<UserId>>;
 
 pub const MAX_DOCUMENT_STATE_BYTES: usize = 256 * 1024 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownDocumentState {
+    pub state_vector: Vec<u8>,
+    pub snapshot_epoch: i64,
+}
+
 pub struct LoadedDocument {
     state: Arc<[u8]>,
     document: OnceLock<CrdtDocument>,
     sections: Option<Arc<HashMap<String, Value>>>,
     pub last_event_id: i64,
+    pub snapshot_epoch: i64,
     since: bool,
     page: Option<String>,
 }
@@ -587,12 +636,13 @@ pub struct LoadedDocument {
 impl LoadedDocument {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(state: Arc<[u8]>, last_event_id: i64, page: Option<&str>) -> Self {
-        Self::new_with_sections(state, last_event_id, page, None)
+        Self::new_with_sections(state, last_event_id, 0, page, None)
     }
 
     pub(crate) fn new_with_sections(
         state: Arc<[u8]>,
         last_event_id: i64,
+        snapshot_epoch: i64,
         page: Option<&str>,
         sections: Option<Arc<HashMap<String, Value>>>,
     ) -> Self {
@@ -601,17 +651,19 @@ impl LoadedDocument {
             document: OnceLock::new(),
             sections,
             last_event_id,
+            snapshot_epoch,
             since: false,
             page: page.map(str::to_owned),
         }
     }
 
-    pub(crate) fn since(update: Vec<u8>, last_event_id: i64) -> Self {
+    pub(crate) fn since(update: Vec<u8>, last_event_id: i64, snapshot_epoch: i64) -> Self {
         Self {
             state: update.into(),
             document: OnceLock::new(),
             sections: None,
             last_event_id,
+            snapshot_epoch,
             since: true,
             page: None,
         }
@@ -637,13 +689,18 @@ impl LoadedDocument {
     }
 
     #[cfg(test)]
-    pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
+    pub(crate) fn from_document(
+        document: CrdtDocument,
+        last_event_id: i64,
+        snapshot_epoch: i64,
+    ) -> Self {
         Self {
             state: document.encode_state().into(),
             page: document.declared_page().map(str::to_owned),
             document: OnceLock::from(document),
             sections: None,
             last_event_id,
+            snapshot_epoch,
             since: false,
         }
     }
@@ -735,6 +792,38 @@ pub struct DocumentSnapshotHistory {
     pub snapshot: Vec<u8>,
     pub actor_id: Option<UserId>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSnapshotSummary {
+    pub id: i64,
+    pub document_id: DocumentId,
+    pub counter: i64,
+    pub actor_id: Option<UserId>,
+    pub created_at: DateTime<Utc>,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSnapshot {
+    pub id: i64,
+    pub document_id: DocumentId,
+    pub counter: i64,
+    pub snapshot: Vec<u8>,
+    pub size_bytes: i64,
+    pub actor_id: Option<UserId>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RestoredDocumentSnapshot {
+    pub snapshot: DocumentSnapshotSummary,
+    pub event_id: i64,
+    pub snapshot_epoch: i64,
+    pub actor_id: UserId,
+    pub created_at: DateTime<Utc>,
+    pub state: Vec<u8>,
+    pub section_changes: Vec<DocumentSectionChange>,
 }
 
 #[derive(Clone, Debug)]
@@ -831,6 +920,7 @@ mod tests {
         let loaded = LoadedDocument::new_with_sections(
             device.encode_state().into(),
             1,
+            0,
             None,
             Some(sections),
         );

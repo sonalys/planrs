@@ -34,16 +34,18 @@ use super::{
 };
 use crate::{
     adapters::document_cache::{
-        Append, Appended, DocumentStore, StoredDocument, WriteBack, WroteBack,
+        Append, Appended, DocumentStore, RestoreSnapshotWrite, RestoredSnapshotWrite,
+        StoredDocument, WriteBack, WroteBack,
     },
     crdt::{CrdtDocument, SearchTextDelta, SearchTextUpdate},
     ports::repository::{
         AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency,
         DocumentActivity, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
-        DocumentRepository, DocumentSnapshotHistory, DocumentSnapshotHistorySummary,
-        DocumentSummary, DocumentUpdate, DueAutomation, IndexedRecurringTaskTrigger,
-        LoadedDocument, NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate,
-        RepoDocumentSearchQuery, RepoTriggerInvocation, RepositoryError, RepositoryResult,
+        DocumentRepository, DocumentSnapshot, DocumentSnapshotHistory,
+        DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
+        DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument, NextRun,
+        RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+        RepoTriggerInvocation, RepositoryError, RepositoryResult, RestoredDocumentSnapshot,
         ScheduledAutomation, ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome,
         UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
@@ -1076,6 +1078,7 @@ const APPEND_UPDATE: &str = concat!(
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
          WHERE id = $1 AND created_at = $6 AND deleted_at IS NULL \
            AND ($11::bigint IS NULL OR EXISTS (SELECT 1 FROM perm_ok)) \
+           AND ($12::bigint IS NULL OR snapshot_epoch = $12) \
            AND NOT EXISTS ( \
                SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $4 \
            ) \
@@ -2035,8 +2038,8 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, state_current, created_at, crdt_clients, \
-                    properties->>'content_type' AS content_type \
+            "SELECT snapshot, snapshot_event_id, snapshot_epoch, state_current, created_at, \
+                    crdt_clients, properties->>'content_type' AS content_type \
              FROM documents WHERE id = $1",
         )
         .bind(id.as_uuid())
@@ -2081,8 +2084,8 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let rows = sqlx::query(
-            "SELECT id, snapshot, snapshot_event_id, state_current, created_at, crdt_clients, \
-                    properties->>'content_type' AS content_type \
+            "SELECT id, snapshot, snapshot_event_id, snapshot_epoch, state_current, created_at, \
+                    crdt_clients, properties->>'content_type' AS content_type \
              FROM documents WHERE id = ANY($1)",
         )
         .bind(&uuids)
@@ -2251,6 +2254,7 @@ impl DocumentStore for PgDocumentStore {
                 .bind(&automations_json)
                 .bind(append.commenters.map(member_uuids))
                 .bind(append.expected_permission_generation)
+                .bind(append.expected_snapshot_epoch)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage(
@@ -2335,6 +2339,7 @@ impl DocumentStore for PgDocumentStore {
                 .bind(&automations_json)
                 .bind(append.commenters.map(member_uuids))
                 .bind(append.expected_permission_generation)
+                .bind(append.expected_snapshot_epoch)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(RepositoryError::storage(
@@ -2358,7 +2363,8 @@ impl DocumentStore for PgDocumentStore {
         let inspect = sqlx::query(
             "SELECT \
                  (SELECT generation FROM access_generation WHERE id = TRUE) AS generation, \
-                 (SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2) AS trashed",
+                 (SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2) AS trashed, \
+                 (SELECT snapshot_epoch FROM documents WHERE id = $1 AND created_at = $2) AS snapshot_epoch",
         )
         .bind(append.id.as_uuid())
         .bind(append.created_at)
@@ -2372,10 +2378,216 @@ impl DocumentStore for PgDocumentStore {
             }
         }
         let trashed: Option<bool> = column(&inspect, "trashed")?;
+        if let Some(expected_epoch) = append.expected_snapshot_epoch {
+            let current_epoch: Option<i64> = column(&inspect, "snapshot_epoch")?;
+            if current_epoch.is_some_and(|epoch| epoch != expected_epoch) {
+                return Ok(Appended::EpochMismatch);
+            }
+        }
         Ok(match trashed {
             None => Appended::Missing,
             Some(true) => Appended::Trashed,
             Some(false) => Appended::Stale,
+        })
+    }
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn restore_snapshot(
+        &self,
+        restore: RestoreSnapshotWrite<'_>,
+    ) -> RepositoryResult<RestoredSnapshotWrite> {
+        const CONTEXT: &str = "Failed to restore document snapshot";
+        let mut pending_guard = self
+            .search_debouncer
+            .take_and_wait_guard(&self.pool, restore.id)
+            .await;
+        let now = whole_milliseconds(Utc::now());
+        let automations_json = Json(Value::Array(
+            restore
+                .automations
+                .iter()
+                .map(|automation| scheduled_automation_json(automation, now))
+                .collect(),
+        ));
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let row = sqlx::query("SELECT deleted_at FROM documents WHERE id = $1 FOR UPDATE")
+            .bind(restore.id.as_uuid())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let Some(row) = row else {
+            pending_guard.disarm();
+            return Ok(RestoredSnapshotWrite::Missing);
+        };
+        if column::<Option<DateTime<Utc>>>(&row, "deleted_at")?.is_some() {
+            pending_guard.disarm();
+            return Ok(RestoredSnapshotWrite::Trashed);
+        }
+        let event_row = sqlx::query(
+            "INSERT INTO document_updates (document_id, actor_id, update_data) \
+             VALUES ($1, $2, $3) \
+             RETURNING id, created_at",
+        )
+        .bind(restore.id.as_uuid())
+        .bind(restore.actor_id.as_uuid())
+        .bind(restore.state)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let event_id: i64 = column(&event_row, "id")?;
+        let created_at: DateTime<Utc> = column(&event_row, "created_at")?;
+        let snapshot_epoch: i64 = sqlx::query_scalar(concat!(
+            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
+                 snapshot_epoch = snapshot_epoch + 1, \
+                 author_id = COALESCE(author_id, $4), \
+                 updated_at = $6, \
+                 properties = ",
+            projected_properties!("documents.properties"),
+            " WHERE id = $1 RETURNING snapshot_epoch",
+        ))
+        .bind(restore.id.as_uuid())
+        .bind(restore.state)
+        .bind(event_id)
+        .bind(restore.actor_id.as_uuid())
+        .bind(restore.properties.map(Json))
+        .bind(created_at)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        sqlx::query(
+            "INSERT INTO user_document_activity \
+                 (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+             VALUES ($1, $2, $3, $4, 1) \
+             ON CONFLICT (actor_id, document_id) DO UPDATE SET \
+                 last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
+                 last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
+                 activity_count = user_document_activity.activity_count + 1",
+        )
+        .bind(restore.actor_id.as_uuid())
+        .bind(restore.id.as_uuid())
+        .bind(event_id)
+        .bind(created_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let mention_uuids = member_uuids(restore.mentions);
+        sqlx::query(
+            "DELETE FROM document_mentions WHERE document_id = $1 AND user_id <> ALL($2::uuid[])",
+        )
+        .bind(restore.id.as_uuid())
+        .bind(&mention_uuids)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if !mention_uuids.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_mentions (document_id, user_id, mentioned_at) \
+                 SELECT $1, member, $2 FROM unnest($3::uuid[]) AS member \
+                 ON CONFLICT (document_id, user_id) DO NOTHING",
+            )
+            .bind(restore.id.as_uuid())
+            .bind(created_at)
+            .bind(&mention_uuids)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
+        let commenter_uuids = member_uuids(restore.commenters);
+        sqlx::query(
+            "DELETE FROM document_comments WHERE document_id = $1 AND user_id <> ALL($2::uuid[])",
+        )
+        .bind(restore.id.as_uuid())
+        .bind(&commenter_uuids)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if !commenter_uuids.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_comments (document_id, user_id, commented_at) \
+                 SELECT $1, member, $2 FROM unnest($3::uuid[]) AS member \
+                 ON CONFLICT (document_id, user_id) DO NOTHING",
+            )
+            .bind(restore.id.as_uuid())
+            .bind(created_at)
+            .bind(&commenter_uuids)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
+        sqlx::query(
+            "DELETE FROM document_automations \
+             WHERE document_id = $1 \
+               AND automation_id NOT IN ( \
+                   SELECT entry->>'id' FROM jsonb_array_elements($2::jsonb) AS entry \
+               )",
+        )
+        .bind(restore.id.as_uuid())
+        .bind(&automations_json)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if !restore.automations.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_automations \
+                     (document_id, automation_id, author_id, definition, every_minutes, \
+                      next_run_at, schedule_error, anchor_at) \
+                 SELECT $1, entry->>'id', $2, entry->'definition', \
+                        (entry->>'every_minutes')::integer, \
+                        (entry->>'next_run_at')::timestamptz, entry->>'schedule_error', \
+                        (entry->>'anchor_at')::timestamptz \
+                 FROM jsonb_array_elements($3::jsonb) AS entry \
+                 ON CONFLICT (document_id, automation_id) DO UPDATE SET \
+                     author_id = EXCLUDED.author_id, \
+                     definition = EXCLUDED.definition, \
+                     every_minutes = EXCLUDED.every_minutes, \
+                     next_run_at = EXCLUDED.next_run_at, \
+                     schedule_error = EXCLUDED.schedule_error, \
+                     anchor_at = EXCLUDED.anchor_at",
+            )
+            .bind(restore.id.as_uuid())
+            .bind(restore.actor_id.as_uuid())
+            .bind(&automations_json)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
+        sync_automation_trigger_subscriptions(&mut transaction, restore.id, restore.automations)
+            .await?;
+        sync_document_triggers(
+            &mut transaction,
+            restore.id,
+            restore.triggers,
+            created_at,
+            true,
+        )
+        .await?;
+        if let Some(props) = restore.properties {
+            refresh_dependent_triggers_for_source(
+                &mut transaction,
+                restore.id,
+                Some(&Value::Object(props.clone())),
+                created_at,
+            )
+            .await?;
+        }
+        replace_search_chunks_in_tx(
+            &mut transaction,
+            restore.id,
+            restore.search_chunks,
+            created_at,
+        )
+        .await?;
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        pending_guard.disarm();
+        Ok(RestoredSnapshotWrite::Stored {
+            event_id,
+            snapshot_epoch,
+            created_at,
         })
     }
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -3349,11 +3561,19 @@ impl DocumentRepository for PostgresRepository {
     async fn load_documents_since(
         &self,
         ids: &[DocumentId],
-        known: &HashMap<DocumentId, Vec<u8>>,
+        known: &HashMap<DocumentId, KnownDocumentState>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let known = known
             .iter()
-            .filter_map(|(id, bytes)| Some((*id, crate::crdt::decode_state_vector(bytes)?)))
+            .filter_map(|(id, state)| {
+                Some((
+                    *id,
+                    (
+                        crate::crdt::decode_state_vector(&state.state_vector)?,
+                        state.snapshot_epoch,
+                    ),
+                ))
+            })
             .collect();
         self.documents.load_many_since(ids, &known).await
     }
@@ -3474,9 +3694,16 @@ impl DocumentRepository for PostgresRepository {
         actor_id: UserId,
         update: &[u8],
         expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
         self.documents
-            .append_update_fenced(id, actor_id, update, expected_permission_generation)
+            .append_update_fenced(
+                id,
+                actor_id,
+                update,
+                expected_permission_generation,
+                expected_snapshot_epoch,
+            )
             .await
     }
 
@@ -3696,6 +3923,218 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to commit snapshot history purge",
             ))?;
         Ok(result.rows_affected())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn create_document_snapshot(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<Option<DocumentSnapshotSummary>> {
+        let Some(loaded) = self.load_document(id).await? else {
+            return Ok(None);
+        };
+        let snapshot = loaded.state().to_vec();
+        let size_bytes = i64::try_from(snapshot.len()).unwrap_or(i64::MAX);
+        let blob_ids: Vec<Uuid> = loaded
+            .document()
+            .referenced_blob_ids()
+            .into_iter()
+            .map(|blob| blob.as_uuid())
+            .collect();
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start document snapshot creation",
+        ))?;
+        let counter_row = sqlx::query(
+            "UPDATE documents \
+             SET next_snapshot_counter = next_snapshot_counter + 1 \
+             WHERE id = $1 AND deleted_at IS NULL \
+             RETURNING next_snapshot_counter",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to reserve document snapshot counter",
+        ))?;
+        let Some(counter_row) = counter_row else {
+            let trashed: Option<bool> =
+                sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1")
+                    .bind(id.as_uuid())
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage("Failed to check document state"))?;
+            return match trashed {
+                Some(true) => Err(RepositoryError::DocumentTrashed),
+                _ => Ok(None),
+            };
+        };
+        let counter: i64 = column(&counter_row, "next_snapshot_counter")?;
+        let row = sqlx::query(
+            "INSERT INTO document_snapshots \
+                 (document_id, counter, snapshot, size_bytes, actor_id) \
+             VALUES ($1, $2, $3, $4, (SELECT id FROM users WHERE id = $5)) \
+             RETURNING id, counter, actor_id, created_at, size_bytes",
+        )
+        .bind(id.as_uuid())
+        .bind(counter)
+        .bind(&snapshot)
+        .bind(size_bytes)
+        .bind(actor_id.as_uuid())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to store document snapshot",
+        ))?;
+        let snapshot_id: i64 = column(&row, "id")?;
+        if !blob_ids.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_snapshot_blobs (snapshot_id, document_id, blob_id) \
+                 SELECT $1, $2, blob_id FROM unnest($3::uuid[]) AS blob_id \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(snapshot_id)
+            .bind(id.as_uuid())
+            .bind(&blob_ids)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to record snapshot blob references",
+            ))?;
+        }
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit document snapshot",
+            ))?;
+        Ok(Some(DocumentSnapshotSummary {
+            id: snapshot_id,
+            document_id: id,
+            counter: column(&row, "counter")?,
+            actor_id: optional_user_id_from_row(&row, "actor_id")?,
+            created_at: column(&row, "created_at")?,
+            size_bytes: column(&row, "size_bytes")?,
+        }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_document_snapshots(
+        &self,
+        id: DocumentId,
+        before_counter: Option<i64>,
+        limit: i64,
+    ) -> RepositoryResult<Option<Vec<DocumentSnapshotSummary>>> {
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT s.id, s.counter, s.actor_id, s.created_at, s.size_bytes \
+             FROM documents d \
+             LEFT JOIN LATERAL ( \
+                 SELECT id, counter, actor_id, created_at, size_bytes \
+                 FROM document_snapshots \
+                 WHERE document_id = d.id",
+        );
+        if let Some(before) = before_counter {
+            qb.push(" AND counter < ").push_bind(before);
+        }
+        qb.push(" ORDER BY counter DESC LIMIT ")
+            .push_bind(limit)
+            .push(") s ON true WHERE d.id = ")
+            .push_bind(id.as_uuid())
+            .push(" ORDER BY s.counter DESC");
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to list document snapshots",
+            ))?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut snapshots = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(snapshot_id) = column::<Option<i64>>(&row, "id")? else {
+                continue;
+            };
+            snapshots.push(DocumentSnapshotSummary {
+                id: snapshot_id,
+                document_id: id,
+                counter: column(&row, "counter")?,
+                actor_id: optional_user_id_from_row(&row, "actor_id")?,
+                created_at: column(&row, "created_at")?,
+                size_bytes: column(&row, "size_bytes")?,
+            });
+        }
+        Ok(Some(snapshots))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_document_snapshot(
+        &self,
+        id: DocumentId,
+        snapshot_id: i64,
+    ) -> RepositoryResult<Option<DocumentSnapshot>> {
+        let row = sqlx::query(
+            "SELECT id, counter, snapshot, size_bytes, actor_id, created_at \
+             FROM document_snapshots \
+             WHERE document_id = $1 AND id = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(snapshot_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to load document snapshot"))?;
+        row.map(|row| {
+            Ok(DocumentSnapshot {
+                id: column(&row, "id")?,
+                document_id: id,
+                counter: column(&row, "counter")?,
+                snapshot: column(&row, "snapshot")?,
+                size_bytes: column(&row, "size_bytes")?,
+                actor_id: optional_user_id_from_row(&row, "actor_id")?,
+                created_at: column(&row, "created_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn restore_document_snapshot(
+        &self,
+        id: DocumentId,
+        snapshot_id: i64,
+        actor_id: UserId,
+    ) -> RepositoryResult<Option<RestoredDocumentSnapshot>> {
+        let Some(target) = self.get_document_snapshot(id, snapshot_id).await? else {
+            return Ok(None);
+        };
+        let summary = DocumentSnapshotSummary {
+            id: target.id,
+            document_id: target.document_id,
+            counter: target.counter,
+            actor_id: target.actor_id,
+            created_at: target.created_at,
+            size_bytes: target.size_bytes,
+        };
+        self.documents
+            .restore_snapshot(id, actor_id, summary, target.snapshot)
+            .await
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_snapshot_referrer_document_ids(
+        &self,
+        blob_id: DocumentId,
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        let rows = sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT document_id FROM document_snapshot_blobs WHERE blob_id = $1",
+        )
+        .bind(blob_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list snapshot referrer documents",
+        ))?;
+        Ok(rows.into_iter().map(DocumentId::from).collect())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -4456,7 +4895,12 @@ impl DocumentRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
         let purged = sqlx::query(
-            "DELETE FROM documents WHERE properties @> $2::jsonb AND created_at < $1 \
+            "DELETE FROM documents \
+             WHERE properties @> $2::jsonb \
+               AND created_at < $1 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = documents.id \
+               ) \
              RETURNING id",
         )
         .bind(before)
@@ -4489,6 +4933,9 @@ impl DocumentRepository for PostgresRepository {
              WHERE blob.properties @> $2::jsonb \
                AND ( \
                    (blob.created_at < $1 \
+                    AND NOT EXISTS ( \
+                        SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = blob.id \
+                    ) \
                     AND NOT EXISTS ( \
                         SELECT 1 \
                         FROM jsonb_array_elements_text( \
@@ -4531,6 +4978,9 @@ impl DocumentRepository for PostgresRepository {
              WHERE blob.id = ANY($3) \
                AND blob.properties @> $2::jsonb \
                AND blob.created_at < $1 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = blob.id \
+               ) \
                AND NOT EXISTS ( \
                    SELECT 1 \
                    FROM jsonb_array_elements_text( \

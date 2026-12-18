@@ -7,8 +7,8 @@ use super::ws_protocol::{
 use crate::{
     auth::{MEMBER_GROUP, Principal},
     ports::repository::{
-        DocumentId, DocumentUpdate, NotificationReadCursor, SubjectId, UserId,
-        UserNotificationRecord,
+        DocumentId, DocumentUpdate, NotificationReadCursor, RestoredDocumentSnapshot, SubjectId,
+        UserId, UserNotificationRecord,
     },
 };
 use bytes::Bytes;
@@ -40,6 +40,7 @@ pub(crate) enum NotificationEvent {
 pub(super) struct PublishedUpdate {
     document_id: DocumentId,
     event: DocumentUpdate,
+    reset_epoch: Option<i64>,
     stream: OnceLock<Result<Vec<Bytes>, String>>,
     document: OnceLock<Result<Vec<Bytes>, String>>,
 }
@@ -49,29 +50,67 @@ impl PublishedUpdate {
         Self {
             document_id,
             event,
+            reset_epoch: None,
             stream: OnceLock::new(),
             document: OnceLock::new(),
         }
     }
+    pub(super) fn new_reset(document_id: DocumentId, restored: RestoredDocumentSnapshot) -> Self {
+        Self {
+            document_id,
+            event: DocumentUpdate {
+                id: restored.event_id,
+                actor_id: restored.actor_id,
+                created_at: restored.created_at,
+                update: restored.state,
+                section_changes: restored.section_changes,
+                detected_notifications: Vec::new(),
+            },
+            reset_epoch: Some(restored.snapshot_epoch),
+            stream: OnceLock::new(),
+            document: OnceLock::new(),
+        }
+    }
+    pub(super) const fn reset_epoch(&self) -> Option<i64> {
+        self.reset_epoch
+    }
+    fn reset_frames(&self, epoch: i64) -> Result<Vec<Bytes>, String> {
+        let mut head = FrameWriter::new();
+        head.message(&WsServerMessage::DocumentReset {
+            document_id: self.document_id,
+            id: self.event.id,
+            actor_id: Some(self.event.actor_id),
+            created_at: Some(self.event.created_at.to_rfc3339()),
+            epoch,
+        })?;
+        frames_with_update(head, self.document_id, &self.event.update)
+    }
     pub(super) fn stream_frames(&self) -> Result<Vec<Bytes>, String> {
         self.stream
-            .get_or_init(|| {
-                frames_with_update(FrameWriter::new(), self.document_id, &self.event.update)
+            .get_or_init(|| match self.reset_epoch {
+                Some(epoch) => self.reset_frames(epoch),
+                None => {
+                    frames_with_update(FrameWriter::new(), self.document_id, &self.event.update)
+                }
             })
             .clone()
     }
     pub(super) fn document_frames(&self) -> Result<Vec<Bytes>, String> {
         self.document
             .get_or_init(|| {
-                let mut head = FrameWriter::new();
-                head.message(&WsServerMessage::DocumentEvent {
-                    document_id: self.document_id,
-                    id: self.event.id,
-                    actor_id: Some(self.event.actor_id),
-                    created_at: Some(self.event.created_at.to_rfc3339()),
-                    resync: false,
-                })?;
-                frames_with_update(head, self.document_id, &self.event.update)
+                if let Some(epoch) = self.reset_epoch {
+                    self.reset_frames(epoch)
+                } else {
+                    let mut head = FrameWriter::new();
+                    head.message(&WsServerMessage::DocumentEvent {
+                        document_id: self.document_id,
+                        id: self.event.id,
+                        actor_id: Some(self.event.actor_id),
+                        created_at: Some(self.event.created_at.to_rfc3339()),
+                        resync: false,
+                    })?;
+                    frames_with_update(head, self.document_id, &self.event.update)
+                }
             })
             .clone()
     }
@@ -122,6 +161,16 @@ pub(super) fn publish_update(
     update: DocumentUpdate,
 ) -> Arc<PublishedUpdate> {
     let published = Arc::new(PublishedUpdate::new(document_id, update));
+    state.updates.publish(&document_id, published.clone());
+    published
+}
+
+pub(super) fn publish_document_reset(
+    state: &AppState,
+    document_id: DocumentId,
+    restored: RestoredDocumentSnapshot,
+) -> Arc<PublishedUpdate> {
+    let published = Arc::new(PublishedUpdate::new_reset(document_id, restored));
     state.updates.publish(&document_id, published.clone());
     published
 }

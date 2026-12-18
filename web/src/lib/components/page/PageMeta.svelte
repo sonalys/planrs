@@ -26,6 +26,7 @@
     ontogglefavorite?: () => void
     onsharepage?: () => void
     onopenautomations?: () => void
+    onopensnapshots?: () => void
     oncopypagelink?: () => void
     ontrashpage?: () => void
   }
@@ -49,6 +50,7 @@
     ontogglefavorite,
     onsharepage,
     onopenautomations,
+    onopensnapshots,
     oncopypagelink,
     ontrashpage,
   }: Props = $props()
@@ -58,6 +60,7 @@
       (session && !selectedDeletedAt && ontogglefavorite) ||
         (canSharePage && onsharepage) ||
         (session && !selectedDeletedAt && onopenautomations) ||
+        (!selectedDeletedAt && onopensnapshots) ||
         oncopypagelink ||
         (session && pageCanWrite && ontrashpage),
     ),
@@ -145,6 +148,17 @@
           onclick={onsharepage}
         >
           <Icon name="share" />
+        </button>
+      {/if}
+      {#if !selectedDeletedAt && onopensnapshots}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title="Snapshots"
+          aria-label="Snapshots"
+          onclick={onopensnapshots}
+        >
+          <Icon name="history" />
         </button>
       {/if}
       {#if session && !selectedDeletedAt && onopenautomations}
