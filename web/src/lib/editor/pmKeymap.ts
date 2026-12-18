@@ -1,5 +1,5 @@
 import { baseKeymap, chainCommands, exitCode } from '@tiptap/pm/commands'
-import { history, redo, undo } from '@tiptap/pm/history'
+import { closeHistory, history, redo, undo } from '@tiptap/pm/history'
 import { keymap } from '@tiptap/pm/keymap'
 import type { Schema } from '@tiptap/pm/model'
 import {
@@ -37,41 +37,102 @@ import {
   STRIKE_MARK,
   UNDERLINE_MARK,
 } from './storedNames'
+import { HISTORY_BOUNDARY_META } from './yrsEditorBinding'
 
 function isListWrapper(name: string): boolean {
   return name === BULLET_LIST_NODE || name === ORDERED_LIST_NODE
 }
 
+function withHistoryBoundary(command: Command): Command {
+  return (state, dispatch, view) => {
+    if (!dispatch) return command(state, undefined, view)
+    return command(
+      state,
+      (tr) => {
+        dispatch(closeHistory(tr).setMeta(HISTORY_BOUNDARY_META, true))
+        if (view && !view.isDestroyed) {
+          view.dispatch(closeHistory(view.state.tr))
+        }
+      },
+      view,
+    )
+  }
+}
+
+function handleEmptyListItemEnter(schema: Schema): Command {
+  const itemType = schema.nodes[LIST_ITEM_NODE]
+  if (!itemType) return () => false
+  return withHistoryBoundary((state, dispatch, view) => {
+    const { $from, empty } = state.selection
+    if (!empty || $from.depth < 2) return false
+    if (
+      $from.node(-1).type !== itemType ||
+      !$from.parent.isTextblock ||
+      $from.parent.content.size !== 0 ||
+      $from.node(-1).childCount !== 1
+    ) {
+      return false
+    }
+    return liftListItem(itemType)(state, dispatch, view)
+  })
+}
+
 function handleListBackspace(schema: Schema): Command {
   const itemType = schema.nodes[LIST_ITEM_NODE]
   if (!itemType) return () => false
-  return (state, dispatch) => {
+  return withHistoryBoundary((state, dispatch, view) => {
     const { $from, empty } = state.selection
     if (!empty || $from.parentOffset !== 0) return false
     for (let depth = $from.depth; depth > 0; depth -= 1) {
       if ($from.node(depth).type === itemType) {
         if ($from.index(depth) === 0) {
-          return liftListItem(itemType)(state, dispatch)
+          return liftListItem(itemType)(state, dispatch, view)
         }
-        return false
+        break
       }
     }
     const beforeIndex = $from.index($from.depth - 1)
     if (beforeIndex > 0) {
       const parent = $from.node($from.depth - 1)
       const prev = parent.child(beforeIndex - 1)
-      if (isListWrapper(prev.type.name) && $from.parent.content.size === 0) {
+      if (isListWrapper(prev.type.name) && $from.parent.isTextblock) {
+        const paraFrom = $from.before($from.depth)
+        const paraTo = $from.after($from.depth)
+        const listStart = paraFrom - prev.nodeSize
+        const listEnd = paraFrom - 1
+        const targetSelection = TextSelection.near(
+          state.doc.resolve(listEnd),
+          -1,
+        )
+        const targetPos = targetSelection.$from.pos
+        const targetParent = targetSelection.$from.parent
+        if (
+          targetPos <= listStart ||
+          targetPos >= paraFrom ||
+          !targetParent.isTextblock
+        ) {
+          return false
+        }
         if (dispatch) {
-          const listEnd = $from.before($from.depth) - 1
-          const tr = state.tr.delete($from.before($from.depth), $from.after($from.depth))
-          tr.setSelection(TextSelection.near(tr.doc.resolve(listEnd), -1))
+          const tr = state.tr
+            .delete(paraFrom, paraTo)
+            .setMeta('uiEvent', 'delete')
+          if ($from.parent.content.size > 0) {
+            const content = targetParent.type.spec.code
+              ? $from.parent.textContent.length > 0
+                ? schema.text($from.parent.textContent)
+                : null
+              : $from.parent.content
+            if (content) tr.insert(targetPos, content)
+          }
+          tr.setSelection(TextSelection.create(tr.doc, targetPos))
           dispatch(tr.scrollIntoView())
         }
         return true
       }
     }
     return false
-  }
+  })
 }
 
 function handleCodeBlockFenceEnter(schema: Schema): Command {
@@ -229,7 +290,8 @@ export function createEditorKeymapPlugins(
     Enter: chainCommands(
       handleCodeBlockFenceEnter(schema),
       handleCodeBlockEnter(schema),
-      itemType ? splitListItem(itemType) : () => false,
+      itemType ? withHistoryBoundary(splitListItem(itemType)) : () => false,
+      handleEmptyListItemEnter(schema),
     ),
     Backspace: chainCommands(
       handleCodeBlockBackspace(schema),

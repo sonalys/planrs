@@ -292,4 +292,116 @@ describe('markdown block input rules', () => {
     editor.commands.keyboardShortcut('Backspace')
     expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('h')
   })
+
+  it('exits a list on Enter from an empty item without creating extra entries and merges following text into the last existing item on Backspace with undo/redo', () => {
+    const editor = createEditor('<p></p>', { heading: true })
+    editor.commands.setTextSelection(1)
+    typeText(editor, '* one')
+    editor.commands.keyboardShortcut('Enter')
+    typeText(editor, 'two')
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul>',
+    )
+
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p>',
+    )
+
+    typeText(editor, 'after')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>after</p>',
+    )
+
+    const afterStart = editor.state.doc.content.size - 'after'.length - 1
+    editor.commands.setTextSelection(afterStart)
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>twoafter</p></li></ul>',
+    )
+    const joinPos = editor.state.selection.from
+    expect(editor.state.doc.resolve(joinPos).parent.textContent).toBe('twoafter')
+    expect(editor.state.doc.resolve(joinPos).parentOffset).toBe('two'.length)
+
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>after</p>',
+    )
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p>',
+    )
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul>',
+    )
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    expect(editor.commands.redo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul>',
+    )
+    expect(editor.commands.redo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p>',
+    )
+    expect(editor.commands.redo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>after</p>',
+    )
+    expect(editor.commands.redo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>twoafter</p></li></ul>',
+    )
+  })
+
+  it('merges formatted text after ordered and nested lists onto the last existing entry and exits empty single-item and nested lists cleanly', () => {
+    const editor = createEditor(
+      '<ol><li><p>First</p></li><li><p>Second</p></li></ol><p><strong>bold</strong> tail</p>',
+      { heading: true },
+    )
+    const paraStart = editor.state.doc.firstChild!.nodeSize + 1
+    editor.commands.setTextSelection(paraStart)
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.getHTML()).toBe(
+      '<ol><li><p>First</p></li><li><p>Second<strong>bold</strong> tail</p></li></ol>',
+    )
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getHTML()).toBe(
+      '<ol><li><p>First</p></li><li><p>Second</p></li></ol><p><strong>bold</strong> tail</p>',
+    )
+
+    editor.commands.setContent(
+      '<ul><li><p>Parent</p><ul><li><p>Child</p></li></ul></li></ul><p>tail</p>',
+    )
+    const nestedAfterStart = editor.state.doc.firstChild!.nodeSize + 1
+    editor.commands.setTextSelection(nestedAfterStart)
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>Parent</p><ul><li><p>Childtail</p></li></ul></li></ul>',
+    )
+
+    editor.commands.setContent('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '* ')
+    expect(editor.getHTML()).toBe('<ul><li><p></p></li></ul>')
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe('<p></p>')
+
+    editor.commands.setContent(
+      '<ul><li><p>Parent</p><ul><li><p>Child</p></li><li><p></p></li></ul></li></ul>',
+    )
+    const emptyNestedPos = editor.state.doc.content.size - 4
+    editor.commands.setTextSelection(emptyNestedPos)
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>Parent</p><ul><li><p>Child</p></li></ul></li><li><p></p></li></ul>',
+    )
+    editor.commands.keyboardShortcut('Enter')
+    expect(editor.getHTML()).toBe(
+      '<ul><li><p>Parent</p><ul><li><p>Child</p></li></ul></li></ul><p></p>',
+    )
+  })
 })

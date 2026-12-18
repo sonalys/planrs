@@ -1751,4 +1751,134 @@ describe('first-focus heading caret placement', () => {
       host.remove()
     }
   })
+
+  it('exits a list on empty Enter without extra entries, merges following text onto the last item on Backspace, and supports undo/redo', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000844'
+    const s2 = '0190a000-0000-7000-8000-000000000845'
+    const onEnterAtEnd = vi.fn()
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        { id: s1, type: 'text', value: '<p></p>' },
+        { id: s2, type: 'text', value: '<p>Below</p>' },
+      ],
+      onEnterAtEnd,
+      onchange: () => {},
+    })
+    const editor = await waitFor(() => {
+      const element = container.querySelector<HTMLElement & { editor: Editor }>(
+        '[data-flow-editor]',
+      )
+      if (!element?.editor) throw new Error('editor missing')
+      return element
+    })
+    const firstPara = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-section-id="${s1}"] p`,
+      )
+      if (!element) throw new Error('first paragraph missing')
+      return element
+    })
+
+    await userEvent.click(firstPara)
+    await userEvent.keyboard('* one{Enter}two{Enter}{Enter}')
+
+    await waitFor(() => {
+      const items = [
+        ...container.querySelectorAll(`[data-section-id="${s1}"] li`),
+      ].map((el) => el.textContent)
+      expect(items).toEqual(['one', 'two'])
+      const trailingP = container.querySelector(
+        `[data-section-id="${s1}"] .rich-text-section > p`,
+      )
+      expect(trailingP).not.toBeNull()
+    })
+    expect(onEnterAtEnd).not.toHaveBeenCalled()
+
+    await userEvent.keyboard('after')
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        )?.textContent,
+      ).toBe('after')
+    })
+
+    await userEvent.keyboard('{Home}{Backspace}')
+    await waitFor(() => {
+      const items = [
+        ...container.querySelectorAll(`[data-section-id="${s1}"] li`),
+      ].map((el) => el.textContent)
+      expect(items).toEqual(['one', 'twoafter'])
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        ),
+      ).toBeNull()
+    })
+    const mergedCaret = editor.editor.state.doc.resolve(
+      editor.editor.state.selection.from,
+    )
+    expect(mergedCaret.parent.textContent).toBe('twoafter')
+    expect(mergedCaret.parentOffset).toBe('two'.length)
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      const items = [
+        ...container.querySelectorAll(`[data-section-id="${s1}"] li`),
+      ].map((el) => el.textContent)
+      expect(items).toEqual(['one', 'two'])
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        )?.textContent,
+      ).toBe('after')
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        )?.textContent,
+      ).toBe('')
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      const items = [
+        ...container.querySelectorAll(`[data-section-id="${s1}"] li`),
+      ].map((el) => el.textContent)
+      expect(items).toEqual(['one', 'two', ''])
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        ),
+      ).toBeNull()
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      const items = [
+        ...container.querySelectorAll(`[data-section-id="${s1}"] li`),
+      ].map((el) => el.textContent)
+      expect(items).toEqual(['one', 'two'])
+    })
+
+    await userEvent.keyboard('{Control>}y{/Control}')
+    await userEvent.keyboard('{Control>}y{/Control}')
+    await userEvent.keyboard('{Control>}y{/Control}')
+    await userEvent.keyboard('{Control>}y{/Control}')
+    await waitFor(() => {
+      const items = [
+        ...container.querySelectorAll(`[data-section-id="${s1}"] li`),
+      ].map((el) => el.textContent)
+      expect(items).toEqual(['one', 'twoafter'])
+      expect(
+        container.querySelector(
+          `[data-section-id="${s1}"] .rich-text-section > p`,
+        ),
+      ).toBeNull()
+    })
+  })
 })

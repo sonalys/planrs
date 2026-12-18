@@ -191,4 +191,108 @@ describe('yrsEditorBinding', () => {
     expect(caretAfterSecondUndo.index(0)).toBe(0)
     expect(caretAfterSecondUndo.parent.textContent).toBe('First line')
   })
+
+  it('syncs and undoes/redoes list Enter exit and post-list Backspace merge with caret staying off trailing paragraphs', () => {
+    const docA = new WasmCrdtDocument()
+    const docB = new WasmCrdtDocument()
+    docs.push(docA, docB)
+
+    const unsubA = onCrdtLocalUpdate(docA, (update) => {
+      applyRemoteCrdtUpdate(docB, update)
+    })
+    const unsubB = onCrdtLocalUpdate(docB, (update) => {
+      applyRemoteCrdtUpdate(docA, update)
+    })
+
+    const { editor: a, bridge: bridgeA } = mount(docA)
+    const { editor: b } = mount(docB)
+
+    a.commands.setContent(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>Below</p>',
+    )
+    bridgeA.stopCapturing()
+
+    const listSize = a.state.doc.child(0).nodeSize
+    a.commands.setTextSelection(listSize - 3)
+    a.commands.keyboardShortcut('Enter')
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul><p>Below</p>',
+    )
+
+    a.commands.keyboardShortcut('Enter')
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p><p>Below</p>',
+    )
+    expect(b.getHTML()).toBe(a.getHTML())
+
+    const emptyAfterListPos = a.state.selection.from
+    a.view.dispatch(a.state.tr.insertText('after', emptyAfterListPos))
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>after</p><p>Below</p>',
+    )
+
+    a.commands.setTextSelection(emptyAfterListPos)
+    a.commands.keyboardShortcut('Backspace')
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>twoafter</p></li></ul><p>Below</p>',
+    )
+    expect(b.getHTML()).toBe(a.getHTML())
+    const mergedCaret = a.state.doc.resolve(a.state.selection.from)
+    expect(mergedCaret.parent.textContent).toBe('twoafter')
+    expect(mergedCaret.parentOffset).toBe('two'.length)
+
+    expect(a.commands.undo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>after</p><p>Below</p>',
+    )
+    expect(b.getHTML()).toBe(a.getHTML())
+    expect(a.state.doc.resolve(a.state.selection.from).parent.textContent).toBe(
+      'after',
+    )
+
+    expect(a.commands.undo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p><p>Below</p>',
+    )
+    expect(a.state.doc.resolve(a.state.selection.from).parent.textContent).toBe(
+      '',
+    )
+
+    expect(a.commands.undo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul><p>Below</p>',
+    )
+    expect(a.state.doc.resolve(a.state.selection.from).parent.textContent).toBe(
+      '',
+    )
+
+    expect(a.commands.undo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>Below</p>',
+    )
+    expect(a.state.doc.resolve(a.state.selection.from).parent.textContent).toBe(
+      'two',
+    )
+
+    expect(a.commands.redo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul><p>Below</p>',
+    )
+    expect(a.commands.redo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p><p>Below</p>',
+    )
+    expect(a.commands.redo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>two</p></li></ul><p>after</p><p>Below</p>',
+    )
+    expect(a.commands.redo()).toBe(true)
+    expect(a.getHTML()).toBe(
+      '<ul><li><p>one</p></li><li><p>twoafter</p></li></ul><p>Below</p>',
+    )
+    expect(b.getHTML()).toBe(a.getHTML())
+
+    unsubA()
+    unsubB()
+  })
 })
