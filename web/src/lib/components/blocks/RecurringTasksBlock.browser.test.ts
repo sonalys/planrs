@@ -147,6 +147,99 @@ describe('RecurringTasksBlock (browser)', () => {
     }
   })
 
+  it('right-aligns edit/delete actions, keeps the status line close below the title, and vertically aligns checkbox, name, and chevron', async () => {
+    const now = Date.now()
+    const longNameUsers: UserDirectoryEntry[] = [
+      {
+        id: ALICE_ID,
+        username: 'alysson',
+        first_name: 'Alysson',
+        last_name: 'Ribeiro',
+      },
+    ]
+    const overdueTask: RecurringTaskState = {
+      id: newSectionId(),
+      title: 'Cleaning',
+      schedule: { every_minutes: 1 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [ALICE_ID],
+      rotateAfter: 1,
+      rotationSeed: 1,
+      createdAt: new Date(now - 10 * 60_000).toISOString(),
+      createdAtMs: now - 10 * 60_000,
+      completions: [],
+    }
+
+    const host = document.createElement('div')
+    host.style.width = '360px'
+    document.body.append(host)
+
+    try {
+      render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [overdueTask],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: longNameUsers,
+          writableUserIds: [ALICE_ID],
+          onUpdateTask: vi.fn(),
+          onRemoveTask: vi.fn(),
+        },
+      })
+
+      const row = host.querySelector('tr.recurring-row') as HTMLElement
+      const checkBtn = row.querySelector('.recurring-check-btn') as HTMLElement
+      const nameEl = row.querySelector('.recurring-task-name') as HTMLElement
+      const chevronEl = row.querySelector(
+        '.recurring-expand-chevron',
+      ) as HTMLElement
+      const statusCell = row.querySelector(
+        'td.recurring-status-cell',
+      ) as HTMLElement
+      const actionsEl = row.querySelector(
+        '.recurring-row-actions',
+      ) as HTMLElement
+      const deleteBtn = row.querySelector(
+        '.recurring-delete-btn',
+      ) as HTMLElement
+
+      await waitFor(() => {
+        expect(getComputedStyle(row).display).toBe('grid')
+      })
+
+      const rowRect = row.getBoundingClientRect()
+      const rowPaddingRight = Number.parseFloat(
+        getComputedStyle(row).paddingRight,
+      )
+      const actionsRect = actionsEl.getBoundingClientRect()
+      const deleteRect = deleteBtn.getBoundingClientRect()
+      expect(
+        Math.abs(rowRect.right - rowPaddingRight - actionsRect.right),
+      ).toBeLessThanOrEqual(1.5)
+      expect(
+        Math.abs(rowRect.right - rowPaddingRight - deleteRect.right),
+      ).toBeLessThanOrEqual(1.5)
+
+      const checkRect = checkBtn.getBoundingClientRect()
+      const nameRect = nameEl.getBoundingClientRect()
+      const chevronRect = chevronEl.getBoundingClientRect()
+      const checkCenterY = (checkRect.top + checkRect.bottom) / 2
+      const nameCenterY = (nameRect.top + nameRect.bottom) / 2
+      const chevronCenterY = (chevronRect.top + chevronRect.bottom) / 2
+      expect(Math.abs(checkCenterY - nameCenterY)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(checkCenterY - chevronCenterY)).toBeLessThanOrEqual(1.5)
+
+      const statusRect = statusCell.getBoundingClientRect()
+      expect(statusRect.top - nameRect.bottom).toBeLessThanOrEqual(7)
+      expect(statusRect.top - nameRect.bottom).toBeGreaterThanOrEqual(0)
+    } finally {
+      host.remove()
+    }
+  })
+
   it('supports expanding rows inline, arrow-key navigation across rows/columns and section edges, completing tasks, and Escape-closing the form', async () => {
     const onAddTask = vi.fn()
     const onCompleteTask = vi.fn()

@@ -272,7 +272,34 @@
 }
 
 @media (hover: none) and (pointer: coarse) {
-  .app-shell > .main-scrollbar-proxy {
-    pointer-events: none;
+  .app-shell > .main-scrollbar-proxy:has(> .main-scrollbar-touch-track) {
+    position: relative;
+    width: 18px;
+    min-width: 18px;
+    overflow: hidden;
+    scrollbar-width: none;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .app-shell
+    > .main-scrollbar-proxy:has(> .main-scrollbar-touch-track)::-webkit-scrollbar {
+    display: none;
+  }
+
+  .app-shell
+    > .main-scrollbar-proxy:has(> .main-scrollbar-touch-track)
+    > .main-scrollbar-proxy-spacer {
+    display: none;
+  }
+
+  .app-shell > .main-scrollbar-proxy > .main-scrollbar-touch-track {
+    display: block;
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    touch-action: none;
   }
 }

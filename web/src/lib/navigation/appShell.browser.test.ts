@@ -3,6 +3,7 @@ import { createRawSnippet } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import { clearThemePreview, setThemePreview } from '@/lib/app/core/theme.svelte'
+import MainScrollbarProxy from '@/lib/components/navigation/MainScrollbarProxy.svelte'
 import Topbar from '@/lib/components/navigation/Topbar.svelte'
 import type { ThemeManifest } from '@/lib/models/theme/schema'
 import { bindMainScrollbarProxy } from './mainScrollbarSync'
@@ -246,7 +247,7 @@ describe('app shell', () => {
         const mobileBar = topbar.getBoundingClientRect()
         const mobileProxy = proxy.getBoundingClientRect()
         expect(getComputedStyle(proxy).display).not.toBe('none')
-        expect(getComputedStyle(proxy).pointerEvents).toBe('none')
+        expect(getComputedStyle(proxy).pointerEvents).not.toBe('none')
         expect(getComputedStyle(main).scrollbarWidth).toBe('none')
         expect(proxy.classList.contains('inactive')).toBe(false)
         expect(mobileProxy.top).toBeCloseTo(mobileBar.bottom, 0)
@@ -258,6 +259,121 @@ describe('app shell', () => {
       })
     } finally {
       handle.destroy()
+    }
+  })
+  it('supports touch and click scrubbing on the mobile scrollbar below the topbar', async () => {
+    await page.viewport(390, 800)
+    const shell = document.createElement('div')
+    shell.className = 'app-shell'
+    shell.innerHTML = `
+      <aside class="sidebar"><p>Pages</p></aside>
+      <header class="topbar"><div class="topbar-left">Workspace</div><div class="topbar-actions"><button type="button" class="icon-button">x</button></div></header>
+      <main class="main"><div class="page-shell"><article class="page" style="height: 3000px">Page</article></div></main>`
+    document.body.append(shell)
+    const topbar = shell.querySelector<HTMLElement>('.topbar')
+    const main = shell.querySelector<HTMLElement>('.main')
+    if (!topbar || !main) throw new Error('shell elements missing')
+
+    const mounted = render(MainScrollbarProxy, {
+      target: shell,
+      props: { target: main },
+    })
+    try {
+      const proxy = shell.querySelector<HTMLElement>('.main-scrollbar-proxy')
+      const track = shell.querySelector<HTMLElement>(
+        '.main-scrollbar-touch-track',
+      )
+      const thumb = shell.querySelector<HTMLElement>(
+        '.main-scrollbar-touch-thumb',
+      )
+      if (!proxy || !track || !thumb) throw new Error('scrollbar proxy missing')
+
+      await vi.waitFor(() => {
+        expect(proxy.classList.contains('inactive')).toBe(false)
+        expect(getComputedStyle(track).display).toBe('block')
+        expect(getComputedStyle(proxy).pointerEvents).toBe('auto')
+        expect(getComputedStyle(track).touchAction).toBe('none')
+        expect(getComputedStyle(main).scrollbarWidth).toBe('none')
+        expect(thumb.getBoundingClientRect().height).toBeGreaterThanOrEqual(40)
+      })
+
+      const barRect = topbar.getBoundingClientRect()
+      const proxyRect = proxy.getBoundingClientRect()
+      expect(proxyRect.top).toBeCloseTo(barRect.bottom, 0)
+      expect(proxyRect.right).toBeCloseTo(barRect.right, 0)
+
+      const trackRect = track.getBoundingClientRect()
+      const thumbRect = thumb.getBoundingClientRect()
+      const grabX = trackRect.left + trackRect.width / 2
+      const grabY = thumbRect.top + thumbRect.height / 2
+
+      track.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: 'touch',
+          clientX: grabX,
+          clientY: grabY,
+        }),
+      )
+      expect(proxy.classList.contains('is-dragging')).toBe(true)
+      expect(main.scrollTop).toBeCloseTo(0, 0)
+
+      track.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: 'touch',
+          clientX: grabX,
+          clientY: grabY + 220,
+        }),
+      )
+      const afterDragTop = main.scrollTop
+      expect(afterDragTop).toBeGreaterThan(400)
+      expect(thumb.getBoundingClientRect().top).toBeGreaterThan(
+        thumbRect.top + 180,
+      )
+
+      track.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: 'touch',
+          clientX: grabX,
+          clientY: grabY + 220,
+        }),
+      )
+      expect(proxy.classList.contains('is-dragging')).toBe(false)
+
+      const bottomY = trackRect.bottom - 20
+      track.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 2,
+          pointerType: 'mouse',
+          button: 0,
+          clientX: grabX,
+          clientY: bottomY,
+        }),
+      )
+      expect(main.scrollTop).toBeGreaterThan(afterDragTop + 400)
+      track.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 2,
+          pointerType: 'mouse',
+          button: 0,
+          clientX: grabX,
+          clientY: bottomY,
+        }),
+      )
+    } finally {
+      mounted.unmount()
     }
   })
   it('renders mobile topbar sidebar and search buttons borderless and aligned with page content', async () => {
