@@ -2,6 +2,7 @@ import { render, waitFor } from '@testing-library/svelte'
 import { page } from 'vitest/browser'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import TableBlockHarness from '@/test/TableBlockHarness.svelte'
+import ViewTableBlockHarness from '@/test/ViewTableBlockHarness.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import type { TableSectionConfig } from '@/lib/models/types'
@@ -790,5 +791,191 @@ describe('TableBlock layout', () => {
     expect(fallbackRule?.style.contain).toBe('layout style')
 
     host.remove()
+  })
+  it('centers the table and Add row together on wide and full pages when narrower than the page column, and restores full-width scrolling when widened', async () => {
+    await page.viewport(1480, 900)
+    localStorage.clear()
+    const outer = document.createElement('div')
+    outer.style.width = '1440px'
+    outer.style.margin = '0'
+    outer.style.padding = '0'
+    const shellEl = document.createElement('div')
+    shellEl.className = 'page-shell'
+    const article = document.createElement('article')
+    article.className = 'page'
+    article.dataset.width = 'thin'
+    const section = document.createElement('section')
+    section.className = 'block table-block page-block'
+    const content = document.createElement('div')
+    content.className = 'page-block-content'
+    section.append(content)
+    article.append(section)
+    shellEl.append(article)
+    outer.append(shellEl)
+    document.body.append(outer)
+
+    try {
+      const noop = () => {}
+      render(
+        TableBlockHarness,
+        {
+          config: wideConfig(3),
+          tableId: 'table-wide-align',
+          pageCanWrite: true,
+          dragEnabled: true,
+          withTools: true,
+          columnDrag: null,
+          columnDrop: null,
+          rowDrag: null,
+          rowDrop: null,
+          onColumnDragStart: noop,
+          onColumnDragEnd: noop,
+          onColumnDragOver: noop,
+          onColumnDrop: noop,
+          onRowDragStart: noop,
+          onRowDragEnd: noop,
+          onRowDragOver: noop,
+          onRowDrop: noop,
+          onAddRow: noop,
+        },
+        { baseElement: content },
+      )
+
+      await waitFor(() => expect(headerWidths(content)).toHaveLength(3))
+      dragEdge(resizer(content, 'Column 1'), -40)
+      await waitFor(() => expect(localStorage.length).toBe(1))
+
+      const frame = content.querySelector<HTMLElement>('.table-block-frame')
+      const tableShell = content.querySelector<HTMLElement>('.data-table-shell')
+      const wrap = content.querySelector<HTMLElement>('.data-table-wrap')
+      const table = content.querySelector<HTMLElement>('.data-table')
+      const addRow = content.querySelector<HTMLElement>('.table-add-row')
+      if (!frame || !tableShell || !wrap || !table || !addRow) {
+        throw new Error('table elements missing')
+      }
+
+      const expectedWidth = table.getBoundingClientRect().width
+      expect(expectedWidth).toBeGreaterThan(580)
+      expect(expectedWidth).toBeLessThan(650)
+
+      for (const pageWidth of ['wide', 'full'] as const) {
+        article.dataset.width = pageWidth
+        await waitFor(() => {
+          const contentRect = content.getBoundingClientRect()
+          const frameRect = frame.getBoundingClientRect()
+          const tableRect = table.getBoundingClientRect()
+          const addRowRect = addRow.getBoundingClientRect()
+          expect(contentRect.width).toBeGreaterThan(expectedWidth + 300)
+          expect(frameRect.width).toBeCloseTo(expectedWidth, 0)
+          expect(tableRect.width).toBeCloseTo(expectedWidth, 0)
+          expect(addRowRect.width).toBeCloseTo(expectedWidth, 0)
+          expect(addRowRect.left).toBeCloseTo(tableRect.left, 0)
+          expect(addRowRect.right).toBeCloseTo(tableRect.right, 0)
+          const contentCenter = contentRect.left + contentRect.width / 2
+          const frameCenter = frameRect.left + frameRect.width / 2
+          expect(Math.abs(frameCenter - contentCenter)).toBeLessThanOrEqual(1)
+        })
+        expect(wrap.classList.contains('is-scrollable')).toBe(false)
+        expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth)
+      }
+
+      article.dataset.width = 'wide'
+      dragEdge(resizer(content, 'Column 2'), 600)
+      await waitFor(() => {
+        expect(wrap.classList.contains('is-scrollable')).toBe(true)
+        expect(tableShell.classList.contains('has-sticky-tools')).toBe(true)
+      })
+      const wideContentRect = content.getBoundingClientRect()
+      expect(frame.getBoundingClientRect().width).toBeCloseTo(
+        wideContentRect.width,
+        0,
+      )
+      expect(addRow.getBoundingClientRect().left).toBeCloseTo(
+        wideContentRect.left,
+        0,
+      )
+      expect(addRow.getBoundingClientRect().right).toBeCloseTo(
+        wideContentRect.right,
+        0,
+      )
+
+      dragEdge(resizer(content, 'Column 2'), -600)
+      await waitFor(() => {
+        expect(wrap.classList.contains('is-scrollable')).toBe(false)
+        const tableRect = table.getBoundingClientRect()
+        const addRowRect = addRow.getBoundingClientRect()
+        expect(addRowRect.width).toBeCloseTo(tableRect.width, 0)
+        expect(addRowRect.left).toBeCloseTo(tableRect.left, 0)
+        expect(addRowRect.right).toBeCloseTo(tableRect.right, 0)
+        const contentRect = content.getBoundingClientRect()
+        const contentCenter = contentRect.left + contentRect.width / 2
+        const tableCenter = tableRect.left + tableRect.width / 2
+        expect(Math.abs(tableCenter - contentCenter)).toBeLessThanOrEqual(1)
+      })
+    } finally {
+      outer.remove()
+      localStorage.clear()
+    }
+  })
+  it('centers a linked ViewTableBlock on a wide page when its columns are narrower than the page column', async () => {
+    await page.viewport(1480, 900)
+    localStorage.clear()
+    const config = wideConfig(2)
+    const tableId = 'linked-table-wide-align'
+    localStorage.setItem(
+      `planrs:offline:tableColumnWidths:${tableId}`,
+      JSON.stringify({
+        [config.columns[0]!.id]: 200,
+        [config.columns[1]!.id]: 240,
+      }),
+    )
+
+    const outer = document.createElement('div')
+    outer.style.width = '1440px'
+    const shellEl = document.createElement('div')
+    shellEl.className = 'page-shell'
+    const article = document.createElement('article')
+    article.className = 'page'
+    article.dataset.width = 'wide'
+    const section = document.createElement('section')
+    section.className = 'block page-block view-block table-block'
+    const content = document.createElement('div')
+    content.className = 'page-block-content'
+    section.append(content)
+    article.append(section)
+    shellEl.append(article)
+    outer.append(shellEl)
+    document.body.append(outer)
+
+    try {
+      render(
+        ViewTableBlockHarness,
+        {
+          config,
+          status: 'ready',
+          error: '',
+          tableId,
+        },
+        { baseElement: content },
+      )
+
+      await waitFor(() => {
+        const frame = content.querySelector<HTMLElement>('.table-block-frame')
+        const table = content.querySelector<HTMLElement>('.data-table')
+        if (!frame || !table) throw new Error('view table elements missing')
+        const contentRect = content.getBoundingClientRect()
+        const frameRect = frame.getBoundingClientRect()
+        const tableRect = table.getBoundingClientRect()
+        expect(frameRect.width).toBeCloseTo(442, 0)
+        expect(tableRect.width).toBeCloseTo(442, 0)
+        expect(tableRect.left).toBeCloseTo(frameRect.left, 0)
+        const contentCenter = contentRect.left + contentRect.width / 2
+        const tableCenter = tableRect.left + tableRect.width / 2
+        expect(Math.abs(tableCenter - contentCenter)).toBeLessThanOrEqual(1)
+      })
+    } finally {
+      outer.remove()
+      localStorage.clear()
+    }
   })
 })

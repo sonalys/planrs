@@ -11,9 +11,10 @@
     config: TableSectionConfig
     status: 'idle' | 'loading' | 'ready' | 'error'
     error: string
+    tableId?: string
   }
 
-  let { config, status, error }: Props = $props()
+  let { config, status, error, tableId }: Props = $props()
 
   const features = tableFeatures({})
   const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>(
@@ -34,4 +35,4 @@
   })
 </script>
 
-<ViewTableBlock {table} {config} {status} {error} />
+<ViewTableBlock {table} {config} {status} {error} {tableId} />

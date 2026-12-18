@@ -499,13 +499,19 @@
 </script>
 
 <div
-  class="data-table-shell"
-  class:is-scrollable={scrollable}
-  class:has-sticky-tools={scrollable && hasTools}
-  class:can-scroll-left={canScrollLeft}
-  class:can-scroll-right={canScrollRight}
-  bind:this={shellEl}
+  class="table-block-frame"
+  style:--table-frame-width={layout.width === null
+    ? undefined
+    : `${layout.width + 2}px`}
 >
+  <div
+    class="data-table-shell"
+    class:is-scrollable={scrollable}
+    class:has-sticky-tools={scrollable && hasTools}
+    class:can-scroll-left={canScrollLeft}
+    class:can-scroll-right={canScrollRight}
+    bind:this={shellEl}
+  >
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="data-table-wrap"
@@ -637,18 +643,19 @@
         {/each}
       </tbody>
     </table>
+    </div>
   </div>
+  {#if pageCanWrite && onAddRow}
+    <button
+      type="button"
+      class="table-ghost-add table-add-row"
+      title="Add row (Ctrl+Enter)"
+      aria-label="Add row"
+      onclick={() => onAddRow?.()}
+      onkeydown={handleWrapKeydown}
+    >
+      <span aria-hidden="true">+</span>
+      <span>Add row</span>
+    </button>
+  {/if}
 </div>
-{#if pageCanWrite && onAddRow}
-  <button
-    type="button"
-    class="table-ghost-add table-add-row"
-    title="Add row (Ctrl+Enter)"
-    aria-label="Add row"
-    onclick={() => onAddRow?.()}
-    onkeydown={handleWrapKeydown}
-  >
-    <span aria-hidden="true">+</span>
-    <span>Add row</span>
-  </button>
-{/if}
