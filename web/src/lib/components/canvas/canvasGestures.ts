@@ -3,9 +3,11 @@ import {
   arrowLineStyle,
   type ArrowRoute,
   atLeastSize,
+  boundsOf,
   CANVAS_ANCHOR_REACH,
   CANVAS_MAX_HEIGHT,
   CANVAS_MIN_HEIGHT,
+  CANVAS_SNAP_TOLERANCE_PX,
   type CanvasAnchor,
   type CanvasChange,
   type CanvasFontSize,
@@ -14,6 +16,7 @@ import {
   type CanvasObjectInit,
   type CanvasProperty,
   type CanvasShape,
+  type CanvasSnapGuide,
   type CanvasStyle,
   type CanvasValues,
   canvasFontMetrics,
@@ -28,6 +31,7 @@ import {
   roundCanvas,
   scaleBlockRect,
   scaleRectInto,
+  snapRectToTargets,
   toCanvasPoint,
   type Viewport,
   withGroups,
@@ -52,8 +56,16 @@ export type Gesture =
   | {
       kind: 'move'
       start: Point
-      origins: Array<{ id: CanvasObjectId; x: number; y: number }>
+      bounds: Rect | null
+      origins: Array<{
+        id: CanvasObjectId
+        x: number
+        y: number
+        width: number
+        height: number
+      }>
       arrows: Array<{ id: CanvasObjectId; points: Point[] }>
+      guides: CanvasSnapGuide[]
       moved: boolean
     }
   | {
@@ -106,6 +118,7 @@ interface PointerMoveSample {
   pointerId: number
   pointerType: string
   shiftKey: boolean
+  altKey: boolean
 }
 
 export const DRAG_THRESHOLD = 3
@@ -199,6 +212,7 @@ export interface CanvasGestureContext {
   getBarHeight: () => number
   getStyle: () => CanvasStyle
   getShown: () => CanvasObject[]
+  getVisibleShown: () => CanvasObject[]
   getRoutes: () => ReadonlyMap<string, ArrowRoute>
   getSelection: () => CanvasObjectId[]
   setSelection: (next: CanvasObjectId[]) => void
@@ -523,6 +537,8 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       ) {
         active.origins = origins
         active.arrows = arrows
+        active.bounds = boundsOf(origins)
+        active.guides = []
         const next: Record<string, Draft> = {}
         for (const [id, draft] of Object.entries(ctx.getDrafts())) {
           if (liveIds.has(id)) next[id] = draft
@@ -778,19 +794,47 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       active.moved = true
       if (holdTimer) clearTimeout(holdTimer)
       holdTimer = null
+      let snappedDx = dx
+      let snappedDy = dy
+      let guides: CanvasSnapGuide[] = []
+      if (active.bounds && !sample.altKey) {
+        const movingIds = new Set<string>(
+          active.origins.map((entry) => entry.id),
+        )
+        const targets = ctx
+          .getVisibleShown()
+          .filter(
+            (object) => object.shape !== 'arrow' && !movingIds.has(object.id),
+          )
+        const rawBounds: Rect = {
+          x: active.bounds.x + dx,
+          y: active.bounds.y + dy,
+          width: active.bounds.width,
+          height: active.bounds.height,
+        }
+        const snap = snapRectToTargets(
+          rawBounds,
+          targets,
+          CANVAS_SNAP_TOLERANCE_PX / Math.max(viewport.zoom, 0.01),
+        )
+        snappedDx = dx + snap.dx
+        snappedDy = dy + snap.dy
+        guides = snap.guides
+      }
+      active.guides = guides
       const next = { ...ctx.getDrafts() }
       for (const origin of active.origins) {
         next[origin.id] = {
-          x: roundCanvas(origin.x + dx),
-          y: roundCanvas(origin.y + dy),
+          x: roundCanvas(origin.x + snappedDx),
+          y: roundCanvas(origin.y + snappedDy),
         }
       }
       for (const arrow of active.arrows) {
         if (arrow.points.length === 0) continue
         next[arrow.id] = {
           points: arrow.points.map((entry) => ({
-            x: roundCanvas(entry.x + dx),
-            y: roundCanvas(entry.y + dy),
+            x: roundCanvas(entry.x + snappedDx),
+            y: roundCanvas(entry.y + snappedDy),
           })),
         }
       }
@@ -1068,19 +1112,28 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       }
       if (!canWrite) return
       const shown = ctx.getShown()
+      const origins = shown
+        .filter((object) => nextSelection.includes(object.id))
+        .filter((object) => object.shape !== 'arrow')
+        .filter((object) => !isLocked(object, 'x') || !isLocked(object, 'y'))
+        .map((object) => ({
+          id: object.id,
+          x: object.x,
+          y: object.y,
+          width: object.width,
+          height: object.height,
+        }))
       ctx.setGesture({
         kind: 'move',
         start: point,
+        bounds: boundsOf(origins),
         moved: false,
-        origins: shown
-          .filter((object) => nextSelection.includes(object.id))
-          .filter((object) => object.shape !== 'arrow')
-          .filter((object) => !isLocked(object, 'x') || !isLocked(object, 'y'))
-          .map((object) => ({ id: object.id, x: object.x, y: object.y })),
+        origins,
         arrows: shown
           .filter((object) => nextSelection.includes(object.id))
           .filter((object) => object.shape === 'arrow')
           .map((object) => ({ id: object.id, points: object.points })),
+        guides: [],
       })
       capture()
       return
@@ -1101,6 +1154,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       pointerId: event.pointerId,
       pointerType: event.pointerType,
       shiftKey: event.shiftKey,
+      altKey: event.altKey,
     }
     if (moveFrameId !== null) return
     if (typeof requestAnimationFrame !== 'function') {

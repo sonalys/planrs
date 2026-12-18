@@ -346,15 +346,13 @@
   box-shadow: 0 0 0 calc(1px * var(--canvas-inverse, 1)) var(--canvas-accent);
 }
 
-.canvas-arrow-curve {
+.canvas-arrow-svg {
   position: absolute;
-  top: 0;
-  left: 0;
   overflow: visible;
   pointer-events: none;
 }
 
-.canvas-arrow.selected .canvas-curve-path {
+.canvas-arrow.selected .canvas-arrow-path {
   filter: drop-shadow(
     0 0 calc(1.5px * var(--canvas-inverse, 1)) var(--canvas-accent)
   );
@@ -807,6 +805,23 @@
   border: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
   background: color-mix(in srgb, var(--canvas-accent) 10%, transparent);
   pointer-events: none;
+}
+
+.canvas-snap-guide {
+  position: absolute;
+  z-index: 4;
+  background: var(--canvas-accent);
+  pointer-events: none;
+}
+
+.canvas-snap-guide.vertical {
+  width: calc(1px * var(--canvas-inverse, 1));
+  transform: translateX(-50%);
+}
+
+.canvas-snap-guide.horizontal {
+  height: calc(1px * var(--canvas-inverse, 1));
+  transform: translateY(-50%);
 }
 
 .canvas-pointer {
@@ -1761,6 +1776,10 @@
   .canvas-root .canvas-swatch {
     forced-color-adjust: none;
     border-color: CanvasText;
+  }
+
+  .canvas-snap-guide {
+    background: Highlight;
   }
 
   .canvas-root .canvas-swatch[aria-pressed="true"] {

@@ -73,6 +73,15 @@
     canvasBlockBarHeight,
   } from "@/lib/models/canvas/canvasBlock";
   import { type CanvasObjectId, type UserId, uuidv7 } from "@/lib/models/ids";
+  import { registerClipboardOwner } from "@/lib/editor/clipboardCommands";
+  import { htmlIsLoneLink } from "@/lib/editor/clipboardHtml";
+  import { transferImageFiles } from "@/lib/editor/imageFiles";
+  import {
+    CANVAS_CLIPBOARD_MIME,
+    type CanvasObjectsClipboardPayload,
+    parseCanvasObjectsClipboard,
+  } from "@/lib/editor/pageClipboard";
+  import { loneLink } from "@/lib/models/page/link";
   import { propertyEntry } from "@/lib/models/page/properties";
   import CanvasArrowLayer from "./CanvasArrowLayer.svelte";
   import CanvasObjectLayer, {
@@ -176,6 +185,15 @@
 
     onpastelink?: (href: string, at: Point) => void;
 
+    oncopyobjects?: (
+      ids: CanvasObjectId[],
+    ) => { payload: string; plain: string } | null;
+
+    onpasteobjects?: (
+      payload: CanvasObjectsClipboardPayload,
+      options: { at: Point; viewportRect: Rect | null; step: number },
+    ) => Promise<CanvasObjectId[]>;
+
     selectRequest?: {
       ids: CanvasObjectId[];
       key: number;
@@ -231,6 +249,8 @@
     oninsert,
     onpastefiles,
     onpastelink,
+    oncopyobjects,
+    onpasteobjects,
     selectRequest = null,
     canUndo = false,
     canRedo = false,
@@ -974,6 +994,9 @@
     prevInViewportIds = next;
     return next;
   });
+  const snapGuides = $derived(
+    gesture?.kind === "move" && gesture.moved ? gesture.guides : [],
+  );
   const shapeTool = $derived(
     tool !== "hand" && tool !== "select" && tool !== "arrow",
   );
@@ -1074,6 +1097,7 @@
     getBarHeight: () => barHeight,
     getStyle: () => style,
     getShown: () => shown,
+    getVisibleShown: () => visibleShown,
     getRoutes: () => routes,
     getSelection: () => selection,
     setSelection: (next) => {
@@ -1157,7 +1181,6 @@
       spaceHeld = held;
     },
     getViewport: () => viewport,
-    viewCenter: () => gestures.viewCenter(),
     getObjects: () => objects,
     getShown: () => shown,
     getSelected: () => selected,
@@ -1194,7 +1217,6 @@
     },
     cancelActiveGesture: () => gestures.cancelActiveGesture(),
     commitDrafts: () => gestures.commitDrafts(),
-    isRecentMiddleClick: () => gestures.isRecentMiddleClick(),
     openMenu: (screen) => openMenu(screen),
     chooseTool: (next) => chooseTool(next, true),
     groupSelected,
@@ -1212,8 +1234,83 @@
     toggleExpanded,
     getOnExit: () => onexit,
     getOnBlockEnd: () => onblockend,
-    getOnPasteFiles: () => onpastefiles,
-    getOnPasteLink: () => onpastelink,
+  });
+
+  let lastPastedPayload: string | null = null;
+  let pasteCascade = 0;
+
+  async function pasteCopiedObjects(
+    payload: CanvasObjectsClipboardPayload,
+    options: { at: Point; viewportRect: Rect | null; step: number },
+  ): Promise<void> {
+    if (!onpasteobjects) return;
+    const ids = await onpasteobjects(payload, options);
+    if (!destroyed && ids.length > 0) {
+      selection = ids;
+      entered = true;
+      tool = "select";
+      menu = null;
+    }
+  }
+
+  $effect(() => {
+    const host = surface;
+    if (!host) return;
+    return registerClipboardOwner(host, {
+      order: "target",
+      copy: ({ target, cut, data }) => {
+        if (
+          target !== host ||
+          editing ||
+          editingValue ||
+          selection.length === 0 ||
+          !oncopyobjects
+        ) {
+          return false;
+        }
+        if (cut && !canWrite) return false;
+        const copied = oncopyobjects(selection);
+        if (!copied) return false;
+        data.setData(CANVAS_CLIPBOARD_MIME, copied.payload);
+        if (copied.plain !== "") data.setData("text/plain", copied.plain);
+        lastPastedPayload = null;
+        pasteCascade = 0;
+        if (cut) removeSelected();
+        return true;
+      },
+      paste: ({ target, data, event }) => {
+        if (target !== host || editing || editingValue || !canWrite) {
+          return false;
+        }
+        if (gestures.isRecentMiddleClick()) return true;
+        const at = toCanvasPoint(viewport, gestures.viewCenter());
+        const rawCanvas = data.getData(CANVAS_CLIPBOARD_MIME);
+        if (rawCanvas && onpasteobjects) {
+          const parsed = parseCanvasObjectsClipboard(rawCanvas);
+          if (parsed) {
+            const step =
+              rawCanvas === lastPastedPayload ? pasteCascade + 1 : 1;
+            lastPastedPayload = rawCanvas;
+            pasteCascade = step;
+            const viewportRect = canvasViewportRect(viewport, viewSize, 0);
+            void pasteCopiedObjects(parsed, { at, viewportRect, step });
+            return true;
+          }
+        }
+        const files = transferImageFiles(event?.clipboardData ?? null);
+        if (files.length > 0) {
+          if (!onpastefiles) return false;
+          onpastefiles(files, at);
+          return true;
+        }
+        const href = loneLink(data.getData("text/plain") ?? "");
+        if (!href || !onpastelink) return false;
+        const html = data.getData("text/html") ?? "";
+        if (html && !htmlIsLoneLink(html, href)) return false;
+        onpastelink(href, at);
+        return true;
+      },
+    });
   });
 
   onDestroy(() => {
@@ -1956,10 +2053,10 @@
       onfocusin={handleSurfaceFocusIn}
       onfocusout={handleSurfaceFocusOut}
       onblur={() => (spaceHeld = false)}
-      onpaste={keyboard.handlePaste}
       ondragover={gestures.handleDragOver}
       ondrop={gestures.handleDrop}
-      data-canvas-paste={canWrite && (onpastefiles || onpastelink)
+      data-canvas-paste={canWrite &&
+      (onpasteobjects || onpastefiles || onpastelink)
         ? ""
         : undefined}
     >
@@ -2017,6 +2114,25 @@
           {editedArrow}
           zoom={viewport.zoom}
         />
+
+        {#each snapGuides as guide (`${guide.axis}:${guide.at}:${guide.from}:${guide.to}`)}
+          <div
+            class="canvas-snap-guide"
+            class:vertical={guide.axis === "x"}
+            class:horizontal={guide.axis === "y"}
+            data-canvas-guide={guide.axis}
+            data-guide-at={guide.at}
+            aria-hidden="true"
+            style:left={`${guide.axis === "x" ? guide.at : guide.from}px`}
+            style:top={`${guide.axis === "y" ? guide.at : guide.from}px`}
+            style:width={guide.axis === "y"
+              ? `${Math.max(1, guide.to - guide.from)}px`
+              : undefined}
+            style:height={guide.axis === "x"
+              ? `${Math.max(1, guide.to - guide.from)}px`
+              : undefined}
+          ></div>
+        {/each}
 
         {#if marquee}
           <div

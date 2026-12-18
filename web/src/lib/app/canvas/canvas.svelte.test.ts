@@ -33,6 +33,7 @@ import {
   newRowId,
   newSectionId,
 } from '@/lib/models/ids'
+import { parseCanvasObjectsClipboard } from '@/lib/editor/pageClipboard'
 import { newTableBlocks, tableFromBlocks } from '@/lib/models/page/tableView'
 import type { CoreBlock, DocumentSummary } from '@/lib/models/types'
 
@@ -113,12 +114,14 @@ const {
   chooseCanvasLinkDocument,
   chooseCanvasStyle,
   closeCanvasLinkEditor,
+  copyCanvasObjects,
   createCanvasBlockObject,
   createCanvasObject,
   duplicateCanvasObjects,
   findOpenCanvasObject,
   moveCanvasLayer,
   openCanvasLinkEditor,
+  pasteCanvasObjects,
   removeCanvasObjects,
   renameCanvasObject,
   saveCanvasBlock,
@@ -1412,5 +1415,160 @@ describe('block objects', () => {
     expect(afterLinked.find((o) => o.id === plainId)).toBe(
       first.find((o) => o.id === plainId),
     )
+  })
+  it('copies and pastes selected canvas shapes, arrows, groups, checklists, and tables with remapped ids and single-step undo', async () => {
+    const page = openCanvasPage()
+    const shapeA = placeShape(page, 40, 50, {
+      text: { type: 'string', value: 'Alpha' },
+      group: { type: 'string', value: 'grp-1' },
+    })
+    const shapeB = placeShape(page, 220, 50, {
+      text: { type: 'string', value: 'Beta' },
+      group: { type: 'string', value: 'grp-1' },
+    })
+    const outside = placeShape(page, 400, 50, {
+      text: { type: 'string', value: 'Outside' },
+    })
+    const insideArrow = addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: shapeA,
+      end: shapeB,
+      points: { type: 'list', item_type: 'float', value: [160, 80] },
+    })
+    const danglingArrow = addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: shapeB,
+      end: outside,
+    })
+    const checklistId = placeBlockObject(
+      page,
+      { type: 'checklist' },
+      'Tasks',
+      { x: canvasStoredValue('x', 40), y: canvasStoredValue('y', 160) },
+      [
+        {
+          block: {
+            id: 'ck-1',
+            type: 'entry',
+            label: 'Ship it',
+            checked: false,
+            indent: 0,
+          },
+          label: '<rich-text v="1"><p><b>Ship</b> it</p></rich-text>',
+        },
+      ],
+    )
+    const column = newColumnId()
+    const row = newRowId()
+    const tableId = placeBlockObject(
+      page,
+      { type: 'table' },
+      'Metrics',
+      { x: canvasStoredValue('x', 220), y: canvasStoredValue('y', 160) },
+      [
+        {
+          block: {
+            id: column,
+            type: 'column',
+            name: 'Metric',
+            columnType: 'string',
+          },
+        },
+        {
+          block: {
+            id: row,
+            type: 'row',
+            [column]: { type: 'string', value: '99%' },
+          },
+        },
+      ],
+    )
+
+    const copied = copyCanvasObjects(page.sectionId, [
+      shapeA,
+      shapeB,
+      insideArrow,
+      danglingArrow,
+      checklistId,
+      tableId,
+    ])
+    expect(copied).not.toBeNull()
+    expect(copied?.plain).toContain('Alpha')
+    expect(copied?.plain).toContain('Ship it')
+
+    const parsed = parseCanvasObjectsClipboard(copied?.payload ?? '')
+    expect(parsed?.objects).toHaveLength(5)
+    if (!parsed) throw new Error('expected parsed clipboard payload')
+
+    const pastedIds = await pasteCanvasObjects(page.sectionId, parsed, {
+      at: { x: 500, y: 500 },
+      viewportRect: { x: 0, y: 0, width: 600, height: 600 },
+      step: 1,
+    })
+    expect(pastedIds).toHaveLength(5)
+    const blocks = readBlocksInside(page.crdt, page.sectionId)
+    const pastedA = blocks.find((b) => b.id === pastedIds[0])
+    const pastedB = blocks.find((b) => b.id === pastedIds[1])
+    const pastedArrow = blocks.find((b) => b.id === pastedIds[2])
+    const pastedChecklist = blocks.find((b) => b.id === pastedIds[3])
+    const pastedTable = blocks.find((b) => b.id === pastedIds[4])
+    if (!pastedChecklist || !pastedTable) {
+      throw new Error('expected pasted checklist and table')
+    }
+
+    expect(readCanvasValue('x', pastedA?.x)).toBe(56)
+    expect(readCanvasValue('y', pastedA?.y)).toBe(66)
+    expect((pastedA?.group as { value?: string })?.value).toBeTruthy()
+    expect((pastedA?.group as { value?: string })?.value).not.toBe('grp-1')
+    expect((pastedB?.group as { value?: string })?.value).toBe(
+      (pastedA?.group as { value?: string })?.value,
+    )
+    expect(readObjectRef(pastedArrow?.start)).toBe(pastedIds[0])
+    expect(readObjectRef(pastedArrow?.end)).toBe(pastedIds[1])
+    expect((pastedArrow?.points as { value?: number[] })?.value).toEqual([
+      176, 96,
+    ])
+
+    const pastedEntries = readBlocksInside(page.crdt, pastedChecklist.id)
+    expect(pastedEntries).toHaveLength(1)
+    const pastedEntry = pastedEntries[0]
+    if (!pastedEntry) throw new Error('expected pasted entry')
+    expect(readLabelRichText(page.crdt, pastedEntry.id)).toBe(
+      '<rich-text v="1"><p><b>Ship</b> it</p></rich-text>',
+    )
+    const pastedTableModel = tableFromBlocks(
+      readBlocksInside(page.crdt, pastedTable.id),
+    )
+    expect(pastedTableModel.columns).toHaveLength(1)
+    expect(pastedTableModel.rows).toHaveLength(1)
+
+    const offscreenIds = await pasteCanvasObjects(page.sectionId, parsed, {
+      at: { x: 1000, y: 800 },
+      viewportRect: { x: 800, y: 600, width: 400, height: 400 },
+      step: 1,
+    })
+    expect(offscreenIds).toHaveLength(5)
+    const centeredA = readBlocksInside(page.crdt, page.sectionId).find(
+      (b) => b.id === offscreenIds[0],
+    )
+    expect(readCanvasValue('x', centeredA?.x)).toBeGreaterThan(700)
+    expect(readCanvasValue('y', centeredA?.y)).toBeGreaterThan(500)
+
+    const lastUndo = history.steps.pop()
+    expect(lastUndo).toBeDefined()
+    lastUndo?.undo()
+    expect(
+      readBlocksInside(page.crdt, page.sectionId).some((b) =>
+        offscreenIds.includes(b.id as CanvasObjectId),
+      ),
+    ).toBe(false)
+    lastUndo?.redo()
+    expect(
+      readBlocksInside(page.crdt, page.sectionId).some((b) =>
+        offscreenIds.includes(b.id as CanvasObjectId),
+      ),
+    ).toBe(true)
   })
 })

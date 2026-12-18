@@ -32,8 +32,12 @@
   import type { AwarenessCanvasSelection } from "@/lib/collab/awareness";
   import Icon from "@/lib/components/common/Icon.svelte";
   import {
-    arrowHead,
+    arrowDashArray,
+    arrowHeadSvgPath,
+    arrowPolylineSvgPath,
+    arrowRenderStrokeWidth,
     type ArrowRoute,
+    arrowSvgBox,
     CANVAS_DEFAULTS,
     CANVAS_HANDLES,
     type CanvasLink,
@@ -119,16 +123,6 @@
     onCommitEditing,
     onCollapseExpanded,
   }: Props = $props();
-
-  function curveDashArray(
-    strokeStyle: CanvasValues["stroke_style"],
-    strokeWidth: number,
-  ): string | undefined {
-    if (strokeStyle === "dashed")
-      return `${strokeWidth * 3.5} ${strokeWidth * 2.5}`;
-    if (strokeStyle === "dotted") return `0.5 ${strokeWidth * 2.4}`;
-    return undefined;
-  }
 
   const selectionSet = $derived(new Set(selection));
   const documentTitles = $derived.by(() => {
@@ -336,6 +330,14 @@
     {@const route = routes.get(object.id)}
     {@const path = route?.path}
     {#if route && path && hiddenArrowId !== object.id}
+      {@const strokeWidth = arrowRenderStrokeWidth(
+        object.stroke_width,
+        viewportZoom,
+      )}
+      {@const strokeColor = canvasPaint(object.stroke, "stroke")}
+      {@const shaftPath = route.svgPath ?? arrowPolylineSvgPath(path)}
+      {@const headPath = arrowHeadSvgPath(path, strokeWidth)}
+      {@const svgBox = arrowSvgBox(route.bounds, strokeWidth)}
       <div
         class="canvas-object canvas-arrow"
         class:selected={selectionSet.has(object.id)}
@@ -348,40 +350,42 @@
         role="img"
         aria-label="Arrow"
       >
-        {#if route.svgPath}
-          <svg
-            class="canvas-arrow-curve"
-            width="1"
-            height="1"
-            aria-hidden="true"
-          >
+        <svg
+          class="canvas-arrow-svg"
+          style:left={`${svgBox.x}px`}
+          style:top={`${svgBox.y}px`}
+          width={svgBox.width}
+          height={svgBox.height}
+          viewBox={`${svgBox.x} ${svgBox.y} ${svgBox.width} ${svgBox.height}`}
+          aria-hidden="true"
+        >
+          {#if shaftPath}
             <path
-              class="canvas-curve-path"
-              d={route.svgPath}
+              class="canvas-arrow-path canvas-arrow-shaft"
+              d={shaftPath}
               fill="none"
-              stroke={canvasPaint(object.stroke, "stroke")}
-              stroke-width={object.stroke_width}
-              stroke-dasharray={curveDashArray(
+              stroke={strokeColor}
+              stroke-width={strokeWidth}
+              stroke-dasharray={arrowDashArray(
                 object.stroke_style,
-                object.stroke_width,
+                strokeWidth,
               )}
               stroke-linecap="round"
+              stroke-linejoin="round"
             />
-          </svg>
-        {:else}
-          {@render strokes(
-            route.segments,
-            canvasPaint(object.stroke, "stroke"),
-            object.stroke_width,
-            object.stroke_style,
-          )}
-        {/if}
-        {@render strokes(
-          arrowHead(path, object.stroke_width),
-          canvasPaint(object.stroke, "stroke"),
-          object.stroke_width,
-          "solid",
-        )}
+          {/if}
+          {#if headPath}
+            <path
+              class="canvas-arrow-path canvas-arrow-head"
+              d={headPath}
+              fill="none"
+              stroke={strokeColor}
+              stroke-width={strokeWidth}
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          {/if}
+        </svg>
       </div>
     {/if}
   {:else if object.shape === "block" && object.block}

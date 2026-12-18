@@ -1076,6 +1076,229 @@ export function arrowHead(
   }))
 }
 
+export function arrowRenderStrokeWidth(
+  strokeWidth: number,
+  zoom: number,
+): number {
+  if (strokeWidth <= 0) return 0
+  const safeZoom = Math.max(zoom, 0.01)
+  const minScreenPx = 1 + Math.max(0, 1 - safeZoom) * 0.5
+  return Math.max(strokeWidth, minScreenPx / safeZoom)
+}
+
+export function arrowDashArray(
+  strokeStyle: 'solid' | 'dashed' | 'dotted' | 'none',
+  strokeWidth: number,
+): string | undefined {
+  if (strokeStyle === 'dashed') {
+    return `${strokeWidth * 3.5} ${strokeWidth * 2.5}`
+  }
+  if (strokeStyle === 'dotted') {
+    return `${Math.max(0.1, strokeWidth * 0.1)} ${strokeWidth * 2.4}`
+  }
+  return undefined
+}
+
+export function arrowPolylineSvgPath(path: readonly Point[]): string {
+  if (path.length === 0) return ''
+  return path
+    .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
+    .join(' ')
+}
+
+export function arrowHeadSvgPath(
+  path: readonly Point[],
+  strokeWidth: number,
+): string {
+  const tip = path[path.length - 1]
+  const before = path[path.length - 2]
+  if (!tip || !before) return ''
+  const tipDx = tip.x - before.x
+  const tipDy = tip.y - before.y
+  if (Math.hypot(tipDx, tipDy) <= 0.001) return ''
+  let totalLength = 0
+  for (let index = 1; index < path.length; index += 1) {
+    const prev = path[index - 1] as Point
+    const curr = path[index] as Point
+    totalLength += Math.hypot(curr.x - prev.x, curr.y - prev.y)
+  }
+  const back = Math.atan2(before.y - tip.y, before.x - tip.x)
+  const spread = (26 * Math.PI) / 180
+  const rawLength = 8 + strokeWidth * 2
+  const length = Math.min(rawLength, Math.max(8, totalLength * 0.75))
+  const leftX = roundCanvas(tip.x + Math.cos(back - spread) * length)
+  const leftY = roundCanvas(tip.y + Math.sin(back - spread) * length)
+  const rightX = roundCanvas(tip.x + Math.cos(back + spread) * length)
+  const rightY = roundCanvas(tip.y + Math.sin(back + spread) * length)
+  return `M ${leftX} ${leftY} L ${roundCanvas(tip.x)} ${roundCanvas(tip.y)} L ${rightX} ${rightY}`
+}
+
+export function arrowSvgBox(bounds: Rect | null, strokeWidth: number): Rect {
+  const pad = Math.ceil(12 + strokeWidth * 3)
+  if (!bounds) {
+    return { x: -pad, y: -pad, width: pad * 2, height: pad * 2 }
+  }
+  return {
+    x: bounds.x - pad,
+    y: bounds.y - pad,
+    width: Math.max(1, bounds.width + pad * 2),
+    height: Math.max(1, bounds.height + pad * 2),
+  }
+}
+
+export const CANVAS_SNAP_TOLERANCE_PX = 6
+
+export interface CanvasSnapGuide {
+  axis: 'x' | 'y'
+  at: number
+  from: number
+  to: number
+}
+
+interface CanvasSnapResult {
+  dx: number
+  dy: number
+  guides: CanvasSnapGuide[]
+}
+
+function snapAxis(
+  movingEdges: readonly [number, number],
+  movingCenter: number,
+  movingPerpStart: number,
+  movingPerpEnd: number,
+  targets: readonly Rect[],
+  axis: 'x' | 'y',
+  tolerance: number,
+): { delta: number; at: number | null; matchedCenter: boolean } {
+  let bestDist = tolerance + 0.001
+  let bestGap = Number.POSITIVE_INFINITY
+  let bestDelta = 0
+  let bestAt: number | null = null
+  let bestCenter = false
+
+  for (const target of targets) {
+    const targetStart = axis === 'x' ? target.x : target.y
+    const targetSize = axis === 'x' ? target.width : target.height
+    const targetEnd = targetStart + targetSize
+    const targetCenter = targetStart + targetSize / 2
+    const targetPerpStart = axis === 'x' ? target.y : target.x
+    const targetPerpEnd =
+      targetPerpStart + (axis === 'x' ? target.height : target.width)
+    const gap = Math.max(
+      0,
+      movingPerpStart - targetPerpEnd,
+      targetPerpStart - movingPerpEnd,
+    )
+
+    const tryCandidate = (
+      movingCoord: number,
+      targetCoord: number,
+      isCenter: boolean,
+    ): void => {
+      const delta = targetCoord - movingCoord
+      const dist = Math.abs(delta)
+      if (dist > tolerance) return
+      if (
+        dist < bestDist - 0.01 ||
+        (Math.abs(dist - bestDist) <= 0.01 && gap < bestGap)
+      ) {
+        bestDist = dist
+        bestGap = gap
+        bestDelta = delta
+        bestAt = targetCoord
+        bestCenter = isCenter
+      }
+    }
+
+    tryCandidate(movingEdges[0], targetStart, false)
+    tryCandidate(movingEdges[0], targetEnd, false)
+    tryCandidate(movingEdges[1], targetStart, false)
+    tryCandidate(movingEdges[1], targetEnd, false)
+    tryCandidate(movingCenter, targetCenter, true)
+  }
+
+  return { delta: bestDelta, at: bestAt, matchedCenter: bestCenter }
+}
+
+export function snapRectToTargets(
+  moving: Rect,
+  targets: readonly Rect[],
+  tolerance: number,
+): CanvasSnapResult {
+  if (targets.length === 0 || tolerance <= 0) {
+    return { dx: 0, dy: 0, guides: [] }
+  }
+  const snapX = snapAxis(
+    [moving.x, moving.x + moving.width],
+    moving.x + moving.width / 2,
+    moving.y,
+    moving.y + moving.height,
+    targets,
+    'x',
+    tolerance,
+  )
+  const snapY = snapAxis(
+    [moving.y, moving.y + moving.height],
+    moving.y + moving.height / 2,
+    moving.x,
+    moving.x + moving.width,
+    targets,
+    'y',
+    tolerance,
+  )
+
+  const snappedX = moving.x + snapX.delta
+  const snappedY = moving.y + snapY.delta
+  const guides: CanvasSnapGuide[] = []
+  const epsilon = 0.5
+
+  if (snapX.at !== null) {
+    let from = snappedY
+    let to = snappedY + moving.height
+    for (const target of targets) {
+      const matches = snapX.matchedCenter
+        ? Math.abs(target.x + target.width / 2 - snapX.at) <= epsilon
+        : Math.abs(target.x - snapX.at) <= epsilon ||
+          Math.abs(target.x + target.width - snapX.at) <= epsilon
+      if (!matches) continue
+      from = Math.min(from, target.y)
+      to = Math.max(to, target.y + target.height)
+    }
+    guides.push({
+      axis: 'x',
+      at: roundCanvas(snapX.at),
+      from: roundCanvas(from),
+      to: roundCanvas(to),
+    })
+  }
+
+  if (snapY.at !== null) {
+    let from = snappedX
+    let to = snappedX + moving.width
+    for (const target of targets) {
+      const matches = snapY.matchedCenter
+        ? Math.abs(target.y + target.height / 2 - snapY.at) <= epsilon
+        : Math.abs(target.y - snapY.at) <= epsilon ||
+          Math.abs(target.y + target.height - snapY.at) <= epsilon
+      if (!matches) continue
+      from = Math.min(from, target.x)
+      to = Math.max(to, target.x + target.width)
+    }
+    guides.push({
+      axis: 'y',
+      at: roundCanvas(snapY.at),
+      from: roundCanvas(from),
+      to: roundCanvas(to),
+    })
+  }
+
+  return {
+    dx: snapX.at !== null ? snapX.delta : 0,
+    dy: snapY.at !== null ? snapY.delta : 0,
+    guides,
+  }
+}
+
 export function pathBounds(path: readonly Point[]): Rect | null {
   if (path.length === 0) return null
   let left = Number.POSITIVE_INFINITY

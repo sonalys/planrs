@@ -1,20 +1,22 @@
 <script lang="ts">
   import {
     anchorPoint,
+    arrowDashArray,
     type ArrowEnd,
-    arrowHead,
+    arrowHeadSvgPath,
     arrowLineStyle,
+    arrowPolylineSvgPath,
+    arrowRenderStrokeWidth,
     type ArrowRoute,
+    arrowSvgBox,
     CANVAS_ANCHOR_REACH,
     CANVAS_ANCHORS,
     type CanvasObject,
     type CanvasStyle,
-    type CanvasValues,
     canvasObjectAt,
     canvasPaint,
     isPointOccludedAbove,
     nearestAnchor,
-    type PathSegment,
     type Point,
     routeArrow,
   } from "@/lib/models/canvas/canvas";
@@ -50,16 +52,6 @@
   }: Props = $props();
   const MIDPOINT_ROOM = 36;
   const selectionSet = $derived(new Set(selection));
-
-  function curveDashArray(
-    strokeStyle: CanvasValues["stroke_style"],
-    strokeWidth: number,
-  ): string | undefined {
-    if (strokeStyle === "dashed")
-      return `${strokeWidth * 3.5} ${strokeWidth * 2.5}`;
-    if (strokeStyle === "dotted") return `0.5 ${strokeWidth * 2.4}`;
-    return undefined;
-  }
   const arrowPreview = $derived.by(() => {
     const active = gesture;
     if (active?.kind !== "arrow" && active?.kind !== "end") return null;
@@ -81,7 +73,7 @@
       );
       return {
         path: route.path,
-        segments: route.segments,
+        bounds: route.bounds,
         svgPath: route.svgPath,
         ...style,
         stroke_style: arrowLineStyle(style.stroke_style),
@@ -96,7 +88,7 @@
       return {
         ...arrow,
         path: existing?.path ?? [],
-        segments: existing?.segments ?? [],
+        bounds: existing?.bounds ?? null,
         svgPath: existing?.svgPath,
         detached: false,
       };
@@ -115,7 +107,7 @@
     return {
       ...arrow,
       path: route.path,
-      segments: route.segments,
+      bounds: route.bounds,
       svgPath: route.svgPath,
       detached: !target,
     };
@@ -190,58 +182,53 @@
   );
 </script>
 
-{#snippet strokes(
-  segments: PathSegment[],
-  stroke: string,
-  strokeWidth: number,
-  strokeStyle: string,
-)}
-  {#each segments as segment, index (index)}
-    <span
-      class="canvas-line"
-      style:left={`${segment.x}px`}
-      style:top={`${segment.y - strokeWidth / 2}px`}
-      style:width={`${segment.length}px`}
-      style:border-top={`${strokeWidth}px ${strokeStyle} ${stroke}`}
-      style:transform={`rotate(${segment.angle}deg)`}
-    ></span>
-  {/each}
-{/snippet}
-
 {#if arrowPreview}
+  {@const strokeWidth = arrowRenderStrokeWidth(arrowPreview.stroke_width, zoom)}
+  {@const strokeColor = canvasPaint(arrowPreview.stroke, "stroke")}
+  {@const shaftPath =
+    arrowPreview.svgPath ?? arrowPolylineSvgPath(arrowPreview.path)}
+  {@const headPath = arrowHeadSvgPath(arrowPreview.path, strokeWidth)}
+  {@const svgBox = arrowSvgBox(arrowPreview.bounds, strokeWidth)}
   <div
     class="canvas-object canvas-arrow pending"
     class:detached={arrowPreview.detached}
   >
-    {#if arrowPreview.svgPath}
-      <svg class="canvas-arrow-curve" width="1" height="1" aria-hidden="true">
+    <svg
+      class="canvas-arrow-svg"
+      style:left={`${svgBox.x}px`}
+      style:top={`${svgBox.y}px`}
+      width={svgBox.width}
+      height={svgBox.height}
+      viewBox={`${svgBox.x} ${svgBox.y} ${svgBox.width} ${svgBox.height}`}
+      aria-hidden="true"
+    >
+      {#if shaftPath}
         <path
-          class="canvas-curve-path"
-          d={arrowPreview.svgPath}
+          class="canvas-arrow-path canvas-arrow-shaft"
+          d={shaftPath}
           fill="none"
-          stroke={canvasPaint(arrowPreview.stroke, "stroke")}
-          stroke-width={arrowPreview.stroke_width}
-          stroke-dasharray={curveDashArray(
+          stroke={strokeColor}
+          stroke-width={strokeWidth}
+          stroke-dasharray={arrowDashArray(
             arrowPreview.stroke_style,
-            arrowPreview.stroke_width,
+            strokeWidth,
           )}
           stroke-linecap="round"
+          stroke-linejoin="round"
         />
-      </svg>
-    {:else}
-      {@render strokes(
-        arrowPreview.segments,
-        canvasPaint(arrowPreview.stroke, "stroke"),
-        arrowPreview.stroke_width,
-        arrowPreview.stroke_style,
-      )}
-    {/if}
-    {@render strokes(
-      arrowHead(arrowPreview.path, arrowPreview.stroke_width),
-      canvasPaint(arrowPreview.stroke, "stroke"),
-      arrowPreview.stroke_width,
-      "solid",
-    )}
+      {/if}
+      {#if headPath}
+        <path
+          class="canvas-arrow-path canvas-arrow-head"
+          d={headPath}
+          fill="none"
+          stroke={strokeColor}
+          stroke-width={strokeWidth}
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      {/if}
+    </svg>
   </div>
 {/if}
 

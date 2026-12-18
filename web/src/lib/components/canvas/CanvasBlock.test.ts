@@ -6,6 +6,11 @@ import {
   CANVAS_DRAG_PING_MS,
   CANVAS_DRAG_TTL_MS,
 } from '@/lib/collab/awareness'
+import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
+import {
+  CANVAS_CLIPBOARD_MIME,
+  serializeCanvasObjectsClipboard,
+} from '@/lib/editor/pageClipboard'
 import {
   CANVAS_INKS,
   type CanvasObject,
@@ -1029,10 +1034,11 @@ describe('CanvasBlock', () => {
       container.querySelector<HTMLElement>(`[data-canvas-object="${id}"]`)
     const styles = (id: CanvasObjectId) =>
       Array.from(
-        drawn(id)?.querySelectorAll<HTMLElement>(
-          '.canvas-shape, .canvas-line',
+        drawn(id)?.querySelectorAll<Element>(
+          '.canvas-shape, .canvas-line, .canvas-arrow-path',
         ) ?? [],
-        (node) => node.getAttribute('style') ?? '',
+        (node) =>
+          `${node.getAttribute('style') ?? ''} ${node.getAttribute('stroke') ?? ''}`,
       ).join(' ')
     expect(drawn(first)?.getAttribute('style')).toContain(
       'color: var(--ink-blue-stroke)',
@@ -1078,12 +1084,10 @@ describe('CanvasBlock', () => {
       ],
     })
     const drawn = container.querySelector(`[data-canvas-object="${arrow}"]`)
-    const lines = [
-      ...(drawn?.querySelectorAll<HTMLElement>('.canvas-line') ?? []),
-    ]
-    expect(lines).toHaveLength(3)
-    expect(lines[0]?.style.left).toBe('200px')
-    expect(lines[0]?.style.width).toBe('100px')
+    const shaft = drawn?.querySelector<SVGPathElement>('.canvas-arrow-shaft')
+    const head = drawn?.querySelector<SVGPathElement>('.canvas-arrow-head')
+    expect(shaft?.getAttribute('d')).toBe('M 200 130 L 300 130')
+    expect(head?.getAttribute('d')).toBeTruthy()
     expect(screen.getByRole('img', { name: 'Arrow' })).toBeTruthy()
   })
   it('proposes a border arrow dot on hover without selection, leaving the selection box for resize only', async () => {
@@ -1112,11 +1116,10 @@ describe('CanvasBlock', () => {
     )
     await pointer('pointermove', 300, 140)
     await nextFrame()
-    const pending = container.querySelector(
-      '.canvas-arrow.pending .canvas-line',
+    const pending = container.querySelector<SVGPathElement>(
+      '.canvas-arrow.pending .canvas-arrow-shaft',
     )
-    expect((pending as HTMLElement | null)?.style.left).toBe('200px')
-    expect((pending as HTMLElement | null)?.style.top).toBe('129px')
+    expect(pending?.getAttribute('d')).toMatch(/^M 200 130 /)
     await pointer('pointerup', 350, 130)
     expect(oncreate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -4164,12 +4167,12 @@ describe('CanvasBlock pointermove and route performance', () => {
       expect(left()).toBe('160px')
       expect(onpointer).toHaveBeenCalledTimes(1)
       expect(onpointer).toHaveBeenLastCalledWith({ x: 210, y: 165 })
-      await pointer('pointermove', 235, 185)
+      await pointer('pointermove', 235, 205)
       expect(rafSpy).toHaveBeenCalledTimes(2)
-      await pointer('pointerup', 235, 185)
+      await pointer('pointerup', 235, 205)
       expect(cancelSpy).toHaveBeenCalled()
       expect(onchange).toHaveBeenCalledExactlyOnceWith([
-        { id: first, values: { x: 185, y: 155 } },
+        { id: first, values: { x: 185, y: 175 } },
       ])
     } finally {
       rafSpy.mockRestore()
@@ -4233,12 +4236,14 @@ describe('CanvasBlock pointermove and route performance', () => {
         }),
       ],
     })
-    const arrowLineLeft = () =>
-      container.querySelector<HTMLElement>(
-        `[data-canvas-object="${arrowId}"] .canvas-line`,
-      )?.style.left
+    const arrowShaftPath = () =>
+      container
+        .querySelector<SVGPathElement>(
+          `[data-canvas-object="${arrowId}"] .canvas-arrow-shaft`,
+        )
+        ?.getAttribute('d')
 
-    expect(arrowLineLeft()).toBe('200px')
+    expect(arrowShaftPath()).toBe('M 200 130 L 300 130')
     const stringifySpy = vi.spyOn(JSON, 'stringify')
     const routeSerializations = () =>
       stringifySpy.mock.calls.filter(
@@ -4248,13 +4253,13 @@ describe('CanvasBlock pointermove and route performance', () => {
       await pointer('pointerdown', 150, 290)
       await pointer('pointermove', 210, 290)
       await nextFrame()
-      expect(arrowLineLeft()).toBe('200px')
+      expect(arrowShaftPath()).toBe('M 200 130 L 300 130')
       expect(routeSerializations()).toEqual([])
       await pointer('pointerup', 210, 290)
       await pointer('pointerdown', 150, 130)
       await pointer('pointermove', 190, 130)
       await nextFrame()
-      expect(arrowLineLeft()).toBe('240px')
+      expect(arrowShaftPath()).toBe('M 240 130 L 300 130')
       expect(routeSerializations()).toEqual([])
       await pointer('pointerup', 190, 130)
     } finally {
@@ -5106,5 +5111,129 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('snaps dragged blocks magnetically with alignment guides and lets Alt bypass snapping', async () => {
+    const { pointer, onchange, container } = setup({
+      objects: [
+        shape(first, { x: 100, y: 100, width: 100, height: 60 }),
+        shape(second, { x: 300, y: 240, width: 100, height: 60 }),
+      ],
+    })
+
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointermove', 347, 130)
+    await nextFrame()
+    const xGuide = container.querySelector<HTMLElement>(
+      '[data-canvas-guide="x"]',
+    )
+    expect(xGuide).not.toBeNull()
+    expect(xGuide?.dataset.guideAt).toBe('300')
+    expect(
+      container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
+        ?.style.left,
+    ).toBe('300px')
+
+    await pointer('pointerup', 347, 130)
+    expect(container.querySelector('[data-canvas-guide]')).toBeNull()
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { x: 300, y: 100 } },
+    ])
+
+    onchange.mockClear()
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointermove', 347, 130, { altKey: true })
+    await nextFrame()
+    expect(container.querySelector('[data-canvas-guide]')).toBeNull()
+    await pointer('pointerup', 347, 130, { altKey: true })
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { x: 297, y: 100 } },
+    ])
+  })
+  it('supports copy, cut, and paste of selected canvas blocks with cascade and prioritizes canvas payload over lone links', async () => {
+    const pastedFirst = canvasObjectId('0190a000-0000-7000-8000-00000000d091')
+    const payload = serializeCanvasObjectsClipboard(
+      [
+        {
+          id: first,
+          type: 'canvas_object',
+          fields: {
+            shape: { type: 'string', value: 'rectangle' },
+            x: { type: 'float', value: 100 },
+            y: { type: 'float', value: 100 },
+            width: { type: 'float', value: 100 },
+            height: { type: 'float', value: 60 },
+            text: { type: 'string', value: 'https://example.com' },
+          },
+        },
+      ],
+      'canvas-copy-test',
+    )
+    const oncopyobjects = vi.fn(() => ({
+      payload,
+      plain: 'https://example.com',
+    }))
+    const onpasteobjects = vi.fn(
+      async (_payload: unknown, _options: { step: number }) => [pastedFirst],
+    )
+    const onpastelink = vi.fn()
+    const { surface, pointer, onremove } = setup({
+      oncopyobjects,
+      onpasteobjects,
+      onpastelink,
+    })
+
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+
+    const written = new Map<string, string>()
+    const copyEvent = new Event('copy', { bubbles: true, cancelable: true })
+    Object.defineProperty(copyEvent, 'clipboardData', {
+      value: {
+        clearData: () => written.clear(),
+        setData: (type: string, value: string) => written.set(type, value),
+      },
+    })
+    surface.dispatchEvent(copyEvent)
+    expect(copyEvent.defaultPrevented).toBe(true)
+    expect(oncopyobjects).toHaveBeenCalledWith([first])
+    expect(written.get('text/plain')).toBe('https://example.com')
+    expect(written.get('text/html')).toContain('data-planrs-clipboard')
+
+    const html = packClipboardHtml('', { [CANVAS_CLIPBOARD_MIME]: payload })
+    const dispatchCanvasPaste = () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          files: [],
+          items: [],
+          types: ['text/html', 'text/plain'],
+          getData: (type: string) => {
+            if (type === 'text/html') return html
+            if (type === 'text/plain') return 'https://example.com'
+            return ''
+          },
+        },
+      })
+      surface.dispatchEvent(event)
+      return event
+    }
+
+    const firstPaste = dispatchCanvasPaste()
+    expect(firstPaste.defaultPrevented).toBe(true)
+    expect(onpastelink).not.toHaveBeenCalled()
+    expect(onpasteobjects).toHaveBeenCalledTimes(1)
+    expect(onpasteobjects.mock.calls[0]?.[1].step).toBe(1)
+
+    dispatchCanvasPaste()
+    expect(onpasteobjects).toHaveBeenCalledTimes(2)
+    expect(onpasteobjects.mock.calls[1]?.[1].step).toBe(2)
+
+    const cutEvent = new Event('cut', { bubbles: true, cancelable: true })
+    Object.defineProperty(cutEvent, 'clipboardData', {
+      value: { clearData: vi.fn(), setData: vi.fn() },
+    })
+    surface.dispatchEvent(cutEvent)
+    expect(cutEvent.defaultPrevented).toBe(true)
+    expect(onremove).toHaveBeenCalledOnce()
   })
 })

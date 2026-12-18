@@ -542,4 +542,49 @@ describe('form fields and table cell editors keep native clipboard actions', () 
       host.remove()
     }
   })
+  it('routes Ctrl+C to the focused owner when DOM selection holds a stale collapsed caret elsewhere', () => {
+    const paragraph = document.createElement('p')
+    paragraph.textContent = 'Earlier paragraph'
+    const canvasSurface = document.createElement('div')
+    canvasSurface.tabIndex = 0
+    document.body.append(paragraph, canvasSurface)
+
+    const range = document.createRange()
+    range.setStart(paragraph.firstChild as Text, 3)
+    range.collapse(true)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    canvasSurface.focus()
+
+    const copy = vi.fn(({ target, data }) => {
+      expect(target).toBe(canvasSurface)
+      data.setData('text/plain', 'copied canvas')
+      return true
+    })
+    setClipboardAccess({
+      canWrite: () => true,
+      write: vi.fn(async () => {}),
+    })
+    const release = registerClipboardOwner(canvasSurface, {
+      order: 'target',
+      copy,
+    })
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'c',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      canvasSurface.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(copy).toHaveBeenCalledOnce()
+    } finally {
+      setClipboardAccess(null)
+      release()
+      paragraph.remove()
+      canvasSurface.remove()
+    }
+  })
 })

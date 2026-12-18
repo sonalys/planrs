@@ -96,8 +96,8 @@ async function bentArrow() {
       onvalue: vi.fn(),
     },
   })
-  const line = view.container.querySelector<HTMLElement>(
-    `[data-canvas-object="${arrow}"] .canvas-line`,
+  const line = view.container.querySelector<SVGPathElement>(
+    `[data-canvas-object="${arrow}"] .canvas-arrow-shaft`,
   )
   const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
   if (!line || !surface) throw new Error('the arrow is not drawn')
@@ -2591,5 +2591,199 @@ describe('CanvasBlock background swatch preview across color schemes', () => {
         existing.content = previousContent
       }
     }
+  })
+})
+
+describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V', () => {
+  it('renders thin 1px straight, dashed elbow, and dotted curved arrows visibly at 25% zoom', async () => {
+    await page.viewport(1280, 800)
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000e011')
+    const fourth = canvasObjectId('0190a000-0000-7000-8000-00000000e012')
+    const straightArrow = canvasObjectId('0190a000-0000-7000-8000-00000000e013')
+    const elbowArrow = canvasObjectId('0190a000-0000-7000-8000-00000000e014')
+    const curvedArrow = canvasObjectId('0190a000-0000-7000-8000-00000000e015')
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-low-zoom-${block}`,
+        objects: [
+          shape(first, { x: 40, y: 60, width: 100, height: 60 }),
+          shape(second, { x: 360, y: 60, width: 100, height: 60 }),
+          shape(third, { x: 40, y: 260, width: 100, height: 60 }),
+          shape(fourth, { x: 360, y: 260, width: 100, height: 60 }),
+          shape(straightArrow, {
+            shape: 'arrow',
+            start: first,
+            end: second,
+            start_anchor: 'e',
+            end_anchor: 'w',
+            stroke: 'red',
+            stroke_width: 1,
+            stroke_style: 'solid',
+            arrow_style: 'straight',
+          }),
+          shape(elbowArrow, {
+            shape: 'arrow',
+            start: first,
+            end: fourth,
+            start_anchor: 's',
+            end_anchor: 'n',
+            stroke: 'blue',
+            stroke_width: 1,
+            stroke_style: 'dashed',
+            arrow_style: 'elbow',
+          }),
+          shape(curvedArrow, {
+            shape: 'arrow',
+            start: third,
+            end: fourth,
+            start_anchor: 'e',
+            end_anchor: 'w',
+            stroke: 'green',
+            stroke_width: 1,
+            stroke_style: 'dotted',
+            arrow_style: 'curved',
+          }),
+        ],
+        height: 460,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+
+    const zoomOut = screen.getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await userEvent.click(zoomOut)
+    }
+    const world = view.container.querySelector<HTMLElement>('.canvas-world')
+    const zoomMatch = world?.style.transform.match(/scale\(([\d.]+)\)/)
+    const zoom = Number(zoomMatch?.[1] ?? '1')
+    expect(zoom).toBeLessThan(0.35)
+
+    for (const id of [straightArrow, elbowArrow, curvedArrow]) {
+      const svg = view.container.querySelector<SVGSVGElement>(
+        `[data-canvas-object="${id}"] .canvas-arrow-svg`,
+      )
+      const shaft = svg?.querySelector<SVGPathElement>('.canvas-arrow-shaft')
+      if (!svg || !shaft) throw new Error(`missing arrow svg for ${id}`)
+      const strokeWidth = Number(shaft.getAttribute('stroke-width') ?? '0')
+      expect(strokeWidth * zoom, `${id} screen width`).toBeGreaterThanOrEqual(1)
+      const img = await shown(svg)
+      let inkedPixels = 0
+      for (let y = 0; y < img.height; y += 1) {
+        for (let x = 0; x < img.width; x += 1) {
+          if (inked(img, x, y)) inkedPixels += 1
+        }
+      }
+      expect(inkedPixels, `${id} rendered pixels at low zoom`).toBeGreaterThan(
+        10,
+      )
+    }
+    view.unmount()
+  })
+
+  it('snaps dragged block to matching X/Y alignment with visible guide line in Chromium', async () => {
+    await page.viewport(1280, 800)
+    const onchange = vi.fn()
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-snap-browser-${block}`,
+        objects: [
+          shape(first, { x: 80, y: 80, width: 100, height: 60 }),
+          shape(second, { x: 260, y: 200, width: 100, height: 60 }),
+        ],
+        height: 460,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
+    const boxEl = view.container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    if (!surface || !boxEl) throw new Error('canvas elements missing')
+    const rect = boxEl.getBoundingClientRect()
+    const startX = rect.left + rect.width / 2
+    const startY = rect.top + rect.height / 2
+
+    surface.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        pointerId: 7,
+        pointerType: 'mouse',
+        clientX: startX,
+        clientY: startY,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        pointerId: 7,
+        pointerType: 'mouse',
+        clientX: startX + 177,
+        clientY: startY,
+      }),
+    )
+
+    await expect
+      .poll(() =>
+        view.container.querySelector<HTMLElement>('[data-canvas-guide="x"]'),
+      )
+      .not.toBeNull()
+    const guide = view.container.querySelector<HTMLElement>(
+      '[data-canvas-guide="x"]',
+    )
+    expect(guide?.getBoundingClientRect().height ?? 0).toBeGreaterThan(150)
+
+    surface.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 0,
+        pointerId: 7,
+        pointerType: 'mouse',
+        clientX: startX + 177,
+        clientY: startY,
+      }),
+    )
+    await expect
+      .poll(() => view.container.querySelector('[data-canvas-guide]'))
+      .toBeNull()
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { x: 260, y: 80 } },
+    ])
+    view.unmount()
   })
 })

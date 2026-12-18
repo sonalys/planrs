@@ -38,16 +38,23 @@ import {
 import {
   viewSourceBlock,
   viewSourceBlocksInside,
+  viewSourceLabelRichText,
 } from '@/lib/app/page/viewSources.svelte'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
-import { entryLabelHtml } from '@/lib/editor/entryLabelXml'
-import type {
-  CanvasClipboardConfig,
-  CanvasClipboardObject,
+import {
+  clipboardEntryNewBlocks,
+  entryLabelHtml,
+} from '@/lib/editor/entryLabelXml'
+import {
+  type CanvasClipboardConfig,
+  type CanvasClipboardObject,
+  type CanvasObjectsClipboardPayload,
+  serializeCanvasObjectsClipboard,
 } from '@/lib/editor/pageClipboard'
 import {
   anchorStoredValue,
+  boundsOf,
   CANVAS_DEFAULTS,
   CANVAS_PROPERTIES,
   type CanvasChange,
@@ -56,15 +63,20 @@ import {
   type CanvasObjectInit,
   type CanvasStyle,
   canvasLink,
+  canvasPlainText,
   canvasStoredValue,
   linkedStoredValue,
   objectRefStoredValue,
+  type Point,
   pointsStoredValue,
   readCanvasStyle,
   readCanvasValue,
   readObjectRef,
+  type Rect,
+  rectsIntersect,
   reorderCanvasObjects,
   resolveCanvasObject,
+  roundCanvas,
 } from '@/lib/models/canvas/canvas'
 import {
   CANVAS_BLOCK_MIN_SIZE,
@@ -86,7 +98,7 @@ import {
   newSectionId,
   uuidv7,
 } from '@/lib/models/ids'
-import { tableFromBlocks } from '@/lib/models/page/tableView'
+import { tableConfigToBlocks, tableFromBlocks } from '@/lib/models/page/tableView'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { type CanvasLinkEditor, canvasLinkState } from './canvasLinks.svelte'
@@ -159,55 +171,64 @@ export function findOpenCanvasObject(
   return null
 }
 
+function serializeCanvasBlockForClipboard(
+  block: CoreBlock,
+  viewSourcePageId?: DocumentId,
+): CanvasClipboardObject {
+  const page = viewSourcePageId ? null : pageDocumentState.crdt
+  const inside = pageDocumentState.snapshot.inside
+  const { id, type, parent: _parent, ...rest } = block
+  const copied: CanvasClipboardObject = {
+    id: id as CanvasObjectId,
+    type: type === 'checklist' || type === 'table' ? type : 'canvas_object',
+    fields: $state.snapshot(rest),
+  }
+  if (type === 'checklist') {
+    const children = viewSourcePageId
+      ? viewSourceBlocksInside(viewSourcePageId, id)
+      : page
+        ? readBlocksInside(page, id)
+        : (inside?.[id] ?? [])
+    const entries: ChecklistClipboardEntry[] = []
+    for (const child of children) {
+      if (child.type !== 'entry') continue
+      const text = typeof child.label === 'string' ? child.label : ''
+      const html = viewSourcePageId
+        ? entryLabelHtml(viewSourceLabelRichText(viewSourcePageId, child.id))
+        : page
+          ? entryLabelHtml(readLabelRichText(page, child.id))
+          : ''
+      if (html === '' && text === '') continue
+      const indent =
+        typeof child.indent === 'number' && child.indent > 0
+          ? child.indent
+          : undefined
+      const done = child.checked === true
+      entries.push({
+        html,
+        text,
+        ...(indent !== undefined ? { indent } : {}),
+        ...(done ? { done } : {}),
+      })
+    }
+    if (entries.length > 0) copied.entries = entries
+  } else if (type === 'table') {
+    const children = viewSourcePageId
+      ? viewSourceBlocksInside(viewSourcePageId, id)
+      : page
+        ? readBlocksInside(page, id)
+        : (inside?.[id] ?? [])
+    copied.table = structuredClone(tableFromBlocks($state.snapshot(children)))
+  }
+  return copied
+}
+
 export function canvasClipboardConfig(
   sectionId: string,
 ): CanvasClipboardConfig {
   const section = findPageSection(sectionId)
-  const page = pageDocumentState.crdt
-  const inside = pageDocumentState.snapshot.inside
-  const objects: CanvasClipboardObject[] = canvasBlocks(sectionId).map(
-    (block) => {
-      const { id, type, parent: _parent, ...rest } = block
-      const copied: CanvasClipboardObject = {
-        id: id as CanvasObjectId,
-        type: type === 'checklist' || type === 'table' ? type : 'canvas_object',
-        fields: $state.snapshot(rest),
-      }
-      if (type === 'checklist') {
-        const children = page
-          ? readBlocksInside(page, id)
-          : (inside?.[id] ?? [])
-        const entries: ChecklistClipboardEntry[] = []
-        for (const child of children) {
-          if (child.type !== 'entry') continue
-          const text = typeof child.label === 'string' ? child.label : ''
-          const html = page
-            ? entryLabelHtml(readLabelRichText(page, child.id))
-            : ''
-          if (html === '' && text === '') continue
-          const indent =
-            typeof child.indent === 'number' && child.indent > 0
-              ? child.indent
-              : undefined
-          const done = child.checked === true
-          entries.push({
-            html,
-            text,
-            ...(indent !== undefined ? { indent } : {}),
-            ...(done ? { done } : {}),
-          })
-        }
-        if (entries.length > 0) copied.entries = entries
-      } else if (type === 'table') {
-        const children = page
-          ? readBlocksInside(page, id)
-          : (inside?.[id] ?? [])
-        copied.table = structuredClone(
-          tableFromBlocks($state.snapshot(children)),
-        )
-      }
-      return copied
-    },
+  const objects = canvasBlocks(sectionId).map((block) =>
+    serializeCanvasBlockForClipboard(block),
   )
   return {
     ...(section?.type === 'canvas' && section.height !== undefined
@@ -215,6 +236,161 @@ export function canvasClipboardConfig(
       : {}),
     objects,
   }
+}
+
+export function copyCanvasObjects(
+  sectionId: string,
+  ids: readonly CanvasObjectId[],
+  viewSourcePageId?: DocumentId,
+): { payload: string; plain: string } | null {
+  const chosen = new Set<string>(ids)
+  const sources = canvasBlocks(sectionId, viewSourcePageId).filter((block) =>
+    chosen.has(block.id),
+  )
+  if (sources.length === 0) return null
+  const included: CanvasClipboardObject[] = []
+  const plainLines: string[] = []
+  for (const source of sources) {
+    if (source.start !== undefined || source.end !== undefined) {
+      const start = readObjectRef(source.start)
+      const end = readObjectRef(source.end)
+      if (!start || !end || !chosen.has(start) || !chosen.has(end)) continue
+    }
+    const serialized = serializeCanvasBlockForClipboard(
+      source,
+      viewSourcePageId,
+    )
+    included.push(serialized)
+    if (typeof source.title === 'string' && source.title.trim() !== '') {
+      plainLines.push(source.title.trim())
+    }
+    const text = canvasPlainText(source.text).trim()
+    if (text !== '') plainLines.push(text)
+    if (serialized.entries && serialized.entries.length > 0) {
+      for (const entry of serialized.entries) {
+        if (entry.text.trim() !== '') plainLines.push(entry.text.trim())
+      }
+    }
+  }
+  if (included.length === 0) return null
+  return {
+    payload: serializeCanvasObjectsClipboard(included, sectionId),
+    plain: plainLines.join('\n'),
+  }
+}
+
+export async function pasteCanvasObjects(
+  sectionId: string,
+  payload: CanvasObjectsClipboardPayload,
+  options: { at: Point; viewportRect: Rect | null; step?: number },
+): Promise<CanvasObjectId[]> {
+  if (!hasCanvasSection(sectionId) || payload.objects.length === 0) return []
+  const step = Math.max(1, options.step ?? 1)
+  const nonArrowRects: Rect[] = []
+  for (const object of payload.objects) {
+    if (object.fields.start !== undefined || object.fields.end !== undefined) {
+      continue
+    }
+    nonArrowRects.push({
+      x: readCanvasValue('x', object.fields.x) ?? 0,
+      y: readCanvasValue('y', object.fields.y) ?? 0,
+      width:
+        readCanvasValue('width', object.fields.width) ?? CANVAS_DEFAULTS.width,
+      height:
+        readCanvasValue('height', object.fields.height) ??
+        CANVAS_DEFAULTS.height,
+    })
+  }
+  const sourceBounds = boundsOf(nonArrowRects)
+  let dx = 16 * step
+  let dy = 16 * step
+  const sameCanvasInView =
+    payload.sourceSectionId === sectionId &&
+    sourceBounds !== null &&
+    (options.viewportRect === null ||
+      rectsIntersect(sourceBounds, options.viewportRect))
+  if (!sameCanvasInView && sourceBounds) {
+    const cascade = (step - 1) * 16
+    dx = roundCanvas(
+      options.at.x - (sourceBounds.x + sourceBounds.width / 2) + cascade,
+    )
+    dy = roundCanvas(
+      options.at.y - (sourceBounds.y + sourceBounds.height / 2) + cascade,
+    )
+  }
+
+  const copyOf = new Map<string, CanvasObjectId>(
+    payload.objects.map((object) => [object.id, newCanvasObjectId()]),
+  )
+  const copies: Array<Record<string, unknown>> = []
+  const copyIds: CanvasObjectId[] = []
+  const extraBlocks: NewPageBlock[] = []
+  const groupCopies = new Map<string, string>()
+
+  for (const source of payload.objects) {
+    const copy: Record<string, unknown> = structuredClone(source.fields)
+    const group = (copy.group as { value?: unknown } | undefined)?.value
+    if (typeof group === 'string' && group !== '') {
+      let nextGroup = groupCopies.get(group)
+      if (!nextGroup) {
+        nextGroup = uuidv7()
+        groupCopies.set(group, nextGroup)
+      }
+      copy.group = { type: 'string', value: nextGroup }
+    }
+    if (copy.start !== undefined || copy.end !== undefined) {
+      const start = copyOf.get(readObjectRef(copy.start) ?? '')
+      const end = copyOf.get(readObjectRef(copy.end) ?? '')
+      if (!start || !end) continue
+      copy.start = objectRefStoredValue(start)
+      copy.end = objectRefStoredValue(end)
+      const flat = (copy.points as { value?: unknown } | undefined)?.value
+      if (Array.isArray(flat)) {
+        copy.points = {
+          type: 'list',
+          item_type: 'float',
+          value: flat.map((value, index) =>
+            roundCanvas(Number(value) + (index % 2 === 0 ? dx : dy)),
+          ),
+        }
+      }
+    } else {
+      if (!canvasLink(copy.x)) {
+        const value = readCanvasValue('x', copy.x) ?? 0
+        copy.x = canvasStoredValue('x', roundCanvas(value + dx))
+      }
+      if (!canvasLink(copy.y)) {
+        const value = readCanvasValue('y', copy.y) ?? 0
+        copy.y = canvasStoredValue('y', roundCanvas(value + dy))
+      }
+    }
+    const copyId = copyOf.get(source.id) as CanvasObjectId
+    const embed = readCanvasBlock(copy[CANVAS_BLOCK_PROPERTY])
+    if (source.type === 'checklist' || embed?.type === 'checklist') {
+      if (embed) copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(embed)
+      if (source.entries && source.entries.length > 0) {
+        const entries = clipboardEntryNewBlocks(source.entries, newSectionId, {
+          normalize: true,
+        })
+        extraBlocks.push(
+          ...entries.map((entry) => ({ ...entry, parent: copyId })),
+        )
+      }
+    } else if (source.type === 'table' || embed?.type === 'table') {
+      if (embed) copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(embed)
+      if (source.table) {
+        extraBlocks.push(
+          ...tableConfigToBlocks(source.table, copyId, {
+            column: newColumnId,
+            row: newRowId,
+          }),
+        )
+      }
+    }
+    copies.push(copy)
+    copyIds.push(copyId)
+  }
+  return createObjects(sectionId, copies, copyIds, extraBlocks)
 }
 
 export function canvasDocumentIds(): DocumentId[] {

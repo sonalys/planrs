@@ -28,10 +28,12 @@
     chooseCanvasLinkProperty,
     chooseCanvasStyle,
     closeCanvasLinkEditor,
+    copyCanvasObjects,
     createCanvasObject,
     duplicateCanvasObjects,
     moveCanvasLayer,
     openCanvasLinkEditor,
+    pasteCanvasObjects,
     removeCanvasObjects,
     renameCanvasObject,
     saveCanvasLink,
@@ -177,6 +179,9 @@
     oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
     onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
     onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
+    oncopyobjects={(ids) => copyCanvasObjects(section.id, ids)}
+    onpasteobjects={(payload, options) =>
+      pasteCanvasObjects(section.id, payload, options)}
     {canUndo}
     {canRedo}
     onundo={() => void pageUndoTimeline.step("undo")}
