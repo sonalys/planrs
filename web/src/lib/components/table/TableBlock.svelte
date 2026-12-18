@@ -44,7 +44,10 @@
     onRowDragEnd: () => void;
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void;
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
-    onAddRow?: (options?: { allowBlank?: boolean }) => void;
+    onAddRow?: (options?: {
+      allowBlank?: boolean
+      beforeRowId?: TableRowKey | null
+    }) => void;
 
     tableId?: string;
 
@@ -82,13 +85,10 @@
   let colCount = $derived(Math.max(1, table.getAllLeafColumns().length));
   let allRows = $derived(table.getRowModel().rows);
   let virtualized = $derived(allRows.length > VIRTUAL_TABLE_ROW_THRESHOLD);
-  let layout = $derived(
-    columnLayout(
-      resize.widths,
-      columnIds,
-      table.getAllLeafColumns().some((column) => column.id === "__tools"),
-    ),
+  let hasTools = $derived(
+    table.getAllLeafColumns().some((column) => column.id === "__tools"),
   );
+  let layout = $derived(columnLayout(resize.widths, columnIds, hasTools));
 
   let shellEl = $state<HTMLDivElement | null>(null);
   let wrapEl = $state<HTMLDivElement | null>(null);
@@ -493,13 +493,15 @@
     }
     event.preventDefault();
     event.stopPropagation();
-    onAddRow({ allowBlank: true });
+    const beforeRowId = rowRefFromEvent(event);
+    onAddRow({ allowBlank: true, beforeRowId });
   }
 </script>
 
 <div
   class="data-table-shell"
   class:is-scrollable={scrollable}
+  class:has-sticky-tools={scrollable && hasTools}
   class:can-scroll-left={canScrollLeft}
   class:can-scroll-right={canScrollRight}
   bind:this={shellEl}
@@ -524,6 +526,7 @@
       class="data-table"
       class:fixed-columns={layout.fixed}
       class:is-virtualized={virtualized}
+      class:has-sticky-tools={scrollable && hasTools}
       bind:this={tableEl}
       style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
       style:min-width={layout.minWidth === null

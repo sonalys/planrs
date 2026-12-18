@@ -224,7 +224,10 @@ export function handleTableColumnHeaderKeydown(
       event.preventDefault()
       event.stopPropagation()
       tableColumnsState.tableColumnMenu = null
-      addTableRow(sectionId, { allowBlank: true })
+      addTableRow(sectionId, {
+        allowBlank: true,
+        returnFocus: { kind: 'column', columnId },
+      })
     }
     return
   }

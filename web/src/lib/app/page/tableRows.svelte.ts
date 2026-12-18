@@ -7,6 +7,7 @@ import {
   type ColumnId,
   newRowId,
   type TableRowKey,
+  tryColumnId,
   tryTableRowKey,
 } from '@/lib/models/ids'
 import type {
@@ -55,26 +56,169 @@ function isTableRowEmpty(row: TableRowConfig): boolean {
   return Object.values(row.cells).every((value) => tableCellDisplayEmpty(value))
 }
 
+export type TableRowReturnFocus =
+  | { kind: 'cell'; rowRef: TableRowKey; columnId: ColumnId }
+  | { kind: 'column'; columnId: ColumnId }
+  | { kind: 'selector'; selector: string }
+
+export interface AddTableRowOptions {
+  allowBlank?: boolean
+  beforeRowId?: TableRowKey | null
+  returnFocus?: TableRowReturnFocus | null
+}
+
+function captureTableFocus(sectionId: string): TableRowReturnFocus | null {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement)) return null
+  const activeSection = active
+    .closest<HTMLElement>('[data-page-section]')
+    ?.getAttribute('data-page-section')
+  if (activeSection !== undefined && activeSection !== sectionId) return null
+  const cell = active.closest<HTMLElement>('.table-cell[data-table-row-ref]')
+  if (cell) {
+    const rowRef = tryTableRowKey(cell.dataset.tableRowRef)
+    const columnId = tryColumnId(cell.dataset.tableColumnId)
+    if (rowRef && columnId) return { kind: 'cell', rowRef, columnId }
+  }
+  const columnHeader = active.closest<HTMLElement>('[data-table-column]')
+  if (columnHeader) {
+    const columnId = tryColumnId(columnHeader.dataset.tableColumn)
+    if (columnId) return { kind: 'column', columnId }
+  }
+  const dragHandle = active.closest<HTMLElement>('[data-table-row-drag]')
+  if (dragHandle?.dataset.tableRowDrag) {
+    return {
+      kind: 'selector',
+      selector: `[data-table-row-drag="${CSS.escape(dragHandle.dataset.tableRowDrag)}"]`,
+    }
+  }
+  const rowDelete = active.closest<HTMLElement>('.table-row-delete')
+  if (rowDelete) {
+    const rowRef = tryTableRowKey(
+      rowDelete.closest<HTMLElement>('tr[data-table-row-ref]')?.dataset
+        .tableRowRef,
+    )
+    if (rowRef) {
+      return {
+        kind: 'selector',
+        selector: `tr[data-table-row-ref="${CSS.escape(rowRef)}"] .table-row-delete`,
+      }
+    }
+  }
+  if (active.closest('.table-add-row')) {
+    return { kind: 'selector', selector: '.table-add-row' }
+  }
+  if (active.closest('[data-table-add-column]')) {
+    return { kind: 'selector', selector: '[data-table-add-column]' }
+  }
+  return null
+}
+
+function focusSectionSelector(
+  sectionId: string,
+  selector: string,
+): boolean {
+  const scoped = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(sectionId)}"] ${selector}`,
+  )
+  const target = scoped ?? document.querySelector<HTMLElement>(selector)
+  if (!target) return false
+  target.focus({ preventScroll: true })
+  revealCaretInView(target, 0)
+  return true
+}
+
+async function restoreTableFocusAfterRowUndo(
+  sectionId: string,
+  target: TableRowReturnFocus | null,
+  fallbackRowId: TableRowKey | null,
+  fallbackColumnId: ColumnId,
+): Promise<void> {
+  await tick()
+  if (target?.kind === 'cell') {
+    if (focusTableCell(target.rowRef, target.columnId, sectionId, 0)) return
+    if (focusTableCell(target.rowRef, target.columnId, null, 0)) return
+  } else if (target?.kind === 'column') {
+    if (
+      focusSectionSelector(
+        sectionId,
+        `[data-table-column="${CSS.escape(target.columnId)}"]`,
+      )
+    ) {
+      return
+    }
+  } else if (target?.kind === 'selector') {
+    if (focusSectionSelector(sectionId, target.selector)) return
+  }
+  const config = blockTableConfig(sectionId)
+  const fallbackColumn =
+    config.columns.find((entry) => entry.id === fallbackColumnId) ??
+    config.columns[0]
+  if (fallbackColumn) {
+    const row =
+      (fallbackRowId
+        ? config.rows.find((entry) => entry.id === fallbackRowId)
+        : undefined) ?? config.rows[0]
+    if (row && focusTableCell(row.id, fallbackColumn.id, sectionId, 0)) return
+    if (row && focusTableCell(row.id, fallbackColumn.id, null, 0)) return
+    if (
+      focusSectionSelector(
+        sectionId,
+        `[data-table-column="${CSS.escape(fallbackColumn.id)}"]`,
+      )
+    ) {
+      return
+    }
+  }
+  focusSectionSelector(sectionId, '.table-add-row')
+}
+
 export function addTableRow(
   sectionId: string,
-  options: { allowBlank?: boolean } = {},
+  options: AddTableRowOptions = {},
 ): void {
   if (!requirePageWrite()) return
+  const returnFocus =
+    options.returnFocus !== undefined
+      ? options.returnFocus
+      : captureTableFocus(sectionId)
   activateTableSection(sectionId)
   const config = blockTableConfig(sectionId)
   const column = config.columns[0]
   if (!column) return
+  const beforeRowId = options.beforeRowId ?? null
   const last = config.rows[config.rows.length - 1]
-  if (!options.allowBlank && last && isTableRowEmpty(last)) {
+  if (!options.allowBlank && !beforeRowId && last && isTableRowEmpty(last)) {
     focusTableCell(last.id, column.id, sectionId, 1)
     startTableCellEdit(last.id, column, sectionId)
     return
   }
   const rowId = newRowId()
-  const write = addTableRowBlock(sectionId, rowId)
+  const scrollDirection: ScrollDirection = beforeRowId ? -1 : 1
+  const fallbackColumnId =
+    returnFocus?.kind === 'cell' || returnFocus?.kind === 'column'
+      ? returnFocus.columnId
+      : column.id
+  const write = addTableRowBlock(sectionId, rowId, beforeRowId, {
+    onUndo: () => {
+      if (tableCellsState.tableCellEdit?.rowRef === rowId) {
+        tableCellsState.tableCellEdit = null
+      }
+      return restoreTableFocusAfterRowUndo(
+        sectionId,
+        returnFocus,
+        beforeRowId ?? last?.id ?? null,
+        fallbackColumnId,
+      )
+    },
+    onRedo: async () => {
+      await tick()
+      focusTableCell(rowId, column.id, sectionId, scrollDirection)
+    },
+  })
   if (!write.sent) return
   void tick().then(() => {
-    focusTableCell(rowId, column.id, sectionId, 1)
+    focusTableCell(rowId, column.id, sectionId, scrollDirection)
   })
 }
 

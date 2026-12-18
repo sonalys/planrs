@@ -259,7 +259,11 @@ export function handleTableCellEditorKeydown(
     event.stopPropagation()
     if (!commitTableCellEditor()) return
     finishTableCellEdit()
-    addTableRow(targetSectionId, { allowBlank: true })
+    addTableRow(targetSectionId, {
+      allowBlank: true,
+      beforeRowId: rowRef,
+      returnFocus: { kind: 'cell', rowRef, columnId: column.id },
+    })
     return
   }
   if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) {
@@ -360,9 +364,13 @@ export function handleTableCellPointerDown(
   tableCellPointerType = event.pointerType
   if (event.button !== 0) return
   const target = event.target as HTMLElement | null
+  if (target?.closest('.table-cell-editor')) return
   if (target?.closest('button, input, select, textarea')) return
   const cell = cellElement ?? (event.currentTarget as HTMLElement)
-  if (!cell.contains(document.activeElement)) {
+  if (
+    cell.classList.contains('is-editing') ||
+    !cell.contains(document.activeElement)
+  ) {
     tableCellPointerTarget = cell
   }
 }
@@ -376,11 +384,19 @@ export function handleTableCellClick(
   sectionId?: string,
   cellElement?: HTMLElement,
 ): void {
-  if (!accessState.pageCanWrite || editing) return
+  if (!accessState.pageCanWrite) return
   const target = event.target as HTMLElement | null
+  const cell = cellElement ?? (event.currentTarget as HTMLElement)
+  if (editing) {
+    if (target?.closest('.table-cell-editor')) return
+    tableCellPointerTarget = null
+    if (tableCellDraftInvalid()) return
+    if (!commitTableCellEditor()) return
+    finishTableCellEdit(true)
+    return
+  }
   if (target?.closest('button, input, select, textarea')) return
   if (!allowAnchor && target?.closest('a')) return
-  const cell = cellElement ?? (event.currentTarget as HTMLElement)
   const firstClick = tableCellPointerTarget === cell
   tableCellPointerTarget = null
   if (firstClick) {
@@ -464,7 +480,11 @@ export function handleTableCellKeydown(
     ) {
       event.preventDefault()
       event.stopPropagation()
-      addTableRow(targetSectionId, { allowBlank: true })
+      addTableRow(targetSectionId, {
+        allowBlank: true,
+        beforeRowId: rowRef,
+        returnFocus: { kind: 'cell', rowRef, columnId: column.id },
+      })
     } else if (
       event.key === 'z' ||
       event.key === 'Z' ||

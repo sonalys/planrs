@@ -29,7 +29,7 @@
   bottom: 1px;
   width: 18px;
   pointer-events: none;
-  z-index: 4;
+  z-index: 5;
   opacity: 0;
   transition: opacity 150ms ease;
 }
@@ -61,6 +61,11 @@
 .data-table-shell.can-scroll-left::before,
 .data-table-shell.can-scroll-right::after {
   opacity: 1;
+}
+
+.data-table-shell.has-sticky-tools::after {
+  right: 45px;
+  border-radius: 0;
 }
 
 .data-table-wrap {
@@ -129,12 +134,29 @@
 .data-table.fixed-columns .table-cell,
 .data-table.fixed-columns .table-column-button {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .data-table .property-display-link {
   overflow-wrap: break-word;
   word-break: normal;
+}
+
+.data-table .table-cell .property-display {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.data-table .table-cell .property-display > :where(span, a) {
+  min-width: 0;
+}
+
+.data-table .table-cell .property-color,
+.data-table .table-cell .property-user,
+.data-table .table-cell .property-enum-badge {
+  flex: none;
+  max-width: none;
+  white-space: nowrap;
 }
 
 .data-table.fixed-columns .property-display-list {
@@ -143,10 +165,6 @@
 }
 
 .data-table.fixed-columns .property-display-chip {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -300,6 +318,7 @@
   flex-direction: column;
   gap: 1px;
   width: 100%;
+  min-width: 0;
   padding: 6px 8px;
   border: 0;
   border-radius: 0;
@@ -307,6 +326,10 @@
   color: var(--text);
   font: inherit;
   text-align: left;
+  overflow-wrap: break-word;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
   cursor: pointer;
 }
 
@@ -378,11 +401,20 @@ div.table-column-button {
 
 .table-cell {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
   min-height: 30px;
   height: 100%;
   padding: 5px 8px;
   border-radius: 3px;
+  overflow-wrap: break-word;
   cursor: text;
+}
+
+.table-cell:not(.is-editing) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .table-cell.read-only {
@@ -666,6 +698,54 @@ div.table-column-button {
   padding: 0;
   text-align: center;
   vertical-align: middle;
+}
+
+.data-table-wrap.is-scrollable .table-tools-head,
+.data-table-wrap.is-scrollable .table-tools-cell {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 4;
+  box-shadow: -1px 0 0 var(--border);
+}
+
+.data-table-wrap.is-scrollable .table-tools-head {
+  background: color-mix(in srgb, var(--bg) 70%, var(--page));
+}
+
+.data-table-wrap.is-scrollable .table-tools-cell {
+  background: var(--page);
+}
+
+.data-table-wrap.is-scrollable
+  .data-table
+  tbody
+  tr:nth-child(even):not(.table-drop-placeholder):not(.table-virtual-spacer)
+  > td.table-tools-cell {
+  background: color-mix(in srgb, var(--text) 3%, var(--page));
+}
+
+.data-table-wrap.is-scrollable
+  .data-table.is-virtualized
+  tbody
+  tr:nth-child(even)
+  > td.table-tools-cell {
+  background: var(--page);
+}
+
+.data-table-wrap.is-scrollable
+  .data-table.is-virtualized
+  tbody
+  tr[data-row-even]
+  > td.table-tools-cell {
+  background: color-mix(in srgb, var(--text) 3%, var(--page));
+}
+
+.data-table-wrap.is-scrollable
+  .data-table
+  tbody
+  tr.touch-drag-pending
+  > td.table-tools-cell {
+  background: color-mix(in srgb, var(--hover) 100%, var(--page));
 }
 
 .table-row-tools {
