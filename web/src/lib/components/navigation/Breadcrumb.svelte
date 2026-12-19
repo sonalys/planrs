@@ -687,11 +687,11 @@
     width: min(280px, calc(100vw - 16px));
     max-width: min(280px, calc(100vw - 16px));
     max-height: 320px;
-    padding: 6px;
+    padding: 4px;
   }
 
   .breadcrumb-menu-heading {
-    margin: 4px 8px 6px;
+    margin: 5px 10px 6px;
     overflow: hidden;
     color: var(--muted);
     font-size: 11px;
@@ -705,7 +705,7 @@
   .breadcrumb-menu-list {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 0;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -714,10 +714,10 @@
   .breadcrumb-menu-document {
     display: block;
     width: 100%;
-    padding: 7px 8px;
+    padding: 7px 10px;
     overflow: hidden;
     border: 0;
-    border-radius: 5px;
+    border-radius: 0;
     background: transparent;
     color: var(--text);
     font: inherit;
@@ -727,8 +727,20 @@
     cursor: pointer;
   }
 
+  .breadcrumb-menu-list:first-child > li:first-child > .breadcrumb-menu-document {
+    border-start-start-radius: var(--radius-menu-end);
+    border-start-end-radius: var(--radius-menu-end);
+  }
+
+  .breadcrumb-menu-list:last-child > li:last-child > .breadcrumb-menu-document {
+    border-end-start-radius: var(--radius-menu-end);
+    border-end-end-radius: var(--radius-menu-end);
+  }
+
   .breadcrumb-menu-document:focus-visible {
     background: var(--hover);
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: calc(-1 * var(--focus-ring-width));
   }
 
   @media (hover: hover) {
@@ -750,7 +762,7 @@
 
   .breadcrumb-menu-divider {
     height: 1px;
-    margin: 5px 6px;
+    margin: 3px 6px;
     background: var(--border);
   }
 
