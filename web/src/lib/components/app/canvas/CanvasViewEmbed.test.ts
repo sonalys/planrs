@@ -159,7 +159,7 @@ describe('view object with a source', () => {
       message: 'You do not have access to that page.',
     }
     render(CanvasViewEmbed, { props: { ctx: context({ $ref: PAGE, block }) } })
-    expect(screen.getByRole('status')).toHaveTextContent(
+    expect(screen.getByRole('alert')).toHaveTextContent(
       'You do not have access to that page.',
     )
   })

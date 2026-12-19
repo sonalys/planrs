@@ -552,7 +552,12 @@
     const returnTarget = shouldRestore ? resolveReturnFocus() : null;
     const anchorEl = resolveAnchorElement();
     hideNativePopover();
-    if (!shouldRestore && anchorEl && document.activeElement === anchorEl) {
+    if (
+      !shouldRestore &&
+      reason !== "tab" &&
+      anchorEl &&
+      document.activeElement === anchorEl
+    ) {
       anchorEl.blur();
     }
     if (reason === "programmatic" && anchorEl) {
