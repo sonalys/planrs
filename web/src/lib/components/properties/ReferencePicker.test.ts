@@ -266,4 +266,95 @@ describe('ReferencePicker', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'table' }))
     expect(onsectiontype).toHaveBeenCalledWith('table')
   })
+
+  it('renders grouped global search results with highlights, category pills, clear button, and focuses search on /', async () => {
+    const onquery = vi.fn()
+    const oncategory = vi.fn()
+    const onselectItem = vi.fn()
+    const doc = { id: 'doc-1', title: 'Grocery Tracker' }
+    const item = {
+      id: 'checklist:doc-1:chk-1',
+      kind: 'checklist' as const,
+      category: 'checklists' as const,
+      doc,
+      title: 'Buy oat milk',
+      subtitle: 'Grocery Tracker',
+      badge: 'checklist',
+      score: 400,
+      section: 'chk-1',
+      property: null,
+    }
+    const { container } = render(ReferencePicker, {
+      props: {
+        stage: 'document',
+        documents: [doc],
+        query: 'milk',
+        searchGroups: [
+          { key: 'checklists', label: 'Checklists', items: [item] },
+          {
+            key: 'pages',
+            label: 'Pages',
+            items: [
+              {
+                id: 'page:doc-1',
+                kind: 'page',
+                category: 'pages',
+                doc,
+                title: 'Grocery Tracker',
+                snippet: 'Buy oat milk',
+                score: 180,
+                section: null,
+                property: null,
+              },
+            ],
+          },
+        ],
+        availableCategories: [
+          { id: 'all', label: 'All' },
+          { id: 'pages', label: 'Pages' },
+          { id: 'checklists', label: 'Checklists' },
+        ],
+        category: 'all',
+        networkOnline: false,
+        anchor,
+        onquery,
+        oncategory,
+        onselectItem,
+        onchooseDocument: vi.fn(),
+        onback: vi.fn(),
+        onselectRow: vi.fn(),
+      },
+    })
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Insert reference',
+    })
+    const combobox = screen.getByRole('combobox', { name: 'Search documents' })
+    expect(combobox).toHaveAttribute('aria-activedescendant')
+    expect(combobox).toHaveAttribute('aria-keyshortcuts', '/')
+    expect(combobox.getAttribute('placeholder')).toContain('/')
+    expect(container.querySelectorAll('mark').length).toBeGreaterThan(0)
+    expect(
+      screen.getByText('Offline · Searching saved pages on this device'),
+    ).toBeInTheDocument()
+
+    dialog.focus()
+    await fireEvent.keyDown(dialog, { key: '/' })
+    expect(document.activeElement).toBe(combobox)
+    await fireEvent.input(combobox, { target: { value: 'milk/' } })
+    expect(onquery).not.toHaveBeenCalled()
+    expect(combobox).toHaveValue('milk')
+    await fireEvent.keyUp(dialog, { key: '/' })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Checklists' }))
+    expect(oncategory).toHaveBeenCalledWith('checklists')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(onquery).toHaveBeenCalledWith('')
+
+    await fireEvent.click(
+      screen.getByRole('option', { name: /Buy oat milk checklist/i }),
+    )
+    expect(onselectItem).toHaveBeenCalledWith(item)
+  })
 })

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import ReferencePicker from "./ReferencePicker.svelte";
+  import { getReferenceSearchProvider } from "./referenceSearchContext";
   import Icon from "@/lib/components/common/Icon.svelte";
   import {
     clampTableCellPosition,
@@ -17,13 +19,23 @@
     type ReferenceTargetDetails,
     type ReferenceValue,
   } from "@/lib/models/page/referencePicker";
+  import {
+    buildReferenceSearchGroups,
+    type ReferenceSearchCategory,
+    type ReferenceSearchItem,
+    type ReferenceSearchProvider,
+    type RemoteReferenceDocumentHit,
+  } from "@/lib/models/page/referenceSearch";
   import { propertyLabel } from "@/lib/models/page/properties";
   import { parseTableCellReferenceSection } from "@/lib/models/page/references";
+
+  const SEARCH_DEBOUNCE_MS = 120;
 
   interface Props {
     value: unknown;
     documents: ReferenceDocumentOption[];
     loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>;
+    referenceSearchProvider?: ReferenceSearchProvider | null;
     readOnly?: boolean;
 
     clearable?: boolean;
@@ -35,17 +47,37 @@
     value,
     documents,
     loadReferenceTarget,
+    referenceSearchProvider,
     readOnly = false,
     clearable = true,
     ariaLabel = "Reference",
     onchange,
   }: Props = $props();
 
+  const contextReferenceSearchProvider = getReferenceSearchProvider();
+  const effectiveSearchProvider = $derived(
+    referenceSearchProvider !== undefined
+      ? referenceSearchProvider
+      : contextReferenceSearchProvider,
+  );
+
   let trigger = $state<HTMLButtonElement | null>(null);
   let root = $state<HTMLDivElement | null>(null);
+  let pickerElement = $state<HTMLDivElement | null>(null);
+  let pickerComponent = $state<{
+    focusSearch: () => boolean;
+    isSearchFocused: () => boolean;
+  } | null>(null);
   let open = $state(false);
   let stage = $state<"document" | "section" | "table">("document");
   let query = $state("");
+  let category = $state<ReferenceSearchCategory>("all");
+  let searching = $state(false);
+  let searchError = $state("");
+  let remoteHits = $state<RemoteReferenceDocumentHit[]>([]);
+  let cachedDetails = $state<ReadonlyMap<string, ReferenceTargetDetails>>(
+    new Map(),
+  );
   let sectionQuery = $state("");
   let sectionType = $state<string | null>(null);
   let target = $state<ReferenceDocumentOption | null>(null);
@@ -66,6 +98,9 @@
   let fallbackSection = $state<string | null>(null);
   let fallbackProperty = $state<string | null>(null);
   let loadToken = 0;
+  let searchSeq = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchAbort: AbortController | null = null;
 
   let reference = $derived(referenceOf(value));
 
@@ -110,12 +145,140 @@
     }
     return title;
   }
-  function documentOptions(): ReferenceDocumentOption[] {
-    const text = query.trim().toLowerCase();
-    return documents.filter(
-      (option) => text === "" || option.title.toLowerCase().includes(text),
-    );
+  function mergeDetailsMap(
+    base: ReadonlyMap<string, ReferenceTargetDetails>,
+    incoming: ReadonlyMap<string, ReferenceTargetDetails>,
+  ): Map<string, ReferenceTargetDetails> {
+    const next = new Map(base);
+    for (const [id, entry] of incoming) {
+      next.set(id, entry);
+    }
+    return next;
   }
+
+  function cancelSearch(): void {
+    searchSeq += 1;
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    searchAbort?.abort();
+    searchAbort = null;
+    searching = false;
+    searchError = "";
+  }
+
+  function refreshCachedDetails(): void {
+    const provider = effectiveSearchProvider;
+    if (!provider) {
+      cachedDetails = new Map();
+      return;
+    }
+    cachedDetails = provider.getCachedDetails(documents.map((doc) => doc.id));
+  }
+
+  async function runGlobalSearch(trimmed: string): Promise<void> {
+    const provider = effectiveSearchProvider;
+    if (!provider) {
+      searching = false;
+      return;
+    }
+    const seq = ++searchSeq;
+    searchAbort?.abort();
+    const controller = new AbortController();
+    searchAbort = controller;
+    searching = true;
+    searchError = "";
+    try {
+      const result = await provider.searchGlobalReferences(trimmed, {
+        signal: controller.signal,
+        limit: 20,
+        onProgress(partial) {
+          if (seq !== searchSeq || controller.signal.aborted) return;
+          remoteHits = partial.remoteHits;
+          cachedDetails = mergeDetailsMap(
+            cachedDetails,
+            partial.detailsByDocId,
+          );
+          if (activeIndex >= searchResult.items.length) activeIndex = 0;
+        },
+      });
+      if (seq !== searchSeq || controller.signal.aborted) return;
+      remoteHits = result.remoteHits;
+      cachedDetails = mergeDetailsMap(cachedDetails, result.detailsByDocId);
+      searching = false;
+      if (activeIndex >= searchResult.items.length) activeIndex = 0;
+    } catch (error) {
+      if (seq !== searchSeq || controller.signal.aborted) return;
+      remoteHits = [];
+      searchError = error instanceof Error ? error.message : String(error);
+      searching = false;
+    }
+  }
+
+  function setSearchQuery(next: string, immediate = false): void {
+    query = next;
+    activeIndex = 0;
+    cancelSearch();
+    const trimmed = next.trim();
+    if (trimmed === "") {
+      remoteHits = [];
+      searching = false;
+      searchError = "";
+      refreshCachedDetails();
+      return;
+    }
+    if (!effectiveSearchProvider) {
+      remoteHits = [];
+      searching = false;
+      searchError = "";
+      return;
+    }
+    searching = true;
+    searchError = "";
+    if (immediate) {
+      void runGlobalSearch(trimmed);
+      return;
+    }
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      void runGlobalSearch(trimmed);
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  function triggerImmediateSearch(): void {
+    const trimmed = query.trim();
+    if (trimmed === "") return;
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+      void runGlobalSearch(trimmed);
+    }
+  }
+
+  let searchResult = $derived(
+    buildReferenceSearchGroups({
+      query,
+      category,
+      documents,
+      remoteHits,
+      detailsByDocId: cachedDetails,
+      recentDocIds: effectiveSearchProvider?.recentDocumentIds(),
+      folderNameByDocId: effectiveSearchProvider?.folderNameByDocId(),
+      allowViewBlocks: false,
+      online: effectiveSearchProvider?.isOnline() ?? true,
+    }),
+  );
+
+  function documentOptions(): ReferenceDocumentOption[] {
+    return searchResult.items
+      .filter((item) => item.kind === "page")
+      .map((item) => item.doc);
+  }
+
+  onDestroy(() => {
+    cancelSearch();
+  });
 
   function tables(): ReferenceTableOption[] {
     return referencePickerTables(details);
@@ -170,9 +333,13 @@
     if (readOnly) return;
     const rect = trigger?.getBoundingClientRect();
     if (!rect) return;
+    cancelSearch();
     const current = reference;
     stage = "document";
     query = "";
+    category = "all";
+    remoteHits = [];
+    refreshCachedDetails();
     sectionQuery = "";
     sectionType = null;
     target = null;
@@ -196,9 +363,11 @@
     open = true;
   }
 
-  function closePicker(): void {
+  function closePicker(restoreTriggerFocus = true): void {
+    cancelSearch();
     const active = document.activeElement;
     if (
+      restoreTriggerFocus &&
       open &&
       active instanceof Node &&
       active !== trigger &&
@@ -209,6 +378,9 @@
     open = false;
     stage = "document";
     query = "";
+    category = "all";
+    remoteHits = [];
+    cachedDetails = new Map();
     sectionQuery = "";
     sectionType = null;
     target = null;
@@ -246,15 +418,18 @@
     tableId = null;
     activeCell = { row: 0, col: 0 };
     tableQuery = "";
-    const options = documentOptions();
+    const items = searchResult.items;
     const index = previousId
-      ? options.findIndex((option) => option.id === previousId)
+      ? items.findIndex(
+          (item) => item.kind === "page" && item.doc.id === previousId,
+        )
       : -1;
     activeIndex = Math.max(index, 0);
   }
 
   async function chooseDocument(
     option: ReferenceDocumentOption,
+    targetTableId: string | null = null,
   ): Promise<void> {
     const token = ++loadToken;
     stage = "section";
@@ -266,6 +441,17 @@
     activeCell = { row: 0, col: 0 };
     tableQuery = "";
     loadError = "";
+    const cached = cachedDetails.get(option.id) ?? null;
+    if (
+      targetTableId &&
+      cached &&
+      referencePickerTables(cached).some((table) => table.id === targetTableId)
+    ) {
+      details = cached;
+      loading = false;
+      openTable(targetTableId);
+      return;
+    }
     details = option.properties
       ? { properties: option.properties, sections: [] }
       : null;
@@ -275,6 +461,19 @@
       const loaded = await loadReferenceTarget(option.id);
       if (token !== loadToken) return;
       details = loaded;
+      if (targetTableId) {
+        const targetTable = referencePickerTables(loaded).find(
+          (table) => table.id === targetTableId,
+        );
+        if (targetTable) {
+          const tableRowIndex = rows().findIndex(
+            (entry) => entry.tableId === targetTable.id,
+          );
+          rowIndex = Math.max(tableRowIndex, 0);
+          openTable(targetTable.id);
+          return;
+        }
+      }
       if (option.id === reference?.$ref && fallbackSection) {
         const match = findReferenceTableCell(
           referencePickerTables(loaded),
@@ -299,6 +498,25 @@
     }
   }
 
+  function chooseSearchItem(item: ReferenceSearchItem): void {
+    if (item.kind === "page") {
+      void chooseDocument(item.doc);
+      return;
+    }
+    if (item.kind === "table" && item.tableId) {
+      void chooseDocument(item.doc, item.tableId);
+      return;
+    }
+    const next: ReferenceValue =
+      item.property && item.property !== "title"
+        ? { $ref: item.doc.id, property: item.property }
+        : item.section
+          ? { $ref: item.doc.id, section: item.section }
+          : { $ref: item.doc.id };
+    closePicker();
+    onchange(next);
+  }
+
   function chooseRow(row: {
     section: string | null;
     property: string | null;
@@ -319,19 +537,52 @@
     onchange(next);
   }
 
-  function chooseActiveCell(): void {
+  function chooseActiveCell(): boolean {
     const rawTable = activeTable();
-    if (!rawTable) return;
+    if (!rawTable) return false;
     const filtered = filterReferenceTable(rawTable, tableQuery);
-    if (filtered.rows.length === 0 || filtered.columns.length === 0) return;
+    if (filtered.rows.length === 0 || filtered.columns.length === 0) {
+      return false;
+    }
     const position = clampTableCellPosition(filtered, activeCell);
     const cell = filtered.rows[position.row]?.cells[position.col];
-    if (!cell) return;
+    if (!cell) return false;
     chooseRow({ section: cell.key, property: null });
+    return true;
+  }
+
+  function dismissPickerForTab(): void {
+    const active = document.activeElement;
+    if (
+      pickerElement &&
+      active instanceof Node &&
+      pickerElement.contains(active)
+    ) {
+      trigger?.focus();
+    }
+    if (pickerElement) {
+      pickerElement.inert = true;
+    }
+    closePicker(false);
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (!open) return;
+    if (
+      event.key === "/" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !(event.target instanceof HTMLInputElement) &&
+      !(event.target instanceof HTMLTextAreaElement)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (pickerComponent?.focusSearch()) {
+        return;
+      }
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -355,6 +606,22 @@
       }
       return;
     }
+    if (
+      event.key === "Tab" &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      dismissPickerForTab();
+      return;
+    }
+    const isPlainTab =
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey;
     if (stage === "table") {
       if (!event.altKey && !event.ctrlKey && !event.metaKey) {
         const rawTable = activeTable();
@@ -369,10 +636,18 @@
           }
         }
       }
-      if (event.key === "Enter") {
+      if (event.key === "Enter" || isPlainTab) {
+        if (!chooseActiveCell()) {
+          if (isPlainTab) {
+            dismissPickerForTab();
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
-        chooseActiveCell();
       }
       return;
     }
@@ -396,9 +671,9 @@
       event.stopPropagation();
       const offset = event.key === "ArrowDown" ? 1 : -1;
       if (stage === "document") {
-        const options = documentOptions();
-        if (options.length === 0) return;
-        activeIndex = (activeIndex + offset + options.length) % options.length;
+        const items = searchResult.items;
+        if (items.length === 0) return;
+        activeIndex = (activeIndex + offset + items.length) % items.length;
       } else {
         const items = rows();
         if (items.length === 0) return;
@@ -406,15 +681,62 @@
       }
       return;
     }
-    if (event.key === "Enter") {
+    if (
+      (event.key === "Home" || event.key === "End") &&
+      event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      if (stage === "document") {
+        const items = searchResult.items;
+        if (items.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        activeIndex = event.key === "Home" ? 0 : items.length - 1;
+        return;
+      }
+      const items = rows();
+      if (items.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
+      rowIndex = event.key === "Home" ? 0 : items.length - 1;
+      return;
+    }
+    if (event.key === "Enter" || isPlainTab) {
       if (stage === "document") {
-        const option = documentOptions()[activeIndex];
-        if (option) void chooseDocument(option);
+        const item = searchResult.items[activeIndex];
+        if (!item) {
+          if (isPlainTab) {
+            dismissPickerForTab();
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          triggerImmediateSearch();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        chooseSearchItem(item);
       } else {
+        if (loading) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         const row = rows()[rowIndex];
-        if (row) chooseRow(row);
+        if (!row) {
+          if (isPlainTab) {
+            dismissPickerForTab();
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        chooseRow(row);
       }
     }
   }
@@ -485,9 +807,18 @@
   {/if}
   {#if open && anchor}
     <ReferencePicker
+      bind:this={pickerComponent}
+      bind:element={pickerElement}
       {stage}
       {target}
       documents={documentOptions()}
+      searchGroups={searchResult.groups}
+      searchItems={searchResult.items}
+      availableCategories={searchResult.availableCategories}
+      {category}
+      {searching}
+      {searchError}
+      networkOnline={effectiveSearchProvider?.isOnline() ?? true}
       rows={rows()}
       availableTypes={availableTypes()}
       {sectionQuery}
@@ -505,10 +836,12 @@
       {fallbackProperty}
       {anchor}
       autofocus
-      onquery={(value) => {
-        query = value;
+      onquery={(value) => setSearchQuery(value)}
+      oncategory={(next) => {
+        category = next;
         activeIndex = 0;
       }}
+      onImmediateSearch={triggerImmediateSearch}
       onsectionquery={(value) => {
         sectionQuery = value;
         rowIndex = 0;
@@ -529,6 +862,7 @@
         activeCell = position;
       }}
       onchooseDocument={(option) => void chooseDocument(option)}
+      onselectItem={chooseSearchItem}
       onback={backToDocuments}
       onselectRow={chooseRow}
       onkeydown={handleKeydown}

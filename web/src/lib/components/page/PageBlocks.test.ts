@@ -352,11 +352,11 @@ describe('PageProperties keyboard and errors', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Reference target' }))
     await user.type(await screen.findByLabelText('Search documents'), 'Road')
-    await user.click(screen.getByRole('button', { name: 'Roadmap' }))
+    await user.click(screen.getByRole('option', { name: 'Roadmap' }))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(onadd).not.toHaveBeenCalled()
 
-    await user.click(await screen.findByRole('button', { name: /Roadmap/ }))
+    await user.click(await screen.findByRole('option', { name: /Roadmap/ }))
     await user.click(document.body)
     await waitFor(() =>
       expect(onadd).toHaveBeenCalledWith('Related', {

@@ -135,6 +135,7 @@
   import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
   import { paintRemoteSectionFocus, restoreFocusKey } from '@/lib/app/page/presence'
   import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
+  import { createReferenceSearchProvider } from '@/lib/app/page/referenceSearch.svelte'
   import {
     closeUserProfile,
     copyFolderLink,
@@ -238,6 +239,7 @@
     createViewChrome,
     setViewChrome,
   } from '@/lib/components/navigation/viewChrome.svelte'
+  import { setReferenceSearchProvider } from '@/lib/components/properties/referenceSearchContext'
   import {
     lazyAutomationsPage,
     lazyEmptyWorkspace,
@@ -265,6 +267,7 @@
 
   let mainElement = $state<HTMLElement | null>(null)
   setViewChrome(createViewChrome())
+  setReferenceSearchProvider(createReferenceSearchProvider())
 
   const activeViewKey = $derived(
     authState.booting

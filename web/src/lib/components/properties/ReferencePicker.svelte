@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
+  import type { IconName } from "@/lib/components/common/icons";
   import {
     clampTableCellPosition,
     filterReferenceTable,
@@ -11,6 +12,14 @@
     type ReferenceTableCellPosition,
     type ReferenceTableOption,
   } from "@/lib/models/page/referencePicker";
+  import type {
+    ReferenceSearchCategory,
+    ReferenceSearchCategoryOption,
+    ReferenceSearchGroup,
+    ReferenceSearchItem,
+    ReferenceSearchItemKind,
+  } from "@/lib/models/page/referenceSearch";
+  import { highlightQuerySegments } from "@/lib/models/workspace/globalSearch";
 
   interface Anchor {
     left: number;
@@ -23,6 +32,13 @@
     stage: "document" | "section" | "table";
     target?: ReferenceDocumentOption | null;
     documents: ReferenceDocumentOption[];
+    searchGroups?: readonly ReferenceSearchGroup[];
+    searchItems?: readonly ReferenceSearchItem[];
+    availableCategories?: readonly ReferenceSearchCategoryOption[];
+    category?: ReferenceSearchCategory;
+    searching?: boolean;
+    searchError?: string;
+    networkOnline?: boolean;
     rows?: ReferencePickerRow[];
     availableTypes?: string[];
     sectionQuery?: string;
@@ -44,12 +60,15 @@
     ariaLabel?: string;
     autofocus?: boolean;
     onquery?: (value: string) => void;
+    oncategory?: (category: ReferenceSearchCategory) => void;
+    onImmediateSearch?: () => void;
     onsectionquery?: (value: string) => void;
     onsectiontype?: (type: string | null) => void;
     ontablequery?: (value: string) => void;
     onactive?: (index: number) => void;
     onactiveCell?: (position: ReferenceTableCellPosition) => void;
     onchooseDocument: (option: ReferenceDocumentOption) => void;
+    onselectItem?: (item: ReferenceSearchItem) => void;
     onback: () => void;
     onselectRow: (row: ReferencePickerRow) => void;
     onkeydown?: (event: KeyboardEvent) => void;
@@ -59,6 +78,13 @@
     stage,
     target = null,
     documents,
+    searchGroups,
+    searchItems,
+    availableCategories = [],
+    category = "all",
+    searching = false,
+    searchError = "",
+    networkOnline = true,
     rows = [],
     availableTypes,
     sectionQuery = "",
@@ -80,24 +106,85 @@
     ariaLabel = "Insert reference",
     autofocus = false,
     onquery,
+    oncategory,
+    onImmediateSearch,
     onsectionquery,
     onsectiontype,
     ontablequery,
     onactive,
     onactiveCell,
     onchooseDocument,
+    onselectItem,
     onback,
     onselectRow,
     onkeydown,
   }: Props = $props();
+
+  const componentId = $props.id();
+  const documentListboxId = `${componentId}-doc-listbox`;
+  const sectionListboxId = `${componentId}-section-listbox`;
 
   let documentList = $state<HTMLDivElement | null>(null);
   let rowList = $state<HTMLDivElement | null>(null);
   let gridContainer = $state<HTMLDivElement | null>(null);
   let searchElement = $state<HTMLInputElement | null>(null);
   let sectionSearchElement = $state<HTMLInputElement | null>(null);
+  let tableSearchElement = $state<HTMLInputElement | null>(null);
   let position = $state<{ x: number; y: number } | null>(null);
   let positioned = $derived(position !== null);
+  let statusAnnouncement = $state("");
+  let announcementTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastAnnouncement = "";
+
+  let trimmedQuery = $derived(query.trim());
+  let trimmedSectionQuery = $derived(sectionQuery.trim());
+  let trimmedTableQuery = $derived(tableQuery.trim());
+
+  let effectiveGroups = $derived.by((): readonly ReferenceSearchGroup[] => {
+    if (searchGroups !== undefined) return searchGroups;
+    if (documents.length === 0) return [];
+    return [
+      {
+        key: "pages",
+        label: "Pages",
+        items: documents.map((doc) => ({
+          id: `page:${doc.id}`,
+          kind: "page" as const,
+          category: "pages" as const,
+          doc,
+          title: doc.title,
+          score: 0,
+          section: null,
+          property: null,
+        })),
+      },
+    ];
+  });
+
+  let effectiveItems = $derived.by((): readonly ReferenceSearchItem[] => {
+    if (searchItems !== undefined) return searchItems;
+    return effectiveGroups.flatMap((group) => group.items);
+  });
+
+  let itemIndexById = $derived.by(() => {
+    const map = new Map<string, number>();
+    for (let index = 0; index < effectiveItems.length; index += 1) {
+      map.set(effectiveItems[index].id, index);
+    }
+    return map;
+  });
+
+  let activeDocumentOptionId = $derived(
+    stage === "document" && effectiveItems[activeIndex]
+      ? `${componentId}-opt-${activeIndex}`
+      : undefined,
+  );
+  let activeSectionOptionId = $derived(
+    stage === "section" && rows[activeIndex]
+      ? `${componentId}-row-${activeIndex}`
+      : undefined,
+  );
+
   let sectionTypes = $derived(availableTypes ?? referencePickerRowTypes(rows));
   let filteredTable = $derived(
     activeTable ? filterReferenceTable(activeTable, tableQuery) : null,
@@ -127,6 +214,86 @@
   let lastPointer: { x: number; y: number } | null = null;
   let pointerMoved = false;
   let pickerHadFocus = false;
+  let previousStage: "document" | "section" | "table" | null = null;
+  let previousLoading = false;
+  let justFocusedBySlash = false;
+  let slashFocusBaseline = "";
+  let slashResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearSlashFocusGuard(): void {
+    justFocusedBySlash = false;
+    if (slashResetTimer !== null) {
+      clearTimeout(slashResetTimer);
+      slashResetTimer = null;
+    }
+  }
+
+  function handleSearchBeforeInput(event: InputEvent): void {
+    if (justFocusedBySlash && event.data === "/") {
+      clearSlashFocusGuard();
+      event.preventDefault();
+    }
+  }
+
+  function handleSearchInput(
+    event: Event & { currentTarget: HTMLInputElement },
+    commit: ((value: string) => void) | undefined,
+  ): void {
+    if (justFocusedBySlash) {
+      const value = event.currentTarget.value;
+      clearSlashFocusGuard();
+      if (value === `${slashFocusBaseline}/`) {
+        event.currentTarget.value = slashFocusBaseline;
+        return;
+      }
+    }
+    commit?.(event.currentTarget.value);
+  }
+
+  function activeSearchInput(): HTMLInputElement | null {
+    if (stage === "document") return searchElement;
+    if (stage === "section") return sectionSearchElement;
+    return tableSearchElement;
+  }
+
+  export function focusSearch(): boolean {
+    const input = activeSearchInput();
+    if (!input) return false;
+    justFocusedBySlash = true;
+    slashFocusBaseline = input.value;
+    if (slashResetTimer !== null) clearTimeout(slashResetTimer);
+    slashResetTimer = setTimeout(() => {
+      slashResetTimer = null;
+      justFocusedBySlash = false;
+    }, 150);
+    input.focus();
+    const end = input.value.length;
+    try {
+      input.setSelectionRange(end, end);
+    } catch {}
+    return true;
+  }
+
+  export function isSearchFocused(): boolean {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLInputElement)) return false;
+    return (
+      active === searchElement ||
+      active === sectionSearchElement ||
+      active === tableSearchElement
+    );
+  }
+
+  function itemIcon(kind: ReferenceSearchItemKind): IconName {
+    if (kind === "page") return "page";
+    if (kind === "property") return "dict";
+    if (kind === "table" || kind === "cell") return "table";
+    if (kind === "checklist") return "checklist";
+    if (kind === "task") return "refresh";
+    if (kind === "view") return "block-view";
+    return "text";
+  }
+
   function preservePickerFocus(): void {
     if (!element) return;
     const active = document.activeElement;
@@ -138,7 +305,6 @@
       element.focus({ preventScroll: true });
     }
   }
-  let previousStage: "document" | "section" | "table" | null = null;
 
   function resetPointerHover(): void {
     lastPointer = null;
@@ -184,16 +350,60 @@
     const targetNode = event.composedPath()[0];
     return (
       targetNode instanceof HTMLElement &&
-      targetNode.matches(':read-write, select, input[type="range"], [role="slider"]')
+      targetNode.matches(
+        ':read-write, select, input[type="range"], [role="slider"]',
+      )
     );
   }
 
   const loadingRows = [0, 1, 2];
 
   $effect(() => {
+    return () => {
+      clearSlashFocusGuard();
+    };
+  });
+
+  $effect(() => {
+    const currentStage = stage;
+    const q = trimmedQuery;
+    const busy = searching;
+    const count = effectiveItems.length;
+    if (announcementTimer !== null) {
+      clearTimeout(announcementTimer);
+      announcementTimer = null;
+    }
+    if (currentStage !== "document" || q === "" || busy) {
+      if (q === "") lastAnnouncement = "";
+      return;
+    }
+    const nextText =
+      count === 0
+        ? "No matching results."
+        : `${count} ${count === 1 ? "result" : "results"} available.`;
+    if (nextText === lastAnnouncement) return;
+    announcementTimer = setTimeout(() => {
+      announcementTimer = null;
+      lastAnnouncement = nextText;
+      statusAnnouncement = nextText;
+    }, 280);
+    return () => {
+      if (announcementTimer !== null) {
+        clearTimeout(announcementTimer);
+        announcementTimer = null;
+      }
+    };
+  });
+
+  $effect(() => {
     void stage;
     void target;
     void documents;
+    void effectiveGroups;
+    void availableCategories;
+    void searching;
+    void searchError;
+    void networkOnline;
     void rows;
     void sectionQuery;
     void sectionType;
@@ -208,7 +418,7 @@
       const picker = element;
       if (!picker) return;
       const margin = 10;
-      const width = picker.offsetWidth || 340;
+      const width = picker.offsetWidth || 380;
       const height = picker.offsetHeight || 280;
       let x = anchor.left;
       if (x + width > window.innerWidth - margin) x = anchor.right - width;
@@ -226,8 +436,6 @@
       position = { x, y };
     });
   });
-
-  let previousLoading = false;
 
   $effect(() => {
     const nextStage = stage;
@@ -265,6 +473,7 @@
     void stage;
     void target;
     void documents;
+    void effectiveItems;
     void rows;
     void sectionQuery;
     void sectionType;
@@ -277,7 +486,7 @@
   $effect(() => {
     void activeIndex;
     void stage;
-    void documents;
+    void effectiveItems;
     void rows;
     if (stage === "table") return;
     void tick().then(() => {
@@ -332,40 +541,85 @@
     if (next !== null) pickerHadFocus = false;
   }}
   onpointermove={trackPointerMove}
+  onkeyup={(event) => {
+    if (event.key === "/" && justFocusedBySlash) {
+      clearSlashFocusGuard();
+    }
+  }}
   onkeydown={(event) => {
     const imeComposing = event.isComposing || event.keyCode === 229;
+    if (justFocusedBySlash && event.key !== "/") {
+      clearSlashFocusGuard();
+    }
     if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
       event.preventDefault();
     }
     if (imeComposing) return;
+    if (
+      event.key === "/" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !isEditableEventTarget(event)
+    ) {
+      if (activeSearchInput()) {
+        event.preventDefault();
+        event.stopPropagation();
+        focusSearch();
+        return;
+      }
+    }
     if (event.key === "Enter" && event.target instanceof HTMLButtonElement) {
       return;
     }
     if (
-      (stage === "table" || stage === "section") &&
       isEditableEventTarget(event) &&
       (event.key === "ArrowLeft" ||
         event.key === "ArrowRight" ||
-        event.key === "Home" ||
-        event.key === "End")
+        ((event.key === "Home" || event.key === "End") && !event.ctrlKey))
     ) {
       return;
     }
+    const isPlainTab =
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey;
+    const isAcceptKey = event.key === "Enter" || isPlainTab;
+    const activeSearchItem = effectiveItems[activeIndex];
+    const advancesFromDocument =
+      stage === "document" &&
+      isAcceptKey &&
+      (activeSearchItem
+        ? activeSearchItem.kind === "page" || activeSearchItem.kind === "table"
+        : documents.length > 0);
+    const transitionsFromSection =
+      stage === "section" &&
+      ((event.key === "Escape" &&
+        sectionQuery.trim() === "" &&
+        sectionType === null) ||
+        ((isAcceptKey || event.key === "ArrowRight") &&
+          Boolean(rows[activeIndex]?.tableId)));
+    const transitionsFromTable =
+      stage === "table" && event.key === "Escape" && tableQuery.trim() === "";
     if (
-      (stage === "document" && event.key === "Enter" && documents.length > 0) ||
-      (stage === "section" &&
-        ((event.key === "Escape" &&
-          sectionQuery.trim() === "" &&
-          sectionType === null) ||
-          ((event.key === "Enter" || event.key === "ArrowRight") &&
-            Boolean(rows[activeIndex]?.tableId)))) ||
-      (stage === "table" &&
-        event.key === "Escape" &&
-        tableQuery.trim() === "")
+      advancesFromDocument ||
+      transitionsFromSection ||
+      transitionsFromTable
     ) {
       preservePickerFocus();
     }
-    onkeydown?.(event);
+    if (onkeydown) {
+      onkeydown(event);
+    } else if (
+      stage === "document" &&
+      event.key === "Enter" &&
+      effectiveItems.length === 0
+    ) {
+      onImmediateSearch?.();
+    }
   }}
 >
   <div class="reference-picker-header">
@@ -408,54 +662,218 @@
     {/if}
   </div>
   {#if stage === "document"}
-    <input
-      type="text"
-      class="reference-picker-search"
-      bind:this={searchElement}
-      value={query}
-      placeholder="Search documents…"
-      aria-label="Search documents"
-      autocorrect="off"
-      autocapitalize="none"
-      spellcheck="false"
-      oninput={(event) => onquery?.(event.currentTarget.value)}
-    />
-    {#if documents.length === 0}
-      <div class="reference-picker-empty">No documents found</div>
-    {:else}
-      <div class="reference-picker-list" bind:this={documentList}>
-        {#each documents as option, index (option.id)}
+    <div class="reference-picker-search-wrap">
+      <span class="reference-picker-search-leading" aria-hidden="true">
+        {#if searching}
+          <span class="reference-picker-spinner"></span>
+        {:else}
+          <Icon name="search" size={14} />
+        {/if}
+      </span>
+      <input
+        type="search"
+        class="reference-picker-search"
+        bind:this={searchElement}
+        value={query}
+        placeholder={networkOnline
+          ? "Press / to search pages, properties, tables…"
+          : "Press / to search saved offline pages…"}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        aria-controls={documentListboxId}
+        aria-activedescendant={activeDocumentOptionId}
+        aria-label="Search documents"
+        aria-keyshortcuts="/"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
+        onbeforeinput={handleSearchBeforeInput}
+        oninput={(event) => handleSearchInput(event, onquery)}
+      />
+      {#if query !== ""}
+        <button
+          type="button"
+          class="reference-picker-search-clear"
+          aria-label="Clear search"
+          onclick={() => {
+            onquery?.("");
+            searchElement?.focus();
+          }}
+        >
+          <Icon name="close" size={12} />
+        </button>
+      {:else}
+        <kbd class="reference-picker-search-kbd" aria-hidden="true">/</kbd>
+      {/if}
+    </div>
+    {#if oncategory && availableCategories.length > 0}
+      <div
+        class="reference-picker-filters"
+        role="group"
+        aria-label="Filter reference results"
+      >
+        {#each availableCategories as entry (entry.id)}
           <button
             type="button"
-            class:active={index === activeIndex}
-            onfocus={() => onactive?.(index)}
-            onpointermove={(event) => handleOptionPointerMove(event, index)}
+            class="reference-picker-filter-chip"
+            class:selected={category === entry.id}
+            aria-pressed={category === entry.id}
             onclick={() => {
-              preservePickerFocus();
-              onchooseDocument(option);
+              oncategory(entry.id);
+              if (pickerHadFocus) searchElement?.focus();
             }}
           >
-            <span class="reference-picker-name">{option.title}</span>
-            {#if editing && currentDocId === option.id}
-              <span class="reference-picker-current">current</span>
-            {/if}
+            {entry.label}
           </button>
         {/each}
       </div>
     {/if}
+    {#if !networkOnline && trimmedQuery !== ""}
+      <div class="reference-picker-offline-banner">
+        <Icon name="cloud-off" size={13} />
+        <span>Offline · Searching saved pages on this device</span>
+      </div>
+    {/if}
+    <p role="status" aria-live="polite" class="visually-hidden">
+      {statusAnnouncement}
+    </p>
+    <div
+      id={documentListboxId}
+      class="reference-picker-list"
+      role="listbox"
+      aria-label="Search results"
+      bind:this={documentList}
+    >
+      {#if searchError}
+        <div class="reference-picker-error" role="alert">{searchError}</div>
+      {/if}
+      {#if effectiveItems.length === 0}
+        <div class="reference-picker-empty">
+          {#if searching}
+            Searching workspace…
+          {:else if trimmedQuery !== ""}
+            {networkOnline
+              ? `No results found for “${trimmedQuery}”.`
+              : `No saved offline results found for “${trimmedQuery}”.`}
+          {:else}
+            No documents found
+          {/if}
+        </div>
+      {:else}
+        {#each effectiveGroups as group (group.key)}
+          <div
+            class="reference-picker-group"
+            role="group"
+            aria-label={group.label}
+          >
+            {#if effectiveGroups.length > 1 || group.key === "recent"}
+              <div class="reference-picker-group-heading" aria-hidden="true">
+                {group.label}
+              </div>
+            {/if}
+            {#each group.items as item (item.id)}
+              {@const index = itemIndexById.get(item.id) ?? 0}
+              {@const isActive = index === activeIndex}
+              <button
+                id={`${componentId}-opt-${index}`}
+                type="button"
+                role="option"
+                tabindex="-1"
+                class="reference-picker-option"
+                class:active={isActive}
+                aria-selected={isActive}
+                onfocus={() => onactive?.(index)}
+                onpointermove={(event) => handleOptionPointerMove(event, index)}
+                onclick={() => {
+                  if (item.kind === "page" || item.kind === "table") {
+                    preservePickerFocus();
+                  }
+                  if (onselectItem) onselectItem(item);
+                  else onchooseDocument(item.doc);
+                }}
+              >
+                <span class="reference-picker-option-icon" aria-hidden="true">
+                  <Icon name={itemIcon(item.kind)} size={14} />
+                </span>
+                <span class="reference-picker-option-body">
+                  <span class="reference-picker-option-top">
+                    <span class="reference-picker-name reference-picker-option-title">
+                      {#if trimmedQuery !== ""}
+                        {#each highlightQuerySegments(item.title, trimmedQuery) as segment}
+                          {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+                        {/each}
+                      {:else}
+                        {item.title}
+                      {/if}
+                    </span>
+                    {#if editing && item.kind === "page" && currentDocId === item.doc.id}
+                      <span class="reference-picker-current">current</span>
+                    {:else if item.badge}
+                      <span class="reference-picker-option-badge">{item.badge}</span>
+                    {/if}
+                  </span>
+                  {#if item.subtitle}
+                    <span class="reference-picker-option-subtitle">
+                      {item.subtitle}
+                    </span>
+                  {/if}
+                  {#if item.snippet}
+                    <span class="reference-picker-option-snippet">
+                      {#if trimmedQuery !== ""}
+                        {#each highlightQuerySegments(item.snippet, trimmedQuery, item.highlightTerms) as segment}
+                          {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+                        {/each}
+                      {:else}
+                        {item.snippet}
+                      {/if}
+                    </span>
+                  {/if}
+                </span>
+              </button>
+            {/each}
+          </div>
+        {/each}
+      {/if}
+    </div>
   {:else if stage === "table" && activeTable && filteredTable}
     {#if showTableFilter}
-      <input
-        type="text"
-        class="reference-picker-search"
-        value={tableQuery}
-        placeholder="Filter rows or columns…"
-        aria-label="Filter table cells"
-        autocorrect="off"
-        autocapitalize="none"
-        spellcheck="false"
-        oninput={(event) => ontablequery?.(event.currentTarget.value)}
-      />
+      <div class="reference-picker-search-wrap">
+        <span class="reference-picker-search-leading" aria-hidden="true">
+          <Icon name="search" size={14} />
+        </span>
+        <input
+          type="search"
+          class="reference-picker-search"
+          bind:this={tableSearchElement}
+          value={tableQuery}
+          placeholder="Press / to filter rows or columns…"
+          aria-label="Filter table cells"
+          aria-keyshortcuts="/"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          onbeforeinput={handleSearchBeforeInput}
+          oninput={(event) => handleSearchInput(event, ontablequery)}
+        />
+        {#if tableQuery !== ""}
+          <button
+            type="button"
+            class="reference-picker-search-clear"
+            aria-label="Clear table filter"
+            onclick={() => {
+              ontablequery?.("");
+              tableSearchElement?.focus();
+            }}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        {:else}
+          <kbd class="reference-picker-search-kbd" aria-hidden="true">/</kbd>
+        {/if}
+      </div>
     {/if}
     {#if filteredTable.rows.length === 0 || filteredTable.columns.length === 0}
       <div class="reference-picker-empty">No matching cells</div>
@@ -480,7 +898,13 @@
                   class="reference-picker-grid-colhead"
                   class:axis-active={colIndex === clampedCell.col}
                 >
-                  {column.name}
+                  {#if trimmedTableQuery !== ""}
+                    {#each highlightQuerySegments(column.name, trimmedTableQuery) as segment}
+                      {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+                    {/each}
+                  {:else}
+                    {column.name}
+                  {/if}
                 </th>
               {/each}
             </tr>
@@ -539,7 +963,13 @@
                         >
                       {/if}
                       <span class="reference-picker-cell-text">
-                        {cell.value || "—"}
+                        {#if cell.value && trimmedTableQuery !== ""}
+                          {#each highlightQuerySegments(cell.value, trimmedTableQuery) as segment}
+                            {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+                          {/each}
+                        {:else}
+                          {cell.value || "—"}
+                        {/if}
                       </span>
                     </button>
                   </td>
@@ -583,21 +1013,49 @@
       </div>
     {:else}
       {#if error}
-        <div class="reference-picker-error">{error}</div>
+        <div class="reference-picker-error" role="alert">{error}</div>
       {/if}
       {#if showSectionSearch}
-        <input
-          type="text"
-          class="reference-picker-search"
-          bind:this={sectionSearchElement}
-          value={sectionQuery}
-          placeholder="Filter by type, name, or value…"
-          aria-label="Filter sections and properties"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-          oninput={(event) => onsectionquery?.(event.currentTarget.value)}
-        />
+        <div class="reference-picker-search-wrap">
+          <span class="reference-picker-search-leading" aria-hidden="true">
+            <Icon name="search" size={14} />
+          </span>
+          <input
+            type="search"
+            class="reference-picker-search"
+            bind:this={sectionSearchElement}
+            value={sectionQuery}
+            placeholder="Press / to filter sections or properties…"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={sectionListboxId}
+            aria-activedescendant={activeSectionOptionId}
+            aria-label="Filter sections and properties"
+            aria-keyshortcuts="/"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            onbeforeinput={handleSearchBeforeInput}
+            oninput={(event) => handleSearchInput(event, onsectionquery)}
+          />
+          {#if sectionQuery !== ""}
+            <button
+              type="button"
+              class="reference-picker-search-clear"
+              aria-label="Clear section filter"
+              onclick={() => {
+                onsectionquery?.("");
+                sectionSearchElement?.focus();
+              }}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          {:else}
+            <kbd class="reference-picker-search-kbd" aria-hidden="true">/</kbd>
+          {/if}
+        </div>
       {/if}
       {#if onsectiontype && sectionTypes.length > 1}
         <div
@@ -620,34 +1078,49 @@
               class="reference-picker-filter-chip"
               class:selected={sectionType === type}
               aria-pressed={sectionType === type}
-              onclick={() => onsectiontype?.(sectionType === type ? null : type)}
+              onclick={() =>
+                onsectiontype?.(sectionType === type ? null : type)}
             >
               {type}
             </button>
           {/each}
         </div>
       {/if}
-      {#if rows.length === 0}
-        <div class="reference-picker-empty">No matching references</div>
-      {:else}
-        <div class="reference-picker-table" bind:this={rowList}>
-          <div class="reference-picker-row reference-picker-table-head">
+      <div
+        id={sectionListboxId}
+        class="reference-picker-table"
+        role="listbox"
+        aria-label="Sections and properties"
+        bind:this={rowList}
+      >
+        {#if rows.length === 0}
+          <div class="reference-picker-empty">No matching references</div>
+        {:else}
+          <div
+            class="reference-picker-row reference-picker-table-head"
+            role="presentation"
+          >
             <span>Type</span>
             <span>Name</span>
             <span>Value</span>
           </div>
           {#each rows as row, index (row.tableId ? `table:${row.tableId}` : (row.property ?? row.section ?? "document"))}
             {@const isTable = Boolean(row.tableId)}
+            {@const isActive = index === activeIndex}
             {@const isCurrent = isTable
               ? row.tableId === currentTableId
               : row.section === fallbackSection &&
                 row.property === fallbackProperty}
             <button
+              id={`${componentId}-row-${index}`}
               type="button"
+              role="option"
+              tabindex="-1"
               class="reference-picker-row"
-              class:active={index === activeIndex}
+              class:active={isActive}
               class:current={isCurrent}
               class:table-entry={isTable}
+              aria-selected={isActive}
               onfocus={() => onactive?.(index)}
               onpointermove={(event) => handleOptionPointerMove(event, index)}
               onclick={() => {
@@ -667,7 +1140,13 @@
                   class="reference-picker-name"
                   style={`padding-left: ${row.depth * 12}px`}
                 >
-                  {row.name}
+                  {#if trimmedSectionQuery !== ""}
+                    {#each highlightQuerySegments(row.name, trimmedSectionQuery) as segment}
+                      {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+                    {/each}
+                  {:else}
+                    {row.name}
+                  {/if}
                   {#if row.missing}
                     <span class="reference-picker-missing">missing</span>
                   {/if}
@@ -681,14 +1160,18 @@
                 {#if isTable}
                   <span>{row.value}</span>
                   <Icon name="chevron-right" size={12} />
+                {:else if row.value.trim() && trimmedSectionQuery !== ""}
+                  {#each highlightQuerySegments(row.value.trim(), trimmedSectionQuery) as segment}
+                    {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+                  {/each}
                 {:else}
                   {row.value.trim() || "—"}
                 {/if}
               </span>
             </button>
           {/each}
-        </div>
-      {/if}
+        {/if}
+      </div>
       {#if editing}
         <p class="reference-picker-hint">
           Pick a section or property to update this reference.
@@ -696,4 +1179,18 @@
       {/if}
     {/if}
   {/if}
+  <footer class="reference-picker-footer" aria-hidden="true">
+    <span class="reference-picker-footer-hint">
+      <kbd>↑</kbd><kbd>↓</kbd> Navigate
+    </span>
+    <span class="reference-picker-footer-hint">
+      <kbd>↵</kbd><kbd>Tab</kbd> Select
+    </span>
+    <span class="reference-picker-footer-hint">
+      <kbd>/</kbd> Search
+    </span>
+    <span class="reference-picker-footer-hint">
+      <kbd>Esc</kbd> {stage === "document" ? "Close" : "Back"}
+    </span>
+  </footer>
 </div>

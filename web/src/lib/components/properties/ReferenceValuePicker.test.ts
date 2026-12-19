@@ -23,7 +23,7 @@ describe('ReferenceValuePicker', () => {
 
     for (let index = 1; index <= 12; index += 1) {
       expect(
-        await screen.findByRole('button', { name: `Doc ${index}` }),
+        await screen.findByRole('option', { name: `Doc ${index}` }),
       ).toBeInTheDocument()
     }
   })
@@ -48,31 +48,31 @@ describe('ReferenceValuePicker', () => {
     await user.type(search, 'Roadmap')
 
     expect(
-      screen.getByRole('button', { name: 'Roadmap Q1' }),
+      screen.getByRole('option', { name: 'Roadmap Q1' }),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Roadmap Q2' }),
+      screen.getByRole('option', { name: 'Roadmap Q2' }),
     ).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Design notes' })).toBeNull()
+    expect(screen.queryByRole('option', { name: 'Design notes' })).toBeNull()
 
-    await user.click(screen.getByRole('button', { name: 'Roadmap Q2' }))
+    await user.click(screen.getByRole('option', { name: 'Roadmap Q2' }))
     const back = await screen.findByRole('button', { name: 'Back' })
     await user.click(back)
 
     const returnedSearch = await screen.findByLabelText('Search documents')
     expect(returnedSearch).toHaveValue('Roadmap')
-    expect(screen.queryByRole('button', { name: 'Design notes' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Roadmap Q2' })).toHaveClass(
+    expect(screen.queryByRole('option', { name: 'Design notes' })).toBeNull()
+    expect(screen.getByRole('option', { name: 'Roadmap Q2' })).toHaveClass(
       'active',
     )
-    await user.click(screen.getByRole('button', { name: 'Roadmap Q1' }))
+    await user.click(screen.getByRole('option', { name: 'Roadmap Q1' }))
     await screen.findByRole('button', { name: 'Back' })
     await user.keyboard('{Escape}')
 
     await waitFor(() =>
       expect(screen.getByLabelText('Search documents')).toHaveValue('Roadmap'),
     )
-    expect(screen.getByRole('button', { name: 'Roadmap Q1' })).toHaveClass(
+    expect(screen.getByRole('option', { name: 'Roadmap Q1' })).toHaveClass(
       'active',
     )
   })
@@ -158,7 +158,7 @@ describe('ReferenceValuePicker', () => {
     })
 
     await user.click(screen.getByRole('button', { name: 'Reference' }))
-    await user.click(await screen.findByRole('button', { name: 'Tracker' }))
+    await user.click(await screen.findByRole('option', { name: 'Tracker' }))
 
     const filter = await screen.findByLabelText('Filter sections and properties')
     await user.type(filter, '950')
@@ -230,7 +230,7 @@ describe('ReferenceValuePicker', () => {
     })
 
     await user.click(screen.getByRole('button', { name: 'Reference' }))
-    await user.click(await screen.findByRole('button', { name: 'Tracker' }))
+    await user.click(await screen.findByRole('option', { name: 'Tracker' }))
 
     const activeCell = await screen.findByRole('button', {
       name: 'Amount, row 2: 620',
@@ -266,5 +266,94 @@ describe('ReferenceValuePicker', () => {
     } finally {
       outside.remove()
     }
+  })
+
+  it('selects highlighted matches on Tab, closes cleanly on unmatched Tab or Shift+Tab, and supports global fuzzy search and / focus', async () => {
+    const user = userEvent.setup()
+    const onchange = vi.fn()
+    const doc = {
+      id: 'doc-1',
+      title: 'Grocery Tracker',
+      properties: [
+        {
+          path: 'Budget',
+          label: 'Budget',
+          depth: 0,
+          value: '450',
+          type: 'integer',
+        },
+      ],
+    }
+    const provider = {
+      isOnline: () => true,
+      recentDocumentIds: () => ['doc-1'],
+      folderNameByDocId: () => new Map<string, string>(),
+      getCachedDetails: () =>
+        new Map([
+          [
+            'doc-1',
+            {
+              properties: doc.properties,
+              sections: [{ key: 'chk-1', label: 'Checklist', value: 'Buy oat milk' }],
+              tables: [
+                {
+                  id: 'tbl-1',
+                  name: 'Expenses',
+                  columns: [{ id: 'c1', name: 'Item' }],
+                  rows: [
+                    {
+                      id: 'r1',
+                      index: 1,
+                      cells: [{ columnId: 'c1', key: 'r1:c1', value: 'Beans' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        ]),
+      searchGlobalReferences: vi.fn().mockResolvedValue({
+        remoteHits: [],
+        detailsByDocId: new Map(),
+      }),
+    }
+
+    render(ReferenceValuePicker, {
+      value: null,
+      documents: [doc],
+      referenceSearchProvider: provider,
+      onchange,
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Reference' }))
+    const search = await screen.findByRole('combobox', {
+      name: 'Search documents',
+    })
+    await user.type(search, 'oat mlk')
+    expect(
+      await screen.findByRole('option', { name: /Buy oat milk/ }),
+    ).toBeInTheDocument()
+    await user.keyboard('{Tab}')
+    expect(onchange).toHaveBeenCalledWith({ $ref: 'doc-1', section: 'chk-1' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Reference' }))
+    const search2 = await screen.findByRole('combobox', {
+      name: 'Search documents',
+    })
+    await user.type(search2, 'Expenses')
+    await user.keyboard('{Tab}')
+    expect(
+      await screen.findByRole('grid', { name: 'Expenses' }),
+    ).toBeInTheDocument()
+    const cellBtn = screen.getByRole('button', { name: 'Item, row 1: Beans' })
+    cellBtn.focus()
+    await user.keyboard('/')
+    expect(screen.getByLabelText('Filter table cells')).toHaveFocus()
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
   })
 })

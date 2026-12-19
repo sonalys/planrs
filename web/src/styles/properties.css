@@ -329,12 +329,12 @@
 
 .page-properties input.reference-picker-search {
   box-sizing: border-box;
-  width: calc(100% - 8px);
+  width: 100%;
   height: auto;
-  margin: 8px 4px 6px;
-  padding: 6px 8px;
+  margin: 0;
+  padding: 6px 26px 6px 29px;
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   color: var(--text);
   font-size: var(--text-sm);

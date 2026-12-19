@@ -18,6 +18,7 @@
   import LinkLayoutChoice from "@/lib/components/media/LinkLayoutChoice.svelte";
   import type { PageSectionHostContext } from "@/lib/components/page/pageSectionHostContext";
   import ReferencePicker from "@/lib/components/properties/ReferencePicker.svelte";
+  import { getReferenceSearchProvider } from "@/lib/components/properties/referenceSearchContext";
   import {
     isInternalDrag,
     suppressInternalDrag,
@@ -158,6 +159,7 @@
     ReferenceDocumentOption,
     ReferenceTargetDetails,
   } from "@/lib/models/page/referencePicker";
+  import type { ReferenceSearchProvider } from "@/lib/models/page/referenceSearch";
   import {
     SECTION_COMMANDS,
     type SectionCommand,
@@ -214,6 +216,7 @@
       property: string,
     ) => Promise<string>;
     loadReferenceTarget?: (id: DocumentId) => Promise<ReferenceTargetDetails>;
+    referenceSearchProvider?: ReferenceSearchProvider | null;
     referenceValues?: Record<string, string>;
 
     flowSections?: FlowSectionInput[] | null;
@@ -329,6 +332,7 @@
     referenceValueResolver,
     referencePropertyValueResolver,
     loadReferenceTarget,
+    referenceSearchProvider,
     referenceValues = {},
     flowSections = null,
     flowRevision = 0,
@@ -379,7 +383,17 @@
   const editorHost = $derived<HTMLElement | null>(mountTarget ?? editorElement);
   let rootElement = $state<HTMLDivElement | null>(null);
   let toolbarElement = $state<HTMLDivElement | null>(null);
+  const contextReferenceSearchProvider = getReferenceSearchProvider();
+  const effectiveReferenceSearchProvider = $derived(
+    referenceSearchProvider !== undefined
+      ? referenceSearchProvider
+      : contextReferenceSearchProvider,
+  );
   let referencePickerElement = $state<HTMLDivElement | null>(null);
+  let referencePickerComponent = $state<{
+    focusSearch: () => boolean;
+    isSearchFocused: () => boolean;
+  } | null>(null);
   let mentionPickerElement = $state<HTMLDivElement | null>(null);
   let slashPickerElement = $state<HTMLDivElement | null>(null);
   let editor: Editor | null = null;
@@ -597,6 +611,7 @@
     getGroups: () => groups,
     getCurrentUser: () => currentUser,
     getSectionCommands: () => sectionCommands,
+    getReferencePickerElement: () => referencePickerElement,
     getMentionPickerElement: () => mentionPickerElement,
     getSlashPickerElement: () => slashPickerElement,
     getOnDocumentReferencePick: () => onDocumentReferencePick,
@@ -605,6 +620,10 @@
     getReferencePropertyValueResolver: () => referencePropertyValueResolver,
     getOnSectionCommand: () => onSectionCommand,
     getCurrentDocumentId: () => currentDocumentId,
+    getReferenceSearchProvider: () => effectiveReferenceSearchProvider,
+    focusReferenceSearch: () => referencePickerComponent?.focusSearch() ?? false,
+    isReferenceSearchFocused: () =>
+      referencePickerComponent?.isSearchFocused() ?? false,
     canPlaceViewBlock: () => clipboard.canPlaceViewBlock(),
     placeViewBlock: (from, to, docId, blockId) => {
       const placed = clipboard.placeViewBlock(from, to, docId, blockId);
@@ -1053,6 +1072,23 @@
           slashPickerElement?.contains(node) ||
           toolbarElement?.contains(node) ||
           codeBlockExitElement?.contains(node)),
+    );
+  }
+
+  function staysInEditableSurface(
+    node: Node | null,
+    viewDom: HTMLElement | undefined = editor?.view.dom,
+  ): boolean {
+    if (!node || !viewDom) return false;
+    if (node === viewDom) return true;
+    if (!viewDom.contains(node)) return false;
+    if (!ownsDOMPosition(node, viewDom)) return false;
+    const element = node instanceof Element ? node : node.parentElement;
+    if (!element) return false;
+    return (
+      element.closest(
+        'button, input, textarea, select, a, [contenteditable="false"], [data-section-widget-frame], .heading-level-menu',
+      ) === null
     );
   }
 
@@ -1657,16 +1693,32 @@
           const related = event?.relatedTarget;
           if (
             related instanceof Node &&
-            (ownsOverlay(related) || Boolean(current.view.dom.contains(related)))
+            (ownsOverlay(related) ||
+              staysInEditableSurface(related, current.view.dom))
           ) {
+            if (
+              pickerState.referenceOpen &&
+              !staysInEditableSurface(related, current.view.dom) &&
+              !(referencePickerElement?.contains(related) ?? false)
+            ) {
+              pickers.closeReferencePicker(true);
+            }
             return;
           }
           queueMicrotask(() => {
             const active = document.activeElement;
             if (
               active instanceof Node &&
-              (ownsOverlay(active) || Boolean(current.view.dom.contains(active)))
+              (ownsOverlay(active) ||
+                staysInEditableSurface(active, current.view.dom))
             ) {
+              if (
+                pickerState.referenceOpen &&
+                !staysInEditableSurface(active, current.view.dom) &&
+                !(referencePickerElement?.contains(active) ?? false)
+              ) {
+                pickers.closeReferencePicker(true);
+              }
               return;
             }
             pickers.closeAllPickers();
@@ -2067,6 +2119,7 @@
       linkOpen = false;
       codeBlockAnchor = null;
       bubbleMenu.resetOnUnmount();
+      pickers.closeAllPickers();
       pickers.clearCommandUndo();
       appliedDoc = null;
       lastReferenceIds = "";
@@ -2345,61 +2398,60 @@
   function handleRootFocusOut(event: FocusEvent): void {
     if (isLocked()) return;
     const next = event.relatedTarget;
-    const staysInEditor = Boolean(
-      next instanceof Node && editor?.view.dom.contains(next),
-    );
     if (
-      pickerState.referenceOpen &&
-      pickerState.referenceEditing &&
-      !(next instanceof Node && referencePickerElement?.contains(next))
+      next === null &&
+      event.target instanceof Element &&
+      !event.target.isConnected
     ) {
-      if (
-        next === null &&
-        event.target instanceof Element &&
-        !event.target.isConnected
-      ) {
-        queueMicrotask(() => {
-          const active = document.activeElement;
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (pickerState.referenceOpen) {
           if (
             active instanceof Node &&
             (referencePickerElement?.contains(active) ||
-              Boolean(editor?.view.dom.contains(active)))
+              (!pickerState.referenceEditing && staysInEditableSurface(active)))
           ) {
             return;
           }
           pickers.closeReferencePicker(true);
-        });
-        return;
-      }
+        }
+        if (
+          active instanceof Element &&
+          (ownsOverlay(active) || staysInEditableSurface(active))
+        ) {
+          return;
+        }
+        bubbleMenu.hideForFocusOut();
+        if (colorOpen) colorOpen = false;
+        if (alignOpen) alignOpen = false;
+        if (linkOpen) linkOpen = false;
+        if (codeBlockAnchor) codeBlockAnchor = null;
+        pickers.closeAllPickers();
+        bubbleMenu.scheduleToolbarRelease();
+      });
+      return;
+    }
+    const staysInEditor =
+      next instanceof Node && staysInEditableSurface(next);
+    const staysInReferencePicker = Boolean(
+      next instanceof Node && referencePickerElement?.contains(next),
+    );
+    if (
+      pickerState.referenceOpen &&
+      !staysInReferencePicker &&
+      (!staysInEditor || pickerState.referenceEditing)
+    ) {
       pickers.closeReferencePicker(true);
       if (staysInEditor || (next instanceof Element && ownsOverlay(next))) {
         return;
       }
     }
     if (next instanceof Element && (ownsOverlay(next) || staysInEditor)) return;
-    if (
-      next === null &&
-      event.target instanceof Element &&
-      !event.target.isConnected &&
-      pickerState.referenceOpen
-    ) {
-      queueMicrotask(() => {
-        const active = document.activeElement;
-        if (
-          active instanceof Element &&
-          (ownsOverlay(active) || Boolean(editor?.view.dom.contains(active)))
-        ) {
-          return;
-        }
-        pickers.closeAllPickers();
-      });
-      return;
-    }
     bubbleMenu.hideForFocusOut();
     if (colorOpen) colorOpen = false;
     if (alignOpen) alignOpen = false;
     if (linkOpen) linkOpen = false;
-    codeBlockAnchor = null;
+    if (codeBlockAnchor) codeBlockAnchor = null;
     pickers.closeAllPickers();
     bubbleMenu.scheduleToolbarRelease();
   }
@@ -2820,12 +2872,21 @@
     </p>
   {/if}
   {#if !locked && pickerState.referenceOpen && pickerState.referenceAnchor}
+    {@const referenceSearch = pickers.currentReferenceSearch()}
     <ReferencePicker
+      bind:this={referencePickerComponent}
       bind:element={referencePickerElement}
       editing={pickerState.referenceEditing}
       stage={pickerState.referenceStage}
       target={pickerState.referenceDoc}
       documents={pickers.currentReferenceOptions()}
+      searchGroups={referenceSearch.groups}
+      searchItems={referenceSearch.items}
+      availableCategories={referenceSearch.availableCategories}
+      category={pickerState.referenceCategory}
+      searching={pickerState.referenceSearching}
+      searchError={pickerState.referenceSearchError}
+      networkOnline={pickers.isReferenceSearchOnline()}
       rows={pickers.referenceSectionOptions()}
       availableTypes={pickers.referenceSectionTypes()}
       sectionQuery={pickerState.referenceSectionQuery}
@@ -2846,10 +2907,9 @@
       fallbackSection={pickerState.referenceFallbackSection}
       fallbackProperty={pickerState.referenceFallbackProperty}
       anchor={pickerState.referenceAnchor}
-      onquery={(value) => {
-        pickerState.referenceQuery = value;
-        pickerState.referenceIndex = 0;
-      }}
+      onquery={pickers.setReferenceQuery}
+      oncategory={pickers.setReferenceCategory}
+      onImmediateSearch={pickers.triggerImmediateReferenceSearch}
       onsectionquery={(value) => {
         pickerState.referenceSectionQuery = value;
         pickerState.referenceSectionIndex = 0;
@@ -2873,6 +2933,7 @@
         pickerState.referenceTableCell = position;
       }}
       onchooseDocument={pickers.chooseReferenceDocument}
+      onselectItem={pickers.selectReferenceSearchItem}
       onback={pickers.backToReferenceDocuments}
       onselectRow={pickers.selectReferenceRow}
       onkeydown={(event) => {

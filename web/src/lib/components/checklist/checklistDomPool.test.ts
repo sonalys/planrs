@@ -61,6 +61,7 @@ function makeItem(
 function makePool() {
   mountedStates.clear()
   const onToggle = vi.fn()
+  const onIndent = vi.fn()
   const onRemove = vi.fn()
   const onReorderKeydown = vi.fn()
   const pool = createChecklistDomPool({
@@ -78,7 +79,7 @@ function makePool() {
     },
     canWriteSource: () => true,
     onToggle,
-    onIndent: vi.fn(),
+    onIndent,
     onRemove,
     onEnterItem: vi.fn(),
     onDraftEnter: vi.fn(),
@@ -98,7 +99,7 @@ function makePool() {
     onReorderKeydown,
     onRegisterSelectionHandle: vi.fn(),
   })
-  return { pool, onToggle, onRemove, onReorderKeydown }
+  return { pool, onToggle, onIndent, onRemove, onReorderKeydown }
 }
 
 function snapshotOf(
@@ -220,5 +221,50 @@ describe('checklistDomPool', () => {
 
     pool.destroyRows()
     expect(root.querySelectorAll('.check-row')).toHaveLength(0)
+  })
+
+  it('skips Tab indentation while a reference picker is open inside a checklist row', () => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const { pool, onIndent } = makePool()
+    pool.reconcile(root, snapshotOf([makeItem(0), makeItem(1)]))
+
+    const row = root.querySelector<HTMLLIElement>(
+      '[data-checklist-key="row-1"]',
+    )
+    const editor = row?.querySelector<HTMLElement>('.rich-text-content')
+    if (!row || !editor) throw new Error('row editor missing')
+    const wrapper = document.createElement('div')
+    wrapper.className = 'rich-text-editor'
+    editor.replaceWith(wrapper)
+    wrapper.append(editor)
+
+    const picker = document.createElement('div')
+    picker.className = 'reference-picker'
+    row.append(picker)
+
+    const tabWithPicker = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(tabWithPicker, 'target', { value: editor })
+    pool.handleChecklistKeydown(tabWithPicker)
+    expect(onIndent).not.toHaveBeenCalled()
+    expect(tabWithPicker.defaultPrevented).toBe(false)
+
+    picker.remove()
+    const tabWithoutPicker = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(tabWithoutPicker, 'target', { value: editor })
+    pool.handleChecklistKeydown(tabWithoutPicker)
+    expect(onIndent).toHaveBeenCalledWith(expect.objectContaining({ key: 'row-1' }), 1)
+    expect(tabWithoutPicker.defaultPrevented).toBe(true)
+
+    pool.destroyRows()
+    root.remove()
   })
 })

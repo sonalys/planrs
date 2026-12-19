@@ -498,46 +498,6 @@ function modernPageSectionsFromCrdt(
   return collectModernPageFromCrdt(crdt, fallbackBlocks, mode, false).sections
 }
 
-function modernPageTarget(
-  state: Uint8Array,
-  fallbackBlocks: readonly PageSectionEntry[] = [],
-  mode: PlainTextMode = 'preview',
-): {
-  sections: Array<{
-    key: string
-    label: string
-    blockType?: 'text' | 'heading'
-    name?: string
-    value: string
-  }>
-  tables: ReferenceTableOption[]
-} {
-  const crdt = new WasmCrdtDocument()
-  try {
-    crdt.mergeTrustedUpdate(state)
-    const { sections, tables } = collectModernPageFromCrdt(
-      crdt,
-      fallbackBlocks,
-      mode,
-      true,
-    )
-    return {
-      sections: sections.map(({ key, label, blockType, name, value }) => ({
-        key,
-        label,
-        ...(blockType !== undefined ? { blockType } : {}),
-        ...(name !== undefined ? { name } : {}),
-        value,
-      })),
-      tables,
-    }
-  } catch {
-    return { sections: [], tables: [] }
-  } finally {
-    if (typeof crdt.free === 'function') crdt.free()
-  }
-}
-
 function formatPropertyOptionValue(
   properties: Record<string, unknown>,
   path: string,
@@ -746,12 +706,159 @@ function referencePropertyOptions(properties: Record<string, unknown>): Array<{
     })
 }
 
+export function referencePropertyOptionsForRecord(
+  properties: Record<string, unknown>,
+) {
+  return referencePropertyOptions(properties)
+}
+
 function referenceProperties(id: DocumentId) {
   const properties = (documentSummary(id)?.properties ?? {}) as Record<
     string,
     unknown
   >
   return referencePropertyOptions(properties)
+}
+
+function extractReferenceTargetFromCrdt(
+  crdt: WasmCrdtDocument,
+  baseProperties: Record<string, unknown>,
+): {
+  properties: ReturnType<typeof referencePropertyOptions>
+  sections: Array<{
+    key: string
+    label: string
+    blockType?: 'text' | 'heading'
+    name?: string
+    value: string
+  }>
+  tables: ReferenceTableOption[]
+  sectionFields: Array<{ path: string; label: string; type: string }>
+} {
+  let properties = baseProperties
+  const snapshot = parseSnapshot(crdt)
+  properties = { ...properties, ...snapshot.properties }
+  const shapeSections = snapshot.shape?.sections ?? {}
+  const sectionKeys = Object.keys(snapshot.sections).filter(
+    (key) =>
+      key !== 'properties' &&
+      key !== 'scratch' &&
+      key !== 'icon' &&
+      key !== 'title',
+  )
+  const sectionFields = sectionKeys.map((key) => {
+    const shape = shapeSections[key]
+    const raw = snapshot.sections[key]
+    return {
+      path: key,
+      label:
+        key === 'checklist'
+          ? 'Checklist'
+          : key === 'label'
+            ? 'Label'
+            : propertyLabel(key),
+      type: typeof shape === 'string' ? shape : typeof raw,
+    }
+  })
+  const legacySections = sectionKeys
+    .filter((key) => {
+      const shape = shapeSections[key]
+      if (shape !== undefined) return shape === 'string'
+      return typeof snapshot.sections[key] === 'string'
+    })
+    .map((key) => {
+      const label =
+        key === 'checklist' ? 'Checklist' : `Section ${key.slice(0, 8)}`
+      const raw = snapshot.sections[key]
+      const value =
+        typeof raw === 'string'
+          ? richTextToPlainText(raw).replace(/\s+/g, ' ').trim()
+          : ''
+      return { key, label, value }
+    })
+  const pageBody = collectModernPageFromCrdt(
+    crdt,
+    snapshot.blocks ?? [],
+    'preview',
+    true,
+  )
+  const modernSections = pageBody.sections.map(
+    ({ key, label, blockType, name, value }) => ({
+      key,
+      label,
+      ...(blockType !== undefined ? { blockType } : {}),
+      ...(name !== undefined ? { name } : {}),
+      value,
+    }),
+  )
+  const seenSectionKeys = new Set(modernSections.map((entry) => entry.key))
+  return {
+    properties: referencePropertyOptions(properties),
+    sections: [
+      ...modernSections,
+      ...legacySections.filter((entry) => !seenSectionKeys.has(entry.key)),
+    ],
+    tables: pageBody.tables,
+    sectionFields,
+  }
+}
+
+export function readLiveReferenceTarget(id: DocumentId): {
+  properties: ReturnType<typeof referencePropertyOptions>
+  sections: Array<{
+    key: string
+    label: string
+    blockType?: 'text' | 'heading'
+    name?: string
+    value: string
+  }>
+  tables: ReferenceTableOption[]
+} | null {
+  if (id !== routingState.selectedId) return null
+  const live = activePageCrdt()
+  if (!live) return null
+  try {
+    const baseProperties = (documentSummary(id)?.properties ?? {}) as Record<
+      string,
+      unknown
+    >
+    const extracted = extractReferenceTargetFromCrdt(live, baseProperties)
+    return {
+      properties: extracted.properties,
+      sections: extracted.sections,
+      tables: extracted.tables,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function extractReferenceTargetFromState(
+  id: DocumentId,
+  state: Uint8Array,
+  baseProperties: Record<string, unknown> = {},
+): {
+  properties: ReturnType<typeof referencePropertyOptions>
+  sections: Array<{
+    key: string
+    label: string
+    blockType?: 'text' | 'heading'
+    name?: string
+    value: string
+  }>
+  tables: ReferenceTableOption[]
+} {
+  const document = loadedCopy(state, id)
+  try {
+    const extracted = extractReferenceTargetFromCrdt(document, baseProperties)
+    return {
+      properties: extracted.properties,
+      sections: extracted.sections,
+      tables: extracted.tables,
+    }
+  } finally {
+    if (typeof document.free === 'function') document.free()
+  }
 }
 
 export async function loadReferenceTarget(id: DocumentId): Promise<{
@@ -775,7 +882,8 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
         [id]: summary,
       }
   } catch {}
-  let properties = (summary?.properties ?? {}) as Record<string, unknown>
+  const baseProperties = (summary?.properties ?? {}) as Record<string, unknown>
+  let properties = referencePropertyOptions(baseProperties)
   let sections: Array<{
     key: string
     label: string
@@ -787,60 +895,28 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
   let sectionFields: Array<{ path: string; label: string; type: string }> = []
   try {
     const live = id === routingState.selectedId ? activePageCrdt() : null
-    const state = live ? live.encodeState() : await readPageState(id)
-    const document = loadedCopy(state, id)
-    let snapshot: ReturnType<typeof parseSnapshot>
-    try {
-      snapshot = parseSnapshot(document)
-    } finally {
-      if (typeof document.free === 'function') document.free()
-    }
-    properties = { ...properties, ...snapshot.properties }
-    const shapeSections = snapshot.shape?.sections ?? {}
-    const sectionKeys = Object.keys(snapshot.sections).filter(
-      (key) =>
-        key !== 'properties' &&
-        key !== 'scratch' &&
-        key !== 'icon' &&
-        key !== 'title',
-    )
-    sectionFields = sectionKeys.map((key) => {
-      const shape = shapeSections[key]
-      const raw = snapshot.sections[key]
-      return {
-        path: key,
-        label:
-          key === 'checklist'
-            ? 'Checklist'
-            : key === 'label'
-              ? 'Label'
-              : propertyLabel(key),
-        type: typeof shape === 'string' ? shape : typeof raw,
+    if (live) {
+      const extracted = extractReferenceTargetFromCrdt(live, baseProperties)
+      properties = extracted.properties
+      sections = extracted.sections
+      tables = extracted.tables
+      sectionFields = extracted.sectionFields
+    } else {
+      const state = await readPageState(id)
+      const document = loadedCopy(state, id)
+      try {
+        const extracted = extractReferenceTargetFromCrdt(
+          document,
+          baseProperties,
+        )
+        properties = extracted.properties
+        sections = extracted.sections
+        tables = extracted.tables
+        sectionFields = extracted.sectionFields
+      } finally {
+        if (typeof document.free === 'function') document.free()
       }
-    })
-    const legacySections = sectionKeys
-      .filter((key) => {
-        const shape = shapeSections[key]
-        if (shape !== undefined) return shape === 'string'
-        return typeof snapshot.sections[key] === 'string'
-      })
-      .map((key) => {
-        const label =
-          key === 'checklist' ? 'Checklist' : `Section ${key.slice(0, 8)}`
-        const raw = snapshot.sections[key]
-        const value =
-          typeof raw === 'string'
-            ? richTextToPlainText(raw).replace(/\s+/g, ' ').trim()
-            : ''
-        return { key, label, value }
-      })
-    const pageBody = modernPageTarget(state, snapshot.blocks ?? [])
-    const seenSectionKeys = new Set(pageBody.sections.map((entry) => entry.key))
-    sections = [
-      ...pageBody.sections,
-      ...legacySections.filter((entry) => !seenSectionKeys.has(entry.key)),
-    ]
-    tables = pageBody.tables
+    }
   } catch {
     sections = []
     tables = []
@@ -849,7 +925,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
   const fields: Array<{ path: string; label: string; type: string }> = []
   const seenFields = new Set<string>()
   for (const field of [
-    ...referencePropertyOptions(properties).map((property) => ({
+    ...properties.map((property) => ({
       path: property.path,
       label: property.label,
       type: property.type,
@@ -861,7 +937,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
     fields.push(field)
   }
   return {
-    properties: referencePropertyOptions(properties),
+    properties,
     sections,
     tables,
     fields,

@@ -79,8 +79,8 @@ describe('PropertyValueEditor dates', () => {
       await screen.findByRole('dialog', { name: 'Insert reference' }),
     ).toBeInTheDocument()
 
-    await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
-    await fireEvent.click(await screen.findByRole('button', { name: /Status/ }))
+    await fireEvent.click(screen.getByRole('option', { name: /Roadmap/ }))
+    await fireEvent.click(await screen.findByRole('option', { name: /Status/ }))
 
     expect(onchange).toHaveBeenCalledWith({
       type: 'reference',
@@ -99,8 +99,8 @@ describe('PropertyValueEditor dates', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Reference target' }),
     )
-    await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
-    await fireEvent.click(await screen.findByRole('button', { name: /title/ }))
+    await fireEvent.click(screen.getByRole('option', { name: /Roadmap/ }))
+    await fireEvent.click(await screen.findByRole('option', { name: /title/ }))
 
     expect(onchange).toHaveBeenCalledWith({
       type: 'reference',

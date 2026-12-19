@@ -20,6 +20,14 @@ import {
   stepTableCellNavigation,
 } from '@/lib/models/page/referencePicker'
 import {
+  buildReferenceSearchGroups,
+  type BuildReferenceSearchResult,
+  type ReferenceSearchCategory,
+  type ReferenceSearchItem,
+  type ReferenceSearchProvider,
+  type RemoteReferenceDocumentHit,
+} from '@/lib/models/page/referenceSearch'
+import {
   filterSectionCommands,
   type SectionCommand,
   type SectionCommandId,
@@ -55,6 +63,7 @@ import {
 } from './virtualSections'
 
 const REFERENCE_TRIGGER = '$'
+const REFERENCE_SEARCH_DEBOUNCE_MS = 120
 
 interface PickerAnchor {
   left: number
@@ -67,6 +76,11 @@ export interface PickerState {
   referenceOpen: boolean
   referenceStage: 'document' | 'section' | 'table'
   referenceQuery: string
+  referenceCategory: ReferenceSearchCategory
+  referenceSearching: boolean
+  referenceSearchError: string
+  referenceRemoteHits: RemoteReferenceDocumentHit[]
+  referenceCachedDetails: ReadonlyMap<string, ReferenceTargetDetails>
   referenceSectionQuery: string
   referenceSectionType: string | null
   referenceAnchor: PickerAnchor | null
@@ -99,6 +113,11 @@ export function createInitialPickerState(): PickerState {
     referenceOpen: false,
     referenceStage: 'document',
     referenceQuery: '',
+    referenceCategory: 'all',
+    referenceSearching: false,
+    referenceSearchError: '',
+    referenceRemoteHits: [],
+    referenceCachedDetails: new Map(),
     referenceSectionQuery: '',
     referenceSectionType: null,
     referenceAnchor: null,
@@ -205,6 +224,7 @@ export interface PickerTriggersHost {
   getGroups?: () => readonly MentionGroup[]
   getCurrentUser: () => MentionUser | null
   getSectionCommands: () => readonly SectionCommand[]
+  getReferencePickerElement?: () => HTMLDivElement | null
   getMentionPickerElement: () => HTMLDivElement | null
   getSlashPickerElement: () => HTMLDivElement | null
   getOnDocumentReferencePick: () =>
@@ -233,6 +253,9 @@ export interface PickerTriggersHost {
       ) => (() => void) | undefined)
     | undefined
   getCurrentDocumentId?: () => string | null
+  getReferenceSearchProvider?: () => ReferenceSearchProvider | null
+  focusReferenceSearch?: () => boolean
+  isReferenceSearchFocused?: () => boolean
   canPlaceViewBlock?: () => boolean
   placeViewBlock?: (
     from: number,
@@ -247,6 +270,12 @@ export interface PickerTriggersHost {
 export interface PickerTriggersController {
   isAnyOpen: () => boolean
   currentReferenceOptions: () => ReferenceDocumentOption[]
+  currentReferenceSearch: () => BuildReferenceSearchResult
+  isReferenceSearchOnline: () => boolean
+  setReferenceQuery: (value: string) => void
+  setReferenceCategory: (category: ReferenceSearchCategory) => void
+  triggerImmediateReferenceSearch: () => void
+  selectReferenceSearchItem: (item: ReferenceSearchItem) => void
   referenceSectionOptions: () => ReferencePickerRow[]
   referenceSectionTypes: () => string[]
   activeReferenceTable: () => ReferenceTableOption | null
@@ -294,6 +323,9 @@ export function createPickerTriggersController(
   let referenceEnd: number | null = null
   let referenceOriginalDocId: string | null = null
   let referenceLoadToken = 0
+  let referenceSearchSeq = 0
+  let referenceSearchTimer: ReturnType<typeof setTimeout> | null = null
+  let referenceSearchAbort: AbortController | null = null
   let mentionStart: number | null = null
   let slashStart: number | null = null
   let dismissedReferenceAt: number | null = null
@@ -303,14 +335,177 @@ export function createPickerTriggersController(
   let slashPlacement: 'above' | 'below' | null = null
   let commandUndo: CommandUndoEntry | null = null
 
+  function mergeDetailsMap(
+    base: ReadonlyMap<string, ReferenceTargetDetails>,
+    incoming: ReadonlyMap<string, ReferenceTargetDetails>,
+  ): Map<string, ReferenceTargetDetails> {
+    const next = new Map(base)
+    for (const [id, details] of incoming) {
+      next.set(id, details)
+    }
+    return next
+  }
+
+  function cancelPendingSearchTimers(): void {
+    referenceSearchSeq += 1
+    if (referenceSearchTimer !== null) {
+      clearTimeout(referenceSearchTimer)
+      referenceSearchTimer = null
+    }
+    referenceSearchAbort?.abort()
+    referenceSearchAbort = null
+  }
+
+  function cancelReferenceSearch(): void {
+    cancelPendingSearchTimers()
+    if (state.referenceSearching) state.referenceSearching = false
+    if (state.referenceSearchError !== '') state.referenceSearchError = ''
+  }
+
+  function refreshCachedReferenceDetails(): void {
+    const provider = host.getReferenceSearchProvider?.() ?? null
+    if (!provider) {
+      state.referenceCachedDetails = new Map()
+      return
+    }
+    state.referenceCachedDetails = provider.getCachedDetails(
+      host.getReferenceOptions().map((option) => option.id),
+    )
+  }
+
+  function isReferenceSearchOnline(): boolean {
+    return host.getReferenceSearchProvider?.()?.isOnline() ?? true
+  }
+
+  function currentReferenceSearch(): BuildReferenceSearchResult {
+    const provider = host.getReferenceSearchProvider?.() ?? null
+    return buildReferenceSearchGroups({
+      query: state.referenceQuery,
+      category: state.referenceCategory,
+      documents: host.getReferenceOptions(),
+      remoteHits: state.referenceRemoteHits,
+      detailsByDocId: state.referenceCachedDetails,
+      recentDocIds: provider?.recentDocumentIds(),
+      folderNameByDocId: provider?.folderNameByDocId(),
+      allowViewBlocks:
+        !state.referenceEditing && Boolean(host.canPlaceViewBlock?.()),
+      currentDocumentId: host.getCurrentDocumentId?.() ?? null,
+      documentOnly:
+        !state.referenceEditing && Boolean(host.getOnDocumentReferencePick()),
+      online: provider?.isOnline() ?? true,
+    })
+  }
+
   function currentReferenceOptions(): ReferenceDocumentOption[] {
-    const query = state.referenceQuery.trim().toLowerCase()
-    return host
-      .getReferenceOptions()
-      .filter(
-        (option) => query === '' || option.title.toLowerCase().includes(query),
+    return currentReferenceSearch()
+      .items.filter((item) => item.kind === 'page')
+      .map((item) => item.doc)
+  }
+
+  async function runReferenceSearch(query: string): Promise<void> {
+    const provider = host.getReferenceSearchProvider?.() ?? null
+    if (!provider) {
+      state.referenceSearching = false
+      return
+    }
+    const seq = ++referenceSearchSeq
+    referenceSearchAbort?.abort()
+    const controller = new AbortController()
+    referenceSearchAbort = controller
+    state.referenceSearching = true
+    state.referenceSearchError = ''
+    try {
+      const result = await provider.searchGlobalReferences(query, {
+        signal: controller.signal,
+        limit: 20,
+        onProgress(partial) {
+          if (seq !== referenceSearchSeq || controller.signal.aborted) return
+          state.referenceRemoteHits = partial.remoteHits
+          state.referenceCachedDetails = mergeDetailsMap(
+            state.referenceCachedDetails,
+            partial.detailsByDocId,
+          )
+          const items = currentReferenceSearch().items
+          if (state.referenceIndex >= items.length) state.referenceIndex = 0
+        },
+      })
+      if (seq !== referenceSearchSeq || controller.signal.aborted) return
+      state.referenceRemoteHits = result.remoteHits
+      state.referenceCachedDetails = mergeDetailsMap(
+        state.referenceCachedDetails,
+        result.detailsByDocId,
       )
-      .slice(0, 100)
+      state.referenceSearching = false
+      const items = currentReferenceSearch().items
+      if (state.referenceIndex >= items.length) state.referenceIndex = 0
+      if (
+        state.referenceOpen &&
+        !state.referenceEditing &&
+        state.referenceStage === 'document' &&
+        !host.isReferenceSearchFocused?.() &&
+        query !== '' &&
+        /\s/.test(state.referenceQuery) &&
+        items.length === 0
+      ) {
+        closeReferencePicker(true)
+      }
+    } catch (error) {
+      if (seq !== referenceSearchSeq || controller.signal.aborted) return
+      state.referenceRemoteHits = []
+      state.referenceSearchError =
+        error instanceof Error ? error.message : String(error)
+      state.referenceSearching = false
+    }
+  }
+
+  function triggerReferenceSearch(query: string, immediate = false): void {
+    state.referenceQuery = query
+    cancelReferenceSearch()
+    const trimmed = query.trim()
+    if (trimmed === '') {
+      state.referenceRemoteHits = []
+      state.referenceSearching = false
+      state.referenceSearchError = ''
+      refreshCachedReferenceDetails()
+      return
+    }
+    const provider = host.getReferenceSearchProvider?.() ?? null
+    if (!provider) {
+      state.referenceRemoteHits = []
+      state.referenceSearching = false
+      state.referenceSearchError = ''
+      return
+    }
+    state.referenceSearching = true
+    state.referenceSearchError = ''
+    if (immediate) {
+      void runReferenceSearch(trimmed)
+      return
+    }
+    referenceSearchTimer = setTimeout(() => {
+      referenceSearchTimer = null
+      void runReferenceSearch(trimmed)
+    }, REFERENCE_SEARCH_DEBOUNCE_MS)
+  }
+
+  function setReferenceQuery(value: string): void {
+    state.referenceIndex = 0
+    triggerReferenceSearch(value)
+  }
+
+  function setReferenceCategory(category: ReferenceSearchCategory): void {
+    state.referenceCategory = category
+    state.referenceIndex = 0
+  }
+
+  function triggerImmediateReferenceSearch(): void {
+    const trimmed = state.referenceQuery.trim()
+    if (trimmed === '') return
+    if (referenceSearchTimer !== null) {
+      clearTimeout(referenceSearchTimer)
+      referenceSearchTimer = null
+      void runReferenceSearch(trimmed)
+    }
   }
 
   function referenceTables(): ReferenceTableOption[] {
@@ -377,6 +572,7 @@ export function createPickerTriggersController(
   function closeReferencePicker(dismiss = false): void {
     const editor = host.getEditor()
     const wasEditing = state.referenceEditing
+    cancelReferenceSearch()
     if (dismiss) {
       dismissedReferenceAt =
         referenceStart ?? (editor ? editor.state.selection.from - 1 : null)
@@ -384,6 +580,9 @@ export function createPickerTriggersController(
     state.referenceOpen = false
     state.referenceStage = 'document'
     state.referenceQuery = ''
+    state.referenceCategory = 'all'
+    state.referenceRemoteHits = []
+    state.referenceCachedDetails = new Map()
     state.referenceSectionQuery = ''
     state.referenceSectionType = null
     referenceStart = null
@@ -421,6 +620,7 @@ export function createPickerTriggersController(
 
   function openReferencePicker(current: Editor): void {
     closeMentionPicker()
+    cancelReferenceSearch()
     const from = current.state.selection.from
     const coords = current.view.coordsAtPos(from)
     dismissedReferenceAt = null
@@ -428,6 +628,9 @@ export function createPickerTriggersController(
     referenceEnd = null
     referenceOriginalDocId = null
     state.referenceQuery = ''
+    state.referenceCategory = 'all'
+    state.referenceRemoteHits = []
+    refreshCachedReferenceDetails()
     state.referenceSectionQuery = ''
     state.referenceSectionType = null
     state.referenceIndex = 0
@@ -457,6 +660,7 @@ export function createPickerTriggersController(
     option: ReferenceDocumentOption,
     targetSection: string | null = null,
     targetProperty: string | null = null,
+    targetTableId: string | null = null,
   ): Promise<void> {
     const token = ++referenceLoadToken
     const loadReferenceTarget = host.getLoadReferenceTarget()
@@ -480,6 +684,19 @@ export function createPickerTriggersController(
     state.referenceFallbackSection = targetSection
     state.referenceFallbackProperty = targetProperty
     const sections = referenceSectionOptions()
+    if (targetTableId) {
+      const targetTable = referenceTables().find(
+        (entry) => entry.id === targetTableId,
+      )
+      if (targetTable) {
+        const tableRowIndex = sections.findIndex(
+          (entry) => entry.tableId === targetTable.id,
+        )
+        state.referenceSectionIndex = Math.max(tableRowIndex, 0)
+        openReferenceTable(targetTable.id)
+        return
+      }
+    }
     const tableMatch = findReferenceTableCell(referenceTables(), targetSection)
     if (tableMatch) {
       const tableRowIndex = sections.findIndex(
@@ -515,6 +732,7 @@ export function createPickerTriggersController(
       onDocumentReferencePick(option)
       return
     }
+    cancelReferenceSearch()
     state.referenceDoc = option
     state.referenceStage = 'section'
     state.referenceSectionIndex = 0
@@ -526,7 +744,57 @@ export function createPickerTriggersController(
     state.referenceFallbackSection = null
     state.referenceFallbackProperty = null
     state.referenceQuery = ''
+    state.referenceCategory = 'all'
+    state.referenceRemoteHits = []
     void loadReferenceDetails(option)
+  }
+
+  function openDirectReferenceTable(
+    option: ReferenceDocumentOption,
+    tableId: string,
+  ): void {
+    cancelReferenceSearch()
+    const cached = state.referenceCachedDetails.get(option.id) ?? null
+    state.referenceDoc = option
+    state.referenceSectionIndex = 0
+    state.referenceSectionQuery = ''
+    state.referenceSectionType = null
+    state.referenceFallbackSection = null
+    state.referenceFallbackProperty = null
+    state.referenceQuery = ''
+    state.referenceCategory = 'all'
+    state.referenceRemoteHits = []
+    if (
+      cached &&
+      referencePickerTables(cached).some((table) => table.id === tableId)
+    ) {
+      state.referenceDetails = cached
+      state.referenceLoading = false
+      state.referenceLoadError = ''
+      openReferenceTable(tableId)
+      return
+    }
+    state.referenceStage = 'section'
+    state.referenceTableId = null
+    state.referenceTableCell = { row: 0, col: 0 }
+    state.referenceTableQuery = ''
+    void loadReferenceDetails(option, null, null, tableId)
+  }
+
+  function selectReferenceSearchItem(item: ReferenceSearchItem): void {
+    if (item.kind === 'page') {
+      chooseReferenceDocument(item.doc)
+      return
+    }
+    if (item.kind === 'table' && item.tableId) {
+      openDirectReferenceTable(item.doc, item.tableId)
+      return
+    }
+    if (item.insertAsView && item.section) {
+      insertViewForReference(item.doc, item.section)
+      return
+    }
+    void insertReference(item.doc, item.section, item.property)
   }
 
   function backToReferenceDocuments(): void {
@@ -544,8 +812,12 @@ export function createPickerTriggersController(
       }
       return
     }
+    cancelReferenceSearch()
     state.referenceStage = 'document'
     state.referenceQuery = ''
+    state.referenceCategory = 'all'
+    state.referenceRemoteHits = []
+    refreshCachedReferenceDetails()
     state.referenceSectionQuery = ''
     state.referenceSectionType = null
     state.referenceSectionIndex = 0
@@ -563,6 +835,7 @@ export function createPickerTriggersController(
     const referenceElement = element.closest('[data-doc-ref]') ?? element
     const docId = referenceElement.getAttribute('data-doc-ref') ?? ''
     if (!isDocumentId(docId)) return
+    cancelReferenceSearch()
     const docSection = referenceElement.getAttribute('data-doc-section') || null
     const docProperty =
       referenceElement.getAttribute('data-doc-property') ||
@@ -577,6 +850,9 @@ export function createPickerTriggersController(
     state.referenceStage = 'section'
     state.referenceEditing = true
     state.referenceQuery = ''
+    state.referenceCategory = 'all'
+    state.referenceRemoteHits = []
+    refreshCachedReferenceDetails()
     state.referenceSectionQuery = ''
     state.referenceSectionType = null
     state.referenceSectionIndex = 0
@@ -632,13 +908,20 @@ export function createPickerTriggersController(
       }
       if (state.referenceStage === 'document') {
         const query = text.slice(1)
-        state.referenceQuery = query
-        const options = currentReferenceOptions()
-        if (query.trim() !== '' && /\s/.test(query) && options.length === 0) {
+        if (query !== state.referenceQuery) {
+          triggerReferenceSearch(query)
+        }
+        const items = currentReferenceSearch().items
+        if (
+          query.trim() !== '' &&
+          /\s/.test(query) &&
+          items.length === 0 &&
+          !state.referenceSearching
+        ) {
           closeReferencePicker(true)
           return
         }
-        if (state.referenceIndex >= options.length) state.referenceIndex = 0
+        if (state.referenceIndex >= items.length) state.referenceIndex = 0
       }
       return
     }
@@ -977,7 +1260,10 @@ export function createPickerTriggersController(
         )
         if (!text.startsWith(REFERENCE_TRIGGER)) closeReferencePicker()
         else if (state.referenceStage === 'document') {
-          state.referenceQuery = text.slice(1)
+          const nextQuery = text.slice(1)
+          if (nextQuery !== state.referenceQuery) {
+            triggerReferenceSearch(nextQuery)
+          }
         }
       }
     }
@@ -1273,37 +1559,41 @@ export function createPickerTriggersController(
     void insertReference(option, row.section, row.property)
   }
 
-  function insertSelectedReferenceSection(): void {
+  function insertSelectedReferenceSection(): boolean {
     const option = state.referenceDoc
-    if (!option) return
+    if (!option) return false
     const sections = referenceSectionOptions()
     const selected = sections[state.referenceSectionIndex]
-    if (!selected) return
+    if (!selected) return false
     if (selected.tableId) {
       openReferenceTable(selected.tableId)
-      return
+      return true
     }
     if (selected.insertAsView && selected.section) {
       insertViewForReference(option, selected.section)
-      return
+      return true
     }
     void insertReference(
       option,
       selected.section ?? null,
       selected.property ?? null,
     )
+    return true
   }
 
-  function insertSelectedReferenceCell(): void {
+  function insertSelectedReferenceCell(): boolean {
     const option = state.referenceDoc
     const rawTable = activeReferenceTable()
-    if (!option || !rawTable) return
+    if (!option || !rawTable) return false
     const filtered = filterReferenceTable(rawTable, state.referenceTableQuery)
-    if (filtered.rows.length === 0 || filtered.columns.length === 0) return
+    if (filtered.rows.length === 0 || filtered.columns.length === 0) {
+      return false
+    }
     const position = clampTableCellPosition(filtered, state.referenceTableCell)
     const cell = filtered.rows[position.row]?.cells[position.col]
-    if (!cell) return
+    if (!cell) return false
     void insertReference(option, cell.key, null)
+    return true
   }
 
   function editReference(event: Event): void {
@@ -1361,6 +1651,19 @@ export function createPickerTriggersController(
       commandUndo = null
     }
     return false
+  }
+
+  function dismissReferenceForTab(): void {
+    const pickerEl = host.getReferencePickerElement?.() ?? null
+    const editor = host.getEditor()
+    const active = document.activeElement
+    if (pickerEl && active instanceof Node && pickerEl.contains(active)) {
+      editor?.view.focus()
+    }
+    if (pickerEl) {
+      pickerEl.inert = true
+    }
+    closeReferencePicker(true)
   }
 
   function handlePickerKeyDown(event: KeyboardEvent): boolean {
@@ -1439,6 +1742,22 @@ export function createPickerTriggersController(
       }
     }
     if (state.referenceOpen) {
+      if (
+        event.key === '/' &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !(event.target instanceof HTMLInputElement) &&
+        !(event.target instanceof HTMLTextAreaElement)
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        if (host.focusReferenceSearch?.()) {
+          return true
+        }
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -1465,6 +1784,22 @@ export function createPickerTriggersController(
         }
         return true
       }
+      if (
+        event.key === 'Tab' &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        dismissReferenceForTab()
+        return false
+      }
+      const isPlainTab =
+        event.key === 'Tab' &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
       if (state.referenceStage === 'table') {
         if (!event.altKey && !event.ctrlKey && !event.metaKey) {
           const rawTable = activeReferenceTable()
@@ -1496,9 +1831,20 @@ export function createPickerTriggersController(
             return true
           }
         }
-        if (event.key === 'Enter') {
+        if (event.key === 'Enter' || isPlainTab) {
+          if (!insertSelectedReferenceCell()) {
+            if (isPlainTab) {
+              dismissReferenceForTab()
+              return false
+            }
+            event.preventDefault()
+            return true
+          }
           event.preventDefault()
-          insertSelectedReferenceCell()
+          if (isPlainTab) {
+            event.stopPropagation()
+            event.stopImmediatePropagation()
+          }
           return true
         }
         return false
@@ -1521,10 +1867,10 @@ export function createPickerTriggersController(
         event.preventDefault()
         const offset = event.key === 'ArrowDown' ? 1 : -1
         if (state.referenceStage === 'document') {
-          const options = currentReferenceOptions()
-          if (options.length === 0) return true
+          const items = currentReferenceSearch().items
+          if (items.length === 0) return true
           state.referenceIndex =
-            (state.referenceIndex + offset + options.length) % options.length
+            (state.referenceIndex + offset + items.length) % items.length
         } else {
           const sections = referenceSectionOptions()
           if (sections.length === 0) return true
@@ -1534,24 +1880,74 @@ export function createPickerTriggersController(
         }
         return true
       }
-      if (event.key === 'Enter') {
+      if (
+        (event.key === 'Home' || event.key === 'End') &&
+        event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
         if (state.referenceStage === 'document') {
-          const option = currentReferenceOptions()[state.referenceIndex]
-          if (!option) {
+          const items = currentReferenceSearch().items
+          if (items.length === 0) return true
+          event.preventDefault()
+          state.referenceIndex = event.key === 'Home' ? 0 : items.length - 1
+          return true
+        }
+        const sections = referenceSectionOptions()
+        if (sections.length === 0) return true
+        event.preventDefault()
+        state.referenceSectionIndex =
+          event.key === 'Home' ? 0 : sections.length - 1
+        return true
+      }
+      if (event.key === 'Enter' || isPlainTab) {
+        if (state.referenceStage === 'document') {
+          const item = currentReferenceSearch().items[state.referenceIndex]
+          if (!item) {
+            if (isPlainTab) {
+              dismissReferenceForTab()
+              return false
+            }
             if (event.target instanceof HTMLInputElement) {
               event.preventDefault()
+              triggerImmediateReferenceSearch()
               return true
             }
             closeReferencePicker(true)
             return false
           }
           event.preventDefault()
-          chooseReferenceDocument(option)
+          if (isPlainTab) {
+            event.stopPropagation()
+            event.stopImmediatePropagation()
+          }
+          selectReferenceSearchItem(item)
           return true
         }
+        if (state.referenceLoading) {
+          event.preventDefault()
+          if (isPlainTab) {
+            event.stopPropagation()
+            event.stopImmediatePropagation()
+          }
+          return true
+        }
+        if (!insertSelectedReferenceSection()) {
+          if (isPlainTab) {
+            dismissReferenceForTab()
+            return false
+          }
+          if (event.target instanceof HTMLInputElement) {
+            event.preventDefault()
+            return true
+          }
+          closeReferencePicker(true)
+          return false
+        }
         event.preventDefault()
-        if (!state.referenceLoading) {
-          insertSelectedReferenceSection()
+        if (isPlainTab) {
+          event.stopPropagation()
+          event.stopImmediatePropagation()
         }
         return true
       }
@@ -1560,6 +1956,7 @@ export function createPickerTriggersController(
   }
 
   function closeAllPickers(): void {
+    cancelPendingSearchTimers()
     if (state.referenceOpen) closeReferencePicker()
     if (state.mentionOpen) closeMentionPicker()
     if (state.slashOpen) closeSlashPicker()
@@ -1569,6 +1966,12 @@ export function createPickerTriggersController(
     isAnyOpen: () =>
       state.referenceOpen || state.mentionOpen || state.slashOpen,
     currentReferenceOptions,
+    currentReferenceSearch,
+    isReferenceSearchOnline,
+    setReferenceQuery,
+    setReferenceCategory,
+    triggerImmediateReferenceSearch,
+    selectReferenceSearchItem,
     referenceSectionOptions,
     referenceSectionTypes,
     activeReferenceTable,

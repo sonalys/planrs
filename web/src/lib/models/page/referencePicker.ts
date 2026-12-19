@@ -1,3 +1,4 @@
+import { fuzzyScore } from '@/lib/models/workspace/globalSearch'
 import { parseTableCellReferenceSection } from './references'
 
 export interface ReferencePropertyOption {
@@ -242,10 +243,10 @@ export function filterReferenceTable(
   table: ReferenceTableOption,
   query: string,
 ): ReferenceTableOption {
-  const text = query.trim().toLowerCase()
-  if (text === '') return table
+  const trimmed = query.trim()
+  if (trimmed === '') return table
   const matchingRows = table.rows.filter((row) =>
-    row.cells.some((cell) => cell.value.toLowerCase().includes(text)),
+    row.cells.some((cell) => fuzzyScore(trimmed, cell.value) !== null),
   )
   if (matchingRows.length > 0) {
     return {
@@ -253,8 +254,8 @@ export function filterReferenceTable(
       rows: matchingRows,
     }
   }
-  const matchingColumns = table.columns.filter((column) =>
-    column.name.toLowerCase().includes(text),
+  const matchingColumns = table.columns.filter(
+    (column) => fuzzyScore(trimmed, column.name) !== null,
   )
   if (matchingColumns.length > 0) {
     const columnIds = new Set(matchingColumns.map((column) => column.id))
@@ -365,34 +366,48 @@ export function filterReferencePickerRows(
   tables: readonly ReferenceTableOption[] = [],
   typeFilter: string | null = null,
 ): ReferencePickerRow[] {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((token) => token !== '')
-  if (tokens.length === 0 && !typeFilter) return [...rows]
+  const trimmed = query.trim()
+  if (trimmed === '' && !typeFilter) return [...rows]
   const tableById = new Map(tables.map((table) => [table.id, table]))
-  return rows.filter((row) => {
-    if (typeFilter && row.type !== typeFilter) return false
-    if (tokens.length === 0) return true
-    const parts = [row.type, row.name, row.value]
-    if (row.property) parts.push(row.property)
-    if (row.missing) parts.push('missing')
+  const scored: Array<{
+    row: ReferencePickerRow
+    score: number
+    index: number
+  }> = []
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]
+    if (!row) continue
+    if (typeFilter && row.type !== typeFilter) continue
+    if (trimmed === '') {
+      scored.push({ row, score: 0, index })
+      continue
+    }
+    const primary = [row.name, row.value].filter(Boolean).join(' ')
+    const extraParts = [row.type]
+    if (row.property) extraParts.push(row.property)
+    if (row.missing) extraParts.push('missing')
     if (row.tableId) {
       const table = tableById.get(row.tableId)
       if (table) {
-        parts.push(table.name)
-        for (const column of table.columns) parts.push(column.name)
+        extraParts.push(table.name)
+        for (const column of table.columns) extraParts.push(column.name)
         for (const tableRow of table.rows) {
           for (const cell of tableRow.cells) {
-            if (cell.value !== '') parts.push(cell.value)
+            if (cell.value !== '') extraParts.push(cell.value)
           }
         }
       }
     }
-    const haystack = parts.join('\n').toLowerCase()
-    return tokens.every((token) => haystack.includes(token))
-  })
+    const score = fuzzyScore(trimmed, primary, extraParts.join(' '))
+    if (score === null) continue
+    scored.push({ row, score, index })
+  }
+  if (trimmed !== '') {
+    scored.sort(
+      (left, right) => right.score - left.score || left.index - right.index,
+    )
+  }
+  return scored.map((entry) => entry.row)
 }
 
 export function referencePickerRows(
