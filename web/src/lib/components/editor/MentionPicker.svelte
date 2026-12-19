@@ -43,11 +43,21 @@
   function optionKey(option: MentionOption): string {
     return option.kind === "group" ? `group:${option.name}` : option.user.id;
   }
+
+  function portal(node: HTMLElement): { destroy: () => void } {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
 </script>
 
 <div
   class="mention-picker"
   bind:this={element}
+  use:portal
   style={`left: ${position.x}px; top: ${position.y}px`}
   role="dialog"
   tabindex="-1"

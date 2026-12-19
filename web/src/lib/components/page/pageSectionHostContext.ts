@@ -8,4 +8,8 @@ export interface PageSectionHostContext {
   draft: Snippet<[string]>
 
   registerDraftHost?: (sectionId: string, container: HTMLElement) => () => void
+
+  disposed?: boolean
+
+  registerHost?: (teardown: () => void) => () => void
 }

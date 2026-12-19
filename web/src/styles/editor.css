@@ -584,6 +584,7 @@
   top: 0;
   bottom: 0;
   left: -3px;
+  z-index: 4;
   width: 2px;
   border-radius: 1px;
   background: var(--section-focus-color, var(--accent));
@@ -605,6 +606,17 @@
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
+}
+
+.page-title-sizer.section-remote-focus {
+  border-radius: 6px;
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--section-focus-color, var(--accent)) 55%, transparent);
+}
+
+.page-title-sizer.section-remote-focus::before,
+.page-title-sizer.section-remote-focus::after {
+  left: -8px;
 }
 
 .rich-text-toolbar {

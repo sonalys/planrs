@@ -164,11 +164,24 @@
     if (viaKeyboard && newPropertyName === "") newNameInput?.focus();
   }
 
+  const NEW_PROPERTY_POPUP_SELECTOR =
+    ".floating-menu, .color-picker-popover, .reference-picker, [popover]:popover-open";
+
+  function isInsideNewPropertyPopup(node: Node | null): boolean {
+    if (!node) return false;
+    const el = node instanceof Element ? node : node.parentElement;
+    return Boolean(el?.closest(NEW_PROPERTY_POPUP_SELECTOR));
+  }
+
   function handleNewPropertyFocusOut(event: FocusEvent): void {
     const row = event.currentTarget as HTMLElement;
     const related = event.relatedTarget as Node | null;
     if (related !== null) {
-      if (!row.contains(related) && newPropertyName.trim() !== "") {
+      if (
+        !row.contains(related) &&
+        !isInsideNewPropertyPopup(related) &&
+        newPropertyName.trim() !== ""
+      ) {
         void addDraftProperty(false);
       }
       return;
@@ -176,8 +189,20 @@
     setTimeout(() => {
       if (!row.isConnected || newPropertyName.trim() === "") return;
       const active = document.activeElement;
-      if (active instanceof Node && row.contains(active)) return;
-      if (row.querySelector(".reference-picker")) return;
+      if (
+        active instanceof Node &&
+        (row.contains(active) || isInsideNewPropertyPopup(active))
+      ) {
+        return;
+      }
+      if (
+        row.querySelector(".reference-picker") ||
+        document.querySelector(
+          ".color-picker-popover, .floating-menu[popover]:popover-open, .reference-picker",
+        )
+      ) {
+        return;
+      }
       void addDraftProperty(false);
     }, 0);
   }
@@ -190,6 +215,7 @@
   }
 
   async function closePropertyEdit(key: string): Promise<void> {
+    invalidValueField = null;
     finishPropertyEdit();
     await tick();
     propertyRow(key)?.querySelector<HTMLElement>(".property-row-edit")?.focus();
@@ -281,6 +307,7 @@
   bind:this={section}
   class="page-properties"
   class:collapsed={!propertiesOpen}
+  data-focus-key="properties"
   aria-label="Page properties"
 >
   <h2>
@@ -433,7 +460,10 @@
                     oninvalid={(field) => (invalidValueField = field)}
                     loadReferenceTarget={(id) =>
                       loadReferenceTarget(id as DocumentId)}
-                    onchange={(next) => void savePropertyValue(key, next)}
+                    onchange={(next) => {
+                      invalidValueField = null;
+                      void savePropertyValue(key, next);
+                    }}
                   />
                 </div>
               {:else}
@@ -593,6 +623,7 @@
                       newPropertyValue = event.currentTarget.checked
                         ? "true"
                         : "false";
+                      event.currentTarget.focus();
                     }}
                     onkeydown={(event) => {
                       if (event.key === "Enter") {

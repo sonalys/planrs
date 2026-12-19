@@ -29,6 +29,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     onOwnerChange: vi.fn(),
     onOpenUser: vi.fn(),
     onReloadUsers: vi.fn(),
+    onCopyLink: vi.fn(),
     onClose: vi.fn(),
     onSave: vi.fn(),
   }
@@ -459,5 +460,17 @@ describe('ShareDialog', () => {
       new Event('cancel', { cancelable: true }),
     )
     expect(onClose).toHaveBeenCalledTimes(2)
+  })
+  it('shows a Copy link button only when public link access is active', async () => {
+    setup({ relations: {} })
+    expect(
+      screen.queryByRole('button', { name: 'Copy link' }),
+    ).not.toBeInTheDocument()
+
+    const { onCopyLink } = setup({ relations: { '*': 'viewer' } })
+    const copyButtons = screen.getAllByRole('button', { name: 'Copy link' })
+    expect(copyButtons).toHaveLength(1)
+    await fireEvent.click(copyButtons[0] as HTMLElement)
+    expect(onCopyLink).toHaveBeenCalledTimes(1)
   })
 })

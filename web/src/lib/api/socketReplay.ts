@@ -909,7 +909,7 @@ export class SocketReplayController {
   async syncDocument(id: string): Promise<void> {
     const documentId = tryDocumentId(id)
     if (!documentId) return
-    if ((await readPendingUpdates(id)).length === 0) return
+    if ((await readPendingUpdates(id).catch(() => [])).length === 0) return
     const socket = this.host.createInternalSocket(documentId)
     this.owned.add(socket)
     socket.connect()
@@ -917,7 +917,7 @@ export class SocketReplayController {
       await socket.waitForInitial(15_000)
       if (!(await socket.replayPendingWhenSubscribed())) return
       for (let attempt = 0; attempt < 50; attempt += 1) {
-        if ((await readPendingUpdates(id)).length === 0) return
+        if ((await readPendingUpdates(id).catch(() => [])).length === 0) return
         await new Promise((resolve) => setTimeout(resolve, 100))
       }
     } catch {
@@ -1382,7 +1382,8 @@ export class SocketReplayController {
   async refuseDocument(documentId: string, message: string): Promise<void> {
     let removed: string[]
     try {
-      if ((await readPendingUpdates(documentId)).length === 0) return
+      if ((await readPendingUpdates(documentId).catch(() => [])).length === 0)
+        return
       removed = await discardForRollback(documentId, ROLLBACK_ALL)
     } catch {
       return

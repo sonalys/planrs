@@ -2,6 +2,7 @@
   import type { CellContext, HeaderContext } from "@tanstack/svelte-table";
   import PageTableColumnHeader from "@/lib/components/app/PageTableColumnHeader.svelte";
   import PageViewTableCell from "@/lib/components/app/PageViewTableCell.svelte";
+  import { lazyViewSourceEditorPanel } from "@/lib/components/app/lazyRoutes";
   import Icon from "@/lib/components/common/Icon.svelte";
   import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
   import LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
@@ -64,8 +65,14 @@
     return () => closeCanvasViewPicker(id);
   });
 
-  function choose(): void {
+  function preloadViewPicker(): void {
+    void lazyViewSourceEditorPanel.preload();
+  }
+
+  function choose(event: MouseEvent): void {
+    event.stopPropagation();
     if (!writable) return;
+    preloadViewPicker();
     openCanvasViewPicker(ctx.objectId, view);
   }
 
@@ -98,6 +105,9 @@
         type="button"
         class="canvas-view-choose"
         data-canvas-view-link={ctx.objectId}
+        onpointerenter={preloadViewPicker}
+        onfocus={preloadViewPicker}
+        onpointerdown={(event) => event.stopPropagation()}
         onclick={choose}
       >
         <Icon name="clip" size={14} />

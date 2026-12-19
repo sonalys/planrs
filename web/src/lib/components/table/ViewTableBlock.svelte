@@ -175,7 +175,7 @@
 </script>
 
 {#if status === "error"}
-  <p class="muted small">{error}</p>
+  <p class="muted small" role="status">{error}</p>
 {:else if config}
   <div
     class="table-block-frame"

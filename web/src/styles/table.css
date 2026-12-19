@@ -24,8 +24,8 @@
 .data-table-shell::after {
   content: "";
   position: absolute;
-  top: 1px;
-  bottom: 1px;
+  top: 0;
+  bottom: 0;
   width: 18px;
   pointer-events: none;
   z-index: 5;
@@ -34,24 +34,26 @@
 }
 
 .data-table-shell::before {
-  left: 1px;
-  border-radius: 4px 0 0 4px;
+  left: 0;
+  border-radius: 5px 0 0 5px;
   background: linear-gradient(
     to right,
-    color-mix(in srgb, var(--page) 92%, transparent),
-    transparent
+    var(--page) 0%,
+    color-mix(in srgb, var(--page) 92%, transparent) 30%,
+    transparent 100%
   );
   box-shadow: inset 6px 0 6px -6px
     color-mix(in srgb, var(--text) 18%, transparent);
 }
 
 .data-table-shell::after {
-  right: 1px;
-  border-radius: 0 4px 4px 0;
+  right: 0;
+  border-radius: 0 5px 5px 0;
   background: linear-gradient(
     to left,
-    color-mix(in srgb, var(--page) 92%, transparent),
-    transparent
+    var(--page) 0%,
+    color-mix(in srgb, var(--page) 92%, transparent) 30%,
+    transparent 100%
   );
   box-shadow: inset -6px 0 6px -6px
     color-mix(in srgb, var(--text) 18%, transparent);
@@ -76,6 +78,7 @@
   width: 100%;
   margin-inline-start: 0;
   padding-inline-start: 0;
+  border-radius: 5px;
   scrollbar-width: thin;
 }
 
@@ -526,7 +529,7 @@ div.table-column-button {
   cursor: text;
 }
 
-.table-cell:not(.is-editing) {
+.table-cell:not(.is-editing) > .property-display {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -540,10 +543,6 @@ div.table-column-button {
 
 .table-cell:not(.is-editing) > .property-display > .property-display-link {
   display: inline;
-}
-
-.table-cell.no-wrap:not(.is-editing) {
-  overflow: hidden;
 }
 
 .table-cell.no-wrap:not(.is-editing)
@@ -1009,6 +1008,8 @@ div.table-column-button {
   border-radius: var(--radius-lg);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
+  overflow-y: auto;
+  box-sizing: border-box;
 }
 
 .table-cell-setup.floating {
@@ -1069,6 +1070,7 @@ div.table-column-button {
 
 .table-column-wrap-field {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   font-size: var(--text-md);

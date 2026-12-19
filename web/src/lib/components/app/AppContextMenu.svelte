@@ -309,6 +309,7 @@
         anchor={newTriggerEl}
         placement="right-start"
         mode="menu"
+        popoverMode="manual"
         class="context-menu-submenu"
         initialFocus={newSubmenuEnter ? 'first' : 'none'}
         restoreFocus="escape"
@@ -394,6 +395,7 @@
   anchorFallbackRect={getContextMenuAnchorRect()}
   enter={getContextMenuEnter()}
   title={title}
+  keepFocus={newSubmenuEl ? [newSubmenuEl] : []}
   onclose={onClose}
 >
   {#if menu.target.kind === 'page'}

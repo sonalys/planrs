@@ -21,11 +21,21 @@
 
   let lastPointer: { x: number; y: number } | null = null
   let pointerMoved = false
+
+  function portal(node: HTMLElement): { destroy: () => void } {
+    document.body.appendChild(node)
+    return {
+      destroy() {
+        node.remove()
+      },
+    }
+  }
 </script>
 
 <div
   class="slash-picker"
   bind:this={element}
+  use:portal
   style={`left: ${position.x}px; top: ${position.y}px`}
   role="listbox"
   tabindex="-1"

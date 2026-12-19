@@ -562,7 +562,12 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
         if (handleUnauthorized(error)) return false
       }
     }
-    if (!cached && !known) return false
+    if (!cached && !known) {
+      if (connectionState.networkOnline) {
+        showWarning('You do not have access to this page.')
+      }
+      return false
+    }
   }
 
   if (route.pageId !== routingState.selectedId) {

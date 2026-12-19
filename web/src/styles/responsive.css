@@ -78,7 +78,7 @@
     transform: translate3d(-100%, 0, 0);
     visibility: hidden;
     will-change: transform;
-    contain: layout style;
+    contain: style;
     transition:
       transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
       visibility 0s linear 240ms;
@@ -98,6 +98,10 @@
 
   .icon-button.mobile-sidebar-toggle {
     display: grid;
+  }
+
+  .sidebar-icon-action.mobile-sidebar-close {
+    display: inline-flex;
   }
 
   .page-list-menu {

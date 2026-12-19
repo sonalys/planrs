@@ -245,9 +245,14 @@
         autocomplete="off"
         onkeydown={(event) => {
           if (event.key === "Escape") {
+            if (autoOpen && query === "") {
+              closePicker();
+              return;
+            }
             event.preventDefault();
             event.stopPropagation();
             closePicker();
+            trigger?.focus();
             void tick().then(() => trigger?.focus());
           } else if (event.key === "Enter") {
             const option = filtered[0];

@@ -671,10 +671,18 @@
     }
   }
 
+  function isCanvasExternalPopupTarget(target: Node | null): boolean {
+    if (!target) return false;
+    const el = target instanceof Element ? target : target.parentElement;
+    return Boolean(
+      el?.closest(".view-source-picker, .search-picker-menu"),
+    );
+  }
+
   function handleRootFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget;
     if (next instanceof Node) {
-      if (root?.contains(next)) return;
+      if (root?.contains(next) || isCanvasExternalPopupTarget(next)) return;
       dismissPopupsOnLeave();
       return;
     }
@@ -685,7 +693,13 @@
       focusOutTimer = null;
       if (destroyed || !root || pointerInsideRoot) return;
       const active = document.activeElement;
-      if (active instanceof Node && root.contains(active)) return;
+      if (
+        active instanceof Node &&
+        (root.contains(active) || isCanvasExternalPopupTarget(active))
+      ) {
+        return;
+      }
+      if (document.querySelector(".view-source-picker")) return;
       if (
         (leftTarget && !leftTarget.isConnected) ||
         (lastFocusedInside && !lastFocusedInside.isConnected)
@@ -704,7 +718,12 @@
     if (!hasOpenPopup) return;
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Node && root?.contains(target)) return;
+      if (
+        target instanceof Node &&
+        (root?.contains(target) || isCanvasExternalPopupTarget(target))
+      ) {
+        return;
+      }
       clearPointerInsideRoot();
       dismissPopupsOnLeave();
     };
@@ -729,6 +748,18 @@
     const next = event.relatedTarget;
     if (next instanceof Element) {
       const content = next.closest<HTMLElement>("[data-canvas-block-content]");
+      if (content && surface?.contains(content)) {
+        focusedEmbedId =
+          (content.dataset.canvasBlockContent as CanvasObjectId) ?? null;
+        return;
+      }
+    }
+    if (next === null && event.target instanceof Node && !event.target.isConnected) {
+      const active = document.activeElement;
+      const content =
+        active instanceof Element
+          ? active.closest<HTMLElement>("[data-canvas-block-content]")
+          : null;
       if (content && surface?.contains(content)) {
         focusedEmbedId =
           (content.dataset.canvasBlockContent as CanvasObjectId) ?? null;
@@ -2005,8 +2036,10 @@
         animating = true;
         try {
           await root.animate([filling, inPlace], timing).finished;
-        } catch {}
-        animating = false;
+        } catch {
+        } finally {
+          animating = false;
+        }
       }
       if (destroyed) return;
       expanded = false;

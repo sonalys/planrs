@@ -181,7 +181,7 @@
       : '',
   )
   const canSave = $derived(
-    !saving && (hasPendingComposer ? composerValidation.ok : isDirty),
+    !saving && (isDirty || (hasPendingComposer && composerValidation.ok)),
   )
 
   const summaryLabel = $derived.by(() => {
@@ -351,7 +351,11 @@
 
   async function handleSave(): Promise<void> {
     if (!canModify || !onsave || saving) return
-    if (hasPendingComposer && !commitComposerProperty(false)) return
+    if (hasPendingComposer && composerValidation.ok) {
+      commitComposerProperty(false)
+    } else if (hasPendingComposer && !isDirty) {
+      return
+    }
     await onsave(cloneEntries(ownDraft))
   }
 </script>
@@ -387,7 +391,7 @@
   <p role="status" class="visually-hidden">{statusAnnouncement}</p>
 
   {#if open}
-    <div id={bodyId} class="folder-schema-body">
+    <div id={bodyId} class="folder-schema-body" class:locked={!canModify}>
       {#if inheritedCustom.length > 0}
         <div class="folder-schema-group">
           <h3 class="folder-schema-subheading">Inherited from parent directories</h3>

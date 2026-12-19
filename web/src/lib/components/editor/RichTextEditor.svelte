@@ -191,6 +191,7 @@
     compact?: boolean;
     inlineOnly?: boolean;
     singleLine?: boolean;
+    allowHeadings?: boolean;
 
     characterNavigation?: boolean;
     readOnly?: boolean;
@@ -305,6 +306,7 @@
     onviewblockadded?: (replaced: string | null) => void;
 
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void;
+    onSelectionChange?: () => void;
 
     onError?: (message: string) => void;
   }
@@ -318,6 +320,7 @@
     compact = false,
     inlineOnly = false,
     singleLine = false,
+    allowHeadings = false,
     characterNavigation = false,
     readOnly = false,
     nativeSelection = false,
@@ -361,6 +364,7 @@
     currentDocumentId = null,
     onviewblockadded,
     onselectionhandle,
+    onSelectionChange,
     onError,
   }: Props = $props();
 
@@ -752,7 +756,10 @@
 
   function shouldOpenToolbarPopoverBelow(minSpaceAbove: number): boolean {
     const rect = toolbarElement?.getBoundingClientRect();
-    return rect !== undefined && rect.top < minSpaceAbove;
+    if (!rect) return false;
+    if (rect.top >= minSpaceAbove) return false;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    return spaceBelow >= minSpaceAbove || spaceBelow > rect.top;
   }
 
   function applyTextAlign(value: TextAlignChoice): void {
@@ -1060,6 +1067,8 @@
       node &&
         (rootElement?.contains(node) ||
           mountTarget?.contains(node) ||
+          mentionPickerElement?.contains(node) ||
+          slashPickerElement?.contains(node) ||
           codeBlockExitElement?.contains(node)),
     );
   }
@@ -1132,7 +1141,11 @@
       host.textContent = "";
       host.className = "";
     }
-    const editorSchema = cachedEditorSchema(flowMode, !!sectionContext);
+    const editorSchema = cachedEditorSchema(
+      flowMode,
+      !!sectionContext,
+      flowMode || allowHeadings,
+    );
     const sharedSchema = collaboration ? editorSchema : null;
     const boundLabelId = collaboration?.labelId ?? null;
     const preservedUndo =
@@ -1653,6 +1666,7 @@
         pickers.syncOpenPickersOnSelectionUpdate(current);
         if (flowMode) flowSync.trackFlowSectionFocus(current);
         syncCodeBlockExitAnchor(current);
+        onSelectionChange?.();
       },
       onFocus: ({ editor: current }) => {
         editedSinceFocus = false;
@@ -1877,6 +1891,23 @@
       const href = anchor.getAttribute("href");
       if (!href) return;
       event.preventDefault();
+      if (editor.view.editable && !event.metaKey && !event.ctrlKey) {
+        const previewable = previewableLinkAt(anchor);
+        const link = previewable ?? linkRangeAt(anchor);
+        if (link) {
+          keepLinkPopup();
+          const lines = anchor.getClientRects();
+          const end = lines[lines.length - 1] ?? anchor.getBoundingClientRect();
+          linkPopupAnchor = anchor;
+          linkPopup = {
+            left: Math.max(144, Math.min(end.right, window.innerWidth - 8)),
+            top: end.bottom + 8,
+            href: link.href,
+            canPreview: previewable !== null,
+          };
+        }
+        return;
+      }
       if (!safeLinkHref(href)) return;
       window.open(
         href,
@@ -2789,7 +2820,16 @@
           aria-expanded={colorOpen}
           onclick={() => {
             const next = !colorOpen;
-            if (next) colorBelow = shouldOpenToolbarPopoverBelow(136);
+            if (next) {
+              const triggerRect = colorTriggerEl?.getBoundingClientRect();
+              if (triggerRect) {
+                const spaceAbove = triggerRect.top;
+                const spaceBelow = window.innerHeight - triggerRect.bottom;
+                colorBelow = spaceAbove < 136 && spaceBelow > spaceAbove;
+              } else {
+                colorBelow = shouldOpenToolbarPopoverBelow(136);
+              }
+            }
             colorOpen = next;
             alignOpen = false;
             linkOpen = false;

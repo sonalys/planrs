@@ -636,6 +636,12 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         scheduleReferenceAccessRebuild()
         return
       }
+      if (document && document.id === id && document.deleted_at != null) {
+        documentsState.documentDeletedAt = {
+          ...documentsState.documentDeletedAt,
+          [id]: document.deleted_at,
+        }
+      }
       if (!fromServer) {
         askAgain = connectionState.networkOnline
         return

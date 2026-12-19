@@ -1762,6 +1762,9 @@
     contextMenu = null;
     onremove(toRemove);
     keepFocusInsideCard();
+    void tick().then(() => {
+      if (!destroyed) surfaceEl?.focus({ preventScroll: true });
+    });
   }
 
   function handleMapChange(
@@ -2654,6 +2657,16 @@
             touchPitch: initialDisplay.tilt3d,
             scrollZoom: false,
             attributionControl: false,
+          });
+
+          instance.on("styleimagemissing", (event: { id: string }) => {
+            if (event?.id && !instance.hasImage(event.id)) {
+              instance.addImage(event.id, {
+                width: 1,
+                height: 1,
+                data: new Uint8Array(4),
+              });
+            }
           });
 
           if (initialDisplay.tilt3d) {

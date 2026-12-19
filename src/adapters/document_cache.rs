@@ -28,7 +28,10 @@ use crate::{
             claim_clients, commented_members, projected_triggers, scheduled_automations,
             tagged_members,
         },
-        property_schemas::{MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot},
+        property_schemas::{
+            MovedIndexFolder, diff_moved_index_folders, diff_removed_index_folders,
+            index_folder_snapshot,
+        },
         validation::ValidationPool,
     },
 };
@@ -62,6 +65,7 @@ pub(crate) struct Append<'a> {
     pub(crate) search_update: Option<&'a SearchTextUpdate>,
     pub(crate) claims: &'a [(u64, Option<UserId>)],
     pub(crate) moved_index_folders: &'a [MovedIndexFolder],
+    pub(crate) removed_index_folders: &'a [String],
     pub(crate) expected_permission_generation: Option<i64>,
     pub(crate) expected_snapshot_epoch: Option<i64>,
 }
@@ -265,6 +269,7 @@ struct Applied {
     triggers: Option<DocumentTriggerProjection>,
     search_update: Option<SearchTextUpdate>,
     moved_index_folders: Vec<MovedIndexFolder>,
+    removed_index_folders: Vec<String>,
     detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
     page_blocks_changed: bool,
 }
@@ -543,6 +548,7 @@ fn apply_client_update_on_entry(
     {
         let after_folders = index_folder_snapshot(&entry.document);
         applied.moved_index_folders = diff_moved_index_folders(&before_folders, &after_folders);
+        applied.removed_index_folders = diff_removed_index_folders(&before_folders, &after_folders);
     }
     applied.detected_notifications = finish_notifications(&mut entry, id);
     if !applied.section_changes.is_empty() || applied.properties.is_some() {
@@ -618,6 +624,8 @@ fn apply_local_change_on_entry(
                 let after_folders = index_folder_snapshot(&entry.document);
                 applied.moved_index_folders =
                     diff_moved_index_folders(&before_folders, &after_folders);
+                applied.removed_index_folders =
+                    diff_removed_index_folders(&before_folders, &after_folders);
             }
             if detect_notifications {
                 applied.detected_notifications = finish_notifications(&mut entry, id);
@@ -791,6 +799,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         triggers,
         search_update,
         moved_index_folders: Vec::new(),
+        removed_index_folders: Vec::new(),
         detected_notifications: Vec::new(),
         page_blocks_changed,
     })
@@ -1300,6 +1309,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 search_update: applied.search_update.as_ref(),
                 claims: &claims,
                 moved_index_folders: &applied.moved_index_folders,
+                removed_index_folders: &applied.removed_index_folders,
                 expected_permission_generation,
                 expected_snapshot_epoch,
             })

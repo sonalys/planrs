@@ -57,6 +57,7 @@
       <RichTextEditor
         value={typeof content.doc === "string" ? content.doc : ""}
         doc={typeof content.doc === "string" ? null : content.doc}
+        allowHeadings
         readOnly
         nativeSelection
         ariaLabel="Viewed text"

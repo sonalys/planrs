@@ -167,9 +167,18 @@ export async function addSectionAfter(
   value = '',
 ): Promise<void> {
   if (!requirePageWrite()) return
+  const afterIndex = pageSectionIndex(afterKey)
+  if (value === '' && afterIndex >= 0) {
+    const nextSection = pageSectionsState.pageSections[afterIndex + 1]
+    if (nextSection?.type === 'text' && isSectionContentEmpty(nextSection)) {
+      await tick()
+      void focusTextSection(nextSection.id)
+      return
+    }
+  }
   const id = newSectionId()
   const saved = await insertPageSection(
-    pageSectionIndex(afterKey) >= 0
+    afterIndex >= 0
       ? { after: afterKey }
       : pageSectionsState.pageSections.length,
     { id, type: 'text', value },

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { EmojiDrawer } from '@/lib/app/core/emojiDrawer.svelte'
+  import { lazyEmojiPicker } from './lazyRoutes'
 
   interface Props {
     drawer: EmojiDrawer
@@ -8,11 +9,13 @@
   }
 
   let { drawer, showRemove = true, onpick }: Props = $props()
+
+  const open = $derived(drawer.open)
 </script>
 
-{#if drawer.open}
-  {@const open = drawer.open}
-  {#await import('@/lib/components/common/EmojiPicker.svelte') then { default: EmojiPicker }}
+{#if open}
+  {@const EmojiPicker = lazyEmojiPicker.get()}
+  {#if EmojiPicker}
     <EmojiPicker
       anchor={open.anchor ?? null}
       x={open.x}
@@ -21,5 +24,5 @@
       onpick={onpick}
       onclose={() => drawer.close()}
     />
-  {/await}
+  {/if}
 {/if}

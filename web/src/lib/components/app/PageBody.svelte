@@ -21,6 +21,7 @@
   import { blobUrl } from '@/lib/api/client'
   import type { ColumnId, DocumentId } from '@/lib/models/ids'
   import { showError } from '@/lib/app/core/notices.svelte'
+  import { refreshCollabSelection } from '@/lib/app/page/presence'
   import type {
     PageSectionEntry,
     TableColumnConfig,
@@ -67,6 +68,7 @@
   import { mapClipboardConfig } from '@/lib/app/map/map.svelte'
   import {
     backspaceEmptyChecklistEntry,
+    beginChecklistDraft,
     checklistEntriesState,
     commitChecklistDraft,
     focusAdjacentChecklistEntry,
@@ -356,6 +358,7 @@
     return page ? workspace.restoreMissingBlob(id, page) : Promise.resolve(false)
   }}
   onError={showError}
+  onSelectionChange={() => refreshCollabSelection()}
   {requestLinkBlockPreview}
   {showLinkBlockAsLink}
   {setLinkBlockLayout}
@@ -421,6 +424,7 @@
   tableColumnEditor={tableColumnEditorPanel}
   viewSourceEditor={viewSourceEditorPanel}
   {addChecklistItemAfter}
+  {beginChecklistDraft}
   {addSectionAfter}
   {addSectionBefore}
   {applyTextSectionCommand}

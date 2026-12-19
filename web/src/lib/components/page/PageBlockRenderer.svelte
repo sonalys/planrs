@@ -194,6 +194,10 @@
       removed: ChecklistItemState[],
       sectionId?: string,
     ) => void;
+    beginChecklistDraft?: (
+      afterTargetId: DocumentId | null,
+      sectionId: string,
+    ) => void;
     toggleChecklist: (
       item: ChecklistItemState,
       sectionId?: string,
@@ -431,6 +435,7 @@
     handleChecklistReorderKeydown,
     removeChecklistItem,
     cutChecklistSelection,
+    beginChecklistDraft,
     toggleChecklist,
     tableConfigFor,
     tableHeaderSnippet,
@@ -715,6 +720,9 @@
             onCutSelection={(removed) =>
               cutChecklistSelection(removed, section.id)}
             onEnterItem={(item) => addChecklistItemAfter(item, section.id)}
+            onAddFirstItem={!readOnlyView && beginChecklistDraft
+              ? () => beginChecklistDraft(null, section.id)
+              : undefined}
             onDraftEnter={(html) => handleChecklistDraftEnter(section.id, html)}
             onDraftLabel={setChecklistDraftLabel}
             onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}

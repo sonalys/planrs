@@ -648,6 +648,14 @@ export function collectAwarenessPresence(
   const focused: Record<string, AwarenessPresence[]> = {}
   const selections: Record<string, AwarenessBlockSelection[]> = {}
   const cells: Record<string, AwarenessPresence[]> = {}
+  const focusedOf = new Map<
+    string,
+    { key: string; presence: AwarenessPresence; updatedAt: number }
+  >()
+  const cellFocusOf = new Map<
+    string,
+    { key: string; presence: AwarenessPresence; updatedAt: number }
+  >()
   const pointerOf = new Map<
     string,
     { block: string; pointer: AwarenessPointer; updatedAt: number }
@@ -834,14 +842,36 @@ export function collectAwarenessPresence(
     const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
     const hasTextSelection = report !== null
     if (cellFocusKey !== '' && !hasTextSelection) {
-      cells[cellFocusKey] = [...(cells[cellFocusKey] ?? []), presence]
+      const changed = updatedAt?.(clientId) ?? 0
+      const current = cellFocusOf.get(dedupeKey)
+      if (!current || changed > current.updatedAt) {
+        cellFocusOf.set(dedupeKey, {
+          key: cellFocusKey,
+          presence,
+          updatedAt: changed,
+        })
+      }
     }
     if (focusKey !== '' && !hasTextSelection && cellFocusKey === '') {
-      focused[focusKey] = [...(focused[focusKey] ?? []), presence]
+      const changed = updatedAt?.(clientId) ?? 0
+      const current = focusedOf.get(dedupeKey)
+      if (!current || changed > current.updatedAt) {
+        focusedOf.set(dedupeKey, {
+          key: focusKey,
+          presence,
+          updatedAt: changed,
+        })
+      }
     }
     if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey)
     users.push(presence)
+  }
+  for (const { key, presence } of focusedOf.values()) {
+    focused[key] = [...(focused[key] ?? []), presence]
+  }
+  for (const { key, presence } of cellFocusOf.values()) {
+    cells[key] = [...(cells[key] ?? []), presence]
   }
   users.sort((left, right) => left.name.localeCompare(right.name))
   const pointers: Record<string, AwarenessPointer[]> = {}

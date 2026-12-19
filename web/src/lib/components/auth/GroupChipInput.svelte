@@ -239,13 +239,23 @@
       }
       return;
     }
+    if (event.key === "Backspace" && query === "") {
+      for (let index = sortedSelected.length - 1; index >= 0; index -= 1) {
+        const name = sortedSelected[index];
+        if (!lockedGroups.has(name)) {
+          event.preventDefault();
+          removeGroup(name);
+          break;
+        }
+      }
+      return;
+    }
     if (event.key === "Enter") {
+      event.preventDefault();
       if (open) {
-        event.preventDefault();
         const target = filtered[safeActiveIndex];
         if (target) selectGroup(target.name);
       } else if (query.trim() !== "") {
-        event.preventDefault();
         openDropdown("first");
       }
       return;

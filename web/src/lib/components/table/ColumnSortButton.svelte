@@ -24,7 +24,7 @@
   data-column-sort={columnId}
   data-touch-drag-ignore
   draggable="false"
-  aria-label={name.trim() || "Column"}
+  aria-label={`Sort by ${name.trim() || "column"}`}
   {...sortButtonAttrs}
   onpointerdown={(event) => event.stopPropagation()}
   ondragstart={(event) => {

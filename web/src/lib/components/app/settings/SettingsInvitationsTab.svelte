@@ -167,12 +167,6 @@
         </div>
       </div>
     {/if}
-    {#if invitationsError}
-      <p class="error small" role="alert">{invitationsError}</p>
-    {/if}
-    {#if invitationNotice}
-      <p class="muted small" role="status">{invitationNotice}</p>
-    {/if}
   </section>
 {/if}
 
@@ -186,6 +180,12 @@
       <span class="muted small">Loading…</span>
     {/if}
   </div>
+  {#if invitationsError}
+    <p class="error small" role="alert">{invitationsError}</p>
+  {/if}
+  {#if invitationNotice}
+    <p class="muted small" role="status">{invitationNotice}</p>
+  {/if}
   {#if !invitationsLoading && invitations.length === 0}
     <p class="settings-empty">No invitations yet.</p>
   {:else if activeInvitations.length === 0}

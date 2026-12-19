@@ -46,6 +46,7 @@ import {
   BULLET_LIST_NODE,
   CODE_BLOCK_NODE,
   HEADING_NODE,
+  LIST_ITEM_NODE,
   MENTION_NODE,
   ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
@@ -2461,6 +2462,20 @@ export function createFlowSyncController(
     )
   }
 
+  function isInsideList(pos: Selection['$from']): boolean {
+    for (let depth = pos.depth; depth > 0; depth -= 1) {
+      const name = pos.node(depth).type.name
+      if (
+        name === LIST_ITEM_NODE ||
+        name === BULLET_LIST_NODE ||
+        name === ORDERED_LIST_NODE
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   function handleEnterAtEnd(
     view: EditorView,
     event: KeyboardEvent,
@@ -2478,7 +2493,8 @@ export function createFlowSyncController(
     const selection = view.state.selection
     if (
       selection.$from.parent.type.spec.code ||
-      isCodeBlockFenceTrigger(view.state)
+      isCodeBlockFenceTrigger(view.state) ||
+      isInsideList(selection.$from)
     ) {
       return false
     }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
+  import { WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
   import {
     canCreateFolderKey,
     canWriteReference,
@@ -917,7 +918,10 @@
           onopenpage={(id) => void openDocumentReference(id)}
           onsharefolder={shareFolder}
           oncopyfolderlink={copyFolderLink}
-          ondeletefolder={confirmDeleteFolder}
+          ondeletefolder={activeFolder &&
+          activeFolder.filter.folder !== WORKSPACE_FOLDER_KEY
+            ? confirmDeleteFolder
+            : undefined}
           onkeydown={handleFolderDocumentKeydown}
         />
       {:else if lazyFolderView.failed}

@@ -79,7 +79,7 @@ export class DocumentSocket implements HubSocket {
     const offline = hub.isOffline() || isUnsyncedDocument(this.documentId)
     hub.subscribe(this, this.documentId, this.mode)
     if (offline) {
-      void this.useOfflineState()
+      void this.useOfflineState().catch(() => {})
       return
     }
     this.hubStartGraceTimer()
@@ -256,13 +256,13 @@ export class DocumentSocket implements HubSocket {
         : OFFLINE_GRACE_MS
     this.graceTimer = setTimeout(() => {
       this.graceTimer = null
-      if (!this.initialBytes) void this.useOfflineState()
+      if (!this.initialBytes) void this.useOfflineState().catch(() => {})
     }, delay)
   }
 
   hubOffline(): void {
     if (this.closedByUser) return
-    void this.useOfflineState()
+    void this.useOfflineState().catch(() => {})
   }
 
   hubFatal(): void {
@@ -445,7 +445,9 @@ export class DocumentSocket implements HubSocket {
       if (this.mode.kind === 'sections') {
         await this.emitSectionSnapshot(state)
       }
-      this.sendPending(await readPendingUpdates(this.documentId))
+      this.sendPending(
+        await readPendingUpdates(this.documentId).catch(() => []),
+      )
     })()
     try {
       await this.offlineLoad
@@ -540,19 +542,23 @@ export class DocumentSocket implements HubSocket {
       if (this.closedByUser || Date.now() > deadline) return false
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    this.sendPending(await readPendingUpdates(this.documentId))
+    this.sendPending(
+        await readPendingUpdates(this.documentId).catch(() => []),
+      )
     return true
   }
 
   async hubReplayPending(): Promise<void> {
     if (this.closedByUser || this.mode.kind === 'sections') return
     if (!this.subscribed || !this.hasInitialState()) return
-    this.sendPending(await readPendingUpdates(this.documentId))
+    this.sendPending(
+        await readPendingUpdates(this.documentId).catch(() => []),
+      )
   }
 
   async hubReplayHeld(): Promise<void> {
     if (this.closedByUser || this.mode.kind === 'sections') return
-    const all = await readPendingUpdates(this.documentId)
+    const all = await readPendingUpdates(this.documentId).catch(() => [])
     if (this.closedByUser) return
     clearPendingFlush(this.documentId)
     this.sendPending(all)

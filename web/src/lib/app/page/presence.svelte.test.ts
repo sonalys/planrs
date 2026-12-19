@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Awareness } from '@/lib/collab/collabAwareness'
 import {
+  CELL_FOCUS_FIELD,
   FLOW_POINTER_FIELD,
   FLOW_SELECTION_FIELD,
   FLOW_VIEW_FIELD,
+  SELECTION_FIELD,
 } from '@/lib/collab/awareness'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
   clearFlowAwareness,
   clearFlowPointer,
+  handleSectionFocusIn,
   handleSectionFocusOut,
   presenceState,
   publishFlowPointer,
@@ -189,5 +192,78 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
       samplePointer,
     ])
     expect(presenceState.flowPointers['auto-1']).toEqual([samplePointer])
+  })
+})
+
+describe('collab selection clearing on non-text focus transitions', () => {
+  let awareness: Awareness | null = null
+
+  beforeEach(() => {
+    awareness = new Awareness({ clientID: 1 })
+    pageDocumentState.collabAwareness = awareness
+    presenceState.collabFocusKey = null
+    presenceState.collabCellFocusKey = null
+    presenceState.collabSelectionSignature = ''
+  })
+
+  afterEach(() => {
+    pageDocumentState.collabAwareness = null
+    awareness?.destroy()
+    awareness = null
+  })
+
+  it('clears stale text selection when focusing a table cell or non-text block, but preserves it on plain blur', () => {
+    if (!awareness) throw new Error('awareness missing')
+    const rowRef = '0190a000-0000-7000-8000-000000000511'
+    const columnId = '0190a000-0000-7000-8000-000000000522'
+    document.body.innerHTML = `
+      <div class="table-cell" data-table-cell data-table-row-ref="${rowRef}" data-table-column-id="${columnId}" tabindex="0">Cell</div>
+      <section data-focus-key="properties" tabindex="0">Properties</section>
+      <button type="button" id="outside">Outside</button>`
+    const cell = document.querySelector<HTMLElement>('[data-table-cell]')
+    const propsBlock = document.querySelector<HTMLElement>('[data-focus-key]')
+    const outside = document.querySelector<HTMLElement>('#outside')
+    if (!cell || !propsBlock || !outside) throw new Error('fixture missing')
+
+    const staleSelection = {
+      parts: [
+        {
+          kind: 'text',
+          key: blockId,
+          anchor: 1,
+          head: 4,
+          text: 'oal',
+          prefix: 'G',
+          suffix: 's',
+        },
+      ],
+    }
+    awareness.setLocalStateField(SELECTION_FIELD, staleSelection)
+    presenceState.collabSelectionSignature = JSON.stringify(staleSelection.parts)
+
+    outside.focus()
+    handleSectionFocusOut(new FocusEvent('focusout'))
+    vi.advanceTimersByTime(50)
+    expect(awareness.getLocalState()?.[SELECTION_FIELD]).toEqual(staleSelection)
+
+    cell.focus()
+    const cellEvent = new FocusEvent('focusin', { bubbles: true })
+    Object.defineProperty(cellEvent, 'target', { value: cell })
+    handleSectionFocusIn(cellEvent)
+    vi.advanceTimersByTime(50)
+    expect(awareness.getLocalState()?.[CELL_FOCUS_FIELD]).toEqual({
+      key: `${rowRef}|${columnId}`,
+    })
+    expect(awareness.getLocalState()?.[SELECTION_FIELD]).toBeNull()
+
+    awareness.setLocalStateField(SELECTION_FIELD, staleSelection)
+    presenceState.collabSelectionSignature = JSON.stringify(staleSelection.parts)
+    propsBlock.focus()
+    const propsEvent = new FocusEvent('focusin', { bubbles: true })
+    Object.defineProperty(propsEvent, 'target', { value: propsBlock })
+    handleSectionFocusIn(propsEvent)
+    vi.advanceTimersByTime(50)
+    expect(awareness.getLocalState()?.focus).toEqual({ key: 'properties' })
+    expect(awareness.getLocalState()?.[SELECTION_FIELD]).toBeNull()
   })
 })

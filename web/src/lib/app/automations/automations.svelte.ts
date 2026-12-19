@@ -47,6 +47,7 @@ import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 import './automationRunner'
 import { automationValuesFor, tellAutomationValues } from './automationHandles'
 import { workspace } from '@/lib/app/core/connection.svelte'
+import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
 import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
 import {
@@ -717,14 +718,22 @@ export function saveRules(draft: RulesDraft): boolean {
   return saved
 }
 
-export function removeAutomation(id: string): boolean {
-  const removed = write((crdt) => crdt.removeAutomation(id))
-  if (removed) {
-    const d1 = unsaved.delete(`${automationsState.pageId ?? ''}:${id}`)
-    const d2 = unsavedRules.delete(`${automationsState.pageId ?? ''}:${id}`)
-    if (d1 || d2) unsavedVersion += 1
-  }
-  return removed
+export function removeAutomation(id: string): void {
+  const entry = pageAutomations().find((item) => item.id === id)
+  const label = entry?.automation.name?.trim() || 'this automation'
+  requestConfirm({
+    title: 'Delete this automation?',
+    message: `Remove "${label}" from this page? This cannot be undone.`,
+    confirmLabel: 'Delete',
+    action: () => {
+      const removed = write((crdt) => crdt.removeAutomation(id))
+      if (removed) {
+        const d1 = unsaved.delete(`${automationsState.pageId ?? ''}:${id}`)
+        const d2 = unsavedRules.delete(`${automationsState.pageId ?? ''}:${id}`)
+        if (d1 || d2) unsavedVersion += 1
+      }
+    },
+  })
 }
 
 export function setAutomationEnabled(id: string, enabled: boolean): boolean {

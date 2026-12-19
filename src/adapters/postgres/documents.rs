@@ -1037,6 +1037,9 @@ async fn folder_subtrees_have_pages_in_tx(
     ))?;
     column(&row, "has_pages")
 }
+fn is_non_empty_yrs_snapshot(snapshot: &[u8]) -> bool {
+    !snapshot.is_empty() && snapshot != [0, 0]
+}
 fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc>) -> Value {
     let next = learnt_schedule(&automation.definition, now);
     serde_json::json!({
@@ -1079,9 +1082,9 @@ const APPEND_UPDATE: &str = concat!(
          WHERE id = $1 AND created_at = $6 AND deleted_at IS NULL \
            AND ($11::bigint IS NULL OR EXISTS (SELECT 1 FROM perm_ok)) \
            AND ($12::bigint IS NULL OR snapshot_epoch = $12) \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $4 \
-           ) \
+           AND COALESCE(( \
+               SELECT id FROM document_updates WHERE document_id = $1 ORDER BY id DESC LIMIT 1 \
+           ), 0) <= $4 \
          FOR KEY SHARE \
      ), \
      event AS ( \
@@ -2187,7 +2190,8 @@ impl DocumentStore for PgDocumentStore {
             || append.triggers.is_some()
             || append.properties.is_some()
             || sync_search
-            || !append.moved_index_folders.is_empty();
+            || !append.moved_index_folders.is_empty()
+            || !append.removed_index_folders.is_empty();
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document update transaction",
@@ -2262,6 +2266,15 @@ impl DocumentStore for PgDocumentStore {
                 ))?;
             if let Some(ref row) = row {
                 let stored_at: DateTime<Utc> = column(row, "created_at")?;
+                if !append.removed_index_folders.is_empty() {
+                    sqlx::query("DELETE FROM folder_property_schemas WHERE folder_key = ANY($1)")
+                        .bind(append.removed_index_folders)
+                        .execute(&mut *transaction)
+                        .await
+                        .map_err(RepositoryError::storage(
+                            "Failed to delete removed folder property schemas",
+                        ))?;
+                }
                 if let Some(automations) = append.automations {
                     sync_automation_trigger_subscriptions(&mut transaction, append.id, automations)
                         .await?;
@@ -2668,7 +2681,7 @@ impl DocumentStore for PgDocumentStore {
                 let chunks = merged_tail.then(|| write.document.extract_search_chunks());
                 Ok::<_, RepositoryError>((state, chunks))
             })?;
-        if event_id > stored_event_id && !prev_snapshot.is_empty() {
+        if event_id > stored_event_id && is_non_empty_yrs_snapshot(&prev_snapshot) {
             let last_archived_at: Option<DateTime<Utc>> = sqlx::query_scalar(
                 "SELECT created_at FROM document_snapshot_histories \
                  WHERE document_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1",

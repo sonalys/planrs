@@ -140,6 +140,29 @@ pub(crate) fn diff_moved_index_folders(
     moved
 }
 
+pub(crate) fn diff_removed_index_folders(
+    before: &HashMap<String, IndexFolderNode>,
+    after: &HashMap<String, IndexFolderNode>,
+) -> Vec<String> {
+    let remaining_keys: HashSet<&str> = after
+        .values()
+        .map(|node| node.folder_key.as_str())
+        .collect();
+    let mut removed = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (block_id, before_node) in before {
+        if after.contains_key(block_id) {
+            continue;
+        }
+        let key = before_node.folder_key.as_str();
+        if key == WORKSPACE_FOLDER || remaining_keys.contains(key) || !seen.insert(key) {
+            continue;
+        }
+        removed.push(before_node.folder_key.clone());
+    }
+    removed
+}
+
 pub(crate) fn validate_moved_index_folder(
     moved: &MovedIndexFolder,
     subtree_has_documents: bool,

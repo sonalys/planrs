@@ -50,6 +50,12 @@
     memberDisplayName({ ...session, username: sessionUsername }) ||
       displayUsername(),
   );
+
+  $effect(() => {
+    if (networkOnline && !androidAppState.latestRelease) {
+      void checkForAndroidRelease(false);
+    }
+  });
 </script>
 
 <section class="settings-profile">

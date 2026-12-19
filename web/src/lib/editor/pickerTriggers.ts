@@ -160,21 +160,31 @@ function computePickerPosition(
   fallbackSize: { width: number; height: number },
 ): { x: number; y: number; placement: 'above' | 'below' } {
   const margin = 10
-  const width = picker.offsetWidth || fallbackSize.width
-  const height = picker.offsetHeight || fallbackSize.height
+  const gap = 8
+  picker.style.maxHeight = ''
+  const rect = picker.getBoundingClientRect()
+  const width = rect.width || picker.offsetWidth || fallbackSize.width
+  const naturalHeight = rect.height || picker.offsetHeight || fallbackSize.height
   let x = anchor.left
   if (x + width > window.innerWidth - margin) x = anchor.right - width
   x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
+  const roomBelow = Math.max(0, window.innerHeight - margin - (anchor.bottom + gap))
+  const roomAbove = Math.max(0, anchor.top - gap - margin)
   let placement = currentPlacement
   if (placement === null) {
-    const belowFits = anchor.bottom + 8 + height <= window.innerHeight - margin
-    const aboveFits = anchor.top - height - 8 >= margin
-    const roomBelow = window.innerHeight - margin - (anchor.bottom + 8)
-    const roomAbove = anchor.top - 8 - margin
+    const belowFits = naturalHeight <= roomBelow
+    const aboveFits = naturalHeight <= roomAbove
     placement =
       belowFits || (!aboveFits && roomBelow >= roomAbove) ? 'below' : 'above'
   }
-  let y = placement === 'above' ? anchor.top - height - 8 : anchor.bottom + 8
+  const available = placement === 'above' ? roomAbove : roomBelow
+  const maxHeight = Math.max(
+    120,
+    Math.min(Math.floor(available || window.innerHeight - margin * 2), window.innerHeight - margin * 2),
+  )
+  picker.style.maxHeight = `${maxHeight}px`
+  const height = Math.min(naturalHeight, maxHeight)
+  let y = placement === 'above' ? anchor.top - height - gap : anchor.bottom + gap
   y = Math.max(margin, Math.min(y, window.innerHeight - height - margin))
   return { x, y, placement }
 }
@@ -1413,7 +1423,7 @@ export function createPickerTriggersController(
       '\n',
       '\0',
     )
-    const needsSpace = after !== '' && !/\s/.test(after)
+    const needsSpace = after === '' || !/\s/.test(after)
     closeMentionPicker()
     const targetId =
       option.kind === 'group' ? groupMentionId(option.name) : option.user.id

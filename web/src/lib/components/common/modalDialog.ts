@@ -88,9 +88,12 @@ export function modalDialog(
       if (
         opener instanceof HTMLElement &&
         opener.isConnected &&
+        opener !== node &&
+        !node.contains(opener) &&
+        !opener.closest('[inert]') &&
         (active === null || active === document.body)
       ) {
-        opener.focus()
+        opener.focus({ preventScroll: true })
       }
     },
   }

@@ -50,6 +50,8 @@ class PresenceState {
   collabCellFocusKey: string | null = null
   collabSelectionSignature = ''
   collabSelectionFrame = 0
+  collabSelectionTimer: ReturnType<typeof setTimeout> | null = null
+  collabSelectionClearIfEmpty = false
   pointerSelectAllContainer: HTMLElement | null = null
 
   get flowPointers(): Record<string, AwarenessFlowPointer[]> {
@@ -790,9 +792,23 @@ function publishCollabCellFocus(key: string | null): void {
   )
 }
 
-function publishCollabSelection(next: AwarenessSelectionReport | null): void {
+function clearCollabSelection(): void {
   if (!pageDocumentState.collabAwareness) return
-  if (!next) return
+  presenceState.collabSelectionSignature = ''
+  if (pageDocumentState.collabAwareness.getLocalState()?.[SELECTION_FIELD]) {
+    pageDocumentState.collabAwareness.setLocalStateField(SELECTION_FIELD, null)
+  }
+}
+
+function publishCollabSelection(
+  next: AwarenessSelectionReport | null,
+  clearIfEmpty = false,
+): void {
+  if (!pageDocumentState.collabAwareness) return
+  if (!next) {
+    if (clearIfEmpty) clearCollabSelection()
+    return
+  }
   if (!caretPublishingAllowed()) return
   const signature = JSON.stringify(next.parts)
   if (
@@ -805,18 +821,39 @@ function publishCollabSelection(next: AwarenessSelectionReport | null): void {
   pageDocumentState.collabAwareness.setLocalStateField(SELECTION_FIELD, next)
 }
 
-export function refreshCollabSelection(): void {
+export function refreshCollabSelection(clearIfEmpty = false): void {
   if (!pageDocumentState.collabAwareness) return
+  if (clearIfEmpty) presenceState.collabSelectionClearIfEmpty = true
+  const flush = () => {
+    if (presenceState.collabSelectionFrame) {
+      cancelAnimationFrame(presenceState.collabSelectionFrame)
+      presenceState.collabSelectionFrame = 0
+    }
+    if (presenceState.collabSelectionTimer !== null) {
+      clearTimeout(presenceState.collabSelectionTimer)
+      presenceState.collabSelectionTimer = null
+    }
+    const shouldClear = presenceState.collabSelectionClearIfEmpty
+    presenceState.collabSelectionClearIfEmpty = false
+    if (!pageDocumentState.collabAwareness) return
+    publishCollabSelection(activeSelectionReport(), shouldClear)
+  }
   if (typeof requestAnimationFrame !== 'function') {
-    publishCollabSelection(activeSelectionReport())
+    flush()
     return
   }
-  if (presenceState.collabSelectionFrame) return
-  presenceState.collabSelectionFrame = requestAnimationFrame(() => {
-    presenceState.collabSelectionFrame = 0
-    if (!pageDocumentState.collabAwareness) return
-    publishCollabSelection(activeSelectionReport())
-  })
+  if (
+    presenceState.collabSelectionFrame ||
+    presenceState.collabSelectionTimer !== null
+  ) {
+    return
+  }
+  if (typeof document !== 'undefined' && document.hidden) {
+    presenceState.collabSelectionTimer = setTimeout(flush, 0)
+    return
+  }
+  presenceState.collabSelectionFrame = requestAnimationFrame(flush)
+  presenceState.collabSelectionTimer = setTimeout(flush, 32)
 }
 
 export function publishActiveTextAwareness(): void {
@@ -839,8 +876,9 @@ export function publishActiveTextAwareness(): void {
     if (routeKey !== null) routingState.focusedSectionKey = routeKey
     if (key !== null) publishCollabFocus(key)
   }
-  publishCollabCellFocus(cellFocusKeyFromTarget(active))
-  refreshCollabSelection()
+  const cellKey = cellFocusKeyFromTarget(active)
+  publishCollabCellFocus(cellKey)
+  refreshCollabSelection(key !== null || cellKey !== null)
 }
 
 export function handleSectionFocusIn(event: FocusEvent): void {
@@ -861,8 +899,9 @@ export function handleSectionFocusIn(event: FocusEvent): void {
     if (routeKey !== null) routingState.focusedSectionKey = routeKey
   }
   if (key !== null) publishCollabFocus(key)
-  publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
-  refreshCollabSelection()
+  const cellKey = cellFocusKeyFromTarget(event.target)
+  publishCollabCellFocus(cellKey)
+  refreshCollabSelection(key !== null || cellKey !== null)
 }
 
 export function syncFlowSectionFocus(): void {
@@ -895,6 +934,7 @@ export function handleSectionFocusOut(_event: FocusEvent): void {
 
 export function paintRemoteSectionFocus() {
   const focusMap = pageDocumentState.focusedSections
+  pageDocumentState.initialLoaded
   pageSectionsState.pageSections
   for (const element of document.querySelectorAll<HTMLElement>(
     '[data-focus-key]',

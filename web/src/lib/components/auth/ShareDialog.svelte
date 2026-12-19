@@ -47,6 +47,7 @@
     onOwnerChange: (id: UserId) => void;
     onOpenUser: (id: UserId) => void;
     onReloadUsers: () => void;
+    onCopyLink?: () => void;
     onClose: () => void;
     onSave: () => void;
   }
@@ -72,6 +73,7 @@
     onOwnerChange,
     onOpenUser,
     onReloadUsers,
+    onCopyLink,
     onClose,
     onSave,
   }: Props = $props();
@@ -125,6 +127,11 @@
     isolated
       ? null
       : (inherited.find((entry) => entry.subject_id === "*") ?? null),
+  );
+  const hasPublicLink = $derived(
+    relations["*"] === "viewer" ||
+      relations["*"] === "editor" ||
+      (Boolean(inheritedPublic) && relations["*"] !== "none"),
   );
 
   interface InheritedRow {
@@ -384,13 +391,26 @@
         ? "Unsaved changes are discarded when you close this dialog."
         : "No unsaved changes."}
     </span>
-    <button
-      type="button"
-      class:secondary={!dirty}
-      disabled={saving}
-      onclick={onSave}
-    >
-      {saving ? "Saving…" : dirty ? "Save changes" : "Done"}
-    </button>
+    <div class="access-footer-actions">
+      {#if hasPublicLink && onCopyLink}
+        <button
+          type="button"
+          class="secondary"
+          disabled={saving}
+          onclick={onCopyLink}
+        >
+          <Icon name="link" size={14} />
+          <span>Copy link</span>
+        </button>
+      {/if}
+      <button
+        type="button"
+        class:secondary={!dirty}
+        disabled={saving}
+        onclick={onSave}
+      >
+        {saving ? "Saving…" : dirty ? "Save changes" : "Done"}
+      </button>
+    </div>
   </div>
 </dialog>

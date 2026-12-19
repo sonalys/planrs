@@ -168,6 +168,12 @@
       moveActive(flatItems.length - 1)
       return
     }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+      return
+    }
     if (event.key === 'Enter') {
       event.preventDefault()
       if (isImeEnter(event)) return
@@ -208,7 +214,7 @@
     <input
       bind:this={inputEl}
       id={inputId}
-      type="search"
+      type="text"
       class="global-search-input"
       placeholder={networkOnline
         ? 'Search pages, content, settings, themes…'

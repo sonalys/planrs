@@ -236,13 +236,18 @@ export function androidUpdateNoticeMessage(): string {
     : 'A new Android app version is available.'
 }
 
+export function isAndroidBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /Android/i.test(navigator.userAgent || '')
+}
+
 export function startAndroidAppWatcher(): () => void {
   if (typeof window === 'undefined') return () => {}
   const native = isAndroidNative()
   androidAppState.native = native
 
   if (!native) {
-    void checkForAndroidRelease(true)
+    if (isAndroidBrowser()) void checkForAndroidRelease(true)
     return () => {}
   }
 

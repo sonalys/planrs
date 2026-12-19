@@ -1151,15 +1151,31 @@ export async function createCanvasBlockObject(
     blocks?: readonly NewPageBlock[]
   } = {},
 ): Promise<CanvasObjectId | null> {
+  const occupied = canvasBlocks(sectionId).flatMap((block) => {
+    const rawX = readCanvasValue('x', block.x)
+    const rawY = readCanvasValue('y', block.y)
+    if (typeof rawX !== 'number' || typeof rawY !== 'number') return []
+    return [{ x: rawX, y: rawY }]
+  })
+  let x = rect.x
+  let y = rect.y
+  while (
+    occupied.some(
+      (pos) => Math.abs(pos.x - x) < 4 && Math.abs(pos.y - y) < 4,
+    )
+  ) {
+    x += 24
+    y += 24
+  }
   const [id] = await createObjects(
     sectionId,
     [
       {
         ...storedValues({
-          ...canvasState.nextStyle,
+          ...readCanvasStyle(null),
           shape: 'block',
-          x: rect.x,
-          y: rect.y,
+          x,
+          y,
           width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width),
           height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height),
         }),

@@ -104,6 +104,7 @@
     const form = event.currentTarget as HTMLFormElement;
     addProblem = "";
     if (!repoErrors.check(form)) return;
+    repoErrors.clear();
     const problem = await addRepository(repoUrl);
     if (problem) {
       addProblem = problem;
@@ -191,12 +192,6 @@
               ? `${uid}-repo-url-hint ${uid}-repo-url-error`
               : `${uid}-repo-url-hint`}
           />
-          {#if repoErrors.shown.url}
-            <p id={`${uid}-repo-url-error`} class="error small">
-              <span class="visually-hidden">Error:</span>{" "}{repoErrors.shown
-                .url}
-            </p>
-          {/if}
         </div>
         <button
           type="submit"
@@ -205,6 +200,11 @@
           {repositoriesState.busy === "add" ? "Adding" : "Add repository"}
         </button>
       </div>
+      {#if repoErrors.shown.url}
+        <p id={`${uid}-repo-url-error`} class="error small">
+          <span class="visually-hidden">Error:</span>{" "}{repoErrors.shown.url}
+        </p>
+      {/if}
       {#if addProblem}
         <p class="error small" role="alert">
           The repository was not added: {addProblem}

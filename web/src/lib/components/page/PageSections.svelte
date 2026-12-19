@@ -287,6 +287,7 @@
     restoreMissingBlob?: (id: DocumentId) => Promise<boolean>;
 
     onError?: (message: string) => void;
+    onSelectionChange?: () => void;
 
     requestLinkBlockPreview?: (
       id: SectionId,
@@ -384,6 +385,10 @@
       item: ChecklistItemState,
       sectionId: string,
     ) => "keep" | undefined;
+    beginChecklistDraft?: (
+      afterTargetId: DocumentId | null,
+      sectionId: string,
+    ) => void;
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>;
 
     addSectionBefore?: (beforeKey: string) => Promise<void>;
@@ -630,6 +635,7 @@
     tableColumnEditor,
     viewSourceEditor,
     addChecklistItemAfter,
+    beginChecklistDraft,
     addSectionAfter,
     addSectionBefore,
     applyTextSectionCommand,
@@ -679,6 +685,7 @@
     resolveView,
     viewCanvasBlock,
     updateRichTextReferences,
+    onSelectionChange,
   }: Props = $props();
   const uid = $props.id();
 
@@ -887,11 +894,31 @@
     };
   }
 
+  const mountedSectionHosts = new Set<() => void>();
+
   const flowSectionContext: PageSectionHostContext = {
     widget: sectionWidget,
     draft: sectionDraft,
     registerDraftHost: registerFlowDraftHost,
+    disposed: false,
+    registerHost(teardown) {
+      mountedSectionHosts.add(teardown);
+      return () => {
+        mountedSectionHosts.delete(teardown);
+      };
+    },
   };
+
+  $effect(() => {
+    flowSectionContext.disposed = false;
+    return () => {
+      flowSectionContext.disposed = true;
+      for (const teardown of [...mountedSectionHosts]) {
+        teardown();
+      }
+      mountedSectionHosts.clear();
+    };
+  });
 
   $effect(() => {
     void flowDraftTargetRevision;
@@ -1158,6 +1185,7 @@
     {checklistPasteEntries}
     {checklistIndent}
     {addChecklistItemAfter}
+    {beginChecklistDraft}
     {beginChecklistDrag}
     {commitChecklistDraft}
     {setChecklistDraftLabel}
@@ -1352,6 +1380,7 @@
             onviewblockadded={viewBlockAdded}
             onselectionhandle={(handle) =>
               registerFlowSelectionHandle(key, handle)}
+            {onSelectionChange}
             onchange={() => {}}
           />
         {/key}

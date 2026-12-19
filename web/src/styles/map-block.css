@@ -2081,12 +2081,7 @@
   }
 }
 
-@media (pointer: coarse) {
-  .map-panel-input {
-    min-block-size: 40px;
-    font-size: max(1rem, 1em);
-  }
-
+@media (max-width: 640px), (pointer: coarse) {
   .map-card .maplibregl-ctrl-attrib.maplibregl-compact {
     min-block-size: 32px;
     padding: 2px 36px 2px 0;
@@ -2105,7 +2100,18 @@
   }
 }
 
+@media (pointer: coarse) {
+  .map-panel-input {
+    min-block-size: 40px;
+    font-size: max(1rem, 1em);
+  }
+}
+
 @media (max-width: 640px) {
+  .map-card-bottom-controls {
+    inset-block-end: 42px;
+  }
+
   .map-card .map-panel {
     inline-size: 232px;
     max-inline-size: calc(100% - 20px);

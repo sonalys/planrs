@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
+  import { focusChecklistDraftLabel } from "@/lib/navigation/focusNavigation";
   import {
     accessState,
     checklistItemCanWrite,
@@ -69,13 +71,24 @@
     !readOnly && checklistItemsState.checklistSupported && draft === null,
   );
 
-  function addEntry(): void {
+  let embedEl = $state<HTMLElement | null>(null);
+
+  function addEntry(event: MouseEvent): void {
+    event.stopPropagation();
+    embedEl?.focus({ preventScroll: true });
     beginChecklistDraft(items.at(-1)?.targetId ?? null, id);
+    const draftKey = checklistEntriesState.checklistDraft?.key;
+    if (draftKey) {
+      void tick().then(() => {
+        focusChecklistDraftLabel(id, draftKey);
+      });
+    }
   }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <section
+  bind:this={embedEl}
   class="canvas-checklist-embed"
   data-canvas-embed="checklist"
   data-page-section={id}
@@ -138,6 +151,7 @@
       type="button"
       class="canvas-checklist-add"
       data-canvas-checklist-add={id}
+      onpointerdown={(event) => event.stopPropagation()}
       onclick={addEntry}
     >
       <span aria-hidden="true">+</span> Add entry

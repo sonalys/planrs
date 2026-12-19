@@ -788,7 +788,18 @@
       query = "";
       return;
     }
-    void tick().then(() => searchInput?.focus({ preventScroll: true }));
+    let frame = 0;
+    let cancelled = false;
+    void tick().then(() => {
+      if (cancelled) return;
+      frame = requestAnimationFrame(() => {
+        if (!cancelled) searchInput?.focus({ preventScroll: true });
+      });
+    });
+    return () => {
+      cancelled = true;
+      if (frame) cancelAnimationFrame(frame);
+    };
   });
 
   function choose(option: FlowPaletteOption): void {

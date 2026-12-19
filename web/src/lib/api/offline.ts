@@ -20,6 +20,7 @@ export {
   onDeviceDataClear,
   onOfflineStorageProblem,
   onUnsentChange,
+  onWorkspaceCacheReset,
   persistWorkspaceCoreDelta,
   readWorkspaceCoreRecords,
   readWorkspaceCoreSnapshot,

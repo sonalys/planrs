@@ -105,10 +105,7 @@ function staleStorageError(): Error {
   )
 }
 
-export function openDatabase(): Promise<IDBDatabase> {
-  if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
-  if (storageStale) return Promise.reject(staleStorageError())
-  if (database) return database
+function createDatabasePromise(): Promise<IDBDatabase> {
   const opened = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB is unavailable'))
@@ -183,6 +180,15 @@ export function openDatabase(): Promise<IDBDatabase> {
     request.onblocked = () => reportStorageProblem('blocked')
     request.onsuccess = () => {
       const db = request.result
+      if (database !== opened || areDeviceWritesStopped()) {
+        db.close()
+        reject(
+          areDeviceWritesStopped()
+            ? writesStoppedError()
+            : new Error('Offline storage was reset'),
+        )
+        return
+      }
       db.onversionchange = (event) => {
         db.close()
         if (database === opened) database = null
@@ -191,12 +197,23 @@ export function openDatabase(): Promise<IDBDatabase> {
       resolve(db)
     }
     request.onerror = () => {
+      if (database === opened) database = null
       if (request.error?.name === 'VersionError') markStorageStale()
       reject(request.error ?? new Error('Could not open offline storage'))
     }
   })
   database = opened
   return opened
+}
+
+export async function openDatabase(): Promise<IDBDatabase> {
+  if (areDeviceWritesStopped()) throw writesStoppedError()
+  if (storageStale) throw staleStorageError()
+  const opened = database ?? createDatabasePromise()
+  const db = await opened
+  if (areDeviceWritesStopped()) throw writesStoppedError()
+  if (database !== opened) throw new Error('Offline storage was reset')
+  return db
 }
 
 export function readRecord<T>(
@@ -262,13 +279,14 @@ export function deleteRecords(
 export function withLock<T>(id: string, action: () => Promise<T>): Promise<T> {
   const previous = locks.get(id) ?? Promise.resolve()
   const next = previous.catch(() => undefined).then(action)
-  locks.set(
-    id,
-    next.then(
-      () => undefined,
-      () => undefined,
-    ),
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
   )
+  locks.set(id, settled)
+  void settled.finally(() => {
+    if (locks.get(id) === settled) locks.delete(id)
+  })
   return next
 }
 
@@ -444,6 +462,13 @@ function isTransientHttpStatus(status: unknown): boolean {
 }
 
 export function isNetworkError(error: unknown): boolean {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    (error as { name?: unknown }).name === 'AbortError'
+  ) {
+    return false
+  }
   if (error instanceof TypeError) return true
   if (error instanceof NetworkError) return true
   if (error instanceof UnexpectedResponseError) return true
@@ -492,14 +517,36 @@ export function onOfflineDatabaseReset(listener: () => void): void {
   offlineDatabaseResetListeners.add(listener)
 }
 
+const workspaceCacheResetListeners = new Set<() => Promise<void> | void>()
+
+export function onWorkspaceCacheReset(
+  listener: () => Promise<void> | void,
+): () => void {
+  workspaceCacheResetListeners.add(listener)
+  return () => {
+    workspaceCacheResetListeners.delete(listener)
+  }
+}
+
+async function runWorkspaceCacheResetListeners(): Promise<void> {
+  await Promise.all(
+    [...workspaceCacheResetListeners].map((listener) =>
+      Promise.resolve()
+        .then(() => listener())
+        .catch(() => undefined),
+    ),
+  )
+}
+
 async function deleteOfflineDatabase(): Promise<void> {
   for (const listener of offlineDatabaseResetListeners) listener()
   if (typeof indexedDB === 'undefined') return
-  if (database) {
+  const closing = database
+  database = null
+  if (closing) {
     try {
-      ;(await database).close()
+      ;(await closing).close()
     } catch {}
-    database = null
   }
   await new Promise<void>((resolve) => {
     const request = indexedDB.deleteDatabase(DB_NAME)
@@ -540,9 +587,20 @@ const WORKSPACE_RESET_KEYS = [
   'userSummaries',
   'session',
   'localAuth',
+  'trashDocuments',
+  'folderPropertySchemas',
+  'documentMutations',
+  'trashMutations',
+  'workspaceMutations',
+  'sidebarFavoritesCollapsed',
+  'sidebarFavoritesExpandedKeys',
+  'favoritesExpanded',
+  'workspaceSort',
 ]
 
 export async function resetWorkspaceCaches(): Promise<void> {
+  lastKeyAt = null
+  persistedKeyAt = 0
   if (typeof localStorage !== 'undefined') {
     for (const key of WORKSPACE_RESET_KEYS) {
       localStorage.removeItem(`${JSON_PREFIX}${key}`)
@@ -550,21 +608,31 @@ export async function resetWorkspaceCaches(): Promise<void> {
     for (const prefix of [
       'profileActivity:',
       'profileDocuments:',
+      'profileDocument:',
+      'documentWriters:',
       'pluginCatalog:',
       'tableColumnWidths:',
       'tableSort:',
+      'shareRelations:',
+      'objectRelations:',
+      'inheritedRelations:',
+      'workspaceSidebarSort:',
     ]) {
       for (const key of listJsonKeys(prefix)) {
         localStorage.removeItem(`${JSON_PREFIX}${key}`)
       }
     }
+    localStorage.removeItem(LAST_UPDATE_KEY_AT)
     localStorage.removeItem('planrs:theme-boot')
     localStorage.removeItem('planrs:theme-catalog')
     localStorage.removeItem('planrs:theme-appearance')
     localStorage.removeItem('planrs:guestViewPreferences')
     localStorage.removeItem('planrs:route')
   }
-  await deleteOfflineDatabase()
+  await Promise.all([
+    deleteOfflineDatabase(),
+    runWorkspaceCacheResetListeners(),
+  ])
 }
 
 export const SIGNED_OUT_KEY = 'planrs:signedOut'
@@ -595,5 +663,8 @@ export async function clearDeviceData(): Promise<void> {
       for (const key of keys) localStorage.removeItem(key)
     } catch {}
   }
-  await deleteOfflineDatabase()
+  await Promise.all([
+    deleteOfflineDatabase(),
+    runWorkspaceCacheResetListeners(),
+  ])
 }
