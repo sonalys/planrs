@@ -255,7 +255,6 @@
                 class:breadcrumb-root={index === 0}
                 class:breadcrumb-leaf={segment.leaf}
                 aria-current={segment.leaf ? "page" : undefined}
-                title={segment.item.label}
                 aria-haspopup="menu"
                 aria-expanded={menu?.item.id === segment.item.id}
                 onclick={(event) => toggleMenu(event, segment.item, segment.leaf)}
@@ -270,7 +269,6 @@
               <span
                 class="breadcrumb-leaf"
                 aria-current="page"
-                title={segment.item.label}
               >
                 {@render crumbIcon(segment.item)}
                 <span class="breadcrumb-label">{segment.item.label}</span>
@@ -280,7 +278,6 @@
                 type="button"
                 class="breadcrumb-link"
                 class:breadcrumb-root={index === 0}
-                title={segment.item.label}
                 onclick={() => activateItem(segment.item)}
               >
                 {@render crumbIcon(segment.item)}
@@ -290,7 +287,6 @@
               <span
                 class="breadcrumb-folder"
                 class:breadcrumb-root={index === 0}
-                title={segment.item.label}
               >
                 {@render crumbIcon(segment.item)}
                 <span class="breadcrumb-label">{segment.item.label}</span>
@@ -413,7 +409,6 @@
               class="breadcrumb-menu-document breadcrumb-path-option"
               class:current={index === items.length - 1}
               aria-current={index === items.length - 1 ? "page" : undefined}
-              title={item.label}
               onclick={() => openPathItem(item)}
             >
               {@render crumbIcon(item)}
@@ -431,6 +426,8 @@
     position: relative;
     flex: 1 1 auto;
     min-width: 0;
+    padding: 4px 5px;
+    margin: -4px -5px;
     overflow: hidden;
     color: var(--text);
     font-size: 13px;
@@ -506,31 +503,26 @@
   }
 
   .breadcrumb-link:focus-visible {
-    color: var(--accent);
-    filter: none;
-  }
-
-  @media (hover: hover) {
-    .breadcrumb-link:hover {
-      color: var(--accent);
-      filter: none;
-
-    }
-  }
-
-  @media (hover: hover) {
-    .breadcrumb-link:hover .breadcrumb-label {
-      text-decoration: underline;
-
-    }
-  }
-
-  .breadcrumb-link:focus-visible {
     position: relative;
     z-index: 1;
     border-radius: 3px;
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+    color: var(--text);
+    filter: none;
+  }
+
+  @media (hover: hover) {
+    .breadcrumb-link:hover {
+      background: transparent;
+      color: var(--text);
+      filter: none;
+    }
+
+    .breadcrumb-link:hover .breadcrumb-label {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
   }
 
   .breadcrumb-folder {
@@ -570,15 +562,17 @@
   }
 
   .breadcrumb-ellipsis:focus-visible {
-    background: var(--hover);
     color: var(--text);
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   @media (hover: hover) {
     .breadcrumb-ellipsis:hover {
-      background: var(--hover);
+      background: transparent;
       color: var(--text);
-
+      text-decoration: underline;
+      text-underline-offset: 3px;
     }
   }
 
@@ -643,8 +637,13 @@
 
   .breadcrumb-trigger:focus-visible,
   .breadcrumb-trigger[aria-expanded="true"] {
-    background: var(--hover);
+    background: transparent;
     color: var(--text);
+  }
+
+  .breadcrumb-trigger[aria-expanded="true"] .breadcrumb-label {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .breadcrumb-trigger:focus-visible {
@@ -660,8 +659,13 @@
 
   @media (hover: hover) {
     .breadcrumb-trigger:hover {
-      background: var(--hover);
+      background: transparent;
       color: var(--text);
+    }
+
+    .breadcrumb-trigger:hover .breadcrumb-label {
+      text-decoration: underline;
+      text-underline-offset: 3px;
     }
 
     .breadcrumb-trigger:hover .breadcrumb-chevron {
