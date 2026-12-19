@@ -1020,7 +1020,7 @@ export function createChecklistDomPool(
     const row = target.closest('.check-row')
     if (!row) return
     if (
-      isAltIndent &&
+      (isAltIndent || isTab) &&
       row.querySelector('.mention-picker, .reference-picker') !== null
     ) {
       return

@@ -2299,4 +2299,152 @@ describe('first-focus heading caret placement', () => {
     expect(editorEl.editor.isActive('code')).toBe(false)
     expect(caretX()).toBeGreaterThan(midInsideRightX + 2)
   })
+
+  it('handles Tab, Shift+Tab, / search focus, focus-out to links, and global fuzzy search in the reference picker', async () => {
+    const textId = '0190a000-0000-7000-8000-000000000841'
+    const headingSectionId = '0190a000-0000-7000-8000-000000000842'
+    const targetDocId = '0190a000-0000-7000-8000-000000000843'
+    const checklistId = '0190a000-0000-7000-8000-000000000844'
+
+    const beforeBtn = document.createElement('button')
+    beforeBtn.type = 'button'
+    beforeBtn.textContent = 'Before editor'
+    document.body.prepend(beforeBtn)
+
+    try {
+      const { container } = render(RichTextEditor, {
+        value: '',
+        compact: true,
+        flowSections: [
+          { id: textId, type: 'text', value: '<p></p>' },
+          {
+            id: headingSectionId,
+            type: 'heading',
+            level: 2,
+            value: '<h2>Section heading</h2>',
+          },
+        ],
+        referenceOptions: [{ id: targetDocId, title: 'Grocery Tracker' }],
+        referenceSearchProvider: {
+          isOnline: () => true,
+          recentDocumentIds: () => [targetDocId],
+          folderNameByDocId: () => new Map(),
+          getCachedDetails: () =>
+            new Map([
+              [
+                targetDocId,
+                {
+                  properties: [
+                    {
+                      path: 'Owner',
+                      label: 'Owner',
+                      depth: 0,
+                      value: 'Ada',
+                      type: 'string',
+                    },
+                  ],
+                  sections: [
+                    {
+                      key: checklistId,
+                      label: 'Checklist',
+                      value: 'Buy oat milk',
+                    },
+                  ],
+                  tables: [],
+                },
+              ],
+            ]),
+          searchGlobalReferences: async () => ({
+            remoteHits: [],
+            detailsByDocId: new Map(),
+          }),
+        },
+        referenceValueResolver: async (_id, section) =>
+          section === checklistId ? 'Buy oat milk' : '',
+        onchange: () => {},
+      })
+
+      const para = await waitFor(() => {
+        const element = container.querySelector<HTMLElement>(
+          `[data-section-id="${textId}"] p`,
+        )
+        if (!element) throw new Error('paragraph missing')
+        return element
+      })
+      const headingButton = await waitFor(() => {
+        const button = container.querySelector<HTMLButtonElement>(
+          `[data-section-id="${headingSectionId}"] .heading-level-trigger`,
+        )
+        if (!button) throw new Error('heading trigger missing')
+        return button
+      })
+
+      await userEvent.click(para)
+      await userEvent.keyboard('$')
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).not.toBeNull()
+      })
+
+      await userEvent.keyboard('/')
+      const search = container.querySelector<HTMLInputElement>(
+        'input.reference-picker-search',
+      )
+      expect(search).not.toBeNull()
+      expect(document.activeElement).toBe(search)
+      expect(search?.value).toBe('')
+      expect(para.textContent).toBe('$')
+      expect(container.querySelector('.slash-picker')).toBeNull()
+
+      await userEvent.keyboard('oat mlk')
+      await waitFor(() => {
+        expect(
+          container.querySelector('.reference-picker-option.active')
+            ?.textContent,
+        ).toContain('Buy oat milk')
+      })
+
+      await userEvent.keyboard('{Tab}')
+      await waitFor(() => {
+        const chip = container.querySelector<HTMLElement>(
+          `span[data-doc-ref="${targetDocId}"][data-doc-section="${checklistId}"]`,
+        )
+        expect(chip?.textContent).toBe('Buy oat milk')
+        expect(container.querySelector('.reference-picker')).toBeNull()
+      })
+
+      await userEvent.keyboard('$100')
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).not.toBeNull()
+      })
+      await userEvent.keyboard('{Tab}')
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).toBeNull()
+      })
+      expect(document.activeElement).toBe(headingButton)
+
+      await userEvent.click(para)
+      await userEvent.keyboard('{End} $')
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).not.toBeNull()
+      })
+      headingButton.focus()
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).toBeNull()
+      })
+      expect(document.activeElement).toBe(headingButton)
+
+      await userEvent.click(para)
+      await userEvent.keyboard('{End} $')
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).not.toBeNull()
+      })
+      await userEvent.keyboard('{Shift>}{Tab}{/Shift}')
+      await waitFor(() => {
+        expect(container.querySelector('.reference-picker')).toBeNull()
+      })
+      expect(document.activeElement).toBe(beforeBtn)
+    } finally {
+      beforeBtn.remove()
+    }
+  })
 })

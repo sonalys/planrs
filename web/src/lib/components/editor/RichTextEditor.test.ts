@@ -736,11 +736,11 @@ describe('RichTextEditor', () => {
 
     await userEvent.keyboard('$')
     await userEvent.click(
-      await screen.findByRole('button', { name: /Target page/ }),
+      await screen.findByRole('option', { name: /Target page/ }),
     )
 
     expect(
-      await screen.findByRole('button', { name: /boolean Done false/ }),
+      await screen.findByRole('option', { name: /boolean Done false/ }),
     ).toBeInTheDocument()
   })
 
@@ -875,14 +875,14 @@ describe('RichTextEditor', () => {
       screen.getByRole('dialog', { name: 'Insert reference' }),
     ).toBeTruthy()
     expect(
-      screen.queryByRole('textbox', { name: 'Search documents' }),
+      screen.queryByRole('combobox', { name: 'Search documents' }),
     ).toBeNull()
 
     await userEvent.keyboard('{Escape}')
 
     await waitFor(() =>
       expect(
-        screen.getByRole('textbox', { name: 'Search documents' }),
+        screen.getByRole('combobox', { name: 'Search documents' }),
       ).toBeTruthy(),
     )
     expect(
@@ -1204,7 +1204,7 @@ describe('RichTextEditor', () => {
       loadReferenceTarget,
     })
     await userEvent.keyboard('($')
-    const search = await screen.findByRole('textbox', {
+    const search = await screen.findByRole('combobox', {
       name: 'Search documents',
     })
     const buttons = document.querySelectorAll('.reference-picker-list button')
@@ -1241,7 +1241,7 @@ describe('RichTextEditor', () => {
       sections: [],
     })
 
-    const titleRow = await screen.findByRole('button', {
+    const titleRow = await screen.findByRole('option', {
       name: /Shared resources/i,
     })
     await userEvent.click(titleRow)
@@ -1288,10 +1288,10 @@ describe('RichTextEditor', () => {
     const backBtn = await screen.findByRole('button', { name: 'Back' })
     await userEvent.click(backBtn)
 
-    const secondBtn = await screen.findByRole('button', { name: 'Second' })
+    const secondBtn = await screen.findByRole('option', { name: 'Second' })
     await userEvent.click(secondBtn)
 
-    const secondTitle = await screen.findByRole('button', { name: /Second/i })
+    const secondTitle = await screen.findByRole('option', { name: /Second/i })
     await userEvent.click(secondTitle)
 
     await waitFor(() => {
@@ -1346,7 +1346,7 @@ describe('RichTextEditor', () => {
     })
 
     await userEvent.keyboard('$')
-    const search = await screen.findByRole('textbox', {
+    const search = await screen.findByRole('combobox', {
       name: 'Search documents',
     })
     await userEvent.click(search)
@@ -1369,7 +1369,7 @@ describe('RichTextEditor', () => {
     search.dispatchEvent(safariImeEnter)
     expect(safariImeEnter.defaultPrevented).toBe(true)
     expect(document.querySelector('.reference-picker-search')).not.toBeNull()
-    const betaBtn = screen.getByRole('button', { name: 'Beta' })
+    const betaBtn = screen.getByRole('option', { name: 'Beta' })
     betaBtn.focus()
     const betaEnter = new KeyboardEvent('keydown', {
       key: 'Enter',
@@ -1530,5 +1530,158 @@ describe('RichTextEditor', () => {
       expect(document.querySelector('.reference-picker')).toBeNull(),
     )
     expect(onEnterAtEnd).toHaveBeenCalledOnce()
+  })
+
+  it('selects highlighted reference on Tab, closes on unmatched Tab or Shift+Tab, and focuses search on / without inserting slash', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000000222')
+    const { editor } = await setup({
+      value: '<p></p>',
+      referenceOptions: [
+        {
+          id: docId,
+          title: 'Grocery Tracker',
+          properties: [
+            {
+              path: 'Owner',
+              label: 'Owner',
+              depth: 0,
+              value: 'Ada',
+              type: 'string',
+            },
+          ],
+        },
+      ],
+      loadReferenceTarget: async () => ({
+        properties: [
+          {
+            path: 'title',
+            label: 'Title',
+            depth: 0,
+            value: 'Grocery Tracker',
+            type: 'string',
+          },
+          {
+            path: 'Owner',
+            label: 'Owner',
+            depth: 0,
+            value: 'Ada',
+            type: 'string',
+          },
+        ],
+        sections: [{ key: 'chk-1', label: 'Checklist', value: 'Buy oat milk' }],
+      }),
+    })
+
+    await userEvent.keyboard('$')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+
+    await userEvent.keyboard('/')
+    const search = screen.getByRole('combobox', { name: 'Search documents' })
+    expect(document.activeElement).toBe(search)
+    expect(editor.textContent).toBe('$')
+    expect(document.querySelector('.slash-picker')).toBeNull()
+
+    await userEvent.type(search, 'a/b')
+    expect(search).toHaveValue('a/b')
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(search).toHaveValue('')
+
+    await userEvent.keyboard('{Tab}')
+    await screen.findByRole('button', { name: 'Back' })
+    await userEvent.keyboard('{Tab}')
+    await waitFor(() => {
+      expect(editor.querySelector(`[data-doc-ref="${docId}"]`)).not.toBeNull()
+      expect(document.querySelector('.reference-picker')).toBeNull()
+    })
+
+    await userEvent.keyboard('$100')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+    const unmatchedTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    editor.dispatchEvent(unmatchedTab)
+    expect(unmatchedTab.defaultPrevented).toBe(false)
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).toBeNull(),
+    )
+
+    await userEvent.keyboard(' $')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+    const shiftTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    editor.dispatchEvent(shiftTab)
+    expect(shiftTab.defaultPrevented).toBe(false)
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).toBeNull(),
+    )
+  })
+
+  it('runs global fuzzy reference search across pages, properties, checklists, and tables and inserts directly', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000000223')
+    const searchGlobalReferences = vi.fn().mockResolvedValue({
+      remoteHits: [
+        {
+          doc: { id: docId, title: 'Grocery Tracker' },
+          snippet: 'Buy oat milk',
+          matchedInTitle: false,
+          matchedInContent: true,
+          score: 180,
+          highlightTerms: ['oat', 'milk'],
+        },
+      ],
+      detailsByDocId: new Map([
+        [
+          docId,
+          {
+            properties: [
+              {
+                path: 'Owner',
+                label: 'Owner',
+                depth: 0,
+                value: 'Ada',
+                type: 'string',
+              },
+            ],
+            sections: [
+              { key: 'chk-1', label: 'Checklist', value: 'Buy oat milk' },
+            ],
+            tables: [],
+          },
+        ],
+      ]),
+    })
+    const { editor } = await setup({
+      value: '<p></p>',
+      referenceOptions: [{ id: docId, title: 'Grocery Tracker' }],
+      referenceSearchProvider: {
+        isOnline: () => true,
+        recentDocumentIds: () => [docId],
+        folderNameByDocId: () => new Map(),
+        getCachedDetails: () => new Map(),
+        searchGlobalReferences,
+      },
+      referenceValueResolver: async () => 'Buy oat milk',
+    })
+
+    await userEvent.keyboard('$oat mlk')
+    const option = await screen.findByRole('option', {
+      name: /Buy oat milk checklist/i,
+    })
+    expect(option).toHaveAttribute('aria-selected', 'true')
+    await userEvent.keyboard('{Tab}')
+
+    await waitFor(() => {
+      const chip = editor.querySelector(
+        `[data-doc-ref="${docId}"][data-doc-section="chk-1"]`,
+      )
+      expect(chip).not.toBeNull()
+      expect(chip?.textContent).toBe('Buy oat milk')
+    })
   })
 })

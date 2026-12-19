@@ -385,4 +385,20 @@ describe('filterReferencePickerRows', () => {
       filterReferencePickerRows(rows, 'ship', [table], 'string'),
     ).toEqual([])
   })
+
+  it('supports fuzzy typo and subsequence queries in Stage 2 rows and Stage 3 tables', () => {
+    expect(
+      filterReferencePickerRows(rows, 'oat mlk', [table]).map(
+        (row) => row.section,
+      ),
+    ).toEqual(['chk-1'])
+    expect(
+      filterReferencePickerRows(rows, 'bdgt', [table]).map(
+        (row) => row.property ?? row.tableId,
+      ),
+    ).toEqual(['tbl-budget', 'Budget'])
+
+    const fuzzyTable = filterReferenceTable(table, 'launc')
+    expect(fuzzyTable.rows.map((row) => row.index)).toEqual([1])
+  })
 })
