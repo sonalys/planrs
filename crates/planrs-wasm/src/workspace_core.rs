@@ -404,6 +404,28 @@ impl WorkspaceCore {
         state: &[u8],
         offline_available: bool,
     ) -> Result<bool, String> {
+        self.index_document_state_inner(document_id, state, offline_available, false)
+    }
+
+    pub fn reset_document_state(
+        &mut self,
+        document_id: &str,
+        state: &[u8],
+        offline_available: bool,
+    ) -> Result<bool, String> {
+        self.index_document_state_inner(document_id, state, offline_available, true)
+    }
+
+    fn index_document_state_inner(
+        &mut self,
+        document_id: &str,
+        state: &[u8],
+        offline_available: bool,
+        replace_empty_properties: bool,
+    ) -> Result<bool, String> {
+        self.documents.remove(document_id);
+        self.document_lru.remove(document_id);
+        self.rows_replaced.remove(document_id);
         let existing = self.graphql.document(document_id)?;
         let row = row_properties(existing.as_ref());
         let document = if state.is_empty() {
@@ -418,19 +440,50 @@ impl WorkspaceCore {
             .map_err(|error| error.to_string())?;
             doc
         };
-        let title_text = row
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| {
-                document.get_properties().ok().and_then(|props| {
-                    props
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
+        let crdt_props = (!state.is_empty())
+            .then(|| document.get_properties().ok())
+            .flatten();
+        let title_text = if let Some(props) =
+            crdt_props.filter(|props| !props.is_empty() || replace_empty_properties)
+        {
+            let blob = row.get("content_type").and_then(Value::as_str) == Some("blob");
+            let mut merged: serde_json::Map<String, Value> = row
+                .iter()
+                .filter(|(key, _)| {
+                    STRUCTURAL_PROPERTY_KEYS.contains(&key.as_str())
+                        || (blob && BLOB_ROW_KEYS.contains(&key.as_str()))
                 })
-            })
-            .unwrap_or_default();
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            for (key, value) in props {
+                if !STRUCTURAL_PROPERTY_KEYS.contains(&key.as_str()) {
+                    merged.insert(key, value);
+                }
+            }
+            let title = merged
+                .get("title")
+                .and_then(Value::as_str)
+                .map_or_default(str::to_owned);
+            if let Some(existing_doc) = existing.as_ref()
+                && merged != row
+            {
+                let merged_json = Value::Object(merged).to_string();
+                self.graphql.upsert_document(DocumentInput {
+                    id: existing_doc.id.clone(),
+                    created_at: existing_doc.created_at.clone(),
+                    updated_at: chrono::Utc::now().to_rfc3339(),
+                    deleted_at: existing_doc.deleted_at.clone(),
+                    deleted_by: existing_doc.deleted_by.clone(),
+                    properties: merged_json,
+                })?;
+                self.sync_after_mutation();
+            }
+            title
+        } else {
+            row.get("title")
+                .and_then(Value::as_str)
+                .map_or_default(str::to_owned)
+        };
         let chunks = document.extract_search_chunks();
         self.graphql.replace_document_search_chunks(
             document_id,
@@ -993,6 +1046,18 @@ pub mod wasm {
         ) -> Result<bool, JsValue> {
             self.inner
                 .index_document_state(document_id, state, offline_available)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = resetDocumentState)]
+        pub fn reset_document_state(
+            &mut self,
+            document_id: &str,
+            state: &[u8],
+            offline_available: bool,
+        ) -> Result<bool, JsValue> {
+            self.inner
+                .reset_document_state(document_id, state, offline_available)
                 .map_err(js_error)
         }
 

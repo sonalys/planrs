@@ -6,6 +6,7 @@ import { declareFromRow, loadedCopy } from '@/lib/api/pageDeclaration'
 import {
   addsNothing,
   type DocumentEventMessage,
+  type DocumentResetMessage,
   DocumentSocket,
   type SocketStatus,
 } from '@/lib/api/socket'
@@ -323,7 +324,11 @@ let waitingForInitialToken = -1
 let installingToken = -1
 
 let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
-let pendingReset: { token: number; state: Uint8Array } | null = null
+let pendingReset: {
+  token: number
+  state: Uint8Array
+  event: DocumentResetMessage | null
+} | null = null
 const incomingUpdateQueues = new Map<number, Promise<void>>()
 
 function selectedPageFolderKey(id = routingState.selectedId): string | null {
@@ -423,6 +428,7 @@ function resetPage(
   state: Uint8Array,
   token: number,
   pageSocket: DocumentSocket,
+  event: DocumentResetMessage | null = null,
 ): void {
   if (token !== connectToken) return
   incomingUpdateQueues.delete(token)
@@ -437,6 +443,17 @@ function resetPage(
   sectionSaveTimers.clear()
   pageSectionsState.sectionDrafts.value = {}
   pageSectionsState.headingDrafts.value = {}
+  pagePropertiesState.propertyDrafts.value = {}
+  if (pagePropertiesState.propertyBlurTimer) {
+    clearTimeout(pagePropertiesState.propertyBlurTimer)
+    pagePropertiesState.propertyBlurTimer = null
+  }
+  pagePropertiesState.editingProperty = null
+  pagePropertiesState.propertyNameDraft = ''
+  pagePropertiesState.propertyRenamePending = null
+  pageDocumentState.newPropertyName = ''
+  pagePropertiesState.newPropertyValue = ''
+  checklistEntriesState.checklistDraft = null
   const focus = focusedBlock()
   let nextDocument: WasmCrdtDocument | null = null
   try {
@@ -473,6 +490,12 @@ function resetPage(
       takeAutomationTracesChanged(pageDocumentState.crdt)
     }
     pageDocumentState.tracesVersion += 1
+    if (event?.actor_id) {
+      applySubscriptionActivity(event)
+    } else {
+      schedulePageMetaRefresh()
+    }
+    touchSelectedDocument(event?.created_at ?? undefined)
   } catch (error) {
     disposeCrdt(nextDocument)
     noticesState.editorError = errorText(error)
@@ -615,15 +638,15 @@ function makeHandlers(id: DocumentId, token: number) {
         }
       })
     },
-    onReset(state: Uint8Array) {
+    onReset(state: Uint8Array, event?: DocumentResetMessage | null) {
       if (token !== connectToken) return
       const pageSocket = pageDocumentState.socket
       if (loadedToken !== token || !activePageCrdt() || !pageSocket) {
         earlyUpdates = earlyUpdates.filter((early) => early.token !== token)
-        pendingReset = { token, state }
+        pendingReset = { token, state, event: event ?? null }
         return
       }
-      resetPage(state, token, pageSocket)
+      resetPage(state, token, pageSocket, event ?? null)
     },
     onSubscribed() {
       republishCollaborationAwareness(token)
@@ -726,6 +749,11 @@ async function installLoadedDocument(
       takeAutomationTracesChanged(pageDocumentState.crdt)
     }
     pageDocumentState.tracesVersion += 1
+    if (reset) {
+      if (reset.event?.actor_id) applySubscriptionActivity(reset.event)
+      else schedulePageMetaRefresh()
+      touchSelectedDocument(reset.event?.created_at ?? undefined)
+    }
     recordOfflineAccess(id)
   } catch (error) {
     disposeCrdt(nextDocument)

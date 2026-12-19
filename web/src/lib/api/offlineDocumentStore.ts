@@ -17,6 +17,7 @@ import {
   removeJson,
 } from '@/lib/storage/jsonCache'
 import type { UpdateAppearancePayload } from './themes'
+import { declareFromRow } from './pageDeclaration'
 import {
   COMMENTERS,
   deleteRecords,
@@ -521,11 +522,19 @@ function extractSearchMeta(document: WasmCrdtDocument): {
   }
   let title = ''
   try {
-    const snap = JSON.parse(document.snapshot()) as {
-      properties?: Record<string, unknown>
-    }
-    if (typeof snap.properties?.title === 'string') {
-      title = snap.properties.title
+    if (document.readsPropertiesById()) {
+      const props = JSON.parse(document.projectPropertiesByName()) as Record<
+        string,
+        unknown
+      >
+      if (typeof props.title === 'string') title = props.title
+    } else {
+      const snap = JSON.parse(document.snapshot()) as {
+        properties?: Record<string, unknown>
+      }
+      if (typeof snap.properties?.title === 'string') {
+        title = snap.properties.title
+      }
     }
   } catch {}
   try {
@@ -545,7 +554,10 @@ function extractSearchMeta(document: WasmCrdtDocument): {
   }
 }
 
-function extractSearchMetaFromState(state: Uint8Array): {
+function extractSearchMetaFromState(
+  state: Uint8Array,
+  id?: string,
+): {
   title: string
   chunks: Record<string, string> | null
 } {
@@ -553,6 +565,7 @@ function extractSearchMetaFromState(state: Uint8Array): {
   const document = new WasmCrdtDocument()
   try {
     document.loadSnapshot(state)
+    if (id) declareFromRow(document, id)
     return extractSearchMeta(document)
   } catch {
     return { title: '', chunks: null }
@@ -594,6 +607,7 @@ async function applyToLiveCrdt(
       if (resolvedBase && resolvedBase.length > 0) {
         document.loadSnapshot(resolvedBase)
       }
+      declareFromRow(document, id)
       for (const update of updates) {
         if (update.length > 0) document.applyUpdate(update)
       }
@@ -605,6 +619,7 @@ async function applyToLiveCrdt(
     document.takeCommentersChanged()
     setLiveCrdt(id, document)
   } else {
+    declareFromRow(document, id)
     try {
       for (const update of updates) {
         if (update.length > 0) document.applyUpdate(update)
@@ -646,6 +661,7 @@ async function applyIncrementalUpdateToLiveCrdt(
         if (resolvedBase && resolvedBase.length > 0) {
           document.loadSnapshot(resolvedBase)
         }
+        declareFromRow(document, id)
         document.takeMentionsChanged()
         document.takeCommentersChanged()
         if (update.length > 0) document.applyUpdate(update)
@@ -993,7 +1009,7 @@ export function rollbackToConfirmed(
     dropStateMemory(id)
     setStateCacheEntry(id, result.state)
     if (searchIndexListeners.size > 0) {
-      const searchMeta = extractSearchMetaFromState(result.state)
+      const searchMeta = extractSearchMetaFromState(result.state, id)
       notifySearchChunks(id, searchMeta.title, searchMeta.chunks)
     }
     if (result.removed.length > 0) notifyUnsentChange()

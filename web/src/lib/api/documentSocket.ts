@@ -28,6 +28,7 @@ import {
 import { hub, setInternalSocketFactory } from './socketTransport'
 import type {
   DocumentEventMessage,
+  DocumentResetMessage,
   SectionEventMessage,
   SectionMessage,
   SubscribedMessage,
@@ -339,7 +340,7 @@ export class DocumentSocket implements HubSocket {
     this.handlers.onUpdate?.(update, null)
   }
 
-  hubReset(state: Uint8Array): void {
+  hubReset(state: Uint8Array, event: DocumentResetMessage | null = null): void {
     if (this.closedByUser) return
     this.resetGeneration += 1
     this.framesDuringInitial = []
@@ -353,7 +354,7 @@ export class DocumentSocket implements HubSocket {
       return
     }
     if (first) this.handlers.onInitial?.(state)
-    else if (this.handlers.onReset) this.handlers.onReset(state)
+    else if (this.handlers.onReset) this.handlers.onReset(state, event)
     else this.handlers.onUpdate?.(state, null)
     for (const waiter of this.initialWaiters.splice(0)) {
       clearTimeout(waiter.timer)
@@ -495,7 +496,7 @@ export class DocumentSocket implements HubSocket {
     }
     if (resync && reset && this.handlers.onReset) {
       this.pendingEvents = []
-      this.handlers.onReset(state)
+      this.handlers.onReset(state, null)
     } else if (resync) {
       this.handlers.onUpdate?.(state, null)
     } else {

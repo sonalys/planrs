@@ -1565,3 +1565,238 @@ async fn snapshot_restore_broadcasts_reset_and_rejects_stale_epoch_updates() {
     let acked = receive_json(&mut bob).await;
     assert_eq!(acked["type"], json!("update_ack"));
 }
+
+#[tokio::test]
+async fn graphql_restore_document_snapshot_fires_stream_document_and_section_subscriptions() {
+    async fn receive_json(socket: &mut ClientSocket) -> Value {
+        loop {
+            match next_message(socket).await {
+                ClientMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
+                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                other => panic!("expected JSON text frame, got {other:?}"),
+            }
+        }
+    }
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("ws_restore_all_alice", "member").await;
+    let (bob_id, bob_token) = server.session("ws_restore_all_bob", "member").await;
+    let (carol_id, carol_token) = server.session("ws_restore_all_carol", "member").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Seed",
+        }))
+        .await;
+    for user_id in [alice_id, bob_id, carol_id] {
+        server
+            .grant(
+                &SubjectId::user(user_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let loaded0 = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut crdt = CrdtDocument::rebuild(loaded0.state());
+    crdt.declare_page(&page.id.to_string()).unwrap();
+    let sv0 = crdt.state_vector();
+    crdt.define_shape(
+        "note".to_string(),
+        BTreeMap::from([
+            ("summary".to_string(), SectionType::String),
+            ("extra".to_string(), SectionType::String),
+        ]),
+    )
+    .unwrap();
+    crdt.set_property("title", &json!("Snapshot Title"))
+        .unwrap();
+    crdt.set_section(&SetSection {
+        section: "summary".to_string(),
+        value: json!("Snapshot Summary"),
+    })
+    .unwrap();
+    let u1 = crdt.encode_state_since(&sv0);
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update_fenced(page.id, alice_id, &u1, None, Some(0))
+        .await
+        .unwrap();
+    let snap1 = server
+        .state
+        .dependencies
+        .document_repository
+        .create_document_snapshot(page.id, alice_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let sv1 = crdt.state_vector();
+    crdt.set_property("title", &json!("Live Title")).unwrap();
+    crdt.set_section(&SetSection {
+        section: "summary".to_string(),
+        value: json!("Live Summary"),
+    })
+    .unwrap();
+    crdt.set_section(&SetSection {
+        section: "extra".to_string(),
+        value: json!("Only Live"),
+    })
+    .unwrap();
+    let u2 = crdt.encode_state_since(&sv1);
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update_fenced(page.id, alice_id, &u2, None, Some(0))
+        .await
+        .unwrap();
+
+    let mut doc_sub = server.connect(&alice_token).await;
+    consume_initial_access(&mut doc_sub).await;
+    send_json(
+        &mut doc_sub,
+        json!({
+            "type": "subscribe",
+            "document_id": page.id,
+            "mode": { "kind": "document" },
+            "epoch": 0,
+        }),
+    )
+    .await;
+    assert_eq!(
+        receive_json(&mut doc_sub).await["type"],
+        json!("subscribed")
+    );
+    let _ = receive_binary(&mut doc_sub).await;
+
+    let mut stream_sub = server.connect(&bob_token).await;
+    consume_initial_access(&mut stream_sub).await;
+    send_json(
+        &mut stream_sub,
+        json!({
+            "type": "subscribe",
+            "document_id": page.id,
+            "mode": { "kind": "stream" },
+            "epoch": 0,
+        }),
+    )
+    .await;
+    assert_eq!(
+        receive_json(&mut stream_sub).await["type"],
+        json!("subscribed")
+    );
+    let _ = receive_binary(&mut stream_sub).await;
+
+    let mut sections_sub = server.connect(&carol_token).await;
+    consume_initial_access(&mut sections_sub).await;
+    send_json(
+        &mut sections_sub,
+        json!({
+            "type": "subscribe",
+            "document_id": page.id,
+            "mode": {
+                "kind": "sections",
+                "sections": ["properties", "summary", "extra"],
+            },
+            "epoch": 0,
+        }),
+    )
+    .await;
+    assert_eq!(
+        receive_json(&mut sections_sub).await["type"],
+        json!("subscribed")
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            receive_json(&mut sections_sub).await["type"],
+            json!("section_event")
+        );
+    }
+
+    let bob_ext = Some(Extension(AuthenticatedUser {
+        user_id: bob_id,
+        username: "ws_restore_all_bob".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let response = crate::controller::graphql::execute_graphql(
+        axum::extract::State(server.state.clone()),
+        bob_ext,
+        axum::Json(crate::controller::graphql::GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshot(id: \"{}\", snapshotId: \"{}\") {{ id counter }} }}",
+                page.id, snap1.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["data"]["restoreDocumentSnapshot"]["counter"], json!(1));
+
+    let doc_reset = receive_json(&mut doc_sub).await;
+    assert_eq!(doc_reset["type"], json!("document_reset"));
+    assert_eq!(doc_reset["epoch"], json!(1));
+    assert_eq!(doc_reset["actor_id"], json!(bob_id.to_string()));
+    assert!(doc_reset["created_at"].is_string());
+    let doc_state = receive_binary(&mut doc_sub).await;
+    let mut restored_doc = CrdtDocument::rebuild(&doc_state[DOCUMENT_ID_BYTES..]);
+    restored_doc.declare_page(&page.id.to_string()).unwrap();
+    assert_eq!(
+        restored_doc.get_properties().unwrap().get("title"),
+        Some(&json!("Snapshot Title"))
+    );
+
+    let stream_reset = receive_json(&mut stream_sub).await;
+    assert_eq!(stream_reset["type"], json!("document_reset"));
+    assert_eq!(stream_reset["epoch"], json!(1));
+    assert_eq!(stream_reset["actor_id"], json!(bob_id.to_string()));
+    let stream_state = receive_binary(&mut stream_sub).await;
+    let mut stream_doc = CrdtDocument::rebuild(&stream_state[DOCUMENT_ID_BYTES..]);
+    stream_doc.declare_page(&page.id.to_string()).unwrap();
+    assert_eq!(
+        stream_doc.get_properties().unwrap().get("title"),
+        Some(&json!("Snapshot Title"))
+    );
+
+    let mut received_sections: BTreeMap<String, (bool, Option<Value>)> = BTreeMap::new();
+    for _ in 0..3 {
+        let msg = receive_json(&mut sections_sub).await;
+        assert_eq!(msg["type"], json!("section_event"));
+        let name = msg["section"].as_str().unwrap().to_string();
+        let present = msg["present"].as_bool().unwrap();
+        let value = msg.get("value").cloned().filter(|value| !value.is_null());
+        received_sections.insert(name, (present, value));
+    }
+    assert_eq!(
+        received_sections["summary"],
+        (true, Some(json!("Snapshot Summary")))
+    );
+    assert_eq!(received_sections["extra"], (false, None));
+    assert!(received_sections["properties"].0);
+    assert_eq!(
+        received_sections["properties"]
+            .1
+            .as_ref()
+            .and_then(|value| value.get("title")),
+        Some(&json!("Snapshot Title"))
+    );
+}

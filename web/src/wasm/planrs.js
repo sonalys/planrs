@@ -3434,6 +3434,31 @@ export class WorkspaceCore {
         }
     }
     /**
+     * @param {string} document_id
+     * @param {Uint8Array | number[]} state
+     * @param {boolean} offline_available
+     * @returns {boolean}
+     */
+    resetDocumentState(document_id, state, offline_available) {
+        const val3 = +offline_available;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(state, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.workspacecore_resetDocumentState(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
      * @param {string} doc_id
      * @param {Uint8Array | number[]} bytes
      * @returns {boolean}

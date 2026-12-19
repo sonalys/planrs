@@ -1313,3 +1313,154 @@ fn workspace_core_split_snapshot_core_lazy_relations_and_fast_methods() {
     assert!(after_del_upserts.is_empty());
     assert_eq!(after_del_deletes, vec![doc_b.to_string()]);
 }
+
+#[test]
+fn reset_document_state_reprojects_properties_filters_title_and_search_chunks() {
+    let mut core = WorkspaceCore::new();
+    let doc_id = DocumentId::new();
+    let doc_id_str = doc_id.to_string();
+    let documents = vec![ApiDocumentSummary {
+        id: doc_id,
+        created_at: "2026-04-01T00:00:00Z".to_string(),
+        updated_at: "2026-04-01T00:00:00Z".to_string(),
+        deleted_at: None,
+        deleted_by: None,
+        properties: json!({
+            "content_type": "page",
+            "folder": ROOT_FOLDER,
+            "title": "Beta Live",
+            "status": { "type": "string", "value": "closed" },
+            "extra": { "type": "string", "value": "live-only" },
+        }),
+    }];
+    let relations = vec![ApiAccessRelation {
+        subject_id: SubjectId::group("member"),
+        object_type: "folder".to_string(),
+        object_id: ROOT_FOLDER.into(),
+        relation: "editor".to_string(),
+    }];
+    core.import_workspace(
+        &serde_json::to_string(&documents).unwrap(),
+        &serde_json::to_string(&relations).unwrap(),
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+    core.replace_document_search_chunks_fast(
+        &doc_id_str,
+        "Beta Live",
+        &json!({ "b1": "zephyr lighthouse override" }).to_string(),
+        true,
+    )
+    .unwrap();
+
+    let mut snap = CrdtDocument::new();
+    snap.declare_page(&doc_id_str).unwrap();
+    snap.set_property("title", &json!("Alpha Snapshot"))
+        .unwrap();
+    snap.create_property(
+        &doc_id_str,
+        "status",
+        &json!({ "type": "string", "value": "open" }),
+        1,
+    )
+    .unwrap();
+    snap.add_block(
+        &json!({
+            "id": "blk-1",
+            "type": "text",
+            "value": "<p>aurora lantern checkpoint</p>",
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    let snap_bytes = snap.encode_state();
+
+    core.reset_document_state(&doc_id_str, &snap_bytes, true)
+        .unwrap();
+
+    let doc_json: Value =
+        serde_json::from_str(&core.document_fast(&doc_id_str).unwrap().unwrap()).unwrap();
+    assert_eq!(doc_json["properties"]["content_type"], "page");
+    assert_eq!(doc_json["properties"]["folder"], ROOT_FOLDER);
+    assert_eq!(doc_json["properties"]["title"], "Alpha Snapshot");
+    assert_eq!(
+        doc_json["properties"]["status"],
+        json!({ "type": "string", "value": "open" })
+    );
+    assert!(doc_json["properties"].get("extra").is_none());
+
+    let query_status = |core: &mut WorkspaceCore, value: &str| -> Vec<String> {
+        let filter = json!({
+            "match_mode": "all",
+            "rules": [{
+                "id": "r-status",
+                "property": "status",
+                "property_type": "string",
+                "operator": "equals",
+                "value": value,
+            }]
+        })
+        .to_string();
+        let out: Value = serde_json::from_str(
+            &core
+                .query_documents_fast(
+                    Some(ROOT_FOLDER),
+                    Some(&filter),
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(20),
+                    false,
+                    false,
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        out["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(query_status(&mut core, "open"), vec![doc_id_str.clone()]);
+    assert!(query_status(&mut core, "closed").is_empty());
+
+    let search = |core: &mut WorkspaceCore, query: &str| -> Vec<String> {
+        let hits: Value = serde_json::from_str(
+            &core
+                .search_documents_fast(query, Some(ROOT_FOLDER), true, true, Some(20))
+                .unwrap(),
+        )
+        .unwrap();
+        hits.as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["document"]["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(search(&mut core, "aurora"), vec![doc_id_str.clone()]);
+    assert_eq!(
+        search(&mut core, "Alpha Snapshot"),
+        vec![doc_id_str.clone()]
+    );
+    assert!(search(&mut core, "zephyr").is_empty());
+    assert!(search(&mut core, "Beta Live").is_empty());
+
+    let empty_snap = CrdtDocument::new().encode_state();
+    core.reset_document_state(&doc_id_str, &empty_snap, true)
+        .unwrap();
+    let cleared: Value =
+        serde_json::from_str(&core.document_fast(&doc_id_str).unwrap().unwrap()).unwrap();
+    assert_eq!(cleared["properties"]["content_type"], "page");
+    assert_eq!(cleared["properties"]["folder"], ROOT_FOLDER);
+    assert!(cleared["properties"].get("title").is_none());
+    assert!(cleared["properties"].get("status").is_none());
+    assert!(search(&mut core, "aurora").is_empty());
+}

@@ -592,6 +592,119 @@ describe('SharedWsMultiplexer', () => {
       )
     }
   })
+
+  it('routes document_reset and chunked state only to binary-subscribed tabs while sections-only tabs receive section_event', () => {
+    const sockets: MockSocket[] = []
+    const mux = new SharedWsMultiplexer((url) => {
+      const socket = new MockSocket(url)
+      sockets.push(socket)
+      return socket
+    })
+    const docId = newDocumentId()
+    const binaryTab = new MockPort()
+    const sectionsTab = new MockPort()
+    const binaryId = mux.attach(binaryTab)
+    const sectionsId = mux.attach(sectionsTab)
+
+    mux.handleMessage(binaryId, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=12',
+    })
+    sockets[0].open()
+    mux.handleMessage(sectionsId, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=12',
+    })
+
+    mux.handleMessage(binaryId, {
+      type: 'frame',
+      data: clientFrame({
+        type: 'subscribe',
+        document_id: docId,
+        mode: { kind: 'document' },
+        state_vector: new Uint8Array(),
+        epoch: 0,
+      }),
+    })
+    sockets[0].deliver(
+      {
+        type: 'subscribed',
+        document_id: docId,
+        scope: 'document',
+        last_event_id: 1,
+        since: false,
+        epoch: 0,
+      },
+      {
+        type: 'update',
+        document_id: docId,
+        payload: new Uint8Array([1, 2]),
+      },
+    )
+
+    mux.handleMessage(sectionsId, {
+      type: 'frame',
+      data: clientFrame({
+        type: 'subscribe',
+        document_id: docId,
+        mode: { kind: 'sections', sections: ['properties'] },
+        state_vector: new Uint8Array(),
+        epoch: 0,
+      }),
+    })
+    sockets[0].deliver({
+      type: 'subscribed',
+      document_id: docId,
+      scope: 'sections',
+      last_event_id: 1,
+      sections: ['properties'],
+      since: false,
+      epoch: 0,
+    })
+
+    binaryTab.clear()
+    sectionsTab.clear()
+
+    const resetState = new Uint8Array(CHUNK_SIZE + 16).fill(7)
+    const chunks = chunkFrames(resetState)
+    sockets[0].deliver({
+      type: 'document_reset',
+      document_id: docId,
+      id: 6,
+      epoch: 1,
+    })
+    for (const chunk of chunks) {
+      sockets[0].deliver({
+        type: 'update',
+        document_id: docId,
+        payload: chunk,
+      })
+    }
+    sockets[0].deliver({
+      type: 'section_event',
+      document_id: docId,
+      id: 6,
+      section: 'properties',
+      present: true,
+      value: { title: 'Snapshot Title' },
+    })
+
+    expect(binaryTab.serverMessages().map((m) => m.type)).toEqual([
+      'document_reset',
+      ...chunks.map(() => 'update'),
+      'section_event',
+    ])
+    expect(sectionsTab.serverMessages()).toEqual([
+      {
+        type: 'section_event',
+        document_id: docId,
+        id: 6,
+        section: 'properties',
+        present: true,
+        value: { title: 'Snapshot Title' },
+      },
+    ])
+  })
 })
 
 describe('openHubWebSocket fallback', () => {
