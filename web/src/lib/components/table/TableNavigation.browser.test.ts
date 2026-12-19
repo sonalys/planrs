@@ -14,6 +14,7 @@ import { tableCellsState } from '@/lib/app/page/tableCells.svelte'
 import { tableColumnsState } from '@/lib/app/page/tableColumns.svelte'
 import { tableDataState } from '@/lib/app/page/tableData.svelte'
 import { tableRowsState } from '@/lib/app/page/tableRows.svelte'
+import { clearTableSortRegistry } from '@/lib/table/tableSort.svelte'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   type ColumnId,
@@ -84,6 +85,8 @@ describe('table arrow navigation scrolling', () => {
   beforeAll(() => initWasm())
 
   beforeEach(() => {
+    localStorage.clear()
+    clearTableSortRegistry()
     accessState.pageCanWrite = true
     tableCellsState.tableCellEdit = null
     tableColumnsState.tableColumnEditor = null
@@ -938,5 +941,167 @@ describe('table arrow navigation scrolling', () => {
       cardRects[0].top + cardRects[0].height / 2,
     )
     expect(cardGapHit?.closest('a')).toBeNull()
+  })
+
+  it('sorts columns via header icon, follows sorted order on keyboard navigation, and disables manual row reordering while sorted', async () => {
+    crdt?.free()
+    crdt = new WasmCrdtDocument()
+    crdt.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    crdt.insertPageBlock(0, JSON.stringify({ id: SECTION, type: 'table' }))
+    const nameCol = newColumnId()
+    const amountCol = newColumnId()
+    const rCharlie = newRowId()
+    const rAlpha = newRowId()
+    const rBravo = newRowId()
+    crdt.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: nameCol, type: 'column', name: 'Name', columnType: 'string' },
+          parent: SECTION,
+        },
+        {
+          block: {
+            id: amountCol,
+            type: 'column',
+            name: 'Amount',
+            columnType: 'integer',
+          },
+          parent: SECTION,
+        },
+        {
+          block: {
+            id: rCharlie,
+            type: 'row',
+            [nameCol]: { type: 'string', value: 'Charlie' },
+            [amountCol]: { type: 'integer', value: 20 },
+          },
+          parent: SECTION,
+        },
+        {
+          block: {
+            id: rAlpha,
+            type: 'row',
+            [nameCol]: { type: 'string', value: 'Alpha' },
+            [amountCol]: { type: 'integer', value: 100 },
+          },
+          parent: SECTION,
+        },
+        {
+          block: {
+            id: rBravo,
+            type: 'row',
+            [nameCol]: { type: 'string', value: 'Bravo' },
+            [amountCol]: { type: 'integer', value: 5 },
+          },
+          parent: SECTION,
+        },
+      ]),
+    )
+    routingState.selectedId = PAGE_ID
+    pageDocumentState.crdt = crdt
+    pageDocumentState.socket = {
+      sendUpdate: () => {},
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+    pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+    tableDataState.activeTableSectionId = SECTION
+
+    const { container } = render(TableNavigationHarness, {
+      sectionId: SECTION,
+      pageWidth: 520,
+    })
+
+    const displayedRowIds = () =>
+      [...container.querySelectorAll<HTMLElement>('tbody tr[data-table-row-ref]')].map(
+        (tr) => tr.dataset.tableRowRef,
+      )
+    await waitFor(() =>
+      expect(displayedRowIds()).toEqual([rCharlie, rAlpha, rBravo]),
+    )
+
+    const amountSortBtn = container.querySelector<HTMLButtonElement>(
+      `button[data-column-sort="${amountCol}"]`,
+    )
+    if (!amountSortBtn) throw new Error('amount sort button missing')
+    const amountTh = amountSortBtn.closest('th')
+    expect(amountTh?.getAttribute('aria-sort')).toBeNull()
+
+    await userEvent.click(amountSortBtn)
+    await waitFor(() => {
+      expect(amountTh?.getAttribute('aria-sort')).toBe('ascending')
+      expect(displayedRowIds()).toEqual([rBravo, rCharlie, rAlpha])
+    })
+    expect(document.activeElement).toBe(amountSortBtn)
+    expect(
+      container.querySelector('.table-sort-status')?.textContent,
+    ).toBe('Sorted by Amount, ascending, 3 rows')
+
+    const headerBtn = container.querySelector<HTMLButtonElement>(
+      `button[data-table-column="${amountCol}"]`,
+    )
+    if (!headerBtn) throw new Error('column header button missing')
+    headerBtn.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null
+      expect(active?.dataset.tableRowRef).toBe(rBravo)
+      expect(active?.dataset.tableColumnId).toBe(amountCol)
+    })
+
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null
+      expect(active?.dataset.tableRowRef).toBe(rCharlie)
+    })
+
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    expect(displayedRowIds()).toEqual([rBravo, rCharlie, rAlpha])
+
+    const rowGrip = container.querySelector<HTMLButtonElement>(
+      `button[data-table-row-drag="${rCharlie}"]`,
+    )
+    expect(rowGrip?.getAttribute('draggable')).toBe('false')
+    const charlieCell = container.querySelector<HTMLElement>(
+      `tr[data-table-row-ref="${rCharlie}"] .table-cell`,
+    )
+    if (!charlieCell) throw new Error('Charlie cell missing')
+    charlieCell.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 120,
+        clientY: 120,
+      }),
+    )
+    const moveUpItem = await waitFor(() => {
+      const btn = [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '#table-row-menu button[role="menuitem"]',
+        ),
+      ].find((el) => el.textContent?.includes('Move up'))
+      if (!btn) throw new Error('Move up item missing')
+      return btn
+    })
+    const moveDownItem = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '#table-row-menu button[role="menuitem"]',
+      ),
+    ].find((el) => el.textContent?.includes('Move down'))
+    expect(moveUpItem.disabled).toBe(true)
+    expect(moveDownItem?.disabled).toBe(true)
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(amountSortBtn)
+    await waitFor(() => {
+      expect(amountTh?.getAttribute('aria-sort')).toBe('descending')
+      expect(displayedRowIds()).toEqual([rAlpha, rCharlie, rBravo])
+    })
+
+    await userEvent.click(amountSortBtn)
+    await waitFor(() => {
+      expect(amountTh?.getAttribute('aria-sort')).toBeNull()
+      expect(displayedRowIds()).toEqual([rCharlie, rAlpha, rBravo])
+    })
+    expect(rowGrip?.getAttribute('draggable')).toBe('true')
   })
 })

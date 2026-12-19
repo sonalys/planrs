@@ -670,7 +670,7 @@ fn env() -> dsl::Env {
     let mut env = dsl::Env::new();
     env.insert("status".into(), dsl::Type::String);
     env.insert("count".into(), dsl::Type::Integer);
-    env.insert("tags".into(), dsl::Type::List { item: None });
+    env.insert("tags".into(), dsl::Type::list(None));
     env.insert("meta".into(), dsl::Type::Dict);
     let entry = dsl::Type::Record {
         fields: [
@@ -680,12 +680,7 @@ fn env() -> dsl::Env {
         .into(),
     };
     env.insert("task".into(), entry.clone());
-    env.insert(
-        "tasks".into(),
-        dsl::Type::List {
-            item: Some(Box::new(entry)),
-        },
-    );
+    env.insert("tasks".into(), dsl::Type::list(Some(entry)));
     env
 }
 fn members(rng: &mut Rng) -> Members {
@@ -1610,7 +1605,7 @@ fn headers_and_rules_never_stop_the_checker() {
         dsl::Type::Boolean,
     );
     values.insert(PASTE[0].to_owned(), dsl::Type::Dict);
-    values.insert(PASTE[1].to_owned(), dsl::Type::List { item: None });
+    values.insert(PASTE[1].to_owned(), dsl::Type::list(None));
     let catalog = PluginCatalog::default();
     quiet_findings();
     let mut rng = Rng(0x5eed_1234_abcd_0071);

@@ -331,9 +331,7 @@ pub(crate) fn cell_appended_value(
     {
         let item_ty = serde_json::from_value::<crate::ValueType>(Value::String(kind.into()))
             .map_or(Type::Any, |kind| Type::of(kind, None));
-        let list = Type::List {
-            item: Some(Box::new(item_ty.clone())),
-        };
+        let list = Type::list(Some(item_ty.clone()));
         return Err(format!(
             "holds {}, and {item} is not {}",
             list.name(),
@@ -393,9 +391,7 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
     {
         let item_type = serde_json::from_value::<crate::ValueType>(Value::String(kind.into()))
             .map_or(Type::Any, |kind| Type::of(kind, None));
-        let list = Type::List {
-            item: Some(Box::new(item_type.clone())),
-        };
+        let list = Type::list(Some(item_type.clone()));
         return Err(format!(
             "holds {}, and {item} is not {}",
             list.name(),

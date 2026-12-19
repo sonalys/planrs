@@ -844,11 +844,13 @@ describe('resetWorkspaceCaches', () => {
     cacheJson('localAuth', { username: 'stale' })
     cacheJson('sidebarWidth', 320)
     cacheJson('tableColumnWidths:stale-table', { column: 200 })
+    cacheJson('tableSort:stale-table', { columnId: 'col', direction: 'asc' })
     localStorage.setItem('planrs:route', '#/p/stale')
 
     await resetWorkspaceCaches()
 
     expect(readJson('tableColumnWidths:stale-table', null)).toBeNull()
+    expect(readJson('tableSort:stale-table', null)).toBeNull()
 
     expect(readJson('documents', null)).toBeNull()
     expect(readJson('session', null)).toBeNull()

@@ -3,6 +3,7 @@ export {
   aggregateOpsForType,
   dateOpSpec,
   dateOpsForType,
+  isPositionalAggregateOp,
   mathOpSpec,
   mathOpsForType,
   operatorSpec,

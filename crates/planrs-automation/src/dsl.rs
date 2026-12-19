@@ -20,6 +20,8 @@ pub enum Type {
     List {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<Box<Self>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unordered: bool,
     },
     Dict,
     Coordinates,
@@ -43,11 +45,36 @@ impl Type {
             ValueType::Date => Self::Time,
             ValueType::List => Self::List {
                 item: item.map(|item| Box::new(Self::of(item, None))),
+                unordered: false,
             },
             ValueType::Dict => Self::Dict,
             ValueType::Coordinates => Self::Coordinates,
             ValueType::Color => Self::Color,
         }
+    }
+    #[must_use]
+    pub fn list(item: Option<Self>) -> Self {
+        Self::List {
+            item: item.map(Box::new),
+            unordered: false,
+        }
+    }
+    #[must_use]
+    pub fn unordered_list(item: Option<Self>) -> Self {
+        Self::List {
+            item: item.map(Box::new),
+            unordered: true,
+        }
+    }
+    #[must_use]
+    pub const fn is_unordered_list(&self) -> bool {
+        matches!(
+            self,
+            Self::List {
+                unordered: true,
+                ..
+            }
+        )
     }
     #[must_use]
     pub fn plural(&self) -> String {
@@ -82,8 +109,10 @@ impl Type {
             Self::Boolean => "boolean".into(),
             Self::Time => "time".into(),
             Self::Duration => "duration".into(),
-            Self::List { item: Some(item) } => format!("[]{}", item.label()),
-            Self::List { item: None } => "[]anything".into(),
+            Self::List {
+                item: Some(item), ..
+            } => format!("[]{}", item.label()),
+            Self::List { item: None, .. } => "[]anything".into(),
             Self::Dict => "dictionary".into(),
             Self::Coordinates => "place".into(),
             Self::Color => "colour".into(),

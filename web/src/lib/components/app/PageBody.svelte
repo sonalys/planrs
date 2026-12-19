@@ -190,6 +190,7 @@
     openTableRowMenu,
     tableRowsState,
   } from '@/lib/app/page/tableRows.svelte'
+  import { pageTableSortLookups } from '@/lib/app/page/tableSort.svelte'
   import {
     discardViewDraft,
     openViewSourceEditor,
@@ -216,11 +217,13 @@
   sectionId: string
   row: TableRowConfig
   firstColumnId: ColumnId | null
+  sorted: boolean
 })}
   <PageTableRowActions
     sectionId={args.sectionId}
     row={args.row}
     firstColumnId={args.firstColumnId}
+    sorted={args.sorted}
   />
 {/snippet}
 
@@ -380,6 +383,7 @@
   {tableCellSnippet}
   {tableRowHandleSnippet}
   {tableAddColumnSnippet}
+  tableSortLookups={pageTableSortLookups()}
   {activateTableSection}
   {addTableRow}
   openTableRowMenu={(sectionId, rowRef, point) =>

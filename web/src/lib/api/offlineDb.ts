@@ -552,6 +552,7 @@ export async function resetWorkspaceCaches(): Promise<void> {
       'profileDocuments:',
       'pluginCatalog:',
       'tableColumnWidths:',
+      'tableSort:',
     ]) {
       for (const key of listJsonKeys(prefix)) {
         localStorage.removeItem(`${JSON_PREFIX}${key}`)

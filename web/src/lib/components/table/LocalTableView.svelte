@@ -16,6 +16,12 @@
     TableSectionConfig,
   } from "@/lib/models/types";
   import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
+  import {
+    applyTableSort,
+    resolveTableSort,
+    type TableSortLookups,
+  } from "@/lib/table/tableSort";
+  import { TableSort } from "@/lib/table/tableSort.svelte";
   import TableBlock from "./TableBlock.svelte";
 
   const features = tableFeatures({});
@@ -71,10 +77,12 @@
           sectionId: string;
           row: TableRowConfig;
           firstColumnId: ColumnId | null;
+          sorted: boolean;
         },
       ]
     >;
     addColumnSnippet?: Snippet<[{ sectionId: string }]>;
+    sortLookups?: TableSortLookups;
   }
 
   let {
@@ -100,12 +108,22 @@
     cellSnippet,
     rowHandleSnippet,
     addColumnSnippet,
+    sortLookups,
   }: Props = $props();
 
-  const model = new ReactiveTableModel(untrack(() => config), true);
+  const sort = new TableSort(untrack(() => sectionId));
+  const activeSort = $derived(resolveTableSort(sort.current, config.columns));
+  const displayedConfig = $derived(
+    activeSort ? applyTableSort(config, activeSort, sortLookups) : config,
+  );
+  const model = new ReactiveTableModel(
+    untrack(() => applyTableSort(config, sort.current, sortLookups)),
+    true,
+  );
 
   $effect.pre(() => {
-    model.sync(config);
+    sort.syncTableId(sectionId);
+    model.sync(displayedConfig);
   });
 
   const columnKey = $derived(
@@ -184,6 +202,7 @@
       sectionId,
       row: args.row,
       firstColumnId,
+      sorted: activeSort !== null,
     })}
   {/if}
 {/snippet}
@@ -217,4 +236,8 @@
   {onOpenRowMenu}
   rowHandleSnippet={rowHandleSnippet ? boundRowHandle : undefined}
   addColumnSnippet={addColumnSnippet ? boundAddColumn : undefined}
+  sort={activeSort}
+  sortAnnouncement={sort.announcement}
+  onToggleSort={(columnId) =>
+    sort.toggle(columnId, model.columns, model.rows.length)}
 />

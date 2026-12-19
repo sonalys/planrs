@@ -87,15 +87,16 @@ impl Event {
 pub(crate) fn is_comments_type(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::List { item: Some(item) }
-            if matches!(
-                item.as_ref(),
-                Type::Record { fields }
-                    if fields.contains_key("reply_to")
-                        && fields.contains_key("reactions")
-                        && fields.contains_key("likes")
-                        && fields.contains_key("dislikes")
-            )
+        Type::List {
+            item: Some(item), ..
+        } if matches!(
+            item.as_ref(),
+            Type::Record { fields }
+                if fields.contains_key("reply_to")
+                    && fields.contains_key("reactions")
+                    && fields.contains_key("likes")
+                    && fields.contains_key("dislikes")
+        )
     )
 }
 #[must_use]
@@ -119,7 +120,9 @@ fn is_recurring_task_fields(fields: &BTreeMap<String, Type>) -> bool {
 pub(crate) fn is_recurring_type(ty: &Type) -> bool {
     match ty {
         Type::Record { fields } => is_recurring_task_fields(fields),
-        Type::List { item: Some(item) } => {
+        Type::List {
+            item: Some(item), ..
+        } => {
             matches!(item.as_ref(), Type::Record { fields } if is_recurring_task_fields(fields))
         }
         _ => false,
@@ -134,7 +137,9 @@ fn infer_block_type_from_dsl_type(ty: &Type) -> Option<&'static str> {
     }
     match ty {
         Type::Record { fields } if is_recurring_task_fields(fields) => Some("recurring_task"),
-        Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { fields } if is_recurring_task_fields(fields)) => {
+        Type::List {
+            item: Some(item), ..
+        } if matches!(item.as_ref(), Type::Record { fields } if is_recurring_task_fields(fields)) => {
             Some("recurring")
         }
         _ => None,
@@ -832,7 +837,12 @@ fn event(
             };
             let names = first.from..path.last().map_or(first.to, |last| last.to);
             match (parts, ty) {
-                (Parts::Entries, Type::List { item: Some(item) }) => {
+                (
+                    Parts::Entries,
+                    Type::List {
+                        item: Some(item), ..
+                    },
+                ) => {
                     let Type::Record { fields } = item.as_ref() else {
                         return Err(whole());
                     };
@@ -896,7 +906,7 @@ fn event(
                         None,
                     ))
                 }
-                (_, Type::Any | Type::List { item: None }) => {
+                (_, Type::Any | Type::List { item: None, .. }) => {
                     if kind != "changed" {
                         return Err((
                             Some(field.from..field.to),

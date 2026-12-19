@@ -43,9 +43,9 @@ impl Parts {
     #[must_use]
     pub fn of(ty: &Type) -> Self {
         match ty {
-            Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { .. }) => {
-                Self::Entries
-            }
+            Type::List {
+                item: Some(item), ..
+            } if matches!(item.as_ref(), Type::Record { .. }) => Self::Entries,
             Type::List { .. } => Self::Items,
             Type::Dict => Self::Keys,
             Type::Any => Self::Entries,
@@ -396,7 +396,10 @@ mod tests {
     };
     fn with_item(page: &Page) -> Env {
         let mut env = page.env.clone();
-        if let Some(Type::List { item: Some(item) }) = page.env.get(&page.tasks) {
+        if let Some(Type::List {
+            item: Some(item), ..
+        }) = page.env.get(&page.tasks)
+        {
             env.insert("t".to_owned(), item.as_ref().clone());
         }
         env

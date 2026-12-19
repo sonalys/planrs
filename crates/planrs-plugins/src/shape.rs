@@ -92,9 +92,7 @@ impl Shape {
             | Self::U64 => Type::Integer,
             Self::F32 | Self::F64 => Type::Float,
             Self::Char | Self::String | Self::Enum(_) => Type::String,
-            Self::List(item) => Type::List {
-                item: Some(Box::new(item.dsl_type())),
-            },
+            Self::List(item) => Type::list(Some(item.dsl_type())),
             Self::Record(fields) => Type::Record {
                 fields: fields
                     .iter()

@@ -30,6 +30,7 @@
     openTableRowMenu,
     tableRowsState,
   } from "@/lib/app/page/tableRows.svelte";
+  import { pageTableSortLookups } from "@/lib/app/page/tableSort.svelte";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import type { ColumnId } from "@/lib/models/ids";
   import type {
@@ -65,11 +66,13 @@
   sectionId: string;
   row: TableRowConfig;
   firstColumnId: ColumnId | null;
+  sorted: boolean;
 })}
   <PageTableRowActions
     sectionId={args.sectionId}
     row={args.row}
     firstColumnId={args.firstColumnId}
+    sorted={args.sorted}
   />
 {/snippet}
 
@@ -147,6 +150,7 @@
       {cellSnippet}
       {rowHandleSnippet}
       {addColumnSnippet}
+      sortLookups={pageTableSortLookups()}
     />
   {:else}
         <LinkedTableView
@@ -156,6 +160,7 @@
       tableId={id}
       headerSnippet={readOnlyHeaderSnippet}
       cellSnippet={readOnlyCellSnippet}
+      sortLookups={pageTableSortLookups()}
     />
   {/if}
 </section>

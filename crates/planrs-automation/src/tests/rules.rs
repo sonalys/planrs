@@ -457,7 +457,7 @@ fn untyped_values_take_paths_and_list_functions_keep_items_either_way() {
     use dsl::header::{Event, HeaderContext, read_header};
     use dsl::scope::{Part as Of, origin_of};
     let tasks = name_of(&block(TASKS));
-    for ty in [dsl::Type::Any, dsl::Type::List { item: None }] {
+    for ty in [dsl::Type::Any, dsl::Type::list(None)] {
         let env = dsl::Env::from([(tasks.clone(), ty)]);
         let context = HeaderContext {
             env: &env,

@@ -38,12 +38,7 @@ fn task_completed_payload_type() -> Type {
     fields.insert("next_assignee".to_owned(), Type::User);
     fields.insert("due_at".to_owned(), Type::String);
     fields.insert("status".to_owned(), Type::String);
-    fields.insert(
-        "history".to_owned(),
-        Type::List {
-            item: Some(Box::new(Type::Dict)),
-        },
-    );
+    fields.insert("history".to_owned(), Type::list(Some(Type::Dict)));
     Type::Record { fields }
 }
 

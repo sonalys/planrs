@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::catalog::{Form, Function, GROUP, OLD_AT, USER, functions, returns_name, signature};
+use super::catalog::{
+    Form, Function, GROUP, OLD_AT, USER, functions, requires_ordered_list, returns_name, signature,
+};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of_in,
@@ -447,7 +449,9 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
             .filter(|param| !param.is_empty())
             .collect();
         let item = match type_of_in(&receiver, &scope, catalog, rule).ty {
-            Type::List { item: Some(item) } => *item,
+            Type::List {
+                item: Some(item), ..
+            } => *item,
             _ => Type::Any,
         };
         let types = if name == "reduce" && params.len() == 2 {
@@ -579,7 +583,10 @@ fn members(
                 }
             }
         }
-        Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { .. }) => {
+        Type::List {
+            item: Some(item),
+            unordered,
+        } if matches!(item.as_ref(), Type::Record { .. }) => {
             if let Type::Record { fields } = item.as_ref() {
                 for (name, ty) in fields {
                     if column_chip(name).is_some()
@@ -587,6 +594,7 @@ fn members(
                     {
                         let list_ty = Type::List {
                             item: Some(Box::new(ty.clone())),
+                            unordered: *unordered,
                         };
                         offers.push(Offer {
                             label: display.clone(),
@@ -610,6 +618,9 @@ fn members(
             continue;
         };
         if !fits_param(first.class, receiver, receiver, receiver) {
+            continue;
+        }
+        if requires_ordered_list(function) && receiver.ty.is_unordered_list() {
             continue;
         }
         let rest = signature(function, Some(&receiver.ty), 1);
@@ -798,7 +809,7 @@ fn names(
         };
         if (function.id == USER && expected == Some(&Type::User))
             || (function.id == GROUP
-                && matches!(expected, Some(Type::List { item: Some(item) }) if **item == Type::User))
+                && matches!(expected, Some(Type::List { item: Some(item), .. }) if **item == Type::User))
         {
             offers.insert(0, offer);
         } else {
@@ -860,7 +871,9 @@ fn brief(ty: &Type) -> String {
             }
             format!("{{ {} }}", parts.join(", "))
         }
-        Type::List { item: Some(item) } => format!("[]{}", brief(item)),
+        Type::List {
+            item: Some(item), ..
+        } => format!("[]{}", brief(item)),
         other => other.label(),
     }
 }
@@ -994,19 +1007,9 @@ mod tests {
             ("progress".to_owned(), Type::Integer),
             ("status".to_owned(), Type::String),
             ("due".to_owned(), Type::Time),
-            (
-                "tags".to_owned(),
-                Type::List {
-                    item: Some(Box::new(Type::String)),
-                },
-            ),
+            ("tags".to_owned(), Type::list(Some(Type::String))),
             ("task".to_owned(), checklist()),
-            (
-                "tasks".to_owned(),
-                Type::List {
-                    item: Some(Box::new(checklist())),
-                },
-            ),
+            ("tasks".to_owned(), Type::list(Some(checklist()))),
         ])
     }
 
@@ -1438,21 +1441,14 @@ mod tests {
         let status = format!("{doc}_prop_0190a000_0000_7000_8000_00000000a001");
         let column = "v_col_0190a000_0000_7000_8000_00000000c011";
         let mut env = env();
-        env.insert(
-            list.clone(),
-            Type::List {
-                item: Some(Box::new(checklist())),
-            },
-        );
+        env.insert(list.clone(), Type::list(Some(checklist())));
         env.insert(entry.clone(), Type::Boolean);
         env.insert(status.clone(), Type::String);
         env.insert(
             rows.clone(),
-            Type::List {
-                item: Some(Box::new(Type::Record {
-                    fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
-                })),
-            },
+            Type::unordered_list(Some(Type::Record {
+                fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+            })),
         );
         let at =
             |expression: &str| complete(expression, expression.encode_utf16().count(), &env, None);
@@ -1477,6 +1473,40 @@ mod tests {
         let starts = find(&offered, "starts_with");
         let end = typing.encode_utf16().count();
         assert_eq!((starts.from, starts.to), (end - 2, end));
+        let offered = at(&format!("{rows}."));
+        for forbidden in ["first", "last", "nth", "take", "skip", "reverse"] {
+            assert!(
+                !labels(&offered).contains(&forbidden),
+                "unordered table rows should not offer {forbidden}: {:?}",
+                labels(&offered)
+            );
+        }
+        for allowed in ["filter", "count", "sort_by", "map", "any", "all"] {
+            find(&offered, allowed);
+        }
+        let projected = at(&format!("{rows}.{column}."));
+        for forbidden in ["first", "last", "nth", "take", "skip", "reverse"] {
+            assert!(
+                !labels(&projected).contains(&forbidden),
+                "projected table column should not offer {forbidden}: {:?}",
+                labels(&projected)
+            );
+        }
+        for allowed in ["sum", "avg", "min", "max", "sort", "count"] {
+            find(&projected, allowed);
+        }
+        let sorted_rows = at(&format!("{rows}.sort_by(|r| r.{column})."));
+        for allowed in ["first", "last", "nth", "take", "skip", "reverse"] {
+            find(&sorted_rows, allowed);
+        }
+        let sorted_col = at(&format!("{rows}.{column}.sort()."));
+        for allowed in ["first", "last", "nth", "take", "skip", "reverse"] {
+            find(&sorted_col, allowed);
+        }
+        let checklist_offered = at(&format!("{list}."));
+        for allowed in ["first", "last", "nth", "take", "skip", "reverse"] {
+            find(&checklist_offered, allowed);
+        }
         let offered = at(&format!("{rows}.map(|r| r."));
         assert!(
             !labels(&offered).contains(&column),

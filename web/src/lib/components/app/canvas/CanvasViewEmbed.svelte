@@ -37,6 +37,7 @@
   } from "@/lib/app/core/routing.svelte";
   import { tableFeatureSet } from "@/lib/app/page/tableCells.svelte";
   import { tableDataState } from "@/lib/app/page/tableData.svelte";
+  import { pageTableSortLookups } from "@/lib/app/page/tableSort.svelte";
   import { resolveViewTarget } from "@/lib/app/page/viewSource.svelte";
   import { retainViewSource } from "@/lib/app/page/viewSources.svelte";
 
@@ -119,6 +120,7 @@
           tableId={ctx.objectId}
           {headerSnippet}
           {cellSnippet}
+          sortLookups={pageTableSortLookups()}
         />
       {:else if target.block.type === "checklist" && checklist}
         <ChecklistBlock

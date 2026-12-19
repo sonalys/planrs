@@ -385,9 +385,7 @@ fn stored_values_reach_scripts_and_come_back() {
     assert!(map["due"].is::<Time>());
     assert!(map["label"].is_string());
     assert_eq!(from_script(&script).unwrap(), stored);
-    let dates = Type::List {
-        item: Some(Box::new(Type::Time)),
-    };
+    let dates = Type::list(Some(Type::Time));
     let stored = json!(["2026-12-01", "2026-12-24T18:00:00Z"]);
     let script = to_script(&stored, &dates).unwrap();
     assert!(script.clone().cast::<Array>()[1].is::<Time>());

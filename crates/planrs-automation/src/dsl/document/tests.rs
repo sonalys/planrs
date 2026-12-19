@@ -499,12 +499,7 @@ fn env() -> Env {
         (name(STATUS), Type::String),
         (name(NOTES), Type::String),
         (name(PROGRESS), Type::Integer),
-        (
-            name(ASSIGNEES),
-            Type::List {
-                item: Some(Box::new(Type::User)),
-            },
-        ),
+        (name(ASSIGNEES), Type::list(Some(Type::User))),
         (
             "row".to_owned(),
             Type::Record {

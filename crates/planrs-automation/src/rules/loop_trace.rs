@@ -806,7 +806,7 @@ fn charge_elapsed(collector: &TraceCollector<'_>, phase_t: &mut u64) -> u64 {
 fn loop_result_type(mode: LoopTraceMode, list_ty: &Type, result_ty: Option<&Type>) -> Type {
     match mode {
         LoopTraceMode::FilterList => match list_ty {
-            Type::Nothing => Type::List { item: None },
+            Type::Nothing => Type::list(None),
             ty => ty.clone(),
         },
         LoopTraceMode::MapList => Type::List {
@@ -814,6 +814,7 @@ fn loop_result_type(mode: LoopTraceMode, list_ty: &Type, result_ty: Option<&Type
                 .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
                 .cloned()
                 .map(Box::new),
+            unordered: list_ty.is_unordered_list(),
         },
     }
 }
@@ -1120,7 +1121,9 @@ fn compile_loop_plan(
     let (list_expr_doc, list_doc) =
         compile_doc_xml(&plan.list, (outer_item, env, scope), catalog, bindings)?;
     let item_ty = match &list_doc.ran.ty {
-        Type::List { item: Some(inner) } => (**inner).clone(),
+        Type::List {
+            item: Some(inner), ..
+        } => (**inner).clone(),
         _ => Type::Any,
     };
     let inner_scope = ScopeRule {

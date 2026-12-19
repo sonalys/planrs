@@ -345,6 +345,7 @@
     tableAddColumnSnippet?: ComponentProps<
       typeof LocalTableView
     >["addColumnSnippet"];
+    tableSortLookups?: ComponentProps<typeof LocalTableView>["sortLookups"];
     activateTableSection: (sectionId: string) => void;
     addTableRow?: (
       sectionId: string,
@@ -604,6 +605,7 @@
     tableCellSnippet,
     tableRowHandleSnippet,
     tableAddColumnSnippet,
+    tableSortLookups,
     activateTableSection,
     addTableRow,
     openTableRowMenu,
@@ -1177,6 +1179,7 @@
     {tableCellSnippet}
     {tableRowHandleSnippet}
     {tableAddColumnSnippet}
+    {tableSortLookups}
     {activateTableSection}
     {addTableRow}
     {openTableRowMenu}

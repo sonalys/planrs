@@ -92,9 +92,8 @@ pub(super) fn page() -> Page {
             .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
             .collect(),
     };
-    let list = |item: Type| Type::List {
-        item: Some(Box::new(item)),
-    };
+    let list = |item: Type| Type::list(Some(item));
+    let table = |item: Type| Type::unordered_list(Some(item));
     let column = "v_col_0190a000_0000_7000_8000_00000000c011".to_owned();
     let page = Page {
         status: property(PAGE, "0190a000-0000-7000-8000-00000000a001"),
@@ -119,7 +118,7 @@ pub(super) fn page() -> Page {
         ),
         (
             page.releases.clone(),
-            list(record(&[(page.column.as_str(), Type::String)])),
+            table(record(&[(page.column.as_str(), Type::String)])),
         ),
         (page.tags.clone(), list(Type::String)),
         (page.meta.clone(), Type::Dict),

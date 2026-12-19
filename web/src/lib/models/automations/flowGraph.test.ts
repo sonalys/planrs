@@ -27,6 +27,7 @@ import {
   deserializeFlowGraph,
   disconnectEdge,
   droppableStepsForPort,
+  dslTypeOfExpressionValue,
   errorHighlightsForGraph,
   errorScopeForProblem,
   type FlowGraph,
@@ -1192,8 +1193,9 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     const expLoopSteps = insertableStepsBetween(g5, sp5.edgeId, values)
     const expLoopIds = expLoopSteps.map((s) => s.id)
     expect(expLoopIds).toContain('tx:filter_list')
-    expect(expLoopIds).toContain('agg:reverse')
-    expect(expLoopIds).toContain('agg:take')
+    expect(expLoopIds).not.toContain('agg:reverse')
+    expect(expLoopIds).not.toContain('agg:take')
+    expect(expLoopIds).not.toContain('list_item:first')
     expect(expLoopIds).not.toContain(`agg:sum:${COL_AMOUNT}`)
     let g6 = createEmptyFlowGraph('bi-6', 'rules')
     const c6 = must(addNode(g6, 'condition', { values }))
@@ -4353,6 +4355,7 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       expect(tblMapNode.outputType).toEqual({
         type: 'list',
         item: { type: 'float' },
+        unordered: true,
       })
     }
 
@@ -8105,5 +8108,205 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(afterClearEdges).toHaveLength(1)
     expect(afterClearEdges[0]?.fromNodeId).toBe(afterClear.nodeId)
+  })
+
+  it('disallows positional operations on unsorted table rows and columns until sorted while keeping them on checklists', () => {
+    const values = sampleValues()
+    expect(
+      aggregateOpsForType(
+        { type: 'record', fields: {} },
+        { unordered: true },
+      ).map((o) => o.id),
+    ).toEqual(['count'])
+    expect(
+      aggregateOpsForType({ type: 'string' }, { unordered: true }).map(
+        (o) => o.id,
+      ),
+    ).toEqual(['join', 'unique', 'count', 'sort'])
+    expect(
+      aggregateOpsForType({ type: 'float' }, { unordered: true }).map(
+        (o) => o.id,
+      ),
+    ).not.toEqual(expect.arrayContaining(['first', 'last']))
+
+    const tableType = dslTypeOfExpressionValue(
+      must(values.values.find((v) => v.attrs.block === TABLE_EXPENSES)),
+      values,
+    )
+    expect(tableType).toMatchObject({ type: 'list', unordered: true })
+
+    const tableSteps = insertableStepsForTypes(tableType, null, {
+      values,
+      sourceRef: {
+        kind: 'page_value',
+        attrs: { doc: DOC, block: TABLE_EXPENSES },
+      },
+    }).map((s) => s.id)
+    expect(tableSteps).not.toContain('list_item:first')
+    expect(tableSteps).not.toContain('list_item:last')
+    expect(tableSteps).not.toContain('list_item:index')
+    expect(tableSteps).not.toContain('agg:first')
+    expect(tableSteps).not.toContain('agg:last')
+    expect(tableSteps).not.toContain('agg:reverse')
+    expect(tableSteps).not.toContain('agg:take')
+    expect(tableSteps).not.toContain(`agg:first:${COL_AMOUNT}`)
+    expect(tableSteps).not.toContain(`agg:last:${COL_AMOUNT}`)
+    expect(tableSteps).toContain('agg:count')
+    expect(tableSteps).toContain(`agg:sum:${COL_AMOUNT}`)
+    expect(tableSteps).toContain(`agg:sort:${COL_AMOUNT}`)
+
+    const checklistType = dslTypeOfExpressionValue(
+      must(values.values.find((v) => v.attrs.block === CHECKLIST_TASKS)),
+      values,
+    )
+    expect(checklistType).toMatchObject({ type: 'list' })
+    expect(
+      checklistType.type === 'list' ? checklistType.unordered : undefined,
+    ).toBeUndefined()
+    const checklistSteps = insertableStepsForTypes(checklistType, null, {
+      values,
+      sourceRef: {
+        kind: 'page_value',
+        attrs: { doc: DOC, block: CHECKLIST_TASKS },
+      },
+    }).map((s) => s.id)
+    expect(checklistSteps).toContain('list_item:first')
+    expect(checklistSteps).toContain('agg:first')
+    expect(checklistSteps).toContain('agg:last')
+
+    let g = createEmptyFlowGraph('table-no-order', 'rules')
+    const tableSrc = must(
+      addNode(g, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: TABLE_EXPENSES },
+        },
+        values,
+      }),
+    )
+    const tableDropIds = droppableStepsForPort(
+      tableSrc.graph,
+      tableSrc.nodeId,
+      'out',
+      'out',
+      values,
+    ).map((s) => s.id)
+    expect(tableDropIds).toContain('drop:column_aggregate')
+    expect(tableDropIds).not.toContain('drop:list_item')
+
+    const listItem = must(
+      addNode(tableSrc.graph, 'list_item', {
+        transformConfig: {
+          kind: 'list_item',
+          source: null,
+          mode: 'first',
+          index: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    expect(
+      canConnectPorts(
+        listItem.graph,
+        tableSrc.nodeId,
+        'out',
+        listItem.nodeId,
+        'source',
+        values,
+      ).ok,
+    ).toBe(false)
+
+    const pills = compatibleDataPillsForPort(
+      listItem.graph,
+      listItem.nodeId,
+      'source',
+      values,
+    )
+    expect(
+      pills.some(
+        (p) =>
+          p.ref.kind === 'page_value' && p.ref.attrs.block === TABLE_EXPENSES,
+      ),
+    ).toBe(false)
+    expect(
+      pills.some(
+        (p) =>
+          p.ref.kind === 'page_value' && p.ref.attrs.block === CHECKLIST_TASKS,
+      ),
+    ).toBe(true)
+
+    const sortCol = must(
+      addNode(listItem.graph, 'column_aggregate', {
+        transformConfig: {
+          kind: 'column_aggregate',
+          source: null,
+          column: COL_AMOUNT,
+          op: 'sort',
+        },
+        values,
+      }),
+    )
+    g = connectPorts(
+      sortCol.graph,
+      tableSrc.nodeId,
+      'out',
+      sortCol.nodeId,
+      'source',
+      values,
+    )
+    expect(
+      canConnectPorts(g, sortCol.nodeId, 'out', listItem.nodeId, 'source', values)
+        .ok,
+    ).toBe(true)
+
+    let legacyGraph = createEmptyFlowGraph('legacy-bad', 'rules')
+    const legacyBad = must(
+      addNode(legacyGraph, 'list_item', {
+        afterNodeId: 'n1',
+        transformConfig: {
+          kind: 'list_item',
+          source: {
+            kind: 'page_value',
+            attrs: { doc: DOC, block: TABLE_EXPENSES },
+          },
+          mode: 'first',
+          index: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    legacyGraph = connectPorts(
+      legacyBad.graph,
+      'n1',
+      'out',
+      legacyBad.nodeId,
+      'gate',
+      values,
+    )
+    const legacySet = must(
+      addNode(legacyGraph, 'set', { afterNodeId: legacyBad.nodeId, values }),
+    )
+    legacyGraph = connectPorts(
+      legacySet.graph,
+      legacyBad.nodeId,
+      'then',
+      legacySet.nodeId,
+      'gate',
+      values,
+    )
+    legacyGraph = connectPorts(
+      legacyGraph,
+      legacyBad.nodeId,
+      `col_out:${COL_AMOUNT}`,
+      legacySet.nodeId,
+      'value',
+      values,
+    )
+    const badProblems = graphProblems(legacyGraph, values)
+    expect(
+      badProblems.some((p) =>
+        p.message.includes('Table rows have no fixed order'),
+      ),
+    ).toBe(true)
   })
 })

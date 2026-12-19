@@ -10,8 +10,11 @@
   import { isNoopReorder } from "@/lib/drag/reorder";
   import { flushSync, untrack, type Snippet } from "svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
+  import ColumnSortButton from "./ColumnSortButton.svelte";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
+  import type { TableSortState } from "@/lib/table/tableSort";
+  import { bindTableSortCommand } from "@/lib/table/tableSort.svelte";
   import { watchLongPress } from "@/lib/utils/longPress";
   import {
     getTableBodyEventHandlers,
@@ -58,6 +61,10 @@
     tableId?: string;
 
     columnNames?: Record<string, string>;
+
+    sort?: TableSortState | null;
+    sortAnnouncement?: string;
+    onToggleSort?: (columnId: string) => void;
   }
 
   let {
@@ -83,7 +90,15 @@
     hasNoWrap = false,
     tableId,
     columnNames = {},
+    sort = null,
+    sortAnnouncement = "",
+    onToggleSort,
   }: Props = $props();
+  const tableUid = $props.id();
+  const tableElementId = `table-${tableUid}`;
+  const isSorted = $derived(sort !== null);
+  const rowDragEnabled = $derived(dragEnabled && !isSorted);
+  const rowDropEnabled = $derived(pageCanWrite && !isSorted);
   const bodyHandlers = getTableBodyEventHandlers();
   const resize = new ColumnResize(untrack(() => tableId));
   let columnIds = $derived(
@@ -573,11 +588,14 @@
     onkeydown={handleWrapKeydown}
   >
     <span class="table-width-status" role="status">{resize.announcement}</span>
+    <span class="table-sort-status" role="status">{sortAnnouncement}</span>
         <table
+      id={tableElementId}
       class="data-table"
       class:fixed-columns={layout.fixed}
       class:is-virtualized={virtualized}
       bind:this={tableEl}
+      use:bindTableSortCommand={() => onToggleSort}
       style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
       style:min-width={layout.minWidth === null
         ? undefined
@@ -589,7 +607,17 @@
             {#each group.headers as header (header.id)}
               {#if !header.isPlaceholder}
                 {@const dropSide = columnDropSide(header.column.id)}
+                {@const headerLabelId = `${tableUid}-col-${header.column.id}`}
+                {@const ariaSort =
+                  sort?.columnId === header.column.id
+                    ? sort.direction === "asc"
+                      ? "ascending"
+                      : "descending"
+                    : undefined}
                 <th
+                  scope="col"
+                  aria-labelledby={headerLabelId}
+                  aria-sort={ariaSort}
                   class:dragging={columnDrag === header.column.id}
                   class:drop-before={dropSide === "before"}
                   class:drop-after={dropSide === "after"}
@@ -602,7 +630,11 @@
                     : `${resize.widths[header.column.id]}px`}
                   ondragstart={dragEnabled
                     ? (event) => {
-                        if (resize.active !== null) {
+                        if (
+                          resize.active !== null ||
+                          (event.target instanceof Element &&
+                            event.target.closest(".table-column-sort") !== null)
+                        ) {
                           event.preventDefault();
                           return;
                         }
@@ -617,7 +649,19 @@
                     ? (event) => onColumnDrop(event, header.column.id)
                     : undefined}
                 >
-                  <FlexRender {header} />
+                  <div class="table-column-cell">
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
+                    {#if onToggleSort}
+                      <ColumnSortButton
+                        columnId={header.column.id}
+                        name={columnNames[header.column.id] ?? ""}
+                        {tableElementId}
+                        onToggle={onToggleSort}
+                      />
+                    {/if}
+                  </div>
                   <ColumnResizer
                     {resize}
                     columnId={header.column.id}
@@ -636,10 +680,10 @@
         oncontextmenu={handleBodyContextMenu}
         onfocusin={handleBodyFocusIn}
         onfocusout={handleBodyFocusOut}
-        ondragstart={dragEnabled ? handleBodyDragStart : undefined}
-        ondragend={dragEnabled ? handleBodyDragEnd : undefined}
-        ondragover={pageCanWrite ? handleBodyDragOver : undefined}
-        ondrop={pageCanWrite ? handleBodyDrop : undefined}
+        ondragstart={rowDragEnabled ? handleBodyDragStart : undefined}
+        ondragend={rowDragEnabled ? handleBodyDragEnd : undefined}
+        ondragover={rowDropEnabled ? handleBodyDragOver : undefined}
+        ondrop={rowDropEnabled ? handleBodyDrop : undefined}
       >
         {#each virtualEntries as entry (entry.key)}
           {#if entry.kind === "spacer"}

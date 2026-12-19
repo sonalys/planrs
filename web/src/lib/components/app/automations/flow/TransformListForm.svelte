@@ -75,13 +75,14 @@
   {@const srcType = effectiveSource
     ? resolveValueRefType(effectiveSource, graph, values, catalog)
     : ({ type: 'any' } as DslType)}
+  {@const isUnordered = srcType.type === 'list' && srcType.unordered === true}
   {@const elementType =
     cfg.column || cfg.field
       ? fieldTypeOnListOrRecord(srcType, values, cfg.column, cfg.field)
       : srcType.type === 'list' && srcType.item
         ? srcType.item
         : ({ type: 'any' } as DslType)}
-  {@const ops = aggregateOpsForType(elementType)}
+  {@const ops = aggregateOpsForType(elementType, { unordered: isUnordered })}
   {@const activeOp = ops.some((o) => o.id === cfg.op) ? cfg.op : (ops[0]?.id ?? 'count')}
   {@const spec = aggregateOpSpec(activeOp)}
 
@@ -104,7 +105,12 @@
         {disabled}
         value={cfg.column ? `col:${cfg.column}` : cfg.field ? `fld:${cfg.field}` : ''}
         options={[
-          { value: '', label: 'Whole list (count / first / last)' },
+          {
+            value: '',
+            label: isUnordered
+              ? 'Whole list (count)'
+              : 'Whole list (count / first / last)',
+          },
           ...fields.map((f) => ({
             value: f.kind === 'column' ? `col:${f.id}` : `fld:${f.id}`,
             label: `${f.kind === 'column' ? `#${f.name}` : f.name} (${compactTypeLabel(f.type)})`,
@@ -114,17 +120,23 @@
           if (v.startsWith('col:')) {
             const colId = v.slice(4)
             const nextType = fieldTypeOnListOrRecord(srcType, values, colId, undefined)
-            const nextOps = aggregateOpsForType(nextType)
+            const nextOps = aggregateOpsForType(nextType, { unordered: isUnordered })
             const nextOp = nextOps.some((o) => o.id === cfg.op) ? cfg.op : (nextOps[0]?.id ?? 'count')
             onchange({ ...cfg, column: colId, field: undefined, op: nextOp })
           } else if (v.startsWith('fld:')) {
             const field = v.slice(4)
             const nextType = fieldTypeOnListOrRecord(srcType, values, undefined, field)
-            const nextOps = aggregateOpsForType(nextType)
+            const nextOps = aggregateOpsForType(nextType, { unordered: isUnordered })
             const nextOp = nextOps.some((o) => o.id === cfg.op) ? cfg.op : (nextOps[0]?.id ?? 'count')
             onchange({ ...cfg, column: undefined, field, op: nextOp })
           } else {
-            onchange({ ...cfg, column: undefined, field: undefined })
+            const wholeType =
+              srcType.type === 'list' && srcType.item
+                ? srcType.item
+                : ({ type: 'any' } as DslType)
+            const nextOps = aggregateOpsForType(wholeType, { unordered: isUnordered })
+            const nextOp = nextOps.some((o) => o.id === cfg.op) ? cfg.op : (nextOps[0]?.id ?? 'count')
+            onchange({ ...cfg, column: undefined, field: undefined, op: nextOp })
           }
         }}
       />

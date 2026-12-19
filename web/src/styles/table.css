@@ -209,7 +209,8 @@
   left: auto;
 }
 
-.table-width-status {
+.table-width-status,
+.table-sort-status {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -295,6 +296,118 @@
 
 .data-table thead th.drop-after::after {
   right: 0;
+}
+
+.table-column-cell {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+.table-column-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.table-column-sort {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  margin: 2px 6px 2px 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: pointer;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.table-column-sort .sort-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.table-column-sort .sort-icon-asc,
+.table-column-sort .sort-icon-desc {
+  display: none;
+}
+
+.data-table thead th:hover .table-column-sort,
+.table-column-sort:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .table-column-sort:hover {
+    opacity: 1;
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.table-column-sort:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.data-table thead th[aria-sort] .table-column-sort {
+  opacity: 1;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+@media (hover: hover) {
+  .data-table thead th[aria-sort] .table-column-sort:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    color: var(--accent);
+  }
+}
+
+.data-table thead th[aria-sort="ascending"] .table-column-sort .sort-icon-idle,
+.data-table
+  thead
+  th[aria-sort="descending"]
+  .table-column-sort
+  .sort-icon-idle {
+  display: none;
+}
+
+.data-table thead th[aria-sort="ascending"] .table-column-sort .sort-icon-asc {
+  display: inline-flex;
+}
+
+.data-table
+  thead
+  th[aria-sort="descending"]
+  .table-column-sort
+  .sort-icon-desc {
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .table-column-sort {
+    transition: none;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .table-column-sort {
+    opacity: 0.85;
+    margin-inline-end: 10px;
+  }
 }
 
 .table-column-head {
@@ -787,6 +900,10 @@ div.table-column-button {
 .table-row-drag[aria-expanded="true"]::before {
   background: var(--accent);
   inline-size: 5px;
+}
+
+.table-row-drag[draggable="false"] {
+  cursor: pointer;
 }
 
 .table-row-drag:active {

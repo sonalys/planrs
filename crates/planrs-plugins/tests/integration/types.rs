@@ -16,9 +16,7 @@ fn record(fields: &[(&str, Type)]) -> Type {
 }
 
 fn list(item: Type) -> Type {
-    Type::List {
-        item: Some(Box::new(item)),
-    }
+    Type::list(Some(item))
 }
 
 fn function<'f>(functions: &'f [PluginFunction], name: &str) -> &'f PluginFunction {

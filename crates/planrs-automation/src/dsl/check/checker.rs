@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::super::catalog::{
     Class, Form, Function, GROUP, OLD_AT, Returns, USER, aggregated, functions, param_at,
-    takes_count,
+    requires_ordered_list, takes_count,
 };
 use super::super::functions::{is_group_name, is_user_id};
 use super::super::parser::{Expr, Ident, Kind};
@@ -12,7 +12,7 @@ use super::super::scope::{CHANGES, Origin, Parts, Rule, lacks, origin};
 use super::super::times::parse_time;
 use super::typing::{
     Of, Typed, branches, builtin, capitalized, common, fits, fits_param, fits_plugin, fixed, hint,
-    members, misfit, no_field, no_function, result,
+    list_result, members, misfit, no_field, no_function, result,
 };
 use super::{MISSING, ONE_COMMAND, PluginUse, Plugins, TIME, diagnostic, is_chip};
 use crate::dsl::{Diagnostic, Env, Severity, Type};
@@ -362,9 +362,7 @@ impl<'a> Checker<'a> {
             }
             Kind::List(items) => {
                 let types: Vec<Type> = items.iter().map(|item| self.expr(item).ty).collect();
-                Type::List {
-                    item: common(&types).map(Box::new),
-                }
+                Type::list(common(&types))
             }
             Kind::Map(entries) => {
                 let mut fields = BTreeMap::new();
@@ -837,7 +835,10 @@ impl<'a> Checker<'a> {
                 };
                 self.report(field.from, field.to, Severity::Error, message);
             }
-            Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { .. }) => {
+            Type::List {
+                item: Some(item),
+                unordered,
+            } if matches!(item.as_ref(), Type::Record { .. }) => {
                 let Type::Record { fields } = item.as_ref() else {
                     unreachable!()
                 };
@@ -849,6 +850,7 @@ impl<'a> Checker<'a> {
                     });
                     return Type::List {
                         item: Some(Box::new(ty.clone())),
+                        unordered: *unordered,
                     };
                 }
                 let message = if column_chip(&field.text).is_some() {
@@ -941,7 +943,7 @@ impl<'a> Checker<'a> {
         let anything = Typed::plain(Type::Any);
         let first = args.first().unwrap_or(&anything);
         let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
-        let fits_args = |function: &Function| {
+        let fits_shape = |function: &Function| {
             takes_count(function, args.len())
                 && !(texts
                     && function
@@ -956,6 +958,10 @@ impl<'a> Checker<'a> {
                     param_at(function, index)
                         .is_some_and(|param| fits_param(param.class, arg, first, previous))
                 })
+        };
+        let fits_args = |function: &Function| {
+            !(requires_ordered_list(function) && first.ty.is_unordered_list())
+                && fits_shape(function)
         };
         let mut fitting = candidates
             .iter()
@@ -972,6 +978,30 @@ impl<'a> Checker<'a> {
                 ty
             };
             return (ty, Some(function));
+        }
+        if first.ty.is_unordered_list()
+            && let Some(function) = candidates
+                .iter()
+                .copied()
+                .find(|function| requires_ordered_list(function) && fits_shape(function))
+        {
+            let message = match &first.ty {
+                Type::List { item: None, .. } => format!(
+                    "Table rows have no fixed order: sort them with .sort_by(…) before using ‘{name}’"
+                ),
+                Type::List {
+                    item: Some(item), ..
+                } if matches!(item.as_ref(), Type::Record { .. } | Type::Dict | Type::Any) => {
+                    format!(
+                        "Table rows have no fixed order: sort them with .sort_by(…) before using ‘{name}’"
+                    )
+                }
+                _ => format!(
+                    "Values from a table have no fixed order: sort them with .sort() before using ‘{name}’"
+                ),
+            };
+            self.report(span.0, span.1, Severity::Error, message);
+            return (result(function, args), Some(function));
         }
         let mut takes: Vec<String> = Vec::new();
         for function in &candidates {
@@ -1028,7 +1058,9 @@ impl<'a> Checker<'a> {
         given: Type,
     ) -> Type {
         let item = match args.first().map(|first| &first.ty) {
-            Some(Type::List { item: Some(item) }) => (**item).clone(),
+            Some(Type::List {
+                item: Some(item), ..
+            }) => (**item).clone(),
             _ => Type::Any,
         };
         let iterated = exprs.first().and_then(root);
@@ -1098,11 +1130,7 @@ impl<'a> Checker<'a> {
             body_type = Some(ty);
         }
         match function.returns {
-            Returns::List => match args.first().map(|first| &first.ty) {
-                Some(Type::Nothing) => Type::List { item: None },
-                Some(ty) => ty.clone(),
-                None => Type::Any,
-            },
+            Returns::List => list_result(function, args.first().map(|first| &first.ty)),
             Returns::Sum | Returns::Mean | Returns::Extreme => {
                 body_type.map_or(given, |ty| aggregated(function.returns, &ty))
             }
@@ -1110,6 +1138,9 @@ impl<'a> Checker<'a> {
                 item: body_type
                     .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
                     .map(Box::new),
+                unordered: args
+                    .first()
+                    .is_some_and(|first| first.ty.is_unordered_list()),
             },
             Returns::Total => args
                 .get(2)

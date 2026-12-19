@@ -367,7 +367,7 @@ impl Checking<'_> {
             let env = match each {
                 Some((item, list)) => {
                     let mut env = rule_env.clone();
-                    if let Type::List { item: Some(ty) } = list.ty() {
+                    if let Type::List { item: Some(ty), .. } = list.ty() {
                         env.insert(item.to_owned(), *ty);
                     }
                     env
@@ -605,7 +605,7 @@ impl Checking<'_> {
                                         if let Some(assignees_ty) = fields.get("assignees") {
                                             let valid = match assignees_ty {
                                                 Type::Nothing | Type::Any => true,
-                                                Type::List { item } => {
+                                                Type::List { item, .. } => {
                                                     item.as_ref().is_none_or(|inner| {
                                                         matches!(
                                                             inner.as_ref(),
@@ -881,7 +881,9 @@ impl Checking<'_> {
                                 }
                             }
                             let ty = match list.ty() {
-                                Type::List { item: Some(record) } => match *record {
+                                Type::List {
+                                    item: Some(record), ..
+                                } => match *record {
                                     Type::Record { fields } => {
                                         fields.get(&key).cloned().unwrap_or(Type::Any)
                                     }
@@ -1129,9 +1131,7 @@ impl Checking<'_> {
                         self.document((owner, part), body, (scope, item, &env), None, false);
                     }
                     if let Some(recipient) = recipient {
-                        let expected_recipients = Type::List {
-                            item: Some(Box::new(Type::User)),
-                        };
+                        let expected_recipients = Type::list(Some(Type::User));
                         self.document(
                             (owner, part),
                             recipient,

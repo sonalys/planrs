@@ -29,6 +29,7 @@ import {
   isLoopContainerNode,
   isLoopReadOnly,
   isMultiArityListPort,
+  isPositionalAggregateOp,
   isReferenceWriteGate,
   isSettableReferenceNode,
   isTriggerSpecificRef,
@@ -2121,6 +2122,31 @@ export function canConnectPorts(
       values,
       catalog,
     )
+    if (
+      fromType &&
+      fromType.type === 'list' &&
+      fromType.unordered === true &&
+      toNode.kind === 'transform' &&
+      toPortId === 'source'
+    ) {
+      if (toNode.config.kind === 'list_item') {
+        return {
+          ok: false,
+          reason:
+            'Table rows have no fixed order — sort them before picking an item by position',
+        }
+      }
+      if (
+        toNode.config.kind === 'column_aggregate' &&
+        isPositionalAggregateOp(toNode.config.op)
+      ) {
+        return {
+          ok: false,
+          reason:
+            'Table rows have no fixed order — sort them before using positional operations',
+        }
+      }
+    }
     if (fromType && toExpected) {
       const clearSetAllowed =
         fromType.type === 'nothing' &&

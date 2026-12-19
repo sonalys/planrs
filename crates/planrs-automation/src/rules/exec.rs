@@ -1852,9 +1852,7 @@ fn exec_actions(
                         .map(|(name, slot)| (name.clone(), slot.ty()))
                         .collect(),
                 };
-                let list_type = Type::List {
-                    item: Some(Box::new(item_type.clone())),
-                };
+                let list_type = list_handle.ty();
                 let inner_scope = ScopeRule {
                     item: Some(origin.clone()),
                     ..scope.clone()

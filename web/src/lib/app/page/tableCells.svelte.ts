@@ -69,6 +69,7 @@ import {
   tableColumnsState,
 } from './tableColumns.svelte'
 import { tableDataState } from './tableData.svelte'
+import { displayedTableConfig } from './tableSort.svelte'
 import {
   addTableRow,
   moveTableRow,
@@ -289,9 +290,7 @@ export function handleTableCellEditorKeydown(
     }
   }
   const targetSectionId = activeSectionId(sectionId)
-  const config = targetSectionId
-    ? blockTableConfig(targetSectionId)
-    : tableDataState.tableConfig
+  const config = displayedTableConfig(targetSectionId ?? undefined)
   const next = tabAdjacentTableCell(
     config,
     rowRef,
@@ -327,9 +326,7 @@ function moveTableCellFocus(
 ): void {
   finishTableCellEdit()
   const targetSectionId = activeSectionId(sectionId) ?? undefined
-  const config = targetSectionId
-    ? blockTableConfig(targetSectionId)
-    : tableDataState.tableConfig
+  const config = displayedTableConfig(targetSectionId)
   const next = adjacentTableCell(config, rowRef, column.id, direction)
   const scrollDirection = direction === 'up' ? -1 : direction === 'down' ? 1 : 0
   if (next) {
