@@ -887,7 +887,13 @@ class DocumentHub {
     if (!this.hasSubscribers()) this.reconnectedAccess = false
     this.forgetInFlight()
     this.replayController.closeAllOwned()
-    if (ws && ws.readyState === WebSocket.OPEN) ws.close()
+    if (
+      ws &&
+      (ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING)
+    ) {
+      ws.close()
+    }
     this.notifyOffline()
   }
 

@@ -228,6 +228,21 @@ function pruneRelationAndDocumentCaches(
   for (const key of listJsonKeys('profileDocuments:')) {
     pruneProfilePages(key, 'profileDocuments:', options, false)
   }
+  for (const key of listJsonKeys('documentWriters:')) {
+    const id = key.slice('documentWriters:'.length)
+    if (!keepDocumentIds.has(id)) removeJson(key)
+  }
+  for (const key of listJsonKeys('profileDocument:')) {
+    const userId = key.slice('profileDocument:'.length)
+    if (deletedSubjects?.has(userId)) {
+      removeJson(key)
+      continue
+    }
+    const docId = documentIdOf(readJson<unknown>(key, null))
+    if (docId === null || !keepDocumentIds.has(docId)) {
+      removeJson(key)
+    }
+  }
 
   pruneRelationCaches({
     keepDocumentIds,
@@ -250,6 +265,7 @@ export async function pruneWorkspaceCaches(
 export function forgetUserLocalData(userId: string): void {
   removeJson(`profileActivity:${userId}`)
   removeJson(`profileDocuments:${userId}`)
+  removeJson(`profileDocument:${userId}`)
   pruneRelationCaches({ deletedSubjects: new Set([userId]) })
   void workspaceCorePruneCaches({ deletedUserIds: [userId] }).catch(
     () => undefined,

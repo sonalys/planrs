@@ -36,8 +36,11 @@ import {
   propertyValueAtPath,
 } from '@/lib/models/page/properties'
 import {
+  BROKEN_PROPERTY_REFERENCE,
+  BROKEN_SECTION_REFERENCE,
   CIRCULAR_REFERENCE,
   isModernReferenceSection,
+  MISSING_REFERENCE,
   nestedPropertyReferences,
   nestedReferences,
   type PageReference,
@@ -52,6 +55,7 @@ import {
   referenceSections,
   referenceValueKey,
   tableCellReferenceSection,
+  TRASHED_REFERENCE,
 } from '@/lib/models/page/references'
 import {
   movedReferences,
@@ -74,11 +78,13 @@ import {
   referenceOfflineUnavailable,
   referenceReadState,
 } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { allBlockTables } from './blockTables.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   documentsState,
   documentSummary,
+  isDocumentTrashed,
   pageTitle,
   userUsername,
 } from '@/lib/app/core/documents.svelte'
@@ -107,6 +113,7 @@ export const referencesState = new ReferencesState()
 type StoredReferenceRaw =
   | { kind: 'plain'; text: string }
   | { kind: 'raw'; value: unknown }
+  | { kind: 'missing'; target: 'section' | 'property' }
 
 const referenceValueSockets = new Map<string, DocumentSocket>()
 
@@ -988,6 +995,13 @@ function ensureReferenceSubscription(
   key: string,
   reference: PageReference,
 ): void {
+  if (
+    isDocumentTrashed(reference.id) &&
+    referenceAccess(reference.id) !== 'unreadable'
+  ) {
+    closeReferenceValueSubscription(key)
+    return
+  }
   if (!canReadReference(reference.id)) {
     closeReferenceValueSubscription(key)
     return
@@ -1055,15 +1069,22 @@ function ensureReferenceSubscription(
             (item) => item.key === targetSection,
           )
           const prev = referenceRawValues.get(key)
-          if (match && !match.offlineUnavailable) {
+          if (match) {
+            if (match.offlineUnavailable) {
+              if (prev === undefined) return false
+              referenceRawValues.delete(key)
+              return true
+            }
             if (prev?.kind === 'plain' && prev.text === match.value) {
               return false
             }
             referenceRawValues.set(key, { kind: 'plain', text: match.value })
             return true
           }
-          if (prev === undefined) return false
-          referenceRawValues.delete(key)
+          if (prev?.kind === 'missing' && prev.target === 'section') {
+            return false
+          }
+          referenceRawValues.set(key, { kind: 'missing', target: 'section' })
           return true
         }
         readLive()
@@ -1092,13 +1113,13 @@ function ensureReferenceSubscription(
         return
       }
       if (crdt.hasBodyContent()) {
-        referenceRawValues.delete(key)
+        referenceRawValues.set(key, { kind: 'missing', target: 'section' })
         refreshReferenceGraph()
         return
       }
       const resolved = readLegacySectionFromCrdt(crdt, targetSection)
       if (!resolved.found) {
-        referenceRawValues.delete(key)
+        referenceRawValues.set(key, { kind: 'missing', target: 'section' })
       } else {
         referenceRawValues.set(key, { kind: 'raw', value: resolved.raw })
       }
@@ -1156,17 +1177,28 @@ function ensureReferenceSubscription(
         if (event.section !== targetSection) return
         const value = event.present ? event.value : undefined
         if (reference.property) {
-          const formatted =
+          const props =
             value && typeof value === 'object' && !Array.isArray(value)
-              ? formatPropertyOptionValue(
-                  value as Record<string, unknown>,
-                  reference.property,
-                )
-              : undefined
-          if (formatted === undefined) referenceRawValues.delete(key)
-          else referenceRawValues.set(key, { kind: 'plain', text: formatted })
+              ? (value as Record<string, unknown>)
+              : null
+          if (
+            !props ||
+            propertyValueAtPath(props, reference.property) === undefined
+          ) {
+            referenceRawValues.set(key, { kind: 'missing', target: 'property' })
+          } else {
+            const formatted = formatPropertyOptionValue(
+              props,
+              reference.property,
+            )
+            referenceRawValues.set(key, { kind: 'plain', text: formatted })
+          }
         } else if (value === undefined) {
-          referenceRawValues.delete(key)
+          if (reference.section !== null) {
+            referenceRawValues.set(key, { kind: 'missing', target: 'section' })
+          } else {
+            referenceRawValues.delete(key)
+          }
         } else {
           referenceRawValues.set(key, { kind: 'raw', value })
         }
@@ -1184,6 +1216,11 @@ function ensureReferenceSubscription(
 function resolveReferenceLabel(key: string, path: Set<string>): string | null {
   const stored = referenceRawValues.get(key)
   if (stored === undefined) return ''
+  if (stored.kind === 'missing') {
+    return stored.target === 'property'
+      ? BROKEN_PROPERTY_REFERENCE
+      : BROKEN_SECTION_REFERENCE
+  }
   if (stored.kind === 'plain') return stored.text
   const raw = stored.value
   if (raw === undefined) return ''
@@ -1285,6 +1322,13 @@ function refreshReferenceGraph(): void {
       nextValues[key] = REDACTED_REFERENCE
       continue
     }
+    if (
+      isDocumentTrashed(reference.id) &&
+      referenceAccess(reference.id) !== 'unreadable'
+    ) {
+      nextValues[key] = TRASHED_REFERENCE
+      continue
+    }
     if (!canReadReference(reference.id)) {
       if (
         !referenceOfflineUnavailable(reference.id) &&
@@ -1294,6 +1338,18 @@ function refreshReferenceGraph(): void {
       ) {
         ensureReferenceMetadata(reference.id)
       }
+      if (
+        !referenceOfflineUnavailable(reference.id) &&
+        referenceAccess(reference.id) === 'unknown' &&
+        connectionState.networkOnline &&
+        documentsState.documentsComplete &&
+        documentSummary(reference.id) === null &&
+        (accessState.deniedReferenceIds[reference.id] === true ||
+          authState.isAdmin)
+      ) {
+        nextValues[key] = MISSING_REFERENCE
+        continue
+      }
       nextValues[key] = hiddenReferenceLabel(reference.id)
       continue
     }
@@ -1302,6 +1358,15 @@ function refreshReferenceGraph(): void {
       continue
     }
     if (reference.property && reference.id === routingState.selectedId) {
+      if (
+        propertyValueAtPath(
+          pagePropertiesState.pageProperties,
+          reference.property,
+        ) === undefined
+      ) {
+        nextValues[key] = BROKEN_PROPERTY_REFERENCE
+        continue
+      }
       const liveValue = formatPropertyOptionValue(
         pagePropertiesState.pageProperties,
         reference.property,
@@ -1365,6 +1430,8 @@ export function trackPagePropertyReferences() {
   routingState.selectedId
   pageDocumentState.crdt
   documentsState.documentMetadata
+  documentsState.documentDeletedAt
+  documentsState.documentsComplete
   refreshReferenceGraph()
 }
 

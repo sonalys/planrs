@@ -84,20 +84,41 @@ describe('GroupChipInput', () => {
     expect(onchange).toHaveBeenCalledWith(['member', 'design'])
     expect(input).toHaveValue('')
   })
-  it('removes chips only via the explicit remove button and never on Backspace', async () => {
+  it('removes the last unlocked chip on Backspace when empty and also supports the explicit remove button', async () => {
     const user = userEvent.setup()
-    const { onchange } = setup({ selected: ['admin', 'engineering'] })
+    const onchange = vi.fn()
+    setup({
+      selected: ['admin', 'engineering'],
+      lockedGroups: new Set(['admin']),
+      onchange,
+    })
 
     const input = screen.getByRole('combobox', { name: 'Groups' })
     await user.click(input)
-    await user.keyboard('{Backspace}{Backspace}')
-    expect(onchange).not.toHaveBeenCalled()
+    await user.keyboard('{Backspace}')
+    expect(onchange).toHaveBeenCalledWith(['admin'])
 
+    onchange.mockClear()
     await user.click(
       screen.getByRole('button', { name: 'Remove engineering group' }),
     )
     expect(onchange).toHaveBeenCalledWith(['admin'])
     expect(document.activeElement).toBe(input)
+  })
+  it('prevents Enter from submitting a parent form even when no option matches', async () => {
+    const user = userEvent.setup()
+    const { onchange } = setup({ selected: ['member'] })
+    const input = screen.getByRole('combobox', { name: 'Groups' })
+    await user.click(input)
+    await user.type(input, 'no-such-group')
+    const enterEvent = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    input.dispatchEvent(enterEvent)
+    expect(enterEvent.defaultPrevented).toBe(true)
+    expect(onchange).not.toHaveBeenCalled()
   })
   it('hides the remove button for locked groups and links hints via aria-describedby', () => {
     setup({

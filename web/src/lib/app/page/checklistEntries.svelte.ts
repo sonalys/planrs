@@ -177,7 +177,12 @@ export function focusChecklistDraft() {
     attempts -= 1
     if (attempts > 0) requestAnimationFrame(attempt)
   }
-  requestAnimationFrame(attempt)
+  void tick().then(() => {
+    if (cancelled || checklistEntriesState.checklistDraft !== draft) return
+    if (!focusChecklistDraftLabel(draft.sectionId, draft.key)) {
+      requestAnimationFrame(attempt)
+    }
+  })
   return () => {
     cancelled = true
   }

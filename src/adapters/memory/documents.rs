@@ -40,8 +40,8 @@ use crate::{
             reread_schedule, scheduled_automations, tagged_members,
         },
         property_schemas::{
-            MovedIndexFolder, diff_moved_index_folders, index_folder_snapshot,
-            validate_moved_index_folder,
+            MovedIndexFolder, diff_moved_index_folders, diff_removed_index_folders,
+            index_folder_snapshot, validate_moved_index_folder,
         },
     },
 };
@@ -1208,11 +1208,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 last_event_id: document.last_event_id(),
             }));
         };
+        let mut removed_index_folders = Vec::new();
         if let Some(before_folders) = before_index_folders {
             let after_folders = index_folder_snapshot(&crdt);
             let moved = diff_moved_index_folders(&before_folders, &after_folders);
             self.validate_moved_workspace_index_folders(&documents, &moved)
                 .await?;
+            removed_index_folders = diff_removed_index_folders(&before_folders, &after_folders);
         }
         let source_props = collect_live_source_props(&documents, None);
         let Some(document) = documents.get_mut(&id) else {
@@ -1241,6 +1243,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         document
             .clients
             .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
+        if !removed_index_folders.is_empty() {
+            let mut store = self.property_schemas.lock().await;
+            for key in &removed_index_folders {
+                store.schemas.remove(key);
+            }
+        }
         refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,
@@ -1292,11 +1300,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 return Err(RepositoryError::InvalidCommand(error.to_string()));
             }
         };
+        let mut removed_index_folders = Vec::new();
         if let Some(before_folders) = before_index_folders {
             let after_folders = index_folder_snapshot(&crdt);
             let moved = diff_moved_index_folders(&before_folders, &after_folders);
             self.validate_moved_workspace_index_folders(&documents, &moved)
                 .await?;
+            removed_index_folders = diff_removed_index_folders(&before_folders, &after_folders);
         }
         let source_props = collect_live_source_props(&documents, None);
         let Some(document) = documents.get_mut(&id) else {
@@ -1324,6 +1334,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .await?;
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
+        if !removed_index_folders.is_empty() {
+            let mut store = self.property_schemas.lock().await;
+            for key in &removed_index_folders {
+                store.schemas.remove(key);
+            }
+        }
         refresh_memory_dependent_triggers_for_source(
             &mut documents,
             id,

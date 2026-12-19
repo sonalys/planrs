@@ -881,4 +881,68 @@ async fn moving_folder_in_workspace_index_rejects_own_schema_and_incompatible_no
     .await;
     let empty_ack = next_update_answer(&mut ws).await;
     assert_eq!(empty_ack["type"], json!("update_ack"), "{empty_ack}");
+
+    set_folder_property_schema_service(
+        &server.state,
+        &admin,
+        &rebased_empty_key,
+        vec![simple_entry("Tag", PropertyType::String)],
+    )
+    .await
+    .unwrap();
+    let schemas_before = server
+        .state
+        .dependencies
+        .document_repository
+        .list_folder_property_schemas()
+        .await
+        .unwrap();
+    assert!(
+        schemas_before
+            .iter()
+            .any(|record| record.folder_key == rebased_empty_key)
+    );
+
+    let current_state = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(index_doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .encode_state();
+    let mut delete_folder_client = crate::crdt::CrdtDocument::new();
+    delete_folder_client.apply_update(&current_state).unwrap();
+    let sv = delete_folder_client.state_vector();
+    delete_folder_client
+        .remove_blocks(std::slice::from_ref(&empty_block))
+        .unwrap();
+    send_update(
+        &mut ws,
+        index_doc.id,
+        &delete_folder_client.encode_state_since(&sv),
+    )
+    .await;
+    let delete_ack = next_update_answer(&mut ws).await;
+    assert_eq!(delete_ack["type"], json!("update_ack"), "{delete_ack}");
+
+    let schemas_after = server
+        .state
+        .dependencies
+        .document_repository
+        .list_folder_property_schemas()
+        .await
+        .unwrap();
+    assert!(
+        !schemas_after
+            .iter()
+            .any(|record| record.folder_key == rebased_empty_key)
+    );
+    assert!(
+        schemas_after
+            .iter()
+            .any(|record| record.folder_key == PROJECTS_FOLDER)
+    );
 }

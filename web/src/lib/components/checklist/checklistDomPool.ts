@@ -178,6 +178,7 @@ export function createChecklistDomPool(
   let pointerDownKey: string | null = null
   let pointerDownInteractive: 'link' | 'pill' | null = null
   let remoteActiveSections: ReadonlySet<string> = new Set()
+  let disposed = false
 
   function evictWarmRows(): void {
     while (warmRowKeys.length > MAX_WARM_ROWS) {
@@ -200,7 +201,7 @@ export function createChecklistDomPool(
   }
 
   function setActiveRow(key: string | null): void {
-    if (!key) return
+    if (disposed || !key) return
     const existing = warmRowKeys.indexOf(key)
     if (existing >= 0) warmRowKeys.splice(existing, 1)
     warmRowKeys.unshift(key)
@@ -210,6 +211,7 @@ export function createChecklistDomPool(
   }
 
   function setRemoteActiveSections(sections: ReadonlySet<string>): void {
+    if (disposed) return
     remoteActiveSections = sections
     for (const state of rowStates.values()) {
       const next = sections.has(`checklist:${state.item.targetId}`)
@@ -218,6 +220,7 @@ export function createChecklistDomPool(
   }
 
   function activateRowSync(key: string): void {
+    if (disposed) return
     const state = rowStates.get(key)
     if (!state || state.active || !itemEditable(state.item)) return
     try {
@@ -820,6 +823,7 @@ export function createChecklistDomPool(
   }
 
   function destroyRows(): void {
+    disposed = true
     for (const key of [...rowInstances.keys()]) disposeRow(key)
     slots = []
     renderedKeys = ''
@@ -1120,6 +1124,7 @@ export function createChecklistDomPool(
       listRoot: HTMLDivElement | null,
       snapshot: ChecklistPoolSnapshot,
     ): void {
+      if (disposed) return
       latest = snapshot
       pendingIndents.clear()
       if (listRoot !== currentRoot) {

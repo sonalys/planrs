@@ -228,26 +228,6 @@
   .floating-menu[popover]:not(:popover-open) {
     display: none;
   }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .floating-menu[popover] {
-      opacity: 0;
-      transition:
-        opacity 120ms ease,
-        display 120ms ease,
-        overlay 120ms ease;
-      transition-behavior: allow-discrete;
-    }
-
-    .floating-menu[popover]:popover-open {
-      opacity: 1;
-      transition-duration: 90ms;
-
-      @starting-style {
-        opacity: 0;
-      }
-    }
-  }
 }
 
 .context-menu {

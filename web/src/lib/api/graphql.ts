@@ -66,10 +66,30 @@ export async function graphqlRequest<T>(
     ...(options.priority ? { priority: options.priority } : {}),
   }
   const response = await fetch('/api/graphql', init)
+  const rethrowIfAborted = (error?: unknown): void => {
+    if (options.signal?.aborted) {
+      throw (
+        options.signal.reason ??
+        new DOMException('The operation was aborted.', 'AbortError')
+      )
+    }
+    if (
+      error !== undefined &&
+      typeof error === 'object' &&
+      error !== null &&
+      (error as { name?: unknown }).name === 'AbortError'
+    ) {
+      throw error
+    }
+  }
   let text = ''
   let body: GraphqlResponse<T> | null = null
   if (typeof response.text === 'function') {
-    text = await response.text().catch(() => '')
+    text = await response.text().catch((error) => {
+      rethrowIfAborted(error)
+      return ''
+    })
+    rethrowIfAborted()
     if (text.trim() !== '') {
       try {
         body = JSON.parse(text) as GraphqlResponse<T>
@@ -78,9 +98,11 @@ export async function graphqlRequest<T>(
       }
     }
   } else {
-    body = (await response
-      .json()
-      .catch(() => null)) as GraphqlResponse<T> | null
+    body = (await response.json().catch((error) => {
+      rethrowIfAborted(error)
+      return null
+    })) as GraphqlResponse<T> | null
+    rethrowIfAborted()
   }
   if (!response.ok || (body?.errors && body.errors.length > 0)) {
     if (body?.errors && body.errors.length > 0) {

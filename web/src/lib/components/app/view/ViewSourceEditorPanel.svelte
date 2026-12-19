@@ -50,7 +50,7 @@
   const uid = $props.id();
   const unlinkHintId = `${uid}-unlink-hint`;
   const position = (node: HTMLElement) =>
-    floatAnchoredPanel(node, editor.anchor);
+    floatAnchoredPanel(node, editor?.anchor ?? "");
 
   let listbox = $state<HTMLElement | null>(null);
 
@@ -151,8 +151,8 @@
   class="table-cell-setup view-source-picker"
   ariaLabel="Link view source"
   {position}
-  keepFocus={[editor.anchor]}
-  focusPanel={editor.docId !== null}
+  keepFocus={editor?.anchor ? [editor.anchor] : []}
+  focusPanel={true}
   {unpublished}
   {onclose}
 >

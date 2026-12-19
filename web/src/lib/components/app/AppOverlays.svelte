@@ -69,6 +69,7 @@
   import {
     canSharePage,
     closeShare,
+    copyShareTargetLink,
     requestOwnerTransfer,
     saveShareChanges,
     setShareDraft,
@@ -167,9 +168,10 @@
 {/if}
 
 {#if emojiDrawer.open}
+  {@const open = emojiDrawer.open}
   <EmojiPickerHost
     drawer={emojiDrawer}
-    showRemove={canRemoveEmojiForTarget(emojiDrawer.open.target)}
+    showRemove={open ? canRemoveEmojiForTarget(open.target) : false}
     onpick={(emoji) => void chooseEmoji(emoji)}
   />
 {/if}
@@ -259,6 +261,7 @@
       onOwnerChange={requestOwnerTransfer}
       onOpenUser={openUserProfile}
       onReloadUsers={() => void loadShareUsers()}
+      onCopyLink={copyShareTargetLink}
       onClose={closeShare}
       onSave={() => void saveShareChanges()}
     />

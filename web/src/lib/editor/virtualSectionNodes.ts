@@ -77,6 +77,9 @@ export function createFlowSectionNodeView<Context>(
       trigger.type = 'button'
       trigger.className = 'heading-level-trigger'
       trigger.setAttribute('aria-haspopup', 'menu')
+      trigger.addEventListener('click', () => {
+        trigger?.focus()
+      })
       const options = document.createElement('div')
       options.className = 'heading-level-options'
       options.setAttribute('role', 'menu')
@@ -100,6 +103,7 @@ export function createFlowSectionNodeView<Context>(
         event.preventDefault()
         event.stopPropagation()
         setLevel(level)
+        trigger?.blur()
       })
       levelButtons = OFFERED_HEADING_LEVELS.map((level) => {
         const button = document.createElement('button')

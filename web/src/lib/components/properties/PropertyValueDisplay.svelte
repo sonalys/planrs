@@ -16,12 +16,15 @@
   } from "@/lib/models/page/properties";
   import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from "@/lib/editor/offlinePlaceholder";
   import {
+    brokenReferenceInfo,
     CIRCULAR_REFERENCE,
+    MISSING_REASON,
     OFFLINE_REASON,
     OFFLINE_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
     referenceValueKey,
+    TRASHED_REASON,
   } from "@/lib/models/page/references";
 
   interface DocumentOption {
@@ -60,7 +63,13 @@
 
     referenceAccess?: (
       id: DocumentId,
-    ) => "readable" | "unreadable" | "unknown" | "offline";
+    ) =>
+      | "readable"
+      | "unreadable"
+      | "unknown"
+      | "offline"
+      | "trashed"
+      | "missing";
 
     linkLoading?: boolean;
 
@@ -163,13 +172,18 @@
     return documents.some((document) => document.id === id);
   }
 
-  function referenceReadable(id: DocumentId): boolean {
-    if (!referenceAccess) return hasDocument(id);
-    return referenceAccess(id) === "readable";
-  }
-
-  function referenceOffline(id: DocumentId, label: string): boolean {
-    return label === OFFLINE_REFERENCE || referenceAccess?.(id) === "offline";
+  function referenceStatus(
+    id: DocumentId,
+    label: string,
+  ): "readable" | "redacted" | "offline" | "trashed" | "missing" {
+    const access = referenceAccess?.(id);
+    if (label === OFFLINE_REFERENCE || access === "offline") return "offline";
+    if (access === "trashed") return "trashed";
+    if (access === "missing") return "missing";
+    if (referenceAccess) {
+      return access === "readable" ? "readable" : "redacted";
+    }
+    return hasDocument(id) ? "readable" : "redacted";
   }
 
   function isoDate(input: unknown): string {
@@ -223,6 +237,8 @@
     label: string;
     redacted: boolean;
     circular: boolean;
+    brokenSuffix: string | null;
+    brokenReason: string | null;
   } {
     const id = referenceId(input);
     const section = referenceSectionOf(input);
@@ -231,27 +247,72 @@
       ? referenceValues[referenceValueKey(id, section, property)]
       : undefined;
     if (resolved === REDACTED_REFERENCE) {
-      return { label: REDACTED_REFERENCE, redacted: true, circular: false };
+      return {
+        label: REDACTED_REFERENCE,
+        redacted: true,
+        circular: false,
+        brokenSuffix: null,
+        brokenReason: null,
+      };
     }
     if (resolved === CIRCULAR_REFERENCE) {
       return {
         label: CIRCULAR_REFERENCE,
         redacted: false,
         circular: true,
+        brokenSuffix: null,
+        brokenReason: null,
+      };
+    }
+    const broken = brokenReferenceInfo(resolved);
+    if (broken) {
+      const baseLabel = id
+        ? property
+          ? propertyLabel(property)
+          : documentTitle(id)
+        : "";
+      return {
+        label: baseLabel,
+        redacted: false,
+        circular: false,
+        brokenSuffix: broken.suffix,
+        brokenReason: broken.reason,
       };
     }
     if (resolved !== undefined && resolved !== "") {
-      return { label: resolved, redacted: false, circular: false };
+      return {
+        label: resolved,
+        redacted: false,
+        circular: false,
+        brokenSuffix: null,
+        brokenReason: null,
+      };
     }
-    if (!id) return { label: "", redacted: false, circular: false };
+    if (!id) {
+      return {
+        label: "",
+        redacted: false,
+        circular: false,
+        brokenSuffix: null,
+        brokenReason: null,
+      };
+    }
     if (property) {
       return {
         label: propertyLabel(property),
         redacted: false,
         circular: false,
+        brokenSuffix: null,
+        brokenReason: null,
       };
     }
-    return { label: documentTitle(id), redacted: false, circular: false };
+    return {
+      label: documentTitle(id),
+      redacted: false,
+      circular: false,
+      brokenSuffix: null,
+      brokenReason: null,
+    };
   }
 
   function userId(input: unknown): UserId | null {
@@ -326,11 +387,22 @@
     {@const section = referenceSectionOf(input)}
     {@const property = referencePropertyOf(input)}
     {@const resolved = resolvedReferenceValue(input)}
+    {@const status = id ? referenceStatus(id, resolved.label) : "readable"}
     {#if input === REDACTED_REFERENCE || resolved.redacted}
-      <span class="property-reference-redacted" title={REDACTED_REASON}>
+      <span
+        class="property-reference-broken property-reference-redacted"
+        title={REDACTED_REASON}
+      >
         {REDACTED_REFERENCE}
       </span>
-    {:else if id && referenceOffline(id, resolved.label)}
+    {:else if resolved.circular}
+      <span
+        class="property-reference-broken property-reference-circular"
+        title="This reference points back to itself."
+      >
+        {CIRCULAR_REFERENCE}
+      </span>
+    {:else if id && status === "offline"}
       <span
         class="property-reference-offline muted"
         title={OFFLINE_REASON}
@@ -338,9 +410,37 @@
       >
         {OFFLINE_REFERENCE}
       </span>
-    {:else if id && !referenceReadable(id)}
-      <span class="property-reference-redacted" title={REDACTED_REASON}>
+    {:else if id && status === "trashed"}
+      <span
+        class="property-reference-broken property-reference-trashed"
+        title={TRASHED_REASON}
+      >
+        {resolved.label && resolved.label !== "Untitled"
+          ? `${resolved.label} (In Trash)`
+          : "Broken reference · Page (In Trash)"}
+      </span>
+    {:else if id && status === "missing"}
+      <span
+        class="property-reference-broken property-reference-missing"
+        title={MISSING_REASON}
+      >
+        Broken reference · Page not found
+      </span>
+    {:else if id && status === "redacted"}
+      <span
+        class="property-reference-broken property-reference-redacted"
+        title={REDACTED_REASON}
+      >
         {REDACTED_REFERENCE}
+      </span>
+    {:else if resolved.brokenReason !== null}
+      <span
+        class="property-reference-broken"
+        title={resolved.brokenReason}
+      >
+        {resolved.label
+          ? `${resolved.label}${resolved.brokenSuffix ?? ""}`
+          : `Broken reference${resolved.brokenSuffix ?? ""}`}
       </span>
     {:else if id && reference}
       <span>{resolved.label}</span>
@@ -352,9 +452,6 @@
         data-doc-ref={id}
         data-doc-section={section ?? undefined}
         data-doc-property={property ?? undefined}
-        title={resolved.circular
-          ? "This reference points back to itself."
-          : undefined}
         onclick={(event) => {
           openReference(event, id, section, property);
         }}
@@ -526,7 +623,10 @@
       {OFFLINE_REFERENCE}
     </span>
   {:else if redacted}
-    <span class="property-reference-redacted" title={REDACTED_REASON}>
+    <span
+      class="property-reference-broken property-reference-redacted"
+      title={REDACTED_REASON}
+    >
       {REDACTED_REFERENCE}
     </span>
   {:else}

@@ -1456,6 +1456,7 @@
             class:saved={saveFeedback === "saved"}
             class:save-error={saveFeedback === "error"}
             data-save-state={saveFeedback}
+            data-flow-save=""
             aria-label="Save automation"
             bind:this={saveBtnEl}
             style:width={saveBtnWidth !== null
@@ -1558,10 +1559,18 @@
     </div>
   </header>
 
-  {#if triedSave && mappedProblems.global.length > 0}
+  {#if triedSave && displayedProblems.length > 0}
+    {@const bannerProblems =
+      mappedProblems.global.length > 0
+        ? mappedProblems.global
+        : displayedProblems.filter(
+            (problem, index, list) =>
+              list.findIndex((other) => other.message === problem.message) ===
+              index,
+          )}
     <div class="flow-validation-banner flow-global-issues" role="status">
       <ul class="flow-validation-list">
-        {#each mappedProblems.global as problem (problem.message)}
+        {#each bannerProblems as problem (problem.message)}
           <li class="flow-global-issue-item">
             <Icon name="alert-circle" size={13} />
             <span>{problem.message}</span>

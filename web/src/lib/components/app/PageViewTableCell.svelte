@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { CellContext } from '@tanstack/svelte-table'
-  import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import ViewTableCell from '@/lib/components/table/ViewTableCell.svelte'
   import { isTextualColumnType } from '@/lib/models/page/properties'
@@ -12,7 +11,6 @@
   import {
     tableCellDisplayEmpty,
     tableCellKey,
-    tableCellSelectionText,
   } from '@/lib/table/tableCells'
   import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
@@ -48,21 +46,10 @@
 {#if column}
   {@const cellRedacted = tableCellRedactedValue(cellValue)}
   {@const cellSelectionKey = tableCellKey(row.id, column.id)}
-  {@const cellSelections = cellRedacted
-    ? []
-    : (pageDocumentState.remoteSelections[cellSelectionKey] ?? [])}
   {@const cellFocusUsers = pageDocumentState.remoteCellFocus[cellSelectionKey] ?? []}
-  {@const cellReferenceColor =
-    cellSelections.find(
-      (selection) =>
-        selection.references.length > 0 && selection.ranges.length === 0,
-    )?.color ?? null}
-  {@const cellSelectionText =
-    cellSelections.length > 0
-      ? tableCellSelectionText(cellValue, {
-          documents: pagePropertiesState.propertyDocumentOptions,
-          users: pagePropertiesState.propertyUserOptions,
-        })
+  {@const cellFocusLabel =
+    cellFocusUsers.length > 0
+      ? cellFocusUsers.map((user) => user.name).join(', ')
       : null}
   <ViewTableCell
     rowRef={row.id}
@@ -70,18 +57,10 @@
     noWrap={isTextualColumnType(column.type) && column.wrap === false}
     remoteFocused={cellFocusUsers.length > 0}
     remoteFocusColor={cellFocusUsers[0]?.color}
-    remoteSelectionColor={cellReferenceColor}
+    remoteFocusLabel={cellFocusLabel}
     onNavigate={(direction, cell) =>
       moveViewTableCellFocus(config, row.id, column, direction, cell)}
   >
-    {#if cellSelections.length > 0}
-      <RemoteTextSelection
-        text={cellSelectionText ?? ''}
-        selections={cellSelections}
-        fallback="chip"
-        mode={cellSelectionText === null ? 'chip' : 'both'}
-      />
-    {/if}
     {#if tableCellDisplayEmpty(cellValue) && !cellRedacted}
       <span class="muted">—</span>
     {:else}

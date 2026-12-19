@@ -16,14 +16,27 @@ function mountSectionHost(
   sectionId: string,
   role: SectionHostRole,
 ): SectionHostMount | null {
-  if (!context) return null
+  if (!context || context.disposed) return null
   const dom = document.createElement('div')
   dom.className = `page-section-${role}-host`
   dom.dataset.sectionHost = role
   let instance: ReturnType<typeof mount> | null = null
   let destroyed = false
-  queueMicrotask(() => {
+  let unregister: (() => void) | null = null
+  const teardown = () => {
     if (destroyed) return
+    destroyed = true
+    unregister?.()
+    unregister = null
+    if (instance) {
+      const current = instance
+      instance = null
+      void unmount(current)
+    }
+  }
+  unregister = context.registerHost?.(teardown) ?? null
+  queueMicrotask(() => {
+    if (destroyed || context.disposed) return
     instance = mount(PageSectionHost, {
       target: dom,
       props: { ctx: context, sectionId, role },
@@ -31,10 +44,7 @@ function mountSectionHost(
   })
   return {
     dom,
-    destroy: () => {
-      destroyed = true
-      if (instance) void unmount(instance)
-    },
+    destroy: teardown,
   }
 }
 

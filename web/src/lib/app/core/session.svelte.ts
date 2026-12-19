@@ -25,6 +25,7 @@ import {
 import { connectionState, countUnsentChanges } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import { cleanupPushOnSignOut } from './pushNotifications.svelte'
+import { clearPushMetaDb } from './pushMetaDb'
 import { cameFromSignOut, dropSignedOutFromAddress, signedOutUrl } from './sso'
 import {
   parseExplicitTheme,
@@ -212,7 +213,7 @@ export async function confirmSignedInAccount(
 }
 
 async function openAccountOnClearedDevice(account: DeviceOwner): Promise<void> {
-  await clearDeviceData()
+  await Promise.all([clearDeviceData(), clearPushMetaDb().catch(() => {})])
   acceptAccount(account)
   releaseUnloadGuard()
   location.reload()

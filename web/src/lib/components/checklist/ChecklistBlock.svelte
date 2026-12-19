@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ComponentProps } from "svelte";
+  import { onDestroy, type ComponentProps } from "svelte";
   import {
     type AwarenessBlockSelection,
     SELECTION_FIELD,
@@ -66,6 +66,7 @@
       trimmed: Array<{ item: ChecklistItemState; html: string }>,
     ) => void;
     onEnterItem: (item: ChecklistItemState) => "keep" | undefined;
+    onAddFirstItem?: () => void;
     onDraftEnter: (html: string) => "clear" | undefined;
     onDraftLabel: (html: string, key: string) => void;
     onDraftBlur: (html: string, key: string) => void;
@@ -257,7 +258,7 @@
       try {
         const candidate =
           props.collaborationFor(`checklist:${entry.targetId}`) ?? null;
-        if (candidate?.awareness) {
+        if (candidate?.awareness && !candidate.disableAwareness) {
           collab = candidate;
           break;
         }
@@ -376,13 +377,20 @@
     }
   });
 
+  onDestroy(() => {
+    domPool.destroyRows();
+  });
+
   $effect(() => {
     return () => domPool.destroyRows();
   });
 
   function handleAddItem(): void {
     const last = props.items.findLast((entry) => !entry.foreign);
-    if (!last) return;
+    if (!last) {
+      props.onAddFirstItem?.();
+      return;
+    }
     props.onEnterItem({ ...last, indent: 0 });
   }
 </script>
@@ -420,7 +428,7 @@
     }}
   >
     <div class="checklist-editor" bind:this={listRoot}></div>
-    {#if props.canWriteSource() && reorderable && !props.draft && props.items.length > 0}
+    {#if props.canWriteSource() && reorderable && !props.draft && (props.items.length > 0 || Boolean(props.onAddFirstItem))}
       <button
         type="button"
         class="checklist-add-item"

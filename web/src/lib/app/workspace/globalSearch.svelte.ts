@@ -27,6 +27,7 @@ import {
   themesAdminState,
 } from '@/lib/app/themes/themes.svelte'
 import type { DocumentSearchHit, DocumentSummary } from '@/lib/models/types'
+import { closeAllFloatingMenus } from '@/lib/utils/floatingMenus'
 import { flattenFolders } from '@/lib/models/workspace/folders'
 import {
   buildSearchableExtensions,
@@ -126,6 +127,7 @@ function warmSearchCatalogs(): void {
 }
 
 export function openGlobalSearch(): void {
+  closeAllFloatingMenus()
   cancelPendingSearch()
   globalSearchState.open = true
   globalSearchState.query = ''
@@ -368,6 +370,7 @@ export function buildGlobalSearchGroups(): GlobalSearchGroup[] {
 }
 
 export function activateGlobalSearchItem(item: GlobalSearchItem): void {
+  closeAllFloatingMenus()
   closeGlobalSearch()
   const { action } = item
   if (action.kind === 'page') {

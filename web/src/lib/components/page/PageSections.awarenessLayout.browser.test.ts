@@ -960,8 +960,10 @@ describe('All-blocks awareness layout stability (browser)', () => {
           ctx.root.querySelectorAll('.collaboration-caret').length,
         ).toBeGreaterThan(0)
         expect(
-          ctx.root.querySelectorAll('.remote-selection-highlight').length,
-        ).toBeGreaterThan(0)
+          ctx.root.querySelectorAll(
+            '.table-cell .collaboration-caret, .table-cell .remote-selection-highlight',
+          ).length,
+        ).toBe(0)
         expect(
           ctx.root.querySelector('[data-canvas-pointer="Bob"]'),
         ).not.toBeNull()
@@ -1012,6 +1014,11 @@ describe('All-blocks awareness layout stability (browser)', () => {
       })
       await tick()
       await nextFrame()
+      expect(
+        ctx.root.querySelector(
+          '.table-cell.remote-cell-focus[data-cell-focus-label="Bob"]',
+        ),
+      ).not.toBeNull()
       assertLayoutMatches(
         baseline,
         captureLayout(ctx.root),

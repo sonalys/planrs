@@ -336,6 +336,11 @@ export function destroyCollaboration(): void {
     cancelAnimationFrame(presenceState.collabSelectionFrame)
     presenceState.collabSelectionFrame = 0
   }
+  if (presenceState.collabSelectionTimer !== null) {
+    clearTimeout(presenceState.collabSelectionTimer)
+    presenceState.collabSelectionTimer = null
+  }
+  presenceState.collabSelectionClearIfEmpty = false
   resetFlowAwarenessTimers()
   pageDocumentState.awarenessUsers = []
   pageDocumentState.focusedSections = {}

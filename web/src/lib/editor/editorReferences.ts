@@ -4,6 +4,7 @@ import type { NodeViewConstructor } from '@tiptap/pm/view'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import type { ReferenceDocumentOption } from '@/lib/models/page/referencePicker'
 import {
+  brokenReferenceInfo,
   CIRCULAR_REFERENCE,
   OFFLINE_REASON,
   OFFLINE_REFERENCE,
@@ -66,14 +67,18 @@ export function hideReferenceTooltips(): void {
 function showReferenceLabel(
   storedLabels: WeakMap<HTMLElement, string>,
   label: HTMLElement,
-  mode: 'normal' | 'offline' | 'redacted',
+  mode: 'normal' | 'offline' | 'redacted' | 'broken',
+  brokenSuffix = '',
 ): void {
+  const base = storedLabels.get(label) ?? label.textContent ?? ''
   const text =
     mode === 'offline'
       ? OFFLINE_REFERENCE
       : mode === 'redacted'
         ? REDACTED_REFERENCE
-        : (storedLabels.get(label) ?? label.textContent ?? '')
+        : mode === 'broken'
+          ? `${base || 'Broken reference'}${brokenSuffix}`
+          : base
   if (label.textContent !== text) label.textContent = text
   label.toggleAttribute(OFFLINE_PLACEHOLDER_ATTRIBUTE, mode === 'offline')
 }
@@ -317,14 +322,24 @@ export function createDocumentReferenceNodeView(
           const resolved = host.getReferenceValues()[refKey]
           const isOffline = resolved === OFFLINE_REFERENCE
           const isRedacted = resolved === REDACTED_REFERENCE
+          const broken = brokenReferenceInfo(resolved)
           dom.classList.toggle('reference-redacted', isRedacted)
           dom.classList.toggle('reference-offline', isOffline)
+          dom.classList.toggle('reference-broken', broken !== null)
           if (isRedacted) dom.setAttribute('title', REDACTED_REASON)
           else if (isOffline) dom.setAttribute('title', OFFLINE_REASON)
+          else if (broken) dom.setAttribute('title', broken.reason)
           showReferenceLabel(
             host.storedReferenceLabels,
             label,
-            isOffline ? 'offline' : isRedacted ? 'redacted' : 'normal',
+            isOffline
+              ? 'offline'
+              : isRedacted
+                ? 'redacted'
+                : broken
+                  ? 'broken'
+                  : 'normal',
+            broken?.suffix ?? '',
           )
           updateTooltip?.(current)
           for (const [name, value] of [
@@ -560,7 +575,8 @@ export function syncReferenceLabels(
       next === undefined ||
       next === '' ||
       next === node.attrs.label ||
-      next === OFFLINE_REFERENCE
+      next === OFFLINE_REFERENCE ||
+      brokenReferenceInfo(next) !== null
     ) {
       return
     }
@@ -603,9 +619,11 @@ export function decorateReferenceLabels(
     const redacted = resolved === REDACTED_REFERENCE
     const circular = resolved === CIRCULAR_REFERENCE
     const offline = resolved === OFFLINE_REFERENCE
+    const broken = brokenReferenceInfo(resolved)
     element.classList.toggle('reference-redacted', redacted)
     element.classList.toggle('reference-circular', circular)
     element.classList.toggle('reference-offline', offline)
+    element.classList.toggle('reference-broken', broken !== null)
     const label = element.querySelector<HTMLElement>(
       '.document-reference-label',
     )
@@ -613,7 +631,14 @@ export function decorateReferenceLabels(
       showReferenceLabel(
         storedReferenceLabels,
         label,
-        offline ? 'offline' : redacted ? 'redacted' : 'normal',
+        offline
+          ? 'offline'
+          : redacted
+            ? 'redacted'
+            : broken
+              ? 'broken'
+              : 'normal',
+        broken?.suffix ?? '',
       )
     }
     const nextTitle = redacted
@@ -622,7 +647,9 @@ export function decorateReferenceLabels(
         ? OFFLINE_REASON
         : circular
           ? 'This reference points back to itself.'
-          : null
+          : broken
+            ? broken.reason
+            : null
     if (nextTitle !== null) {
       if (element.getAttribute('title') !== nextTitle) {
         element.setAttribute('title', nextTitle)

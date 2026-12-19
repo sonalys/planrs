@@ -605,7 +605,15 @@ export function canBeHeadingAt(
   for (let depth = $pos.depth; depth > 0; depth -= 1) {
     const node = $pos.node(depth)
     if (node.type.name === SECTION_NODE) {
-      return depth === $pos.depth - 1 && $pos.index(depth) === 0
+      if (depth !== $pos.depth - 1) return false
+      const childIndex = $pos.index(depth)
+      for (let i = 0; i < childIndex; i += 1) {
+        const sibling = node.child(i)
+        if (sibling.type.name !== PARAGRAPH_NODE || sibling.childCount > 0) {
+          return false
+        }
+      }
+      return true
     }
   }
   return true
@@ -629,6 +637,25 @@ export function convertBlockToHeading(
   const headingAttrs: Record<string, unknown> = {
     [HEADING_LEVEL_ATTR]: level,
     ...(align ? { [ALIGN_ATTR]: align } : {}),
+  }
+  let leadingEmptyStart: number | null = null
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    const node = $pos.node(depth)
+    if (node.type.name === SECTION_NODE) {
+      const idx = $pos.index(depth)
+      if (idx > 0) {
+        let allEmpty = true
+        for (let i = 0; i < idx; i += 1) {
+          const sibling = node.child(i)
+          if (sibling.type.name !== PARAGRAPH_NODE || sibling.childCount > 0) {
+            allEmpty = false
+            break
+          }
+        }
+        if (allEmpty) leadingEmptyStart = $pos.start(depth)
+      }
+      break
+    }
   }
   const brk = firstBreakOffsetInNode(block)
   if (brk !== null && !inHeadingSection(tr.doc.resolve(blockPos + 1))) {
@@ -658,6 +685,9 @@ export function convertBlockToHeading(
           : nextFrom
       tr.setSelection(TextSelection.create(tr.doc, nextFrom, nextTo))
     }
+    if (leadingEmptyStart !== null && leadingEmptyStart < blockPos) {
+      tr.delete(leadingEmptyStart, blockPos)
+    }
     return true
   }
   if (
@@ -671,6 +701,9 @@ export function convertBlockToHeading(
     headingType,
     headingAttrs,
   )
+  if (leadingEmptyStart !== null && leadingEmptyStart < blockPos) {
+    tr.delete(leadingEmptyStart, blockPos)
+  }
   return true
 }
 

@@ -13,6 +13,7 @@
     > | null
     enter?: boolean
     title?: string
+    keepFocus?: readonly (HTMLElement | string | null | undefined)[]
     onclose: () => void
     children: Snippet
   }
@@ -25,6 +26,7 @@
     anchorFallbackRect = null,
     enter = false,
     title = '',
+    keepFocus = [],
     onclose,
     children,
   }: Props = $props()
@@ -38,6 +40,7 @@
   mode="menu"
   initialFocus={enter ? 'first' : 'container'}
   restoreFocus="escape"
+  {keepFocus}
   {title}
   ariaLabel={title || 'Item actions'}
   blockContextMenu

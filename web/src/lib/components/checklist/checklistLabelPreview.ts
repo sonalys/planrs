@@ -54,6 +54,7 @@ import {
 import { isDocumentId, isUserId } from '@/lib/models/ids'
 import { linkHref } from '@/lib/models/page/link'
 import {
+  brokenReferenceInfo,
   CIRCULAR_REFERENCE,
   OFFLINE_REASON,
   OFFLINE_REFERENCE,
@@ -207,24 +208,30 @@ function renderInlineChild(
     const redacted = resolved === REDACTED_REFERENCE
     const circular = resolved === CIRCULAR_REFERENCE
     const offline = resolved === OFFLINE_REFERENCE
+    const broken = brokenReferenceInfo(resolved)
     const classes = ['document-reference']
     if (redacted) classes.push('reference-redacted')
     if (circular) classes.push('reference-circular')
     if (offline) classes.push('reference-offline')
+    if (broken) classes.push('reference-broken')
     const title = redacted
       ? REDACTED_REASON
       : offline
         ? OFFLINE_REASON
         : circular
           ? 'This reference points back to itself.'
-          : null
+          : broken
+            ? broken.reason
+            : null
     const displayLabel = offline
       ? OFFLINE_REFERENCE
       : redacted
         ? REDACTED_REFERENCE
-        : resolved && resolved !== ''
-          ? resolved
-          : storedLabel
+        : broken
+          ? `${storedLabel || 'Broken reference'}${broken.suffix}`
+          : resolved && resolved !== ''
+            ? resolved
+            : storedLabel
     let attrs = `class="${classes.join(' ')}"`
     if (docId) attrs += ` data-doc-ref="${escapeHtml(docId)}"`
     if (section) attrs += ` data-doc-section="${escapeHtml(section)}"`

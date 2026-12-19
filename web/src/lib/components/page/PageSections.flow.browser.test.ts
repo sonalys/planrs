@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import { sectionIdAt } from '@/lib/editor/virtualSections'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import NewPageFlowHarness from '@/test/NewPageFlowHarness.svelte'
+import { WasmCrdtDocument } from '@/lib/api/wasm'
+import { Awareness } from '@/lib/collab/collabAwareness'
+import { disposeCrdtChannel } from '@/lib/collab/crdtBus'
 import { useTestClipboard } from '@/test/clipboard'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
@@ -163,14 +167,15 @@ describe('PageSections flow run', () => {
       if (!element) throw new Error('heading missing')
       return element
     })
-    const menu = headingElement.querySelector<HTMLElement>(
-      '.heading-level-menu',
+    const trigger = headingElement.querySelector<HTMLButtonElement>(
+      '.heading-level-trigger',
     )
     const h3 = headingElement.querySelector<HTMLButtonElement>(
       '.heading-level-options button[data-level="3"]',
     )
-    if (!menu || !h3) throw new Error('level menu missing')
-    await userEvent.hover(menu)
+    if (!trigger || !h3) throw new Error('level menu missing')
+    await userEvent.click(headingElement)
+    await userEvent.click(trigger)
     await userEvent.click(h3)
 
     await waitFor(() => {
@@ -775,5 +780,98 @@ describe('PageSections flow run', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
     expect(editor.querySelector(`[data-section-id="${emptyId}"]`)).not.toBeNull()
+  })
+
+  it('reproduces new-page title Enter -> heading -> body -> bullet list without ghost paragraphs (R2-2 & R2-3)', async () => {
+    const firstId = trySectionId(
+      '0190a000-0000-7000-8000-000000000891',
+    ) as PageSectionEntry['id']
+    const doc = new WasmCrdtDocument()
+    const awareness = new Awareness(doc)
+    const initialSections: PageSectionEntry[] = [
+      { id: firstId, type: 'text', value: '' },
+    ]
+    doc.setPageBlocks(JSON.stringify(initialSections))
+
+    const rendered = render(NewPageFlowHarness, {
+      doc,
+      awareness,
+      initialSections,
+    })
+    try {
+      const editor = await waitFor(() => {
+        const element = rendered.container.querySelector<
+          HTMLElement & { editor: Editor }
+        >('[data-flow-editor]')
+        if (!element?.editor) throw new Error('flow editor missing')
+        return element
+      })
+      const titleInput = rendered.container.querySelector<HTMLInputElement>(
+        '.page-title-input',
+      )
+      if (!titleInput) throw new Error('title missing')
+
+      titleInput.focus()
+      titleInput.setSelectionRange(3, titleInput.value.length)
+      await new Promise((resolve) => setTimeout(resolve, 450))
+      const session = cdp() as unknown as {
+        send: (method: string, params: Record<string, unknown>) => Promise<void>
+      }
+      const pressCdpEnter = async () => {
+        await session.send('Input.dispatchKeyEvent', {
+          type: 'keyDown',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          nativeVirtualKeyCode: 13,
+        })
+        await session.send('Input.dispatchKeyEvent', {
+          type: 'char',
+          text: '\r',
+          unmodifiedText: '\r',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+        })
+        await session.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+        })
+      }
+      await userEvent.keyboard('R3 Editor')
+      await pressCdpEnter()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      await userEvent.keyboard('### Heading Three')
+      await pressCdpEnter()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      await userEvent.keyboard('Body paragraph')
+      await pressCdpEnter()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      await userEvent.keyboard('- Item 1')
+      await pressCdpEnter()
+      await userEvent.keyboard('Item 2')
+      await pressCdpEnter()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+
+      const sectionHtml = [
+        ...editor.querySelectorAll<HTMLElement>('[data-section-id]'),
+      ].map((el) => ({
+        id: el.dataset.sectionId,
+        html: el.querySelector('.rich-text-section, .heading-input')?.innerHTML,
+      }))
+      expect(sectionHtml).toHaveLength(3)
+      expect(sectionHtml[0]?.html).toBe('<h3>Heading Three</h3>')
+      expect(sectionHtml[1]?.html).toBe('<p>Body paragraph</p>')
+      expect(sectionHtml[2]?.html).not.toMatch(/^<p><br[^>]*><\/p>/)
+      expect(sectionHtml[2]?.html).toContain('<li><p>Item 1</p></li>')
+      expect(sectionHtml[2]?.html).toContain('<li><p>Item 2</p></li>')
+    } finally {
+      rendered.unmount()
+      awareness.destroy()
+      disposeCrdtChannel(doc)
+      doc.free()
+    }
   })
 })

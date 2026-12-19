@@ -2,6 +2,7 @@
   import type { CellContext, HeaderContext } from "@tanstack/svelte-table";
   import PageTableColumnHeader from "@/lib/components/app/PageTableColumnHeader.svelte";
   import PageViewTableCell from "@/lib/components/app/PageViewTableCell.svelte";
+  import { lazyViewSourceEditorPanel } from "@/lib/components/app/lazyRoutes";
   import Icon from "@/lib/components/common/Icon.svelte";
   import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
   import LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
@@ -64,8 +65,14 @@
     return () => closeCanvasViewPicker(id);
   });
 
-  function choose(): void {
+  function preloadViewPicker(): void {
+    void lazyViewSourceEditorPanel.preload();
+  }
+
+  function choose(event: MouseEvent): void {
+    event.stopPropagation();
     if (!writable) return;
+    preloadViewPicker();
     openCanvasViewPicker(ctx.objectId, view);
   }
 
@@ -88,6 +95,7 @@
 
 <div
   class="canvas-view-embed"
+  class:is-broken={target?.status === "error"}
   data-canvas-embed="view"
   data-canvas-view={ctx.objectId}
   tabindex="-1"
@@ -98,6 +106,9 @@
         type="button"
         class="canvas-view-choose"
         data-canvas-view-link={ctx.objectId}
+        onpointerenter={preloadViewPicker}
+        onfocus={preloadViewPicker}
+        onpointerdown={(event) => event.stopPropagation()}
         onclick={choose}
       >
         <Icon name="clip" size={14} />
@@ -111,7 +122,7 @@
       {#if !target || target.status === "loading"}
         <div class="canvas-view-loading skeleton" aria-hidden="true"></div>
       {:else if target.status === "error"}
-                <p class="canvas-view-message" role="status">{target.message}</p>
+        <p class="canvas-view-message canvas-view-error" role="alert"><Icon name="alert-circle" size={14} /><span>{target.message}</span></p>
       {:else if target.block.type === "table"}
         <LinkedTableView
           config={tableDataState.viewTableConfigs[ctx.objectId] ?? null}
@@ -261,10 +272,29 @@
     }
   }
 
+  .canvas-view-embed.is-broken {
+    border: 1px solid color-mix(in oklab, var(--bad) 42%, transparent);
+    background: var(--bad-bg);
+  }
+
   .canvas-view-message {
     margin: 0;
     padding: 8px;
     color: var(--muted);
+  }
+
+  .canvas-view-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--bad);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .canvas-view-error > :global(svg) {
+    flex: none;
+    margin-top: 2px;
   }
 
   .canvas-view-text {

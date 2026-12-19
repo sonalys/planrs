@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { CellContext } from "@tanstack/svelte-table";
-  import RemoteTextSelection from "@/lib/components/editor/RemoteTextSelection.svelte";
   import PropertyValueDisplay from "@/lib/components/properties/PropertyValueDisplay.svelte";
   import PropertyValueEditor from "@/lib/components/properties/PropertyValueEditor.svelte";
   import type { DocumentId } from "@/lib/models/ids";
@@ -24,7 +23,6 @@
   import {
     tableCellDisplayEmpty,
     tableCellKey,
-    tableCellSelectionText,
     tableCellValueForColumn,
   } from "@/lib/table/tableCells";
   import {
@@ -97,23 +95,12 @@
 {#if column}
   {@const cellRedacted = tableCellRedactedValue(cellValue)}
   {@const cellSelectionKey = tableCellKey(row.id, column.id)}
-  {@const cellSelections = cellRedacted
-    ? []
-    : (pageDocumentState.remoteSelections[cellSelectionKey] ?? [])}
   {@const cellFocusUsers =
     pageDocumentState.remoteCellFocus[cellSelectionKey] ?? []}
-  {@const cellReferenceColor =
-    cellSelections.find(
-      (selection) =>
-        selection.references.length > 0 && selection.ranges.length === 0,
-    )?.color ?? null}
-  {@const cellSelectionText =
-    cellSelections.length > 0
-      ? tableCellSelectionText(cellValue, {
-          documents: pagePropertiesState.propertyDocumentOptions,
-          users: pagePropertiesState.propertyUserOptions,
-        })
-      : null}
+  {@const cellFocusLabel =
+    cellFocusUsers.length > 0
+      ? cellFocusUsers.map((user) => user.name).join(", ")
+      : undefined}
   {@const canWrite = tableCellCanWrite(sectionId)}
   {@const editing =
     canWrite &&
@@ -146,7 +133,6 @@
     class:read-only={!accessState.pageCanWrite}
     class:is-redacted={cellRedacted}
     class:remote-cell-focus={cellFocusUsers.length > 0}
-    class:remote-selection-tint={cellReferenceColor !== null}
     class:type-mismatch={cellTypeMismatch}
     title={cellTypeMismatch
       ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
@@ -157,10 +143,10 @@
     data-table-section-id={sectionId}
     data-table-row-ref={row.id}
     data-table-column-id={column.id}
+    data-cell-focus-label={cellFocusLabel}
     data-selection-key={cellSelectionKey}
     data-selection-private="true"
     style:--cell-focus-color={cellFocusUsers[0]?.color}
-    style:--remote-selection-color={cellReferenceColor ?? undefined}
     role={accessState.pageCanWrite && !editing ? "button" : undefined}
     tabindex={editing ? -1 : 0}
     onpointerdown={delegatedBody ? undefined : handleTableCellPointerDown}
@@ -218,14 +204,6 @@
           handleTableCellKeydown(event, targetRow.id, targetColumn, sectionId);
         }}
   >
-    {#if cellSelections.length > 0}
-      <RemoteTextSelection
-        text={cellSelectionText ?? ""}
-        selections={cellSelections}
-        fallback="chip"
-        mode={cellSelectionText === null ? "chip" : "both"}
-      />
-    {/if}
     {#if cellEmpty && !cellRedacted}
       <span class="muted">—</span>
     {:else}

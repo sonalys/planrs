@@ -3,8 +3,12 @@ import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import {
   findFolderByFilterKey,
+  folderRouteKey,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
+import { isCollectionNode } from '@/lib/models/workspace/indexTree'
+import { routeHash } from '@/lib/navigation/router'
+import { copyTextFallback } from '@/lib/utils/clipboard'
 import {
   type DocumentId,
   type FolderKey,
@@ -212,6 +216,47 @@ export function closeShare(): void {
   shareState.shareSaving = false
   shareState.shareError = ''
   shareState.shareNotice = ''
+}
+
+export function copyShareTargetLink(): void {
+  const target = shareState.shareTarget
+  if (!target) return
+  let hash: string
+  if (target.kind === 'document') {
+    hash = routeHash(null, target.id as DocumentId)
+  } else {
+    const folder = findFolderByFilterKey(
+      workspaceIndexState.pageTree,
+      target.id,
+    )
+    hash =
+      folder && isCollectionNode(folder)
+        ? routeHash(null, null, null, null, folder.blockId)
+        : routeHash(
+            folder ? folderRouteKey(folder) : (target.id as FolderKey),
+            null,
+          )
+  }
+  const link = `${location.origin}${location.pathname}${location.search}${hash}`
+  void (async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link)
+      } else {
+        copyTextFallback(link)
+      }
+      shareState.shareNotice = 'Link copied.'
+      showNotice('Link copied.')
+    } catch {
+      try {
+        copyTextFallback(link)
+        shareState.shareNotice = 'Link copied.'
+        showNotice('Link copied.')
+      } catch {
+        shareState.shareError = 'Could not copy the link.'
+      }
+    }
+  })()
 }
 
 export function setShareDraft(subject: string, relation: string): void {

@@ -11,7 +11,10 @@ import {
 } from '@/lib/models/canvas/canvasBlock'
 import { newSectionId } from '@/lib/models/ids'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
-import { PAGE_SECTION_LABELS } from '@/lib/models/page/pageModel'
+import {
+  PAGE_SECTION_LABELS,
+  splitTitleEmoji,
+} from '@/lib/models/page/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { resolvePageBlock } from '@/lib/navigation/blockPath'
 import {
@@ -161,7 +164,9 @@ export function selectPageTitleText(): void {
   const input = document.querySelector<HTMLInputElement>('.page-title-input')
   if (!input || input.readOnly) return
   input.focus()
-  input.select()
+  const parts = splitTitleEmoji(input.value)
+  const start = parts.emoji ? parts.emoji.length + parts.separator.length : 0
+  input.setSelectionRange(start, input.value.length)
 }
 
 let ensuringMinimumPageSection = false

@@ -2098,6 +2098,9 @@
 }
 
 .canvas-link-form {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  box-sizing: border-box;
   color: var(--text);
   user-select: text;
   -webkit-user-select: text;
@@ -2261,6 +2264,23 @@
 }
 
 @media (max-width: 640px) {
+  .canvas-toolbar {
+    inset-inline: 8px auto;
+    margin-inline: 0;
+    inline-size: fit-content;
+    max-width: calc(100% - 56px);
+    gap: 1px;
+    padding: 3px;
+  }
+
+  .canvas-toolbar .canvas-tool,
+  .canvas-expand {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+    width: 32px;
+    height: 32px;
+  }
+
   .canvas-panel {
     max-width: calc(100% - 20px);
   }

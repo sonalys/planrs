@@ -247,6 +247,47 @@ describe('PropertyValueDisplay references', () => {
       screen.getByRole('link', { name: 'https://example.com/' }),
     ).toHaveAttribute('draggable', 'false')
   })
+
+  it('renders trashed, missing, and circular references with distinct broken error styling (UR-2)', () => {
+    const first = render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: READABLE } },
+      documents: [{ id: READABLE, title: 'Old Roadmap' }],
+      referenceAccess: () => 'trashed',
+      onOpenDocument: vi.fn(),
+    })
+    const trashed = screen.getByText('Old Roadmap (In Trash)')
+    expect(trashed).toHaveClass('property-reference-broken')
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    first.unmount()
+
+    const second = render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: UNREADABLE } },
+      documents: [],
+      referenceAccess: () => 'missing',
+      onOpenDocument: vi.fn(),
+    })
+    const missing = screen.getByText('Broken reference · Page not found')
+    expect(missing).toHaveClass('property-reference-broken')
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    second.unmount()
+
+    const third = render(PropertyValueDisplay, {
+      value: {
+        type: 'reference',
+        value: { $ref: READABLE, property: 'loop' },
+      },
+      documents: [{ id: READABLE, title: 'Loop Page' }],
+      referenceValues: {
+        [referenceValueKey(READABLE, null, 'loop')]: '[CIRCULAR REF]',
+      },
+      referenceAccess: () => 'readable',
+      onOpenDocument: vi.fn(),
+    })
+    const circular = screen.getByText('[CIRCULAR REF]')
+    expect(circular).toHaveClass('property-reference-broken')
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    third.unmount()
+  })
 })
 
 describe('PropertyValueDisplay links', () => {

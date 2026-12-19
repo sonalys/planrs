@@ -3,6 +3,7 @@ import {
   createTouchReleaseGuard,
   readActiveTouchPointerIds,
 } from '@/lib/utils/activeTouchPointers'
+import { closeAllFloatingMenus } from '@/lib/utils/floatingMenus'
 
 function isOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
   const rect = dialog.getBoundingClientRect()
@@ -19,7 +20,15 @@ export function modalDialog(
   onclose: () => void,
 ): { update: (next: () => void) => void; destroy: () => void } {
   let requestClose = onclose
-  const opener = document.activeElement
+  closeAllFloatingMenus()
+  const rawOpener = document.activeElement
+  const opener =
+    rawOpener instanceof HTMLElement &&
+    rawOpener !== document.body &&
+    rawOpener.getAttribute('aria-haspopup') !== 'menu' &&
+    rawOpener.closest('[data-floating-menu-root]') === null
+      ? rawOpener
+      : null
   const listeners = new AbortController()
   const { signal } = listeners
 
@@ -86,11 +95,15 @@ export function modalDialog(
       listeners.abort()
       const active = document.activeElement
       if (
+        node.dataset.skipRestoreFocus !== 'true' &&
         opener instanceof HTMLElement &&
         opener.isConnected &&
+        opener !== node &&
+        !node.contains(opener) &&
+        !opener.closest('[inert]') &&
         (active === null || active === document.body)
       ) {
-        opener.focus()
+        opener.focus({ preventScroll: true })
       }
     },
   }

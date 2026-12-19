@@ -4,6 +4,13 @@
     ensureActiveTouchTracking,
     readActiveTouchPointerIds,
   } from "@/lib/utils/activeTouchPointers";
+  import {
+    closeAllFloatingMenus,
+    registerFloatingMenuCloser,
+    unregisterFloatingMenuCloser,
+  } from "@/lib/utils/floatingMenus";
+
+  export { closeAllFloatingMenus };
 
   export type FloatingCloseReason =
     | "escape"
@@ -84,7 +91,7 @@
           (event.buttons & 2) === 0 &&
           !event.ctrlKey
         ) {
-          activeSecondaryPointerId = null;
+          flushSecondaryRelease();
         }
       },
       true,
@@ -113,7 +120,10 @@
       true,
     );
     window.addEventListener("contextmenu", (event: MouseEvent) => {
-      if (!event.defaultPrevented && activeSecondaryPointerId !== null) {
+      if (
+        activeSecondaryPointerId !== null &&
+        (!event.defaultPrevented || ((event.buttons & 2) === 0 && !event.ctrlKey))
+      ) {
         flushSecondaryRelease();
       }
     });
@@ -309,6 +319,19 @@
     if (returnFocusTo instanceof HTMLElement) return returnFocusTo;
     return resolveAnchorElement();
   }
+  function hasContainLayoutAncestor(el: HTMLElement | null): boolean {
+    if (!el || typeof getComputedStyle !== "function") return false;
+    let node: HTMLElement | null = el;
+    while (node && node !== document.documentElement) {
+      const contain = getComputedStyle(node).contain;
+      if (contain && /\b(layout|strict|content)\b/.test(contain)) {
+        return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
   function hasTransformAncestor(el: HTMLElement | null): boolean {
     if (!el || typeof getComputedStyle !== "function") return false;
     let node: HTMLElement | null = el;
@@ -419,9 +442,16 @@
       if (isAnchorMissingOrHidden(anchorEl, lastAnchorRect !== null)) {
         return false;
       }
-      return !hasTransformAncestor(anchorEl);
+      return (
+        !hasTransformAncestor(anchorEl) && !hasContainLayoutAncestor(anchorEl)
+      );
     }
-    if (point) return !hasTransformAncestor(pointAnchorEl);
+    if (point) {
+      return (
+        !hasTransformAncestor(pointAnchorEl) &&
+        !hasContainLayoutAncestor(pointAnchorEl)
+      );
+    }
     return false;
   }
 
@@ -509,6 +539,7 @@
   function popFromStack(): void {
     const index = openMenuStack.lastIndexOf(stackToken);
     if (index >= 0) openMenuStack.splice(index, 1);
+    unregisterFloatingMenuCloser(stackToken);
   }
 
   function requestClose(reason: FloatingCloseReason): void {
@@ -519,7 +550,19 @@
       restoreFocus === "always" ||
       (restoreFocus === "escape" && reason === "escape");
     const returnTarget = shouldRestore ? resolveReturnFocus() : null;
+    const anchorEl = resolveAnchorElement();
     hideNativePopover();
+    if (
+      !shouldRestore &&
+      reason !== "tab" &&
+      anchorEl &&
+      document.activeElement === anchorEl
+    ) {
+      anchorEl.blur();
+    }
+    if (reason === "programmatic" && anchorEl) {
+      suppressNextTriggerClick(anchorEl);
+    }
     onclose(reason);
     if (returnTarget && returnTarget.isConnected) {
       returnTarget.focus({ preventScroll: true });
@@ -747,6 +790,7 @@
     if (!openMenuStack.includes(stackToken)) {
       openMenuStack.push(stackToken);
     }
+    registerFloatingMenuCloser(stackToken, () => requestClose("programmatic"));
     let cancelled = false;
     let pendingSecondaryOpen: (() => void) | null = null;
     const cssAnchored = untrack(() => prepareCssAnchor());
@@ -840,6 +884,7 @@
       });
     };
 
+    let secondaryFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     if (
       usePopover &&
       popoverMode === "auto" &&
@@ -847,10 +892,20 @@
       activeSecondaryPointerId !== null
     ) {
       pendingSecondaryOpen = () => {
+        if (secondaryFallbackTimer !== null) {
+          clearTimeout(secondaryFallbackTimer);
+          secondaryFallbackTimer = null;
+        }
         pendingSecondaryOpen = null;
         finishOpen();
       };
       secondaryReleaseCallbacks.add(pendingSecondaryOpen);
+      secondaryFallbackTimer = setTimeout(() => {
+        secondaryFallbackTimer = null;
+        if (pendingSecondaryOpen) {
+          flushSecondaryRelease();
+        }
+      }, 150);
     } else {
       finishOpen();
     }
@@ -894,7 +949,9 @@
               : null;
         if (targetEl?.closest(".popup-form")) return;
         const openPopover = targetEl?.closest("[popover]:popover-open");
-        if (openPopover && openPopover !== el) return;
+        if (openPopover && openPopover !== el && !el.contains(openPopover)) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
@@ -925,6 +982,10 @@
       cancelled = true;
       touchReleaseGuard.clear();
       isTouchReleaseGuarded = () => false;
+      if (secondaryFallbackTimer !== null) {
+        clearTimeout(secondaryFallbackTimer);
+        secondaryFallbackTimer = null;
+      }
       if (pendingSecondaryOpen) {
         secondaryReleaseCallbacks.delete(pendingSecondaryOpen);
         pendingSecondaryOpen = null;

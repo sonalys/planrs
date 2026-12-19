@@ -22,7 +22,10 @@ const fake = vi.hoisted(() => ({
   unlinked: [] as string[],
   values: {} as Record<string, Record<string, unknown>>,
   options: [] as Array<{ id: string; title: string }>,
-  summaries: {} as Record<string, { properties: Record<string, unknown> }>,
+  summaries: {} as Record<
+    string,
+    { properties: Record<string, unknown>; deleted_at?: string | null }
+  >,
 
   objects: [] as PageSectionEntry[],
 
@@ -73,6 +76,7 @@ vi.mock('@/lib/app/core/access.svelte', () => ({
   },
   canReadReference: () => fake.canRead,
   canWriteReference: () => true,
+  ensureReferenceMetadata: () => {},
   requirePageWrite: () => true,
 }))
 vi.mock('./pageHistory', () => ({
@@ -88,6 +92,7 @@ vi.mock('./checklistPaste', () => ({
 vi.mock('@/lib/app/core/documents.svelte', () => ({
   pageTitle: () => 'Source',
   documentSummary: (id: string) => fake.summaries[id] ?? null,
+  isDocumentTrashed: (id: string) => fake.summaries[id]?.deleted_at != null,
 }))
 vi.mock('./pageProperties.svelte', () => ({
   pagePropertiesState: {
@@ -171,6 +176,7 @@ beforeEach(() => {
   fake.unlinked = []
   fake.pageCanWrite = true
   fake.canRead = true
+  fake.summaries = {}
 })
 
 describe('view target', () => {
@@ -198,6 +204,14 @@ describe('view target', () => {
     expect(resolveViewTarget(viewOf(SOURCE, nestedView)).status).toBe('error')
     expect(resolveViewTarget(viewOf(newDocumentId(), table))).toEqual({
       status: 'loading',
+    })
+    fake.summaries[SOURCE] = {
+      properties: {},
+      deleted_at: '2026-12-19T00:00:00Z',
+    }
+    expect(resolveViewTarget(viewOf(SOURCE, firstChecklist))).toEqual({
+      status: 'error',
+      message: 'Source page is in Trash.',
     })
   })
   it('holds the pages the views show and lets go of the others', async () => {

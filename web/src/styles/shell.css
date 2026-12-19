@@ -334,6 +334,7 @@
 }
 
 .icon-button.mobile-sidebar-toggle,
+.sidebar-icon-action.mobile-sidebar-close,
 .sidebar-backdrop {
   display: none;
 }
@@ -1591,6 +1592,7 @@
 .topbar {
   position: relative;
   z-index: var(--z-topbar);
+  isolation: isolate;
   display: flex;
   flex: none;
   align-items: center;

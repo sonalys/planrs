@@ -15,7 +15,10 @@ import {
 import { blockTableConfig } from './blockTables.svelte'
 import { canvasDocumentIds } from '@/lib/app/canvas/canvas.svelte'
 import { mapDocumentIds } from '@/lib/app/map/map.svelte'
-import { documentsState } from '@/lib/app/core/documents.svelte'
+import {
+  documentsState,
+  isDocumentTrashed,
+} from '@/lib/app/core/documents.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { viewSourceBlock, viewSourceState } from './viewSources.svelte'
@@ -36,6 +39,11 @@ class TableDataState {
     const errors: Record<string, string> = {}
     for (const section of pageSectionsState.pageAndCanvasSections) {
       if (section.type !== 'view' || section.draft || !section.view) continue
+      if (isDocumentTrashed(section.view.$ref)) {
+        statuses[section.id] = 'error'
+        errors[section.id] = 'Source page is in Trash.'
+        continue
+      }
       const source = viewSourceState(section.view.$ref)
       const target = viewSourceBlock(section.view.$ref, section.view.block)
       if (target?.type === 'table') {

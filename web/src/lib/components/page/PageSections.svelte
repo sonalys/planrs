@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from "svelte";
-  import { mount, onMount, unmount, untrack } from "svelte";
+  import { mount, onDestroy, onMount, unmount, untrack } from "svelte";
   import type { WasmCrdtDocument } from "@/lib/api/wasm";
   import type { NewPageBlock } from "@/lib/collab/pageBlocks";
   import { PAGE_BODY_ROOT } from "@/lib/collab/pageBody";
@@ -287,6 +287,7 @@
     restoreMissingBlob?: (id: DocumentId) => Promise<boolean>;
 
     onError?: (message: string) => void;
+    onSelectionChange?: () => void;
 
     requestLinkBlockPreview?: (
       id: SectionId,
@@ -384,6 +385,10 @@
       item: ChecklistItemState,
       sectionId: string,
     ) => "keep" | undefined;
+    beginChecklistDraft?: (
+      afterTargetId: DocumentId | null,
+      sectionId: string,
+    ) => void;
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>;
 
     addSectionBefore?: (beforeKey: string) => Promise<void>;
@@ -630,6 +635,7 @@
     tableColumnEditor,
     viewSourceEditor,
     addChecklistItemAfter,
+    beginChecklistDraft,
     addSectionAfter,
     addSectionBefore,
     applyTextSectionCommand,
@@ -679,6 +685,7 @@
     resolveView,
     viewCanvasBlock,
     updateRichTextReferences,
+    onSelectionChange,
   }: Props = $props();
   const uid = $props.id();
 
@@ -887,15 +894,41 @@
     };
   }
 
+  const mountedSectionHosts = new Set<() => void>();
+
   const flowSectionContext: PageSectionHostContext = {
     widget: sectionWidget,
     draft: sectionDraft,
     registerDraftHost: registerFlowDraftHost,
+    disposed: false,
+    registerHost(teardown) {
+      mountedSectionHosts.add(teardown);
+      return () => {
+        mountedSectionHosts.delete(teardown);
+      };
+    },
   };
+
+  function disposeSectionHosts(): void {
+    flowSectionContext.disposed = true;
+    for (const teardown of [...mountedSectionHosts]) {
+      teardown();
+    }
+    mountedSectionHosts.clear();
+  }
+
+  onDestroy(disposeSectionHosts);
+
+  $effect(() => {
+    flowSectionContext.disposed = false;
+    return disposeSectionHosts;
+  });
 
   $effect(() => {
     void flowDraftTargetRevision;
-    if (!usePageRoot || !newSectionAfterKey) return;
+    if (flowSectionContext.disposed || !usePageRoot || !newSectionAfterKey) {
+      return;
+    }
     const sectionId = newSectionAfterKey;
     const container = flowDraftTargets.get(sectionId);
     if (!container) return;
@@ -907,10 +940,16 @@
       target: host,
       props: { ctx: flowSectionContext, sectionId, role: "draft" },
     });
-    return () => {
+    let tornDown = false;
+    const teardown = () => {
+      if (tornDown) return;
+      tornDown = true;
+      unregister?.();
       void unmount(instance);
       host.remove();
     };
+    const unregister = flowSectionContext.registerHost?.(teardown);
+    return teardown;
   });
 
   function handleFlowChange(sections: SerializedFlowSection[]): void {
@@ -1158,6 +1197,7 @@
     {checklistPasteEntries}
     {checklistIndent}
     {addChecklistItemAfter}
+    {beginChecklistDraft}
     {beginChecklistDrag}
     {commitChecklistDraft}
     {setChecklistDraftLabel}
@@ -1352,6 +1392,7 @@
             onviewblockadded={viewBlockAdded}
             onselectionhandle={(handle) =>
               registerFlowSelectionHandle(key, handle)}
+            {onSelectionChange}
             onchange={() => {}}
           />
         {/key}

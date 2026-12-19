@@ -506,6 +506,24 @@
   background: var(--muted);
 }
 
+.page-block.view-block.view-block-broken::before {
+  background: var(--bad);
+}
+
+.view-source-broken,
+.view-source-broken-icon {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.view-source-broken-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-inline-start: 2px;
+}
+
 .view-source-draft {
   display: flex;
   align-items: center;
@@ -540,6 +558,29 @@
   margin: 0;
   padding: 4px 0;
   color: var(--muted);
+}
+
+.view-block-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklab, var(--bad) 36%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.view-block-error > svg {
+  flex: none;
+}
+
+.view-table-error {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
 }
 
 .block-placeholder {

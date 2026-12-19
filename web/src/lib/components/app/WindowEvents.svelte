@@ -21,7 +21,10 @@
     dialogsState,
     emojiDrawer,
   } from "@/lib/app/core/dialogs.svelte";
-  import { layoutState } from "@/lib/app/core/layout.svelte";
+  import {
+    handleWindowResize,
+    layoutState,
+  } from "@/lib/app/core/layout.svelte";
   import {
     handlePageHistoryShortcut,
     stepPageHistory,
@@ -60,9 +63,29 @@
   import { getViewChrome } from "@/lib/components/navigation/viewChrome.svelte";
 
   const viewChrome = getViewChrome();
+
+  $effect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const query = window.matchMedia("(max-width: 860px)");
+    const onMediaChange = (event: MediaQueryListEvent) => {
+      if (!event.matches && layoutState.mobileSidebarOpen) {
+        layoutState.mobileSidebarOpen = false;
+      }
+    };
+    query.addEventListener("change", onMediaChange);
+    return () => {
+      query.removeEventListener("change", onMediaChange);
+    };
+  });
 </script>
 
 <svelte:window
+  onresize={handleWindowResize}
   ondragend={endDrag}
   onpointerdown={() => {
     layoutState.pointerGestureActive = true;

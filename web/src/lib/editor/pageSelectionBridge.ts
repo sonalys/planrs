@@ -464,6 +464,7 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     bridgeCrossedWidget = false
     const usePageRoot = deps.isUsePageRoot()
     const target = eventElement(event)
+    if (target?.closest('.heading-level-menu button')) return
     const sourceEditor = target?.closest('.rich-text-content')
     if (!sourceEditor) return
     if (

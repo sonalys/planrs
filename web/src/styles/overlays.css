@@ -334,6 +334,19 @@ dialog:modal::backdrop {
   min-width: 0;
 }
 
+.access-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.access-footer-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .snapshots-dialog {
   flex-direction: column;
   gap: 0;

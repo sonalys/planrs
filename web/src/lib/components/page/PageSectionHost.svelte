@@ -13,8 +13,10 @@
   let { ctx, sectionId, role }: Props = $props()
 </script>
 
-{#if role === 'widget'}
-  {@render ctx.widget(sectionId)}
-{:else}
-  {@render ctx.draft(sectionId)}
+{#if !ctx.disposed}
+  {#if role === 'widget'}
+    {@render ctx.widget(sectionId)}
+  {:else}
+    {@render ctx.draft(sectionId)}
+  {/if}
 {/if}

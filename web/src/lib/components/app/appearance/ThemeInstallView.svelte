@@ -473,6 +473,7 @@
             type="button"
             class="secondary small"
             onclick={() => {
+              livePreviewActive = false;
               clearThemePreview();
               oncancel();
             }}
@@ -485,6 +486,7 @@
             disabled={!online ||
               submitting ||
               !verified ||
+              (installing && displayName.trim() === "") ||
               (needsBreakingAck && !acknowledgeBreaking)}
           >
             {submitting

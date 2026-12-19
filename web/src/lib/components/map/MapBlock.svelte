@@ -1576,6 +1576,7 @@
   function handlePinClick(pin: MapPinObject, additive: boolean): void {
     if (recentlyDraggedPinId === pin.id) return;
     entered = true;
+    keepFocusInsideCard();
     contextMenu = null;
     unplacedMenuOpen = false;
     nextPanelCollapsed = true;
@@ -1762,6 +1763,9 @@
     contextMenu = null;
     onremove(toRemove);
     keepFocusInsideCard();
+    void tick().then(() => {
+      if (!destroyed) surfaceEl?.focus({ preventScroll: true });
+    });
   }
 
   function handleMapChange(
@@ -2112,6 +2116,16 @@
     markPointerInsideCard();
     if (event.pointerType !== "touch") {
       entered = true;
+    }
+    if (
+      event.button === 0 &&
+      event.target instanceof Element &&
+      event.target.closest(".map-surface") !== null &&
+      event.target.closest(
+        ".map-popover, .map-context-menu, .floating-menu, .popup-form, input, textarea, select",
+      ) === null
+    ) {
+      keepFocusInsideCard();
     }
   }
 
@@ -2655,6 +2669,23 @@
             scrollZoom: false,
             attributionControl: false,
           });
+
+          const resolveMissingStyleImage = (id: string): void => {
+            if (id && !instance.hasImage(id)) {
+              instance.addImage(id, {
+                width: 1,
+                height: 1,
+                data: new Uint8Array(4),
+              });
+            }
+          };
+          if (typeof instance.setMissingStyleImageResolver === "function") {
+            instance.setMissingStyleImageResolver(resolveMissingStyleImage);
+          } else {
+            instance.on("styleimagemissing", (event: { id: string }) => {
+              resolveMissingStyleImage(event?.id ?? "");
+            });
+          }
 
           if (initialDisplay.tilt3d) {
             instance.touchZoomRotate?.enableRotation?.();

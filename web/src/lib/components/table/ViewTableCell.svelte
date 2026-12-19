@@ -19,6 +19,7 @@
     noWrap?: boolean;
     remoteFocused?: boolean;
     remoteFocusColor?: string | null;
+    remoteFocusLabel?: string | null;
 
     remoteSelectionColor?: string | null;
 
@@ -32,6 +33,7 @@
     noWrap = false,
     remoteFocused = false,
     remoteFocusColor = null,
+    remoteFocusLabel = null,
     remoteSelectionColor = null,
     onNavigate,
     children,
@@ -103,6 +105,7 @@
   data-table-cell={cellKey}
   data-table-row-ref={rowRef}
   data-table-column-id={columnId}
+  data-cell-focus-label={remoteFocusLabel ?? undefined}
   data-selection-key={cellKey}
   data-selection-private="true"
   style:--cell-focus-color={remoteFocusColor ?? undefined}

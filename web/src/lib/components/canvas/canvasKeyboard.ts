@@ -197,11 +197,10 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       }
     }
     if (event.key !== 'Escape') return
-    if (event.target === surface) return
     if (
       ctx.hasEditing() ||
       ctx.hasEditingValue() ||
-      focusedBlockContent(event.target)
+      (ctx.getCanWrite() && focusedBlockContent(event.target))
     ) {
       return
     }
@@ -236,7 +235,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       flushNudge()
       if (ctx.hasGesture()) {
         ctx.cancelActiveGesture()
-      } else if (ctx.getTool() !== 'select') {
+      } else if (ctx.getCanWrite() && ctx.getTool() !== 'select') {
         ctx.setTool('select')
       } else if (ctx.getSelection().length > 0) {
         ctx.setSelection([])
@@ -251,7 +250,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       flushNudge()
       if (ctx.hasGesture()) {
         ctx.cancelActiveGesture()
-      } else if (ctx.getTool() !== 'select') {
+      } else if (ctx.getCanWrite() && ctx.getTool() !== 'select') {
         ctx.setTool('select')
       } else if (ctx.getSelection().length > 0) {
         ctx.setSelection([])
@@ -271,7 +270,11 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     ) {
       return
     }
-    if (event.target instanceof Node && ctx.getRoot()?.contains(event.target)) {
+    if (
+      ctx.hasEditing() ||
+      ctx.hasEditingValue() ||
+      (ctx.getCanWrite() && focusedBlockContent(event.target))
+    ) {
       return
     }
     if (document.querySelector('dialog:modal, [popover]:popover-open')) return
@@ -287,7 +290,8 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     ) {
       ctx.setNextPanelCollapsed(true)
     } else if (ctx.hasGesture()) ctx.cancelActiveGesture()
-    else if (ctx.getTool() !== 'select') ctx.setTool('select')
+    else if (ctx.getCanWrite() && ctx.getTool() !== 'select')
+      ctx.setTool('select')
     else if (ctx.getSelection().length > 0) ctx.setSelection([])
     else void ctx.toggleExpanded()
   }
@@ -344,7 +348,8 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       ) {
         ctx.setNextPanelCollapsed(true)
       } else if (ctx.hasGesture()) ctx.cancelActiveGesture()
-      else if (ctx.getTool() !== 'select') ctx.setTool('select')
+      else if (ctx.getCanWrite() && ctx.getTool() !== 'select')
+        ctx.setTool('select')
       else if (ctx.getSelection().length > 0) ctx.setSelection([])
       else if (ctx.getExpanded()) void ctx.toggleExpanded()
       else if (ctx.getEntered()) ctx.setEntered(false)

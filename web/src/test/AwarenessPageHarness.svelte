@@ -10,7 +10,6 @@
     collectAwarenessPresence,
   } from '@/lib/collab/awareness'
   import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
-  import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import MapBlock from '@/lib/components/map/MapBlock.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import PageTitle from '@/lib/components/page/PageTitle.svelte'
@@ -183,10 +182,9 @@
   {@const cellKey = `table:${sectionId}:${row.id}:${context.column.id}`}
   {@const text = column ? formatCellValue(row.cells[column.id]) : ''}
   {@const cellFocusUsers = focusedCells[cellKey] ?? []}
-  {@const cellSelections = remoteSelections[cellKey] ?? []}
   <div
     class="table-cell"
-    class:cell-remote-focus={cellFocusUsers.length > 0}
+    class:remote-cell-focus={cellFocusUsers.length > 0}
     data-cell-focus-label={cellFocusUsers.length > 0
       ? cellFocusUsers.map((entry) => entry.name).join(', ')
       : undefined}
@@ -195,14 +193,6 @@
     data-selection-private="true"
     style:--cell-focus-color={cellFocusUsers[0]?.color}
   >
-    {#if cellSelections.length > 0}
-      <RemoteTextSelection
-        {text}
-        selections={cellSelections}
-        fallback="chip"
-        mode="both"
-      />
-    {/if}
     <span>{text || '—'}</span>
   </div>
 {/snippet}

@@ -248,7 +248,7 @@ function tableCellPositionFromTarget(
 export function cellFocusKeyFromTarget(
   target: EventTarget | null,
 ): string | null {
-  const position = tableCellPositionFromTarget(target)
+  const position = tableCellPositionFromTarget(target, true)
   return position ? tableCellKey(position.rowRef, position.columnId) : null
 }
 
@@ -526,8 +526,7 @@ export function focusTableCell(
   return true
 }
 
-export async function focusTextSection(id: string, attempt = 0): Promise<void> {
-  await tick()
+function focusMountedTextSection(id: string): boolean {
   const section = document.querySelector<HTMLElement>(
     `[data-page-section="${CSS.escape(id)}"]`,
   )
@@ -539,13 +538,20 @@ export async function focusTextSection(id: string, attempt = 0): Promise<void> {
         detail: { id },
       }),
     )
-    return
+    return true
   }
   const element = section?.querySelector<HTMLElement>('.rich-text-content')
   if (element) {
     element.focus()
-    return
+    return true
   }
+  return false
+}
+
+export async function focusTextSection(id: string, attempt = 0): Promise<void> {
+  if (focusMountedTextSection(id)) return
+  await tick()
+  if (focusMountedTextSection(id)) return
   if (attempt < 20) {
     setTimeout(() => void focusTextSection(id, attempt + 1), 50)
   }

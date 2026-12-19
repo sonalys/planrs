@@ -25,7 +25,33 @@ export const OFFLINE_REFERENCE = '[Not available offline]'
 export const OFFLINE_REASON =
   'This page is not available offline. It is shown once the connection returns.'
 export const CIRCULAR_REFERENCE = '[CIRCULAR REF]'
+export const TRASHED_REFERENCE = '[In Trash]'
+export const TRASHED_REASON = 'Referenced page is in Trash.'
+export const MISSING_REFERENCE = '[Page not found]'
+export const MISSING_REASON = 'Referenced page no longer exists.'
+export const BROKEN_SECTION_REFERENCE = '[Deleted block]'
+const BROKEN_SECTION_REASON = 'The referenced block was removed.'
+export const BROKEN_PROPERTY_REFERENCE = '[Deleted property]'
+const BROKEN_PROPERTY_REASON = 'The referenced property was removed.'
 export const LINK_UNAVAILABLE = 'This link is not available.'
+
+export function brokenReferenceInfo(
+  value: string | undefined,
+): { suffix: string; reason: string } | null {
+  if (value === TRASHED_REFERENCE) {
+    return { suffix: ' (In Trash)', reason: TRASHED_REASON }
+  }
+  if (value === MISSING_REFERENCE) {
+    return { suffix: ' (Not found)', reason: MISSING_REASON }
+  }
+  if (value === BROKEN_SECTION_REFERENCE) {
+    return { suffix: ' (Deleted block)', reason: BROKEN_SECTION_REASON }
+  }
+  if (value === BROKEN_PROPERTY_REFERENCE) {
+    return { suffix: ' (Deleted property)', reason: BROKEN_PROPERTY_REASON }
+  }
+  return null
+}
 
 export function referenceValueKey(
   id: string,

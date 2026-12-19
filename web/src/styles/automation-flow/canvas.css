@@ -756,6 +756,7 @@
 
 .flow-canvas-shell {
   position: relative;
+  z-index: 0;
   display: flex;
   flex-direction: column;
   min-inline-size: 0;

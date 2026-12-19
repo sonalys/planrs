@@ -19,6 +19,7 @@ import {
 import type { UpdateAppearancePayload } from './themes'
 import { declareFromRow } from './pageDeclaration'
 import {
+  BLOBS,
   COMMENTERS,
   deleteRecords,
   DOCUMENTS,
@@ -1372,26 +1373,6 @@ export async function listCachedDocumentIds(): Promise<string[]> {
   return [...ids]
 }
 
-function deleteCopy(id: string): Promise<void> {
-  return openDatabase().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction(
-          [DOCUMENTS, MENTIONS, COMMENTERS],
-          'readwrite',
-        )
-        transaction.objectStore(DOCUMENTS).delete(id)
-        transaction.objectStore(MENTIONS).delete(id)
-        transaction.objectStore(COMMENTERS).delete(id)
-        transaction.oncomplete = () => resolve()
-        transaction.onerror = () =>
-          reject(transaction.error ?? new Error('Offline delete failed'))
-        transaction.onabort = () =>
-          reject(transaction.error ?? new Error('Offline delete aborted'))
-      }),
-  )
-}
-
 async function removeCachedDocument(
   id: string,
   keepPending: boolean,
@@ -1407,14 +1388,54 @@ async function removeCachedDocument(
   }
   try {
     return await withLock(id, async () => {
-      const pending = await readPendingRaw(id)
-      if (keepPending && pending.length > 0) return false
-      clearMemory()
-      await deleteRecords(
-        PENDING,
-        pending.map((entry) => entry.key),
+      const db = await openDatabase()
+      const result = await new Promise<{ removed: boolean; unsent: boolean }>(
+        (resolve, reject) => {
+          const transaction = db.transaction(
+            [DOCUMENTS, PENDING, MENTIONS, COMMENTERS, BLOBS],
+            'readwrite',
+          )
+          let removed = false
+          let unsent = false
+          const pendingStore = transaction.objectStore(PENDING)
+          const pendingKeysRequest = pendingStore
+            .index('document')
+            .getAllKeys(id)
+          pendingKeysRequest.onsuccess = () => {
+            const pendingKeys = pendingKeysRequest.result as IDBValidKey[]
+            if (keepPending && pendingKeys.length > 0) {
+              return
+            }
+            removed = true
+            clearMemory()
+            if (pendingKeys.length > 0) {
+              unsent = true
+              for (const key of pendingKeys) pendingStore.delete(key)
+            }
+            transaction.objectStore(DOCUMENTS).delete(id)
+            transaction.objectStore(MENTIONS).delete(id)
+            transaction.objectStore(COMMENTERS).delete(id)
+            const cursorRequest = transaction.objectStore(BLOBS).openCursor()
+            cursorRequest.onsuccess = () => {
+              const cursor = cursorRequest.result
+              if (!cursor) return
+              const value = cursor.value as { document?: string } | undefined
+              if (value?.document === id) {
+                unsent = true
+                cursor.delete()
+              }
+              cursor.continue()
+            }
+          }
+          transaction.oncomplete = () => resolve({ removed, unsent })
+          transaction.onerror = () =>
+            reject(transaction.error ?? new Error('Offline delete failed'))
+          transaction.onabort = () =>
+            reject(transaction.error ?? new Error('Offline delete aborted'))
+        },
       )
-      await deleteCopy(id)
+      if (!result.removed) return false
+      if (result.unsent) notifyUnsentChange()
       notifySearchDeleted(id)
       return true
     })

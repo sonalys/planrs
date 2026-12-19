@@ -26,6 +26,7 @@ import {
   focusSectionTarget,
 } from '@/lib/navigation/focusNavigation'
 import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
+import { suppressNextEnterChar } from '@/lib/utils/enterGuard'
 import { isBlockCaret } from './blockCaret'
 import {
   caretColumnX,
@@ -46,6 +47,7 @@ import {
   BULLET_LIST_NODE,
   CODE_BLOCK_NODE,
   HEADING_NODE,
+  LIST_ITEM_NODE,
   MENTION_NODE,
   ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
@@ -2461,6 +2463,20 @@ export function createFlowSyncController(
     )
   }
 
+  function isInsideList(pos: Selection['$from']): boolean {
+    for (let depth = pos.depth; depth > 0; depth -= 1) {
+      const name = pos.node(depth).type.name
+      if (
+        name === LIST_ITEM_NODE ||
+        name === BULLET_LIST_NODE ||
+        name === ORDERED_LIST_NODE
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   function handleEnterAtEnd(
     view: EditorView,
     event: KeyboardEvent,
@@ -2478,7 +2494,8 @@ export function createFlowSyncController(
     const selection = view.state.selection
     if (
       selection.$from.parent.type.spec.code ||
-      isCodeBlockFenceTrigger(view.state)
+      isCodeBlockFenceTrigger(view.state) ||
+      isInsideList(selection.$from)
     ) {
       return false
     }
@@ -2494,6 +2511,7 @@ export function createFlowSyncController(
         (section.kind === 'heading' || inHeading || atSectionEnd)
       ) {
         event.preventDefault()
+        suppressNextEnterChar()
         onEnterAtEnd(section.id)
         return true
       }
@@ -2502,6 +2520,7 @@ export function createFlowSyncController(
     const atEndOfDocument = selection.from === view.state.doc.content.size - 1
     if (atEndOfDocument || inHeading) {
       event.preventDefault()
+      suppressNextEnterChar()
       onEnterAtEnd()
       return true
     }

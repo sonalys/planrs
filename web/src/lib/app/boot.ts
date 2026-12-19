@@ -3,6 +3,7 @@ import { graphqlMe } from '@/lib/api/graphql'
 import {
   cacheJson,
   isNetworkError,
+  onWorkspaceCacheReset,
   readJson,
   resetWorkspaceCaches,
 } from '@/lib/api/offline'
@@ -50,6 +51,7 @@ import {
 import {
   androidAppState,
   checkForAndroidRelease,
+  isAndroidBrowser,
   startAndroidAppWatcher,
 } from '@/lib/app/core/androidApp.svelte'
 import { initMobileInstallPrompt } from '@/lib/app/core/mobileInstallPrompt.svelte'
@@ -98,6 +100,7 @@ import {
   installServiceWorkerNotificationBridge,
   syncExistingPushSubscription,
 } from '@/lib/app/core/pushNotifications.svelte'
+import { clearPushMetaDb } from '@/lib/app/core/pushMetaDb'
 import {
   closeBlobPicker,
   warmUserBlobCatalog,
@@ -493,8 +496,20 @@ export function startApp() {
       if (next) {
         updateLocalAuthIdentity()
         refreshCollaborationIdentity()
-        void refreshAccessRelations(true)
-        void syncExistingPushSubscription()
+        if (!current) {
+          authState.publicMode = false
+          connectionState.networkOnline = true
+          void (async () => {
+            const decision = await confirmSignedInAccount(next)
+            if (decision !== 'proceed') return
+            await refreshAccessRelations(true)
+            await loadWorkspace()
+            void syncExistingPushSubscription()
+          })()
+        } else {
+          void refreshAccessRelations(true)
+          void syncExistingPushSubscription()
+        }
       } else {
         closeSettings()
         clearTrashState()
@@ -522,6 +537,7 @@ export function startApp() {
   const stopUpdateWatcher = startAppUpdateWatcher()
   const stopAndroidWatcher = startAndroidAppWatcher()
   const stopPwaWatcher = startPwaWatcher()
+  const stopWorkspaceCacheReset = onWorkspaceCacheReset(() => clearPushMetaDb())
   initMobileInstallPrompt()
   let exchangingAndroidOidc = false
   const handleAndroidOidcCallback = async (
@@ -615,7 +631,11 @@ export function startApp() {
       }
       if (reconnected) {
         void checkForAppUpdate(true)
-        if (androidAppState.native || isAndroidNative()) {
+        if (
+          androidAppState.native ||
+          isAndroidNative() ||
+          isAndroidBrowser()
+        ) {
           void checkForAndroidRelease(true)
         }
       }
@@ -857,6 +877,7 @@ export function startApp() {
     stopAndroidOidc()
     stopAndroidWidgetSync()
     stopPwaWatcher()
+    stopWorkspaceCacheReset()
     stopNotificationBridge()
     setSessionEndedHandler(null)
     setClipboardWarningHandler(null)

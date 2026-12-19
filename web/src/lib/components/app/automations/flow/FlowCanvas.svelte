@@ -1055,6 +1055,7 @@
       if (box.width > 0 && box.height > 0) {
         surfaceSize = { width: box.width, height: box.height };
       }
+      if (surfaceSize.width <= 639 && !addedNode) return;
       const rect = layout.nodes[sel];
       if (!rect) return;
       const next = computeEnsureNodeVisibleViewport(
@@ -1127,15 +1128,15 @@
     const clearance = bottomBarClearance();
     const usable = {
       width: size.width,
-      height: Math.max(160, size.height - clearance),
+      height: Math.max(80, size.height - clearance),
     };
     preInspectorViewport = null;
     viewport = revealViewport(
       { x: 0, y: 0, zoom: 1 },
       canvasContentBounds(),
       usable,
-      32,
-      24,
+      size.width <= 639 ? 16 : 32,
+      size.width <= 639 ? 16 : 24,
     );
   }
 

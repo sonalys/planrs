@@ -233,6 +233,7 @@
     if (!workspace) return;
 
     let rafId: number | null = null;
+    let cancelled = false;
 
     const place = (): void => {
       rafId = null;
@@ -246,8 +247,15 @@
       const wsHeight = hasWsLayout ? wsRect.height : window.innerHeight || 800;
       const boundLeft = margin;
       const boundRight = Math.max(boundLeft, wsWidth - margin);
-      const minTop = 8;
-      const maxTop = Math.max(minTop, wsHeight - height - margin);
+      const scopeBar = workspace.querySelector<HTMLElement>(".flow-map-scope-bar");
+      const minTop = scopeBar
+        ? Math.ceil(scopeBar.getBoundingClientRect().height) + 8
+        : 8;
+      const bottomToolbarClearance = 56;
+      const maxTop = Math.max(
+        minTop,
+        wsHeight - height - margin - bottomToolbarClearance,
+      );
       const cardEl = workspace.querySelector<HTMLElement>(
         `[data-node-id="${CSS.escape(activeNodeId)}"]`,
       );
@@ -285,7 +293,8 @@
             const maxLeft = Math.max(boundLeft, boundRight - width);
             left = Math.max(boundLeft, Math.min(left, maxLeft));
 
-            const bottomRoom = wsHeight - margin - relTop;
+            const bottomRoom =
+              wsHeight - margin - bottomToolbarClearance - relTop;
             const topRoom = relBottom - minTop;
             const preferUp = bottomRoom < height && topRoom > bottomRoom;
             const rawTop = preferUp ? relBottom - height : relTop;
@@ -304,11 +313,12 @@
     };
 
     const schedulePlace = (): void => {
-      if (rafId !== null) return;
+      if (cancelled || rafId !== null) return;
       rafId = requestAnimationFrame(place);
     };
 
     place();
+    void tick().then(schedulePlace);
 
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
@@ -351,7 +361,7 @@
         target instanceof Element ? target : target.parentElement;
       if (
         targetEl?.closest(
-          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-ref-autocomplete",
+          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-ref-autocomplete, .flow-topbar, .flow-sr-heading, [data-flow-save]",
         )
       ) {
         return true;
@@ -359,7 +369,6 @@
       return false;
     };
 
-    let cancelled = false;
     let readyForBlur = false;
     queueMicrotask(() => {
       if (!cancelled) readyForBlur = true;

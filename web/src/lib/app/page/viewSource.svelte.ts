@@ -10,12 +10,14 @@ import type {
 import {
   accessState,
   canReadReference,
+  ensureReferenceMetadata,
   requirePageWrite,
 } from '@/lib/app/core/access.svelte'
 import { canvasVirtualSections } from '@/lib/app/canvas/canvasSections.svelte'
 import { unlinkChecklistBlock } from './checklistPaste'
 import {
   documentSummary,
+  isDocumentTrashed,
   pageTitle,
   touchSelectedDocument,
 } from '@/lib/app/core/documents.svelte'
@@ -87,6 +89,9 @@ export function unviewableMessage(type: string): string | null {
 }
 
 export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
+  if (isDocumentTrashed(view.$ref)) {
+    return { status: 'error', message: 'Source page is in Trash.' }
+  }
   const source = sourceOf(view.$ref)
   if (!source || source.status === 'loading') return { status: 'loading' }
   if (source.status === 'error') {
@@ -123,7 +128,12 @@ export function syncPageViews() {
       pages.add(section.view.$ref)
     }
   }
-  const releases = [...pages].map((page) => retainViewSource(page))
+  const releases = [...pages].map((page) => {
+    if (!documentSummary(page) && !isDocumentTrashed(page)) {
+      ensureReferenceMetadata(page)
+    }
+    return retainViewSource(page)
+  })
   return () => {
     queueMicrotask(() => {
       for (const release of releases) release()

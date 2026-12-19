@@ -436,7 +436,7 @@ describe('collectAwarenessPresence', () => {
     ])
   })
 
-  it('prefers a text selection over a stale cell focus marker', () => {
+  it('keeps cell focus visible even if a text selection report is also present', () => {
     const result = collectAwarenessPresence(
       [
         [
@@ -449,7 +449,9 @@ describe('collectAwarenessPresence', () => {
       ],
       99,
     )
-    expect(result.cells).toEqual({})
+    expect(result.cells['row-1|status']?.map((user) => user.name)).toEqual([
+      'Alice',
+    ])
     expect(result.selections['row-1|status']).toBeDefined()
   })
 
@@ -1036,5 +1038,66 @@ describe('canvas drag awareness and smallest-UUID conflict resolution', () => {
         remoteDrags,
       ),
     ).toBeNull()
+  })
+
+  it('deduplicates focused sections and cell focus per user by most recent updatedAt while keeping per-client canvasDrags', () => {
+    const updatedTimes: Record<number, number> = {
+      1: 100,
+      2: 200,
+      3: 150,
+      4: 250,
+    }
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            [CELL_FOCUS_FIELD]: { key: 't1:r1:c1' },
+            [CANVAS_DRAG_FIELD]: {
+              block: 'canvas-1',
+              ids: [shapeA],
+              ownerId: alice,
+              ping: 1,
+            },
+          }),
+        ],
+        [
+          2,
+          state('Alice', alice, {
+            [CELL_FOCUS_FIELD]: { key: 't1:r2:c2' },
+            [CANVAS_DRAG_FIELD]: {
+              block: 'canvas-1',
+              ids: [shapeB],
+              ownerId: alice,
+              ping: 2,
+            },
+          }),
+        ],
+        [
+          3,
+          state('Bob', bob, {
+            focus: { key: 'sec-old' },
+          }),
+        ],
+        [
+          4,
+          state('Bob', bob, {
+            focus: { key: 'sec-new' },
+          }),
+        ],
+      ],
+      99,
+      (clientId) => updatedTimes[clientId] ?? 0,
+    )
+
+    expect(result.focused['sec-old']).toBeUndefined()
+    expect(result.focused['sec-new']).toEqual([
+      expect.objectContaining({ id: bob, name: 'Bob' }),
+    ])
+    expect(result.cells['t1:r1:c1']).toBeUndefined()
+    expect(result.cells['t1:r2:c2']).toEqual([
+      expect.objectContaining({ id: alice, name: 'Alice' }),
+    ])
+    expect(result.canvasDrags['canvas-1']).toHaveLength(2)
   })
 })
