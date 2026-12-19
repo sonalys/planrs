@@ -25,9 +25,9 @@ describe('ViewTableBlock', () => {
       error: 'Could not load the linked table.',
     })
 
-    expect(
-      screen.getByText('Could not load the linked table.'),
-    ).toBeInTheDocument()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveClass('view-block-error', 'view-table-error')
+    expect(alert).toHaveTextContent('Could not load the linked table.')
   })
 
   it('shows a loading state until the linked config arrives', () => {

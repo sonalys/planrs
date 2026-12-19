@@ -3,6 +3,7 @@ import {
   createTouchReleaseGuard,
   readActiveTouchPointerIds,
 } from '@/lib/utils/activeTouchPointers'
+import { closeAllFloatingMenus } from '@/lib/utils/floatingMenus'
 
 function isOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
   const rect = dialog.getBoundingClientRect()
@@ -25,6 +26,7 @@ export function modalDialog(
 
   const openingTouchIds = readActiveTouchPointerIds()
   const openedDuringTouch = openingTouchIds.size > 0
+  closeAllFloatingMenus()
   node.setAttribute('closedby', openedDuringTouch ? 'closerequest' : 'any')
   node.showModal()
 

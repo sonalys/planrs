@@ -1268,7 +1268,10 @@
               sharedSchema,
             )
           : collaboration
-            ? (initialHydrated?.doc ?? "")
+            ? (initialHydrated?.doc ??
+              (flowMode && flowSections && flowSections.length > 0
+                ? flowDocumentJSON(flowSections, flowContentSchema())
+                : ""))
             : flowMode
               ? flowDocumentJSON(flowSections ?? [], flowContentSchema())
               : (doc ?? normalizeRichText(value)),
@@ -2403,6 +2406,11 @@
     mentionPickerElement;
     pickerState.mentionAnchor;
     queueMicrotask(pickers.positionMentionPicker);
+    if (typeof requestAnimationFrame === "undefined") return;
+    const frame = requestAnimationFrame(() => {
+      if (pickerState.mentionOpen) pickers.positionMentionPicker();
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   $effect(() => {
@@ -2424,6 +2432,11 @@
     slashPickerElement;
     pickerState.slashAnchor;
     queueMicrotask(pickers.positionSlashPicker);
+    if (typeof requestAnimationFrame === "undefined") return;
+    const frame = requestAnimationFrame(() => {
+      if (pickerState.slashOpen) pickers.positionSlashPicker();
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   function handleRootFocusOut(event: FocusEvent): void {

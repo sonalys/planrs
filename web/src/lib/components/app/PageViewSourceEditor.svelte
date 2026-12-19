@@ -31,15 +31,15 @@
 </script>
 
 {#if activeEditor && ViewSourceEditorPanel}
-  {#key activeEditor.sectionId}
+  {#key activeEditor?.sectionId ?? ''}
     <ViewSourceEditorPanel
       editor={activeEditor}
       pageOptions={viewSourceState.viewSourcePageOptions}
-      source={activeEditor.docId ? sourceOf(activeEditor.docId) : null}
-      candidates={viewSourceCandidates(activeEditor)}
-      showUnlink={viewSourceCanUnlink(activeEditor)}
+      source={activeEditor?.docId ? sourceOf(activeEditor.docId) : null}
+      candidates={activeEditor ? viewSourceCandidates(activeEditor) : []}
+      showUnlink={activeEditor ? viewSourceCanUnlink(activeEditor) : false}
       unlinkTitle="Copy the entries into this page and stop following the source"
-      unpublished={viewSourceEditorUnpublished(activeEditor)}
+      unpublished={activeEditor ? viewSourceEditorUnpublished(activeEditor) : false}
       onclose={() => closeViewSourceEditor()}
       onChoosePage={chooseViewSourcePage}
       onChooseBlock={chooseViewSourceBlock}
@@ -48,16 +48,18 @@
     />
   {/key}
 {:else if activePicker && ViewSourceEditorPanel}
-  {#key activePicker.editor?.anchor ?? ''}
+  {#key activePicker?.editor?.anchor ?? ''}
     <ViewSourceEditorPanel
       editor={activePicker.editor}
       pageOptions={viewSourceState.viewSourcePageOptions}
-      source={activePicker.editor?.docId
+      source={activePicker?.editor?.docId
         ? sourceOf(activePicker.editor.docId)
         : null}
-      candidates={viewSourceCandidates(activePicker.editor)}
+      candidates={activePicker?.editor
+        ? viewSourceCandidates(activePicker.editor)
+        : []}
       showUnlink={false}
-      unpublished={canvasViewPickerUnpublished(activePicker)}
+      unpublished={activePicker ? canvasViewPickerUnpublished(activePicker) : false}
       onclose={() => closeCanvasViewPicker()}
       onChoosePage={chooseCanvasViewPage}
       onChooseBlock={chooseCanvasViewBlock}

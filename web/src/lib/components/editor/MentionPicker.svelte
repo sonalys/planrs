@@ -44,10 +44,24 @@
     return option.kind === "group" ? `group:${option.name}` : option.user.id;
   }
 
+  const supportsPopover =
+    typeof HTMLElement !== "undefined" &&
+    typeof HTMLElement.prototype.showPopover === "function";
+
   function portal(node: HTMLElement): { destroy: () => void } {
     document.body.appendChild(node);
+    if (supportsPopover) {
+      try {
+        node.showPopover();
+      } catch {}
+    }
     return {
       destroy() {
+        if (supportsPopover) {
+          try {
+            node.hidePopover();
+          } catch {}
+        }
         node.remove();
       },
     };
@@ -56,6 +70,7 @@
 
 <div
   class="mention-picker"
+  popover={supportsPopover ? "manual" : undefined}
   bind:this={element}
   use:portal
   style={`left: ${position.x}px; top: ${position.y}px`}

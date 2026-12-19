@@ -27,6 +27,7 @@ import {
   themesAdminState,
 } from '@/lib/app/themes/themes.svelte'
 import type { DocumentSearchHit, DocumentSummary } from '@/lib/models/types'
+import { closeAllFloatingMenus } from '@/lib/utils/floatingMenus'
 import { flattenFolders } from '@/lib/models/workspace/folders'
 import {
   buildSearchableExtensions,
@@ -126,6 +127,7 @@ function warmSearchCatalogs(): void {
 }
 
 export function openGlobalSearch(): void {
+  closeAllFloatingMenus()
   cancelPendingSearch()
   globalSearchState.open = true
   globalSearchState.query = ''

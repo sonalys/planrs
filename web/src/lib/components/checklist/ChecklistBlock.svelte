@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ComponentProps } from "svelte";
+  import { onDestroy, type ComponentProps } from "svelte";
   import {
     type AwarenessBlockSelection,
     SELECTION_FIELD,
@@ -258,7 +258,7 @@
       try {
         const candidate =
           props.collaborationFor(`checklist:${entry.targetId}`) ?? null;
-        if (candidate?.awareness) {
+        if (candidate?.awareness && !candidate.disableAwareness) {
           collab = candidate;
           break;
         }
@@ -375,6 +375,10 @@
     if (props.draft) {
       domPool.syncDraftIndent(props.draft.indent);
     }
+  });
+
+  onDestroy(() => {
+    domPool.destroyRows();
   });
 
   $effect(() => {

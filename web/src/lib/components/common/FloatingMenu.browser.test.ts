@@ -1,6 +1,7 @@
 import { render } from '@testing-library/svelte'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
+import { closeAllFloatingMenus } from '@/lib/utils/floatingMenus'
 import EmojiPicker, { preloadEmojiData } from './EmojiPicker.svelte'
 import FloatingMenuHarness from '@/test/FloatingMenuHarness.svelte'
 
@@ -705,5 +706,34 @@ describe('FloatingMenu browser behavior', () => {
       fetchSpy.mockRestore()
       anchor.remove()
     }
+  })
+
+  it('closes open floating menus when closeAllFloatingMenus is called', async () => {
+    await page.viewport(900, 700)
+    const onclose = vi.fn()
+    const { unmount } = render(FloatingMenuHarness, {
+      props: {
+        placement: 'bottom-start',
+        triggerStyle: 'position: fixed; left: 20px; top: 20px;',
+        onclose,
+      },
+    })
+
+    const trigger = page.getByRole('button', { name: 'Open menu' })
+    await userEvent.click(trigger)
+    await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-floating-menu-root]',
+      )
+      if (!el?.matches(':popover-open')) throw new Error('menu not open')
+    })
+
+    closeAllFloatingMenus()
+
+    await vi.waitFor(() => {
+      expect(onclose).toHaveBeenCalledWith('programmatic')
+      expect(document.querySelector('[data-floating-menu-root]')).toBeNull()
+    })
+    unmount()
   })
 })

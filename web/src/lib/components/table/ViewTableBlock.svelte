@@ -4,6 +4,7 @@
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
   import { isTextualColumnType } from "@/lib/models/page/properties";
   import { flushSync, untrack } from "svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import ColumnSortButton from "./ColumnSortButton.svelte";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
@@ -175,7 +176,7 @@
 </script>
 
 {#if status === "error"}
-  <p class="muted small" role="status">{error}</p>
+  <div class="view-block-error view-table-error" role="alert"><Icon name="alert-circle" size={14} /><span>{error || "This table view could not be loaded."}</span></div>
 {:else if config}
   <div
     class="table-block-frame"

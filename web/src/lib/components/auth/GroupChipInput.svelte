@@ -250,8 +250,9 @@
       }
       return;
     }
-    if (event.key === "Enter") {
+    if (event.key === "Enter" || event.code === "NumpadEnter") {
       event.preventDefault();
+      event.stopPropagation();
       if (open) {
         const target = filtered[safeActiveIndex];
         if (target) selectGroup(target.name);
@@ -409,7 +410,13 @@
       onfocus={handleInputFocus}
       onclick={handleInputClick}
       oninput={handleInputChange}
-      onkeydown={handleInputKeydown}
+      onkeydowncapture={handleInputKeydown}
+      onkeypress={(event) => {
+        if (event.key === "Enter" || event.code === "NumpadEnter") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
     />
   </div>
   {#if open}

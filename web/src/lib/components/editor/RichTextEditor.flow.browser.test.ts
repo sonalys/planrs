@@ -289,9 +289,12 @@ describe('RichTextEditor flow mode', () => {
     )
     if (!h3) throw new Error('level menu missing')
 
-    const menu = heading.querySelector<HTMLElement>('.heading-level-menu')
-    if (!menu) throw new Error('level menu container missing')
-    await userEvent.hover(menu)
+    const trigger = heading.querySelector<HTMLButtonElement>(
+      '.heading-level-trigger',
+    )
+    if (!trigger) throw new Error('level menu trigger missing')
+    await userEvent.click(heading)
+    await userEvent.click(trigger)
     await userEvent.click(h3)
 
     await waitFor(() => {
@@ -2445,6 +2448,217 @@ describe('first-focus heading caret placement', () => {
       expect(document.activeElement).toBe(beforeBtn)
     } finally {
       beforeBtn.remove()
+    }
+  })
+
+  it('keeps Enter inside a bullet list item in collaborative flow mode (R2-3)', async () => {
+    const pageId = '0190a000-0000-7000-8000-000000000880'
+    const s1 = '0190a000-0000-7000-8000-000000000881'
+    const s2 = '0190a000-0000-7000-8000-000000000884'
+    const s3 = '0190a000-0000-7000-8000-000000000885'
+    const doc = new WasmCrdtDocument()
+    doc.declarePage(pageId)
+    const awareness = new Awareness(doc)
+    let sections: Array<{ id: string; type: 'text' | 'heading'; value: string }> =
+      [{ id: s1, type: 'text', value: '<p></p>' }]
+    let revision = 1
+    const addedIds = [s2, s3]
+    const onEnterAtEnd = vi.fn((afterId?: string) => {
+      const nextId = addedIds.shift()
+      if (!nextId) return
+      const idx = sections.findIndex((entry) => entry.id === afterId)
+      const insertAt = idx >= 0 ? idx + 1 : sections.length
+      sections = [
+        ...sections.slice(0, insertAt),
+        { id: nextId, type: 'text', value: '' },
+        ...sections.slice(insertAt),
+      ]
+      revision += 1
+      void rendered.rerender({
+        flowSections: sections,
+        flowRevision: revision,
+      })
+      queueMicrotask(() => {
+        const flow = rendered.container.querySelector<HTMLElement>(
+          '[data-flow-editor]',
+        )
+        flow?.dispatchEvent(
+          new CustomEvent('planrs-focus-section', {
+            bubbles: true,
+            detail: { id: nextId },
+          }),
+        )
+      })
+    })
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: sections,
+      flowRevision: revision,
+      collaboration: {
+        doc,
+        section: 'body',
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      onEnterAtEnd,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    try {
+      const editorEl = await waitFor(() => {
+        const el = rendered.container.querySelector<
+          HTMLElement & { editor: Editor }
+        >('[data-flow-editor]')
+        if (!el?.editor) throw new Error('editor missing')
+        return el
+      })
+      const p1 = await waitFor(() => {
+        const el = rendered.container.querySelector<HTMLElement>(
+          `[data-section-id="${s1}"] p`,
+        )
+        if (!el) throw new Error('p1 missing')
+        return el
+      })
+      await userEvent.click(p1)
+      await userEvent.keyboard('### Heading Three{Enter}Body paragraph{Enter}')
+      await waitFor(() => {
+        expect(
+          rendered.container.querySelector(`[data-section-id="${s3}"]`),
+        ).not.toBeNull()
+      })
+      onEnterAtEnd.mockClear()
+      await userEvent.keyboard('- Item 1{Enter}Item 2')
+      await waitFor(() => {
+        const section = rendered.container.querySelector(
+          `[data-section-id="${s3}"]`,
+        )
+        expect(section?.textContent).toContain('Item 2')
+      })
+      const items = [
+        ...rendered.container.querySelectorAll(
+          `[data-section-id="${s3}"] ul > li > p`,
+        ),
+      ].map((el) => el.textContent)
+      expect(onEnterAtEnd).not.toHaveBeenCalled()
+      expect(items).toEqual(['Item 1', 'Item 2'])
+      expect(editorEl.editor.getHTML()).toContain(
+        '<ul><li><p>Item 1</p></li><li><p>Item 2</p></li></ul>',
+      )
+      const crdtJson = doc.rootPmDocJson('text:body')
+      expect(crdtJson).toContain('"Item 1"')
+      expect(crdtJson).toContain('"Item 2"')
+      const parsed = JSON.parse(crdtJson) as { content?: Array<unknown> }
+      const s3Json = JSON.stringify(parsed.content?.[2] ?? null)
+      expect(s3Json).toContain('"type":"ul"')
+      expect(s3Json.match(/"type":"li"/g)?.length).toBe(2)
+
+      const snapshot = doc.encodeState()
+      const reloadedDoc = new WasmCrdtDocument()
+      const reloadedAwareness = new Awareness(reloadedDoc)
+      reloadedDoc.loadSnapshot(snapshot)
+      const reloaded = render(RichTextEditor, {
+        value: '',
+        flowSections: sections,
+        collaboration: {
+          doc: reloadedDoc,
+          section: 'body',
+          awareness: reloadedAwareness,
+          user: { name: 'Alice', color: '#ff0000' },
+        },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+      })
+      try {
+        await waitFor(() => {
+          const persistedItems = [
+            ...reloaded.container.querySelectorAll(
+              `[data-section-id="${s3}"] ul > li > p`,
+            ),
+          ].map((el) => el.textContent)
+          expect(persistedItems).toEqual(['Item 1', 'Item 2'])
+        })
+      } finally {
+        reloaded.unmount()
+        reloadedAwareness.destroy()
+        disposeCrdtChannel(reloadedDoc)
+        reloadedDoc.free()
+      }
+    } finally {
+      rendered.unmount()
+      awareness.destroy()
+      disposeCrdtChannel(doc)
+      doc.free()
+    }
+  })
+
+  it('does not leave a leading ghost paragraph after heading Enter in collaborative flow mode (R2-2)', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000882'
+    const s2 = '0190a000-0000-7000-8000-000000000883'
+    const doc = new WasmCrdtDocument()
+    const awareness = new Awareness(doc)
+    let sections: Array<{ id: string; type: 'text' | 'heading'; value: string }> =
+      [{ id: s1, type: 'text', value: '<p></p>' }]
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: sections,
+      flowRevision: 1,
+      collaboration: {
+        doc,
+        section: 'body',
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      onEnterAtEnd: (afterId?: string) => {
+        if (afterId !== s1 || sections.some((entry) => entry.id === s2)) return
+        sections = [...sections, { id: s2, type: 'text', value: '' }]
+        void rendered.rerender({
+          flowSections: sections,
+          flowRevision: 2,
+        })
+        queueMicrotask(() => {
+          const flow = rendered.container.querySelector<HTMLElement>(
+            '[data-flow-editor]',
+          )
+          flow?.dispatchEvent(
+            new CustomEvent('planrs-focus-section', {
+              bubbles: true,
+              detail: { id: s2 },
+            }),
+          )
+        })
+      },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    try {
+      const p1 = await waitFor(() => {
+        const el = rendered.container.querySelector<HTMLElement>(
+          `[data-section-id="${s1}"] p`,
+        )
+        if (!el) throw new Error('p1 missing')
+        return el
+      })
+      await userEvent.click(p1)
+      await userEvent.keyboard('### Heading Three{Enter}Body paragraph')
+      await waitFor(() => {
+        expect(
+          rendered.container.querySelector(`[data-section-id="${s2}"]`)
+            ?.textContent,
+        ).toContain('Body paragraph')
+      })
+      const h3 = rendered.container.querySelector(
+        `[data-section-id="${s1}"] h3`,
+      )
+      expect(h3?.textContent).toBe('Heading Three')
+      const s2Paragraphs = [
+        ...rendered.container.querySelectorAll(`[data-section-id="${s2}"] p`),
+      ].map((el) => el.textContent)
+      expect(s2Paragraphs).toEqual(['Body paragraph'])
+    } finally {
+      rendered.unmount()
+      awareness.destroy()
+      disposeCrdtChannel(doc)
+      doc.free()
     }
   })
 })

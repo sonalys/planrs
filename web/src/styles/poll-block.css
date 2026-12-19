@@ -134,7 +134,15 @@
 }
 
 .poll-source-redacted {
-  font-style: italic;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border: 1px solid color-mix(in oklab, var(--bad) 38%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-style: normal;
+  cursor: help;
 }
 
 .poll-options {

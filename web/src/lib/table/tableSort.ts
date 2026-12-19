@@ -28,7 +28,13 @@ export interface TableSortLookups {
   referenceValues?: Record<string, string>
   referenceAccess?: (
     id: DocumentId,
-  ) => 'readable' | 'unreadable' | 'unknown' | 'offline'
+  ) =>
+    | 'readable'
+    | 'unreadable'
+    | 'unknown'
+    | 'offline'
+    | 'trashed'
+    | 'missing'
 }
 
 const TABLE_SORT_PREFIX = 'tableSort:'

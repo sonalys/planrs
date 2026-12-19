@@ -4,6 +4,13 @@
     ensureActiveTouchTracking,
     readActiveTouchPointerIds,
   } from "@/lib/utils/activeTouchPointers";
+  import {
+    closeAllFloatingMenus,
+    registerFloatingMenuCloser,
+    unregisterFloatingMenuCloser,
+  } from "@/lib/utils/floatingMenus";
+
+  export { closeAllFloatingMenus };
 
   export type FloatingCloseReason =
     | "escape"
@@ -532,6 +539,7 @@
   function popFromStack(): void {
     const index = openMenuStack.lastIndexOf(stackToken);
     if (index >= 0) openMenuStack.splice(index, 1);
+    unregisterFloatingMenuCloser(stackToken);
   }
 
   function requestClose(reason: FloatingCloseReason): void {
@@ -770,6 +778,7 @@
     if (!openMenuStack.includes(stackToken)) {
       openMenuStack.push(stackToken);
     }
+    registerFloatingMenuCloser(stackToken, () => requestClose("programmatic"));
     let cancelled = false;
     let pendingSecondaryOpen: (() => void) | null = null;
     const cssAnchored = untrack(() => prepareCssAnchor());

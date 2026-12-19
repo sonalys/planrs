@@ -2083,6 +2083,7 @@
 
 @media (max-width: 640px), (pointer: coarse) {
   .map-card .maplibregl-ctrl-attrib.maplibregl-compact {
+    position: relative;
     min-block-size: 32px;
     padding: 2px 36px 2px 0;
     border-radius: var(--radius-pill);
@@ -2094,6 +2095,9 @@
   }
 
   .map-card .maplibregl-ctrl-attrib-button {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
     inline-size: 36px;
     block-size: 36px;
     border-radius: var(--radius-pill);
@@ -2109,7 +2113,7 @@
 
 @media (max-width: 640px) {
   .map-card-bottom-controls {
-    inset-block-end: 42px;
+    inset-block-end: 48px;
   }
 
   .map-card .map-panel {

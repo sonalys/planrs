@@ -609,6 +609,21 @@
   }
 }
 
+.property-reference-broken,
+.property-reference-redacted {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid color-mix(in oklab, var(--bad) 38%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  cursor: help;
+}
+
 .property-display-reference .property-display-chip {
   color: inherit;
 }

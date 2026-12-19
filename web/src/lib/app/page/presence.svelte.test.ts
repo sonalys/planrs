@@ -199,6 +199,7 @@ describe('collab selection clearing on non-text focus transitions', () => {
   let awareness: Awareness | null = null
 
   beforeEach(() => {
+    vi.advanceTimersByTime(5000)
     awareness = new Awareness({ clientID: 1 })
     pageDocumentState.collabAwareness = awareness
     presenceState.collabFocusKey = null
@@ -212,18 +213,24 @@ describe('collab selection clearing on non-text focus transitions', () => {
     awareness = null
   })
 
-  it('clears stale text selection when focusing a table cell or non-text block, but preserves it on plain blur', () => {
+  it('clears stale text selection on blur, non-text focus, and both table cell focus and editing', () => {
     if (!awareness) throw new Error('awareness missing')
     const rowRef = '0190a000-0000-7000-8000-000000000511'
     const columnId = '0190a000-0000-7000-8000-000000000522'
     document.body.innerHTML = `
-      <div class="table-cell" data-table-cell data-table-row-ref="${rowRef}" data-table-column-id="${columnId}" tabindex="0">Cell</div>
+      <div class="table-cell" data-table-cell="${rowRef}|${columnId}" data-table-row-ref="${rowRef}" data-table-column-id="${columnId}" data-selection-key="${rowRef}|${columnId}" tabindex="0">
+        <span>Cell</span>
+        <div class="table-cell-editor"><input id="cell-input" value="Cell" /></div>
+      </div>
       <section data-focus-key="properties" tabindex="0">Properties</section>
       <button type="button" id="outside">Outside</button>`
     const cell = document.querySelector<HTMLElement>('[data-table-cell]')
+    const cellInput = document.querySelector<HTMLInputElement>('#cell-input')
     const propsBlock = document.querySelector<HTMLElement>('[data-focus-key]')
     const outside = document.querySelector<HTMLElement>('#outside')
-    if (!cell || !propsBlock || !outside) throw new Error('fixture missing')
+    if (!cell || !cellInput || !propsBlock || !outside) {
+      throw new Error('fixture missing')
+    }
 
     const staleSelection = {
       parts: [
@@ -244,12 +251,27 @@ describe('collab selection clearing on non-text focus transitions', () => {
     outside.focus()
     handleSectionFocusOut(new FocusEvent('focusout'))
     vi.advanceTimersByTime(50)
-    expect(awareness.getLocalState()?.[SELECTION_FIELD]).toEqual(staleSelection)
+    expect(awareness.getLocalState()?.[SELECTION_FIELD]).toBeNull()
 
+    awareness.setLocalStateField(SELECTION_FIELD, staleSelection)
+    presenceState.collabSelectionSignature = JSON.stringify(staleSelection.parts)
     cell.focus()
     const cellEvent = new FocusEvent('focusin', { bubbles: true })
     Object.defineProperty(cellEvent, 'target', { value: cell })
     handleSectionFocusIn(cellEvent)
+    vi.advanceTimersByTime(50)
+    expect(awareness.getLocalState()?.[CELL_FOCUS_FIELD]).toEqual({
+      key: `${rowRef}|${columnId}`,
+    })
+    expect(awareness.getLocalState()?.[SELECTION_FIELD]).toBeNull()
+
+    awareness.setLocalStateField(SELECTION_FIELD, staleSelection)
+    presenceState.collabSelectionSignature = JSON.stringify(staleSelection.parts)
+    cellInput.focus()
+    cellInput.setSelectionRange(0, 4)
+    const editEvent = new FocusEvent('focusin', { bubbles: true })
+    Object.defineProperty(editEvent, 'target', { value: cellInput })
+    handleSectionFocusIn(editEvent)
     vi.advanceTimersByTime(50)
     expect(awareness.getLocalState()?.[CELL_FOCUS_FIELD]).toEqual({
       key: `${rowRef}|${columnId}`,

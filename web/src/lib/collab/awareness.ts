@@ -841,7 +841,7 @@ export function collectAwarenessPresence(
     const focusKey = awarenessFocusKey(state.focus)
     const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
     const hasTextSelection = report !== null
-    if (cellFocusKey !== '' && !hasTextSelection) {
+    if (cellFocusKey !== '') {
       const changed = updatedAt?.(clientId) ?? 0
       const current = cellFocusOf.get(dedupeKey)
       if (!current || changed > current.updatedAt) {

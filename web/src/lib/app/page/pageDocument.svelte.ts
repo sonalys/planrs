@@ -739,12 +739,12 @@ async function installLoadedDocument(
       !accessState.pageSnapshotReadOnly
     createCollaboration(installedDocument, token, nextSocket)
     pageDocumentState.loadError = ''
-    pageDocumentState.initialLoaded = true
     loadedToken = token
     for (const early of earlyUpdates.splice(0)) {
       if (early.token === token) handlers.onUpdate(early.update, null)
     }
     refreshSnapshot()
+    pageDocumentState.initialLoaded = true
     if (pageDocumentState.crdt) {
       takeAutomationTracesChanged(pageDocumentState.crdt)
     }

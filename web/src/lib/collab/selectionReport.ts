@@ -103,6 +103,7 @@ function inputSelectionPart(
   ) {
     return null
   }
+  if (active.closest('[data-table-cell]') !== null) return null
   const holder =
     active.closest<HTMLElement>('[data-selection-key]') ??
     (active instanceof HTMLElement ? active : null)
@@ -205,7 +206,11 @@ function holderSelectionParts(
 function selectionHolders(): HTMLElement[] {
   return [
     ...document.querySelectorAll<HTMLElement>('[data-selection-key]'),
-  ].filter((holder) => (holder.dataset.selectionKey ?? '').trim() !== '')
+  ].filter(
+    (holder) =>
+      !holder.hasAttribute('data-table-cell') &&
+      (holder.dataset.selectionKey ?? '').trim() !== '',
+  )
 }
 
 function orderSelectionParts(

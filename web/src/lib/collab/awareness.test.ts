@@ -436,7 +436,7 @@ describe('collectAwarenessPresence', () => {
     ])
   })
 
-  it('prefers a text selection over a stale cell focus marker', () => {
+  it('keeps cell focus visible even if a text selection report is also present', () => {
     const result = collectAwarenessPresence(
       [
         [
@@ -449,7 +449,9 @@ describe('collectAwarenessPresence', () => {
       ],
       99,
     )
-    expect(result.cells).toEqual({})
+    expect(result.cells['row-1|status']?.map((user) => user.name)).toEqual([
+      'Alice',
+    ])
     expect(result.selections['row-1|status']).toBeDefined()
   })
 

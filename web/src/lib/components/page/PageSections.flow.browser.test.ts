@@ -163,14 +163,15 @@ describe('PageSections flow run', () => {
       if (!element) throw new Error('heading missing')
       return element
     })
-    const menu = headingElement.querySelector<HTMLElement>(
-      '.heading-level-menu',
+    const trigger = headingElement.querySelector<HTMLButtonElement>(
+      '.heading-level-trigger',
     )
     const h3 = headingElement.querySelector<HTMLButtonElement>(
       '.heading-level-options button[data-level="3"]',
     )
-    if (!menu || !h3) throw new Error('level menu missing')
-    await userEvent.hover(menu)
+    if (!trigger || !h3) throw new Error('level menu missing')
+    await userEvent.click(headingElement)
+    await userEvent.click(trigger)
     await userEvent.click(h3)
 
     await waitFor(() => {

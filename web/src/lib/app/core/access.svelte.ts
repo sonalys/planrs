@@ -666,14 +666,30 @@ export function ensureReferenceMetadata(id: DocumentId): void {
     })
 }
 
-export function referenceDisplayAccess(
-  id: DocumentId,
-): 'readable' | 'unreadable' | 'unknown' | 'offline' {
+export type ReferenceDisplayAccess =
+  | 'readable'
+  | 'unreadable'
+  | 'unknown'
+  | 'offline'
+  | 'trashed'
+  | 'missing'
+
+export function referenceDisplayAccess(id: DocumentId): ReferenceDisplayAccess {
   const access = referenceAccess(id)
+  if (isDocumentTrashed(id) && access !== 'unreadable') return 'trashed'
   const { visible, request, offline } = referenceVisible(id, access)
   if (request) ensureReferenceMetadata(id)
   if (visible) return 'readable'
   if (offline) return 'offline'
+  if (
+    access === 'unknown' &&
+    connectionState.networkOnline &&
+    documentsState.documentsComplete &&
+    documentSummary(id) === null &&
+    (accessState.deniedReferenceIds[id] === true || authState.isAdmin)
+  ) {
+    return 'missing'
+  }
   return access === 'unknown' ? 'unknown' : 'unreadable'
 }
 

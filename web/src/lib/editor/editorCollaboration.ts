@@ -61,6 +61,7 @@ export interface CollaborationConfig {
   user: AwarenessUser
   onSchemaBlocked?: () => void
   labelId?: string | null
+  disableAwareness?: boolean
 }
 
 export function flowContentSchema(): Schema {
@@ -881,6 +882,7 @@ export function createCollaborationCaretPlugins(
   config: CollaborationConfig,
   flow: boolean,
 ): Plugin[] {
+  if (config.disableAwareness) return []
   const cursorSection = `cursor:${config.section}`
   const caretAwareness = selectionAwareness(config.awareness, config.section)
   return [

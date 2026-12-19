@@ -225,4 +225,24 @@ describe('buildSelectionReport', () => {
       },
     )
   })
+
+  it('omits table cells and table cell editors from text selection reports', () => {
+    const cell = document.createElement('div')
+    cell.dataset.tableCell = 'row-1|col-1'
+    cell.dataset.selectionKey = 'row-1|col-1'
+    cell.innerHTML =
+      '<span>hello</span><div class="table-cell-editor"><input value="hello" /></div>'
+    document.body.append(cell)
+    const input = cell.querySelector('input')
+    const text = cell.querySelector('span')?.firstChild
+    if (!input || !(text instanceof Text)) throw new Error('cell targets missing')
+
+    input.focus()
+    input.setSelectionRange(0, 5)
+    expect(buildSelectionReport(window.getSelection())).toBeNull()
+
+    input.blur()
+    selectText(text, 0, 5)
+    expect(buildSelectionReport(window.getSelection())).toBeNull()
+  })
 })

@@ -213,6 +213,13 @@
   }
 }
 
+@media (hover: none), (pointer: coarse) {
+  .heading-level-trigger {
+    opacity: 0.72;
+    pointer-events: auto;
+  }
+}
+
 @media (hover: hover) {
   .heading-level-trigger:hover {
     border-color: var(--border);
@@ -1367,19 +1374,22 @@
   }
 }
 
-.rich-text-content .document-reference.reference-redacted {
-  padding: 0 3px;
+.rich-text-content .document-reference.reference-redacted,
+.rich-text-content .document-reference.reference-broken {
+  padding: 0 4px;
+  border: 1px solid color-mix(in oklab, var(--bad) 38%, transparent);
   border-radius: var(--radius-xs);
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--bad-bg);
+  color: var(--bad);
   text-decoration: none;
   cursor: help;
   user-select: none;
 }
 
 @media (hover: hover) {
-  .rich-text-content .document-reference.reference-redacted:hover {
-    background: var(--accent-soft);
+  .rich-text-content .document-reference.reference-redacted:hover,
+  .rich-text-content .document-reference.reference-broken:hover {
+    background: var(--bad-bg);
     text-decoration: underline dotted;
   }
 }
@@ -1392,8 +1402,9 @@
 }
 
 .rich-text-content .document-reference.reference-circular {
-  padding: 0 3px;
-  border-radius: 3px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in oklab, var(--bad) 38%, transparent);
+  border-radius: var(--radius-xs);
   background: var(--bad-bg);
   color: var(--bad);
   cursor: help;
@@ -2279,7 +2290,9 @@
 
 .mention-picker {
   position: fixed;
-  z-index: var(--z-menu);
+  inset: auto;
+  z-index: var(--z-popover);
+  margin: 0;
   display: flex;
   flex-direction: column;
   width: 260px;
@@ -2402,7 +2415,9 @@
 
 .slash-picker {
   position: fixed;
-  z-index: var(--z-menu);
+  inset: auto;
+  z-index: var(--z-popover);
+  margin: 0;
   display: flex;
   flex-direction: column;
   width: 290px;

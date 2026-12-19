@@ -42,15 +42,6 @@
 
   let triggerEl = $state<HTMLButtonElement | null>(null)
 
-  function portal(node: HTMLElement): { destroy: () => void } {
-    document.body.appendChild(node)
-    return {
-      destroy() {
-        node.remove()
-      },
-    }
-  }
-
   const visibleItems = $derived(
     items.filter((item) => isUnread(item)).slice(0, MAX_POPOVER_ITEMS),
   )
@@ -79,19 +70,18 @@
 </button>
 
 {#if open}
-  <div class="notification-popover-portal" style="display:contents" use:portal>
-    <FloatingMenu
-      id={panelId}
-      class="notification-popover"
-      anchor={triggerEl}
-      placement="bottom-start"
-      gap={8}
-      mode="panel"
-      initialFocus="container"
-      restoreFocus="escape"
-      ariaLabel="Notifications"
-      onclose={onClose}
-    >
+  <FloatingMenu
+    id={panelId}
+    class="notification-popover"
+    anchor={triggerEl}
+    placement="bottom-start"
+    gap={8}
+    mode="panel"
+    initialFocus="container"
+    restoreFocus="escape"
+    ariaLabel="Notifications"
+    onclose={onClose}
+  >
     <div class="notification-popover-shell">
       <div class="notification-popover-header">
         <span class="notification-popover-title">
@@ -149,6 +139,5 @@
         </button>
       </div>
     </div>
-    </FloatingMenu>
-  </div>
+  </FloatingMenu>
 {/if}

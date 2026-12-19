@@ -171,7 +171,6 @@ export async function addSectionAfter(
   if (value === '' && afterIndex >= 0) {
     const nextSection = pageSectionsState.pageSections[afterIndex + 1]
     if (nextSection?.type === 'text' && isSectionContentEmpty(nextSection)) {
-      await tick()
       void focusTextSection(nextSection.id)
       return
     }
@@ -184,7 +183,6 @@ export async function addSectionAfter(
     { id, type: 'text', value },
   )
   if (!saved) return
-  await tick()
   void focusTextSection(id)
 }
 

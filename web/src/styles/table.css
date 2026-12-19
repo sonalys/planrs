@@ -529,7 +529,7 @@ div.table-column-button {
   cursor: text;
 }
 
-.table-cell:not(.is-editing) > .property-display {
+.table-cell:not(.is-editing) {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -576,7 +576,9 @@ div.table-column-button {
 
 .table-cell.is-redacted,
 .table-cell:has(.property-reference-redacted),
-.table-cell .property-reference-redacted {
+.table-cell:has(.property-reference-broken),
+.table-cell .property-reference-redacted,
+.table-cell .property-reference-broken {
   cursor: help;
 }
 
@@ -643,14 +645,31 @@ div.table-column-button {
   }
 }
 
-.table-cell.remote-cell-focus:not(.is-editing) {
+.table-cell.remote-cell-focus {
+  position: relative;
   background: color-mix(
     in srgb,
-    var(--cell-focus-color, var(--accent)) 18%,
+    var(--cell-focus-color, var(--accent)) 14%,
     transparent
   );
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--cell-focus-color, var(--accent)) 45%, transparent);
+  box-shadow: inset 0 0 0 2px var(--cell-focus-color, var(--accent));
+}
+
+.table-cell.remote-cell-focus[data-cell-focus-label]::after {
+  content: attr(data-cell-focus-label);
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 4;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--cell-focus-color, var(--accent));
+  color: var(--on-accent);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .table-cell.remote-selection-tint:not(.is-editing) {
@@ -1008,8 +1027,11 @@ div.table-column-button {
   border-radius: var(--radius-lg);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  overflow-y: auto;
   box-sizing: border-box;
+}
+
+.table-cell-setup:not(.view-source-picker) {
+  overflow-y: auto;
 }
 
 .table-cell-setup.floating {

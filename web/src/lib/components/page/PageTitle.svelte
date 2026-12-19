@@ -144,8 +144,9 @@
     const composing = event.isComposing || event.keyCode === 229;
     if (event.key === "Enter" && !composing) {
       event.preventDefault();
+      event.stopPropagation();
       (event.currentTarget as HTMLInputElement).blur();
-      onenter?.();
+      queueMicrotask(() => onenter?.());
       return;
     }
     if (

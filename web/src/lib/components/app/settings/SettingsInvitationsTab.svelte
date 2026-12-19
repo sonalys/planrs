@@ -57,6 +57,7 @@
 
   const uid = $props.id();
   const invitationsOpen = $derived(authState.authMethods.password);
+  let suppressSubmit = false;
 
   const pastInvitations = $derived(
     invitations.filter(
@@ -90,8 +91,24 @@
     </div>
     <form
       class="settings-password-form"
+      onkeydowncapture={(event) => {
+        if (
+          (event.key === "Enter" || event.code === "NumpadEnter") &&
+          event.target instanceof Element &&
+          event.target.closest(".group-chip-field") !== null
+        ) {
+          event.preventDefault();
+          suppressSubmit = true;
+          queueMicrotask(() => {
+            suppressSubmit = false;
+          });
+        }
+      }}
       onsubmit={(event) => {
         event.preventDefault();
+        if (suppressSubmit) {
+          return;
+        }
         void onCreateInvitation();
       }}
     >

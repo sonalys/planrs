@@ -928,7 +928,7 @@ export function handleSectionFocusOut(_event: FocusEvent): void {
       publishCollabFocus(null)
     }
     publishCollabCellFocus(cellFocusKeyFromTarget(active))
-    refreshCollabSelection()
+    refreshCollabSelection(true)
   }, 0)
 }
 

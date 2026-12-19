@@ -1151,17 +1151,28 @@ export async function createCanvasBlockObject(
     blocks?: readonly NewPageBlock[]
   } = {},
 ): Promise<CanvasObjectId | null> {
+  const width = Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width)
+  const height = Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height)
   const occupied = canvasBlocks(sectionId).flatMap((block) => {
     const rawX = readCanvasValue('x', block.x)
     const rawY = readCanvasValue('y', block.y)
     if (typeof rawX !== 'number' || typeof rawY !== 'number') return []
-    return [{ x: rawX, y: rawY }]
+    const rawW = readCanvasValue('width', block.width)
+    const rawH = readCanvasValue('height', block.height)
+    const w =
+      typeof rawW === 'number' && rawW > 0 ? rawW : CANVAS_BLOCK_MIN_SIZE.width
+    const h =
+      typeof rawH === 'number' && rawH > 0 ? rawH : CANVAS_BLOCK_MIN_SIZE.height
+    return [{ x: rawX, y: rawY, cx: rawX + w / 2, cy: rawY + h / 2 }]
   })
   let x = rect.x
   let y = rect.y
   while (
     occupied.some(
-      (pos) => Math.abs(pos.x - x) < 4 && Math.abs(pos.y - y) < 4,
+      (pos) =>
+        (Math.abs(pos.x - x) < 4 && Math.abs(pos.y - y) < 4) ||
+        (Math.abs(pos.cx - (x + width / 2)) < 4 &&
+          Math.abs(pos.cy - (y + height / 2)) < 4),
     )
   ) {
     x += 24
@@ -1176,8 +1187,8 @@ export async function createCanvasBlockObject(
           shape: 'block',
           x,
           y,
-          width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width),
-          height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height),
+          width,
+          height,
         }),
         [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(value),
         ...(init.text !== undefined ? { text: init.text } : {}),

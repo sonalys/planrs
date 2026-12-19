@@ -11,18 +11,16 @@
   let { drawer, showRemove = true, onpick }: Props = $props()
 
   const open = $derived(drawer.open)
+  const EmojiPicker = $derived(open ? lazyEmojiPicker.get() : null)
 </script>
 
-{#if open}
-  {@const EmojiPicker = lazyEmojiPicker.get()}
-  {#if EmojiPicker}
-    <EmojiPicker
-      anchor={open.anchor ?? null}
-      x={open.x}
-      y={open.y}
-      {showRemove}
-      onpick={onpick}
-      onclose={() => drawer.close()}
-    />
-  {/if}
+{#if open && EmojiPicker}
+  <EmojiPicker
+    anchor={open?.anchor ?? null}
+    x={open?.x ?? 0}
+    y={open?.y ?? 0}
+    {showRemove}
+    onpick={onpick}
+    onclose={() => drawer.close()}
+  />
 {/if}

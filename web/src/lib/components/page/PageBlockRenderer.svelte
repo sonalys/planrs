@@ -584,9 +584,21 @@
         >
           <Icon name="clip" size={12} />
         </button>
+        {#if target?.status === "error"}
+          <span class="view-source-broken-icon" aria-hidden="true">
+            <Icon name="alert-circle" size={12} />
+          </span>
+        {/if}
       {:else}
-        <span class="view-source-icon" aria-hidden="true">
-          <Icon name="clip" size={12} />
+        <span
+          class="view-source-icon"
+          class:view-source-broken={target?.status === "error"}
+          aria-hidden="true"
+        >
+          <Icon
+            name={target?.status === "error" ? "alert-circle" : "clip"}
+            size={12}
+          />
         </span>
       {/if}
       {#if sourceId && target?.status !== "error"}
@@ -600,6 +612,10 @@
           <span class="view-source-label">{sourceTitle}</span>
           <span class="view-source-open-hint" aria-hidden="true">↗</span>
         </button>
+      {:else if target?.status === "error"}
+        <span class="view-source-static view-source-broken">
+          <span class="view-source-label">Broken view</span>
+        </span>
       {:else}
         <span class="view-source-static">
           <span class="view-source-label">Live view</span>
@@ -675,9 +691,11 @@
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
       {@const ChecklistBlockComp = lazyChecklistBlock.get()}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div
         class="page-block-content"
         data-focus-key={section.id}
+        tabindex={readOnlyView ? -1 : undefined}
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
@@ -702,8 +720,13 @@
               checklistPasteEntries(item, entries, section.id)}
             onIndent={(item, direction) =>
               checklistIndent(item, direction, section.id)}
-            {collaborationFor}
-            {remoteSelections}
+            collaborationFor={readOnlyView
+              ? (key) => {
+                  const entry = collaborationFor(key);
+                  return entry ? { ...entry, disableAwareness: true } : null;
+                }
+              : collaborationFor}
+            remoteSelections={readOnlyView ? {} : remoteSelections}
             {linkOptions}
             currentUser={currentUserSummary}
             users={userDirectory}
@@ -762,6 +785,7 @@
 {:else if section.type === "view"}
   <section
     class="block page-block view-block"
+    class:view-block-broken={viewTarget?.status === "error"}
     class:table-block={viewTarget?.status === "ready" &&
       viewTarget.block.type === "table"}
     class:canvas-view-block={viewTarget?.status === "ready" &&
@@ -787,6 +811,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
+        tabindex="-1"
         inert={pageReorderMode}
         use:opaqueBlockSelection={!showsTextView}
       >
@@ -794,7 +819,7 @@
         {#if viewTarget?.status === "loading"}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {:else if viewTarget?.status === "error"}
-                    <p class="view-block-message" role="status">{viewTarget.message}</p>
+          <p class="view-block-message view-block-error" role="alert"><Icon name="alert-circle" size={14} /><span>{viewTarget.message}</span></p>
         {:else if viewTarget?.block.type === "table"}
           {@const LinkedTableView = lazyLinkedTableView.get()}
           {#if LinkedTableView}
