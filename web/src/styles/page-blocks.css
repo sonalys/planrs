@@ -109,6 +109,60 @@
   min-height: 1lh;
 }
 
+.page-block:is(.table-block, .recurring-section):has(
+    :is(.table-block-frame, .recurring-card):is(
+      [data-fixed-width],
+      [data-custom-width]
+    )
+  ),
+.page-block:is(.canvas-block, .canvas-view-block, .map-section):has(
+    :is(.canvas-slot, .map-card-slot)[data-custom-width]
+  ) {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  margin-inline: 0 auto;
+}
+
+.page-block[data-align="left"],
+.page-block:is(.table-block, .recurring-section):has(
+    :is(.table-block-frame, .recurring-card)[data-align="left"]
+  ),
+.page-block:is(.canvas-block, .canvas-view-block, .map-section):has(
+    :is(.canvas-slot, .map-card-slot)[data-align="left"]
+  ) {
+  margin-inline: 0 auto;
+}
+
+.page-block[data-align="center"],
+.page-block:is(.table-block, .recurring-section):has(
+    :is(.table-block-frame, .recurring-card)[data-align="center"]
+  ),
+.page-block:is(.canvas-block, .canvas-view-block, .map-section):has(
+    :is(.canvas-slot, .map-card-slot)[data-align="center"]
+  ) {
+  margin-inline: auto;
+}
+
+.page-block[data-align="right"],
+.page-block:is(.table-block, .recurring-section):has(
+    :is(.table-block-frame, .recurring-card)[data-align="right"]
+  ),
+.page-block:is(.canvas-block, .canvas-view-block, .map-section):has(
+    :is(.canvas-slot, .map-card-slot)[data-align="right"]
+  ) {
+  margin-inline: auto 0;
+}
+
+.page-block:is(.table-block, .recurring-section):has(
+    :is(.table-block-frame, .recurring-card)[data-full-width]
+  ),
+.page-block:is(.canvas-block, .canvas-view-block, .map-section):has(
+    :is(.canvas-slot, .map-card-slot)[data-full-width]
+  ) {
+  inline-size: 100%;
+  margin-inline: 0;
+}
+
 .page-block-content {
   position: relative;
 }

@@ -87,4 +87,117 @@ describe('document width layout and centered opaque blocks', () => {
       }
     }
   })
+
+  it('hugs start and end carets to recurring, table, canvas, and map frames across alignments and ignores nested canvas embeds', async () => {
+    await page.viewport(1480, 900)
+    const cases: Array<{
+      sectionClass: string
+      frameClass: string
+      width: string
+    }> = [
+      {
+        sectionClass: 'block recurring-section page-block',
+        frameClass: 'recurring-card',
+        width: '440px',
+      },
+      {
+        sectionClass: 'block table-block page-block',
+        frameClass: 'table-block-frame',
+        width: '440px',
+      },
+      {
+        sectionClass: 'block canvas-block page-block',
+        frameClass: 'canvas-slot',
+        width: '440px',
+      },
+      {
+        sectionClass: 'block map-section page-block',
+        frameClass: 'map-card-slot',
+        width: '440px',
+      },
+    ]
+
+    for (const align of ['left', 'center', 'right'] as const) {
+      const host = document.createElement('div')
+      host.style.width = '1440px'
+      const article = document.createElement('article')
+      article.className = 'page'
+      article.dataset.width = 'wide'
+      const sectionNodes: Array<{
+        section: HTMLElement
+        frame: HTMLElement
+        startCaret: HTMLElement
+        endCaret: HTMLElement
+      }> = []
+
+      for (const entry of cases) {
+        const section = document.createElement('section')
+        section.className = entry.sectionClass
+        const content = document.createElement('div')
+        content.className = 'page-block-content'
+        const frame = document.createElement('div')
+        frame.className = entry.frameClass
+        frame.dataset.align = align
+        frame.dataset.customWidth = ''
+        frame.style.inlineSize = entry.width
+        frame.style.height = '40px'
+        const startCaret = document.createElement('div')
+        startCaret.className = 'block-start-caret'
+        const endCaret = document.createElement('div')
+        endCaret.className = 'block-end-caret'
+        content.append(frame)
+        section.append(content, startCaret, endCaret)
+        article.append(section)
+        sectionNodes.push({ section, frame, startCaret, endCaret })
+      }
+
+      const outerCanvas = document.createElement('section')
+      outerCanvas.className = 'block canvas-block page-block'
+      const outerContent = document.createElement('div')
+      outerContent.className = 'page-block-content'
+      const outerSlot = document.createElement('div')
+      outerSlot.className = 'canvas-slot'
+      outerSlot.style.height = '40px'
+      const nestedEmbed = document.createElement('div')
+      nestedEmbed.className = 'table-block-frame'
+      nestedEmbed.dataset.align = 'right'
+      nestedEmbed.dataset.customWidth = ''
+      nestedEmbed.style.inlineSize = '300px'
+      outerSlot.append(nestedEmbed)
+      outerContent.append(outerSlot)
+      outerCanvas.append(outerContent)
+      article.append(outerCanvas)
+
+      host.append(article)
+      document.body.append(host)
+      try {
+        const articleRect = article.getBoundingClientRect()
+        const articleCenter = articleRect.left + articleRect.width / 2
+        for (const { section, frame, startCaret, endCaret } of sectionNodes) {
+          const frameRect = frame.getBoundingClientRect()
+          const startRect = startCaret.getBoundingClientRect()
+          const endRect = endCaret.getBoundingClientRect()
+          expect(Math.round(frameRect.width)).toBe(440)
+          expect(Math.abs(startRect.right - (frameRect.left - 3))).toBeLessThanOrEqual(1)
+          expect(Math.abs(endRect.left - (frameRect.right + 3))).toBeLessThanOrEqual(1)
+          if (align === 'left') {
+            expect(Math.abs(frameRect.left - (articleRect.left + 48))).toBeLessThanOrEqual(1)
+          } else if (align === 'center') {
+            const center = frameRect.left + frameRect.width / 2
+            expect(Math.abs(center - articleCenter)).toBeLessThanOrEqual(1)
+          } else {
+            expect(Math.abs(frameRect.right - (articleRect.right - 48))).toBeLessThanOrEqual(1)
+          }
+          expect(Math.round(section.getBoundingClientRect().width)).toBe(440)
+        }
+        const outerRect = outerCanvas.getBoundingClientRect()
+        expect(Math.round(outerRect.width)).toBe(664)
+        expect(
+          Math.abs(outerRect.left + outerRect.width / 2 - articleCenter),
+        ).toBeLessThanOrEqual(1)
+      } finally {
+        host.remove()
+      }
+    }
+  })
 })
