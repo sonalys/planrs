@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { accessState } from '@/lib/app/core/access.svelte'
@@ -1024,11 +1024,16 @@ describe('table arrow navigation scrolling', () => {
     )
     if (!amountSortBtn) throw new Error('amount sort button missing')
     const amountTh = amountSortBtn.closest('th')
-    expect(amountTh?.getAttribute('aria-sort')).toBeNull()
+    if (!amountTh) throw new Error('amount header missing')
+    const headerBtn = container.querySelector<HTMLButtonElement>(
+      `button[data-table-column="${amountCol}"]`,
+    )
+    if (!headerBtn) throw new Error('column header button missing')
+    expect(amountTh.getAttribute('aria-sort')).toBeNull()
 
     await userEvent.click(amountSortBtn)
     await waitFor(() => {
-      expect(amountTh?.getAttribute('aria-sort')).toBe('ascending')
+      expect(amountTh.getAttribute('aria-sort')).toBe('ascending')
       expect(displayedRowIds()).toEqual([rBravo, rCharlie, rAlpha])
     })
     expect(document.activeElement).toBe(amountSortBtn)
@@ -1036,10 +1041,6 @@ describe('table arrow navigation scrolling', () => {
       container.querySelector('.table-sort-status')?.textContent,
     ).toBe('Sorted by Amount, ascending, 3 rows')
 
-    const headerBtn = container.querySelector<HTMLButtonElement>(
-      `button[data-table-column="${amountCol}"]`,
-    )
-    if (!headerBtn) throw new Error('column header button missing')
     await userEvent.unhover(amountSortBtn)
     headerBtn.focus()
     const probe = document.createElement('div')
@@ -1114,5 +1115,76 @@ describe('table arrow navigation scrolling', () => {
       expect(displayedRowIds()).toEqual([rCharlie, rAlpha, rBravo])
     })
     expect(rowGrip?.getAttribute('draggable')).toBe('true')
+  })
+
+  it('highlights the whole header cell on hover and unmutes the sort arrow without its own hover background', async () => {
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1024,
+      height: 768,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', {
+      enabled: false,
+    })
+    try {
+      const { columns } = openWideTable(2, 1)
+      const { container } = render(TableNavigationHarness, {
+        sectionId: SECTION,
+        pageWidth: 520,
+        mainHeight: 320,
+      })
+
+      const colId = columns[0]
+      const headerBtn = container.querySelector<HTMLButtonElement>(
+        `button[data-table-column="${colId}"]`,
+      )
+      const sortBtn = container.querySelector<HTMLButtonElement>(
+        `button[data-column-sort="${colId}"]`,
+      )
+      const th = sortBtn?.closest('th')
+      if (!headerBtn || !sortBtn || !th) throw new Error('header controls missing')
+
+      const rootStyles = getComputedStyle(document.documentElement)
+      const probe = document.createElement('div')
+      probe.style.color = rootStyles.getPropertyValue('--text').trim()
+      document.body.append(probe)
+      const activeTextColor = getComputedStyle(probe).color
+      probe.style.color = rootStyles.getPropertyValue('--muted').trim()
+      const mutedColor = getComputedStyle(probe).color
+      probe.remove()
+
+      await userEvent.hover(headerBtn)
+      await waitFor(() => {
+        expect(getComputedStyle(th).backgroundImage).not.toBe('none')
+      })
+      expect(getComputedStyle(headerBtn).backgroundColor).toBe(
+        'rgba(0, 0, 0, 0)',
+      )
+      expect(getComputedStyle(sortBtn).backgroundColor).toBe(
+        'rgba(0, 0, 0, 0)',
+      )
+      expect(getComputedStyle(sortBtn).color).toBe(mutedColor)
+
+      await userEvent.hover(sortBtn)
+      await waitFor(() => {
+        expect(getComputedStyle(sortBtn).color).toBe(activeTextColor)
+      })
+      expect(getComputedStyle(th).backgroundImage).not.toBe('none')
+      expect(getComputedStyle(sortBtn).backgroundColor).toBe(
+        'rgba(0, 0, 0, 0)',
+      )
+      expect(getComputedStyle(sortBtn).filter).toBe('none')
+
+      await userEvent.unhover(sortBtn)
+    } finally {
+      await session.send('Emulation.setTouchEmulationEnabled', {
+        enabled: true,
+      })
+      await session.send('Emulation.clearDeviceMetricsOverride', {})
+    }
   })
 })
