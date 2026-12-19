@@ -5259,4 +5259,137 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     expect(cutEvent.defaultPrevented).toBe(true)
     expect(onremove).toHaveBeenCalledOnce()
   })
+
+  it('supports layout gear inside card, dual center resize handles, edge width resize, and keyboard resize mode for width and height', async () => {
+    localStorage.clear()
+    const { container, onheight } = setup({
+      sectionId: 'canvas-layout-gear',
+      height: 420,
+      objects: [],
+    })
+    const slot = container.querySelector<HTMLElement>('.canvas-slot')
+    const root = container.querySelector<HTMLElement>('.canvas-root')
+    const gear = root?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Layout settings"]',
+    )
+    const leftHandle = root?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize canvas width from left"]',
+    )
+    const rightHandle = root?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize canvas width from right"]',
+    )
+    const heightHandle = root?.querySelector<HTMLElement>(
+      '.canvas-height-handle',
+    )
+    if (!slot || !root || !gear || !leftHandle || !rightHandle || !heightHandle) {
+      throw new Error('canvas layout controls missing')
+    }
+
+    expect(slot.dataset.align).toBe('center')
+    expect(leftHandle.dataset.side).toBe('start')
+    expect(rightHandle.dataset.side).toBe('end')
+    expect(leftHandle.getAttribute('tabindex')).toBe('-1')
+    expect(rightHandle.getAttribute('tabindex')).toBe('-1')
+    expect(heightHandle.getAttribute('tabindex')).toBeNull()
+
+    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 420,
+      top: 0,
+      right: 600,
+      bottom: 420,
+      left: 0,
+      toJSON: () => ({}),
+    })
+
+    await fireEvent.pointerDown(rightHandle, {
+      button: 0,
+      pointerId: 1,
+      clientX: 600,
+    })
+    await fireEvent.pointerUp(rightHandle, { pointerId: 1, clientX: 600 })
+    expect(slot.hasAttribute('data-custom-width')).toBe(false)
+
+    await fireEvent.pointerDown(leftHandle, {
+      button: 0,
+      pointerId: 2,
+      clientX: 0,
+    })
+    await fireEvent.pointerMove(leftHandle, { pointerId: 2, clientX: 40 })
+    await fireEvent.pointerUp(leftHandle, { pointerId: 2, clientX: 40 })
+    expect(slot.style.getPropertyValue('--canvas-frame-width')).toBe('520px')
+
+    await fireEvent.pointerDown(rightHandle, {
+      button: 0,
+      pointerId: 3,
+      clientX: 600,
+    })
+    await fireEvent.pointerMove(rightHandle, { pointerId: 3, clientX: 580 })
+    await fireEvent.pointerUp(rightHandle, { pointerId: 3, clientX: 580 })
+    expect(slot.style.getPropertyValue('--canvas-frame-width')).toBe('560px')
+
+    await fireEvent.click(gear)
+    const alignRight = screen.getByRole('button', { name: 'Align right' })
+    await fireEvent.click(alignRight)
+    expect(slot.dataset.align).toBe('right')
+    expect(
+      root.querySelectorAll('button.block-resize-handle'),
+    ).toHaveLength(1)
+    expect(
+      root.querySelector<HTMLElement>('button.block-resize-handle')?.dataset
+        .side,
+    ).toBe('start')
+
+    const alignLeft = screen.getByRole('button', { name: 'Align left' })
+    await fireEvent.click(alignLeft)
+    expect(slot.dataset.align).toBe('left')
+    expect(
+      root.querySelectorAll('button.block-resize-handle'),
+    ).toHaveLength(1)
+    const singleRight = root.querySelector<HTMLButtonElement>(
+      'button.block-resize-handle',
+    )
+    expect(singleRight?.dataset.side).toBe('end')
+
+    const fullBtn = screen.getByRole('button', { name: 'Full width' })
+    await fireEvent.click(fullBtn)
+    expect(slot.hasAttribute('data-full-width')).toBe(true)
+
+    const resizeBtn = screen.getByRole('button', { name: 'Resize' })
+    await fireEvent.click(resizeBtn)
+    await tick()
+
+    expect(gear.classList.contains('is-resizing')).toBe(true)
+    expect(singleRight?.getAttribute('tabindex')).toBe('0')
+    expect(heightHandle.getAttribute('tabindex')).toBe('0')
+    expect(document.activeElement).toBe(gear)
+
+    await fireEvent.keyDown(gear, { key: 'ArrowLeft' })
+    expect(slot.style.getPropertyValue('--canvas-frame-width')).toBe('576px')
+
+    await fireEvent.keyDown(gear, { key: 'ArrowDown' })
+    expect(onheight).toHaveBeenCalledWith(444)
+
+    heightHandle.focus()
+    await fireEvent.keyDown(heightHandle, { key: 'ArrowUp' })
+    expect(onheight).toHaveBeenCalledWith(396)
+
+    await fireEvent.keyDown(heightHandle, { key: 'Escape' })
+    await tick()
+    expect(gear.classList.contains('is-resizing')).toBe(false)
+    expect(singleRight?.getAttribute('tabindex')).toBe('-1')
+    expect(heightHandle.getAttribute('tabindex')).toBeNull()
+    expect(document.activeElement).toBe(gear)
+
+    const readOnly = setup({ sectionId: 'canvas-layout-ro', canWrite: false })
+    expect(
+      readOnly.container.querySelector('button[aria-label="Layout settings"]'),
+    ).toBeNull()
+    expect(
+      readOnly.container.querySelector('button.block-resize-handle'),
+    ).toBeNull()
+    localStorage.clear()
+  })
 })

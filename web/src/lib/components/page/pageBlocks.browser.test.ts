@@ -171,6 +171,11 @@ describe('Page block rails', () => {
     expect(rect(name).right).toBeLessThanOrEqual(bounds.right)
     expect(rect(meta).right).toBeLessThanOrEqual(bounds.right)
     expect(getComputedStyle(button).paddingLeft).toBe('8px')
+    expect(getComputedStyle(button).paddingTop).toBe('3px')
+    expect(parseFloat(getComputedStyle(meta).fontSize)).toBeLessThan(
+      parseFloat(getComputedStyle(name).fontSize),
+    )
+    expect(getComputedStyle(name).color).not.toBe(getComputedStyle(meta).color)
 
     table.remove()
   })

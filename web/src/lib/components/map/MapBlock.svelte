@@ -148,6 +148,8 @@
   } from "maplibre-gl";
   import { type Snippet, tick, untrack } from "svelte";
   import type { AwarenessPresence } from "@/lib/collab/awareness";
+  import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
+  import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import HistoryControls from "@/lib/components/common/HistoryControls.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
@@ -155,6 +157,19 @@
   import PresenceAvatars from "@/lib/components/common/PresenceAvatars.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
   import type { DocumentId, MapObjectId, UserId } from "@/lib/models/ids";
+  import {
+    BLOCK_HEIGHT_STEP,
+    BLOCK_WIDTH_STEP,
+    type BlockAlign,
+    blockContainerMaxWidth,
+    clampBlockWidth,
+    onActiveResizeBlockChange,
+    readBlockAlign,
+    readBlockWidth,
+    saveBlockAlign,
+    saveBlockWidth,
+    setActiveResizeBlock,
+  } from "@/lib/table/blockLayout";
   import {
     BUILDINGS_3D_LAYER_ID,
     builtinMapPinIconName,
@@ -169,6 +184,8 @@
     isPinVisibleInMapViewport,
     MAP_DEFAULT_HEIGHT,
     MAP_DEFAULT_STYLE,
+    MAP_MAX_HEIGHT,
+    MAP_MIN_HEIGHT,
     type MapCameraSnapshot,
     type MapChange,
     type MapDisplayConfig,
@@ -518,6 +535,77 @@
   let expanded = $state(false);
   let slotMinHeight = $state<number | null>(null);
   let heightDraft = $state<number | null>(null);
+  let align = $state<BlockAlign>(
+    readBlockAlign(untrack(() => sectionId), "center"),
+  );
+  let blockWidth = $state<number | "full" | null>(
+    readBlockWidth(untrack(() => sectionId)),
+  );
+  let resizeMode = $state(false);
+  let lastLayoutSectionId = untrack(() => sectionId);
+
+  $effect(() => {
+    const unsubscribe = onActiveResizeBlockChange((active) => {
+      resizeMode = active === uid;
+    });
+    return () => {
+      unsubscribe();
+      if (resizeMode) setActiveResizeBlock(null);
+    };
+  });
+
+  $effect(() => {
+    if (sectionId === lastLayoutSectionId) return;
+    lastLayoutSectionId = sectionId;
+    align = readBlockAlign(sectionId, "center");
+    blockWidth = readBlockWidth(sectionId);
+    if (resizeMode) setActiveResizeBlock(null);
+  });
+
+  function setBlockAlign(next: BlockAlign): void {
+    align = next;
+    saveBlockAlign(sectionId, next, "center");
+    if (blockWidth === "full") {
+      blockWidth = null;
+      saveBlockWidth(sectionId, null);
+    }
+    flushMapResizeNow();
+  }
+
+  function commitBlockWidth(width: number | "full"): void {
+    blockWidth = width;
+    saveBlockWidth(sectionId, width);
+    flushMapResizeNow();
+  }
+
+  function resetBlockWidth(): void {
+    blockWidth = null;
+    saveBlockWidth(sectionId, null);
+    flushMapResizeNow();
+  }
+
+  function stepBlockWidth(direction: -1 | 1): void {
+    if (!slotEl) return;
+    const max = blockContainerMaxWidth(slotEl);
+    const current = slotEl.getBoundingClientRect().width;
+    const sign = align === "right" ? -direction : direction;
+    commitBlockWidth(clampBlockWidth(current + sign * BLOCK_WIDTH_STEP, max));
+  }
+
+  function stepMapHeight(direction: -1 | 1): void {
+    const next = clampMapHeight(shownHeight + direction * BLOCK_HEIGHT_STEP);
+    if (next === height) return;
+    onheight?.(next);
+    flushMapResizeNow();
+  }
+
+  function handleHeightKeydown(event: KeyboardEvent): void {
+    if (!resizeMode) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    event.stopPropagation();
+    stepMapHeight(event.key === "ArrowDown" ? 1 : -1);
+  }
   let tool = $state<MapTool>("select");
   let selectedIds = $state<MapObjectId[]>([]);
   let propertiesOpen = $state(false);
@@ -627,6 +715,8 @@
   let takenSelectKey = $state(0);
   let collapseAttributionOnInteraction: (() => void) | null = null;
   let resizeDirty = false;
+  let lastResizedWidth = -1;
+  let lastResizedHeight = -1;
   let lastCullCamera: MapCameraSnapshot | null = null;
   let savedCamera: {
     sectionId: string;
@@ -1289,7 +1379,7 @@
       expanded = true;
       await tick();
       if (destroyed) return;
-      mapInstance?.resize?.();
+      resizeMapIfNeeded(true);
       syncViewportSize();
       if (!userControlledViewport) fitToChildren(false);
       else {
@@ -1302,7 +1392,7 @@
           .catch(() => undefined)
           .finally(() => {
             if (!destroyed) {
-              mapInstance?.resize?.();
+              resizeMapIfNeeded(true);
               syncViewportSize();
               if (!userControlledViewport) fitToChildren(false);
               else {
@@ -1325,7 +1415,7 @@
       slotMinHeight = null;
       await tick();
       if (destroyed) return;
-      mapInstance?.resize?.();
+      resizeMapIfNeeded(true);
       syncViewportSize();
       if (!userControlledViewport) fitToChildren(false);
       else {
@@ -1448,20 +1538,38 @@
     };
   }
 
+  function resizeMapIfNeeded(force = false): void {
+    const instance = mapInstance;
+    if (!instance || typeof instance.resize !== "function") return;
+    const width = mapContainer?.clientWidth ?? 0;
+    const height = mapContainer?.clientHeight ?? 0;
+    if (
+      !force &&
+      width > 0 &&
+      height > 0 &&
+      width === lastResizedWidth &&
+      height === lastResizedHeight
+    ) {
+      return;
+    }
+    if (width > 0 && height > 0) {
+      lastResizedWidth = width;
+      lastResizedHeight = height;
+    }
+    instance.resize();
+    instance.redraw?.();
+  }
+
   function flushHeightResize(): void {
     heightResizeFrameId = null;
     if (destroyed) return;
-    mapInstance?.resize?.();
+    resizeMapIfNeeded();
     syncViewportSize();
     reconcileMarkers(false);
     syncProjectedPoints();
   }
 
-  function moveHeightDrag(event: PointerEvent): void {
-    if (!heightDrag || event.pointerId !== heightDrag.pointerId) return;
-    heightDraft = clampMapHeight(
-      heightDrag.startHeight + (event.clientY - heightDrag.startY),
-    );
+  function scheduleMapResize(): void {
     if (typeof requestAnimationFrame !== "function") {
       flushHeightResize();
       return;
@@ -1471,8 +1579,7 @@
     }
   }
 
-  function endHeightDrag(event: PointerEvent): void {
-    if (!heightDrag || event.pointerId !== heightDrag.pointerId) return;
+  function flushMapResizeNow(): void {
     if (
       heightResizeFrameId !== null &&
       typeof cancelAnimationFrame === "function"
@@ -1480,16 +1587,29 @@
       cancelAnimationFrame(heightResizeFrameId);
       heightResizeFrameId = null;
     }
+    resizeMapIfNeeded();
+    syncViewportSize();
+    reconcileMarkers(true);
+    syncProjectedPoints();
+  }
+
+  function moveHeightDrag(event: PointerEvent): void {
+    if (!heightDrag || event.pointerId !== heightDrag.pointerId) return;
+    heightDraft = clampMapHeight(
+      heightDrag.startHeight + (event.clientY - heightDrag.startY),
+    );
+    scheduleMapResize();
+  }
+
+  function endHeightDrag(event: PointerEvent): void {
+    if (!heightDrag || event.pointerId !== heightDrag.pointerId) return;
     const nextHeight = heightDraft;
     heightDrag = null;
     heightDraft = null;
     if (nextHeight !== null && nextHeight !== height) {
       onheight?.(nextHeight);
     }
-    mapInstance?.resize?.();
-    syncViewportSize();
-    reconcileMarkers(true);
-    syncProjectedPoints();
+    flushMapResizeNow();
   }
 
   function chooseTool(next: MapTool): void {
@@ -2020,6 +2140,14 @@
   }
   function handleCardKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        ".block-resize-handle, .map-height-handle, .block-layout-gear, .block-layout-menu",
+      ) !== null
+    ) {
+      return;
+    }
     if (event.isComposing || event.keyCode === 229) return;
     if (isEditableTarget(event.target)) return;
     if (hasOpenDismissibleOverlay()) return;
@@ -2114,7 +2242,13 @@
 
   function handleCardPointerDownCapture(event: PointerEvent): void {
     markPointerInsideCard();
-    if (event.pointerType !== "touch") {
+    if (
+      event.pointerType !== "touch" &&
+      event.target instanceof Element &&
+      event.target.closest(
+        ".block-resize-handle, .map-height-handle, .map-layout-control",
+      ) === null
+    ) {
       entered = true;
     }
     if (
@@ -2667,6 +2801,7 @@
             pitchWithRotate: initialDisplay.tilt3d,
             touchPitch: initialDisplay.tilt3d,
             scrollZoom: false,
+            trackResize: false,
             attributionControl: false,
           });
 
@@ -2874,6 +3009,8 @@
         pendingStepZoom = null;
         lastCullCamera = null;
         resizeDirty = false;
+        lastResizedWidth = container.clientWidth || -1;
+        lastResizedHeight = container.clientHeight || -1;
         userControlledViewport = restored ? restored.userControlled : false;
         lastFittedSignature = restored ? restored.lastFittedSignature : "";
         savedCamera = null;
@@ -2954,6 +3091,8 @@
         mapInstance = null;
         mapLibreModuleRef = null;
         collapseAttributionOnInteraction = null;
+        lastResizedWidth = -1;
+        lastResizedHeight = -1;
       }
     };
   });
@@ -2967,7 +3106,7 @@
         return;
       }
       syncViewportSize();
-      mapInstance?.resize?.();
+      resizeMapIfNeeded();
       if (!userControlledViewport) fitToChildren(false);
       else {
         reconcileMarkers(true);
@@ -2981,7 +3120,7 @@
     if (!mapReady || !mapInstance || surfaceHidden) return;
     if (resizeDirty) {
       resizeDirty = false;
-      mapInstance.resize?.();
+      resizeMapIfNeeded(true);
     }
     untrack(() => {
       syncViewportSize();
@@ -3532,7 +3671,15 @@
 <div
   bind:this={slotEl}
   class="map-card-slot"
+  data-align={align}
+  data-full-width={blockWidth === "full" ? "" : undefined}
+  data-custom-width={typeof blockWidth === "number" ? "" : undefined}
   style:--map-height={`${shownHeight}px`}
+  style:--map-frame-width={blockWidth === "full"
+    ? "100%"
+    : blockWidth !== null
+      ? `${blockWidth}px`
+      : undefined}
   style:min-block-size={expanded && slotMinHeight
     ? `${slotMinHeight}px`
     : undefined}
@@ -4064,16 +4211,94 @@
     />
 
     {#if isWritable && !expanded}
-            <div
+      <div class="map-layout-control">
+        <BlockLayoutFooter
+          {align}
+          fullWidth={blockWidth === "full"}
+          resizing={resizeMode}
+          hasCustomWidth={blockWidth !== null}
+          ariaLabel="Map layout settings"
+          placement="bottom-end"
+          variant="island"
+          onAlignChange={setBlockAlign}
+          onFullWidth={() => {
+            commitBlockWidth("full");
+            if (resizeMode) setActiveResizeBlock(null);
+          }}
+          onToggleResize={() => {
+            setActiveResizeBlock(resizeMode ? null : uid);
+          }}
+          onExitResize={() => {
+            if (resizeMode) setActiveResizeBlock(null);
+          }}
+          onStepWidth={stepBlockWidth}
+          onStepHeight={stepMapHeight}
+          onResetWidth={resetBlockWidth}
+        />
+      </div>
+      {#if align === "right" || align === "center"}
+        <BlockResizeHandle
+          {align}
+          side="start"
+          variant="edge"
+          active={resizeMode}
+          focusable={resizeMode}
+          ariaLabel={align === "center"
+            ? "Resize map width from left"
+            : "Resize map width"}
+          title={resizeMode
+            ? "Drag or use ←/→ arrow keys to resize map width (double-click to reset, Esc to exit)"
+            : "Drag to resize map width (double-click to reset)"}
+          getHost={() => slotEl}
+          onResize={(width) => {
+            blockWidth = width;
+            scheduleMapResize();
+          }}
+          onCommit={commitBlockWidth}
+          onReset={resetBlockWidth}
+        />
+      {/if}
+      {#if align === "left" || align === "center"}
+        <BlockResizeHandle
+          {align}
+          side="end"
+          variant="edge"
+          active={resizeMode}
+          focusable={resizeMode}
+          ariaLabel={align === "center"
+            ? "Resize map width from right"
+            : "Resize map width"}
+          title={resizeMode
+            ? "Drag or use ←/→ arrow keys to resize map width (double-click to reset, Esc to exit)"
+            : "Drag to resize map width (double-click to reset)"}
+          getHost={() => slotEl}
+          onResize={(width) => {
+            blockWidth = width;
+            scheduleMapResize();
+          }}
+          onCommit={commitBlockWidth}
+          onReset={resetBlockWidth}
+        />
+      {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
         class="map-height-handle"
+        class:is-resizing={resizeMode}
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize map height"
-        title="Drag to resize map height"
+        aria-valuemin={MAP_MIN_HEIGHT}
+        aria-valuemax={MAP_MAX_HEIGHT}
+        aria-valuenow={Math.round(shownHeight)}
+        tabindex={resizeMode ? 0 : undefined}
+        title={resizeMode
+          ? "Drag or use ↑/↓ arrow keys to resize map height (Esc to exit)"
+          : "Drag to resize map height"}
         onpointerdown={startHeightDrag}
         onpointermove={moveHeightDrag}
         onpointerup={endHeightDrag}
         onpointercancel={endHeightDrag}
+        onkeydown={handleHeightKeydown}
       ></div>
     {/if}
 

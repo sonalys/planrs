@@ -1,6 +1,29 @@
 .map-card-slot {
-  inline-size: 100%;
+  position: relative;
+  inline-size: var(--map-frame-width, var(--page-opaque-max-width, 100%));
+  max-inline-size: 100%;
   height: var(--map-height, 420px);
+  margin-inline: auto;
+}
+
+.map-card-slot[data-align="left"] {
+  margin-inline: 0 auto;
+}
+
+.map-card-slot[data-align="right"] {
+  margin-inline: auto 0;
+}
+
+.map-card-slot[data-full-width] {
+  inline-size: 100%;
+  margin-inline: 0;
+}
+
+.map-layout-control {
+  position: absolute;
+  inset-block-start: 48px;
+  inset-inline-end: 10px;
+  z-index: 10;
 }
 
 @layer tokens {
@@ -1733,9 +1756,9 @@
 
 .map-height-handle {
   position: absolute;
-  inset-inline: 0;
+  inset-inline: 8px;
   inset-block-end: 0;
-  z-index: 2;
+  z-index: 4;
   block-size: 8px;
   cursor: ns-resize;
   touch-action: none;
@@ -1756,6 +1779,16 @@
   .map-height-handle:hover::after {
     background: var(--canvas-accent);
   }
+}
+
+.map-height-handle.is-resizing::after,
+.map-height-handle:focus-visible::after {
+  background: var(--canvas-accent);
+}
+
+.map-height-handle:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
 }
 
 .map-card .maplibregl-ctrl-attrib-button:focus {
@@ -2034,6 +2067,10 @@
     block-size: 36px;
   }
 
+  .map-layout-control {
+    inset-block-start: 52px;
+  }
+
   .map-recenter-label,
   .map-recenter-key {
     display: none;
@@ -2053,6 +2090,10 @@
     min-block-size: 38px;
     inline-size: 38px;
     block-size: 38px;
+  }
+
+  .map-layout-control {
+    inset-block-start: 54px;
   }
 
   .map-toolbar-group:last-child > .map-tool:last-child {

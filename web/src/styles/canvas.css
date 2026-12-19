@@ -162,7 +162,31 @@
 }
 
 .canvas-slot {
+  position: relative;
+  inline-size: var(--canvas-frame-width, var(--page-opaque-max-width, 100%));
+  max-inline-size: 100%;
   height: var(--canvas-height, 420px);
+  margin-inline: auto;
+}
+
+.canvas-slot[data-align="left"] {
+  margin-inline: 0 auto;
+}
+
+.canvas-slot[data-align="right"] {
+  margin-inline: auto 0;
+}
+
+.canvas-slot[data-full-width] {
+  inline-size: 100%;
+  margin-inline: 0;
+}
+
+.canvas-layout-control {
+  position: absolute;
+  inset-block-start: 48px;
+  inset-inline-end: 10px;
+  z-index: 4;
 }
 
 @layer tokens {
@@ -2072,9 +2096,10 @@
 
 .canvas-height-handle {
   position: absolute;
-  right: 0;
+  right: 8px;
   bottom: 0;
-  left: 0;
+  left: 8px;
+  z-index: 4;
   height: 8px;
   cursor: ns-resize;
   touch-action: none;
@@ -2095,6 +2120,16 @@
   .canvas-height-handle:hover::after {
     background: var(--canvas-accent);
   }
+}
+
+.canvas-height-handle.is-resizing::after,
+.canvas-height-handle:focus-visible::after {
+  background: var(--canvas-accent);
+}
+
+.canvas-height-handle:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
 }
 
 .canvas-link-form {
@@ -2233,6 +2268,10 @@
     width: 36px;
     height: 36px;
   }
+
+  .canvas-layout-control {
+    inset-block-start: 52px;
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -2242,6 +2281,10 @@
     min-block-size: 38px;
     width: 38px;
     height: 38px;
+  }
+
+  .canvas-layout-control {
+    inset-block-start: 54px;
   }
 
   .canvas-toolbar > .canvas-tool:last-of-type {
@@ -2279,6 +2322,10 @@
     min-block-size: 32px;
     width: 32px;
     height: 32px;
+  }
+
+  .canvas-layout-control {
+    inset-block-start: 48px;
   }
 
   .canvas-panel {
