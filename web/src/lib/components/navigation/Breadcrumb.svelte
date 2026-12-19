@@ -362,6 +362,7 @@
         <div class="breadcrumb-menu-divider" role="separator"></div>
       {:else}
         <p class="breadcrumb-menu-heading">{menu.item.label}</p>
+        <div class="breadcrumb-menu-divider" role="separator"></div>
       {/if}
       {#if (menu.item.documents ?? []).length === 0}
         <p class="breadcrumb-menu-empty">No documents</p>
@@ -400,6 +401,7 @@
       }}
     >
       <p class="breadcrumb-menu-heading">Full path</p>
+      <div class="breadcrumb-menu-divider" role="separator"></div>
       <ul class="breadcrumb-menu-list">
         {#each items as item, index (item.id)}
           <li>
@@ -584,7 +586,7 @@
     min-width: 0;
     max-width: 196px;
     padding: 2px 5px;
-    margin: -2px -5px;
+    margin: -2px 0;
     border: 0;
     border-radius: 5px;
     background: transparent;
@@ -650,7 +652,7 @@
     position: relative;
     z-index: 1;
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 0;
   }
 
   .breadcrumb-trigger[aria-expanded="true"] .breadcrumb-chevron {

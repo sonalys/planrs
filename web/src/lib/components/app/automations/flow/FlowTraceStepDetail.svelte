@@ -142,7 +142,7 @@
         <span class="trace-step-icon" data-step-kind={step.kind}>
           <FlowIcon name={stepIcon} size={13} />
         </span>
-        <strong class="trace-detail-title" title={step.label}>{step.label}</strong>
+        <strong class="trace-detail-title">{step.label}</strong>
       </div>
       <div class="trace-detail-meta">
         <span>{stepKindLabel}</span>
@@ -219,7 +219,7 @@
                     data-gate-type={gate.valueType ?? 'any'}
                     aria-hidden="true"
                   ></span>
-                  <span class="trace-gate-name" title={gate.label}>{gate.label}</span>
+                  <span class="trace-gate-name">{gate.label}</span>
                   {#if gate.typeLabel}
                     <span class="trace-gate-type">{gate.typeLabel}</span>
                   {/if}

@@ -304,7 +304,6 @@
                 class:level-2={rank(heading) === 2}
                 class:level-3={rank(heading) === 3}
                 style={`padding-left: ${8 + (rank(heading) - 1) * 12}px`}
-                title={heading.text}
                 onclick={() => goTo(index)}
               >
                 {heading.text}

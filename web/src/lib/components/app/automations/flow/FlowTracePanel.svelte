@@ -554,7 +554,7 @@
                       <span class="trace-step-icon" data-step-kind={step.kind}>
                         <FlowIcon name={iconName} size={12} />
                       </span>
-                      <span class="trace-step-label" title={step.label}>
+                      <span class="trace-step-label">
                         {step.label}
                       </span>
                       {#if tag}
