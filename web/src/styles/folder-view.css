@@ -320,7 +320,7 @@
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--bg) 70%, var(--page));
 }
 
 .folder-table th,
