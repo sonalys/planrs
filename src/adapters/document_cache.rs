@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -1345,6 +1345,7 @@ impl<S: DocumentStore> DocumentCache<S> {
             let declared_page = entry.document.declared_page().map(str::to_owned);
             let prev_sections = entry.document.snapshot_sections().unwrap_or_default();
             let limit = self.inner.max_state_bytes;
+            let id_str = id.to_string();
             let built = tokio::task::spawn_blocking(move || {
                 let mut document = CrdtDocument::restore(&snapshot_bytes, &[]).map_err(
                     RepositoryError::corrupt("Stored document snapshot is invalid"),
@@ -1356,6 +1357,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                             "Stored document snapshot is invalid",
                         ))?;
                 }
+                document.set_page_id(&id_str.to_ascii_lowercase());
                 let state = document.encode_state();
                 if state.len() > limit {
                     return Err(RepositoryError::DocumentTooLarge);
@@ -1367,18 +1369,24 @@ impl<S: DocumentStore> DocumentCache<S> {
                 let mentions = tagged_members(&document);
                 let commenters = commented_members(&document);
                 let automations = scheduled_automations(&document);
-                let triggers = projected_triggers(&document, document.declared_page());
+                let triggers =
+                    projected_triggers(&document, document.declared_page().or(Some(&id_str)));
                 let search_chunks = document.extract_search_chunks();
-                let next_sections = document.snapshot_sections().unwrap_or_default();
-                let mut section_keys: HashSet<String> = prev_sections.keys().cloned().collect();
-                section_keys.extend(next_sections.keys().cloned());
-                let section_changes = section_keys
-                    .into_iter()
-                    .map(|section| DocumentSectionChange {
-                        value: next_sections.get(&section).cloned(),
-                        section,
-                    })
-                    .collect::<Vec<_>>();
+                let next_sections_result = document.snapshot_sections().ok();
+                let section_changes = {
+                    let empty = HashMap::new();
+                    let next_map = next_sections_result.as_ref().unwrap_or(&empty);
+                    let mut section_keys: BTreeSet<String> =
+                        prev_sections.keys().cloned().collect();
+                    section_keys.extend(next_map.keys().cloned());
+                    section_keys
+                        .into_iter()
+                        .map(|section| DocumentSectionChange {
+                            value: next_map.get(&section).cloned(),
+                            section,
+                        })
+                        .collect::<Vec<_>>()
+                };
                 Ok::<_, RepositoryError>((
                     document,
                     state,
@@ -1388,7 +1396,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                     automations,
                     triggers,
                     search_chunks,
-                    next_sections,
+                    next_sections_result,
                     section_changes,
                 ))
             })
@@ -1440,7 +1448,10 @@ impl<S: DocumentStore> DocumentCache<S> {
                         entry.newest_update_at = None;
                         entry.state_bytes = Some(encoded.len());
                         entry.encoded = Some(encoded);
-                        entry.cached_sections = SectionsCache::Ready(Arc::new(next_sections));
+                        entry.cached_sections = match next_sections {
+                            Some(sections) => SectionsCache::Ready(Arc::new(sections)),
+                            None => SectionsCache::Uncacheable,
+                        };
                         entry.notification_snapshot = None;
                         entry.seen_notification_keys.clear();
                     }

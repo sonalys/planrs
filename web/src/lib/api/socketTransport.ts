@@ -29,6 +29,7 @@ import {
   WIRE_MISMATCH_CLOSE_CODE,
   WIRE_VERSION,
   type ClientMessage,
+  type DocumentResetMessage,
   type SectionEventMessage,
   type ServerMessage,
   type SubscriptionMode,
@@ -132,7 +133,7 @@ class DocumentHub {
   private forceSharedReconnect = false
   private readonly groups = new GroupIndex()
   private readonly assemblers = new Map<string, ChunkAssembler>()
-  private readonly pendingResetEpochs = new Map<string, number[]>()
+  private readonly pendingResets = new Map<string, DocumentResetMessage[]>()
   private readonly replica = new Map<string, YrsReplicaDoc>()
   private readonly sectionValues = new Map<
     string,
@@ -147,7 +148,7 @@ class DocumentHub {
   >()
   private readonly coreIndexStates = new Map<
     string,
-    { id: DocumentId; state: Uint8Array | null }
+    { id: DocumentId; state: Uint8Array | null; resetProperties: boolean }
   >()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
@@ -192,8 +193,8 @@ class DocumentHub {
       hasBinaryGroup: (documentId) => this.hasBinaryGroup(documentId),
       groupsOfDocument: (documentId) => this.groups.ofDocument(documentId),
       allGroups: () => this.groups.values(),
-      resetViews: (documentId, document) =>
-        this.resetViews(documentId, document),
+      resetViews: (documentId, document, event) =>
+        this.resetViews(documentId, document, event),
       deliverFrame: (documentId, update, inConfirmed) =>
         this.deliverFrame(documentId, update, inConfirmed),
       fanOutUpdate: (documentId, update, cached, source) =>
@@ -375,7 +376,7 @@ class DocumentHub {
     const stillUsed = this.groups.ofDocument(documentId).size > 0
     if (!stillUsed) {
       this.assemblers.delete(documentId)
-      this.pendingResetEpochs.delete(documentId)
+      this.pendingResets.delete(documentId)
       this.dropReplica(documentId)
       this.sectionValues.delete(documentId)
       this.replayController.clearRollback(documentId)
@@ -500,9 +501,15 @@ class DocumentHub {
   private flushCoreIndex(pending: {
     id: DocumentId
     state: Uint8Array | null
+    resetProperties: boolean
   }): void {
     if (pending.state !== null) {
-      void applyWorkspaceCoreUpdate(pending.id, pending.state, true)
+      void applyWorkspaceCoreUpdate(
+        pending.id,
+        pending.state,
+        true,
+        pending.resetProperties,
+      )
       return
     }
     const replica = this.replica.get(pending.id)
@@ -530,6 +537,7 @@ class DocumentHub {
     documentId: string,
     state: Uint8Array | null,
     fullState: boolean,
+    resetProperties = false,
   ): void {
     const id = tryDocumentId(documentId)
     if (!id) return
@@ -538,10 +546,16 @@ class DocumentHub {
     if (!fullState && state !== null) {
       this.coreIndexTimers.delete(documentId)
       this.coreIndexStates.delete(documentId)
-      void applyWorkspaceCoreUpdate(id, state, false)
+      void applyWorkspaceCoreUpdate(id, state, false, false)
       return
     }
-    this.coreIndexStates.set(documentId, { id, state })
+    const previousReset =
+      this.coreIndexStates.get(documentId)?.resetProperties ?? false
+    this.coreIndexStates.set(documentId, {
+      id,
+      state,
+      resetProperties: resetProperties || previousReset,
+    })
     const timer = setTimeout(() => {
       this.coreIndexTimers.delete(documentId)
       const pending = this.coreIndexStates.get(documentId)
@@ -860,7 +874,7 @@ class DocumentHub {
 
   private forgetInFlight(): void {
     for (const group of this.groups.values()) group.unanswered = 0
-    this.pendingResetEpochs.clear()
+    this.pendingResets.clear()
     this.replayController.forgetInFlight()
   }
 
@@ -1078,23 +1092,27 @@ class DocumentHub {
       const message = error instanceof Error ? error.message : String(error)
       this.forEachSocket((socket) => socket.hubError(message))
       this.assemblers.delete(documentId)
-      this.pendingResetEpochs.delete(documentId)
+      this.pendingResets.delete(documentId)
       for (const group of this.groups.ofDocument(documentId)) {
         if (group.documentId === documentId) group.stateDue = false
       }
       return
     }
     if (!update) return
-    const resetQueue = this.pendingResetEpochs.get(documentId)
-    const resetEpoch = resetQueue?.shift()
-    if (resetEpoch !== undefined) {
+    const resetQueue = this.pendingResets.get(documentId)
+    const resetMessage = resetQueue?.shift()
+    if (resetMessage !== undefined) {
       if (resetQueue && resetQueue.length === 0) {
-        this.pendingResetEpochs.delete(documentId)
+        this.pendingResets.delete(documentId)
       }
       for (const group of this.groups.ofDocument(documentId)) {
         if (group.documentId === documentId) group.stateDue = false
       }
-      this.replayController.handleDocumentReset(documentId, update, resetEpoch)
+      this.replayController.handleDocumentReset(
+        documentId,
+        update,
+        resetMessage,
+      )
       return
     }
     let inConfirmed = false
@@ -1165,6 +1183,11 @@ class DocumentHub {
     if (epochMismatch) {
       this.replica.get(documentId)?.free()
       this.replica.set(documentId, new YrsReplicaDoc(update))
+      this.sectionValues.delete(documentId)
+      for (const group of this.groups.ofDocument(documentId)) {
+        if (group.documentId === documentId) group.emitted.clear()
+      }
+      this.scheduleCoreIndex(documentId, update, true, true)
     } else {
       this.applyReplica(documentId, update)
     }
@@ -1249,9 +1272,9 @@ class DocumentHub {
         break
       }
       case 'document_reset': {
-        const queue = this.pendingResetEpochs.get(message.document_id) ?? []
-        queue.push(message.epoch)
-        this.pendingResetEpochs.set(message.document_id, queue)
+        const queue = this.pendingResets.get(message.document_id) ?? []
+        queue.push(message)
+        this.pendingResets.set(message.document_id, queue)
         break
       }
       case 'update_ack':
@@ -1315,21 +1338,41 @@ class DocumentHub {
     }
   }
 
-  private resetViews(documentId: string, document: YrsReplicaDoc): void {
+  private resetViews(
+    documentId: string,
+    document: YrsReplicaDoc,
+    event: DocumentResetMessage | null = null,
+  ): void {
     const state = document.encodeState()
     const previous = this.replica.get(documentId)
-    if (previous && previous !== document) previous.free()
-    this.replica.set(documentId, document)
-    this.scheduleCoreIndex(documentId, state, true)
+    if (this.hasBinaryGroup(documentId)) {
+      if (previous && previous !== document) previous.free()
+      this.replica.set(documentId, document)
+    } else {
+      if (previous && previous !== document) previous.free()
+      this.replica.delete(documentId)
+      document.free()
+    }
+    this.scheduleCoreIndex(documentId, state, true, true)
+    this.sectionValues.delete(documentId)
     for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId === documentId) group.emitted.clear()
     }
-    this.localSectionEpoch.set(
-      documentId,
-      (this.localSectionEpoch.get(documentId) ?? 0) + 1,
-    )
-    for (const socket of this.socketsForDocument(documentId)) {
-      socket.hubReset(state)
+    const epoch = (this.localSectionEpoch.get(documentId) ?? 0) + 1
+    this.localSectionEpoch.set(documentId, epoch)
+    const binarySockets = new Set<HubSocket>()
+    for (const group of this.groups.ofDocument(documentId)) {
+      if (group.documentId !== documentId || group.mode.kind === 'sections') {
+        continue
+      }
+      for (const socket of group.sockets) binarySockets.add(socket)
+    }
+    for (const socket of binarySockets) {
+      socket.hubReset(state, event)
+    }
+    if (this.hasSectionsGroup(documentId)) {
+      if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
+      else void this.emitLocalSections(documentId, state, null, epoch)
     }
   }
 
@@ -1340,7 +1383,7 @@ class DocumentHub {
       for (const socket of group.sockets) socket.hubFatal()
     }
     this.assemblers.delete(documentId)
-    this.pendingResetEpochs.delete(documentId)
+    this.pendingResets.delete(documentId)
     this.dropReplica(documentId)
     this.sectionValues.delete(documentId)
     this.replayController.dropDocumentFatal(documentId)

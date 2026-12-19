@@ -229,6 +229,7 @@ export class WorkspaceCore {
     pluginCatalogFast(): string;
     queryDocumentsFast(folder: string | null | undefined, filter_rules_json: string | null | undefined, search: string | null | undefined, offline_only: boolean, sort_by: string | null | undefined, sort_dir: string | null | undefined, group_by: string | null | undefined, cursor: string | null | undefined, limit: number | null | undefined, include_snippets: boolean, include_subfolders: boolean, snippet_limit?: number | null): string;
     replaceDocumentSearchChunksFast(document_id: string, title_text: string, chunks_json: string, offline_available: boolean): void;
+    resetDocumentState(document_id: string, state: Uint8Array | number[], offline_available: boolean): boolean;
     restoreSearchDoc(doc_id: string, bytes: Uint8Array | number[]): boolean;
     restore(snapshot: Uint8Array | number[]): boolean;
     searchDocumentsFast(query: string, folder: string | null | undefined, include_subfolders: boolean, offline_only: boolean, limit?: number | null): string;
@@ -574,6 +575,7 @@ export interface InitOutput {
     readonly workspacecore_pluginCatalogFast: (a: number) => [number, number, number, number];
     readonly workspacecore_queryDocumentsFast: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number) => [number, number, number, number];
     readonly workspacecore_replaceDocumentSearchChunksFast: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly workspacecore_resetDocumentState: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly workspacecore_restore: (a: number, b: number, c: number) => number;
     readonly workspacecore_restoreSearchDoc: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly workspacecore_searchDocumentsFast: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];

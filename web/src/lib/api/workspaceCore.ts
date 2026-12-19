@@ -575,13 +575,19 @@ export async function applyWorkspaceCoreUpdate(
   documentId: DocumentId,
   update: Uint8Array,
   fullState = false,
+  resetProperties = false,
 ): Promise<void> {
   const core = await loadCore()
   const state = fullState
     ? update
     : await mergeDocumentStateForIndex(documentId, update)
-  syncLivePropertiesToCore(core, documentId)
-  core.indexDocumentState(documentId, state, true)
+  if (resetProperties && typeof core.resetDocumentState === 'function') {
+    lastIndexedPropertiesJson.delete(documentId)
+    core.resetDocumentState(documentId, state, true)
+  } else {
+    syncLivePropertiesToCore(core, documentId)
+    core.indexDocumentState(documentId, state, true)
+  }
   schedulePersist(core)
 }
 

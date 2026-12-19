@@ -1617,7 +1617,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let crdt = document.declared(restored, id, self.pages_by_id)?;
         let state = crdt.encode_state();
         let next_sections = crdt.snapshot_sections().unwrap_or_default();
-        let mut section_keys: HashSet<String> = prev_sections.keys().cloned().collect();
+        let mut section_keys: BTreeSet<String> = prev_sections.keys().cloned().collect();
         section_keys.extend(next_sections.keys().cloned());
         let section_changes = section_keys
             .into_iter()

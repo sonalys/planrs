@@ -24,6 +24,7 @@ import { YrsReplicaDoc } from './yrsReplica'
 import type {
   ClientMessage,
   DocumentEventMessage,
+  DocumentResetMessage,
   SectionEventMessage,
   SectionMessage,
   SubscribedMessage,
@@ -32,7 +33,7 @@ import type {
   UpdateRejectedMessage,
 } from './wire'
 
-export type { DocumentEventMessage, SubscriptionMode }
+export type { DocumentEventMessage, DocumentResetMessage, SubscriptionMode }
 
 export type DocumentCommand =
   Extract<
@@ -57,7 +58,7 @@ export interface SocketHandlers {
   onInitial?: (state: Uint8Array) => void
   onUpdate?: (update: Uint8Array, event: DocumentEventMessage | null) => void
 
-  onReset?: (state: Uint8Array) => void
+  onReset?: (state: Uint8Array, event?: DocumentResetMessage | null) => void
   onSectionEvent?: (event: SectionEventMessage) => void
   onSection?: (message: SectionMessage) => void
   onSubscribed?: (scope: string) => void
@@ -82,7 +83,7 @@ export interface HubSocket {
   hubPreparingResync(): void
   hubState(state: Uint8Array, epoch?: number, forceReset?: boolean): void
   hubLocalUpdate(update: Uint8Array): void
-  hubReset(state: Uint8Array): void
+  hubReset(state: Uint8Array, event?: DocumentResetMessage | null): void
   hubBinary(documentId: string, update: Uint8Array): void
   hubDocumentEvent(message: DocumentEventMessage): void
   hubSectionEvent(message: SectionEventMessage): void
@@ -126,7 +127,11 @@ export interface ReplayHost {
   hasBinaryGroup(documentId: string): boolean
   groupsOfDocument(documentId: string): ReadonlySet<HubGroup>
   allGroups(): IterableIterator<HubGroup>
-  resetViews(documentId: string, document: YrsReplicaDoc): void
+  resetViews(
+    documentId: string,
+    document: YrsReplicaDoc,
+    event?: DocumentResetMessage | null,
+  ): void
   deliverFrame(
     documentId: string,
     update: Uint8Array,
@@ -739,6 +744,7 @@ export class SocketReplayController {
         this.confirmed.get(documentId)?.free()
         this.confirmed.set(documentId, documentFrom(update))
         this.discardStaleInMemory(documentId, stateEpoch)
+        tellRolledBack(documentId)
         return
       }
     }
@@ -782,6 +788,7 @@ export class SocketReplayController {
     this.confirmedEpoch.set(documentId, newEpoch)
     this.forgetUnacked(documentId, discardedKeys)
     const inMemory = this.discardStaleInMemory(documentId, newEpoch)
+    tellRolledBack(documentId)
     const refused = [
       ...inMemory.settled,
       ...this.refuseDiscarded(documentId, discardedKeys),
@@ -795,8 +802,9 @@ export class SocketReplayController {
   handleDocumentReset(
     documentId: string,
     serverState: Uint8Array,
-    epoch: number,
+    reset: DocumentResetMessage,
   ): void {
+    const epoch = reset.epoch
     this.rollbacks.delete(documentId)
     this.awaitingReset.delete(documentId)
     this.replayedDocuments.delete(documentId)
@@ -804,12 +812,13 @@ export class SocketReplayController {
     this.confirmed.get(documentId)?.free()
     this.confirmed.set(documentId, documentFrom(serverState))
     const inMemory = this.discardStaleInMemory(documentId, epoch)
+    tellRolledBack(documentId)
     const kept = [...(this.unacked.get(documentId) ?? new Map<string, UnackedEntry>())]
       .filter(([, entry]) => entry.epoch >= epoch)
       .toSorted(([left], [right]) => left.localeCompare(right))
     const rebuilt = documentFrom(serverState)
     for (const [, entry] of kept) rebuilt.applyUpdate(entry.update)
-    this.host.resetViews(documentId, rebuilt)
+    this.host.resetViews(documentId, rebuilt, reset)
     this.localUpdates?.postMessage({ documentId, epochReset: epoch })
     void applyEpochReset(documentId, serverState, epoch).then(
       ({ discardedKeys, pending }) => {
@@ -950,6 +959,7 @@ export class SocketReplayController {
     const current = this.confirmedEpoch.get(documentId) ?? 0
     if (epoch > current) this.confirmedEpoch.set(documentId, epoch)
     this.discardStaleInMemory(documentId, epoch)
+    tellRolledBack(documentId)
     if (this.host.groupsOfDocument(documentId).size === 0) {
       try {
         await noteRollback(documentId)

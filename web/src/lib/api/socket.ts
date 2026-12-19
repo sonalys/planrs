@@ -10,6 +10,7 @@ export {
   setReplayEnabled,
   updateOutcome,
   type DocumentEventMessage,
+  type DocumentResetMessage,
   type SocketHandlers,
   type SocketStatus,
   type SubscriptionMode,

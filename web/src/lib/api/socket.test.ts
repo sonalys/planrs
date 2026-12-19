@@ -18,8 +18,10 @@ import {
   DOCUMENT_UNAVAILABLE,
   DocumentSocket,
   documentSynced,
+  onDocumentRolledBack,
   onDocumentUpdatesSynced,
   onUpdatesRefused,
+  type DocumentResetMessage,
   markTransportOffline,
   markTransportOnline,
   replayDevicePendingUpdates,
@@ -2976,6 +2978,122 @@ describe('messages sent together', () => {
       expect(sentUpdateMessages.at(-1)?.epoch).toBe(1)
     } finally {
       stopRefused()
+    }
+  })
+
+  it('forwards document_reset metadata, notifies rollback listeners, and updates live and late-joining section subscribers', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-0000000009fa')
+    const actorId = '0190a000-0000-7000-8000-00000000a9fa'
+    const createdAt = '2026-12-19T08:30:00Z'
+
+    const liveDoc = new WasmCrdtDocument()
+    liveDoc.setProperty('title', JSON.stringify('Live Title'))
+    const liveState = liveDoc.encodeState()
+    liveDoc.free()
+
+    const snapDoc = new WasmCrdtDocument()
+    snapDoc.setProperty('title', JSON.stringify('Snapshot Title'))
+    const snapState = snapDoc.encodeState()
+    snapDoc.free()
+
+    const resetEvents: Array<DocumentResetMessage | null | undefined> = []
+    const sectionTitles: string[] = []
+    const rolledBack: string[] = []
+    const stopRollback = onDocumentRolledBack((id) => rolledBack.push(id))
+
+    try {
+      const docSocket = open(
+        new DocumentSocket(
+          docId,
+          { kind: 'document' },
+          {
+            canWrite: () => true,
+            onReset(_state, event) {
+              resetEvents.push(event)
+            },
+          },
+        ),
+      )
+      open(
+        new DocumentSocket(
+          docId,
+          { kind: 'sections', sections: ['properties'] },
+          {
+            canWrite: () => false,
+            onSectionEvent(event) {
+              if (
+                event.section === 'properties' &&
+                event.present &&
+                event.value &&
+                typeof event.value === 'object'
+              ) {
+                const title = (event.value as Record<string, unknown>).title
+                if (typeof title === 'string') sectionTitles.push(title)
+              }
+            },
+          },
+        ),
+      )
+
+      const transport = await openedSocket()
+      transport.receiveJSON({
+        type: 'subscribed',
+        document_id: docId,
+        scope: 'document',
+        last_event_id: 1,
+        since: false,
+        epoch: 0,
+      })
+      transport.receiveBinary(binaryFrame(docId, liveState))
+      await waitFor(() => expect(docSocket.hasInitialState()).toBe(true))
+      await waitFor(() => expect(sectionTitles).toContain('Live Title'))
+
+      transport.receiveJSON({
+        type: 'document_reset',
+        document_id: docId,
+        id: 9,
+        actor_id: actorId,
+        created_at: createdAt,
+        epoch: 1,
+      })
+      transport.receiveBinary(binaryFrame(docId, snapState))
+
+      await waitFor(() => expect(resetEvents).toHaveLength(1))
+      expect(resetEvents[0]).toEqual({
+        type: 'document_reset',
+        document_id: docId,
+        id: 9,
+        actor_id: actorId,
+        created_at: createdAt,
+        epoch: 1,
+      })
+      expect(rolledBack).toContain(docId)
+      await waitFor(() => expect(sectionTitles.at(-1)).toBe('Snapshot Title'))
+
+      const lateTitles: string[] = []
+      open(
+        new DocumentSocket(
+          docId,
+          { kind: 'sections', sections: ['properties'] },
+          {
+            canWrite: () => false,
+            onSectionEvent(event) {
+              if (
+                event.section === 'properties' &&
+                event.present &&
+                event.value &&
+                typeof event.value === 'object'
+              ) {
+                const title = (event.value as Record<string, unknown>).title
+                if (typeof title === 'string') lateTitles.push(title)
+              }
+            },
+          },
+        ),
+      )
+      await waitFor(() => expect(lateTitles).toEqual(['Snapshot Title']))
+    } finally {
+      stopRollback()
     }
   })
 })

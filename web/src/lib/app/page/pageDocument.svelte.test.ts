@@ -6,11 +6,13 @@ import {
   WasmEditorBridge,
 } from '@/lib/api/wasm'
 import { emitCrdtLocalUpdate } from '@/lib/collab/crdtBus'
-import { newDocumentId } from '@/lib/models/ids'
+import { newDocumentId, userId } from '@/lib/models/ids'
+import type { DocumentResetMessage } from '@/lib/api/socket'
 
 const pages = vi.hoisted(() => {
   type FakeHandlers = {
     onInitial?: (state: Uint8Array) => void
+    onReset?: (state: Uint8Array, event?: DocumentResetMessage | null) => void
   }
   const state = {
     initial: new Uint8Array() as Uint8Array,
@@ -59,8 +61,10 @@ const {
   sendPageUpdate,
   writePageBlocksOutcome,
 } = await import('./pageDocument.svelte')
+const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { noticesState } = await import('@/lib/app/core/notices.svelte')
 const { routingState } = await import('@/lib/app/core/routing.svelte')
+const { pagePropertiesState } = await import('./pageProperties.svelte')
 
 beforeAll(async () => {
   await initWasm()
@@ -349,5 +353,80 @@ describe('teardown and load recovery', () => {
     })
     expect(pageDocumentState.loadError).toBe('')
     expect(pageDocumentState.crdt).not.toBeNull()
+  })
+
+  it('reprojects page properties, sidebar title, activity, and clears stale drafts on onReset', async () => {
+    const pageId = newDocumentId()
+    const restorerId = userId('0190a000-0000-7000-8000-00000000a801')
+    const restoredAt = '2026-12-19T09:15:00Z'
+
+    const live = new WasmCrdtDocument()
+    live.declarePage(pageId)
+    live.setProperty('title', JSON.stringify('Live Title'))
+    live.createProperty(
+      pageId,
+      'status',
+      JSON.stringify({ type: 'string', value: 'closed' }),
+      1,
+    )
+    pages.state.initial = live.encodeState()
+    live.free()
+
+    documentsState.documents = [
+      {
+        id: pageId,
+        created_at: '2026-12-18T00:00:00Z',
+        updated_at: '2026-12-18T00:00:00Z',
+        deleted_at: null,
+        deleted_by: null,
+        properties: {
+          content_type: 'page',
+          folder: 'work',
+          title: 'Live Title',
+          status: { type: 'string', value: 'closed' },
+        },
+      },
+    ]
+    documentsState.pageTitles = { [pageId]: 'Live Title' }
+
+    await connectDocument(pageId)
+    pagePropertiesState.propertyDrafts.value = { status: 'unsaved' }
+    pagePropertiesState.editingProperty = 'status'
+
+    const snap = new WasmCrdtDocument()
+    snap.declarePage(pageId)
+    snap.setProperty('title', JSON.stringify('Restored Title'))
+    snap.createProperty(
+      pageId,
+      'status',
+      JSON.stringify({ type: 'string', value: 'open' }),
+      1,
+    )
+    const snapBytes = snap.encodeState()
+    snap.free()
+
+    pages.state.lastHandlers?.onReset?.(snapBytes, {
+      type: 'document_reset',
+      document_id: pageId,
+      id: 12,
+      actor_id: restorerId,
+      created_at: restoredAt,
+      epoch: 1,
+    })
+
+    expect(pageDocumentState.snapshot.properties.title).toBe('Restored Title')
+    expect(documentsState.pageTitles[pageId]).toBe('Restored Title')
+    expect(documentsState.documents[0]?.properties.title).toBe('Restored Title')
+    expect(documentsState.documents[0]?.properties.status).toEqual({
+      type: 'string',
+      value: 'open',
+    })
+    expect(documentsState.documents[0]?.updated_at).toBe(restoredAt)
+    expect(documentsState.pageActivity?.last_editor?.id).toBe(restorerId)
+    expect(documentsState.pageActivity?.last_editor_at).toBe(restoredAt)
+    expect(pagePropertiesState.propertyDrafts.value).toEqual({})
+    expect(pagePropertiesState.editingProperty).toBeNull()
+    documentsState.documents = []
+    documentsState.pageTitles = {}
   })
 })

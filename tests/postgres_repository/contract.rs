@@ -89,6 +89,16 @@ async fn postgres_contract_documents_snapshots() {
 }
 
 #[tokio::test]
+async fn postgres_contract_documents_snapshot_restore_reprojects_all_indexes() {
+    with_database(|database| async move {
+        let backend = PostgresBackend(&database.repository);
+        documents_contract::document_snapshot_restore_reprojects_all_indexes_contract(&backend)
+            .await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn postgres_contract_notifications_dedup_and_keyset_pagination() {
     with_database(|database| async move {
         let backend = PostgresBackend(&database.repository);

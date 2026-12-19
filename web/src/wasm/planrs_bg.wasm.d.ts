@@ -240,6 +240,7 @@ export const workspacecore_new: () => number;
 export const workspacecore_pluginCatalogFast: (a: number) => [number, number, number, number];
 export const workspacecore_queryDocumentsFast: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number) => [number, number, number, number];
 export const workspacecore_replaceDocumentSearchChunksFast: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+export const workspacecore_resetDocumentState: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const workspacecore_restore: (a: number, b: number, c: number) => number;
 export const workspacecore_restoreSearchDoc: (a: number, b: number, c: number, d: number, e: number) => number;
 export const workspacecore_searchDocumentsFast: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];

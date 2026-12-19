@@ -420,7 +420,7 @@ export class SharedWsMultiplexer {
   private readonly pendingSubscribes = new Map<string, number[]>()
   private readonly pendingInitialUpdate = new Map<
     string,
-    Array<number | 'broadcast'>
+    Array<number | 'broadcast' | 'binary-broadcast'>
   >()
   private readonly pendingGetSections = new Map<string, number[]>()
   private ws: UnderlyingSocket | null = null
@@ -765,7 +765,9 @@ export class SharedWsMultiplexer {
                 this.pendingInitialUpdate.delete(item.document_id)
               }
             }
-            if (targetId === 'broadcast') {
+            if (targetId === 'binary-broadcast') {
+              this.sendToBinaryDocPorts(item.document_id, item.slice)
+            } else if (targetId === 'broadcast') {
               this.sendToDocPorts(item.document_id, item.slice)
             } else if (targetId !== undefined) {
               const target = this.ports.get(targetId)
@@ -780,9 +782,9 @@ export class SharedWsMultiplexer {
           this.enqueue(
             this.pendingInitialUpdate,
             item.document_id,
-            'broadcast',
+            'binary-broadcast',
           )
-          this.sendToDocPorts(item.document_id, item.slice)
+          this.sendToBinaryDocPorts(item.document_id, item.slice)
           break
         case 'document_event':
         case 'section_event':
@@ -887,6 +889,23 @@ export class SharedWsMultiplexer {
     for (const portId of listeners) {
       const entry = this.ports.get(portId)
       if (entry?.active) this.postFrame(entry, copyBuffer(slice))
+    }
+  }
+
+  private sendToBinaryDocPorts(documentId: string, slice: Uint8Array): void {
+    const listeners = this.docPorts.get(documentId)
+    if (!listeners) return
+    for (const portId of listeners) {
+      const entry = this.ports.get(portId)
+      if (!entry?.active) continue
+      let hasBinary = false
+      for (const sub of entry.subscriptions.values()) {
+        if (sub.documentId === documentId && sub.mode.kind !== 'sections') {
+          hasBinary = true
+          break
+        }
+      }
+      if (hasBinary) this.postFrame(entry, copyBuffer(slice))
     }
   }
 

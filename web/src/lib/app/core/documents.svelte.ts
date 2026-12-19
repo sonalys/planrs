@@ -1,6 +1,6 @@
 import { cacheJson, readJson, readJsonArray } from '@/lib/api/offline'
 import { knowContentTypes } from '@/lib/api/pageDeclaration'
-import { type DocumentEventMessage, DocumentSocket } from '@/lib/api/socket'
+import { DocumentSocket } from '@/lib/api/socket'
 import { PAGE_CONTENT_TYPE } from '@/lib/models/documentShapes'
 import {
   type DocumentId,
@@ -126,11 +126,11 @@ export function userLabel(id: UserId): string {
   return (user && memberDisplayName(user)) || id
 }
 
-export function touchSelectedDocument(): void {
+export function touchSelectedDocument(timestamp?: string): void {
   const id = routingState.selectedId
   if (!id) return
   const target = documentsState.documents.find((document) => document.id === id)
-  if (target) target.updated_at = new Date().toISOString()
+  if (target) target.updated_at = timestamp ?? new Date().toISOString()
 }
 
 function activityPerson(id: UserId): ActivityPerson {
@@ -140,7 +140,10 @@ function activityPerson(id: UserId): ActivityPerson {
   return { id, username: username?.trim() || null }
 }
 
-export function applySubscriptionActivity(event: DocumentEventMessage): void {
+export function applySubscriptionActivity(event: {
+  actor_id?: string | null
+  created_at?: string | null
+}): void {
   if (!event.actor_id) return
   const actor = tryUserId(event.actor_id)
   if (!actor) return

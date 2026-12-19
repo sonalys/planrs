@@ -2439,14 +2439,14 @@ impl DocumentStore for PgDocumentStore {
         .map_err(RepositoryError::storage(CONTEXT))?;
         let event_id: i64 = column(&event_row, "id")?;
         let created_at: DateTime<Utc> = column(&event_row, "created_at")?;
-        let snapshot_epoch: i64 = sqlx::query_scalar(concat!(
+        let updated_row = sqlx::query(concat!(
             "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
                  snapshot_epoch = snapshot_epoch + 1, \
                  author_id = COALESCE(author_id, $4), \
                  updated_at = $6, \
                  properties = ",
             projected_properties!("documents.properties"),
-            " WHERE id = $1 RETURNING snapshot_epoch",
+            " WHERE id = $1 RETURNING snapshot_epoch, properties",
         ))
         .bind(restore.id.as_uuid())
         .bind(restore.state)
@@ -2457,6 +2457,8 @@ impl DocumentStore for PgDocumentStore {
         .fetch_one(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
+        let snapshot_epoch: i64 = column(&updated_row, "snapshot_epoch")?;
+        let persisted_properties: Value = column::<Json<Value>>(&updated_row, "properties")?.0;
         sqlx::query(
             "INSERT INTO user_document_activity \
                  (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
@@ -2545,7 +2547,8 @@ impl DocumentStore for PgDocumentStore {
                      every_minutes = EXCLUDED.every_minutes, \
                      next_run_at = EXCLUDED.next_run_at, \
                      schedule_error = EXCLUDED.schedule_error, \
-                     anchor_at = EXCLUDED.anchor_at",
+                     anchor_at = EXCLUDED.anchor_at \
+                 WHERE document_automations.definition IS DISTINCT FROM EXCLUDED.definition",
             )
             .bind(restore.id.as_uuid())
             .bind(restore.actor_id.as_uuid())
@@ -2564,15 +2567,13 @@ impl DocumentStore for PgDocumentStore {
             true,
         )
         .await?;
-        if let Some(props) = restore.properties {
-            refresh_dependent_triggers_for_source(
-                &mut transaction,
-                restore.id,
-                Some(&Value::Object(props.clone())),
-                created_at,
-            )
-            .await?;
-        }
+        refresh_dependent_triggers_for_source(
+            &mut transaction,
+            restore.id,
+            Some(&persisted_properties),
+            created_at,
+        )
+        .await?;
         replace_search_chunks_in_tx(
             &mut transaction,
             restore.id,
@@ -2584,6 +2585,7 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         pending_guard.disarm();
+        self.search_debouncer.drop_documents([restore.id]);
         Ok(RestoredSnapshotWrite::Stored {
             event_id,
             snapshot_epoch,

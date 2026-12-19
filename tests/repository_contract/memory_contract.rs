@@ -106,6 +106,12 @@ async fn memory_documents_snapshots() {
 }
 
 #[tokio::test]
+async fn memory_documents_snapshot_restore_reprojects_all_indexes() {
+    let backend = MemoryBackend::new();
+    documents_contract::document_snapshot_restore_reprojects_all_indexes_contract(&backend).await;
+}
+
+#[tokio::test]
 async fn memory_notifications_dedup_and_keyset_pagination() {
     let backend = MemoryBackend::new();
     notifications_contract::dedup_and_keyset_pagination_contract(&backend).await;

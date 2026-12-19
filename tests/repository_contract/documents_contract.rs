@@ -984,3 +984,488 @@ pub(crate) async fn document_snapshots_contract(backend: &dyn ContractBackend) {
     assert_eq!(purged_after_delete, 1);
     assert!(docs.get_document_summary(blob_id).await.unwrap().is_none());
 }
+
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn document_snapshot_restore_reprojects_all_indexes_contract(
+    backend: &dyn ContractBackend,
+) {
+    const OWN_POLL_V1: &str = "33333333-3333-4333-8333-333333333301";
+    const OWN_POLL_V2: &str = "33333333-3333-4333-8333-333333333302";
+    const DEP_POLL: &str = "33333333-3333-4333-8333-333333333399";
+
+    let docs = backend.documents();
+    let users = backend.users();
+    users.ensure_group("member").await.unwrap();
+    let alice = member("snap_reproject_alice");
+    let bob = member("snap_reproject_bob");
+    users.create_user(&alice).await.unwrap();
+    users.create_user(&bob).await.unwrap();
+
+    let source_page = docs
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": "work",
+            "title": "Seed",
+        }))
+        .await
+        .unwrap();
+    let source_id_str = source_page.id.to_string();
+
+    let dependent_page = docs
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": "work",
+            "title": "Dependent",
+        }))
+        .await
+        .unwrap();
+    let dep_id_str = dependent_page.id.to_string();
+
+    let loaded0 = docs.load_document(source_page.id).await.unwrap().unwrap();
+    let mut src_crdt = CrdtDocument::rebuild(loaded0.state());
+    src_crdt.declare_page(&source_id_str).unwrap();
+    let sv0 = src_crdt.state_vector();
+    src_crdt
+        .set_property("title", &json!("Alpha Snapshot"))
+        .unwrap();
+    let status_prop_id = src_crdt
+        .create_property(
+            &source_id_str,
+            "status",
+            &json!({ "type": "string", "value": "open" }),
+            1,
+        )
+        .unwrap();
+    let cutoff_prop_id = src_crdt
+        .create_property(
+            &source_id_str,
+            "cutoff",
+            &json!({ "type": "date", "value": "2030-07-10" }),
+            2,
+        )
+        .unwrap();
+    src_crdt
+        .add_block(
+            &json!({
+                "id": "blk-v1",
+                "type": "text",
+                "value": "<p>aurora lantern checkpoint</p>",
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    src_crdt
+        .add_block(
+            &json!({
+                "id": OWN_POLL_V1,
+                "type": "poll",
+                "poll": {
+                    "question": "V1 vote",
+                    "deadline": "2030-08-01"
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    src_crdt.set_mention(&alice.id.to_string()).unwrap();
+    src_crdt.set_commenter(&alice.id.to_string()).unwrap();
+    let keep_def = json!({
+        "name": "Keep Schedule",
+        "enabled": true,
+        "rules": [{
+            "on": "<expression v=\"1\">every(time.hour)</expression>",
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": source_id_str, "property": status_prop_id } },
+                "value": "<expression v=\"1\">\"open\"</expression>"
+            }]
+        }]
+    });
+    let poll_v1_chip = format!(r#"<value block="{OWN_POLL_V1}" doc="{source_id_str}"/>"#);
+    let v1_auto_def = json!({
+        "name": "V1 Poll Auto",
+        "enabled": true,
+        "rules": [{
+            "on": format!(r#"<expression v="1">{poll_v1_chip}.deadline</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": source_id_str, "property": status_prop_id } },
+                "value": "<expression v=\"1\">\"done\"</expression>"
+            }]
+        }]
+    });
+    src_crdt.set_automation("auto_keep", &keep_def).unwrap();
+    src_crdt.set_automation("auto_v1", &v1_auto_def).unwrap();
+    let u1 = src_crdt.encode_state_since(&sv0);
+    docs.append_update_fenced(source_page.id, alice.id, &u1, None, Some(0))
+        .await
+        .unwrap();
+
+    let dep_loaded0 = docs
+        .load_document(dependent_page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut dep_crdt = CrdtDocument::rebuild(dep_loaded0.state());
+    dep_crdt.declare_page(&dep_id_str).unwrap();
+    let dep_sv0 = dep_crdt.state_vector();
+    let dep_log_id = dep_crdt
+        .create_property(
+            &dep_id_str,
+            "log",
+            &json!({ "type": "string", "value": "" }),
+            1,
+        )
+        .unwrap();
+    dep_crdt
+        .add_block(
+            &json!({
+                "id": DEP_POLL,
+                "type": "poll",
+                "poll": {
+                    "question": "Follow source cutoff",
+                    "deadlineRef": { "$ref": source_id_str, "property": "cutoff" }
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    let dep_poll_chip = format!(r#"<value block="{DEP_POLL}" doc="{dep_id_str}"/>"#);
+    dep_crdt
+        .set_automation(
+            "dep_auto",
+            &json!({
+                "name": "Dependent Deadline",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{dep_poll_chip}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": dep_id_str, "property": dep_log_id } },
+                        "value": r#"<expression v="1">trigger.deadline</expression>"#
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+    let dep_u1 = dep_crdt.encode_state_since(&dep_sv0);
+    docs.append_update_fenced(dependent_page.id, alice.id, &dep_u1, None, Some(0))
+        .await
+        .unwrap();
+
+    let dep_before_snap = docs
+        .list_document_automations(dependent_page.id)
+        .await
+        .unwrap();
+    assert_eq!(dep_before_snap[0].scheduled_triggers.len(), 1);
+    assert_eq!(
+        dep_before_snap[0].scheduled_triggers[0]
+            .fire_at
+            .to_rfc3339(),
+        "2030-07-11T00:00:00+00:00"
+    );
+
+    let keep_before = docs
+        .list_document_automations(source_page.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|auto| auto.automation == "auto_keep")
+        .expect("auto_keep projected");
+
+    let snap1 = docs
+        .create_document_snapshot(source_page.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let sv1 = src_crdt.state_vector();
+    src_crdt.set_property("title", &json!("Beta Live")).unwrap();
+    src_crdt
+        .set_property_value(
+            &status_prop_id,
+            &json!({ "type": "string", "value": "closed" }),
+        )
+        .unwrap();
+    src_crdt
+        .set_property_value(
+            &cutoff_prop_id,
+            &json!({ "type": "date", "value": "2030-07-20" }),
+        )
+        .unwrap();
+    src_crdt
+        .create_property(
+            &source_id_str,
+            "extra",
+            &json!({ "type": "string", "value": "live-only" }),
+            3,
+        )
+        .unwrap();
+    src_crdt.remove_block("blk-v1").unwrap();
+    src_crdt
+        .add_block(
+            &json!({
+                "id": "blk-v2",
+                "type": "text",
+                "value": "<p>zephyr lighthouse override</p>",
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    src_crdt.remove_block(OWN_POLL_V1).unwrap();
+    src_crdt
+        .add_block(
+            &json!({
+                "id": OWN_POLL_V2,
+                "type": "poll",
+                "poll": {
+                    "question": "V2 vote",
+                    "deadline": "2030-09-15"
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    src_crdt.remove_mention(&alice.id.to_string());
+    src_crdt.set_mention(&bob.id.to_string()).unwrap();
+    src_crdt.remove_commenter(&alice.id.to_string());
+    src_crdt.set_commenter(&bob.id.to_string()).unwrap();
+    src_crdt.remove_automation("auto_v1");
+    let poll_v2_chip = format!(r#"<value block="{OWN_POLL_V2}" doc="{source_id_str}"/>"#);
+    src_crdt
+        .set_automation(
+            "auto_v2",
+            &json!({
+                "name": "V2 Poll Auto",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{poll_v2_chip}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": source_id_str, "property": status_prop_id } },
+                        "value": "<expression v=\"1\">\"done\"</expression>"
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+    let u2 = src_crdt.encode_state_since(&sv1);
+    docs.append_update_fenced(source_page.id, alice.id, &u2, None, Some(0))
+        .await
+        .unwrap();
+
+    let dep_live = docs
+        .list_document_automations(dependent_page.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        dep_live[0].scheduled_triggers[0].fire_at.to_rfc3339(),
+        "2030-07-21T00:00:00+00:00"
+    );
+
+    let ordering = QueryOrdering::Name(SortDirection::Asc);
+    let query_by_status = |expected: &str| RepoDocumentQuery {
+        folder: Some("work".to_string()),
+        filter: Some(CollectionFilterGroup {
+            match_mode: CollectionMatchMode::All,
+            rules: vec![CollectionFilterRule {
+                id: "r-status".to_string(),
+                property: "status".to_string(),
+                property_type: Some("string".to_string()),
+                operator: CollectionFilterOperator::Equals,
+                value: Some(expected.to_string()),
+            }],
+            refine: Vec::new(),
+        }),
+        search: None,
+        ordering,
+        cursor: None,
+        limit: 20,
+    };
+
+    assert_eq!(
+        docs.query_documents(&query_by_status("closed"))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|doc| doc.id)
+            .collect::<Vec<_>>(),
+        vec![source_page.id]
+    );
+    assert!(
+        docs.query_documents(&query_by_status("open"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let restored = docs
+        .restore_document_snapshot(source_page.id, snap1.id, bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.snapshot_epoch, 1);
+    assert!(
+        restored
+            .section_changes
+            .iter()
+            .any(|change| change.section == "properties"
+                && change.value.as_ref().and_then(|value| value.get("title"))
+                    == Some(&json!("Alpha Snapshot")))
+    );
+
+    let summary = docs
+        .get_document_summary(source_page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.properties["content_type"], json!("page"));
+    assert_eq!(summary.properties["folder"], json!("work"));
+    assert_eq!(summary.properties["title"], json!("Alpha Snapshot"));
+    assert_eq!(
+        summary.properties["status"],
+        json!({ "type": "string", "value": "open" })
+    );
+    assert!(summary.properties.get("extra").is_none());
+
+    assert_eq!(
+        docs.query_documents(&query_by_status("open"))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|doc| doc.id)
+            .collect::<Vec<_>>(),
+        vec![source_page.id]
+    );
+    assert!(
+        docs.query_documents(&query_by_status("closed"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        docs.query_documents(&RepoDocumentQuery {
+            folder: Some("work".to_string()),
+            filter: Some(CollectionFilterGroup {
+                match_mode: CollectionMatchMode::All,
+                rules: vec![CollectionFilterRule {
+                    id: "r-extra".to_string(),
+                    property: "extra".to_string(),
+                    property_type: Some("string".to_string()),
+                    operator: CollectionFilterOperator::IsNotEmpty,
+                    value: None,
+                }],
+                refine: Vec::new(),
+            }),
+            search: None,
+            ordering,
+            cursor: None,
+            limit: 20,
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+
+    let search_ids = |query: &str| {
+        let parsed = parse_document_search_query(Some(query)).unwrap().unwrap();
+        async move {
+            docs.search_documents(&RepoDocumentSearchQuery {
+                query: parsed,
+                folder: Some("work".to_string()),
+                include_subfolders: false,
+                exclude_ids: Vec::new(),
+                limit: 20,
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.document.id)
+            .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(search_ids("aurora").await, vec![source_page.id]);
+    assert_eq!(search_ids("Alpha Snapshot").await, vec![source_page.id]);
+    assert!(search_ids("zephyr").await.is_empty());
+    assert!(search_ids("Beta Live").await.is_empty());
+
+    assert_eq!(
+        docs.list_documents_mentioning(alice.id, None, 20)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.document.id)
+            .collect::<Vec<_>>(),
+        vec![source_page.id]
+    );
+    assert!(
+        docs.list_documents_mentioning(bob.id, None, 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        docs.list_documents_commented_by(alice.id, None, 20)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.document.id)
+            .collect::<Vec<_>>(),
+        vec![source_page.id]
+    );
+    assert!(
+        docs.list_documents_commented_by(bob.id, None, 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let autos_after = docs
+        .list_document_automations(source_page.id)
+        .await
+        .unwrap();
+    let auto_ids: Vec<&str> = autos_after
+        .iter()
+        .map(|auto| auto.automation.as_str())
+        .collect();
+    assert_eq!(auto_ids, vec!["auto_keep", "auto_v1"]);
+    assert_eq!(autos_after[0].anchor_at, keep_before.anchor_at);
+    assert_eq!(autos_after[1].scheduled_triggers.len(), 1);
+    assert_eq!(
+        autos_after[1].scheduled_triggers[0].fire_at.to_rfc3339(),
+        "2030-08-02T00:00:00+00:00"
+    );
+
+    let dep_after = docs
+        .list_document_automations(dependent_page.id)
+        .await
+        .unwrap();
+    assert_eq!(dep_after[0].scheduled_triggers.len(), 1);
+    assert_eq!(
+        dep_after[0].scheduled_triggers[0].fire_at.to_rfc3339(),
+        "2030-07-11T00:00:00+00:00"
+    );
+
+    let activity = docs
+        .get_document_activity(source_page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity.author_id, Some(alice.id));
+    assert_eq!(activity.last_editor_id, Some(bob.id));
+    assert_eq!(
+        docs.list_user_activity(bob.id, None, 20)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.document.id)
+            .collect::<Vec<_>>(),
+        vec![source_page.id]
+    );
+}
