@@ -657,6 +657,20 @@ export function matchesFilterRules(
   return rules.every((rule) => matchesRule(doc, rule, titleOverride))
 }
 
+export function matchesRawFilterRule(
+  rawValue: unknown,
+  rule: CollectionFilterRule,
+): boolean {
+  const synthetic: DocumentSummary = {
+    id: '' as DocumentSummary['id'],
+    properties: rawValue === undefined ? {} : { __col: rawValue },
+    updated_at: '',
+    created_at: '',
+    deleted_at: null,
+  }
+  return matchesRule(synthetic, { ...rule, property: '__col' })
+}
+
 export function operatorNeedsValue(
   operator: CollectionFilterOperator,
 ): boolean {

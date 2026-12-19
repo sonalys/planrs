@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from "@/lib/components/common/Icon.svelte";
+  import SortIndicator from "@/lib/components/common/SortIndicator.svelte";
   import { supportsInvokerCommands } from "@/lib/table/tableSort.svelte";
 
   interface Props {
@@ -38,13 +38,5 @@
     }
   }}
 >
-  <span class="sort-icon sort-icon-idle" aria-hidden="true">
-    <Icon name="arrow-up-down" size={13} />
-  </span>
-  <span class="sort-icon sort-icon-asc" aria-hidden="true">
-    <Icon name="arrow-up" size={13} />
-  </span>
-  <span class="sort-icon sort-icon-desc" aria-hidden="true">
-    <Icon name="arrow-down" size={13} />
-  </span>
+  <SortIndicator />
 </button>

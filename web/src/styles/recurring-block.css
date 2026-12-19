@@ -148,21 +148,21 @@
   outline-offset: -2px;
 }
 
-.recurring-sort-btn {
-  display: inline-flex;
+.recurring-th-inner {
+  display: flex;
   align-items: center;
-  gap: 5px;
-  inline-size: 100%;
+  gap: 2px;
+  padding-inline-end: 4px;
+}
+
+.recurring-sort-btn {
+  flex: 1 1 auto;
+  min-inline-size: 0;
   min-block-size: 32px;
-  padding: 6px 9px;
-  border: 0;
+  padding: 6px 6px 6px 9px;
   border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
   font-weight: 600;
   text-align: start;
-  cursor: pointer;
 }
 
 @media (hover: hover) {
@@ -177,50 +177,16 @@
   outline: none;
 }
 
-.recurring-sort-indicator {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  opacity: 0.55;
-  transition: opacity 120ms ease, color 120ms ease;
-}
-
-.recurring-sort-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.recurring-sort-icon-asc,
-.recurring-sort-icon-desc {
-  display: none;
-}
-
-.recurring-sort-btn:focus-visible .recurring-sort-indicator,
-.recurring-table > thead > tr > th[aria-sort] .recurring-sort-indicator {
-  opacity: 1;
-  color: var(--text);
-}
-
-@media (hover: hover) {
-  .recurring-sort-btn:hover .recurring-sort-indicator {
-    opacity: 1;
-    color: var(--text);
-  }
-}
-
-.recurring-table > thead > tr > th[aria-sort="ascending"] .recurring-sort-icon-idle,
-.recurring-table > thead > tr > th[aria-sort="descending"] .recurring-sort-icon-idle {
-  display: none;
-}
-
-.recurring-table > thead > tr > th[aria-sort="ascending"] .recurring-sort-icon-asc {
-  display: inline-flex;
-}
-
-.recurring-table > thead > tr > th[aria-sort="descending"] .recurring-sort-icon-desc {
-  display: inline-flex;
+.recurring-empty-filter-btn {
+  margin-inline-start: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
 }
 
 .recurring-table > tbody > tr > th,
