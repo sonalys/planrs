@@ -178,7 +178,7 @@ describe('Repositories and PluginsTab real-browser focus handoff', () => {
       ).toBeNull()
     })
     expect(document.activeElement).toBe(
-      screen.getByRole('tab', { name: /^Installed/ }),
+      screen.getByRole('heading', { name: 'Plugins' }),
     )
     expect(
       Math.abs(toolbar.getBoundingClientRect().height - withRepoHeight),

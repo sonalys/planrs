@@ -929,23 +929,38 @@
                               </div>
                             {/if}
                             <div class="theme-card-actions">
-                              <button
-                                type="button"
-                                class="primary small"
-                                aria-label={`Inspect and install ${theme.name}`}
-                                disabled={!online || !selectedVer}
-                                onclick={() =>
-                                  navigate({
-                                    tab: "store",
-                                    install: {
-                                      repositoryId: repo.id,
-                                      themeId: theme.id,
-                                      version: selectedVer,
-                                    },
-                                  })}
-                              >
-                                Inspect &amp; Install
-                              </button>
+                              {#if theme.installed.length > 0}
+                                <button
+                                  type="button"
+                                  class="secondary small"
+                                  aria-label={`Manage ${theme.name}`}
+                                  onclick={() =>
+                                    navigate({
+                                      tab: "themes",
+                                      id: theme.installed[0].id,
+                                    })}
+                                >
+                                  Manage
+                                </button>
+                              {:else}
+                                <button
+                                  type="button"
+                                  class="primary small"
+                                  aria-label={`Install ${theme.name}`}
+                                  disabled={!online || !selectedVer}
+                                  onclick={() =>
+                                    navigate({
+                                      tab: "store",
+                                      install: {
+                                        repositoryId: repo.id,
+                                        themeId: theme.id,
+                                        version: selectedVer,
+                                      },
+                                    })}
+                                >
+                                  Install
+                                </button>
+                              {/if}
                             </div>
                           </div>
                         </article>

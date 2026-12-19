@@ -179,6 +179,7 @@
     blockContent?: Snippet<[CanvasEmbedContext]>;
 
     inView?: boolean;
+    fitOnMount?: boolean;
 
     oninsert?: (kind: CanvasBlockKind, at: Point) => void;
 
@@ -247,6 +248,7 @@
     onstyle,
     blockContent,
     inView = false,
+    fitOnMount = true,
     oninsert,
     onpastefiles,
     onpastelink,
@@ -539,29 +541,22 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    if (destroyed || loading || selectRequest?.reveal || gesture !== null) return;
-    if (viewSize.width <= 0 || viewSize.width > 640 || viewSize.height <= 0) {
-      return;
-    }
-    if (viewports.has(sectionId)) return;
-    const shapes = objects.filter((object) => object.shape !== "arrow");
-    const bounds = boundsOf(shapes);
-    if (!bounds) return;
     if (
-      bounds.x >= 0 &&
-      bounds.x + bounds.width <= viewSize.width &&
-      bounds.width <= viewSize.width - 32
+      !fitOnMount ||
+      destroyed ||
+      loading ||
+      entered ||
+      selectRequest?.reveal ||
+      gesture !== null
     ) {
       return;
     }
+    if (viewSize.width <= 0 || viewSize.height <= 0) return;
+    if (viewports.has(sectionId)) return;
+    const bounds = boundsForReveal(shown);
+    if (!bounds) return;
     untrack(() => {
-      const toolbar = root?.querySelector<HTMLElement>(".canvas-toolbar");
-      const covered = toolbar
-        ? toolbar.offsetTop + toolbar.offsetHeight + 8
-        : 56;
-      setViewport(
-        revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, viewSize, 16, covered),
-      );
+      setViewport(computeFitViewport(bounds));
     });
   });
 
@@ -1968,13 +1963,7 @@
     moveView(zoomAt(viewport, gestures.viewCenter(), 1));
   }
 
-  function fitToContent(): void {
-    entered = true;
-    const bounds = boundsForReveal(shown);
-    if (!bounds) {
-      moveView({ x: 0, y: 0, zoom: 1 });
-      return;
-    }
+  function computeFitViewport(bounds: Rect): Viewport {
     const toolbar = root?.querySelector<HTMLElement>(".canvas-toolbar");
     const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0;
     const bottomControls = root?.querySelector<HTMLElement>(
@@ -1987,9 +1976,17 @@
       width: viewSize.width,
       height: Math.max(120, viewSize.height - bottomClearance),
     };
-    moveView(
-      revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, usable, 32, covered),
-    );
+    return revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, usable, 32, covered);
+  }
+
+  function fitToContent(): void {
+    entered = true;
+    const bounds = boundsForReveal(shown);
+    if (!bounds) {
+      moveView({ x: 0, y: 0, zoom: 1 });
+      return;
+    }
+    moveView(computeFitViewport(bounds));
   }
 
   async function toggleExpanded(): Promise<void> {

@@ -390,14 +390,16 @@ describe('the Plugins tab', () => {
       ],
     })
     render(PluginsTab, {})
+    expect(screen.queryByRole('tablist', { name: 'Plugin sections' })).toBeNull()
     expect(screen.queryByRole('tab', { name: /Sources/ })).toBeNull()
     await waitFor(() => expect(pluginsApi.store).toHaveBeenCalledTimes(1))
     expect(
       await screen.findByText(/1 plugin update available/),
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole('tab', { name: /Installed.*1 update/ }),
-    ).toBeInTheDocument()
+    const statusGroup = screen.getByRole('group', {
+      name: 'Filter plugins by install status',
+    })
+    await user.click(within(statusGroup).getByRole('button', { name: /^Installed/ }))
     expect(
       within(row('Weather')).getByText(/Update available: v0\.1\.0 → v2\.0\.0/),
     ).toBeInTheDocument()
@@ -433,10 +435,7 @@ describe('the Plugins tab', () => {
     expect(
       within(installedList).queryByText('Weather', { selector: 'strong' }),
     ).toBeNull()
-    await user.click(
-      within(installedFilterGroup).getByRole('button', { name: /^All/ }),
-    )
-    await user.click(screen.getByRole('tab', { name: /Store/ }))
+    await user.click(within(statusGroup).getByRole('button', { name: /^All/ }))
     expect(await screen.findByText('Installed as Weather')).toBeInTheDocument()
     expect(
       screen.getByText(/Major update v0\.1\.0 → v2\.0\.0/),
@@ -452,18 +451,15 @@ describe('the Plugins tab', () => {
     expect(
       screen.getByText('the repository cannot be read: 404'),
     ).toBeInTheDocument()
-    const storeStatusGroup = screen.getByRole('group', {
-      name: 'Filter store plugins by install status',
-    })
     await user.click(
-      within(storeStatusGroup).getByRole('button', { name: /Not installed/ }),
+      within(statusGroup).getByRole('button', { name: /Not installed/ }),
     )
     expect(
       screen.getByText('Grammar Helper', { selector: 'strong' }),
     ).toBeInTheDocument()
     expect(screen.queryByText('Forecasts from Open-Meteo.')).toBeNull()
     await user.click(
-      within(storeStatusGroup).getByRole('button', {
+      within(statusGroup).getByRole('button', {
         name: /Updates available/,
       }),
     )
@@ -472,7 +468,7 @@ describe('the Plugins tab', () => {
       screen.queryByText('Grammar Helper', { selector: 'strong' }),
     ).toBeNull()
     await user.click(
-      within(storeStatusGroup).getByRole('button', { name: /^All/ }),
+      within(statusGroup).getByRole('button', { name: /^All/ }),
     )
     await user.click(screen.getByRole('button', { name: 'Grammar' }))
     expect(
@@ -897,14 +893,10 @@ describe('the Plugins tab', () => {
 
     onSelectPluginsRoute.mockClear()
     await rerender({
-      pluginsRoute: { tab: 'installed' },
+      pluginsRoute: { tab: 'store' },
       onSelectPluginsRoute,
     })
-    await user.click(screen.getByRole('tab', { name: /Store/ }))
-    expect(onSelectPluginsRoute).toHaveBeenCalledWith(
-      { tab: 'store' },
-      undefined,
-    )
+    expect(screen.queryByRole('tablist', { name: 'Plugin sections' })).toBeNull()
     expect(
       within(row('Weather')).queryByRole('button', {
         name: 'Settings of Weather',
@@ -1029,9 +1021,8 @@ describe('the Plugins tab', () => {
     render(PluginsTab, {})
     await waitFor(() => expect(pluginsApi.store).toHaveBeenCalledTimes(1))
 
-    await user.click(screen.getByRole('tab', { name: /Store/ }))
     await user.click(
-      screen.getByRole('button', { name: /Install Grammar Helper/ }),
+      await screen.findByRole('button', { name: /Install Grammar Helper/ }),
     )
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('tablist')).toBeNull()
@@ -1136,11 +1127,11 @@ describe('the Plugins tab', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
     await rerender({ online: false, pluginsRoute: { tab: 'store' } })
     expect(
-      screen.getByRole('heading', { name: 'Plugin store needs a connection' }),
+      screen.getByRole('heading', { name: 'Plugins need a connection' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
   })
-  it('omits Browse store while loading and when no repository is available, keeping direct Store navigation intact', async () => {
+  it('shows a single unified loading and empty-repository state without Browse store', async () => {
     const user = userEvent.setup()
     pluginsState.installations = []
     pluginsState.store = null
@@ -1149,71 +1140,41 @@ describe('the Plugins tab', () => {
     const onSelectPluginsRoute = vi.fn()
     const onManageRepositories = vi.fn()
 
-    const { rerender } = render(PluginsTab, {
+    render(PluginsTab, {
       pluginsRoute: { tab: 'installed' },
       onSelectPluginsRoute,
       onManageRepositories,
     })
-    const installedPanel = () =>
-      screen.getByRole('tabpanel', { name: /^Installed/ })
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.getByText('Loading plugins')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Browse store/i })).toBeNull()
     expect(
-      within(installedPanel()).getByText('Loading installed plugins'),
-    ).toBeInTheDocument()
-    expect(
-      within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
-    ).toBeNull()
-    expect(
-      within(installedPanel()).queryByRole('button', {
-        name: /Manage repositories/i,
-      }),
+      screen.queryByRole('heading', { name: 'No repositories configured' }),
     ).toBeNull()
     pluginsState.loading = false
     pluginsState.storeLoading = true
     await waitFor(() => {
-      expect(
-        within(installedPanel()).getByText('Loading installed plugins'),
-      ).toBeInTheDocument()
+      expect(screen.getByText('Loading plugins')).toBeInTheDocument()
     })
-    expect(
-      within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
-    ).toBeNull()
+    expect(screen.queryByRole('button', { name: /Browse store/i })).toBeNull()
     pluginsState.loaded = true
     pluginsState.storeLoading = false
     pluginsState.store = []
-    const manageReposBtn = await within(installedPanel()).findByRole('button', {
+    expect(screen.queryByRole('button', { name: /Browse store/i })).toBeNull()
+    const emptyHeading = await screen.findByRole('heading', {
+      name: 'No repositories configured',
+    })
+    const emptyCard = emptyHeading.closest('.empty-state-card') as HTMLElement
+    expect(emptyCard).not.toBeNull()
+    const manageReposBtn = within(emptyCard).getByRole('button', {
       name: 'Manage repositories',
     })
     expect(manageReposBtn).not.toHaveClass('secondary')
-    expect(
-      within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
-    ).toBeNull()
-    expect(
-      within(installedPanel()).getByText(
-        'Add a repository URL in Settings to browse and install signed plugins.',
-      ),
-    ).toBeInTheDocument()
 
     await user.click(manageReposBtn)
     expect(onManageRepositories).toHaveBeenCalledTimes(1)
-    await rerender({
-      pluginsRoute: { tab: 'store' },
-      onSelectPluginsRoute,
-      onManageRepositories,
-    })
-    const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
-    expect(
-      within(storePanel).getByRole('heading', {
-        name: 'No repositories configured',
-      }),
-    ).toBeInTheDocument()
-    const storeManageBtn = within(storePanel).getByRole('button', {
-      name: 'Manage repositories',
-    })
-    await user.click(storeManageBtn)
-    expect(onManageRepositories).toHaveBeenCalledTimes(2)
   })
-  it('shows Browse store once a repository is added and hides it again when the last repository is removed', async () => {
-    const user = userEvent.setup()
+  it('shows store repositories immediately once added and returns to empty state when removed', async () => {
     pluginsState.installations = []
     pluginsState.store = []
     pluginsState.loaded = true
@@ -1237,41 +1198,15 @@ describe('the Plugins tab', () => {
     )
 
     render(PluginsTab, { onManageRepositories: vi.fn() })
-    const installedPanel = () =>
-      screen.getByRole('tabpanel', { name: /^Installed/ })
+    expect(screen.queryByRole('button', { name: /Browse store/i })).toBeNull()
     expect(
-      within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
-    ).toBeNull()
-    expect(
-      within(installedPanel()).getByRole('button', {
-        name: 'Manage repositories',
-      }),
-    ).toBeInTheDocument()
+      screen.getAllByRole('button', { name: 'Manage repositories' }).length,
+    ).toBeGreaterThan(0)
 
     expect(await addRepository(repo.url)).toBeNull()
-    const browseBtn = await within(installedPanel()).findByRole('button', {
-      name: 'Browse store',
-    })
-    expect(browseBtn).not.toHaveClass('secondary')
+    expect(await screen.findByText('Loading plugins')).toBeInTheDocument()
     expect(
-      within(installedPanel()).queryByRole('button', {
-        name: 'Manage repositories',
-      }),
-    ).toBeNull()
-    expect(
-      within(installedPanel()).getByText(
-        'Browse the store to install a signed plugin.',
-      ),
-    ).toBeInTheDocument()
-    await user.click(browseBtn)
-    const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
-    expect(
-      within(storePanel).getByText('Loading plugin repositories'),
-    ).toBeInTheDocument()
-    expect(
-      within(storePanel).queryByRole('heading', {
-        name: 'No repositories configured',
-      }),
+      screen.queryByRole('heading', { name: 'No repositories configured' }),
     ).toBeNull()
     pendingStore.resolve({
       repositories: [
@@ -1286,25 +1221,21 @@ describe('the Plugins tab', () => {
       updates: [],
     })
     expect(
-      await within(storePanel).findByText('This repository lists no plugins.'),
+      await screen.findByText('This repository lists no plugins.'),
     ).toBeInTheDocument()
 
     vi.mocked(repositoriesApi.remove).mockResolvedValueOnce(undefined)
     removeRepository(repo)
     await runConfirm()
 
-    await user.click(screen.getByRole('tab', { name: /Installed/ }))
     expect(
-      await within(installedPanel()).findByRole('button', {
-        name: 'Manage repositories',
+      await screen.findByRole('heading', {
+        name: 'No repositories configured',
       }),
     ).toBeInTheDocument()
-    expect(
-      within(installedPanel()).queryByRole('button', { name: /Browse store/i }),
-    ).toBeNull()
+    expect(screen.queryByRole('button', { name: /Browse store/i })).toBeNull()
   })
   it('shows retry cards instead of empty-repository or loading states when fetches fail', async () => {
-    const user = userEvent.setup()
     pluginsState.installations = []
     pluginsState.store = null
     pluginsState.loaded = false
@@ -1313,19 +1244,11 @@ describe('the Plugins tab', () => {
     pluginsState.error = 'Could not reach the server (HTTP 502).'
 
     render(PluginsTab, {})
-    const installedPanel = () =>
-      screen.getByRole('tabpanel', { name: /^Installed/ })
     expect(
-      within(installedPanel()).getByRole('heading', {
-        name: 'Could not load plugins',
-      }),
+      screen.getByRole('heading', { name: 'Could not load plugins' }),
     ).toBeInTheDocument()
-    expect(
-      within(installedPanel()).queryByText('Loading installed plugins'),
-    ).toBeNull()
-    expect(
-      within(installedPanel()).getByRole('button', { name: 'Try again' }),
-    ).toBeEnabled()
+    expect(screen.queryByText('Loading plugins')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
     pluginsState.loaded = true
     pluginsState.error = ''
     pluginsState.storeLoading = false
@@ -1343,25 +1266,12 @@ describe('the Plugins tab', () => {
     expect(
       await addRepository('https://plugins.example.com/repository/index.json'),
     ).toBeNull()
-    const browseBtn = await within(installedPanel()).findByRole('button', {
-      name: 'Browse store',
-    })
-    await user.click(browseBtn)
-
-    const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
     expect(
-      await within(storePanel).findByRole('heading', {
-        name: 'Could not load the plugin store',
-      }),
+      await screen.findByText('Could not reach the server (HTTP 502).'),
     ).toBeInTheDocument()
     expect(
-      within(storePanel).queryByRole('heading', {
-        name: 'No repositories configured',
-      }),
+      screen.queryByRole('heading', { name: 'No repositories configured' }),
     ).toBeNull()
-    expect(
-      within(storePanel).getByRole('button', { name: 'Try again' }),
-    ).toBeEnabled()
   })
   it('hides Refresh and the store-checking strip while loading and whenever no repository is available', async () => {
     pluginsState.store = null
@@ -1570,7 +1480,7 @@ describe('the Plugins tab', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
     })
-    expect(screen.getByRole('tab', { name: /^Installed/ })).toHaveFocus()
+    expect(screen.getByRole('heading', { name: 'Plugins' })).toHaveFocus()
     repositoriesState.items = [
       {
         id: 'repo-1',
