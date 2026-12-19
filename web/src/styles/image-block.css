@@ -199,14 +199,6 @@ img.image-block-focus:focus {
   pointer-events: none;
 }
 
-.image-section.page-block[data-align="center"] {
-  margin-inline: auto;
-}
-
-.image-section.page-block[data-align="right"] {
-  margin-inline-start: auto;
-}
-
 .image-block-resize {
   position: absolute;
   inset-block-end: calc(4px - 8px);

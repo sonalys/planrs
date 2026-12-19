@@ -71,57 +71,21 @@
 
 .page
   :is(.canvas-block, .view-block.canvas-view-block).page-block:not(
-    :has(.canvas-slot[data-custom-width], .canvas-slot[data-full-width])
+    :has(.canvas-slot:is([data-custom-width], [data-full-width]))
   ),
 .page
   .map-section.page-block:not(
-    :has(.map-card-slot[data-custom-width], .map-card-slot[data-full-width])
+    :has(.map-card-slot:is([data-custom-width], [data-full-width]))
   ) {
   max-inline-size: var(--page-opaque-max-width);
+}
+
+.page
+  :is(.canvas-block, .view-block.canvas-view-block).page-block:not(
+    :has(.canvas-slot[data-align])
+  ),
+.page .map-section.page-block:not(:has(.map-card-slot[data-align])) {
   margin-inline: auto;
-}
-
-.page
-  :is(.canvas-block, .view-block.canvas-view-block).page-block:has(
-    .canvas-slot[data-custom-width]
-  ),
-.page .map-section.page-block:has(.map-card-slot[data-custom-width]) {
-  inline-size: fit-content;
-  max-inline-size: 100%;
-  margin-inline: auto;
-}
-
-.page
-  :is(.canvas-block, .view-block.canvas-view-block).page-block:has(
-    .canvas-slot[data-align="left"]
-  ),
-.page .map-section.page-block:has(.map-card-slot[data-align="left"]) {
-  margin-inline: 0 auto;
-}
-
-.page
-  :is(.canvas-block, .view-block.canvas-view-block).page-block:has(
-    .canvas-slot[data-align="center"]
-  ),
-.page .map-section.page-block:has(.map-card-slot[data-align="center"]) {
-  margin-inline: auto;
-}
-
-.page
-  :is(.canvas-block, .view-block.canvas-view-block).page-block:has(
-    .canvas-slot[data-align="right"]
-  ),
-.page .map-section.page-block:has(.map-card-slot[data-align="right"]) {
-  margin-inline: auto 0;
-}
-
-.page
-  :is(.canvas-block, .view-block.canvas-view-block).page-block:has(
-    .canvas-slot[data-full-width]
-  ),
-.page .map-section.page-block:has(.map-card-slot[data-full-width]) {
-  inline-size: 100%;
-  margin-inline: 0;
 }
 
 .page-title-row {

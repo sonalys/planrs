@@ -1,23 +1,3 @@
-.table-block.page-block:has(.table-block-frame[data-fixed-width]),
-.table-block.page-block:has(.table-block-frame[data-custom-width]) {
-  inline-size: fit-content;
-  max-inline-size: 100%;
-  margin-inline: 0 auto;
-}
-
-.table-block.page-block:has(.table-block-frame[data-align="center"]) {
-  margin-inline: auto;
-}
-
-.table-block.page-block:has(.table-block-frame[data-align="right"]) {
-  margin-inline: auto 0;
-}
-
-.table-block.page-block:has(.table-block-frame[data-full-width]) {
-  inline-size: 100%;
-  margin-inline: 0;
-}
-
 .table-block > :is(.block-end-caret, .block-start-caret) {
   top: 6px;
   bottom: 0;

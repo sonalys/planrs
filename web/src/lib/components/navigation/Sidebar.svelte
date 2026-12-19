@@ -545,17 +545,6 @@
             <Icon name="settings" size={15} />
           </button>
         {/if}
-        <button
-          type="button"
-          class="sidebar-icon-action mobile-sidebar-close"
-          title="Close sidebar"
-          aria-label="Close sidebar"
-          onclick={() => {
-            mobileSidebarOpen = false
-          }}
-        >
-          <Icon name="close" size={15} />
-        </button>
       </div>
     {/if}
   </div>

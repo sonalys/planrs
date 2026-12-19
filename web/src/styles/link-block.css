@@ -217,14 +217,6 @@
   max-inline-size: var(--link-card-stacked-max-inline-size);
 }
 
-.link-section-block.page-block[data-align="center"] {
-  margin-inline: auto;
-}
-
-.link-section-block.page-block[data-align="right"] {
-  margin-inline-start: auto;
-}
-
 .link-section-block > :is(.block-end-caret, .block-start-caret) {
   top: 4px;
   bottom: 4px;

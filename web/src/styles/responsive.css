@@ -100,10 +100,6 @@
     display: grid;
   }
 
-  .sidebar-icon-action.mobile-sidebar-close {
-    display: inline-flex;
-  }
-
   .page-list-menu {
     display: grid;
   }
