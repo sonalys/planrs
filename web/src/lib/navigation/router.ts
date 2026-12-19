@@ -37,7 +37,6 @@ export type AppearanceRoute =
   | { tab: 'customize' }
   | { tab: 'store'; install?: ThemeInstallRoute }
 
-export type PluginsSubTab = 'installed' | 'store'
 
 interface PluginInstallRoute {
   repositoryId: string
