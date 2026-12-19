@@ -74,6 +74,7 @@
     display: inline-flex;
     flex: none;
     flex-wrap: wrap;
+    max-inline-size: 100%;
     align-items: center;
     gap: 2px;
     padding: 3px;
