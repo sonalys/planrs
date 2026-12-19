@@ -1,6 +1,7 @@
 <script lang="ts">
   import FloatingMenu from "./FloatingMenu.svelte";
   import Icon from "./Icon.svelte";
+  import Select, { type SelectOption } from "@/lib/components/forms/Select.svelte";
   import type {
     CollectionFilterOperator,
     CollectionFilterRule,
@@ -50,6 +51,55 @@
     ) ?? null,
   );
   const operators = $derived(operatorsForPropertyKind(kind));
+  const operatorOptions = $derived<SelectOption[]>(
+    operators.map((op) => ({ value: op, label: operatorLabel(op) })),
+  );
+  const booleanOptions: SelectOption[] = [
+    { value: "", label: "Choose value…" },
+    { value: "true", label: "True" },
+    { value: "false", label: "False" },
+  ];
+  const valueOptions = $derived.by<SelectOption[]>(() => {
+    if (kind === "boolean") return booleanOptions;
+    if (kind === "enum" && options.length > 0) {
+      return [
+        { value: "", label: "Choose value…" },
+        ...options.map((option) => ({ value: option, label: option })),
+      ];
+    }
+    if (kind === "folder") {
+      return [
+        { value: "", label: "Choose folder…" },
+        ...folderOptions.map((folder) => ({
+          value: folder.key,
+          label: folder.label,
+        })),
+      ];
+    }
+    if (kind === "user") {
+      return [
+        { value: "", label: "Choose member…" },
+        ...userOptions.map((user) => ({
+          value: user.id,
+          label: `@${user.username}`,
+        })),
+      ];
+    }
+    if (kind === "reference") {
+      return [
+        { value: "", label: "Choose document…" },
+        ...documentOptions.map((doc) => ({ value: doc.id, label: doc.title })),
+      ];
+    }
+    return [];
+  });
+  const usesSelectValue = $derived(
+    kind === "boolean" ||
+      (kind === "enum" && options.length > 0) ||
+      kind === "folder" ||
+      kind === "user" ||
+      kind === "reference",
+  );
   const isActive = $derived(activeRule !== null);
 
   let draftOp = $state<CollectionFilterOperator>("contains");
@@ -169,55 +219,28 @@
       }}
     >
       <div class="column-filter-heading">{label}</div>
-      <label class="column-filter-field">
-        <span class="visually-hidden">Condition</span>
-        <select
-          bind:value={draftOp}
-          aria-label={`${label} condition`}
-        >
-          {#each operators as op (op)}
-            <option value={op}>{operatorLabel(op)}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="column-filter-field">
+        <Select
+          value={draftOp}
+          options={operatorOptions}
+          ariaLabel={`${label} condition`}
+          onchange={(next) => {
+            draftOp = next as CollectionFilterOperator;
+          }}
+        />
+      </div>
 
       {#if needsValue}
-        <label class="column-filter-field">
-          <span class="visually-hidden">Value</span>
-          {#if kind === "boolean"}
-            <select bind:value={draftValue} aria-label={`${label} value`}>
-              <option value="">Choose value…</option>
-              <option value="true">True</option>
-              <option value="false">False</option>
-            </select>
-          {:else if kind === "enum" && options.length > 0}
-            <select bind:value={draftValue} aria-label={`${label} value`}>
-              <option value="">Choose value…</option>
-              {#each options as option (option)}
-                <option value={option}>{option}</option>
-              {/each}
-            </select>
-          {:else if kind === "folder"}
-            <select bind:value={draftValue} aria-label={`${label} value`}>
-              <option value="">Choose folder…</option>
-              {#each folderOptions as folder (folder.key)}
-                <option value={folder.key}>{folder.label}</option>
-              {/each}
-            </select>
-          {:else if kind === "user"}
-            <select bind:value={draftValue} aria-label={`${label} value`}>
-              <option value="">Choose member…</option>
-              {#each userOptions as user (user.id)}
-                <option value={user.id}>@{user.username}</option>
-              {/each}
-            </select>
-          {:else if kind === "reference"}
-            <select bind:value={draftValue} aria-label={`${label} value`}>
-              <option value="">Choose document…</option>
-              {#each documentOptions as doc (doc.id)}
-                <option value={doc.id}>{doc.title}</option>
-              {/each}
-            </select>
+        <div class="column-filter-field">
+          {#if usesSelectValue}
+            <Select
+              value={draftValue}
+              options={valueOptions}
+              ariaLabel={`${label} value`}
+              onchange={(next) => {
+                draftValue = next;
+              }}
+            />
           {:else if kind === "date" || kind === "timestamp"}
             <input
               type="date"
@@ -240,7 +263,7 @@
               aria-label={`${label} value`}
             />
           {/if}
-        </label>
+        </div>
       {/if}
 
       <div class="column-filter-actions">
@@ -333,7 +356,6 @@
     font-weight: 600;
   }
 
-  .column-filter-field select,
   .column-filter-field input {
     inline-size: 100%;
     box-sizing: border-box;
@@ -345,6 +367,20 @@
     color: var(--text);
     font: inherit;
     font-size: var(--text-sm);
+  }
+
+  .column-filter-field :global(.select-control) {
+    inline-size: 100%;
+  }
+
+  .column-filter-field :global(.select-control select) {
+    min-block-size: 28px;
+    padding: 3px 28px 3px 8px;
+    font-size: var(--text-sm);
+  }
+
+  .column-filter-field :global(.select-chevron) {
+    right: 8px;
   }
 
   .column-filter-actions {
