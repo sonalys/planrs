@@ -773,6 +773,9 @@
                     : undefined}
                 >
                   <div class="table-column-cell">
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
                     {#if onToggleSort}
                       <ColumnSortButton
                         columnId={header.column.id}
@@ -781,9 +784,6 @@
                         onToggle={onToggleSort}
                       />
                     {/if}
-                    <div class="table-column-content" id={headerLabelId}>
-                      <FlexRender {header} />
-                    </div>
                     <ColumnFilterMenu
                       propertyKey={header.column.id}
                       label={columnNames[header.column.id] ?? "Column"}

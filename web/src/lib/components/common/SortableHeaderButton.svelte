@@ -21,6 +21,6 @@
   {...sortButtonAttrs}
   {onclick}
 >
-  <SortIndicator {size} />
   <span>{label}</span>
+  <SortIndicator {size} />
 </button>

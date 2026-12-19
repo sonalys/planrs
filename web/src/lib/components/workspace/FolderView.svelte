@@ -1336,7 +1336,7 @@
                     propertyKey={entry.name}
                     label={entry.name}
                     kind={matchedProp?.kind ?? 'string'}
-                    options={matchedProp?.enumValues ?? []}
+                    options={matchedProp?.options ?? []}
                     rules={activeFilterRules}
                     {folderOptions}
                     {userOptions}
