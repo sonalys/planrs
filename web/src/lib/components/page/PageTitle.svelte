@@ -4,6 +4,7 @@
     isEmojiShortcut,
     withoutShortcutColon,
   } from "@/lib/models/page/pageTitle";
+  import { isEnterKey, suppressNextEnterChar } from "@/lib/utils/enterGuard";
 
   export interface PageEmojiTriggerOptions {
     mode?: "leading" | "insert";
@@ -142,9 +143,10 @@
 
   function handleKeydown(event: KeyboardEvent): void {
     const composing = event.isComposing || event.keyCode === 229;
-    if (event.key === "Enter" && !composing) {
+    if (isEnterKey(event) && !composing) {
       event.preventDefault();
       event.stopPropagation();
+      suppressNextEnterChar();
       (event.currentTarget as HTMLInputElement).blur();
       queueMicrotask(() => onenter?.());
       return;

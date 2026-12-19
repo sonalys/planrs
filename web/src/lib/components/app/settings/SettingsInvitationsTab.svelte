@@ -57,7 +57,6 @@
 
   const uid = $props.id();
   const invitationsOpen = $derived(authState.authMethods.password);
-  let suppressSubmit = false;
 
   const pastInvitations = $derived(
     invitations.filter(
@@ -89,29 +88,7 @@
         </p>
       </div>
     </div>
-    <form
-      class="settings-password-form"
-      onkeydowncapture={(event) => {
-        if (
-          (event.key === "Enter" || event.code === "NumpadEnter") &&
-          event.target instanceof Element &&
-          event.target.closest(".group-chip-field") !== null
-        ) {
-          event.preventDefault();
-          suppressSubmit = true;
-          queueMicrotask(() => {
-            suppressSubmit = false;
-          });
-        }
-      }}
-      onsubmit={(event) => {
-        event.preventDefault();
-        if (suppressSubmit) {
-          return;
-        }
-        void onCreateInvitation();
-      }}
-    >
+    <div class="settings-password-form">
       <GroupChipInput
         id={`${uid}-invite-groups`}
         label="Groups"
@@ -128,37 +105,45 @@
             : [MEMBER_GROUP, ...next];
         }}
       />
-      <div class="settings-form-grid">
-        <label for={`${uid}-invite-username`}>
-          Username
+      <form
+        class="settings-password-form"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void onCreateInvitation();
+        }}
+      >
+        <div class="settings-form-grid">
+          <label for={`${uid}-invite-username`}>
+            Username
+            <input
+              id={`${uid}-invite-username`}
+              bind:value={inviteUsernameDraft}
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="Suggest a username (optional)"
+            />
+          </label>
+        </div>
+        <label class="settings-checkbox" for={`${uid}-pin-username`}>
           <input
-            id={`${uid}-invite-username`}
-            bind:value={inviteUsernameDraft}
-            autocomplete="off"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-            placeholder="Suggest a username (optional)"
+            id={`${uid}-pin-username`}
+            type="checkbox"
+            bind:checked={pinInviteUsername}
           />
+          <span>Pin username (cannot be changed when they register)</span>
         </label>
-      </div>
-      <label class="settings-checkbox" for={`${uid}-pin-username`}>
-        <input
-          id={`${uid}-pin-username`}
-          type="checkbox"
-          bind:checked={pinInviteUsername}
-        />
-        <span>Pin username (cannot be changed when they register)</span>
-      </label>
-      <div class="settings-form-actions">
-        <button
-          type="submit"
-          disabled={creatingInvitation || inviteGroupsDraft.length === 0}
-        >
-          {creatingInvitation ? "Creating…" : "Create invitation link"}
-        </button>
-      </div>
-    </form>
+        <div class="settings-form-actions">
+          <button
+            type="submit"
+            disabled={creatingInvitation || inviteGroupsDraft.length === 0}
+          >
+            {creatingInvitation ? "Creating…" : "Create invitation link"}
+          </button>
+        </div>
+      </form>
+    </div>
     {#if createdInvitation}
       <div class="invitation-created">
         <p class="muted small">

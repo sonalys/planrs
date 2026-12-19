@@ -9,6 +9,7 @@
     type GlobalSearchItem,
   } from '@/lib/models/workspace/globalSearch'
   import { isImeEnter } from '@/lib/utils/keyboard'
+  import { isEnterKey, suppressNextEnterChar } from '@/lib/utils/enterGuard'
 
   interface Props {
     query: string
@@ -47,6 +48,7 @@
   const inputId = `${componentId}-input`
   const listboxId = `${componentId}-listbox`
 
+  let dialogEl = $state<HTMLDialogElement | null>(null)
   let inputEl = $state<HTMLInputElement | null>(null)
   let activeIndex = $state(0)
   let statusAnnouncement = $state('')
@@ -174,10 +176,13 @@
       onClose()
       return
     }
-    if (event.key === 'Enter') {
+    if (isEnterKey(event)) {
       event.preventDefault()
+      event.stopPropagation()
       if (isImeEnter(event)) return
+      suppressNextEnterChar()
       if (activeItem) {
+        if (dialogEl) dialogEl.dataset.skipRestoreFocus = 'true'
         onSelect(activeItem)
       } else {
         onImmediateSearch?.()
@@ -193,6 +198,7 @@
 </script>
 
 <dialog
+  bind:this={dialogEl}
   class="global-search-dialog"
   aria-labelledby={titleId}
   use:modalDialog={onClose}

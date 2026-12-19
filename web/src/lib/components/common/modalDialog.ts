@@ -20,13 +20,20 @@ export function modalDialog(
   onclose: () => void,
 ): { update: (next: () => void) => void; destroy: () => void } {
   let requestClose = onclose
-  const opener = document.activeElement
+  closeAllFloatingMenus()
+  const rawOpener = document.activeElement
+  const opener =
+    rawOpener instanceof HTMLElement &&
+    rawOpener !== document.body &&
+    rawOpener.getAttribute('aria-haspopup') !== 'menu' &&
+    rawOpener.closest('[data-floating-menu-root]') === null
+      ? rawOpener
+      : null
   const listeners = new AbortController()
   const { signal } = listeners
 
   const openingTouchIds = readActiveTouchPointerIds()
   const openedDuringTouch = openingTouchIds.size > 0
-  closeAllFloatingMenus()
   node.setAttribute('closedby', openedDuringTouch ? 'closerequest' : 'any')
   node.showModal()
 
@@ -88,6 +95,7 @@ export function modalDialog(
       listeners.abort()
       const active = document.activeElement
       if (
+        node.dataset.skipRestoreFocus !== 'true' &&
         opener instanceof HTMLElement &&
         opener.isConnected &&
         opener !== node &&

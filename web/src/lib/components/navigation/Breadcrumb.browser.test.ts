@@ -1,7 +1,8 @@
 import { render, screen, within } from '@testing-library/svelte'
-import { page, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
 import Breadcrumb from './Breadcrumb.svelte'
+import BreadcrumbSearchHarness from '@/test/BreadcrumbSearchHarness.svelte'
 import { documentId } from '@/lib/models/ids'
 
 const documents = [
@@ -58,6 +59,87 @@ describe('Breadcrumb document menu in a real browser', () => {
 
     await userEvent.click(tracker)
     expect(onopenpage).toHaveBeenCalledWith(documents[1]?.id)
+    expect(
+      screen.queryByRole('menu', { name: 'Documents in Projects' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('closes the breadcrumb dropdown and keeps it closed after Ctrl+K search Enter (R2-6)', async () => {
+    await page.viewport(1024, 896)
+    const onselect = vi.fn()
+    render(BreadcrumbSearchHarness, {
+      items: [
+        {
+          id: 'folder:projects',
+          label: 'Projects',
+          icon: '🚀',
+          documents,
+        },
+        {
+          id: 'page:roadmap',
+          label: 'Roadmap',
+        },
+      ],
+      searchGroups: [
+        {
+          key: 'pages',
+          label: 'Pages',
+          items: [
+            {
+              id: 'page:roadmap',
+              kind: 'page',
+              category: 'pages',
+              title: 'Roadmap',
+              subtitle: 'Projects',
+              icon: 'page',
+              score: 100,
+              action: { kind: 'page', id: documents[0]!.id },
+            },
+          ],
+        },
+      ],
+      onselect,
+    })
+
+    const trigger = screen.getByRole('button', {
+      name: 'List documents in Projects',
+    })
+    await userEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    await screen.findByRole('menu', { name: 'Documents in Projects' })
+
+    const session = cdp() as unknown as {
+      send: (method: string, params: Record<string, unknown>) => Promise<void>
+    }
+    await userEvent.keyboard('{Control>}k{/Control}')
+    await screen.findByRole('dialog')
+    await userEvent.keyboard('Roadmap')
+
+    await session.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    })
+    await session.send('Input.dispatchKeyEvent', {
+      type: 'char',
+      text: '\r',
+      unmodifiedText: '\r',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+    })
+    await session.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(onselect).toHaveBeenCalledTimes(1)
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(
       screen.queryByRole('menu', { name: 'Documents in Projects' }),
     ).not.toBeInTheDocument()

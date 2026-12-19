@@ -370,6 +370,7 @@ export function buildGlobalSearchGroups(): GlobalSearchGroup[] {
 }
 
 export function activateGlobalSearchItem(item: GlobalSearchItem): void {
+  closeAllFloatingMenus()
   closeGlobalSearch()
   const { action } = item
   if (action.kind === 'page') {

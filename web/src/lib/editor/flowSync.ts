@@ -26,6 +26,7 @@ import {
   focusSectionTarget,
 } from '@/lib/navigation/focusNavigation'
 import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
+import { suppressNextEnterChar } from '@/lib/utils/enterGuard'
 import { isBlockCaret } from './blockCaret'
 import {
   caretColumnX,
@@ -2510,6 +2511,7 @@ export function createFlowSyncController(
         (section.kind === 'heading' || inHeading || atSectionEnd)
       ) {
         event.preventDefault()
+        suppressNextEnterChar()
         onEnterAtEnd(section.id)
         return true
       }
@@ -2518,6 +2520,7 @@ export function createFlowSyncController(
     const atEndOfDocument = selection.from === view.state.doc.content.size - 1
     if (atEndOfDocument || inHeading) {
       event.preventDefault()
+      suppressNextEnterChar()
       onEnterAtEnd()
       return true
     }

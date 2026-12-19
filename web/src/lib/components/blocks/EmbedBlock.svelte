@@ -79,6 +79,7 @@
   let error = $state<string | null>(null);
   let urlInput = $state<HTMLInputElement | null>(null);
   let editBtn = $state<HTMLButtonElement | null>(null);
+  let frameEl = $state<HTMLDivElement | null>(null);
   let interacted = false;
 
   const showForm = $derived(canWrite && (!value || editing));
@@ -91,6 +92,44 @@
       editing = false;
       error = null;
     }
+  });
+  $effect(() => {
+    const frame = frameEl;
+    if (!frame || typeof window === "undefined") return;
+    const updateClip = () => {
+      const topbar = document.querySelector<HTMLElement>(".topbar");
+      if (!topbar) {
+        frame.style.clipPath = "";
+        return;
+      }
+      const topbarRect = topbar.getBoundingClientRect();
+      const frameRect = frame.getBoundingClientRect();
+      const overlapsHorizontally =
+        topbarRect.height > 0 &&
+        frameRect.right > topbarRect.left &&
+        frameRect.left < topbarRect.right;
+      const clipTop = overlapsHorizontally
+        ? Math.max(0, Math.ceil(topbarRect.bottom - frameRect.top))
+        : 0;
+      frame.style.clipPath = clipTop > 0 ? `inset(${clipTop}px 0 0 0)` : "";
+    };
+    updateClip();
+    window.addEventListener("scroll", updateClip, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener("resize", updateClip, { passive: true });
+    const observer =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(updateClip)
+        : null;
+    observer?.observe(frame);
+    return () => {
+      window.removeEventListener("scroll", updateClip, true);
+      window.removeEventListener("resize", updateClip);
+      observer?.disconnect();
+      frame.style.clipPath = "";
+    };
   });
 
   async function restoreEditFocus(): Promise<void> {
@@ -407,6 +446,7 @@
           </div>
         {:else}
           <div
+            bind:this={frameEl}
             class="embed-frame"
             data-ratio={aspectRatio}
             style={aspectRatio === "auto" ? `height: ${height}px;` : undefined}

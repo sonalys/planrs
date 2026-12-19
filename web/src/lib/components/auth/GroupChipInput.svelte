@@ -9,6 +9,7 @@
     sortGroups,
   } from "@/lib/models/workspace/users";
   import { fuzzyScore } from "@/lib/navigation/search";
+  import { isEnterKey, suppressNextEnterChar } from "@/lib/utils/enterGuard";
 
   interface Props {
     id?: string;
@@ -250,9 +251,10 @@
       }
       return;
     }
-    if (event.key === "Enter" || event.code === "NumpadEnter") {
+    if (isEnterKey(event)) {
       event.preventDefault();
       event.stopPropagation();
+      suppressNextEnterChar();
       if (open) {
         const target = filtered[safeActiveIndex];
         if (target) selectGroup(target.name);
@@ -412,7 +414,7 @@
       oninput={handleInputChange}
       onkeydowncapture={handleInputKeydown}
       onkeypress={(event) => {
-        if (event.key === "Enter" || event.code === "NumpadEnter") {
+        if (isEnterKey(event)) {
           event.preventDefault();
           event.stopPropagation();
         }

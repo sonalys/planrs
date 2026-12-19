@@ -23,6 +23,7 @@
     isInternalDrag,
     suppressInternalDrag,
   } from "@/lib/drag/internalDrag";
+  import { isEnterKey, suppressNextEnterChar } from "@/lib/utils/enterGuard";
   import type { ChecklistClipboardEntry } from "@/lib/editor/checklistClipboard";
   import { registerClipboardOwner } from "@/lib/editor/clipboardCommands";
   import { createEditorBubbleMenuController } from "@/lib/editor/editorBubbleMenu";
@@ -2070,6 +2071,17 @@
           })
         : null;
     const clipboardView = editor.view;
+    const guardHandledEnter = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        isEnterKey(event)
+      ) {
+        suppressNextEnterChar();
+      }
+    };
+    clipboardView.dom.addEventListener("keydown", guardHandledEnter);
     const releaseClipboard = registerClipboardOwner(clipboardView.dom, {
       order: "target",
       copy: ({ target, cut, data }) =>
@@ -2178,6 +2190,7 @@
       host.removeEventListener("planrs-select-all", selectAllContent);
       host.removeEventListener(PLACE_CARET_EVENT, placeCaret);
       if (useMount) host.removeEventListener("focusout", handleRootFocusOut);
+      clipboardView.dom.removeEventListener("keydown", guardHandledEnter);
       releaseClipboard();
       host.removeEventListener("planrs-focus-section", focusSectionListener);
       seedAbort.abort();

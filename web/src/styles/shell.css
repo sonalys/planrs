@@ -1592,6 +1592,7 @@
 .topbar {
   position: relative;
   z-index: var(--z-topbar);
+  isolation: isolate;
   display: flex;
   flex: none;
   align-items: center;

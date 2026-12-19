@@ -550,7 +550,14 @@
       restoreFocus === "always" ||
       (restoreFocus === "escape" && reason === "escape");
     const returnTarget = shouldRestore ? resolveReturnFocus() : null;
+    const anchorEl = resolveAnchorElement();
     hideNativePopover();
+    if (!shouldRestore && anchorEl && document.activeElement === anchorEl) {
+      anchorEl.blur();
+    }
+    if (reason === "programmatic" && anchorEl) {
+      suppressNextTriggerClick(anchorEl);
+    }
     onclose(reason);
     if (returnTarget && returnTarget.isConnected) {
       returnTarget.focus({ preventScroll: true });
