@@ -33,7 +33,10 @@ import {
   resetThemeStateForSignOut,
   themeState,
 } from '@/lib/app/core/theme.svelte'
-import { resetRepositoriesState } from '@/lib/app/repositories/repositories.svelte'
+import {
+  repositoriesState,
+  resetRepositoriesState,
+} from '@/lib/app/repositories/repositories.svelte'
 import { themesAdminState } from '@/lib/app/themes/themes.svelte'
 import type { CatalogTheme } from '@/lib/models/theme/schema'
 
@@ -478,5 +481,98 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: {},
     })
+  })
+  it('shows Install for uninstalled store themes and Manage for already-installed store themes', async () => {
+    repositoriesState.items = [
+      {
+        id: 'repo-1',
+        url: 'https://themes.example.com/index.json',
+        name: 'Official',
+        last_error: null,
+      },
+    ]
+    themesAdminState.store = [
+      {
+        id: 'repo-1',
+        url: 'https://themes.example.com/index.json',
+        name: 'Official',
+        description: '',
+        error: null,
+        themes: [
+          {
+            id: 'uninstalled-theme',
+            name: 'Nord Light',
+            summary: 'Crisp theme',
+            publisher: 'Acme',
+            homepage: '',
+            license: 'MIT',
+            public_key: 'pub',
+            public_key_fingerprint: 'aa:bb',
+            icon: null,
+            schemes: 'both',
+            tags: [],
+            preview: SAMPLE_THEME.preview,
+            versions: [
+              {
+                version: '1.0.0',
+                sha256: 'deadbeef00001111',
+                size: 100,
+                schema: 'planrs:theme@1',
+                signature: 'sig',
+              },
+            ],
+            installed: [],
+          },
+          {
+            id: SAMPLE_THEME.theme_id,
+            name: SAMPLE_THEME.name,
+            summary: SAMPLE_THEME.summary,
+            publisher: SAMPLE_THEME.publisher,
+            homepage: '',
+            license: 'MIT',
+            public_key: 'pub',
+            public_key_fingerprint: 'aa:bb',
+            icon: null,
+            schemes: 'both',
+            tags: [],
+            preview: SAMPLE_THEME.preview,
+            versions: [
+              {
+                version: '1.0.0',
+                sha256: 'deadbeef00001111',
+                size: 100,
+                schema: 'planrs:theme@1',
+                signature: 'sig',
+              },
+            ],
+            installed: [{ id: SAMPLE_THEME.id, name: SAMPLE_THEME.name }],
+          },
+        ],
+      },
+    ]
+    const onSelectAppearanceRoute = vi.fn()
+    render(AppearanceTab, {
+      isAdmin: true,
+      online: true,
+      appearanceRoute: { tab: 'store' },
+      onSelectAppearanceRoute,
+    })
+    expect(screen.queryByText(/Inspect/i)).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Install Nord Light' }),
+    ).toHaveTextContent('Install')
+    const manageBtn = screen.getByRole('button', {
+      name: `Manage ${SAMPLE_THEME.name}`,
+    })
+    expect(manageBtn).toHaveTextContent('Manage')
+    const user = userEvent.setup()
+    await user.click(manageBtn)
+    expect(onSelectAppearanceRoute).toHaveBeenCalledWith(
+      {
+        tab: 'themes',
+        id: SAMPLE_THEME.id,
+      },
+      undefined,
+    )
   })
 })

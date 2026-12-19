@@ -1843,13 +1843,14 @@ describe('CanvasBlock', () => {
       }
       resize(400, 300)
       await tick()
-      expect(world()).toEqual([0, 0, 1])
+      const [x0, y0, z0] = world()
+      expect(z0).toBe(1)
       resize(800, 500)
       await tick()
-      expect(world()).toEqual([200, 100, 1])
+      expect(world()).toEqual([x0 + 200, y0 + 100, 1])
       resize(400, 300)
       await tick()
-      expect(world()).toEqual([0, 0, 1])
+      expect(world()).toEqual([x0, y0, 1])
     } finally {
       vi.unstubAllGlobals()
     }
@@ -2111,7 +2112,9 @@ describe('CanvasBlock', () => {
         views: [{ ...bea, x: 500, y: 300, zoom: 2 }],
       })
       await vi.waitFor(() =>
-        expect(onview).toHaveBeenLastCalledWith({ x: 400, y: 200, zoom: 1 }),
+        expect(onview).toHaveBeenLastCalledWith(
+          expect.objectContaining({ zoom: 1 }),
+        ),
       )
       await fireEvent.click(
         screen.getByRole('button', { name: 'Expand canvas to full screen' }),
@@ -4070,6 +4073,23 @@ describe('canvas usability regressions', () => {
         desktop.container.querySelector<HTMLElement>('.canvas-world')?.style
           .transform ?? ''
       expect(desktopTransform).toMatch(/scale\(1\)$/)
+      desktop.unmount()
+
+      const wideDesktop = setup({
+        objects: [
+          shape(first, { x: 0, y: 0, width: 140, height: 80 }),
+          shape(second, { x: 1400, y: 0, width: 140, height: 80 }),
+        ],
+      })
+      await tick()
+      const wideTransform =
+        wideDesktop.container.querySelector<HTMLElement>('.canvas-world')?.style
+          .transform ?? ''
+      const [, , wideZoom] = (wideTransform.match(/-?[\d.]+/g) ?? []).map(
+        Number,
+      )
+      expect(wideZoom).toBeLessThan(1)
+      wideDesktop.unmount()
     } finally {
       if (origClientWidth)
         Object.defineProperty(
@@ -4664,6 +4684,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       const blob = documentId('0190a000-0000-7000-8000-00000000d9c1')
       const content = embeds()
       const { container, surface, onselection } = setup({
+        fitOnMount: false,
         objects: [
           blockObject(onViewBlock, {
             x: 40,
@@ -4922,6 +4943,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       const box = shape(first, { x: 100, y: 100, width: 100, height: 60 })
       const onchange = vi.fn()
       const { container, rerender, pointer } = setup({
+        fitOnMount: false,
         objects: [box],
         onchange,
       })
@@ -4934,6 +4956,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       await pointer('pointerdown', 140, 120, { pointerId: 1 })
       await rerender({
         sectionId: `canvas-${block}`,
+        fitOnMount: false,
         objects: [shape(first, { x: 4000, y: 4000, width: 100, height: 60 })],
         height: 420,
         canWrite: true,

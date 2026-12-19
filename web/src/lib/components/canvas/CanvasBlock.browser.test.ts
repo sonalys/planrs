@@ -1034,8 +1034,15 @@ describe('CanvasBlock usability in Chromium', () => {
     )
     expect(insertMenu?.getBoundingClientRect().height).toBeGreaterThan(0)
     await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
-    const box = surface.getBoundingClientRect()
-    const start = { x: box.left + 110, y: box.top + 150 }
+    const firstEl = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    if (!firstEl) throw new Error('missing first object')
+    const firstRect = firstEl.getBoundingClientRect()
+    const start = {
+      x: firstRect.left + firstRect.width / 2,
+      y: firstRect.top + firstRect.height / 2,
+    }
     await mouse('mousePressed', start)
     await mouse('mouseMoved', { x: start.x + 15, y: start.y + 10 })
     await mouse('mouseMoved', { x: start.x + 55, y: start.y + 35 })
@@ -1154,9 +1161,15 @@ describe('CanvasBlock usability in Chromium', () => {
       )
       surface.focus()
       await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
-      const box = surface.getBoundingClientRect()
-      await mouse('mousePressed', { x: box.left + 130, y: box.top + 150 })
-      await mouse('mouseReleased', { x: box.left + 130, y: box.top + 150 })
+      const firstEl = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${first}"]`,
+      )
+      if (!firstEl) throw new Error('missing first object')
+      const firstRect = firstEl.getBoundingClientRect()
+      const cx = firstRect.left + firstRect.width / 2
+      const cy = firstRect.top + firstRect.height / 2
+      await mouse('mousePressed', { x: cx, y: cy })
+      await mouse('mouseReleased', { x: cx, y: cy })
       surface.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }),
       )
@@ -1239,9 +1252,13 @@ describe('CanvasBlock usability in Chromium', () => {
       await new Promise((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(resolve)),
       )
-      const box = surface.getBoundingClientRect()
-      const rightX = Math.round(box.left + 130)
-      const rightY = Math.round(box.top + 270)
+      const targetEl = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${first}"]`,
+      )
+      if (!targetEl) throw new Error('missing target object')
+      const targetRect = targetEl.getBoundingClientRect()
+      const rightX = Math.round(targetRect.left + targetRect.width / 2)
+      const rightY = Math.round(targetRect.top + targetRect.height / 2)
       const session = cdp() as unknown as {
         send: (method: string, params: object) => Promise<unknown>
       }
@@ -1679,6 +1696,7 @@ describe('CanvasBlock usability in Chromium', () => {
       const { container } = render(CanvasBlock, {
         props: {
           sectionId: `canvas-virt-${block}`,
+          fitOnMount: false,
           objects: [
             shape(imgNearId, {
               shape: 'block',
@@ -1780,6 +1798,7 @@ describe('CanvasBlock usability in Chromium', () => {
         target: belowHost,
         props: {
           sectionId: `canvas-virt-${block}`,
+          fitOnMount: false,
           objects: [
             shape(imgBelowId, {
               shape: 'block',
@@ -1894,15 +1913,17 @@ describe('CanvasBlock usability in Chromium', () => {
     if (!surface || !blockEl || !shapeEl) throw new Error('missing elements')
 
     const restBlockShadow = getComputedStyle(blockEl).boxShadow
-    const rect = surface.getBoundingClientRect()
+    const blockRect = blockEl.getBoundingClientRect()
+    const startX = blockRect.left + blockRect.width / 2
+    const startY = blockRect.top + blockRect.height / 2
     surface.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
         cancelable: true,
         button: 0,
         pointerId: 1,
-        clientX: rect.left + 80,
-        clientY: rect.top + 52,
+        clientX: startX,
+        clientY: startY,
       }),
     )
     surface.dispatchEvent(
@@ -1911,8 +1932,8 @@ describe('CanvasBlock usability in Chromium', () => {
         cancelable: true,
         button: 0,
         pointerId: 1,
-        clientX: rect.left + 120,
-        clientY: rect.top + 72,
+        clientX: startX + 40,
+        clientY: startY + 20,
       }),
     )
 
@@ -1961,8 +1982,8 @@ describe('CanvasBlock usability in Chromium', () => {
         cancelable: true,
         button: 0,
         pointerId: 1,
-        clientX: rect.left + 120,
-        clientY: rect.top + 72,
+        clientX: startX + 40,
+        clientY: startY + 20,
       }),
     )
     expect(baseProps.onchange).not.toHaveBeenCalled()
@@ -1974,14 +1995,17 @@ describe('CanvasBlock usability in Chromium', () => {
     await vi.waitFor(() => {
       expect(shapeEl.getAttribute('data-canvas-dragging')).toBeNull()
     })
+    const shapeRect = shapeEl.getBoundingClientRect()
+    const shapeStartX = shapeRect.left + shapeRect.width / 2
+    const shapeStartY = shapeRect.top + shapeRect.height / 2
     surface.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
         cancelable: true,
         button: 0,
         pointerId: 2,
-        clientX: rect.left + 375,
-        clientY: rect.top + 100,
+        clientX: shapeStartX,
+        clientY: shapeStartY,
       }),
     )
     surface.dispatchEvent(
@@ -1990,8 +2014,8 @@ describe('CanvasBlock usability in Chromium', () => {
         cancelable: true,
         button: 0,
         pointerId: 2,
-        clientX: rect.left + 405,
-        clientY: rect.top + 120,
+        clientX: shapeStartX + 30,
+        clientY: shapeStartY + 20,
       }),
     )
     await vi.waitFor(() => {
@@ -2006,8 +2030,8 @@ describe('CanvasBlock usability in Chromium', () => {
         cancelable: true,
         button: 0,
         pointerId: 2,
-        clientX: rect.left + 405,
-        clientY: rect.top + 120,
+        clientX: shapeStartX + 30,
+        clientY: shapeStartY + 20,
       }),
     )
   })

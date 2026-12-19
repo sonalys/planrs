@@ -686,7 +686,6 @@ describe('SettingsPage', () => {
         isAdmin: true,
         settingsTab: 'plugins',
       })
-      await user.click(screen.getByRole('tab', { name: /Store/ }))
       await user.click(screen.getByRole('button', { name: /Install Weather/ }))
 
       expect(screen.queryByRole('dialog')).toBeNull()
