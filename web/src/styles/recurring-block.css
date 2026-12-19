@@ -129,10 +129,12 @@
   position: relative;
   padding: 0;
   border-block-end: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 70%, transparent);
-  color: var(--text);
+  background: var(--surface);
+  color: var(--muted);
   font-size: var(--text-xs);
   font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
   text-align: start;
   white-space: nowrap;
 }
@@ -156,10 +158,10 @@
 }
 
 .recurring-sort-btn {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-inline-size: 0;
   min-block-size: 32px;
-  padding: 6px 6px 6px 9px;
+  padding: 6px 4px 6px 9px;
   border-radius: 0;
   font-weight: 600;
   text-align: start;
