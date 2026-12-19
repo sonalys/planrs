@@ -79,9 +79,12 @@
     workspace,
   } from '@/lib/app/core/connection.svelte'
   import {
+    applyLiveDocumentProperties,
     directoryUser,
     documentsState,
     pageTitle,
+    removeDeletedDocumentFromState,
+    syncDocumentsIfChanged,
     userLabel,
     userUsername,
   } from '@/lib/app/core/documents.svelte'
@@ -187,7 +190,10 @@
     syncTableData,
   } from '@/lib/app/page/tableData.svelte'
   import { syncPageViews } from '@/lib/app/page/viewSource.svelte'
-  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+  import {
+    resolvePageTree,
+    workspaceIndexState,
+  } from '@/lib/app/workspace/workspaceIndex.svelte'
   import {
     retryMissingWorkspaceIndex,
     seedDemoWorkspace,
@@ -204,15 +210,20 @@
   } from '@/lib/app/workspace/favorites.svelte'
   import {
     abortFolderQuery,
+    applyFolderQueryDocumentProperties,
     clearFolderSearchAndFilters,
     consumeFolderSearchFocus,
     folderQueryState,
     loadMoreFolderQuery,
     needsIndexedQuery,
+    removeFolderQueryDocument,
     runFolderQuery,
     setFolderFilterPanelOpen,
     setFolderFilterRules,
     setFolderSearchQuery,
+    startFolderLivePolling,
+    stopFolderLiveWatch,
+    syncFolderLiveSubscriptions,
     syncFolderSearchScope,
   } from '@/lib/app/workspace/folderQuery.svelte'
   import {
@@ -454,6 +465,71 @@
         searchQuery,
         filterRules,
       )
+    })
+  })
+
+  const folderViewShown = $derived(
+    !routingState.selectedId &&
+      !routingState.profileUserId &&
+      !settingsState.settingsOpen &&
+      !trashState.trashOpen &&
+      !notificationsState.pageOpen &&
+      !authState.authMode &&
+      activeFolder !== null,
+  )
+
+  function refreshOpenFolder(): void {
+    void syncDocumentsIfChanged().then((changed) => {
+      if (changed) void resolvePageTree(false)
+    })
+  }
+
+  $effect(() => {
+    if (!folderViewShown || !connectionState.networkOnline) {
+      untrack(stopFolderLiveWatch)
+      return
+    }
+    return untrack(() =>
+      startFolderLivePolling(
+        refreshOpenFolder,
+        () => connectionState.networkOnline,
+      ),
+    )
+  })
+
+  $effect(() => {
+    if (!folderViewShown || !connectionState.networkOnline) return
+    const activeFolderKey = activeFolderIsCollection
+      ? null
+      : (activeFolder?.filter.folder ?? null)
+    const ids = folderViewDocuments.map((doc) => doc.id)
+    untrack(() => {
+      syncFolderLiveSubscriptions(ids, {
+        activeFolderKey,
+        onProperties: (id, properties, updatedAt, folderKey) => {
+          const docChanged = applyLiveDocumentProperties(
+            id,
+            properties,
+            updatedAt,
+          )
+          const queryChanged = applyFolderQueryDocumentProperties(
+            id,
+            properties,
+            updatedAt,
+            folderKey,
+          )
+          if (docChanged || queryChanged) {
+            void resolvePageTree(false)
+          }
+        },
+        onRemoved: (id) => {
+          removeDeletedDocumentFromState(id)
+          removeFolderQueryDocument(id)
+          void resolvePageTree(false)
+        },
+        onRefresh: refreshOpenFolder,
+        isOnline: () => connectionState.networkOnline,
+      })
     })
   })
 

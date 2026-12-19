@@ -315,6 +315,13 @@ th {
   --at: 100%;
 }
 
+.align-glyph[data-align="full"] {
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 4px / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 8px / 100% 2px no-repeat;
+}
+
 .image-drop-preview {
   display: flow-root;
   white-space: normal;

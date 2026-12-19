@@ -462,8 +462,8 @@ describe('TableBlock layout', () => {
       expect(handle.left).toBeGreaterThanOrEqual(column.left - 1)
     }
 
-    const addRow = host.querySelector<HTMLElement>('.table-add-row')
-    expect(addRow?.getBoundingClientRect().width).toBeCloseTo(box.width, 0)
+    const footer = host.querySelector<HTMLElement>('.table-footer-actions')
+    expect(footer?.getBoundingClientRect().width).toBeCloseTo(box.width, 0)
     const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
     expect(wrap && wrap.scrollWidth <= wrap.clientWidth).toBe(true)
     host.remove()
@@ -500,9 +500,12 @@ describe('TableBlock layout', () => {
     )
 
     const shell = host.querySelector<HTMLElement>('.data-table-shell')
+    const footer = host.querySelector<HTMLElement>('.table-footer-actions')
     const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
     const addRow = host.querySelector<HTMLElement>('.table-add-row')
-    if (!shell || !wrap || !addRow) throw new Error('table elements missing')
+    if (!shell || !wrap || !addRow || !footer) {
+      throw new Error('table elements missing')
+    }
 
     await waitFor(() => {
       expect(wrap.classList.contains('is-scrollable')).toBe(true)
@@ -512,7 +515,7 @@ describe('TableBlock layout', () => {
     expect(wrap.getAttribute('role')).toBe('region')
     expect(wrap.getAttribute('tabindex')).toBe('0')
     expect(wrap.getBoundingClientRect().right).toBeCloseTo(
-      addRow.getBoundingClientRect().right,
+      footer.getBoundingClientRect().right,
       0,
     )
     wrap.scrollLeft = 80
@@ -751,7 +754,7 @@ describe('TableBlock layout', () => {
 
     host.remove()
   })
-  it('centers the table, Add row, and block carets together on wide and full pages when narrower than the page column, and restores full-width scrolling when widened', async () => {
+  it('left-aligns the table by default on wide and full pages, supports center/right alignment, and restores full-width scrolling when widened', async () => {
     await page.viewport(1480, 900)
     localStorage.clear()
     const outer = document.createElement('div')
@@ -811,8 +814,8 @@ describe('TableBlock layout', () => {
       const frame = content.querySelector<HTMLElement>('.table-block-frame')
       const wrap = content.querySelector<HTMLElement>('.data-table-wrap')
       const table = content.querySelector<HTMLElement>('.data-table')
-      const addRow = content.querySelector<HTMLElement>('.table-add-row')
-      if (!frame || !wrap || !table || !addRow) {
+      const footer = content.querySelector<HTMLElement>('.table-footer-actions')
+      if (!frame || !wrap || !table || !footer) {
         throw new Error('table elements missing')
       }
 
@@ -828,25 +831,78 @@ describe('TableBlock layout', () => {
           const sectionRect = section.getBoundingClientRect()
           const frameRect = frame.getBoundingClientRect()
           const tableRect = table.getBoundingClientRect()
-          const addRowRect = addRow.getBoundingClientRect()
+          const footerRect = footer.getBoundingClientRect()
           const startCaretRect = startCaret.getBoundingClientRect()
           const endCaretRect = endCaret.getBoundingClientRect()
           expect(articleInnerWidth).toBeGreaterThan(expectedWidth + 300)
           expect(sectionRect.width).toBeCloseTo(expectedWidth, 0)
           expect(frameRect.width).toBeCloseTo(expectedWidth, 0)
           expect(tableRect.width).toBeCloseTo(expectedWidth, 0)
-          expect(addRowRect.width).toBeCloseTo(expectedWidth, 0)
-          expect(addRowRect.left).toBeCloseTo(tableRect.left, 0)
-          expect(addRowRect.right).toBeCloseTo(tableRect.right, 0)
+          expect(footerRect.width).toBeCloseTo(expectedWidth, 0)
+          expect(footerRect.left).toBeCloseTo(tableRect.left, 0)
+          expect(footerRect.right).toBeCloseTo(tableRect.right, 0)
           expect(startCaretRect.right).toBeCloseTo(tableRect.left - 3, 0)
           expect(endCaretRect.left).toBeCloseTo(tableRect.right + 3, 0)
-          const articleCenter = articleRect.left + articleRect.width / 2
-          const frameCenter = frameRect.left + frameRect.width / 2
-          expect(Math.abs(frameCenter - articleCenter)).toBeLessThanOrEqual(1)
+          expect(
+            Math.abs(frameRect.left - (articleRect.left + 48)),
+          ).toBeLessThanOrEqual(1)
         })
         expect(wrap.classList.contains('is-scrollable')).toBe(false)
         expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth)
       }
+
+      const gearBtn = content.querySelector<HTMLButtonElement>(
+        'button[aria-label="Layout settings"]',
+      )
+      if (!gearBtn) throw new Error('layout gear button missing')
+      gearBtn.click()
+      await waitFor(() => {
+        if (!document.querySelector('button[aria-label="Align center"]')) {
+          throw new Error('layout menu did not open')
+        }
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align center"]')
+        ?.click()
+      await waitFor(() => {
+        const articleRect = article.getBoundingClientRect()
+        const frameRect = frame.getBoundingClientRect()
+        const articleCenter = articleRect.left + articleRect.width / 2
+        const frameCenter = frameRect.left + frameRect.width / 2
+        expect(Math.abs(frameCenter - articleCenter)).toBeLessThanOrEqual(1)
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align right"]')
+        ?.click()
+      await waitFor(() => {
+        const articleRect = article.getBoundingClientRect()
+        const frameRect = frame.getBoundingClientRect()
+        expect(
+          Math.abs(frameRect.right - (articleRect.right - 48)),
+        ).toBeLessThanOrEqual(1)
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align left"]')
+        ?.click()
+      await waitFor(() => {
+        expect(frame.dataset.align).toBe('left')
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Full width"]')
+        ?.click()
+      await waitFor(() => {
+        const articleRect = article.getBoundingClientRect()
+        const frameRect = frame.getBoundingClientRect()
+        expect(frame.hasAttribute('data-full-width')).toBe(true)
+        expect(frameRect.width).toBeCloseTo(articleRect.width - 96, 0)
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align left"]')
+        ?.click()
+      await waitFor(() => {
+        expect(frame.hasAttribute('data-full-width')).toBe(false)
+      })
+      gearBtn.click()
 
       article.dataset.width = 'wide'
       dragEdge(resizer(content, 'Column 2'), 600)
@@ -860,8 +916,8 @@ describe('TableBlock layout', () => {
         wideInnerRight - wideInnerLeft,
         0,
       )
-      expect(addRow.getBoundingClientRect().left).toBeCloseTo(wideInnerLeft, 0)
-      expect(addRow.getBoundingClientRect().right).toBeCloseTo(
+      expect(footer.getBoundingClientRect().left).toBeCloseTo(wideInnerLeft, 0)
+      expect(footer.getBoundingClientRect().right).toBeCloseTo(
         wideInnerRight,
         0,
       )
@@ -870,23 +926,23 @@ describe('TableBlock layout', () => {
       await waitFor(() => {
         expect(wrap.classList.contains('is-scrollable')).toBe(false)
         const tableRect = table.getBoundingClientRect()
-        const addRowRect = addRow.getBoundingClientRect()
+        const footerRect = footer.getBoundingClientRect()
         const startCaretRect = startCaret.getBoundingClientRect()
-        expect(addRowRect.width).toBeCloseTo(tableRect.width, 0)
-        expect(addRowRect.left).toBeCloseTo(tableRect.left, 0)
-        expect(addRowRect.right).toBeCloseTo(tableRect.right, 0)
+        expect(footerRect.width).toBeCloseTo(tableRect.width, 0)
+        expect(footerRect.left).toBeCloseTo(tableRect.left, 0)
+        expect(footerRect.right).toBeCloseTo(tableRect.right, 0)
         expect(startCaretRect.right).toBeCloseTo(tableRect.left - 3, 0)
         const articleRect = article.getBoundingClientRect()
-        const articleCenter = articleRect.left + articleRect.width / 2
-        const tableCenter = tableRect.left + tableRect.width / 2
-        expect(Math.abs(tableCenter - articleCenter)).toBeLessThanOrEqual(1)
+        expect(
+          Math.abs(tableRect.left - (articleRect.left + 48)),
+        ).toBeLessThanOrEqual(1)
       })
     } finally {
       outer.remove()
       localStorage.clear()
     }
   })
-  it('centers a linked ViewTableBlock and its block carets on a wide page when its columns are narrower than the page column', async () => {
+  it('left-aligns a linked ViewTableBlock and its block carets on a wide page when its columns are narrower than the page column', async () => {
     await page.viewport(1480, 900)
     localStorage.clear()
     const config = wideConfig(2)
@@ -943,9 +999,9 @@ describe('TableBlock layout', () => {
         expect(tableRect.width).toBeCloseTo(442, 0)
         expect(tableRect.left).toBeCloseTo(frameRect.left, 0)
         expect(startCaretRect.right).toBeCloseTo(sectionRect.left - 3, 0)
-        const articleCenter = articleRect.left + articleRect.width / 2
-        const sectionCenter = sectionRect.left + sectionRect.width / 2
-        expect(Math.abs(sectionCenter - articleCenter)).toBeLessThanOrEqual(1)
+        expect(
+          Math.abs(sectionRect.left - (articleRect.left + 48)),
+        ).toBeLessThanOrEqual(1)
       })
     } finally {
       outer.remove()

@@ -297,6 +297,15 @@
     showLinkBlockAsLink?: (
       id: SectionId,
       editor: LinkBlockEditorSource,
+      override?: { href: string; label?: string },
+    ) => unknown;
+
+    setLinkBlockLink?: (
+      id: SectionId,
+      rawHref: string,
+      rawLabel: string | undefined,
+      layout: LinkCardLayout,
+      editor: LinkBlockEditorSource,
     ) => unknown;
 
     setLinkBlockLayout?: (
@@ -343,9 +352,6 @@
     tableRowHandleSnippet?: ComponentProps<
       typeof LocalTableView
     >["rowHandleSnippet"];
-    tableAddColumnSnippet?: ComponentProps<
-      typeof LocalTableView
-    >["addColumnSnippet"];
     tableSortLookups?: ComponentProps<typeof LocalTableView>["sortLookups"];
     activateTableSection: (sectionId: string) => void;
     addTableRow?: (
@@ -588,6 +594,7 @@
     onError,
     requestLinkBlockPreview,
     showLinkBlockAsLink,
+    setLinkBlockLink,
     setLinkBlockLayout,
     setLinkBlockAlign,
     linkBlockAdded,
@@ -609,7 +616,6 @@
     tableHeaderSnippet,
     tableCellSnippet,
     tableRowHandleSnippet,
-    tableAddColumnSnippet,
     tableSortLookups,
     activateTableSection,
     addTableRow,
@@ -1218,7 +1224,6 @@
     {tableHeaderSnippet}
     {tableCellSnippet}
     {tableRowHandleSnippet}
-    {tableAddColumnSnippet}
     {tableSortLookups}
     {activateTableSection}
     {addTableRow}
@@ -1254,6 +1259,7 @@
       ? (id) => void handleLoadLinkPreview(id)
       : undefined}
     {showLinkBlockAsLink}
+    {setLinkBlockLink}
     {setLinkBlockLayout}
     {setLinkBlockAlign}
     {pollOptionsFor}

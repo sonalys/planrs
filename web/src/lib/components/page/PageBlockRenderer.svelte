@@ -208,9 +208,6 @@
     tableRowHandleSnippet?: ComponentProps<
       typeof LocalTableView
     >["rowHandleSnippet"];
-    tableAddColumnSnippet?: ComponentProps<
-      typeof LocalTableView
-    >["addColumnSnippet"];
     tableSortLookups?: ComponentProps<typeof LocalTableView>["sortLookups"];
     activateTableSection: (sectionId: string) => void;
     addTableRow?: (
@@ -262,6 +259,14 @@
     onLoadLinkPreview?: (sectionId: SectionId) => void;
     showLinkBlockAsLink?: (
       id: SectionId,
+      editor: LinkBlockEditorSource,
+      override?: { href: string; label?: string },
+    ) => unknown;
+    setLinkBlockLink?: (
+      id: SectionId,
+      rawHref: string,
+      rawLabel: string | undefined,
+      layout: LinkCardLayout,
       editor: LinkBlockEditorSource,
     ) => unknown;
     setLinkBlockLayout?: (
@@ -441,7 +446,6 @@
     tableHeaderSnippet,
     tableCellSnippet,
     tableRowHandleSnippet,
-    tableAddColumnSnippet,
     tableSortLookups,
     activateTableSection,
     addTableRow,
@@ -475,6 +479,7 @@
     linkPreviewFailed,
     onLoadLinkPreview,
     showLinkBlockAsLink,
+    setLinkBlockLink,
     setLinkBlockLayout,
     setLinkBlockAlign,
     pollOptionsFor,
@@ -1038,7 +1043,18 @@
             online={networkOnline}
             {blobUrl}
             onShowAsLink={showLinkBlockAsLink
-              ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
+              ? (override) =>
+                  showLinkBlockAsLink(section.id, linkBlockEditor, override)
+              : undefined}
+            onSetLink={setLinkBlockLink
+              ? (href, label, layout) =>
+                  setLinkBlockLink(
+                    section.id,
+                    href,
+                    label,
+                    layout,
+                    linkBlockEditor,
+                  )
               : undefined}
             onLoadPreview={onLoadLinkPreview
               ? () => onLoadLinkPreview(section.id)
@@ -1126,7 +1142,6 @@
             headerSnippet={tableHeaderSnippet}
             cellSnippet={tableCellSnippet}
             rowHandleSnippet={tableRowHandleSnippet}
-            addColumnSnippet={tableAddColumnSnippet}
             sortLookups={tableSortLookups}
           />
         {:else}
@@ -1514,6 +1529,7 @@
       >
         {#if RecurringTasksBlockComp}
           <RecurringTasksBlockComp
+            blockId={section.id}
             tasks={recurringTasksFor?.(section.id) ?? []}
             canWrite={pageCanWrite && !pageReorderMode}
             currentUserId={currentUserSummary?.id ?? null}

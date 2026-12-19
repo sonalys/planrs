@@ -9,8 +9,22 @@
   import type { TableRowConfig } from "@/lib/models/types";
   import { isNoopReorder } from "@/lib/drag/reorder";
   import { flushSync, untrack, type Snippet } from "svelte";
+  import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
+  import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import ColumnSortButton from "./ColumnSortButton.svelte";
+  import {
+    BLOCK_WIDTH_STEP,
+    type BlockAlign,
+    blockContainerMaxWidth,
+    clampBlockWidth,
+    onActiveResizeBlockChange,
+    readBlockAlign,
+    readBlockWidth,
+    saveBlockAlign,
+    saveBlockWidth,
+    setActiveResizeBlock,
+  } from "@/lib/table/blockLayout";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
   import type { TableSortState } from "@/lib/table/tableSort";
@@ -98,6 +112,58 @@
   const tableElementId = `table-${tableUid}`;
   const isSorted = $derived(sort !== null);
   const rowDragEnabled = $derived(dragEnabled && !isSorted);
+  let frameEl = $state<HTMLElement | null>(null);
+  let align = $state<BlockAlign>(readBlockAlign(untrack(() => tableId)));
+  let blockWidth = $state<number | "full" | null>(
+    readBlockWidth(untrack(() => tableId)),
+  );
+  let resizeMode = $state(false);
+  let lastLayoutTableId = untrack(() => tableId);
+
+  $effect(() => {
+    const unsubscribe = onActiveResizeBlockChange((active) => {
+      resizeMode = active === tableUid;
+    });
+    return () => {
+      unsubscribe();
+      if (resizeMode) setActiveResizeBlock(null);
+    };
+  });
+
+  $effect(() => {
+    if (tableId === lastLayoutTableId) return;
+    lastLayoutTableId = tableId;
+    align = readBlockAlign(tableId);
+    blockWidth = readBlockWidth(tableId);
+    if (resizeMode) setActiveResizeBlock(null);
+  });
+
+  function setBlockAlign(next: BlockAlign): void {
+    align = next;
+    saveBlockAlign(tableId, next);
+    if (blockWidth === "full") {
+      blockWidth = null;
+      saveBlockWidth(tableId, null);
+    }
+  }
+
+  function commitBlockWidth(width: number | "full"): void {
+    blockWidth = width;
+    saveBlockWidth(tableId, width);
+  }
+
+  function resetBlockWidth(): void {
+    blockWidth = null;
+    saveBlockWidth(tableId, null);
+  }
+
+  function stepBlockWidth(direction: -1 | 1): void {
+    if (!frameEl) return;
+    const max = blockContainerMaxWidth(frameEl);
+    const current = frameEl.getBoundingClientRect().width;
+    const sign = align === "right" ? -direction : direction;
+    commitBlockWidth(clampBlockWidth(current + sign * BLOCK_WIDTH_STEP, max));
+  }
   const rowDropEnabled = $derived(pageCanWrite && !isSorted);
   const bodyHandlers = getTableBodyEventHandlers();
   const resize = new ColumnResize(untrack(() => tableId));
@@ -559,12 +625,31 @@
 </script>
 
 <div
+  bind:this={frameEl}
   class="table-block-frame"
+  data-align={align}
   data-fixed-width={layout.width === null ? undefined : ""}
-  style:--table-frame-width={layout.width === null
-    ? undefined
-    : `${layout.width + 2}px`}
+  data-full-width={blockWidth === "full" ? "" : undefined}
+  data-custom-width={typeof blockWidth === "number" ? "" : undefined}
+  style:--table-frame-width={blockWidth === "full"
+    ? "100%"
+    : blockWidth !== null
+      ? `${blockWidth}px`
+      : layout.width === null
+        ? undefined
+        : `${layout.width + 2}px`}
 >
+  {#if pageCanWrite && resizeMode}
+    <BlockResizeHandle
+      {align}
+      getHost={() => frameEl}
+      onResize={(width) => {
+        blockWidth = width;
+      }}
+      onCommit={commitBlockWidth}
+      onReset={resetBlockWidth}
+    />
+  {/if}
   <div
     class="data-table-shell"
     class:is-scrollable={scrollable}
@@ -650,9 +735,6 @@
                     : undefined}
                 >
                   <div class="table-column-cell">
-                    <div class="table-column-content" id={headerLabelId}>
-                      <FlexRender {header} />
-                    </div>
                     {#if onToggleSort}
                       <ColumnSortButton
                         columnId={header.column.id}
@@ -661,6 +743,9 @@
                         onToggle={onToggleSort}
                       />
                     {/if}
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
                   </div>
                   <ColumnResizer
                     {resize}
@@ -732,7 +817,7 @@
     </table>
     </div>
   </div>
-  {#if pageCanWrite && (onAddRow || addColumnSnippet)}
+  {#if pageCanWrite}
     <div class="table-footer-actions">
       {#if onAddRow}
         <button
@@ -750,6 +835,25 @@
       {#if addColumnSnippet}
         {@render addColumnSnippet()}
       {/if}
+      <BlockLayoutFooter
+        {align}
+        fullWidth={blockWidth === "full"}
+        resizing={resizeMode}
+        hasCustomWidth={blockWidth !== null}
+        onAlignChange={setBlockAlign}
+        onFullWidth={() => {
+          commitBlockWidth("full");
+          if (resizeMode) setActiveResizeBlock(null);
+        }}
+        onToggleResize={() => {
+          setActiveResizeBlock(resizeMode ? null : tableUid);
+        }}
+        onExitResize={() => {
+          if (resizeMode) setActiveResizeBlock(null);
+        }}
+        onStepWidth={stepBlockWidth}
+        onResetWidth={resetBlockWidth}
+      />
     </div>
   {/if}
 </div>

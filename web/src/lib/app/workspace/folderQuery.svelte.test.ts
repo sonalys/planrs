@@ -19,16 +19,52 @@ vi.mock('@/lib/app/core/connection.svelte', () => ({
   },
 }))
 
+vi.mock('@/lib/api/socket', () => {
+  class FakeDocumentSocket {
+    static instances: FakeDocumentSocket[] = []
+    id: string
+    mode: unknown
+    handlers: {
+      onSectionEvent?: (event: { section: string; value?: unknown }) => void
+      onError?: (message: string) => void
+    }
+    closed = false
+    constructor(
+      id: string,
+      mode: unknown,
+      handlers: {
+        onSectionEvent?: (event: { section: string; value?: unknown }) => void
+        onError?: (message: string) => void
+      },
+    ) {
+      this.id = id
+      this.mode = mode
+      this.handlers = handlers
+      FakeDocumentSocket.instances.push(this)
+    }
+    connect() {}
+    close() {
+      this.closed = true
+    }
+  }
+  return { DocumentSocket: FakeDocumentSocket }
+})
+
+import { DocumentSocket } from '@/lib/api/socket'
 import {
   abortFolderQuery,
+  applyFolderQueryDocumentProperties,
   buildEffectiveQueryFilter,
   consumeFolderSearchFocus,
   folderQueryState,
   loadMoreFolderQuery,
   needsIndexedQuery,
+  removeFolderQueryDocument,
   requestFolderSearchFocus,
   resetFolderQuery,
   runFolderQuery,
+  stopFolderLiveWatch,
+  syncFolderLiveSubscriptions,
   syncFolderSearchScope,
 } from './folderQuery.svelte'
 
@@ -243,5 +279,82 @@ describe('folderQuery state', () => {
     await pending
     expect(folderQueryState.loading).toBe(false)
     expect(folderQueryState.items).toEqual([d2])
+  })
+
+  it('updates and removes folder query items live from section events and fatal errors', () => {
+    const fakeCtor = DocumentSocket as unknown as {
+      instances: Array<{
+        id: string
+        closed: boolean
+        handlers: {
+          onSectionEvent?: (event: { section: string; value?: unknown }) => void
+          onError?: (message: string) => void
+        }
+      }>
+    }
+    fakeCtor.instances.length = 0
+    const d1 = doc('0190a000-0000-7000-8000-000000000001', 'Alpha')
+    const d2 = doc('0190a000-0000-7000-8000-000000000002', 'Beta')
+    folderQueryState.items = [d1, d2]
+
+    const onProperties = vi.fn(
+      (
+        id: typeof d1.id,
+        properties: Record<string, unknown>,
+        updatedAt?: string,
+        activeFolderKey?: string | null,
+      ) => {
+        applyFolderQueryDocumentProperties(
+          id,
+          properties,
+          updatedAt,
+          activeFolderKey,
+        )
+      },
+    )
+    const onRemoved = vi.fn((id: typeof d1.id) => {
+      removeFolderQueryDocument(id)
+    })
+
+    syncFolderLiveSubscriptions([d1.id, d2.id], {
+      activeFolderKey: 'folder-a',
+      onProperties,
+      onRemoved,
+      onRefresh: vi.fn(),
+      isOnline: () => true,
+    })
+    expect(fakeCtor.instances).toHaveLength(2)
+
+    const sock1 = fakeCtor.instances[0]!
+    sock1.handlers.onSectionEvent?.({
+      section: 'properties',
+      value: { content_type: 'page', title: 'Alpha', folder: 'folder-a' },
+    })
+    expect(onProperties).not.toHaveBeenCalled()
+
+    sock1.handlers.onSectionEvent?.({
+      section: 'properties',
+      value: { title: 'Alpha v2' },
+    })
+    expect(onProperties).toHaveBeenCalledTimes(1)
+    expect(onProperties.mock.calls[0]?.[2]).toBeDefined()
+    expect(folderQueryState.items[0]?.properties.title).toBe('Alpha v2')
+    expect(folderQueryState.items[0]?.properties.content_type).toBe('page')
+    expect(folderQueryState.items[0]?.properties.folder).toBe('folder-a')
+
+    sock1.handlers.onSectionEvent?.({
+      section: 'properties',
+      value: { content_type: 'page', title: 'Alpha v2', folder: 'folder-b' },
+    })
+    expect(folderQueryState.items.map((d) => d.id)).toEqual([d2.id])
+
+    const sock2 = fakeCtor.instances[1]!
+    sock2.handlers.onError?.('Document not found')
+    expect(onRemoved).toHaveBeenCalledWith(d2.id)
+    expect(folderQueryState.items).toEqual([])
+    expect(sock2.closed).toBe(true)
+
+    stopFolderLiveWatch()
+    expect(sock1.closed).toBe(true)
   })
 })

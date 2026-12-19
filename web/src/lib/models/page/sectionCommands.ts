@@ -81,6 +81,14 @@ export const SECTION_COMMANDS = [
     aliases: 'math latex equation formula katex tex',
   },
   {
+    command: 'link',
+    type: 'link',
+    label: 'Link',
+    icon: '↗',
+    description: 'Link or bookmark card with display options',
+    aliases: 'link bookmark url card preview',
+  },
+  {
     command: 'embed',
     type: 'embed',
     label: 'Embed',

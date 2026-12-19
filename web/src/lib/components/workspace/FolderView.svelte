@@ -23,9 +23,12 @@
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
   import {
     BUILTIN_COLLECTION_PROPERTIES,
+    compareDocumentsByProperty,
     defaultCollectionFilter,
     folderFilterProperties,
+    formatPropertyDisplayValue,
     groupDocuments,
+    groupDocumentsByProperty,
     isCompleteFilterRule,
     MAX_COLLECTION_RULES,
     matchesFilterRules,
@@ -34,8 +37,10 @@
     operatorLabel,
     operatorNeedsValue,
     operatorsForPropertyKind,
+    rawDocumentProperty,
     type DiscoveredProperty,
   } from '@/lib/models/workspace/collectionRules'
+  import { customEffectiveEntries } from '@/lib/models/workspace/propertySchemas'
   import {
     collectionScopeKey,
     defaultViewPreference,
@@ -48,6 +53,7 @@
     DocumentGroupBy,
     DocumentSortBy,
     DocumentSummary,
+    EffectivePropertySchemaEntry,
     PropertySchemaEntry,
     ResolvedFolderPropertySchema,
     SortDirection,
@@ -67,6 +73,8 @@
     'source',
     'path',
     'width',
+    'created_at',
+    'updated_at',
   ])
 
   interface Props {
@@ -223,6 +231,8 @@
   let localPref = $state<UserViewPreference>(
     defaultViewPreference('folder:none', false),
   )
+  let propertySort = $state<{ name: string; dir: SortDirection } | null>(null)
+  let propertyGroup = $state<string | null>(null)
   let lastLocalScope = ''
   let localSearchQuery = $state('')
   let localFilterRules = $state<CollectionFilterRule[]>([])
@@ -245,6 +255,54 @@
   const activeFilterPanelOpen = $derived(
     filterPanelOpen !== undefined ? filterPanelOpen : localFilterPanelOpen,
   )
+
+  const schemaColumns = $derived<EffectivePropertySchemaEntry[]>(
+    !isCollection && folderPropertySchema
+      ? customEffectiveEntries(folderPropertySchema)
+      : [],
+  )
+
+  const structuralTimestampKeys = $derived.by(() => {
+    if (!folderPropertySchema || isCollection) {
+      return { created: true, updated: true }
+    }
+    const structural = folderPropertySchema.inherited.filter(
+      (entry) => entry.structural,
+    )
+    return {
+      created: structural.some((entry) => entry.name === 'created_at'),
+      updated: structural.some((entry) => entry.name === 'updated_at'),
+    }
+  })
+
+  const propertyResolvers = $derived({
+    userLabel: (id: string) => {
+      const user = userOptions.find((entry) => entry.id === id)
+      return user ? `@${user.username}` : id
+    },
+    documentTitle: (id: string) => {
+      const target = resolvedDocumentOptions.find((doc) => doc.id === id)
+      return target ? target.title : id
+    },
+  })
+
+  const activePropertySortEntry = $derived.by(() => {
+    const current = propertySort
+    if (!current) return null
+    const lower = current.name.toLowerCase()
+    return (
+      schemaColumns.find((entry) => entry.name.toLowerCase() === lower) ?? null
+    )
+  })
+
+  const activePropertyGroupEntry = $derived.by(() => {
+    const current = propertyGroup
+    if (!current) return null
+    const lower = current.toLowerCase()
+    return (
+      schemaColumns.find((entry) => entry.name.toLowerCase() === lower) ?? null
+    )
+  })
 
   const folderFilterTarget = $derived.by(() => {
     if (!folder || isCollection) {
@@ -297,6 +355,8 @@
     if (scopeKey !== lastLocalScope) {
       lastLocalScope = scopeKey
       localPref = defaultViewPreference(scopeKey, isCollection)
+      propertySort = null
+      propertyGroup = null
       localSearchQuery = ''
       localFilterRules = []
       localFilterPanelOpen = false
@@ -612,7 +672,37 @@
     )
   }
 
+  function defaultPropertySortDir(
+    entry: EffectivePropertySchemaEntry,
+  ): SortDirection {
+    return entry.type === 'date' ||
+      entry.type === 'integer' ||
+      entry.type === 'float'
+      ? 'desc'
+      : 'asc'
+  }
+
+  function setSortSelection(nextSort: string): void {
+    if (nextSort.startsWith('prop:')) {
+      const name = nextSort.slice(5)
+      const entry = schemaColumns.find((item) => item.name === name)
+      if (!entry) return
+      const dir = defaultPropertySortDir(entry)
+      propertySort = { name: entry.name, dir }
+      statusAnnouncement = `Sorted by ${entry.name}, ${dir === 'asc' ? 'ascending' : 'descending'}.`
+      return
+    }
+    propertySort = null
+    setSortBy(nextSort as DocumentSortBy)
+  }
+
   function toggleSortDirection(): void {
+    if (propertySort && activePropertySortEntry) {
+      const nextDir: SortDirection = propertySort.dir === 'asc' ? 'desc' : 'asc'
+      propertySort = { name: activePropertySortEntry.name, dir: nextDir }
+      statusAnnouncement = `Sorted by ${activePropertySortEntry.name}, ${nextDir === 'asc' ? 'ascending' : 'descending'}.`
+      return
+    }
     if (activePref.sort_by === 'manual') return
     const nextDir: SortDirection = activePref.sort_dir === 'asc' ? 'desc' : 'asc'
     applyPreferencePatch(
@@ -622,8 +712,10 @@
   }
 
   function toggleColumnSort(column: 'name' | 'updated_at' | 'created_at'): void {
+    const hadPropertySort = propertySort !== null
+    propertySort = null
     const nextDir: SortDirection =
-      activePref.sort_by === column
+      !hadPropertySort && activePref.sort_by === column
         ? activePref.sort_dir === 'asc'
           ? 'desc'
           : 'asc'
@@ -634,6 +726,20 @@
       { sort_by: column, sort_dir: nextDir },
       `Sorted by ${sortLabel(column)}, ${nextDir === 'asc' ? 'ascending' : 'descending'}.`,
     )
+  }
+
+  function togglePropertyColumnSort(entry: EffectivePropertySchemaEntry): void {
+    const current = propertySort
+    const isSame =
+      current !== null &&
+      current.name.toLowerCase() === entry.name.toLowerCase()
+    const nextDir: SortDirection = isSame
+      ? current.dir === 'asc'
+        ? 'desc'
+        : 'asc'
+      : defaultPropertySortDir(entry)
+    propertySort = { name: entry.name, dir: nextDir }
+    statusAnnouncement = `Sorted by ${entry.name}, ${nextDir === 'asc' ? 'ascending' : 'descending'}.`
   }
 
   function setGroupBy(nextGroup: DocumentGroupBy): void {
@@ -658,14 +764,76 @@
     )
   }
 
+  function setGroupSelection(nextGroup: string): void {
+    if (nextGroup.startsWith('prop:')) {
+      const name = nextGroup.slice(5)
+      const entry = schemaColumns.find((item) => item.name === name)
+      if (!entry) return
+      propertyGroup = entry.name
+      statusAnnouncement = `Grouped by ${entry.name}.`
+      return
+    }
+    propertyGroup = null
+    setGroupBy(nextGroup as DocumentGroupBy)
+  }
+
   function ariaSortFor(
     column: 'name' | 'updated_at' | 'created_at',
   ): 'ascending' | 'descending' | undefined {
+    if (activePropertySortEntry) return undefined
     if (activePref.sort_by !== column) return undefined
     return activePref.sort_dir === 'asc' ? 'ascending' : 'descending'
   }
 
+  function ariaSortForProperty(
+    entry: EffectivePropertySchemaEntry,
+  ): 'ascending' | 'descending' | undefined {
+    const current = propertySort
+    if (
+      !current ||
+      !activePropertySortEntry ||
+      activePropertySortEntry.name.toLowerCase() !== entry.name.toLowerCase()
+    ) {
+      return undefined
+    }
+    return current.dir === 'asc' ? 'ascending' : 'descending'
+  }
+
+  const activeSortValue = $derived(
+    activePropertySortEntry
+      ? `prop:${activePropertySortEntry.name}`
+      : activePref.sort_by,
+  )
+  const activeSortDir = $derived(
+    activePropertySortEntry && propertySort
+      ? propertySort.dir
+      : activePref.sort_dir,
+  )
+  const activeGroupValue = $derived(
+    activePropertyGroupEntry
+      ? `prop:${activePropertyGroupEntry.name}`
+      : activePref.group_by,
+  )
+
   const displayDocuments = $derived.by((): readonly DocumentSummary[] => {
+    const currentSort = propertySort
+    if (activePropertySortEntry && currentSort) {
+      const source =
+        !hasActiveSearchOrFilter &&
+        folder &&
+        folder.pages.length > (documents?.length ?? 0)
+          ? folder.pages
+          : (documents ?? folder?.pages ?? [])
+      return [...source].sort((left, right) =>
+        compareDocumentsByProperty(
+          left,
+          right,
+          activePropertySortEntry,
+          currentSort.dir,
+          propertyResolvers,
+        ),
+      )
+    }
     if (documents !== undefined) return documents
     const base = folder?.pages ?? []
     if (activePref.sort_by === 'manual') return base
@@ -832,29 +1000,45 @@
     { value: 'card', label: 'Card', icon: 'view-card' },
   ]
 
-  const GROUP_OPTIONS: SelectOption[] = [
+  const groupOptions = $derived<SelectOption[]>([
     { value: 'none', label: 'None' },
     { value: 'updated_at', label: 'Updated' },
     { value: 'created_at', label: 'Created' },
     { value: 'name', label: 'Name' },
-  ]
+    ...schemaColumns.map((entry) => ({
+      value: `prop:${entry.name}`,
+      label: entry.name,
+      group: 'Properties',
+    })),
+  ])
 
   const sortOptions = $derived<SelectOption[]>([
     ...(!isCollection ? [{ value: 'manual', label: 'Custom order' }] : []),
     { value: 'updated_at', label: 'Updated' },
     { value: 'created_at', label: 'Created' },
     { value: 'name', label: 'Name' },
+    ...schemaColumns.map((entry) => ({
+      value: `prop:${entry.name}`,
+      label: entry.name,
+      group: 'Properties',
+    })),
   ])
 
   const documentGroups = $derived(
-    groupDocuments(
-      pagedDocuments,
-      activePref.group_by,
-      new Date(),
-      activePref.sort_by,
-      activePref.sort_dir,
-      (doc) => pageTitle(doc.id),
-    ),
+    activePropertyGroupEntry
+      ? groupDocumentsByProperty(
+          pagedDocuments,
+          activePropertyGroupEntry,
+          propertyResolvers,
+        )
+      : groupDocuments(
+          pagedDocuments,
+          activePref.group_by,
+          new Date(),
+          activePref.sort_by,
+          activePref.sort_dir,
+          (doc) => pageTitle(doc.id),
+        ),
   )
 
   const documentIndexById = $derived.by(() => {
@@ -879,49 +1063,53 @@
     return isCollection ? `Dynamic collection · ${countLabel}` : countLabel
   })
 
+  function propertyCellDisplay(
+    doc: DocumentSummary,
+    entry: EffectivePropertySchemaEntry,
+  ): { text: string; colorSwatch: string | null } | null {
+    const raw = rawDocumentProperty(doc, entry.name)
+    const text = formatPropertyDisplayValue(raw, entry, propertyResolvers)
+    if (text === null) return null
+    let colorSwatch: string | null = null
+    if (entry.type === 'color') {
+      const normalized = normalizeColor(text)
+      if (isColorValue(normalized)) colorSwatch = normalized
+    }
+    return { text, colorSwatch }
+  }
+
   function cardPropertyBadges(
     doc: DocumentSummary,
-  ): Array<{ name: string; display: string }> {
-    const badges: Array<{ name: string; display: string }> = []
+  ): Array<{ name: string; display: string; colorSwatch?: string | null }> {
+    const badges: Array<{
+      name: string
+      display: string
+      colorSwatch?: string | null
+    }> = []
+    const seen = new Set<string>()
+    for (const entry of schemaColumns) {
+      const lower = entry.name.toLowerCase()
+      seen.add(lower)
+      const cell = propertyCellDisplay(doc, entry)
+      if (!cell) continue
+      badges.push({
+        name: entry.name,
+        display: cell.text,
+        colorSwatch: cell.colorSwatch,
+      })
+      if (badges.length >= 6) return badges
+    }
+    const maxTotal = schemaColumns.length > 0 ? 6 : 4
     for (const [key, raw] of Object.entries(doc.properties ?? {})) {
-      if (SYSTEM_PROPERTY_KEYS.has(key)) continue
-      let inner: unknown = raw
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-        const obj = raw as Record<string, unknown>
-        if ('type' in obj && 'value' in obj) inner = obj.value
-      }
-      if (inner === null || inner === undefined) continue
-      let display = ''
-      if (typeof inner === 'string') {
-        display = inner.trim()
-      } else if (typeof inner === 'number') {
-        display = String(inner)
-      } else if (typeof inner === 'boolean') {
-        display = inner ? 'Yes' : 'No'
-      } else if (Array.isArray(inner)) {
-        const items = inner
-          .map((item) =>
-            typeof item === 'string'
-              ? item.trim()
-              : typeof item === 'number' || typeof item === 'boolean'
-                ? String(item)
-                : '',
-          )
-          .filter(Boolean)
-        display = items.slice(0, 3).join(', ')
-      } else if (typeof inner === 'object') {
-        const obj = inner as Record<string, unknown>
-        if (typeof obj.href === 'string') display = obj.href
-        else if (typeof obj.lat === 'number' && typeof obj.lng === 'number') {
-          display = `${obj.lat}, ${obj.lng}`
-        } else if (typeof obj.$user === 'string') {
-          const user = userOptions.find((u) => u.id === obj.$user)
-          display = user ? `@${user.username}` : ''
-        }
-      }
-      if (display === '') continue
+      if (SYSTEM_PROPERTY_KEYS.has(key) || seen.has(key.toLowerCase())) continue
+      const display = formatPropertyDisplayValue(
+        raw,
+        undefined,
+        propertyResolvers,
+      )
+      if (!display) continue
       badges.push({ name: key, display })
-      if (badges.length >= 4) break
+      if (badges.length >= maxTotal) break
     }
     return badges
   }
@@ -1084,6 +1272,20 @@
   {/if}
 {/snippet}
 
+{#snippet sortIndicator()}
+  <span class="folder-sort-indicator" aria-hidden="true">
+    <span class="folder-sort-icon folder-sort-icon-idle">
+      <Icon name="arrow-up-down" size={13} />
+    </span>
+    <span class="folder-sort-icon folder-sort-icon-asc">
+      <Icon name="arrow-up" size={13} />
+    </span>
+    <span class="folder-sort-icon folder-sort-icon-desc">
+      <Icon name="arrow-down" size={13} />
+    </span>
+  </span>
+{/snippet}
+
 {#snippet renderDocumentsCollection(
   items: readonly DocumentSummary[],
   regionLabelledBy: string,
@@ -1106,35 +1308,52 @@
                 use:sortableHeaderAction
                 onclick={() => toggleColumnSort('name')}
               >
+                {@render sortIndicator()}
                 <span>Name</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
               </button>
             </th>
             {#if isCollection}
               <th scope="col">Folder</th>
             {/if}
-            <th scope="col" aria-sort={ariaSortFor('updated_at')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('updated_at')}
-              >
-                <span>Updated</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
-              </button>
-            </th>
-            <th scope="col" aria-sort={ariaSortFor('created_at')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('created_at')}
-              >
-                <span>Created</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
-              </button>
-            </th>
+            {#each schemaColumns as entry (entry.name)}
+              <th scope="col" aria-sort={ariaSortForProperty(entry)}>
+                <button
+                  type="button"
+                  class="folder-sort-header"
+                  use:sortableHeaderAction
+                  onclick={() => togglePropertyColumnSort(entry)}
+                >
+                  {@render sortIndicator()}
+                  <span>{entry.name}</span>
+                </button>
+              </th>
+            {/each}
+            {#if structuralTimestampKeys.updated}
+              <th scope="col" aria-sort={ariaSortFor('updated_at')}>
+                <button
+                  type="button"
+                  class="folder-sort-header"
+                  use:sortableHeaderAction
+                  onclick={() => toggleColumnSort('updated_at')}
+                >
+                  {@render sortIndicator()}
+                  <span>Updated</span>
+                </button>
+              </th>
+            {/if}
+            {#if structuralTimestampKeys.created}
+              <th scope="col" aria-sort={ariaSortFor('created_at')}>
+                <button
+                  type="button"
+                  class="folder-sort-header"
+                  use:sortableHeaderAction
+                  onclick={() => toggleColumnSort('created_at')}
+                >
+                  {@render sortIndicator()}
+                  <span>Created</span>
+                </button>
+              </th>
+            {/if}
             {#if canFavorite && onTogglePageFavorite}
               <th scope="col" class="folder-col-action">
                 <span class="visually-hidden">Favorite</span>
@@ -1169,16 +1388,42 @@
                   {folderLabel ?? '—'}
                 </td>
               {/if}
-              <td data-label="Updated" class="folder-table-meta folder-table-date">
-                <time datetime={page.updated_at}
-                  >{formatTime(page.updated_at)}</time
+              {#each schemaColumns as entry (entry.name)}
+                {@const cell = propertyCellDisplay(page, entry)}
+                <td
+                  data-label={entry.name}
+                  class="folder-table-meta folder-table-prop"
+                  class:folder-table-num={entry.type === 'integer' ||
+                    entry.type === 'float'}
                 >
-              </td>
-              <td data-label="Created" class="folder-table-meta folder-table-date">
-                <time datetime={page.created_at}
-                  >{formatTime(page.created_at)}</time
-                >
-              </td>
+                  {#if cell}
+                    {#if cell.colorSwatch}
+                      <span
+                        class="folder-active-chip-swatch"
+                        style={`--chip-swatch: ${cell.colorSwatch}`}
+                        aria-hidden="true"
+                      ></span>
+                    {/if}
+                    <span>{cell.text}</span>
+                  {:else}
+                    —
+                  {/if}
+                </td>
+              {/each}
+              {#if structuralTimestampKeys.updated}
+                <td data-label="Updated" class="folder-table-meta folder-table-date">
+                  <time datetime={page.updated_at}
+                    >{formatTime(page.updated_at)}</time
+                  >
+                </td>
+              {/if}
+              {#if structuralTimestampKeys.created}
+                <td data-label="Created" class="folder-table-meta folder-table-date">
+                  <time datetime={page.created_at}
+                    >{formatTime(page.created_at)}</time
+                  >
+                </td>
+              {/if}
               {#if canFavorite && onTogglePageFavorite}
                 <td data-label="Favorite" class="folder-col-action">
                   <button
@@ -1302,7 +1547,16 @@
             {#each badges as badge (badge.name)}
               <span class="folder-doc-prop-item">
                 <span class="folder-doc-prop-key">{badge.name}</span>
-                <span class="folder-doc-prop-val">{badge.display}</span>
+                <span class="folder-doc-prop-val">
+                  {#if badge.colorSwatch}
+                    <span
+                      class="folder-active-chip-swatch"
+                      style={`--chip-swatch: ${badge.colorSwatch}`}
+                      aria-hidden="true"
+                    ></span>
+                  {/if}
+                  {badge.display}
+                </span>
               </span>
             {/each}
           </div>
@@ -1681,36 +1935,42 @@
 
           <span
             class="folder-toolbar-sep"
+            class:folder-toolbar-sort-redundant={activePref.view_mode === 'table'}
             role="separator"
             aria-orientation="vertical"
           ></span>
 
-          <div class="folder-toolbar-group" role="group" aria-label="Sort">
+          <div
+            class="folder-toolbar-group"
+            class:folder-toolbar-sort-redundant={activePref.view_mode === 'table'}
+            role="group"
+            aria-label="Sort"
+          >
             <div class="folder-toolbar-field">
               <span class="folder-toolbar-label" aria-hidden="true">Sort</span>
               <div class="folder-toolbar-select-wrap">
                 <Select
                   ariaLabel="Sort documents by"
-                  value={activePref.sort_by}
+                  value={activeSortValue}
                   options={sortOptions}
-                  onchange={(next) => setSortBy(next as DocumentSortBy)}
+                  onchange={setSortSelection}
                 />
               </div>
             </div>
-            {#if activePref.sort_by !== 'manual'}
+            {#if activeSortValue !== 'manual'}
               <button
                 type="button"
                 class="folder-toolbar-icon-btn"
-                title={activePref.sort_dir === 'asc'
+                title={activeSortDir === 'asc'
                   ? 'Sort descending'
                   : 'Sort ascending'}
-                aria-label={activePref.sort_dir === 'asc'
+                aria-label={activeSortDir === 'asc'
                   ? 'Sort descending'
                   : 'Sort ascending'}
                 onclick={toggleSortDirection}
               >
                 <Icon
-                  name={activePref.sort_dir === 'asc'
+                  name={activeSortDir === 'asc'
                     ? 'arrow-up'
                     : 'arrow-down'}
                   size={14}
@@ -1731,9 +1991,9 @@
               <div class="folder-toolbar-select-wrap">
                 <Select
                   ariaLabel="Group documents by"
-                  value={activePref.group_by}
-                  options={GROUP_OPTIONS}
-                  onchange={(next) => setGroupBy(next as DocumentGroupBy)}
+                  value={activeGroupValue}
+                  options={groupOptions}
+                  onchange={setGroupSelection}
                 />
               </div>
             </div>
@@ -1774,7 +2034,7 @@
             </button>
           {/if}
         </div>
-      {:else if activePref.group_by === 'none'}
+      {:else if activeGroupValue === 'none'}
         {@render renderDocumentsCollection(pagedDocuments, docsHeadingId)}
       {:else}
         <div class="folder-groups">

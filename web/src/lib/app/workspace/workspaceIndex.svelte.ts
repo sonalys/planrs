@@ -321,7 +321,7 @@ export async function connectIndex(id: DocumentId): Promise<void> {
           return
         try {
           indexDocument.applyUpdate(update)
-          if (refreshIndexSnapshot()) scheduleResolveTree()
+          if (refreshIndexSnapshot()) scheduleResolveTree(true)
         } catch (error) {
           workspaceIndexState.indexError = errorText(error)
         }
@@ -342,7 +342,7 @@ export async function connectIndex(id: DocumentId): Promise<void> {
         }
         disposeIndexDocument()
         indexDocument = document
-        if (refreshIndexSnapshot()) scheduleResolveTree()
+        if (refreshIndexSnapshot()) scheduleResolveTree(true)
       },
     },
   )
@@ -414,12 +414,12 @@ function refreshIndexSnapshot(): boolean {
   return changed
 }
 
-function scheduleResolveTree(): void {
+function scheduleResolveTree(refetch = false): void {
   if (workspaceIndexState.indexResolveTimer)
     clearTimeout(workspaceIndexState.indexResolveTimer)
   workspaceIndexState.indexResolveTimer = setTimeout(() => {
     workspaceIndexState.indexResolveTimer = null
-    void resolvePageTree()
+    void resolvePageTree(refetch)
   }, 120)
 }
 

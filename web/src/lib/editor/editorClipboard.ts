@@ -331,6 +331,7 @@ export interface EditorClipboardController {
     to: number,
     href: string,
     layout?: LinkCardLayout,
+    label?: string,
   ) => { id: string; replaced: string | null } | null
   canPlaceViewBlock: () => boolean
   placeViewBlock: (
@@ -339,7 +340,7 @@ export interface EditorClipboardController {
     docId: string,
     targetBlockId: string,
   ) => { id: string; replaced: string | null } | null
-  replaceBlockWithLink: (id: string, href: string) => boolean
+  replaceBlockWithLink: (id: string, href: string, label?: string) => boolean
   handleDrop: (view: EditorView, event: DragEvent, moved: boolean) => boolean
   handlePaste: (
     view: EditorView,
@@ -434,6 +435,7 @@ export function createEditorClipboardController(
     to: number,
     href: string,
     layout: LinkCardLayout = 'side',
+    label?: string,
   ): { id: string; replaced: string | null } | null {
     const place = linkBlockPlace(from, to)
     const page = host.flowSync.pageStructureHistory()
@@ -498,11 +500,18 @@ export function createEditorClipboardController(
           (entry) => entry.id === tailId,
         )
       : undefined
+    const trimmedLabel = label?.trim()
     const added: object[] = [
       {
         id: blockId,
         type: 'link',
-        link: layout === 'stacked' ? { href, layout } : { href },
+        link: {
+          href,
+          ...(trimmedLabel && trimmedLabel !== href
+            ? { label: trimmedLabel }
+            : {}),
+          ...(layout === 'stacked' ? { layout } : {}),
+        },
       },
     ]
     if (tailSection) {
@@ -695,7 +704,11 @@ export function createEditorClipboardController(
     return { id: blockId, replaced: null }
   }
 
-  function replaceBlockWithLink(id: string, href: string): boolean {
+  function replaceBlockWithLink(
+    id: string,
+    href: string,
+    label?: string,
+  ): boolean {
     const page = host.flowSync.pageStructureHistory()
     const editor = host.getEditor()
     if (!page || !editor || host.isReadOnly() || !editor.view.editable) {
@@ -710,9 +723,10 @@ export function createEditorClipboardController(
     if (!range?.atom || !flowSection || !paragraph || !linkType) return false
     if (page.doc.block(id) === 'null') return false
     const sectionId = newSectionId()
+    const text = label?.trim() || href
     const section = flowSection.create(
       { id: sectionId, kind: 'text' },
-      paragraph.create(null, schema.text(href, [linkType.create({ href })])),
+      paragraph.create(null, schema.text(text, [linkType.create({ href })])),
     )
     page.bridge.stopCapturing()
     const transaction = view.state.tr
@@ -1043,8 +1057,8 @@ export function createEditorClipboardController(
       writePageBlock(id, block) {
         return host.flowSync.writePageBlockValue(id, block)
       },
-      showBlockAsLink(id, href) {
-        return replaceBlockWithLink(id, href)
+      showBlockAsLink(id, href, label) {
+        return replaceBlockWithLink(id, href, label)
       },
       movePageBlocks(ids, direction) {
         return host.flowSync.movePageBlocks(ids, direction)

@@ -7,6 +7,11 @@
   import Icon from "@/lib/components/common/Icon.svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import ColumnSortButton from "./ColumnSortButton.svelte";
+  import {
+    type BlockAlign,
+    readBlockAlign,
+    readBlockWidth,
+  } from "@/lib/table/blockLayout";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
   import type { TableSortState } from "@/lib/table/tableSort";
@@ -52,6 +57,17 @@
   const tableUid = $props.id();
   const tableElementId = `view-table-${tableUid}`;
   const resize = new ColumnResize(untrack(() => tableId));
+  let align = $state<BlockAlign>(readBlockAlign(untrack(() => tableId)));
+  let blockWidth = $state<number | "full" | null>(
+    readBlockWidth(untrack(() => tableId)),
+  );
+  let lastLayoutTableId = untrack(() => tableId);
+  $effect(() => {
+    if (tableId === lastLayoutTableId) return;
+    lastLayoutTableId = tableId;
+    align = readBlockAlign(tableId);
+    blockWidth = readBlockWidth(tableId);
+  });
   let hasNoWrap = $derived(
     (config?.columns ?? []).some(
       (column) => isTextualColumnType(column.type) && column.wrap === false,
@@ -180,10 +196,17 @@
 {:else if config}
   <div
     class="table-block-frame"
+    data-align={align}
     data-fixed-width={layout.width === null ? undefined : ""}
-    style:--table-frame-width={layout.width === null
-      ? undefined
-      : `${layout.width + 2}px`}
+    data-full-width={blockWidth === "full" ? "" : undefined}
+    data-custom-width={typeof blockWidth === "number" ? "" : undefined}
+    style:--table-frame-width={blockWidth === "full"
+      ? "100%"
+      : blockWidth !== null
+        ? `${blockWidth}px`
+        : layout.width === null
+          ? undefined
+          : `${layout.width + 2}px`}
   >
     <div
       class="data-table-wrap"
@@ -237,9 +260,6 @@
                     : `${resize.widths[header.column.id]}px`}
                 >
                   <div class="table-column-cell">
-                    <div class="table-column-content" id={headerLabelId}>
-                      <FlexRender {header} />
-                    </div>
                     {#if onToggleSort}
                       <ColumnSortButton
                         columnId={header.column.id}
@@ -248,6 +268,9 @@
                         onToggle={onToggleSort}
                       />
                     {/if}
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
                   </div>
                   <ColumnResizer
                     {resize}

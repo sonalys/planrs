@@ -116,6 +116,7 @@ function linkConfig(value: unknown): LinkBlockConfig | undefined {
   if (!link || !isRecord(value)) return undefined
   return {
     href: link.href,
+    ...(link.label ? { label: link.label } : {}),
     ...(link.preview ? { preview: link.preview } : {}),
     ...(value.layout === 'stacked' ? { layout: 'stacked' as const } : {}),
     ...(value.align === 'center' || value.align === 'right'

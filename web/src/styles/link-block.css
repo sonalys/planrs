@@ -780,3 +780,56 @@
   border-radius: 4px;
   color: var(--muted);
 }
+
+.link-block-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-inline-size: var(--link-card-max-inline-size);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.link-block-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.link-block-field input {
+  inline-size: 100%;
+  box-sizing: border-box;
+  min-block-size: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.link-block-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--text-xs);
+}
+
+.link-block-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.link-block-form-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

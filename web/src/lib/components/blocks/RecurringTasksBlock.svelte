@@ -1,8 +1,22 @@
 <script lang="ts">
   import "@/styles/recurring-block.css";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
+  import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
+  import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import {
+    BLOCK_WIDTH_STEP,
+    type BlockAlign,
+    blockContainerMaxWidth,
+    clampBlockWidth,
+    onActiveResizeBlockChange,
+    readBlockAlign,
+    readBlockWidth,
+    saveBlockAlign,
+    saveBlockWidth,
+    setActiveResizeBlock,
+  } from "@/lib/table/blockLayout";
   import type {
     SchedulePreview,
     ScheduleTrigger,
@@ -29,6 +43,7 @@
   import RecurringTaskForm from "./RecurringTaskForm.svelte";
 
   interface Props {
+    blockId?: string;
     tasks: readonly RecurringTaskState[];
     canWrite?: boolean;
     currentUserId?: UserId | null;
@@ -49,6 +64,7 @@
   }
 
   let {
+    blockId,
     tasks,
     canWrite = false,
     currentUserId = null,
@@ -76,6 +92,80 @@
   let editingTaskId = $state<SectionId | null>(null);
   let expandedTaskId = $state<SectionId | null>(null);
   let announcement = $state("");
+  let align = $state<BlockAlign>(readBlockAlign(untrack(() => blockId)));
+  let blockWidth = $state<number | "full" | null>(
+    readBlockWidth(untrack(() => blockId)),
+  );
+  let resizeMode = $state(false);
+  let lastLayoutBlockId = untrack(() => blockId);
+
+  type RecurringSortColumn = "task" | "schedule" | "assignee" | "status";
+  let sortState = $state<{
+    column: RecurringSortColumn;
+    direction: "asc" | "desc";
+  } | null>(null);
+
+  function toggleSort(column: RecurringSortColumn): void {
+    if (!sortState || sortState.column !== column) {
+      sortState = { column, direction: "asc" };
+    } else if (sortState.direction === "asc") {
+      sortState = { column, direction: "desc" };
+    } else {
+      sortState = null;
+    }
+  }
+
+  function ariaSortFor(
+    column: RecurringSortColumn,
+  ): "ascending" | "descending" | undefined {
+    if (sortState?.column !== column) return undefined;
+    return sortState.direction === "asc" ? "ascending" : "descending";
+  }
+
+  $effect(() => {
+    const unsubscribe = onActiveResizeBlockChange((active) => {
+      resizeMode = active === uid;
+    });
+    return () => {
+      unsubscribe();
+      if (resizeMode) setActiveResizeBlock(null);
+    };
+  });
+
+  $effect(() => {
+    if (blockId === lastLayoutBlockId) return;
+    lastLayoutBlockId = blockId;
+    align = readBlockAlign(blockId);
+    blockWidth = readBlockWidth(blockId);
+    if (resizeMode) setActiveResizeBlock(null);
+  });
+
+  function setBlockAlign(next: BlockAlign): void {
+    align = next;
+    saveBlockAlign(blockId, next);
+    if (blockWidth === "full") {
+      blockWidth = null;
+      saveBlockWidth(blockId, null);
+    }
+  }
+
+  function commitBlockWidth(width: number | "full"): void {
+    blockWidth = width;
+    saveBlockWidth(blockId, width);
+  }
+
+  function resetBlockWidth(): void {
+    blockWidth = null;
+    saveBlockWidth(blockId, null);
+  }
+
+  function stepBlockWidth(direction: -1 | 1): void {
+    if (!rootEl) return;
+    const max = blockContainerMaxWidth(rootEl);
+    const current = rootEl.getBoundingClientRect().width;
+    const sign = align === "right" ? -direction : direction;
+    commitBlockWidth(clampBlockWidth(current + sign * BLOCK_WIDTH_STEP, max));
+  }
 
   const userById = $derived(new Map(users.map((entry) => [entry.id, entry])));
 
@@ -96,11 +186,58 @@
     })),
   );
 
-  const visibleRows = $derived.by<EvaluatedTaskRow[]>(() =>
-    editingTaskId !== null
-      ? evaluatedRows
-      : sortEvaluatedRecurringTasks(evaluatedRows, currentUserId, now),
-  );
+  const visibleRows = $derived.by<EvaluatedTaskRow[]>(() => {
+    if (editingTaskId !== null) return evaluatedRows;
+    if (!sortState) {
+      return sortEvaluatedRecurringTasks(evaluatedRows, currentUserId, now);
+    }
+    const { column, direction } = sortState;
+    const factor = direction === "asc" ? 1 : -1;
+    const sorted = [...evaluatedRows];
+    sorted.sort((left, right) => {
+      let cmp = 0;
+      if (column === "task") {
+        cmp = left.task.title.localeCompare(right.task.title, undefined, {
+          sensitivity: "base",
+        });
+      } else if (column === "schedule") {
+        cmp = recurringScheduleSummary(left.task.schedule).localeCompare(
+          recurringScheduleSummary(right.task.schedule),
+          undefined,
+          { sensitivity: "base" },
+        );
+      } else if (column === "assignee") {
+        const leftName = left.evaluation.currentAssignee
+          ? resolveMember(left.evaluation.currentAssignee).name
+          : null;
+        const rightName = right.evaluation.currentAssignee
+          ? resolveMember(right.evaluation.currentAssignee).name
+          : null;
+        if (leftName === null && rightName === null) cmp = 0;
+        else if (leftName === null) return 1;
+        else if (rightName === null) return -1;
+        else {
+          cmp = leftName.localeCompare(rightName, undefined, {
+            sensitivity: "base",
+          });
+        }
+      } else {
+        const leftDue = left.evaluation.dueAtMs;
+        const rightDue = right.evaluation.dueAtMs;
+        if (leftDue === null && rightDue === null) cmp = 0;
+        else if (leftDue === null) return 1;
+        else if (rightDue === null) return -1;
+        else cmp = leftDue - rightDue;
+      }
+      if (cmp !== 0) return cmp * factor;
+      return (
+        left.task.title.localeCompare(right.task.title, undefined, {
+          sensitivity: "base",
+        }) * factor
+      );
+    });
+    return sorted;
+  });
 
   const editingTask = $derived(
     editingTaskId
@@ -108,7 +245,7 @@
       : null,
   );
 
-  const columnCount = $derived(canWrite ? 5 : 4);
+  const columnCount = $derived(canWrite ? 6 : 5);
 
   $effect(() => {
     if (!canWrite) {
@@ -370,14 +507,47 @@
   }
 </script>
 
+{#snippet sortIndicator()}
+  <span class="recurring-sort-indicator" aria-hidden="true">
+    <span class="recurring-sort-icon recurring-sort-icon-idle">
+      <Icon name="arrow-up-down" size={13} />
+    </span>
+    <span class="recurring-sort-icon recurring-sort-icon-asc">
+      <Icon name="arrow-up" size={13} />
+    </span>
+    <span class="recurring-sort-icon recurring-sort-icon-desc">
+      <Icon name="arrow-down" size={13} />
+    </span>
+  </span>
+{/snippet}
+
 <div
   bind:this={rootEl}
   class="recurring-card"
+  data-align={align}
+  data-full-width={blockWidth === "full" ? "" : undefined}
+  data-custom-width={typeof blockWidth === "number" ? "" : undefined}
+  style:--recurring-frame-width={blockWidth === "full"
+    ? "100%"
+    : blockWidth === null
+      ? undefined
+      : `${blockWidth}px`}
   data-readonly={!canWrite ? "true" : undefined}
   data-editing={canWrite && (addingTask || editingTaskId !== null)
     ? "true"
     : undefined}
 >
+  {#if canWrite && resizeMode}
+    <BlockResizeHandle
+      {align}
+      getHost={() => rootEl}
+      onResize={(width) => {
+        blockWidth = width;
+      }}
+      onCommit={commitBlockWidth}
+      onReset={resetBlockWidth}
+    />
+  {/if}
   <div
     class="recurring-table-wrap"
     role="region"
@@ -387,10 +557,65 @@
       <caption class="visually-hidden">Recurring tasks</caption>
       <thead>
         <tr>
-          <th scope="col" class="recurring-col-task">Task</th>
-          <th scope="col" class="recurring-col-schedule">Schedule</th>
-          <th scope="col" class="recurring-col-assignee">Assignee</th>
-          <th scope="col" class="recurring-col-status">Next due</th>
+          <th scope="col" class="recurring-col-check">
+            <span class="visually-hidden">Complete</span>
+          </th>
+          <th
+            scope="col"
+            class="recurring-col-task"
+            aria-sort={ariaSortFor("task")}
+          >
+            <button
+              type="button"
+              class="recurring-sort-btn"
+              onclick={() => toggleSort("task")}
+            >
+              {@render sortIndicator()}
+              <span>Task</span>
+            </button>
+          </th>
+          <th
+            scope="col"
+            class="recurring-col-schedule"
+            aria-sort={ariaSortFor("schedule")}
+          >
+            <button
+              type="button"
+              class="recurring-sort-btn"
+              onclick={() => toggleSort("schedule")}
+            >
+              {@render sortIndicator()}
+              <span>Schedule</span>
+            </button>
+          </th>
+          <th
+            scope="col"
+            class="recurring-col-assignee"
+            aria-sort={ariaSortFor("assignee")}
+          >
+            <button
+              type="button"
+              class="recurring-sort-btn"
+              onclick={() => toggleSort("assignee")}
+            >
+              {@render sortIndicator()}
+              <span>Assignee</span>
+            </button>
+          </th>
+          <th
+            scope="col"
+            class="recurring-col-status"
+            aria-sort={ariaSortFor("status")}
+          >
+            <button
+              type="button"
+              class="recurring-sort-btn"
+              onclick={() => toggleSort("status")}
+            >
+              {@render sortIndicator()}
+              <span>Next due</span>
+            </button>
+          </th>
           {#if canWrite}
             <th scope="col" class="recurring-col-tools">
               <span class="visually-hidden">Actions</span>
@@ -399,30 +624,12 @@
         </tr>
       </thead>
       <tbody>
-        {#if visibleRows.length === 0}
-          {#if canWrite && onAddTask && !addingTask}
-            <tr class="recurring-empty-add-row">
-              <td colspan={columnCount} class="recurring-empty-add-cell">
-                <button
-                  bind:this={addBtnEl}
-                  type="button"
-                  class="recurring-empty-add-btn recurring-nav-stop"
-                  aria-expanded={addingTask}
-                  onclick={openAddForm}
-                  onkeydown={handleStopKeydown}
-                >
-                  <Icon name="plus" size={13} />
-                  <span>Add task</span>
-                </button>
-              </td>
-            </tr>
-          {:else if !addingTask}
-            <tr class="recurring-empty-row">
-              <td colspan={columnCount} class="recurring-empty-cell">
-                No recurring tasks yet
-              </td>
-            </tr>
-          {/if}
+        {#if visibleRows.length === 0 && !addingTask}
+          <tr class="recurring-empty-row">
+            <td colspan={columnCount} class="recurring-empty-cell">
+              No recurring tasks yet
+            </td>
+          </tr>
         {/if}
         {#each visibleRows as row (row.task.id)}
             {@const { task, evaluation: ev } = row}
@@ -446,41 +653,43 @@
               data-status={ev.status}
               data-task-id={task.id}
             >
+              <td class="recurring-check-cell">
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={isDoneCycle}
+                  class="recurring-check-btn recurring-nav-stop"
+                  class:is-done={isDoneCycle}
+                  data-status={ev.status}
+                  disabled={!canWrite ||
+                    (isDoneCycle ? !ev.lastCompletion : !currentUserId)}
+                  aria-label={isDoneCycle && ev.lastCompletion
+                    ? `Uncheck ${task.title} (undo #${ev.lastCompletion.count})`
+                    : `Complete ${task.title} (#${ev.nextCount})`}
+                  title={!canWrite
+                    ? "Read-only"
+                    : isDoneCycle && ev.lastCompletion
+                      ? `Uncheck to undo #${ev.lastCompletion.count}`
+                      : `Complete #${ev.nextCount}`}
+                  onclick={() => {
+                    if (isDoneCycle && ev.lastCompletion) {
+                      void handleUndo(
+                        task,
+                        ev.lastCompletion.id,
+                        ev.lastCompletion.count,
+                      );
+                    } else {
+                      void handleComplete(row);
+                    }
+                  }}
+                  onkeydown={handleStopKeydown}
+                >
+                  <Icon name="check" size={13} />
+                </button>
+              </td>
+
               <th scope="row" class="recurring-task-cell">
                 <div class="recurring-task-main">
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={isDoneCycle}
-                    class="recurring-check-btn recurring-nav-stop"
-                    class:is-done={isDoneCycle}
-                    data-status={ev.status}
-                    disabled={!canWrite ||
-                      (isDoneCycle ? !ev.lastCompletion : !currentUserId)}
-                    aria-label={isDoneCycle && ev.lastCompletion
-                      ? `Uncheck ${task.title} (undo #${ev.lastCompletion.count})`
-                      : `Complete ${task.title} (#${ev.nextCount})`}
-                    title={!canWrite
-                      ? "Read-only"
-                      : isDoneCycle && ev.lastCompletion
-                        ? `Uncheck to undo #${ev.lastCompletion.count}`
-                        : `Complete #${ev.nextCount}`}
-                    onclick={() => {
-                      if (isDoneCycle && ev.lastCompletion) {
-                        void handleUndo(
-                          task,
-                          ev.lastCompletion.id,
-                          ev.lastCompletion.count,
-                        );
-                      } else {
-                        void handleComplete(row);
-                      }
-                    }}
-                    onkeydown={handleStopKeydown}
-                  >
-                    <Icon name="check" size={13} />
-                  </button>
-
                   <button
                     type="button"
                     class="recurring-expand-trigger recurring-nav-stop"
@@ -777,45 +986,74 @@
               </tr>
             {/if}
           {/each}
+        {#if canWrite && addingTask}
+          <tr class="recurring-form-row">
+            <td colspan={columnCount} class="recurring-form-cell">
+              <RecurringTaskForm
+                {users}
+                {writableUserIds}
+                {previewSchedule}
+                onsubmit={(input) => void handleAddSubmit(input)}
+                oncancel={() => void closeForm()}
+              />
+            </td>
+          </tr>
+        {/if}
+        {#if canWrite && editingTask}
+          <tr class="recurring-form-row">
+            <td colspan={columnCount} class="recurring-form-cell">
+              {#key editingTask.id}
+                <RecurringTaskForm
+                  initial={editingTask}
+                  {users}
+                  {writableUserIds}
+                  {previewSchedule}
+                  onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
+                  oncancel={() => void closeForm()}
+                />
+              {/key}
+            </td>
+          </tr>
+        {/if}
       </tbody>
     </table>
   </div>
 
-  {#if canWrite && onAddTask && !addingTask && visibleRows.length > 0}
-    <button
-      bind:this={addBtnEl}
-      type="button"
-      class="recurring-ghost-add recurring-nav-stop"
-      aria-expanded={addingTask}
-      onclick={openAddForm}
-      onkeydown={handleStopKeydown}
-    >
-      <Icon name="plus" size={13} />
-      <span>Add task</span>
-    </button>
-  {/if}
-
-  {#if canWrite && addingTask}
-    <RecurringTaskForm
-      {users}
-      {writableUserIds}
-      {previewSchedule}
-      onsubmit={(input) => void handleAddSubmit(input)}
-      oncancel={() => void closeForm()}
-    />
-  {/if}
-
-  {#if canWrite && editingTask}
-    {#key editingTask.id}
-      <RecurringTaskForm
-        initial={editingTask}
-        {users}
-        {writableUserIds}
-        {previewSchedule}
-        onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
-        oncancel={() => void closeForm()}
+  {#if canWrite}
+    <div class="recurring-footer-actions">
+      {#if onAddTask && !addingTask}
+        <button
+          bind:this={addBtnEl}
+          type="button"
+          class="recurring-ghost-add recurring-nav-stop"
+          aria-expanded={addingTask}
+          onclick={openAddForm}
+          onkeydown={handleStopKeydown}
+        >
+          <Icon name="plus" size={13} />
+          <span>Add task</span>
+        </button>
+      {/if}
+      <BlockLayoutFooter
+        {align}
+        fullWidth={blockWidth === "full"}
+        resizing={resizeMode}
+        hasCustomWidth={blockWidth !== null}
+        onAlignChange={setBlockAlign}
+        onFullWidth={() => {
+          commitBlockWidth("full");
+          if (resizeMode) setActiveResizeBlock(null);
+        }}
+        onToggleResize={() => {
+          setActiveResizeBlock(resizeMode ? null : uid);
+        }}
+        onExitResize={() => {
+          if (resizeMode) setActiveResizeBlock(null);
+        }}
+        onStepWidth={stepBlockWidth}
+        onResetWidth={resetBlockWidth}
       />
-    {/key}
+    </div>
   {/if}
 
   <p class="visually-hidden" aria-live="polite">{announcement}</p>

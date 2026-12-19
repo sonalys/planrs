@@ -80,6 +80,88 @@ let documentsSyncedAt = 0
 
 let documentsSyncPromise: Promise<DocumentSummary[]> | null = null
 
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(',')}]`
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).sort(
+      ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+    )
+    return `{${entries.map(([key, val]) => `${JSON.stringify(key)}:${stableJson(val)}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+export function mergeLiveDocumentProperties(
+  previous: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...incoming }
+  for (const key of ['content_type', 'folder', 'parent'] as const) {
+    if (!(key in next) && previous[key] !== undefined) {
+      next[key] = previous[key]
+    }
+  }
+  return next
+}
+
+export function documentsSnapshotSignature(
+  items: readonly DocumentSummary[],
+): string {
+  return items
+    .map(
+      (doc) =>
+        `${doc.id}:${doc.updated_at}:${doc.deleted_at ?? ''}:${stableJson(doc.properties)}`,
+    )
+    .join('\u0000')
+}
+
+export function applyLiveDocumentProperties(
+  id: DocumentId,
+  properties: Record<string, unknown>,
+  updatedAt?: string,
+): boolean {
+  let changed = false
+  const index = documentsState.documents.findIndex((doc) => doc.id === id)
+  if (index !== -1) {
+    const prev = documentsState.documents[index]
+    const merged = mergeLiveDocumentProperties(prev.properties, properties)
+    if (stableJson(prev.properties) !== stableJson(merged)) {
+      changed = true
+      const nextDoc: DocumentSummary = {
+        ...prev,
+        properties: merged,
+        ...(updatedAt ? { updated_at: updatedAt } : {}),
+      }
+      documentsState.documents = documentsState.documents.map((doc, idx) =>
+        idx === index ? nextDoc : doc,
+      )
+    }
+  }
+  const title =
+    typeof properties.title === 'string' ? properties.title.trim() : ''
+  if (!pendingPageRenames.has(id)) {
+    const nextTitle = title || 'Untitled'
+    if (documentsState.pageTitles[id] !== nextTitle) {
+      documentsState.pageTitles = {
+        ...documentsState.pageTitles,
+        [id]: nextTitle,
+      }
+    }
+  }
+  return changed
+}
+
+export function removeDeletedDocumentFromState(id: DocumentId): boolean {
+  const before = documentsState.documents.length
+  if (before === 0) return false
+  const next = documentsState.documents.filter((doc) => doc.id !== id)
+  if (next.length === before) return false
+  documentsState.documents = next
+  return true
+}
+
 export function documentSummary(
   documentId: DocumentId,
 ): DocumentSummary | null {
@@ -186,10 +268,20 @@ export async function fetchAllPages(
   return pages
 }
 
-async function loadAllPagesIntoState(): Promise<DocumentSummary[]> {
+async function loadAllPagesIntoState(
+  onlyIfChanged = false,
+): Promise<{ items: DocumentSummary[]; changed: boolean }> {
   const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
-  documentsState.documents = all
   documentsSyncedAt = Date.now()
+  if (
+    onlyIfChanged &&
+    documentsState.documentsComplete &&
+    documentsSnapshotSignature(all) ===
+      documentsSnapshotSignature(documentsState.documents)
+  ) {
+    return { items: documentsState.documents, changed: false }
+  }
+  documentsState.documents = all
   documentsState.documentsComplete = connectionState.networkOnline
   if (documentsState.documentsComplete) cacheJson('documents', all)
   if (documentsState.documentsComplete) syncPageTitles(all)
@@ -200,7 +292,7 @@ async function loadAllPagesIntoState(): Promise<DocumentSummary[]> {
   ) {
     persistOfflineAccess()
   }
-  return all
+  return { items: all, changed: true }
 }
 
 export async function syncDocuments(force = false): Promise<DocumentSummary[]> {
@@ -212,10 +304,31 @@ export async function syncDocuments(force = false): Promise<DocumentSummary[]> {
     return documentsState.documents
   }
   if (documentsSyncPromise) return documentsSyncPromise
-  documentsSyncPromise = loadAllPagesIntoState().finally(() => {
-    documentsSyncPromise = null
-  })
+  documentsSyncPromise = loadAllPagesIntoState()
+    .then((result) => result.items)
+    .finally(() => {
+      documentsSyncPromise = null
+    })
   return documentsSyncPromise
+}
+
+export async function syncDocumentsIfChanged(): Promise<boolean> {
+  if (!connectionState.networkOnline) return false
+  if (documentsSyncPromise) {
+    await documentsSyncPromise
+    return false
+  }
+  let changed = false
+  documentsSyncPromise = loadAllPagesIntoState(true)
+    .then((result) => {
+      changed = result.changed
+      return result.items
+    })
+    .finally(() => {
+      documentsSyncPromise = null
+    })
+  await documentsSyncPromise
+  return changed
 }
 
 export function syncPageTitles(items: DocumentSummary[]): void {

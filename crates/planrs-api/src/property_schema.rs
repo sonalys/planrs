@@ -272,6 +272,17 @@ pub fn workspace_structural_schema_entries() -> Vec<EffectivePropertySchemaEntry
                     inherited: true,
                     structural: true,
                 }
+            } else if *name == "created_at" || *name == "updated_at" {
+                EffectivePropertySchemaEntry {
+                    name: (*name).to_string(),
+                    property_type: PropertyType::Date,
+                    item_type: None,
+                    options: None,
+                    default_value: None,
+                    source_folder_key: SYSTEM_SCHEMA_SOURCE.to_string(),
+                    inherited: true,
+                    structural: true,
+                }
             } else {
                 EffectivePropertySchemaEntry {
                     name: (*name).to_string(),
@@ -927,6 +938,36 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            validate_schema_extension(
+                &[entry("created_at", PropertyType::String)],
+                &root_resolved.inherited_entries
+            )
+            .is_err()
+        );
+        assert!(
+            validate_schema_extension(
+                &[entry("updated_at", PropertyType::Date)],
+                &root_resolved.inherited_entries
+            )
+            .is_err()
+        );
+        let created_entry = root_resolved
+            .inherited_entries
+            .iter()
+            .find(|item| item.name == "created_at")
+            .expect("expected created_at structural property");
+        assert!(created_entry.structural);
+        assert!(created_entry.inherited);
+        assert_eq!(created_entry.property_type, PropertyType::Date);
+        let updated_entry = root_resolved
+            .inherited_entries
+            .iter()
+            .find(|item| item.name == "updated_at")
+            .expect("expected updated_at structural property");
+        assert!(updated_entry.structural);
+        assert!(updated_entry.inherited);
+        assert_eq!(updated_entry.property_type, PropertyType::Date);
         let width_entry = root_resolved
             .inherited_entries
             .iter()

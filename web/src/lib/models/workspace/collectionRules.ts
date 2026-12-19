@@ -7,6 +7,7 @@ import {
   type DocumentGroupBy,
   type DocumentSortBy,
   type DocumentSummary,
+  type EffectivePropertySchemaEntry,
   type PropertyType,
   type ResolvedFolderPropertySchema,
   type SortDirection,
@@ -47,6 +48,8 @@ const SYSTEM_PROPERTY_KEYS = new Set([
   'source',
   'path',
   'width',
+  'created_at',
+  'updated_at',
 ])
 
 export type CollectionPropertyKind =
@@ -1067,6 +1070,205 @@ export function groupDocuments(
         compareDocsBySort(left, right, sortBy, sortDir, titleOf),
       )
     }
+  }
+  return groups
+}
+
+export interface PropertyDisplayResolvers {
+  userLabel?: (id: string) => string
+  documentTitle?: (id: string) => string
+}
+
+function unwrapPropertyValue(raw: unknown): unknown {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>
+    if (isPropertyType(obj.type) && 'value' in obj) return obj.value
+  }
+  return raw
+}
+
+function formatScalarPropertyValue(
+  value: unknown,
+  resolvers: PropertyDisplayResolvers = {},
+): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>
+    if (typeof obj.$user === 'string') {
+      const id = obj.$user.trim()
+      if (!id) return ''
+      return resolvers.userLabel ? resolvers.userLabel(id) : id
+    }
+    if (typeof obj.$ref === 'string') {
+      const id = obj.$ref.trim()
+      if (!id) return ''
+      return resolvers.documentTitle ? resolvers.documentTitle(id) : id
+    }
+    if (typeof obj.href === 'string') return obj.href.trim()
+    if (
+      typeof obj.lat === 'number' &&
+      Number.isFinite(obj.lat) &&
+      typeof obj.lng === 'number' &&
+      Number.isFinite(obj.lng)
+    ) {
+      return `${obj.lat}, ${obj.lng}`
+    }
+  }
+  return ''
+}
+
+export function formatPropertyDisplayValue(
+  raw: unknown,
+  entry?: Pick<EffectivePropertySchemaEntry, 'type'>,
+  resolvers: PropertyDisplayResolvers = {},
+): string | null {
+  const inner = unwrapPropertyValue(raw)
+  if (inner === null || inner === undefined) return null
+  if (Array.isArray(inner)) {
+    const items = inner
+      .map((item) => formatScalarPropertyValue(item, resolvers))
+      .filter(Boolean)
+    if (items.length === 0) return null
+    return items.length > 3
+      ? `${items.slice(0, 3).join(', ')} +${items.length - 3}`
+      : items.join(', ')
+  }
+  if (entry?.type === 'user' && typeof inner === 'string') {
+    const id = inner.trim()
+    if (!id) return null
+    return resolvers.userLabel ? resolvers.userLabel(id) : id
+  }
+  if (entry?.type === 'reference' && typeof inner === 'string') {
+    const id = inner.trim()
+    if (!id) return null
+    return resolvers.documentTitle ? resolvers.documentTitle(id) : id
+  }
+  if (entry?.type === 'dict' || (inner && typeof inner === 'object')) {
+    const scalar = formatScalarPropertyValue(inner, resolvers)
+    if (scalar) return scalar
+    const count = Object.keys(inner as Record<string, unknown>).length
+    if (count === 0) return null
+    return count === 1 ? '1 entry' : `${count} entries`
+  }
+  const formatted = formatScalarPropertyValue(inner, resolvers)
+  return formatted === '' ? null : formatted
+}
+
+export function rawDocumentProperty(
+  doc: DocumentSummary,
+  propertyName: string,
+): unknown {
+  const props = doc.properties ?? {}
+  if (propertyName in props) return props[propertyName]
+  const target = propertyName.toLowerCase()
+  for (const [key, value] of Object.entries(props)) {
+    if (key.toLowerCase() === target) return value
+  }
+  return undefined
+}
+
+export function compareDocumentsByProperty(
+  left: DocumentSummary,
+  right: DocumentSummary,
+  entry: EffectivePropertySchemaEntry,
+  sortDir: SortDirection,
+  resolvers: PropertyDisplayResolvers = {},
+): number {
+  const dir = sortDir === 'asc' ? 1 : -1
+  const leftProj = projectPropertyValue(rawDocumentProperty(left, entry.name))
+  const rightProj = projectPropertyValue(rawDocumentProperty(right, entry.name))
+  const leftEmpty =
+    leftProj.isEmpty && leftProj.listVals === null && leftProj.textVal === null
+  const rightEmpty =
+    rightProj.isEmpty &&
+    rightProj.listVals === null &&
+    rightProj.textVal === null
+  if (leftEmpty !== rightEmpty) return leftEmpty ? 1 : -1
+  if (!leftEmpty) {
+    if (entry.type === 'integer' || entry.type === 'float') {
+      if (leftProj.numVal !== null && rightProj.numVal !== null) {
+        const diff = leftProj.numVal - rightProj.numVal
+        if (diff !== 0) return diff * dir
+      }
+    } else if (entry.type === 'boolean') {
+      if (leftProj.boolVal !== null && rightProj.boolVal !== null) {
+        const diff = Number(leftProj.boolVal) - Number(rightProj.boolVal)
+        if (diff !== 0) return diff * dir
+      }
+    } else if (entry.type === 'date') {
+      const lt = leftProj.dateVal ? Date.parse(leftProj.dateVal) : Number.NaN
+      const rt = rightProj.dateVal ? Date.parse(rightProj.dateVal) : Number.NaN
+      if (!Number.isNaN(lt) && !Number.isNaN(rt) && lt !== rt) {
+        return (lt - rt) * dir
+      }
+    } else if (entry.type === 'enum' && entry.options && entry.options.length > 0) {
+      const li = entry.options.indexOf(leftProj.textVal ?? '')
+      const ri = entry.options.indexOf(rightProj.textVal ?? '')
+      if (li !== -1 && ri !== -1 && li !== ri) return (li - ri) * dir
+    }
+    const leftText = (
+      formatPropertyDisplayValue(
+        rawDocumentProperty(left, entry.name),
+        entry,
+        resolvers,
+      ) ?? ''
+    ).toLowerCase()
+    const rightText = (
+      formatPropertyDisplayValue(
+        rawDocumentProperty(right, entry.name),
+        entry,
+        resolvers,
+      ) ?? ''
+    ).toLowerCase()
+    if (leftText !== rightText) return leftText < rightText ? -dir : dir
+  }
+  return left.id < right.id ? -dir : left.id > right.id ? dir : 0
+}
+
+export function groupDocumentsByProperty(
+  docs: readonly DocumentSummary[],
+  entry: EffectivePropertySchemaEntry,
+  resolvers: PropertyDisplayResolvers = {},
+): DocumentGroup[] {
+  const groups: DocumentGroup[] = []
+  const byKey = new Map<string, DocumentGroup>()
+  const emptyItems: DocumentSummary[] = []
+  for (const doc of docs) {
+    const label = formatPropertyDisplayValue(
+      rawDocumentProperty(doc, entry.name),
+      entry,
+      resolvers,
+    )
+    if (label === null) {
+      emptyItems.push(doc)
+      continue
+    }
+    const key = `prop:${entry.name}:${label.toLowerCase()}`
+    let group = byKey.get(key)
+    if (!group) {
+      group = { key, label, items: [] }
+      byKey.set(key, group)
+      groups.push(group)
+    }
+    group.items.push(doc)
+  }
+  groups.sort((left, right) => {
+    if (entry.type === 'enum' && entry.options && entry.options.length > 0) {
+      const li = entry.options.indexOf(left.label)
+      const ri = entry.options.indexOf(right.label)
+      if (li !== -1 && ri !== -1 && li !== ri) return li - ri
+    }
+    return left.label.localeCompare(right.label)
+  })
+  if (emptyItems.length > 0) {
+    groups.push({
+      key: `prop:${entry.name}:__empty__`,
+      label: '(Empty)',
+      items: emptyItems,
+    })
   }
   return groups
 }

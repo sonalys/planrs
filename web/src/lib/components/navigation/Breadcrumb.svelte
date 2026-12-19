@@ -32,6 +32,7 @@
     item: BreadcrumbItem;
     anchor: HTMLElement;
     enter: boolean;
+    leaf: boolean;
   } | null>(null);
   let pathMenu = $state<{
     anchor: HTMLElement;
@@ -110,7 +111,11 @@
     pathMenu = null;
   }
 
-  function toggleMenu(event: MouseEvent, item: BreadcrumbItem): void {
+  function toggleMenu(
+    event: MouseEvent,
+    item: BreadcrumbItem,
+    leaf: boolean,
+  ): void {
     event.stopPropagation();
     if (menu?.item.id === item.id) {
       menu = null;
@@ -121,7 +126,13 @@
       item,
       anchor: event.currentTarget as HTMLElement,
       enter: event.detail === 0,
+      leaf,
     };
+  }
+
+  function openMenuItem(item: BreadcrumbItem): void {
+    activateItem(item);
+    menu = null;
   }
 
   function openPage(pageId: string): void {
@@ -237,7 +248,25 @@
           </button>
         {:else}
           <span class="breadcrumb-entry">
-            {#if segment.leaf}
+            {#if segment.item.documents}
+              <button
+                type="button"
+                class="breadcrumb-trigger"
+                class:breadcrumb-root={index === 0}
+                class:breadcrumb-leaf={segment.leaf}
+                aria-current={segment.leaf ? "page" : undefined}
+                title={segment.item.label}
+                aria-haspopup="menu"
+                aria-expanded={menu?.item.id === segment.item.id}
+                onclick={(event) => toggleMenu(event, segment.item, segment.leaf)}
+              >
+                {@render crumbIcon(segment.item)}
+                <span class="breadcrumb-label">{segment.item.label}</span>
+                <span class="breadcrumb-chevron" aria-hidden="true">
+                  <Icon name="chevron-down" size={10} />
+                </span>
+              </button>
+            {:else if segment.leaf}
               <span
                 class="breadcrumb-leaf"
                 aria-current="page"
@@ -251,7 +280,7 @@
                 type="button"
                 class="breadcrumb-link"
                 class:breadcrumb-root={index === 0}
-                title={`Go to ${segment.item.label}`}
+                title={segment.item.label}
                 onclick={() => activateItem(segment.item)}
               >
                 {@render crumbIcon(segment.item)}
@@ -267,19 +296,6 @@
                 <span class="breadcrumb-label">{segment.item.label}</span>
               </span>
             {/if}
-            {#if segment.item.documents}
-              <button
-                type="button"
-                class="breadcrumb-menu-trigger"
-                title={`List documents in ${segment.item.label}`}
-                aria-label={`List documents in ${segment.item.label}`}
-                aria-haspopup="menu"
-                aria-expanded={menu?.item.id === segment.item.id}
-                onclick={(event) => toggleMenu(event, segment.item)}
-              >
-                <Icon name="chevron-down" size={10} />
-              </button>
-            {/if}
           </span>
         {/if}
       </li>
@@ -293,16 +309,25 @@
             <span class="breadcrumb-separator">/</span>
           {/if}
           <span class="breadcrumb-entry">
-            <span
-              class="breadcrumb-folder"
-              class:breadcrumb-root={index === 0}
-              class:breadcrumb-leaf={index === items.length - 1}
-            >
-              {@render crumbIcon(item)}
-              <span class="breadcrumb-label">{item.label}</span>
-            </span>
             {#if item.documents}
-              <span class="breadcrumb-menu-trigger"></span>
+              <span
+                class="breadcrumb-trigger"
+                class:breadcrumb-root={index === 0}
+                class:breadcrumb-leaf={index === items.length - 1}
+              >
+                {@render crumbIcon(item)}
+                <span class="breadcrumb-label">{item.label}</span>
+                <span class="breadcrumb-chevron"></span>
+              </span>
+            {:else}
+              <span
+                class="breadcrumb-folder"
+                class:breadcrumb-root={index === 0}
+                class:breadcrumb-leaf={index === items.length - 1}
+              >
+                {@render crumbIcon(item)}
+                <span class="breadcrumb-label">{item.label}</span>
+              </span>
             {/if}
           </span>
         </li>
@@ -318,12 +343,30 @@
       mode="menu"
       initialFocus={menu.enter ? "first" : "container"}
       restoreFocus="escape"
-      ariaLabel={`Documents in ${menu.item.label}`}
+      ariaLabel={menu.item.label}
       onclose={() => {
         menu = null;
       }}
     >
-      <p class="breadcrumb-menu-heading">{menu.item.label}</p>
+      {#if !menu.leaf && (menu.item.onSelect || onselect)}
+        {@const currentMenuItem = menu.item}
+        <ul class="breadcrumb-menu-list">
+          <li>
+            <button
+              type="button"
+              role="menuitem"
+              class="breadcrumb-menu-document breadcrumb-menu-action"
+              onclick={() => openMenuItem(currentMenuItem)}
+            >
+              {@render crumbIcon(currentMenuItem)}
+              <span class="breadcrumb-label">{currentMenuItem.label}</span>
+            </button>
+          </li>
+        </ul>
+        <div class="breadcrumb-menu-divider" role="separator"></div>
+      {:else}
+        <p class="breadcrumb-menu-heading">{menu.item.label}</p>
+      {/if}
       {#if (menu.item.documents ?? []).length === 0}
         <p class="breadcrumb-menu-empty">No documents</p>
       {:else}
@@ -370,7 +413,7 @@
               class="breadcrumb-menu-document breadcrumb-path-option"
               class:current={index === items.length - 1}
               aria-current={index === items.length - 1 ? "page" : undefined}
-              title={`Go to ${item.label}`}
+              title={item.label}
               onclick={() => openPathItem(item)}
             >
               {@render crumbIcon(item)}
@@ -539,30 +582,51 @@
     }
   }
 
-  .breadcrumb-menu-trigger {
+  .breadcrumb-trigger {
     position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    max-width: 196px;
+    padding: 2px 5px;
+    margin: -2px -5px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .breadcrumb-trigger.breadcrumb-leaf {
+    max-width: 376px;
+  }
+
+  .breadcrumb-trigger.breadcrumb-root {
+    max-width: 176px;
+  }
+
+  .breadcrumb-chevron {
     display: inline-grid;
     place-items: center;
     flex: none;
-    width: 14px;
-    height: 18px;
-    padding: 0;
-    border: 0;
-    border-radius: 3px;
-    background: transparent;
+    width: 12px;
+    height: 12px;
     color: var(--muted);
-    cursor: pointer;
   }
 
   @media (pointer: coarse) {
-    .breadcrumb-menu-trigger {
-      height: 24px;
+    .breadcrumb-trigger {
+      min-height: 28px;
     }
 
-    .breadcrumb-menu-trigger::after {
+    .breadcrumb-trigger::after {
       content: "";
       position: absolute;
-      inset: -6px -4px;
+      inset: -4px -2px;
     }
   }
 
@@ -577,25 +641,39 @@
     }
   }
 
-  .breadcrumb-menu-trigger:focus-visible,
-  .breadcrumb-menu-trigger[aria-expanded="true"] {
+  .breadcrumb-trigger:focus-visible,
+  .breadcrumb-trigger[aria-expanded="true"] {
     background: var(--hover);
     color: var(--text);
   }
 
+  .breadcrumb-trigger:focus-visible {
+    position: relative;
+    z-index: 1;
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .breadcrumb-trigger[aria-expanded="true"] .breadcrumb-chevron {
+    color: var(--text);
+  }
+
   @media (hover: hover) {
-    .breadcrumb-menu-trigger:hover {
+    .breadcrumb-trigger:hover {
       background: var(--hover);
       color: var(--text);
+    }
 
+    .breadcrumb-trigger:hover .breadcrumb-chevron {
+      color: var(--text);
     }
   }
 
-  .breadcrumb-menu-trigger :global(svg) {
+  .breadcrumb-chevron :global(svg) {
     transition: transform 150ms ease;
   }
 
-  .breadcrumb-menu-trigger[aria-expanded="true"] :global(svg) {
+  .breadcrumb-trigger[aria-expanded="true"] .breadcrumb-chevron :global(svg) {
     transform: rotate(180deg);
   }
 
@@ -654,9 +732,20 @@
     }
   }
 
-  .breadcrumb-path-option {
+  .breadcrumb-path-option,
+  .breadcrumb-menu-action {
     display: flex;
     align-items: center;
+  }
+
+  .breadcrumb-menu-action {
+    font-weight: 500;
+  }
+
+  .breadcrumb-menu-divider {
+    height: 1px;
+    margin: 5px 6px;
+    background: var(--border);
   }
 
   .breadcrumb-path-option.current {
@@ -671,7 +760,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .breadcrumb-link,
-    .breadcrumb-menu-trigger :global(svg) {
+    .breadcrumb-trigger,
+    .breadcrumb-chevron :global(svg) {
       transition: none;
     }
   }
