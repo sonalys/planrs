@@ -21,6 +21,8 @@
     type CanvasDragPayload,
     findWinningConflictingDrag,
   } from "@/lib/collab/awareness";
+  import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
+  import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import HistoryControls from "@/lib/components/common/HistoryControls.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
@@ -28,10 +30,25 @@
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
   import PropertyValueEditor from "@/lib/components/properties/PropertyValueEditor.svelte";
   import {
+    BLOCK_HEIGHT_STEP,
+    BLOCK_WIDTH_STEP,
+    type BlockAlign,
+    blockContainerMaxWidth,
+    clampBlockWidth,
+    onActiveResizeBlockChange,
+    readBlockAlign,
+    readBlockWidth,
+    saveBlockAlign,
+    saveBlockWidth,
+    setActiveResizeBlock,
+  } from "@/lib/table/blockLayout";
+  import {
     type ArrowRouteCache,
     blockIdsInViewport,
     boundsOf,
     CANVAS_DEFAULTS,
+    CANVAS_MAX_HEIGHT,
+    CANVAS_MIN_HEIGHT,
     CANVAS_VIRTUAL_OVERSCAN_PX,
     type CanvasArrowStyle,
     type CanvasChange,
@@ -292,6 +309,78 @@
   let destroyed = false;
   let spaceHeld = $state(false);
   let heightDraft = $state<number | null>(null);
+  let align = $state<BlockAlign>(
+    readBlockAlign(untrack(() => sectionId), "center"),
+  );
+  let blockWidth = $state<number | "full" | null>(
+    readBlockWidth(untrack(() => sectionId)),
+  );
+  let resizeMode = $state(false);
+  let lastLayoutSectionId = untrack(() => sectionId);
+
+  $effect(() => {
+    const unsubscribe = onActiveResizeBlockChange((active) => {
+      resizeMode = active === uid;
+    });
+    return () => {
+      unsubscribe();
+      if (resizeMode) setActiveResizeBlock(null);
+    };
+  });
+
+  $effect(() => {
+    if (sectionId === lastLayoutSectionId) return;
+    lastLayoutSectionId = sectionId;
+    align = readBlockAlign(sectionId, "center");
+    blockWidth = readBlockWidth(sectionId);
+    if (resizeMode) setActiveResizeBlock(null);
+  });
+
+  function setBlockAlign(next: BlockAlign): void {
+    align = next;
+    saveBlockAlign(sectionId, next, "center");
+    if (blockWidth === "full") {
+      blockWidth = null;
+      saveBlockWidth(sectionId, null);
+    }
+  }
+
+  function commitBlockWidth(width: number | "full"): void {
+    blockWidth = width;
+    saveBlockWidth(sectionId, width);
+  }
+
+  function resetBlockWidth(): void {
+    blockWidth = null;
+    saveBlockWidth(sectionId, null);
+  }
+
+  function stepBlockWidth(direction: -1 | 1): void {
+    if (!slot) return;
+    const max = blockContainerMaxWidth(slot);
+    const current = slot.getBoundingClientRect().width;
+    const sign = align === "right" ? -direction : direction;
+    commitBlockWidth(clampBlockWidth(current + sign * BLOCK_WIDTH_STEP, max));
+  }
+
+  function stepCanvasHeight(direction: -1 | 1): void {
+    const next = Math.min(
+      CANVAS_MAX_HEIGHT,
+      Math.max(
+        CANVAS_MIN_HEIGHT,
+        Math.round(shownHeight + direction * BLOCK_HEIGHT_STEP),
+      ),
+    );
+    if (next !== height) onheight(next);
+  }
+
+  function handleHeightKeydown(event: KeyboardEvent): void {
+    if (!resizeMode) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    event.stopPropagation();
+    stepCanvasHeight(event.key === "ArrowDown" ? 1 : -1);
+  }
   let hover = $state<{ at: Point; target: Attachment | null } | null>(null);
   let ownStyle = $state<Style>(readCanvasStyle(null));
   const style = $derived(nextStyle ?? ownStyle);
@@ -2085,7 +2174,15 @@
 <div
   bind:this={slot}
   class="canvas-slot"
+  data-align={align}
+  data-full-width={blockWidth === "full" ? "" : undefined}
+  data-custom-width={typeof blockWidth === "number" ? "" : undefined}
   style:--canvas-height={`${shownHeight}px`}
+  style:--canvas-frame-width={blockWidth === "full"
+    ? "100%"
+    : blockWidth !== null
+      ? `${blockWidth}px`
+      : undefined}
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -2102,7 +2199,17 @@
       : undefined}
     style:--canvas-inverse={1 / viewport.zoom}
     style:--canvas-follow={followed?.color}
-    onkeydown={keyboard.handleRootKeydown}
+    onkeydown={(event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          ".block-resize-handle, .canvas-height-handle, .block-layout-gear, .block-layout-menu",
+        ) !== null
+      ) {
+        return;
+      }
+      keyboard.handleRootKeydown(event);
+    }}
     onpointerdowncapture={markPointerInsideRoot}
     onfocusin={handleRootFocusIn}
     onfocusout={handleRootFocusOut}
@@ -2417,16 +2524,92 @@
     </div>
 
     {#if canWrite && !expanded}
-            <div
+      <div class="canvas-layout-control">
+        <BlockLayoutFooter
+          {align}
+          fullWidth={blockWidth === "full"}
+          resizing={resizeMode}
+          hasCustomWidth={blockWidth !== null}
+          ariaLabel="Canvas layout settings"
+          placement="bottom-end"
+          variant="island"
+          onAlignChange={setBlockAlign}
+          onFullWidth={() => {
+            commitBlockWidth("full");
+            if (resizeMode) setActiveResizeBlock(null);
+          }}
+          onToggleResize={() => {
+            setActiveResizeBlock(resizeMode ? null : uid);
+          }}
+          onExitResize={() => {
+            if (resizeMode) setActiveResizeBlock(null);
+          }}
+          onStepWidth={stepBlockWidth}
+          onStepHeight={stepCanvasHeight}
+          onResetWidth={resetBlockWidth}
+        />
+      </div>
+      {#if align === "right" || align === "center"}
+        <BlockResizeHandle
+          {align}
+          side="start"
+          variant="edge"
+          active={resizeMode}
+          focusable={resizeMode}
+          ariaLabel={align === "center"
+            ? "Resize canvas width from left"
+            : "Resize canvas width"}
+          title={resizeMode
+            ? "Drag or use ←/→ arrow keys to resize canvas width (double-click to reset, Esc to exit)"
+            : "Drag to resize canvas width (double-click to reset)"}
+          getHost={() => slot}
+          onResize={(width) => {
+            blockWidth = width;
+          }}
+          onCommit={commitBlockWidth}
+          onReset={resetBlockWidth}
+        />
+      {/if}
+      {#if align === "left" || align === "center"}
+        <BlockResizeHandle
+          {align}
+          side="end"
+          variant="edge"
+          active={resizeMode}
+          focusable={resizeMode}
+          ariaLabel={align === "center"
+            ? "Resize canvas width from right"
+            : "Resize canvas width"}
+          title={resizeMode
+            ? "Drag or use ←/→ arrow keys to resize canvas width (double-click to reset, Esc to exit)"
+            : "Drag to resize canvas width (double-click to reset)"}
+          getHost={() => slot}
+          onResize={(width) => {
+            blockWidth = width;
+          }}
+          onCommit={commitBlockWidth}
+          onReset={resetBlockWidth}
+        />
+      {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
         class="canvas-height-handle"
+        class:is-resizing={resizeMode}
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize canvas height"
-        title="Drag to resize canvas height"
+        aria-valuemin={CANVAS_MIN_HEIGHT}
+        aria-valuemax={CANVAS_MAX_HEIGHT}
+        aria-valuenow={Math.round(shownHeight)}
+        tabindex={resizeMode ? 0 : undefined}
+        title={resizeMode
+          ? "Drag or use ↑/↓ arrow keys to resize canvas height (Esc to exit)"
+          : "Drag to resize canvas height"}
         onpointerdown={gestures.startHeightDrag}
         onpointermove={gestures.moveHeightDrag}
         onpointerup={gestures.endHeightDrag}
         onpointercancel={gestures.endHeightDrag}
+        onkeydown={handleHeightKeydown}
       ></div>
     {/if}
 

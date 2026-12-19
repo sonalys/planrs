@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import FloatingMenu from "./FloatingMenu.svelte";
   import Icon from "./Icon.svelte";
   import {
@@ -11,11 +12,15 @@
     fullWidth: boolean;
     resizing: boolean;
     hasCustomWidth: boolean;
+    ariaLabel?: string;
+    placement?: "top-end" | "bottom-end";
+    variant?: "footer" | "island";
     onAlignChange: (align: BlockAlign) => void;
     onFullWidth: () => void;
     onToggleResize: () => void;
     onExitResize: () => void;
     onStepWidth: (direction: -1 | 1) => void;
+    onStepHeight?: (direction: -1 | 1) => void;
     onResetWidth?: () => void;
   }
 
@@ -24,11 +29,15 @@
     fullWidth,
     resizing,
     hasCustomWidth,
+    ariaLabel = "Table layout settings",
+    placement = "top-end",
+    variant = "footer",
     onAlignChange,
     onFullWidth,
     onToggleResize,
     onExitResize,
     onStepWidth,
+    onStepHeight,
     onResetWidth,
   }: Props = $props();
 
@@ -48,8 +57,10 @@
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      const handleFocused = document.activeElement?.classList.contains(
-        "block-resize-handle",
+      const handleFocused = Boolean(
+        document.activeElement?.closest(
+          ".block-resize-handle, .canvas-height-handle, .map-height-handle",
+        ),
       );
       onExitResize();
       if (handleFocused) gearBtnEl?.focus();
@@ -62,6 +73,13 @@
       event.preventDefault();
       event.stopPropagation();
       onStepWidth(event.key === "ArrowRight" ? 1 : -1);
+    } else if (
+      onStepHeight &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      onStepHeight(event.key === "ArrowDown" ? 1 : -1);
     }
   }
 </script>
@@ -72,13 +90,16 @@
   bind:this={gearBtnEl}
   type="button"
   class="block-layout-gear"
+  class:is-island={variant === "island"}
   class:is-resizing={resizing}
   aria-haspopup="true"
   aria-expanded={menuOpen}
   aria-controls={menuOpen ? `${uid}-menu` : undefined}
   aria-label="Layout settings"
   title={resizing
-    ? "Layout settings (resizing active — Esc to exit, ←/→ arrows to resize)"
+    ? onStepHeight
+      ? "Layout settings (resizing active — Esc to exit, ←/→ for width, ↑/↓ for height)"
+      : "Layout settings (resizing active — Esc to exit, ←/→ arrows to resize)"
     : "Layout settings"}
   onclick={() => {
     menuOpen = !menuOpen;
@@ -93,12 +114,12 @@
     id={`${uid}-menu`}
     class="block-layout-menu"
     anchor={gearBtnEl}
-    placement="top-end"
+    {placement}
     gap={6}
     mode="group"
     initialFocus="first"
     restoreFocus="escape"
-    ariaLabel="Table layout settings"
+    {ariaLabel}
     onclose={() => {
       menuOpen = false;
     }}
@@ -151,8 +172,12 @@
         class="block-layout-item block-layout-resize-item"
         aria-pressed={resizing}
         onclick={() => {
+          const entering = !resizing;
           menuOpen = false;
           onToggleResize();
+          if (entering) {
+            void tick().then(() => gearBtnEl?.focus());
+          }
         }}
       >
         <Icon name="arrow-left-right" size={13} />
@@ -206,10 +231,53 @@
     color: var(--accent);
   }
 
+  .block-layout-gear.is-island {
+    inline-size: 32px;
+    min-block-size: 32px;
+    block-size: 32px;
+    border: 1px solid var(--canvas-line, var(--border));
+    border-radius: var(--radius-lg, 8px);
+    background: var(--canvas-island, var(--surface));
+    backdrop-filter: var(--popover-backdrop);
+    box-shadow: var(--canvas-island-shadow, var(--shadow-island));
+    color: var(--canvas-ink, var(--text));
+  }
+
+  .block-layout-gear.is-island[aria-expanded="true"] {
+    background:
+      linear-gradient(
+        var(--canvas-island-hover, var(--hover)),
+        var(--canvas-island-hover, var(--hover))
+      ),
+      var(--canvas-island, var(--surface));
+    color: var(--canvas-ink, var(--text));
+  }
+
+  .block-layout-gear.is-island.is-resizing {
+    border-color: var(--canvas-accent, var(--accent));
+    background: var(--canvas-accent-soft, var(--accent-soft));
+    color: var(--canvas-accent-ink, var(--accent));
+  }
+
   @media (hover: hover) {
     .block-layout-gear:hover {
       background: var(--hover);
       color: var(--text);
+    }
+
+    .block-layout-gear.is-island:hover {
+      background:
+        linear-gradient(
+          var(--canvas-island-hover, var(--hover)),
+          var(--canvas-island-hover, var(--hover))
+        ),
+        var(--canvas-island, var(--surface));
+      color: var(--canvas-ink, var(--text));
+    }
+
+    .block-layout-gear.is-island.is-resizing:hover {
+      background: var(--canvas-accent-soft, var(--accent-soft));
+      color: var(--canvas-accent-ink, var(--accent));
     }
   }
 
@@ -325,6 +393,22 @@
   .block-layout-item:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+
+  @media (max-width: 640px), (pointer: coarse) {
+    .block-layout-gear.is-island {
+      inline-size: 36px;
+      min-block-size: 36px;
+      block-size: 36px;
+    }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .block-layout-gear.is-island {
+      inline-size: 38px;
+      min-block-size: 38px;
+      block-size: 38px;
+    }
   }
 
   @media (pointer: coarse) {

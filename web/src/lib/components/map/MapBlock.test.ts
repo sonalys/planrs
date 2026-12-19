@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, mapObjectId, userId } from '@/lib/models/ids'
 import type {
@@ -2030,5 +2031,158 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       widthSpy.mockRestore()
       heightSpy.mockRestore()
     }
+  })
+
+  it('supports layout gear inside card, dual center resize handles, edge width resize, and keyboard resize mode for width and height', async () => {
+    localStorage.clear()
+    const onheight = vi.fn()
+    const { container } = render(MapBlock, {
+      sectionId: 'map-layout-gear',
+      objects: [],
+      height: 420,
+      canWrite: true,
+      networkOnline: false,
+      onheight,
+    })
+    const slot = must(
+      container.querySelector<HTMLElement>('.map-card-slot'),
+      'map card slot',
+    )
+    const card = must(
+      container.querySelector<HTMLElement>('.map-card'),
+      'map card',
+    )
+    const gear = must(
+      card.querySelector<HTMLButtonElement>(
+        'button[aria-label="Layout settings"]',
+      ),
+      'layout gear inside card',
+    )
+    const leftHandle = must(
+      card.querySelector<HTMLButtonElement>(
+        'button[aria-label="Resize map width from left"]',
+      ),
+      'map left width handle',
+    )
+    const rightHandle = must(
+      card.querySelector<HTMLButtonElement>(
+        'button[aria-label="Resize map width from right"]',
+      ),
+      'map right width handle',
+    )
+    const heightHandle = must(
+      card.querySelector<HTMLElement>('.map-height-handle'),
+      'map height handle',
+    )
+
+    expect(slot.dataset.align).toBe('center')
+    expect(leftHandle.dataset.side).toBe('start')
+    expect(rightHandle.dataset.side).toBe('end')
+    expect(leftHandle.getAttribute('tabindex')).toBe('-1')
+    expect(rightHandle.getAttribute('tabindex')).toBe('-1')
+    expect(heightHandle.getAttribute('tabindex')).toBeNull()
+
+    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 420,
+      top: 0,
+      right: 600,
+      bottom: 420,
+      left: 0,
+      toJSON: () => ({}),
+    })
+
+    await fireEvent.pointerDown(leftHandle, {
+      button: 0,
+      pointerId: 1,
+      clientX: 0,
+    })
+    await fireEvent.pointerMove(leftHandle, { pointerId: 1, clientX: 30 })
+    await fireEvent.pointerUp(leftHandle, { pointerId: 1, clientX: 30 })
+    expect(slot.style.getPropertyValue('--map-frame-width')).toBe('540px')
+
+    await fireEvent.pointerDown(rightHandle, {
+      button: 0,
+      pointerId: 2,
+      clientX: 600,
+    })
+    await fireEvent.pointerMove(rightHandle, { pointerId: 2, clientX: 570 })
+    await fireEvent.pointerUp(rightHandle, { pointerId: 2, clientX: 570 })
+    expect(slot.style.getPropertyValue('--map-frame-width')).toBe('540px')
+
+    await fireEvent.click(gear)
+    await fireEvent.click(
+      must(
+        document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Align right"]',
+        ),
+        'align right button',
+      ),
+    )
+    expect(slot.dataset.align).toBe('right')
+    expect(card.querySelectorAll('button.block-resize-handle')).toHaveLength(1)
+    const widthHandle = must(
+      card.querySelector<HTMLButtonElement>('button.block-resize-handle'),
+      'map width handle',
+    )
+    expect(widthHandle.dataset.side).toBe('start')
+
+    await fireEvent.pointerDown(widthHandle, {
+      button: 0,
+      pointerId: 3,
+      clientX: 0,
+    })
+    await fireEvent.pointerMove(widthHandle, { pointerId: 3, clientX: 40 })
+    await fireEvent.pointerUp(widthHandle, { pointerId: 3, clientX: 40 })
+    expect(slot.style.getPropertyValue('--map-frame-width')).toBe('560px')
+
+    await fireEvent.click(gear)
+    await fireEvent.click(
+      must(
+        [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '.block-layout-menu button',
+          ),
+        ].find((btn) => btn.textContent?.includes('Resize')),
+        'resize mode button',
+      ),
+    )
+    await tick()
+
+    expect(gear.classList.contains('is-resizing')).toBe(true)
+    expect(widthHandle.getAttribute('tabindex')).toBe('0')
+    expect(heightHandle.getAttribute('tabindex')).toBe('0')
+
+    await fireEvent.keyDown(gear, { key: 'ArrowLeft' })
+    expect(slot.style.getPropertyValue('--map-frame-width')).toBe('624px')
+
+    await fireEvent.keyDown(gear, { key: 'ArrowDown' })
+    expect(onheight).toHaveBeenCalledWith(444)
+
+    heightHandle.focus()
+    await fireEvent.keyDown(heightHandle, { key: 'ArrowUp' })
+    expect(onheight).toHaveBeenCalledWith(396)
+
+    await fireEvent.keyDown(heightHandle, { key: 'Escape' })
+    await tick()
+    expect(gear.classList.contains('is-resizing')).toBe(false)
+    expect(document.activeElement).toBe(gear)
+
+    const readOnly = render(MapBlock, {
+      sectionId: 'map-layout-ro',
+      objects: [],
+      height: 420,
+      canWrite: false,
+      networkOnline: false,
+    })
+    expect(
+      readOnly.container.querySelector('button[aria-label="Layout settings"]'),
+    ).toBeNull()
+    expect(
+      readOnly.container.querySelector('button.block-resize-handle'),
+    ).toBeNull()
+    localStorage.clear()
   })
 })

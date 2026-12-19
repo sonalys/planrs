@@ -13,6 +13,7 @@ export const BLOCK_ALIGN_CHOICES: ReadonlyArray<{
 
 const BLOCK_MIN_WIDTH = 280
 export const BLOCK_WIDTH_STEP = 24
+export const BLOCK_HEIGHT_STEP = 24
 
 const ALIGN_PREFIX = 'blockAlign:'
 const WIDTH_PREFIX = 'blockWidth:'
@@ -41,19 +42,23 @@ function isBlockAlign(value: unknown): value is BlockAlign {
   return value === 'left' || value === 'center' || value === 'right'
 }
 
-export function readBlockAlign(blockId: string | undefined): BlockAlign {
-  if (!blockId) return 'left'
+export function readBlockAlign(
+  blockId: string | undefined,
+  defaultAlign: BlockAlign = 'left',
+): BlockAlign {
+  if (!blockId) return defaultAlign
   const stored = readJson<unknown>(`${ALIGN_PREFIX}${blockId}`, null)
-  return isBlockAlign(stored) ? stored : 'left'
+  return isBlockAlign(stored) ? stored : defaultAlign
 }
 
 export function saveBlockAlign(
   blockId: string | undefined,
   align: BlockAlign,
+  defaultAlign: BlockAlign = 'left',
 ): void {
   if (!blockId) return
   const key = `${ALIGN_PREFIX}${blockId}`
-  if (align === 'left') removeJson(key)
+  if (align === defaultAlign) removeJson(key)
   else cacheJson(key, align)
 }
 
