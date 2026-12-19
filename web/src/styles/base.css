@@ -342,15 +342,19 @@ th {
   display: none;
 }
 
-th[aria-sort] .sort-indicator,
+th[aria-sort] .sort-indicator {
+  opacity: 1;
+  color: var(--accent);
+}
+
 button:focus-visible .sort-indicator {
   opacity: 1;
   color: var(--text);
 }
 
 @media (hover: hover) {
-  th:hover .sort-indicator,
-  button:hover .sort-indicator {
+  th:not([aria-sort]):hover .sort-indicator,
+  th:not([aria-sort]) button:hover .sort-indicator {
     opacity: 1;
     color: var(--text);
   }
