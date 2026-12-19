@@ -975,7 +975,6 @@
                   <button
                     type="button"
                     class="trash-restore-btn"
-                    title={`Restore ${title}`}
                     aria-label={`Restore ${title}`}
                     disabled={!networkOnline || busy}
                     onclick={() => void handleRestore(page)}
@@ -1015,7 +1014,6 @@
               <button
                 type="button"
                 class="trash-restore-btn folder-card-elevated"
-                title={`Restore ${title}`}
                 aria-label={`Restore ${title}`}
                 disabled={!networkOnline || busy}
                 onclick={() => void handleRestore(page)}
@@ -1059,7 +1057,6 @@
               <button
                 type="button"
                 class="trash-restore-btn folder-card-elevated"
-                title={`Restore ${title}`}
                 aria-label={`Restore ${title}`}
                 disabled={!networkOnline || busy}
                 onclick={() => void handleRestore(page)}

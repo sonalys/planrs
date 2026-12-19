@@ -269,7 +269,7 @@
                 {user.name}
               </button>
             {:else}
-              <span class="presence-person-name" title={user.name}>
+              <span class="presence-person-name">
                 {user.name}
               </span>
             {/if}

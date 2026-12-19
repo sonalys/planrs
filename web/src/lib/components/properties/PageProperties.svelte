@@ -405,13 +405,13 @@
                   <span class="property-unnamed muted">{label}</span>
                 {:else if locked}
                   <span class="property-name-locked" title={lockTitle}>
-                    <code title={label}>{label}</code>
+                    <code>{label}</code>
                     <span class="property-schema-lock" aria-label={lockTitle}>
                       <Icon name="lock" size={11} />
                     </span>
                   </span>
                 {:else}
-                  <code title={label}>{label}</code>
+                  <code>{label}</code>
                 {/if}
               {/if}
             </td>

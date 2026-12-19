@@ -648,7 +648,7 @@
                 {/if}
               </span>
               <span class="blob-picker-tile-info">
-                <span class="blob-picker-item-name" title={label}>{label}</span>
+                <span class="blob-picker-item-name">{label}</span>
                 <span class="blob-picker-item-meta">
                   {formatFileSize(item.size)}{date ? ` · ${date}` : ""}
                 </span>
@@ -705,7 +705,7 @@
                 </span>
               {/if}
               <span class="blob-picker-row-body">
-                <span class="blob-picker-item-name" title={label}>{label}</span>
+                <span class="blob-picker-item-name">{label}</span>
                 <span class="blob-picker-item-meta">
                   <span>{formatFileSize(item.size)}</span>
                   <span aria-hidden="true">·</span>
