@@ -365,14 +365,27 @@ const AGGREGATE_SPECS: Record<AggregateOp, AggregateOpSpec> = {
   },
 }
 
+const POSITIONAL_AGGREGATE_OPS: ReadonlySet<AggregateOp> = new Set([
+  'first',
+  'last',
+  'reverse',
+  'take',
+])
+
+export function isPositionalAggregateOp(op: AggregateOp): boolean {
+  return POSITIONAL_AGGREGATE_OPS.has(op)
+}
+
 export function aggregateOpsForType(
   itemType: DslType,
+  options?: { unordered?: boolean },
 ): readonly AggregateOpSpec[] {
+  let ops: readonly AggregateOpSpec[]
   switch (itemType.type) {
     case 'integer':
     case 'float':
     case 'duration':
-      return [
+      ops = [
         AGGREGATE_SPECS.sum,
         AGGREGATE_SPECS.avg,
         AGGREGATE_SPECS.min,
@@ -385,8 +398,9 @@ export function aggregateOpsForType(
         AGGREGATE_SPECS.first,
         AGGREGATE_SPECS.last,
       ]
+      break
     case 'time':
-      return [
+      ops = [
         { ...AGGREGATE_SPECS.min, label: 'Earliest (Min)' },
         { ...AGGREGATE_SPECS.max, label: 'Latest (Max)' },
         AGGREGATE_SPECS.count,
@@ -394,12 +408,14 @@ export function aggregateOpsForType(
         AGGREGATE_SPECS.first,
         AGGREGATE_SPECS.last,
       ]
+      break
     case 'boolean':
-      return [AGGREGATE_SPECS.all, AGGREGATE_SPECS.any, AGGREGATE_SPECS.count]
+      ops = [AGGREGATE_SPECS.all, AGGREGATE_SPECS.any, AGGREGATE_SPECS.count]
+      break
     case 'string':
     case 'url':
     case 'color':
-      return [
+      ops = [
         AGGREGATE_SPECS.join,
         AGGREGATE_SPECS.unique,
         AGGREGATE_SPECS.count,
@@ -409,16 +425,18 @@ export function aggregateOpsForType(
         AGGREGATE_SPECS.reverse,
         AGGREGATE_SPECS.take,
       ]
+      break
     case 'record':
-      return [
+      ops = [
         AGGREGATE_SPECS.count,
         AGGREGATE_SPECS.first,
         AGGREGATE_SPECS.last,
         AGGREGATE_SPECS.reverse,
         AGGREGATE_SPECS.take,
       ]
+      break
     default:
-      return [
+      ops = [
         AGGREGATE_SPECS.count,
         AGGREGATE_SPECS.sum,
         AGGREGATE_SPECS.avg,
@@ -429,7 +447,11 @@ export function aggregateOpsForType(
         AGGREGATE_SPECS.first,
         AGGREGATE_SPECS.last,
       ]
+      break
   }
+  return options?.unordered
+    ? ops.filter((spec) => !POSITIONAL_AGGREGATE_OPS.has(spec.id))
+    : ops
 }
 
 export function aggregateOpSpec(op: AggregateOp): AggregateOpSpec {

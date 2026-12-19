@@ -452,9 +452,11 @@ fn diff_trigger_payload(
         (
             Type::List {
                 item: Some(old_item),
+                ..
             },
             Type::List {
                 item: Some(new_item),
+                ..
             },
         ) => {
             diff_trigger_payload(trigger, path, old_item, new_item, out);
@@ -487,7 +489,7 @@ fn param_type_compatible(old: &Type, new: &Type) -> bool {
     }
     match (old, new) {
         (_, Type::Any) | (Type::Integer, Type::Float) => true,
-        (Type::List { item: old_item }, Type::List { item: new_item }) => {
+        (Type::List { item: old_item, .. }, Type::List { item: new_item, .. }) => {
             match (old_item, new_item) {
                 (_, None) => true,
                 (Some(a), Some(b)) => param_type_compatible(a, b),
@@ -558,9 +560,11 @@ fn diff_return_type(
         (
             Type::List {
                 item: Some(old_item),
+                ..
             },
             Type::List {
                 item: Some(new_item),
+                ..
             },
         ) => {
             diff_return_type(function, path, old_item, new_item, out);

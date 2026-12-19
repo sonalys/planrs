@@ -12,15 +12,11 @@ use crate::engine::{self, Bindings};
 use crate::plugins::PluginCatalog;
 #[test]
 fn list_functions_take_typed_lambdas() {
-    let entries = Type::List {
-        item: Some(Box::new(checklist())),
-    };
+    let entries = Type::list(Some(checklist()));
     assert_eq!(clean("tasks.filter(|t| !t.checked)"), entries);
     assert_eq!(
         clean("tasks.map(|t| t.label)"),
-        Type::List {
-            item: Some(Box::new(Type::String))
-        }
+        Type::list(Some(Type::String))
     );
     assert_eq!(clean("tasks.reduce(|n, t| n + 1, 0)"), Type::Integer);
     assert_eq!(clean("tasks.all(|t| t.checked)"), Type::Boolean);
@@ -311,12 +307,8 @@ fn number_helpers_are_typed() {
 }
 #[test]
 fn list_shaping_keeps_the_lists_type() {
-    let texts = Type::List {
-        item: Some(Box::new(Type::String)),
-    };
-    let entries = Type::List {
-        item: Some(Box::new(checklist())),
-    };
+    let texts = Type::list(Some(Type::String));
+    let entries = Type::list(Some(checklist()));
     for (expression, ty) in [
         ("tags.sort()", texts.clone()),
         ("tags.reverse()", texts.clone()),
@@ -326,7 +318,7 @@ fn list_shaping_keeps_the_lists_type() {
         ("tasks.sort_by(|t| t.label)", entries.clone()),
         ("tasks.sort_by(|t| t.checked).take(1)", entries),
         ("tags.skip(1).first()", Type::String),
-        ("sort(())", Type::List { item: None }),
+        ("sort(())", Type::list(None)),
     ] {
         assert_eq!(clean(expression), ty, "{expression}");
     }
@@ -362,9 +354,7 @@ fn list_shaping_keeps_the_lists_type() {
 }
 #[test]
 fn appending_and_joining_are_typed() {
-    let list = |item: Type| Type::List {
-        item: Some(Box::new(item)),
-    };
+    let list = |item: Type| Type::list(Some(item));
     let texts = list(Type::String);
     let numbers = list(Type::Float);
     for (expression, ty) in [
@@ -390,7 +380,7 @@ fn appending_and_joining_are_typed() {
         ("[].append(\"a\", ())", texts.clone()),
         ("[].append_all(tags)", texts.clone()),
         ("().append_all(tags)", texts),
-        ("[].append(())", Type::List { item: None }),
+        ("[].append(())", Type::list(None)),
         ("tags.join(\", \")", Type::String),
         ("tags.join(())", Type::String),
         ("join((), \", \")", Type::String),
@@ -487,9 +477,7 @@ fn appending_and_joining_are_typed() {
 }
 #[test]
 fn a_lists_type_reads_brackets_and_its_item() {
-    let list = |item: Option<Type>| Type::List {
-        item: item.map(Box::new),
-    };
+    let list = |item: Option<Type>| Type::list(item);
     assert_eq!(list(Some(Type::String)).name(), "[]text");
     assert_eq!(list(Some(Type::Integer)).name(), "[]whole number");
     assert_eq!(list(Some(Type::Reference)).name(), "[]page");
@@ -603,17 +591,13 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
             (col_active.to_owned(), Type::Boolean),
         ]),
     };
-    let table_ty = Type::List {
-        item: Some(Box::new(row_ty)),
-    };
-    let tasks_ty = Type::List {
-        item: Some(Box::new(Type::Record {
-            fields: BTreeMap::from([
-                ("checked".to_owned(), Type::Boolean),
-                ("label".to_owned(), Type::String),
-            ]),
-        })),
-    };
+    let table_ty = Type::unordered_list(Some(row_ty));
+    let tasks_ty = Type::list(Some(Type::Record {
+        fields: BTreeMap::from([
+            ("checked".to_owned(), Type::Boolean),
+            ("label".to_owned(), Type::String),
+        ]),
+    }));
     let env = Env::from([
         (table.clone(), table_ty.clone()),
         (tasks.clone(), tasks_ty.clone()),
@@ -637,9 +621,7 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
     let tasks_checked = format!("{tasks}.checked");
     assert_eq!(
         check(&tasks_checked, &env, None).ty,
-        Type::List {
-            item: Some(Box::new(Type::Boolean))
-        }
+        Type::list(Some(Type::Boolean))
     );
     let missing_checked = check(&format!("{table}.{col_missing}"), &env, None);
     assert!(
@@ -844,4 +826,171 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
         written_idx, slash,
         "error mapped to {written_idx}, expected {slash}"
     );
+}
+
+#[test]
+fn table_rows_reject_positional_ops_until_sorted() {
+    use crate::dsl::scope::Rule;
+    let doc = "0190a000_0000_7000_8000_00000000d0c1";
+    let table = format!("v_{doc}_blk_0190a000_0000_7000_8000_0000000b10c2");
+    let tasks = format!("v_{doc}_blk_0190a000_0000_7000_8000_0000000b10c1");
+    let col_amount = "v_col_0190a000_0000_7000_8000_00000000c001";
+    let col_active = "v_col_0190a000_0000_7000_8000_00000000c004";
+    let row_ty = Type::Record {
+        fields: BTreeMap::from([
+            (col_amount.to_owned(), Type::Integer),
+            (col_active.to_owned(), Type::Boolean),
+        ]),
+    };
+    let table_ty = Type::unordered_list(Some(row_ty.clone()));
+    let tasks_ty = Type::list(Some(Type::Record {
+        fields: BTreeMap::from([
+            ("checked".to_owned(), Type::Boolean),
+            ("label".to_owned(), Type::String),
+        ]),
+    }));
+    let env = Env::from([
+        (table.clone(), table_ty),
+        (tasks.clone(), tasks_ty),
+        ("flag".to_owned(), Type::Boolean),
+    ]);
+    let rule = Rule {
+        scope: Some(table.clone()),
+        ..Rule::default()
+    };
+    let catalog = PluginCatalog::default();
+    let check_in_rule = |expression: &str| {
+        read_rule(
+            expression,
+            &env,
+            None,
+            Plugins {
+                catalog: &catalog,
+                lenient: false,
+            },
+            false,
+            &rule,
+            None,
+        )
+    };
+    for expression in [
+        format!("{table}.first()"),
+        format!("{table}.last()"),
+        format!("{table}.nth(0)"),
+        format!("{table}.take(2)"),
+        format!("{table}.skip(1)"),
+        format!("{table}.reverse()"),
+        format!("first({table})"),
+        format!("last({table})"),
+        format!("nth({table}, 0)"),
+        format!("take({table}, 2)"),
+        format!("skip({table}, 1)"),
+        format!("reverse({table})"),
+        format!("{table}.filter(|r| r.{col_active}).first()"),
+        format!("{table}.sort().first()"),
+        format!("old({table}).first()"),
+        format!("added({table}).last()"),
+        format!("removed({table}).nth(0)"),
+        format!("edited({table}).take(1)"),
+        format!("if flag {{ {table} }} else {{ [] }}.first()"),
+        format!("choose(flag, [], {table}).last()"),
+        format!("[].append_all({table}).first()"),
+    ] {
+        let found = check_in_rule(&expression);
+        assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
+        assert_eq!(found.diagnostics[0].severity, Severity::Error);
+        assert!(
+            found.diagnostics[0]
+                .message
+                .contains("Table rows have no fixed order: sort them with .sort_by(…)"),
+            "{expression}: {:?}",
+            found.diagnostics[0].message
+        );
+    }
+    let single_err = check(&format!("{table}.first().{col_amount}"), &env, None);
+    assert_eq!(single_err.diagnostics.len(), 1, "{single_err:?}");
+    assert_eq!(single_err.ty, Type::Integer);
+    for expression in [
+        format!("{table}.{col_amount}.first()"),
+        format!("{table}.{col_amount}.last()"),
+        format!("{table}.{col_amount}.nth(0)"),
+        format!("{table}.{col_amount}.take(2)"),
+        format!("{table}.{col_amount}.skip(1)"),
+        format!("{table}.{col_amount}.reverse()"),
+        format!("{table}.map(|r| r.{col_amount}).first()"),
+        format!("{table}.{col_amount}.unique().last()"),
+    ] {
+        let found = check(&expression, &env, None);
+        assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
+        assert_eq!(found.diagnostics[0].severity, Severity::Error);
+        assert!(
+            found.diagnostics[0]
+                .message
+                .contains("Values from a table have no fixed order: sort them with .sort()"),
+            "{expression}: {:?}",
+            found.diagnostics[0].message
+        );
+    }
+    for (expression, expected) in [
+        (
+            format!("{table}.sort_by(|r| r.{col_amount}).first()"),
+            row_ty.clone(),
+        ),
+        (
+            format!("{table}.sort_by(|r| r.{col_amount}).last()"),
+            row_ty.clone(),
+        ),
+        (
+            format!("{table}.sort_by(|r| r.{col_amount}).nth(0)"),
+            row_ty,
+        ),
+        (
+            format!("{table}.sort_by(|r| r.{col_amount}).take(2)"),
+            Type::list(Some(Type::Record {
+                fields: BTreeMap::from([
+                    (col_amount.to_owned(), Type::Integer),
+                    (col_active.to_owned(), Type::Boolean),
+                ]),
+            })),
+        ),
+        (
+            format!("{table}.sort_by(|r| r.{col_amount}).skip(1).reverse().first().{col_amount}"),
+            Type::Integer,
+        ),
+        (
+            format!(
+                "{table}.filter(|r| r.{col_active}).sort_by(|r| r.{col_amount}).first().{col_amount}"
+            ),
+            Type::Integer,
+        ),
+        (
+            format!("{table}.sort_by(|r| r.{col_amount}).{col_amount}.first()"),
+            Type::Integer,
+        ),
+        (
+            format!("{table}.{col_amount}.sort().first()"),
+            Type::Integer,
+        ),
+        (format!("{table}.{col_amount}.sort().last()"), Type::Integer),
+        (
+            format!("{table}.{col_amount}.sort().reverse().take(3).nth(0)"),
+            Type::Integer,
+        ),
+        (format!("{table}.count()"), Type::Integer),
+        (format!("{table}.{col_amount}.sum()"), Type::Integer),
+        (
+            format!("{table}.find(|r| r.{col_active}).{col_amount}"),
+            Type::Integer,
+        ),
+        (format!("{tasks}.first().label"), Type::String),
+        (format!("{tasks}.last().label"), Type::String),
+        (format!("{tasks}.nth(0).label"), Type::String),
+        (format!("{tasks}.take(1).count()"), Type::Integer),
+        (format!("{tasks}.skip(1).count()"), Type::Integer),
+        (format!("{tasks}.reverse().count()"), Type::Integer),
+    ] {
+        let found = check(&expression, &env, None);
+        assert_eq!(found.diagnostics, [], "{expression}: {found:?}");
+        assert_eq!(found.ty, expected, "{expression}");
+    }
 }

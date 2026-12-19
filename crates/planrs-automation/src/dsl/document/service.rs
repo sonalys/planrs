@@ -331,7 +331,9 @@ pub fn complete_header_document(
     match field {
         Some(field) if parts == Parts::Entries => {
             let valid_field = match ty {
-                Type::List { item: Some(item) } => match item.as_ref() {
+                Type::List {
+                    item: Some(item), ..
+                } => match item.as_ref() {
                     Type::Record { fields } => fields.contains_key(field),
                     _ => false,
                 },
@@ -410,7 +412,9 @@ pub fn complete_header_document(
                 offers.push(event("added", "Runs when something is added to it."));
                 offers.push(event("removed", "Runs when something is removed from it."));
             }
-            if let Type::List { item: Some(item) } = ty
+            if let Type::List {
+                item: Some(item), ..
+            } = ty
                 && let Type::Record { fields } = item.as_ref()
             {
                 for name in fields.keys() {

@@ -388,7 +388,7 @@ fn every_expression_ends() {
 fn a_lambda_reading_what_it_goes_through_fails_at_once() {
     let names = ["tags", "status", "row"];
     let typed = |name: &str| match name {
-        "tags" => (json!(["a", "b"]), dsl::Type::List { item: None }),
+        "tags" => (json!(["a", "b"]), dsl::Type::list(None)),
         "status" => (json!("a"), dsl::Type::String),
         _ => (json!({ "tags": ["a"], "owner": "a" }), dsl::Type::Dict),
     };
@@ -1054,9 +1054,7 @@ fn native_list_work_is_charged_by_the_lists_length() {
     let list = |count: i64| {
         (
             json!((0..count).rev().collect::<Vec<_>>()),
-            dsl::Type::List {
-                item: Some(Box::new(dsl::Type::Integer)),
-            },
+            dsl::Type::list(Some(dsl::Type::Integer)),
         )
     };
     let names = ["a", "b", "big"];

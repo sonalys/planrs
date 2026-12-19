@@ -532,7 +532,9 @@ impl Bindings {
     }
     pub(crate) fn items(&mut self, items: &[Item], ty: &Type) -> Result<Dynamic, String> {
         let of = match ty {
-            Type::List { item: Some(item) } => item.as_ref(),
+            Type::List {
+                item: Some(item), ..
+            } => item.as_ref(),
             _ => &Type::Any,
         };
         items

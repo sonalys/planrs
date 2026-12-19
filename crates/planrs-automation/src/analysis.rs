@@ -263,7 +263,7 @@ pub(crate) fn expected_value(append: bool, handle: &str, ty: Type) -> Result<Opt
             false,
             Type::Url | Type::Color | Type::Reference | Type::User | Type::Coordinates | Type::Dict,
         ) => None,
-        (true, Type::List { item }) => item.map(|item| *item),
+        (true, Type::List { item, .. }) => item.map(|item| *item),
         (true, ty) => {
             return Err(format!(
                 "adds to '{handle}', which holds {} and not a list",

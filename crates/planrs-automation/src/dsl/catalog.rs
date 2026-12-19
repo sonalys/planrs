@@ -1580,6 +1580,17 @@ static FUNCTIONS: &[Function] = &[
 pub fn functions() -> &'static [Function] {
     FUNCTIONS
 }
+pub(super) const POSITIONAL_LIST_FUNCTIONS: [&str; 6] =
+    ["first", "last", "nth", "take", "skip", "reverse"];
+
+pub(super) fn requires_ordered_list(function: &Function) -> bool {
+    POSITIONAL_LIST_FUNCTIONS.contains(&function.id)
+}
+
+pub(super) fn produces_ordered_list(function: &Function) -> bool {
+    matches!(function.id, "sort" | "sort_by")
+}
+
 pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usize) -> String {
     function
         .params
@@ -1587,8 +1598,18 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
         .enumerate()
         .skip(skip)
         .map(|(index, param)| match (param.class, receiver) {
-            (Class::Item, Some(Type::List { item: Some(item) })) => item.name(),
-            (Class::Items, Some(Type::List { item: Some(item) })) => format!("{}, …", item.name()),
+            (
+                Class::Item,
+                Some(Type::List {
+                    item: Some(item), ..
+                }),
+            ) => item.name(),
+            (
+                Class::Items,
+                Some(Type::List {
+                    item: Some(item), ..
+                }),
+            ) => format!("{}, …", item.name()),
             (Class::Same, Some(first)) if index == 1 && *first != Type::Any => first.name(),
             (Class::Like, Some(list @ Type::List { .. })) => list.name(),
             (class, _) => class.name().to_owned(),
@@ -1627,11 +1648,13 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
         (Returns::User, _) => Type::User.name(),
-        (Returns::Users, _) => Type::List {
-            item: Some(Box::new(Type::User)),
-        }
-        .name(),
-        (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
+        (Returns::Users, _) => Type::list(Some(Type::User)).name(),
+        (
+            Returns::Item,
+            Some(Type::List {
+                item: Some(item), ..
+            }),
+        ) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
@@ -1649,9 +1672,9 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         .name(),
         (Returns::Sum | Returns::Mean | Returns::Extreme, first) => {
             let known = match first {
-                Some(Type::List { item: Some(item) }) if !takes_function(function) => {
-                    aggregated(function.returns, item)
-                }
+                Some(Type::List {
+                    item: Some(item), ..
+                }) if !takes_function(function) => aggregated(function.returns, item),
                 _ => Type::Any,
             };
             match (known, function.returns) {

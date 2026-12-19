@@ -1788,9 +1788,7 @@ fn run_checked(
                         .map(|(name, slot)| (name.clone(), slot.ty()))
                         .collect(),
                 };
-                let list_type = crate::dsl::Type::List {
-                    item: Some(Box::new(item_type.clone())),
-                };
+                let list_type = crate::dsl::Type::list(Some(item_type.clone()));
                 let kept = match compile(&bindings, &env, part, list) {
                     Ok(compiled) => compiled,
                     Err(failure) => {

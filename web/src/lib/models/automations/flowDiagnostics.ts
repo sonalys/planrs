@@ -34,6 +34,7 @@ import {
   isItemTarget,
   isLoopContainerNode,
   isLoopReadOnly,
+  isPositionalAggregateOp,
   isReferenceWriteGate,
   isTriggerSpecificRef,
   isTypeCompatible,
@@ -53,6 +54,7 @@ import {
   resolvePortExpectedType,
   resolvePortOutputType,
   resolveSlotValueType,
+  resolveValueRefType,
   type RuleTarget,
   sameValueAttrs,
   type SlotValue,
@@ -1075,7 +1077,8 @@ export function graphProblems(
           break
         }
         case 'column_aggregate': {
-          if (!effectiveTransformSource(graph, node)) {
+          const src = effectiveTransformSource(graph, node)
+          if (!src) {
             problems.push({
               part: 'definition',
               nodeId: node.id,
@@ -1083,18 +1086,45 @@ export function graphProblems(
               incomplete: true,
               message: 'Aggregate: connect or pick a table, checklist, or list',
             })
+          } else if (values && isPositionalAggregateOp(cfg.op)) {
+            const srcType = resolveValueRefType(src, graph, values, catalog)
+            if (srcType.type === 'list' && srcType.unordered === true) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                portId: 'source',
+                live: true,
+                incomplete: false,
+                message:
+                  'Table rows have no fixed order: sort before using positional operations',
+              })
+            }
           }
           break
         }
         case 'list_item': {
-          if (!effectiveTransformSource(graph, node)) {
+          const src = effectiveTransformSource(graph, node)
+          if (!src) {
             problems.push({
               part: 'definition',
               nodeId: node.id,
               portId: 'source',
               incomplete: true,
-              message: 'Get List Item: connect a list, table, or checklist',
+              message: 'Get List Item: connect a list or checklist',
             })
+          } else if (values) {
+            const srcType = resolveValueRefType(src, graph, values, catalog)
+            if (srcType.type === 'list' && srcType.unordered === true) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                portId: 'source',
+                live: true,
+                incomplete: false,
+                message:
+                  'Table rows have no fixed order: sort before picking an item by position',
+              })
+            }
           }
           if (cfg.mode === 'index') {
             const idxSlot = effectivePortSlot(

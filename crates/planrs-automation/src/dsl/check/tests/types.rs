@@ -21,26 +21,11 @@ fn literals_have_their_types() {
     assert_eq!(clean("\"a\""), Type::String);
     assert_eq!(clean("true"), Type::Boolean);
     assert_eq!(clean("()"), Type::Nothing);
-    assert_eq!(
-        clean("[1, 2]"),
-        Type::List {
-            item: Some(Box::new(Type::Integer)),
-        }
-    );
-    assert_eq!(
-        clean("[1, 2.5]"),
-        Type::List {
-            item: Some(Box::new(Type::Float)),
-        }
-    );
-    assert_eq!(
-        clean("[today, due]"),
-        Type::List {
-            item: Some(Box::new(Type::Time)),
-        }
-    );
-    assert_eq!(clean("[1, \"a\"]"), Type::List { item: None });
-    assert_eq!(clean("[]"), Type::List { item: None });
+    assert_eq!(clean("[1, 2]"), Type::list(Some(Type::Integer)));
+    assert_eq!(clean("[1, 2.5]"), Type::list(Some(Type::Float)));
+    assert_eq!(clean("[today, due]"), Type::list(Some(Type::Time)));
+    assert_eq!(clean("[1, \"a\"]"), Type::list(None));
+    assert_eq!(clean("[]"), Type::list(None));
 }
 
 #[test]
@@ -193,13 +178,8 @@ fn what_is_expected_must_fit() {
         ("1", Type::Float),
         ("()", Type::Integer),
         ("len(\"a\")", Type::Boolean),
-        ("[\"a\"]", Type::List { item: None }),
-        (
-            "tags",
-            Type::List {
-                item: Some(Box::new(Type::String)),
-            },
-        ),
+        ("[\"a\"]", Type::list(None)),
+        ("tags", Type::list(Some(Type::String))),
         ("now.sub(due).hours()", Type::Float),
     ] {
         let found = check(expression, &env(), Some(&expected));
@@ -256,11 +236,9 @@ fn values_are_typed_from_the_document() {
     env.insert(entry.clone(), checklist());
     env.insert(
         rows.clone(),
-        Type::List {
-            item: Some(Box::new(Type::Record {
-                fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
-            })),
-        },
+        Type::unordered_list(Some(Type::Record {
+            fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+        })),
     );
     let typed = |expression: &str| {
         let found = check(expression, &env, None);
@@ -275,9 +253,7 @@ fn values_are_typed_from_the_document() {
     );
     assert_eq!(
         typed(&format!("{rows}.map(|r| r.{column})")),
-        Type::List {
-            item: Some(Box::new(Type::Integer))
-        }
+        Type::unordered_list(Some(Type::Integer))
     );
     assert_eq!(typed(&format!("`by ${{{STATUS_CHIP}}}`")), Type::String);
     assert_eq!(
@@ -410,9 +386,7 @@ fn templates_are_text_and_their_parts_are_checked() {
     );
     assert_eq!(
         clean("tasks.map(|t| `${t.label}: ${t.checked}`)"),
-        Type::List {
-            item: Some(Box::new(Type::String))
-        }
+        Type::list(Some(Type::String))
     );
     assert_eq!(clean("\"a ${nope}\""), Type::String);
     assert!(checked("\"a ${nope}\" == status").diagnostics.is_empty());
@@ -652,9 +626,7 @@ const BEN: &str = "5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d";
 const CAL: &str = "9c2d4e1f-0b7e-4a6b-8a6b-3f4a5c4d3e2f";
 fn with_users() -> (Env, Vec<(&'static str, Dynamic)>) {
     let mut env = env();
-    let users = Type::List {
-        item: Some(Box::new(Type::User)),
-    };
+    let users = Type::list(Some(Type::User));
     env.insert("owner".to_owned(), Type::User);
     env.insert("assignees".to_owned(), users.clone());
     let mut values = values();
@@ -668,9 +640,7 @@ fn users_are_written_by_their_id() {
     assert_eq!(clean(&written), Type::User);
     assert_eq!(stored(&written), json!(ANA));
     assert_eq!(check(&written, &env(), Some(&Type::User)).diagnostics, []);
-    let users = Type::List {
-        item: Some(Box::new(Type::User)),
-    };
+    let users = Type::list(Some(Type::User));
     assert_eq!(
         check(&format!("[{written}]"), &env(), Some(&users)).diagnostics,
         []
@@ -740,9 +710,7 @@ fn users_are_written_by_their_id() {
 }
 #[test]
 fn groups_are_typed_as_user_lists() {
-    let users = Type::List {
-        item: Some(Box::new(Type::User)),
-    };
+    let users = Type::list(Some(Type::User));
     assert_eq!(clean("group(\"engineering\")"), users);
     assert_eq!(
         check("group(\"engineering\")", &env(), Some(&users)).diagnostics,

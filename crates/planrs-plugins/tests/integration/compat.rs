@@ -60,9 +60,7 @@ fn additive_minor_update_has_no_breaking_changes() {
         kind: PluginFunctionKind::Query,
         about: String::new(),
         params: Vec::new(),
-        returns: Type::List {
-            item: Some(Box::new(Type::String)),
-        },
+        returns: Type::list(Some(Type::String)),
         fields: BTreeMap::new(),
     };
     let next_fns = vec![next_current, added];

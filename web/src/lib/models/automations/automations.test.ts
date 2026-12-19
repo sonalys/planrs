@@ -1554,4 +1554,86 @@ describe('table block handles and display labels (FR-AUTO-223, FR-AUTO-225)', ()
       ]),
     ).toEqual(['Table: Budget › Amount', 'Table: Budget › Column', 'Column'])
   })
+
+  it('rejects positional ops on unsorted tables via WASM until explicitly sorted', () => {
+    const colAmount = 'v_col_0190a000_0000_7000_8000_000000000001'
+    const tableHandle: AutomationHandle = {
+      kind: 'list',
+      block: '0190a000-0000-7000-8000-000000000010',
+      in_page: true,
+      fields: {
+        [colAmount]: {
+          name: '0190a000-0000-7000-8000-000000000001',
+          type: 'integer',
+          typed: true,
+        },
+      },
+      source: {
+        kind: 'table',
+        label: 'Budget',
+        block: '0190a000-0000-7000-8000-000000000010',
+      },
+    }
+    const checklistHandle: AutomationHandle = {
+      kind: 'list',
+      block: '0190a000-0000-7000-8000-000000000020',
+      in_page: true,
+      fields: {
+        label: { name: 'label', type: 'string' },
+        checked: { name: 'checked', type: 'boolean' },
+      },
+      source: {
+        kind: 'checklist',
+        label: 'Tasks',
+        block: '0190a000-0000-7000-8000-000000000020',
+      },
+    }
+    const tableEnv: Record<string, DslType> = {
+      budget: handleType(tableHandle),
+      tasks: handleType(checklistHandle),
+    }
+    expect(tableEnv.budget).toMatchObject({ type: 'list', unordered: true })
+    expect(
+      tableEnv.tasks.type === 'list' ? tableEnv.tasks.unordered : undefined,
+    ).toBeUndefined()
+
+    for (const expr of [
+      'budget.first()',
+      'budget.last()',
+      'budget.nth(0)',
+      'budget.take(2)',
+      'budget.skip(1)',
+      'budget.reverse()',
+      `budget.${colAmount}.first()`,
+    ]) {
+      const result = check(expr, tableEnv, null)
+      expect(result.diagnostics.length, expr).toBe(1)
+      expect(result.diagnostics[0].severity, expr).toBe('error')
+    }
+
+    expect(
+      check(`budget.sort_by(|r| r.${colAmount}).first()`, tableEnv, null)
+        .diagnostics,
+    ).toEqual([])
+    expect(
+      check(`budget.${colAmount}.sort().first()`, tableEnv, null).diagnostics,
+    ).toEqual([])
+    expect(check('tasks.first()', tableEnv, null).diagnostics).toEqual([])
+
+    const tableMembers = complete('budget.', 7, tableEnv).map((c) => c.label)
+    for (const name of ['first', 'last', 'nth', 'take', 'skip', 'reverse']) {
+      expect(tableMembers).not.toContain(name)
+    }
+    expect(tableMembers).toContain('sort_by')
+    expect(tableMembers).toContain('count')
+
+    const sortedExpr = `budget.sort_by(|r| r.${colAmount}).`
+    const sortedMembers = complete(
+      sortedExpr,
+      sortedExpr.length,
+      tableEnv,
+    ).map((c) => c.label)
+    expect(sortedMembers).toContain('first')
+    expect(sortedMembers).toContain('last')
+  })
 })

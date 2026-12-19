@@ -561,16 +561,18 @@ export function droppableStepsForPort(
         description:
           'Keep or discard items in this list inside a filter sub-canvas (list.filter).',
       })
-      addKindOption({
-        id: 'drop:list_item',
-        kind: 'list_item',
-        connectPortId: 'source',
-        group: 'Lists & Tables',
-        category: 'transform',
-        title: 'Get List Item',
-        description:
-          'Read the first, last, or indexed item/object from this list.',
-      })
+      if (!(outType && outType.type === 'list' && outType.unordered === true)) {
+        addKindOption({
+          id: 'drop:list_item',
+          kind: 'list_item',
+          connectPortId: 'source',
+          group: 'Lists & Tables',
+          category: 'transform',
+          title: 'Get List Item',
+          description:
+            'Read the first, last, or indexed item/object from this list.',
+        })
+      }
       addKindOption({
         id: 'drop:map_list',
         kind: 'map_list',

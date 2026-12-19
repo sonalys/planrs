@@ -24,7 +24,12 @@ pub fn to_script(value: &Value, ty: &Type) -> Result<Dynamic, String> {
             }
             return Ok(Dynamic::from_map(map));
         }
-        (Value::Array(items), Type::List { item: Some(item) }) => {
+        (
+            Value::Array(items),
+            Type::List {
+                item: Some(item), ..
+            },
+        ) => {
             let items = items
                 .iter()
                 .map(|value| to_script(value, item))
@@ -95,7 +100,9 @@ pub(crate) fn to_plugin(value: &Dynamic, ty: &Type) -> Result<Value, String> {
     }
     if let Ok(items) = value.as_array_ref() {
         let item = match ty {
-            Type::List { item: Some(item) } => item,
+            Type::List {
+                item: Some(item), ..
+            } => item,
             _ => &Type::Any,
         };
         return items
@@ -104,7 +111,9 @@ pub(crate) fn to_plugin(value: &Dynamic, ty: &Type) -> Result<Value, String> {
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array);
     }
-    if let Type::List { item: Some(item) } = ty
+    if let Type::List {
+        item: Some(item), ..
+    } = ty
         && !matches!(item.as_ref(), Type::Any)
     {
         return Ok(Value::Array(vec![to_plugin(value, item)?]));
@@ -182,7 +191,9 @@ fn answered(value: &Value, ty: &Type) -> Dynamic {
         }
         (Value::Array(items), _) => {
             let item = match ty {
-                Type::List { item: Some(item) } => item,
+                Type::List {
+                    item: Some(item), ..
+                } => item,
                 _ => &Type::Any,
             };
             Dynamic::from_array(items.iter().map(|value| answered(value, item)).collect())

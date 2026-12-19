@@ -32,25 +32,10 @@ fn env() -> Env {
         ("page".to_owned(), Type::Reference),
         ("user".to_owned(), Type::User),
         ("done".to_owned(), Type::Boolean),
-        (
-            "tags".to_owned(),
-            Type::List {
-                item: Some(Box::new(Type::String)),
-            },
-        ),
-        (
-            "dates".to_owned(),
-            Type::List {
-                item: Some(Box::new(Type::Time)),
-            },
-        ),
+        ("tags".to_owned(), Type::list(Some(Type::String))),
+        ("dates".to_owned(), Type::list(Some(Type::Time))),
         ("task".to_owned(), checklist()),
-        (
-            "tasks".to_owned(),
-            Type::List {
-                item: Some(Box::new(checklist())),
-            },
-        ),
+        ("tasks".to_owned(), Type::list(Some(checklist()))),
         (STATUS_CHIP.to_owned(), Type::String),
     ])
 }

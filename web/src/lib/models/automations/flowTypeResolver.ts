@@ -301,7 +301,7 @@ export function dslTypeOfExpressionValue(
     case 'list':
       return { type: 'list' }
     case 'table':
-      return { type: 'list', item: { type: 'record', fields: {} } }
+      return { type: 'list', item: { type: 'record', fields: {} }, unordered: true }
     case 'checklist':
       return { type: 'list', item: CHECKLIST_ENTRY_TYPE }
     case 'comments':
@@ -1528,6 +1528,24 @@ export function loopItemFieldOutputs(
   return out
 }
 
+function listType(item?: DslType, unordered?: boolean): DslType {
+  if (unordered) {
+    return item ? { type: 'list', item, unordered: true } : { type: 'list', unordered: true }
+  }
+  return item ? { type: 'list', item } : { type: 'list' }
+}
+
+function mergeBranchTypes(a: DslType, b: DslType): DslType {
+  if (a.type === 'any') return b
+  if (b.type === 'any') return a
+  if (a.type === 'list' && b.type === 'list') {
+    const unordered = a.unordered === true || b.unordered === true
+    const item = a.item && a.item.type !== 'any' ? a.item : b.item
+    return listType(item, unordered)
+  }
+  return a
+}
+
 export function resolveMapListOutputType(
   node: LoopContainerNode,
   graph: FlowGraph,
@@ -1538,13 +1556,25 @@ export function resolveMapListOutputType(
   if (visited.has(node.id)) {
     return node.outputType ?? { type: 'list', item: { type: 'any' } }
   }
+  const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
+  const nextVisited = new Set(visited)
+  nextVisited.add(node.id)
+  const listSlotType =
+    listSlot.kind !== 'empty'
+      ? resolveSlotValueType(
+          listSlot,
+          graph,
+          values ?? EMPTY_EXPRESSION_VALUES,
+          catalog,
+          nextVisited,
+        )
+      : null
+  const inputUnordered =
+    listSlotType?.type === 'list' && listSlotType.unordered === true
   if (node.kind === 'filter_list') {
-    const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
     if (listSlot.kind === 'empty') {
       return node.outputType ?? { type: 'list', item: { type: 'any' } }
     }
-    const nextVisited = new Set(visited)
-    nextVisited.add(node.id)
     const itemType = resolveLoopItemType(
       node,
       graph,
@@ -1560,13 +1590,13 @@ export function resolveMapListOutputType(
       ) {
         return node.outputType
       }
-      return { type: 'list', item: itemType }
+      return listType(itemType, inputUnordered)
     }
     return node.outputType ?? { type: 'list', item: { type: 'any' } }
   }
   const endNode = findLoopEndNode(graph, node.id)
   if (!endNode) {
-    return node.outputType ?? { type: 'list', item: { type: 'any' } }
+    return node.outputType ?? listType({ type: 'any' }, inputUnordered)
   }
   const resultSlot = effectivePortSlot(
     graph,
@@ -1576,12 +1606,10 @@ export function resolveMapListOutputType(
   )
   if (resultSlot.kind === 'empty') {
     if (!values && !catalog) {
-      return node.outputType ?? { type: 'list', item: { type: 'any' } }
+      return node.outputType ?? listType({ type: 'any' }, inputUnordered)
     }
-    return { type: 'list', item: { type: 'any' } }
+    return listType({ type: 'any' }, inputUnordered)
   }
-  const nextVisited = new Set(visited)
-  nextVisited.add(node.id)
   const mappedItemType = resolveSlotValueType(
     resultSlot,
     graph,
@@ -1596,7 +1624,7 @@ export function resolveMapListOutputType(
   ) {
     return node.outputType
   }
-  return { type: 'list', item: mappedItemType }
+  return listType(mappedItemType, inputUnordered)
 }
 
 export function edgeSourceValueRef(
@@ -1788,7 +1816,7 @@ export function resolveValueRefType(
           ref.column,
           ref.field,
         )
-        base = base.type === 'list' ? { type: 'list', item: inner } : inner
+        base = base.type === 'list' ? listType(inner, base.unordered) : inner
       }
       if (ref.of === 'added' || ref.of === 'removed') {
         if (base.type === 'dict') {
@@ -1830,7 +1858,7 @@ export function resolveValueRefType(
       )
       if (!ref.column && !ref.field) return base
       const inner = fieldTypeOnListOrRecord(base, values, ref.column, ref.field)
-      return base.type === 'list' ? { type: 'list', item: inner } : inner
+      return base.type === 'list' ? listType(inner, base.unordered) : inner
     }
     case 'call_result': {
       if (!catalog) return { type: 'any' }
@@ -1878,7 +1906,7 @@ export function resolveValueRefType(
             ref.column,
             ref.field,
           )
-          return base.type === 'list' ? { type: 'list', item: inner } : inner
+          return base.type === 'list' ? listType(inner, base.unordered) : inner
         }
         return base
       }
@@ -1912,7 +1940,7 @@ export function resolveValueRefType(
           ref.column,
           ref.field,
         )
-        return base.type === 'list' ? { type: 'list', item: inner } : inner
+        return base.type === 'list' ? listType(inner, base.unordered) : inner
       }
       return base
     }
@@ -1979,9 +2007,14 @@ export function resolveSlotValueType(
         catalog,
         visited,
       )
-      return t.type !== 'any'
-        ? t
-        : resolveSlotValueType(slot.whenFalse, graph, values, catalog, visited)
+      const f = resolveSlotValueType(
+        slot.whenFalse,
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+      return mergeBranchTypes(t, f)
     }
     case 'expr':
       return { type: 'any' }
@@ -2077,7 +2110,20 @@ function computeTransformOutputType(
           : sourceType.type === 'list' && sourceType.item
             ? sourceType.item
             : { type: 'any' as const }
-      return aggregateOpSpec(config.op).resultType(itemType)
+      const out = aggregateOpSpec(config.op).resultType(itemType)
+      if (
+        out.type === 'list' &&
+        sourceType.type === 'list' &&
+        sourceType.unordered === true
+      ) {
+        const sorted =
+          config.op === 'sort' &&
+          itemType.type !== 'record' &&
+          itemType.type !== 'dict' &&
+          itemType.type !== 'any'
+        return sorted ? out : { ...out, unordered: true }
+      }
+      return out
     }
     case 'list_item': {
       const src = sourceRefFor(config.source)
@@ -2108,7 +2154,7 @@ function computeTransformOutputType(
         ? (sourceType.item ?? { type: 'any' })
         : sourceType
       const wrap = (inner: DslType): DslType =>
-        isList ? { type: 'list', item: inner } : inner
+        isList ? listType(inner, sourceType.unordered) : inner
 
       if (config.mode === 'extract') {
         if (config.extractColumn || config.extractField) {
@@ -2311,21 +2357,16 @@ function computeTransformOutputType(
     }
     case 'conditional': {
       const thenSlot = slotFor('then', config.whenTrue)
-      if (thenSlot.kind !== 'empty') {
-        const t = resolveSlotValueType(
-          thenSlot,
-          graph,
-          values,
-          catalog,
-          visited,
-        )
-        if (t.type !== 'any') return t
-      }
       const elseSlot = slotFor('else', config.whenFalse)
-      if (elseSlot.kind !== 'empty') {
-        return resolveSlotValueType(elseSlot, graph, values, catalog, visited)
-      }
-      return { type: 'any' }
+      const t =
+        thenSlot.kind !== 'empty'
+          ? resolveSlotValueType(thenSlot, graph, values, catalog, visited)
+          : ({ type: 'any' } as DslType)
+      const f =
+        elseSlot.kind !== 'empty'
+          ? resolveSlotValueType(elseSlot, graph, values, catalog, visited)
+          : ({ type: 'any' } as DslType)
+      return mergeBranchTypes(t, f)
     }
     case 'expr':
       return { type: 'any' }

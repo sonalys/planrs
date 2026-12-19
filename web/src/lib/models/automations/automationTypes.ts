@@ -12,7 +12,7 @@ export type DslType =
         | 'any'
         | 'nothing'
     }
-  | { type: 'list'; item?: DslType }
+  | { type: 'list'; item?: DslType; unordered?: boolean }
   | { type: 'record'; fields: Record<string, DslType> }
 
 interface PluginParam {
@@ -357,7 +357,14 @@ export function handleType(handle: AutomationHandle): DslType {
   for (const [name, slot] of Object.entries(handle.fields))
     fields[name] = slotType(slot)
   const record: DslType = { type: 'record', fields }
-  return handle.kind === 'list' ? { type: 'list', item: record } : record
+  if (handle.kind !== 'list') return record
+  const unordered =
+    handle.source?.kind === 'table' ||
+    Object.keys(handle.fields).some((key) => key.startsWith('v_col_')) ||
+    Object.values(handle.fields).some((slot) => slot.typed === true)
+  return unordered
+    ? { type: 'list', item: record, unordered: true }
+    : { type: 'list', item: record }
 }
 
 export function typeLabel(type: DslType): string {

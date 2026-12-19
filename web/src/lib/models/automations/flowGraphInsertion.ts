@@ -230,6 +230,7 @@ export function insertableStepsForTypes(
   }
   if (sourceType.type === 'list') {
     const itemType = sourceType.item ?? ({ type: 'any' } as DslType)
+    const isUnordered = sourceType.unordered === true
     const canNestMap =
       (options?.enclosingMapDepth ?? 0) < MAX_FLOW_NESTING_DEPTH
     if (canNestMap && fitsRight(sourceType)) {
@@ -252,10 +253,12 @@ export function insertableStepsForTypes(
         label: 'Map List',
         detail: 'Transform every item in the list into a new value (list.map)',
         inputType: sourceType,
-        outputType: { type: 'list', item: itemType },
+        outputType: isUnordered
+          ? { type: 'list', item: itemType, unordered: true }
+          : { type: 'list', item: itemType },
       })
     }
-    if (fitsRight(itemType)) {
+    if (!isUnordered && fitsRight(itemType)) {
       steps.push(
         {
           id: 'list_item:first',
@@ -306,12 +309,20 @@ export function insertableStepsForTypes(
         label: 'Object Transform (list.map)',
         detail: 'Transform every item in the list into a new or updated object',
         inputType: sourceType,
-        outputType: { type: 'list', item: { type: 'record', fields: {} } },
+        outputType: isUnordered
+          ? {
+              type: 'list',
+              item: { type: 'record', fields: {} },
+              unordered: true,
+            }
+          : { type: 'list', item: { type: 'record', fields: {} } },
         preset: { objectTransformMode: 'object' },
       })
     }
     if (itemType.type === 'record') {
-      for (const opSpec of aggregateOpsForType(itemType)) {
+      for (const opSpec of aggregateOpsForType(itemType, {
+        unordered: isUnordered,
+      })) {
         const outType = opSpec.resultType(itemType)
         if (fitsRight(outType)) {
           steps.push({
@@ -349,7 +360,9 @@ export function insertableStepsForTypes(
             colId,
             colId ? undefined : fieldKey,
           )
-          for (const opSpec of aggregateOpsForType(colType)) {
+          for (const opSpec of aggregateOpsForType(colType, {
+            unordered: isUnordered,
+          })) {
             if (opSpec.id === 'count') continue
             const outType = opSpec.resultType(colType)
             if (fitsRight(outType)) {
@@ -372,7 +385,9 @@ export function insertableStepsForTypes(
         }
       }
     } else {
-      for (const opSpec of aggregateOpsForType(itemType)) {
+      for (const opSpec of aggregateOpsForType(itemType, {
+        unordered: isUnordered,
+      })) {
         const outType = opSpec.resultType(itemType)
         if (fitsRight(outType)) {
           steps.push({

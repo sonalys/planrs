@@ -357,12 +357,7 @@ impl BlockEventKind {
                 fields.insert("next_assignee".to_owned(), Type::User);
                 fields.insert("due_at".to_owned(), Type::String);
                 fields.insert("status".to_owned(), Type::String);
-                fields.insert(
-                    "history".to_owned(),
-                    Type::List {
-                        item: Some(Box::new(Type::Dict)),
-                    },
-                );
+                fields.insert("history".to_owned(), Type::list(Some(Type::Dict)));
             }
         }
         Type::Record { fields }
@@ -382,12 +377,7 @@ pub fn recurring_due_payload_type() -> Type {
     fields.insert("completed_count".to_owned(), Type::Integer);
     fields.insert("last_completed_by".to_owned(), Type::User);
     fields.insert("last_completed_at".to_owned(), Type::String);
-    fields.insert(
-        "history".to_owned(),
-        Type::List {
-            item: Some(Box::new(Type::Dict)),
-        },
-    );
+    fields.insert("history".to_owned(), Type::list(Some(Type::Dict)));
     Type::Record { fields }
 }
 #[must_use]
@@ -400,18 +390,8 @@ pub fn poll_deadline_payload_type() -> Type {
     fields.insert("deadline".to_owned(), Type::String);
     fields.insert("total_votes".to_owned(), Type::Integer);
     fields.insert("voter_count".to_owned(), Type::Integer);
-    fields.insert(
-        "voters".to_owned(),
-        Type::List {
-            item: Some(Box::new(Type::User)),
-        },
-    );
-    fields.insert(
-        "options".to_owned(),
-        Type::List {
-            item: Some(Box::new(Type::Dict)),
-        },
-    );
+    fields.insert("voters".to_owned(), Type::list(Some(Type::User)));
+    fields.insert("options".to_owned(), Type::list(Some(Type::Dict)));
     Type::Record { fields }
 }
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -745,6 +725,11 @@ impl Handle {
                         .map(|(name, slot)| (name.clone(), slot.ty()))
                         .collect(),
                 })),
+                unordered: self.is_table_in_page()
+                    || self.source_kind() == Some("table")
+                    || fields
+                        .keys()
+                        .any(|key| crate::dsl::column_chip(key).is_some()),
             },
         }
     }

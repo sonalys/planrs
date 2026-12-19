@@ -18,6 +18,7 @@ import {
   flowTypeLabel,
   isLoopContainerNode,
   isLoopReadOnly,
+  isPositionalAggregateOp,
   isTriggerSpecificRef,
   isTypeCompatible,
   listBlockFromRef,
@@ -477,7 +478,7 @@ export function availableDataPills(
       const cols = values.columns.filter((c) => c.table === entry.attrs.block)
       for (const col of cols) {
         const colTy = dslTypeOfExpressionValue(col, values)
-        const listTy: DslType = { type: 'list', item: colTy }
+        const listTy: DslType = { type: 'list', item: colTy, unordered: true }
         pills.push({
           id: `page:${entry.attrs.block}:col:${col.attrs.id}`,
           label: `#${entry.name}.#${col.name}`,
@@ -657,6 +658,12 @@ export function compatibleDataPillsForPort(
     ? isLoopReadOnly(graph, targetNode.parentLoopId)
     : false
   const objectSourcePort = isObjectTransformSourcePort(targetNode, portId)
+  const orderedListSourcePort =
+    portId === 'source' &&
+    targetNode.kind === 'transform' &&
+    (targetNode.config.kind === 'list_item' ||
+      (targetNode.config.kind === 'column_aggregate' &&
+        isPositionalAggregateOp(targetNode.config.op)))
   const mathAbsLeft =
     targetNode.kind === 'transform' &&
     targetNode.config.kind === 'math' &&
@@ -707,6 +714,14 @@ export function compatibleDataPillsForPort(
     }
 
     if (objectSourcePort && !fitsObjectTransformSourceType(pill.type)) {
+      return false
+    }
+
+    if (
+      orderedListSourcePort &&
+      pill.type.type === 'list' &&
+      pill.type.unordered === true
+    ) {
       return false
     }
 

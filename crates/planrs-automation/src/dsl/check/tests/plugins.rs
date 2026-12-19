@@ -37,9 +37,7 @@ fn a_plugin_call_is_typed_by_the_catalog() {
     );
     assert_eq!(
         checked(&format!("{weather}.forecast(home, 3).map(|day| day.high)")).ty,
-        Type::List {
-            item: Some(Box::new(Type::Float))
-        }
+        Type::list(Some(Type::Float))
     );
     for clean in [
         format!("{weather}.current(#{{ lat: 1.5, lng: 2 }}).summary"),
