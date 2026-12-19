@@ -1,7 +1,9 @@
 <script lang="ts">
   import "@/styles/folder-view.css";
   import { tick } from 'svelte'
+  import ColumnFilterMenu from '@/lib/components/common/ColumnFilterMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SortableHeaderButton from '@/lib/components/common/SortableHeaderButton.svelte'
   import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import SegmentedControl, {
     type SegmentedOption,
@@ -757,10 +759,6 @@
     return badges
   }
 
-  function sortableHeaderAction(node: HTMLElement) {
-    node.setAttribute('aria-description', 'Sortable')
-  }
-
   function toolbarFocusgroup(node: HTMLElement) {
     node.setAttribute('focusgroup', 'toolbar wrap')
     if ('focusGroup' in HTMLElement.prototype) return {}
@@ -830,20 +828,6 @@
 
 <svelte:window onkeydown={handleWindowKeydown} onkeyup={handleWindowKeyup} />
 
-{#snippet sortIndicator()}
-  <span class="folder-sort-indicator" aria-hidden="true">
-    <span class="folder-sort-icon folder-sort-icon-idle">
-      <Icon name="arrow-up-down" size={13} />
-    </span>
-    <span class="folder-sort-icon folder-sort-icon-asc">
-      <Icon name="arrow-up" size={13} />
-    </span>
-    <span class="folder-sort-icon folder-sort-icon-desc">
-      <Icon name="arrow-down" size={13} />
-    </span>
-  </span>
-{/snippet}
-
 {#snippet renderDocumentsCollection(
   items: readonly DocumentSummary[],
   regionLabelledBy: string,
@@ -860,48 +844,88 @@
         <thead>
           <tr>
             <th scope="col" aria-sort={ariaSortFor('name')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('name')}
-              >
-                {@render sortIndicator()}
-                <span>Name</span>
-              </button>
+              <span class="folder-th-inner">
+                <SortableHeaderButton
+                  label="Name"
+                  class="folder-sort-header"
+                  onclick={() => toggleColumnSort('name')}
+                />
+                <ColumnFilterMenu
+                  propertyKey="name"
+                  label="Name"
+                  kind="title"
+                  rules={filterRules}
+                  folderOptions={mergedFolderOptions}
+                  {userOptions}
+                  documentOptions={resolvedDocumentOptions}
+                  onUpdateRules={(next) => {
+                    filterRules = next
+                  }}
+                />
+              </span>
             </th>
             <th scope="col" aria-sort={ariaSortFor('folder')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('folder')}
-              >
-                {@render sortIndicator()}
-                <span>Folder</span>
-              </button>
+              <span class="folder-th-inner">
+                <SortableHeaderButton
+                  label="Folder"
+                  class="folder-sort-header"
+                  onclick={() => toggleColumnSort('folder')}
+                />
+                <ColumnFilterMenu
+                  propertyKey="folder"
+                  label="Folder"
+                  kind="folder"
+                  rules={filterRules}
+                  folderOptions={mergedFolderOptions}
+                  {userOptions}
+                  documentOptions={resolvedDocumentOptions}
+                  onUpdateRules={(next) => {
+                    filterRules = next
+                  }}
+                />
+              </span>
             </th>
             <th scope="col" aria-sort={ariaSortFor('deleted_at')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('deleted_at')}
-              >
-                {@render sortIndicator()}
-                <span>Deleted</span>
-              </button>
+              <span class="folder-th-inner">
+                <SortableHeaderButton
+                  label="Deleted"
+                  class="folder-sort-header"
+                  onclick={() => toggleColumnSort('deleted_at')}
+                />
+                <ColumnFilterMenu
+                  propertyKey="deleted_at"
+                  label="Deleted"
+                  kind="timestamp"
+                  rules={filterRules}
+                  folderOptions={mergedFolderOptions}
+                  {userOptions}
+                  documentOptions={resolvedDocumentOptions}
+                  onUpdateRules={(next) => {
+                    filterRules = next
+                  }}
+                />
+              </span>
             </th>
             <th scope="col" aria-sort={ariaSortFor('updated_at')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('updated_at')}
-              >
-                {@render sortIndicator()}
-                <span>Updated</span>
-              </button>
+              <span class="folder-th-inner">
+                <SortableHeaderButton
+                  label="Updated"
+                  class="folder-sort-header"
+                  onclick={() => toggleColumnSort('updated_at')}
+                />
+                <ColumnFilterMenu
+                  propertyKey="updated_at"
+                  label="Updated"
+                  kind="timestamp"
+                  rules={filterRules}
+                  folderOptions={mergedFolderOptions}
+                  {userOptions}
+                  documentOptions={resolvedDocumentOptions}
+                  onUpdateRules={(next) => {
+                    filterRules = next
+                  }}
+                />
+              </span>
             </th>
             <th scope="col" class="folder-col-action trash-col-action">
               <span class="visually-hidden">Actions</span>
@@ -1167,6 +1191,7 @@
       <button
         type="button"
         class="folder-filter-toggle"
+        class:folder-toolbar-filter-redundant={pref.viewMode === 'table'}
         class:active={filterPanelOpen || activeCompleteFilterRules.length > 0}
         aria-expanded={filterPanelOpen}
         aria-controls={quickFiltersPanelId}

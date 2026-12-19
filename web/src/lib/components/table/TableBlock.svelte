@@ -11,8 +11,15 @@
   import { flushSync, untrack, type Snippet } from "svelte";
   import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
+  import ColumnFilterMenu from "@/lib/components/common/ColumnFilterMenu.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import ColumnSortButton from "./ColumnSortButton.svelte";
+  import type { CollectionFilterRule } from "@/lib/models/types";
+  import {
+    isCompleteFilterRule,
+    matchesRawFilterRule,
+  } from "@/lib/models/workspace/collectionRules";
   import {
     BLOCK_WIDTH_STEP,
     type BlockAlign,
@@ -135,6 +142,7 @@
     lastLayoutTableId = tableId;
     align = readBlockAlign(tableId);
     blockWidth = readBlockWidth(tableId);
+    filterRules = [];
     if (resizeMode) setActiveResizeBlock(null);
   });
 
@@ -171,7 +179,18 @@
     table.getAllLeafColumns().map((column) => column.id),
   );
   let colCount = $derived(Math.max(1, table.getAllLeafColumns().length));
-  let allRows = $derived(table.getRowModel().rows);
+  let filterRules = $state<CollectionFilterRule[]>([]);
+  const activeFilterRules = $derived(filterRules.filter(isCompleteFilterRule));
+  let rawRows = $derived(table.getRowModel().rows);
+  let allRows = $derived(
+    activeFilterRules.length === 0
+      ? rawRows
+      : rawRows.filter((row) =>
+          activeFilterRules.every((rule) =>
+            matchesRawFilterRule(row.original.cells[rule.property], rule),
+          ),
+        ),
+  );
   let virtualized = $derived(allRows.length > VIRTUAL_TABLE_ROW_THRESHOLD);
   let layout = $derived(columnLayout(resize.widths, columnIds, hasNoWrap));
 
@@ -650,6 +669,25 @@
       onReset={resetBlockWidth}
     />
   {/if}
+  {#if activeFilterRules.length > 0}
+    <div class="table-active-filter-bar" role="status">
+      <Icon name="filter" size={12} />
+      <span>
+        Filtered ({activeFilterRules.length}
+        {activeFilterRules.length === 1 ? "column" : "columns"}) · Showing
+        {allRows.length} of {rawRows.length}
+      </span>
+      <button
+        type="button"
+        class="table-active-filter-clear"
+        onclick={() => {
+          filterRules = [];
+        }}
+      >
+        Clear
+      </button>
+    </div>
+  {/if}
   <div
     class="data-table-shell"
     class:is-scrollable={scrollable}
@@ -735,6 +773,9 @@
                     : undefined}
                 >
                   <div class="table-column-cell">
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
                     {#if onToggleSort}
                       <ColumnSortButton
                         columnId={header.column.id}
@@ -743,9 +784,15 @@
                         onToggle={onToggleSort}
                       />
                     {/if}
-                    <div class="table-column-content" id={headerLabelId}>
-                      <FlexRender {header} />
-                    </div>
+                    <ColumnFilterMenu
+                      propertyKey={header.column.id}
+                      label={columnNames[header.column.id] ?? "Column"}
+                      kind="string"
+                      rules={filterRules}
+                      onUpdateRules={(next) => {
+                        filterRules = next;
+                      }}
+                    />
                   </div>
                   <ColumnResizer
                     {resize}
@@ -813,6 +860,22 @@
             {/if}
           {/if}
         {/each}
+        {#if activeFilterRules.length > 0 && allRows.length === 0}
+          <tr class="table-empty-filter-row">
+            <td colspan={colCount} class="table-empty-filter-cell">
+              No rows match the active filters
+              <button
+                type="button"
+                class="table-active-filter-clear"
+                onclick={() => {
+                  filterRules = [];
+                }}
+              >
+                Clear filters
+              </button>
+            </td>
+          </tr>
+        {/if}
       </tbody>
     </table>
     </div>

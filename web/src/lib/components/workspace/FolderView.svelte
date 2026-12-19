@@ -1,7 +1,9 @@
 <script lang="ts">
   import "@/styles/folder-view.css";
   import { tick } from 'svelte'
+  import ColumnFilterMenu from '@/lib/components/common/ColumnFilterMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SortableHeaderButton from '@/lib/components/common/SortableHeaderButton.svelte'
   import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import SegmentedControl, {
     type SegmentedOption,
@@ -1121,10 +1123,6 @@
     return folderNameByKey?.(key) ?? null
   }
 
-  function sortableHeaderAction(node: HTMLElement) {
-    node.setAttribute('aria-description', 'Sortable')
-  }
-
   function toolbarFocusgroup(node: HTMLElement) {
     node.setAttribute('focusgroup', 'toolbar wrap')
     const nativeFocusgroup = 'focusGroup' in HTMLElement.prototype
@@ -1272,20 +1270,6 @@
   {/if}
 {/snippet}
 
-{#snippet sortIndicator()}
-  <span class="folder-sort-indicator" aria-hidden="true">
-    <span class="folder-sort-icon folder-sort-icon-idle">
-      <Icon name="arrow-up-down" size={13} />
-    </span>
-    <span class="folder-sort-icon folder-sort-icon-asc">
-      <Icon name="arrow-up" size={13} />
-    </span>
-    <span class="folder-sort-icon folder-sort-icon-desc">
-      <Icon name="arrow-down" size={13} />
-    </span>
-  </span>
-{/snippet}
-
 {#snippet renderDocumentsCollection(
   items: readonly DocumentSummary[],
   regionLabelledBy: string,
@@ -1302,56 +1286,106 @@
         <thead>
           <tr>
             <th scope="col" aria-sort={ariaSortFor('name')}>
-              <button
-                type="button"
-                class="folder-sort-header"
-                use:sortableHeaderAction
-                onclick={() => toggleColumnSort('name')}
-              >
-                {@render sortIndicator()}
-                <span>Name</span>
-              </button>
+              <span class="folder-th-inner">
+                <SortableHeaderButton
+                  label="Name"
+                  class="folder-sort-header"
+                  onclick={() => toggleColumnSort('name')}
+                />
+                <ColumnFilterMenu
+                  propertyKey="name"
+                  label="Name"
+                  kind="title"
+                  rules={activeFilterRules}
+                  {folderOptions}
+                  {userOptions}
+                  documentOptions={resolvedDocumentOptions}
+                  onUpdateRules={updateFilterRules}
+                />
+              </span>
             </th>
             {#if isCollection}
-              <th scope="col">Folder</th>
+              <th scope="col">
+                <span class="folder-th-inner">
+                  <span>Folder</span>
+                  <ColumnFilterMenu
+                    propertyKey="folder"
+                    label="Folder"
+                    kind="folder"
+                    rules={activeFilterRules}
+                    {folderOptions}
+                    {userOptions}
+                    documentOptions={resolvedDocumentOptions}
+                    onUpdateRules={updateFilterRules}
+                  />
+                </span>
+              </th>
             {/if}
             {#each schemaColumns as entry (entry.name)}
+              {@const matchedProp = folderFilterTarget.properties.find(
+                (prop) => prop.name.toLowerCase() === entry.name.toLowerCase(),
+              )}
               <th scope="col" aria-sort={ariaSortForProperty(entry)}>
-                <button
-                  type="button"
-                  class="folder-sort-header"
-                  use:sortableHeaderAction
-                  onclick={() => togglePropertyColumnSort(entry)}
-                >
-                  {@render sortIndicator()}
-                  <span>{entry.name}</span>
-                </button>
+                <span class="folder-th-inner">
+                  <SortableHeaderButton
+                    label={entry.name}
+                    class="folder-sort-header"
+                    onclick={() => togglePropertyColumnSort(entry)}
+                  />
+                  <ColumnFilterMenu
+                    propertyKey={entry.name}
+                    label={entry.name}
+                    kind={matchedProp?.kind ?? 'string'}
+                    options={matchedProp?.options ?? []}
+                    rules={activeFilterRules}
+                    {folderOptions}
+                    {userOptions}
+                    documentOptions={resolvedDocumentOptions}
+                    onUpdateRules={updateFilterRules}
+                  />
+                </span>
               </th>
             {/each}
             {#if structuralTimestampKeys.updated}
               <th scope="col" aria-sort={ariaSortFor('updated_at')}>
-                <button
-                  type="button"
-                  class="folder-sort-header"
-                  use:sortableHeaderAction
-                  onclick={() => toggleColumnSort('updated_at')}
-                >
-                  {@render sortIndicator()}
-                  <span>Updated</span>
-                </button>
+                <span class="folder-th-inner">
+                  <SortableHeaderButton
+                    label="Updated"
+                    class="folder-sort-header"
+                    onclick={() => toggleColumnSort('updated_at')}
+                  />
+                  <ColumnFilterMenu
+                    propertyKey="updated_at"
+                    label="Updated"
+                    kind="timestamp"
+                    rules={activeFilterRules}
+                    {folderOptions}
+                    {userOptions}
+                    documentOptions={resolvedDocumentOptions}
+                    onUpdateRules={updateFilterRules}
+                  />
+                </span>
               </th>
             {/if}
             {#if structuralTimestampKeys.created}
               <th scope="col" aria-sort={ariaSortFor('created_at')}>
-                <button
-                  type="button"
-                  class="folder-sort-header"
-                  use:sortableHeaderAction
-                  onclick={() => toggleColumnSort('created_at')}
-                >
-                  {@render sortIndicator()}
-                  <span>Created</span>
-                </button>
+                <span class="folder-th-inner">
+                  <SortableHeaderButton
+                    label="Created"
+                    class="folder-sort-header"
+                    onclick={() => toggleColumnSort('created_at')}
+                  />
+                  <ColumnFilterMenu
+                    propertyKey="created_at"
+                    label="Created"
+                    kind="timestamp"
+                    rules={activeFilterRules}
+                    {folderOptions}
+                    {userOptions}
+                    documentOptions={resolvedDocumentOptions}
+                    onUpdateRules={updateFilterRules}
+                  />
+                </span>
               </th>
             {/if}
             {#if canFavorite && onTogglePageFavorite}
@@ -1753,6 +1787,7 @@
         <button
           type="button"
           class="folder-filter-toggle"
+          class:folder-toolbar-filter-redundant={activePref.view_mode === 'table'}
           class:active={activeFilterPanelOpen ||
             activeCompleteFilterRules.length > 0}
           aria-expanded={activeFilterPanelOpen}

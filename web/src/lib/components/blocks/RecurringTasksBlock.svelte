@@ -3,8 +3,15 @@
   import { tick, untrack } from "svelte";
   import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
+  import ColumnFilterMenu from "@/lib/components/common/ColumnFilterMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import SortableHeaderButton from "@/lib/components/common/SortableHeaderButton.svelte";
+  import type { CollectionFilterRule } from "@/lib/models/types";
+  import {
+    isCompleteFilterRule,
+    matchesRawFilterRule,
+  } from "@/lib/models/workspace/collectionRules";
   import {
     BLOCK_WIDTH_STEP,
     type BlockAlign,
@@ -104,6 +111,14 @@
     column: RecurringSortColumn;
     direction: "asc" | "desc";
   } | null>(null);
+  let filterRules = $state<CollectionFilterRule[]>([]);
+  const activeFilterRules = $derived(filterRules.filter(isCompleteFilterRule));
+  const filterUserOptions = $derived(
+    users.map((entry) => ({
+      id: entry.id,
+      username: memberDisplayName(entry) || entry.username,
+    })),
+  );
 
   function toggleSort(column: RecurringSortColumn): void {
     if (!sortState || sortState.column !== column) {
@@ -186,14 +201,51 @@
     })),
   );
 
+  function matchesRecurringFilter(
+    row: EvaluatedTaskRow,
+    rule: CollectionFilterRule,
+  ): boolean {
+    if (rule.property === "task") {
+      return matchesRawFilterRule(row.task.title, rule);
+    }
+    if (rule.property === "schedule") {
+      return matchesRawFilterRule(
+        recurringScheduleSummary(row.task.schedule),
+        rule,
+      );
+    }
+    if (rule.property === "assignee") {
+      return matchesRawFilterRule(
+        row.evaluation.currentAssignee ?? undefined,
+        rule,
+      );
+    }
+    if (rule.property === "status") {
+      const iso =
+        row.evaluation.dueAtMs !== null
+          ? new Date(row.evaluation.dueAtMs).toISOString().slice(0, 10)
+          : undefined;
+      return matchesRawFilterRule(iso, rule);
+    }
+    return true;
+  }
+
   const visibleRows = $derived.by<EvaluatedTaskRow[]>(() => {
-    if (editingTaskId !== null) return evaluatedRows;
+    const base =
+      activeFilterRules.length === 0
+        ? evaluatedRows
+        : evaluatedRows.filter((row) =>
+            activeFilterRules.every((rule) =>
+              matchesRecurringFilter(row, rule),
+            ),
+          );
+    if (editingTaskId !== null) return base;
     if (!sortState) {
-      return sortEvaluatedRecurringTasks(evaluatedRows, currentUserId, now);
+      return sortEvaluatedRecurringTasks(base, currentUserId, now);
     }
     const { column, direction } = sortState;
     const factor = direction === "asc" ? 1 : -1;
-    const sorted = [...evaluatedRows];
+    const sorted = [...base];
     sorted.sort((left, right) => {
       let cmp = 0;
       if (column === "task") {
@@ -507,20 +559,6 @@
   }
 </script>
 
-{#snippet sortIndicator()}
-  <span class="recurring-sort-indicator" aria-hidden="true">
-    <span class="recurring-sort-icon recurring-sort-icon-idle">
-      <Icon name="arrow-up-down" size={13} />
-    </span>
-    <span class="recurring-sort-icon recurring-sort-icon-asc">
-      <Icon name="arrow-up" size={13} />
-    </span>
-    <span class="recurring-sort-icon recurring-sort-icon-desc">
-      <Icon name="arrow-down" size={13} />
-    </span>
-  </span>
-{/snippet}
-
 <div
   bind:this={rootEl}
   class="recurring-card"
@@ -548,6 +586,25 @@
       onReset={resetBlockWidth}
     />
   {/if}
+  {#if activeFilterRules.length > 0}
+    <div class="table-active-filter-bar" role="status">
+      <Icon name="filter" size={12} />
+      <span>
+        Filtered ({activeFilterRules.length}
+        {activeFilterRules.length === 1 ? "column" : "columns"}) · Showing
+        {visibleRows.length} of {evaluatedRows.length}
+      </span>
+      <button
+        type="button"
+        class="table-active-filter-clear"
+        onclick={() => {
+          filterRules = [];
+        }}
+      >
+        Clear
+      </button>
+    </div>
+  {/if}
   <div
     class="recurring-table-wrap"
     role="region"
@@ -565,56 +622,89 @@
             class="recurring-col-task"
             aria-sort={ariaSortFor("task")}
           >
-            <button
-              type="button"
-              class="recurring-sort-btn"
-              onclick={() => toggleSort("task")}
-            >
-              {@render sortIndicator()}
-              <span>Task</span>
-            </button>
+            <span class="recurring-th-inner">
+              <SortableHeaderButton
+                label="Task"
+                class="recurring-sort-btn"
+                onclick={() => toggleSort("task")}
+              />
+              <ColumnFilterMenu
+                propertyKey="task"
+                label="Task"
+                kind="string"
+                rules={filterRules}
+                onUpdateRules={(next) => {
+                  filterRules = next;
+                }}
+              />
+            </span>
           </th>
           <th
             scope="col"
             class="recurring-col-schedule"
             aria-sort={ariaSortFor("schedule")}
           >
-            <button
-              type="button"
-              class="recurring-sort-btn"
-              onclick={() => toggleSort("schedule")}
-            >
-              {@render sortIndicator()}
-              <span>Schedule</span>
-            </button>
+            <span class="recurring-th-inner">
+              <SortableHeaderButton
+                label="Schedule"
+                class="recurring-sort-btn"
+                onclick={() => toggleSort("schedule")}
+              />
+              <ColumnFilterMenu
+                propertyKey="schedule"
+                label="Schedule"
+                kind="string"
+                rules={filterRules}
+                onUpdateRules={(next) => {
+                  filterRules = next;
+                }}
+              />
+            </span>
           </th>
           <th
             scope="col"
             class="recurring-col-assignee"
             aria-sort={ariaSortFor("assignee")}
           >
-            <button
-              type="button"
-              class="recurring-sort-btn"
-              onclick={() => toggleSort("assignee")}
-            >
-              {@render sortIndicator()}
-              <span>Assignee</span>
-            </button>
+            <span class="recurring-th-inner">
+              <SortableHeaderButton
+                label="Assignee"
+                class="recurring-sort-btn"
+                onclick={() => toggleSort("assignee")}
+              />
+              <ColumnFilterMenu
+                propertyKey="assignee"
+                label="Assignee"
+                kind="user"
+                rules={filterRules}
+                userOptions={filterUserOptions}
+                onUpdateRules={(next) => {
+                  filterRules = next;
+                }}
+              />
+            </span>
           </th>
           <th
             scope="col"
             class="recurring-col-status"
             aria-sort={ariaSortFor("status")}
           >
-            <button
-              type="button"
-              class="recurring-sort-btn"
-              onclick={() => toggleSort("status")}
-            >
-              {@render sortIndicator()}
-              <span>Next due</span>
-            </button>
+            <span class="recurring-th-inner">
+              <SortableHeaderButton
+                label="Next due"
+                class="recurring-sort-btn"
+                onclick={() => toggleSort("status")}
+              />
+              <ColumnFilterMenu
+                propertyKey="status"
+                label="Next due"
+                kind="date"
+                rules={filterRules}
+                onUpdateRules={(next) => {
+                  filterRules = next;
+                }}
+              />
+            </span>
           </th>
           {#if canWrite}
             <th scope="col" class="recurring-col-tools">
@@ -627,7 +717,20 @@
         {#if visibleRows.length === 0 && !addingTask}
           <tr class="recurring-empty-row">
             <td colspan={columnCount} class="recurring-empty-cell">
-              No recurring tasks yet
+              {#if activeFilterRules.length > 0 && evaluatedRows.length > 0}
+                No recurring tasks match the active filters
+                <button
+                  type="button"
+                  class="recurring-empty-filter-btn"
+                  onclick={() => {
+                    filterRules = [];
+                  }}
+                >
+                  Clear filters
+                </button>
+              {:else}
+                No recurring tasks yet
+              {/if}
             </td>
           </tr>
         {/if}

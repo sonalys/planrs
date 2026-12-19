@@ -277,7 +277,7 @@ describe('FolderView', () => {
     expect(screen.getByText('Roadmap Q4')).toBeVisible()
     expect(screen.getByText('🚀 Projects')).toBeVisible()
 
-    const filterBtn = screen.getByRole('button', { name: /^Filter/ })
+    const filterBtn = screen.getByRole('button', { name: /^Filter(?:\s+\d+)?$/ })
     await fireEvent.click(filterBtn)
     expect(filterBtn).toHaveAttribute('aria-expanded', 'true')
     const valueInput = screen.getByLabelText('Rule 1 value')
@@ -378,7 +378,7 @@ describe('FolderView', () => {
     await fireEvent.keyDown(searchInput, { key: 'ArrowDown' })
     expect(screen.getByRole('button', { name: 'Ship API' })).toHaveFocus()
 
-    const filterBtn = screen.getByRole('button', { name: /^Filter/ })
+    const filterBtn = screen.getByRole('button', { name: /^Filter(?:\s+\d+)?$/ })
     await fireEvent.click(filterBtn)
 
     const propSelect = screen.getByLabelText(
