@@ -586,7 +586,7 @@
     min-width: 0;
     max-width: 196px;
     padding: 2px 5px;
-    margin: -2px -5px;
+    margin: -2px 0;
     border: 0;
     border-radius: 5px;
     background: transparent;
@@ -652,7 +652,7 @@
     position: relative;
     z-index: 1;
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: 0;
   }
 
   .breadcrumb-trigger[aria-expanded="true"] .breadcrumb-chevron {
