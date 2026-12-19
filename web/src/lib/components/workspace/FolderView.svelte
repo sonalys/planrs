@@ -1293,7 +1293,7 @@
                   onclick={() => toggleColumnSort('name')}
                 />
                 <ColumnFilterMenu
-                  propertyKey="name"
+                  propertyKey="title"
                   label="Name"
                   kind="title"
                   rules={activeFilterRules}

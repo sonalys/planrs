@@ -290,7 +290,7 @@
 
 @media (min-width: 40rem) {
   .folder-toolbar-sort-redundant,
-  .folder-toolbar-filter-redundant {
+  .folder-filter-toggle.folder-toolbar-filter-redundant {
     display: none;
   }
 }
