@@ -362,6 +362,7 @@
         <div class="breadcrumb-menu-divider" role="separator"></div>
       {:else}
         <p class="breadcrumb-menu-heading">{menu.item.label}</p>
+        <div class="breadcrumb-menu-divider" role="separator"></div>
       {/if}
       {#if (menu.item.documents ?? []).length === 0}
         <p class="breadcrumb-menu-empty">No documents</p>
@@ -400,6 +401,7 @@
       }}
     >
       <p class="breadcrumb-menu-heading">Full path</p>
+      <div class="breadcrumb-menu-divider" role="separator"></div>
       <ul class="breadcrumb-menu-list">
         {#each items as item, index (item.id)}
           <li>
