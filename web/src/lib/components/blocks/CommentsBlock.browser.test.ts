@@ -1016,4 +1016,56 @@ describe('CommentsBlock browser UX and $references', () => {
       await session.send('Emulation.clearDeviceMetricsOverride', {})
     }
   })
+
+  it('uses softened green tones for the resolved badge and active resolve button', async () => {
+    const resolvedComment = makeComment({ resolved: true })
+    const { container } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [resolvedComment],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      currentUser: { id: ALICE_ID, username: 'alice' },
+      onToggleResolved: vi.fn(),
+    })
+
+    const showResolvedBtn = container.querySelector<HTMLButtonElement>(
+      '.comments-filter-toggle',
+    )
+    if (!showResolvedBtn) throw new Error('show resolved button missing')
+    await userEvent.click(showResolvedBtn)
+
+    const badge = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        '.comments-resolved-badge',
+      )
+      if (!el) throw new Error('resolved badge missing')
+      return el
+    })
+    const resolveBtn = container.querySelector<HTMLButtonElement>(
+      '.comments-icon-btn.is-active',
+    )
+    if (!resolveBtn) throw new Error('active resolve button missing')
+
+    const rootStyles = getComputedStyle(document.documentElement)
+    const probe = document.createElement('div')
+    probe.style.color = rootStyles.getPropertyValue('--good').trim()
+    probe.style.backgroundColor = rootStyles
+      .getPropertyValue('--good-bg')
+      .trim()
+    document.body.append(probe)
+    const rawGood = getComputedStyle(probe).color
+    const rawGoodBg = getComputedStyle(probe).backgroundColor
+    probe.remove()
+
+    const badgeStyles = getComputedStyle(badge)
+    expect(badgeStyles.color).not.toBe(rawGood)
+    expect(badgeStyles.backgroundColor).not.toBe(rawGoodBg)
+    expect(badgeStyles.borderTopColor).not.toBe(rawGood)
+
+    const resolveBtnStyles = getComputedStyle(resolveBtn)
+    expect(resolveBtnStyles.color).not.toBe(rawGood)
+    expect(resolveBtnStyles.backgroundColor).not.toBe(rawGoodBg)
+    expect(resolveBtnStyles.borderTopColor).not.toBe(rawGood)
+  })
 })

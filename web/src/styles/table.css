@@ -365,15 +365,7 @@
 
 .data-table thead th[aria-sort] .table-column-sort {
   opacity: 1;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-@media (hover: hover) {
-  .data-table thead th[aria-sort] .table-column-sort:hover {
-    background: color-mix(in srgb, var(--accent) 20%, transparent);
-    color: var(--accent);
-  }
+  color: var(--text);
 }
 
 .data-table thead th[aria-sort="ascending"] .table-column-sort .sort-icon-idle,

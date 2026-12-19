@@ -1040,7 +1040,18 @@ describe('table arrow navigation scrolling', () => {
       `button[data-table-column="${amountCol}"]`,
     )
     if (!headerBtn) throw new Error('column header button missing')
+    await userEvent.unhover(amountSortBtn)
     headerBtn.focus()
+    const probe = document.createElement('div')
+    probe.style.color = getComputedStyle(document.documentElement)
+      .getPropertyValue('--text')
+      .trim()
+    document.body.append(probe)
+    const activeTextColor = getComputedStyle(probe).color
+    probe.remove()
+    const sortBtnStyles = getComputedStyle(amountSortBtn)
+    expect(sortBtnStyles.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(sortBtnStyles.color).toBe(activeTextColor)
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => {
       const active = document.activeElement as HTMLElement | null
