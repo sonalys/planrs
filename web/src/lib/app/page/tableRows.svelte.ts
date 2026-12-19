@@ -41,6 +41,7 @@ import {
   tableCellsState,
 } from './tableCells.svelte'
 import { tableDataState } from './tableData.svelte'
+import { displayedTableConfig, isSectionTableSorted } from './tableSort.svelte'
 
 export interface TableRowMenuState {
   sectionId: string
@@ -148,7 +149,7 @@ async function restoreTableFocusAfterRowUndo(
   } else if (target?.kind === 'selector') {
     if (focusSectionSelector(sectionId, target.selector)) return
   }
-  const config = blockTableConfig(sectionId)
+  const config = displayedTableConfig(sectionId)
   const fallbackColumn =
     config.columns.find((entry) => entry.id === fallbackColumnId) ??
     config.columns[0]
@@ -361,11 +362,18 @@ export function runTableRowMenuAction(action: RowMenuAction): void {
       void moveTableRow(rowRef, 1, moveRefocus, sectionId)
       break
     case 'delete': {
+      const displayedBefore = displayedTableConfig(sectionId, config)
+      const displayedIndex = displayedBefore.rows.findIndex(
+        (entry) => entry.id === rowRef,
+      )
       void removeTableRow(row, sectionId).then(async () => {
         await tick()
-        const after = blockTableConfig(sectionId)
+        const after = displayedTableConfig(sectionId)
+        const targetIndex = displayedIndex >= 0 ? displayedIndex : index
         const nextRow =
-          after.rows[index] ?? after.rows[Math.max(0, index - 1)] ?? null
+          after.rows[targetIndex] ??
+          after.rows[Math.max(0, targetIndex - 1)] ??
+          null
         const col = after.columns[0]
         if (nextRow && col && focusTableCell(nextRow.id, col.id, sectionId, 0)) {
           return
@@ -407,7 +415,9 @@ export async function moveTableRow(
   sectionId: string | undefined = tableDataState.tableSection?.id,
 ): Promise<void> {
   if (!requirePageWrite() || !sectionId) return
-  const rows = blockTableConfig(sectionId).rows
+  const config = blockTableConfig(sectionId)
+  if (isSectionTableSorted(sectionId, config)) return
+  const rows = config.rows
   const moved = moveItemByOffset(
     rows,
     rows.findIndex((row) => row.id === rowRef),
@@ -452,7 +462,9 @@ export function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
     tableDataState.tableSection?.id ??
     null
   if (!sectionId) return
-  if (!blockTableConfig(sectionId).rows.some((entry) => entry.id === rowRef)) {
+  const config = blockTableConfig(sectionId)
+  if (isSectionTableSorted(sectionId, config)) return
+  if (!config.rows.some((entry) => entry.id === rowRef)) {
     return
   }
   if (row) setDragPreview(event, row)
@@ -536,7 +548,9 @@ function reorderTableRow(
   after: boolean,
 ): void {
   if (!requirePageWrite()) return
-  const rows = blockTableConfig(sectionId).rows
+  const config = blockTableConfig(sectionId)
+  if (isSectionTableSorted(sectionId, config)) return
+  const rows = config.rows
   const reordered = reorderItems(
     rows,
     rows.findIndex((row) => row.id === sourceRef),

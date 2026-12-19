@@ -20,6 +20,7 @@
     runTableRowMenuAction,
     tableRowsState,
   } from '@/lib/app/page/tableRows.svelte'
+  import { isSectionTableSorted } from '@/lib/app/page/tableSort.svelte'
   import { isTextualColumnType } from '@/lib/models/page/properties'
 </script>
 
@@ -62,6 +63,7 @@
 {#if tableRowsState.tableRowMenu}
   {@const rowMenu = tableRowsState.tableRowMenu}
   {@const rowConfig = blockTableConfig(rowMenu.sectionId)}
+  {@const rowSorted = isSectionTableSorted(rowMenu.sectionId, rowConfig)}
   {@const rowIndex = rowConfig.rows.findIndex(
     (entry) => entry.id === rowMenu.rowRef,
   )}
@@ -71,8 +73,8 @@
       point={rowMenu.point}
       label={tableRowLabel(rowMenu.rowRef, rowConfig)}
       enter={rowMenu.enter}
-      canMoveUp={rowIndex > 0}
-      canMoveDown={rowIndex < rowConfig.rows.length - 1}
+      canMoveUp={!rowSorted && rowIndex > 0}
+      canMoveDown={!rowSorted && rowIndex < rowConfig.rows.length - 1}
       onclose={closeTableRowMenu}
       onaction={runTableRowMenuAction}
     />

@@ -41,6 +41,7 @@ import {
 } from './pageSections.svelte'
 import { tableCellCanWrite, tableCellsState } from './tableCells.svelte'
 import { tableDataState } from './tableData.svelte'
+import { displayedTableConfig } from './tableSort.svelte'
 import { addTableRow, refocusInTable, tableRowsState } from './tableRows.svelte'
 
 class TableColumnsState {
@@ -292,7 +293,7 @@ export function handleTableColumnHeaderKeydown(
     }
     case 'ArrowDown': {
       event.preventDefault()
-      const first = config.rows[0]
+      const first = displayedTableConfig(sectionId, config).rows[0]
       if (first) {
         focusTableCell(first.id, columnId, sectionId, 1)
       } else if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {

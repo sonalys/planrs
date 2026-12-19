@@ -17,10 +17,12 @@
     sectionId,
     row,
     firstColumnId = null,
+    sorted = false,
   }: {
     sectionId: string
     row: TableRowConfig
     firstColumnId?: ColumnId | null
+    sorted?: boolean
   } = $props()
 
   const firstCellValue = $derived(
@@ -41,20 +43,19 @@
 </script>
 
 {#if accessState.pageCanWrite}
+  {@const canDrag = !sorted && tableCellsState.tableCellEdit === null}
   <button
     type="button"
     class="table-row-drag"
     tabindex="-1"
-    draggable={tableCellsState.tableCellEdit === null}
-    data-touch-drag={tableCellsState.tableCellEdit === null
-      ? 'immediate'
-      : undefined}
-    data-mouse-drag-fallback
+    draggable={canDrag}
+    data-touch-drag={canDrag ? 'immediate' : undefined}
+    data-mouse-drag-fallback={canDrag ? '' : undefined}
     data-table-row-drag={row.id}
     aria-haspopup="menu"
     aria-expanded={menuOpen}
     aria-controls={menuOpen ? 'table-row-menu' : undefined}
-    aria-label={`Reorder row ${label}`}
+    aria-label={sorted ? `Row actions for ${label}` : `Reorder row ${label}`}
     onclick={(event) => {
       event.stopPropagation()
       toggleTableRowMenu(

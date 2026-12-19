@@ -14,6 +14,12 @@
     TableSectionConfig,
   } from "@/lib/models/types";
   import { ReactiveTableModel } from "@/lib/table/reactiveTableRows.svelte";
+  import {
+    applyTableSort,
+    resolveTableSort,
+    type TableSortLookups,
+  } from "@/lib/table/tableSort";
+  import { TableSort } from "@/lib/table/tableSort.svelte";
   import ViewTableBlock from "./ViewTableBlock.svelte";
 
   const features = tableFeatures({});
@@ -41,17 +47,40 @@
         },
       ]
     >;
+    sortLookups?: TableSortLookups;
   }
 
-  let { config, status, error, tableId, headerSnippet, cellSnippet }: Props =
-    $props();
+  let {
+    config,
+    status,
+    error,
+    tableId,
+    headerSnippet,
+    cellSnippet,
+    sortLookups,
+  }: Props = $props();
 
-  const model = new ReactiveTableModel(untrack(() => config), false);
+  const sort = new TableSort(untrack(() => tableId));
+  const activeSort = $derived(
+    config ? resolveTableSort(sort.current, config.columns) : null,
+  );
+  const displayedConfig = $derived(
+    config && activeSort
+      ? applyTableSort(config, activeSort, sortLookups)
+      : config,
+  );
+  const model = new ReactiveTableModel(
+    untrack(() =>
+      config ? applyTableSort(config, sort.current, sortLookups) : null,
+    ),
+    false,
+  );
   let hasConfig = $state(untrack(() => config !== null));
 
   $effect.pre(() => {
+    sort.syncTableId(tableId);
     hasConfig = config !== null;
-    model.sync(config);
+    model.sync(displayedConfig);
   });
 
   const columnKey = $derived(
@@ -97,4 +126,14 @@
   });
 </script>
 
-<ViewTableBlock {table} {config} {status} {error} {tableId} />
+<ViewTableBlock
+  {table}
+  config={displayedConfig}
+  {status}
+  {error}
+  {tableId}
+  sort={activeSort}
+  sortAnnouncement={sort.announcement}
+  onToggleSort={(columnId) =>
+    sort.toggle(columnId, model.columns, model.rows.length)}
+/>

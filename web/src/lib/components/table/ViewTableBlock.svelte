@@ -5,8 +5,11 @@
   import { isTextualColumnType } from "@/lib/models/page/properties";
   import { flushSync, untrack } from "svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
+  import ColumnSortButton from "./ColumnSortButton.svelte";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
+  import type { TableSortState } from "@/lib/table/tableSort";
+  import { bindTableSortCommand } from "@/lib/table/tableSort.svelte";
   import {
     REVEAL_TABLE_ROW_EVENT,
     type RevealTableRowDetail,
@@ -29,9 +32,24 @@
     error: string;
 
     tableId?: string;
+
+    sort?: TableSortState | null;
+    sortAnnouncement?: string;
+    onToggleSort?: (columnId: string) => void;
   }
 
-  let { table, config, status, error, tableId }: Props = $props();
+  let {
+    table,
+    config,
+    status,
+    error,
+    tableId,
+    sort = null,
+    sortAnnouncement = "",
+    onToggleSort,
+  }: Props = $props();
+  const tableUid = $props.id();
+  const tableElementId = `view-table-${tableUid}`;
   const resize = new ColumnResize(untrack(() => tableId));
   let hasNoWrap = $derived(
     (config?.columns ?? []).some(
@@ -179,11 +197,14 @@
         )}
     >
     <span class="table-width-status" role="status">{resize.announcement}</span>
+    <span class="table-sort-status" role="status">{sortAnnouncement}</span>
         <table
+      id={tableElementId}
       class="data-table"
       class:fixed-columns={layout.fixed}
       class:is-virtualized={virtualized}
       bind:this={tableEl}
+      use:bindTableSortCommand={() => onToggleSort}
       style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
       style:min-width={layout.minWidth === null
         ? undefined
@@ -194,20 +215,43 @@
           <tr>
             {#each group.headers as header (header.id)}
               {#if !header.isPlaceholder}
+                {@const columnName =
+                  config.columns.find((column) => column.id === header.column.id)
+                    ?.name ?? ""}
+                {@const headerLabelId = `${tableUid}-col-${header.column.id}`}
+                {@const ariaSort =
+                  sort?.columnId === header.column.id
+                    ? sort.direction === "asc"
+                      ? "ascending"
+                      : "descending"
+                    : undefined}
                 <th
+                  scope="col"
+                  aria-labelledby={headerLabelId}
+                  aria-sort={ariaSort}
                   data-column-id={header.column.id}
                   aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+Home"
                   style:width={resize.widths[header.column.id] === undefined
                     ? undefined
                     : `${resize.widths[header.column.id]}px`}
                 >
-                  <FlexRender {header} />
+                  <div class="table-column-cell">
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
+                    {#if onToggleSort}
+                      <ColumnSortButton
+                        columnId={header.column.id}
+                        name={columnName}
+                        {tableElementId}
+                        onToggle={onToggleSort}
+                      />
+                    {/if}
+                  </div>
                   <ColumnResizer
                     {resize}
                     columnId={header.column.id}
-                    name={config.columns.find(
-                      (column) => column.id === header.column.id,
-                    )?.name ?? ""}
+                    name={columnName}
                   />
                 </th>
               {/if}
