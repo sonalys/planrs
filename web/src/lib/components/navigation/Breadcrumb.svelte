@@ -157,8 +157,13 @@
       const nodes = mirror.querySelectorAll<HTMLElement>(
         "[data-breadcrumb-item]",
       );
-      const gap = 6;
-      let used = 30;
+      const list = mirror.querySelector<HTMLElement>(".breadcrumb-list");
+      const gap = list
+        ? Number.parseFloat(
+            getComputedStyle(list).columnGap || getComputedStyle(list).gap,
+          ) || 4
+        : 4;
+      let used = 20 + gap;
       let count = 0;
       for (let index = nodes.length - 1; index >= 1; index -= 1) {
         const node = nodes[index];
@@ -230,48 +235,52 @@
           >
             …
           </button>
-        {:else if segment.leaf}
-          <span
-            class="breadcrumb-leaf"
-            aria-current="page"
-            title={segment.item.label}
-          >
-            {@render crumbIcon(segment.item)}
-            <span class="breadcrumb-label">{segment.item.label}</span>
-          </span>
-        {:else if segment.item.onSelect || onselect}
-          <button
-            type="button"
-            class="breadcrumb-link"
-            class:breadcrumb-root={index === 0}
-            title={`Go to ${segment.item.label}`}
-            onclick={() => activateItem(segment.item)}
-          >
-            {@render crumbIcon(segment.item)}
-            <span class="breadcrumb-label">{segment.item.label}</span>
-          </button>
         {:else}
-          <span
-            class="breadcrumb-folder"
-            class:breadcrumb-root={index === 0}
-            title={segment.item.label}
-          >
-            {@render crumbIcon(segment.item)}
-            <span class="breadcrumb-label">{segment.item.label}</span>
+          <span class="breadcrumb-entry">
+            {#if segment.leaf}
+              <span
+                class="breadcrumb-leaf"
+                aria-current="page"
+                title={segment.item.label}
+              >
+                {@render crumbIcon(segment.item)}
+                <span class="breadcrumb-label">{segment.item.label}</span>
+              </span>
+            {:else if segment.item.onSelect || onselect}
+              <button
+                type="button"
+                class="breadcrumb-link"
+                class:breadcrumb-root={index === 0}
+                title={`Go to ${segment.item.label}`}
+                onclick={() => activateItem(segment.item)}
+              >
+                {@render crumbIcon(segment.item)}
+                <span class="breadcrumb-label">{segment.item.label}</span>
+              </button>
+            {:else}
+              <span
+                class="breadcrumb-folder"
+                class:breadcrumb-root={index === 0}
+                title={segment.item.label}
+              >
+                {@render crumbIcon(segment.item)}
+                <span class="breadcrumb-label">{segment.item.label}</span>
+              </span>
+            {/if}
+            {#if segment.item.documents}
+              <button
+                type="button"
+                class="breadcrumb-menu-trigger"
+                title={`List documents in ${segment.item.label}`}
+                aria-label={`List documents in ${segment.item.label}`}
+                aria-haspopup="menu"
+                aria-expanded={menu?.item.id === segment.item.id}
+                onclick={(event) => toggleMenu(event, segment.item)}
+              >
+                <Icon name="chevron-down" size={10} />
+              </button>
+            {/if}
           </span>
-        {/if}
-        {#if segment.kind !== "ellipsis" && segment.item.documents}
-          <button
-            type="button"
-            class="breadcrumb-menu-trigger"
-            title={`List documents in ${segment.item.label}`}
-            aria-label={`List documents in ${segment.item.label}`}
-            aria-haspopup="menu"
-            aria-expanded={menu?.item.id === segment.item.id}
-            onclick={(event) => toggleMenu(event, segment.item)}
-          >
-            <Icon name="chevron-down" size={10} />
-          </button>
         {/if}
       </li>
     {/each}
@@ -283,17 +292,19 @@
           {#if index > 0}
             <span class="breadcrumb-separator">/</span>
           {/if}
-          <span
-            class="breadcrumb-folder"
-            class:breadcrumb-root={index === 0}
-            class:breadcrumb-leaf={index === items.length - 1}
-          >
-            {@render crumbIcon(item)}
-            <span class="breadcrumb-label">{item.label}</span>
+          <span class="breadcrumb-entry">
+            <span
+              class="breadcrumb-folder"
+              class:breadcrumb-root={index === 0}
+              class:breadcrumb-leaf={index === items.length - 1}
+            >
+              {@render crumbIcon(item)}
+              <span class="breadcrumb-label">{item.label}</span>
+            </span>
+            {#if item.documents}
+              <span class="breadcrumb-menu-trigger"></span>
+            {/if}
           </span>
-          {#if item.documents}
-            <span class="breadcrumb-menu-trigger"></span>
-          {/if}
         </li>
       {/each}
     </ol>
@@ -394,7 +405,7 @@
   .breadcrumb-list {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
     margin: 0;
     padding: 0;
@@ -404,8 +415,15 @@
   .breadcrumb-node {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .breadcrumb-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     min-width: 0;
   }
 
@@ -522,17 +540,41 @@
   }
 
   .breadcrumb-menu-trigger {
-    display: grid;
+    position: relative;
+    display: inline-grid;
     place-items: center;
     flex: none;
-    width: 18px;
+    width: 14px;
     height: 18px;
     padding: 0;
     border: 0;
-    border-radius: 4px;
+    border-radius: 3px;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
+  }
+
+  @media (pointer: coarse) {
+    .breadcrumb-menu-trigger {
+      height: 24px;
+    }
+
+    .breadcrumb-menu-trigger::after {
+      content: "";
+      position: absolute;
+      inset: -6px -4px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .breadcrumb-list,
+    .breadcrumb-node {
+      gap: 3px;
+    }
+
+    .breadcrumb-entry {
+      gap: 1px;
+    }
   }
 
   .breadcrumb-menu-trigger:focus-visible,
