@@ -58,7 +58,9 @@
   const tableElementId = `view-table-${tableUid}`;
   const resize = new ColumnResize(untrack(() => tableId));
   let align = $state<BlockAlign>(readBlockAlign(untrack(() => tableId)));
-  let blockWidth = $state<number | null>(readBlockWidth(untrack(() => tableId)));
+  let blockWidth = $state<number | "full" | null>(
+    readBlockWidth(untrack(() => tableId)),
+  );
   let lastLayoutTableId = untrack(() => tableId);
   $effect(() => {
     if (tableId === lastLayoutTableId) return;
@@ -196,12 +198,15 @@
     class="table-block-frame"
     data-align={align}
     data-fixed-width={layout.width === null ? undefined : ""}
-    data-custom-width={blockWidth === null ? undefined : ""}
-    style:--table-frame-width={blockWidth !== null
-      ? `${blockWidth}px`
-      : layout.width === null
-        ? undefined
-        : `${layout.width + 2}px`}
+    data-full-width={blockWidth === "full" ? "" : undefined}
+    data-custom-width={typeof blockWidth === "number" ? "" : undefined}
+    style:--table-frame-width={blockWidth === "full"
+      ? "100%"
+      : blockWidth !== null
+        ? `${blockWidth}px`
+        : layout.width === null
+          ? undefined
+          : `${layout.width + 2}px`}
   >
     <div
       class="data-table-wrap"
@@ -255,9 +260,6 @@
                     : `${resize.widths[header.column.id]}px`}
                 >
                   <div class="table-column-cell">
-                    <div class="table-column-content" id={headerLabelId}>
-                      <FlexRender {header} />
-                    </div>
                     {#if onToggleSort}
                       <ColumnSortButton
                         columnId={header.column.id}
@@ -266,6 +268,9 @@
                         onToggle={onToggleSort}
                       />
                     {/if}
+                    <div class="table-column-content" id={headerLabelId}>
+                      <FlexRender {header} />
+                    </div>
                   </div>
                   <ColumnResizer
                     {resize}

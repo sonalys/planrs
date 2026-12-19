@@ -109,6 +109,7 @@ function builtInBlock(
     | 'poll'
     | 'map'
     | 'math'
+    | 'link'
     | 'embed'
     | 'comments'
     | 'recurring',
@@ -201,6 +202,21 @@ function builtInBlock(
             }
           }
           return false
+        })
+      },
+    }
+  }
+  if (type === 'link') {
+    return {
+      block: { id: sectionId, type: 'link' },
+      settle: async () => {
+        await pollUntilFocused(() => {
+          const input = document.querySelector<HTMLInputElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"] input[name="linkUrl"]`,
+          )
+          if (!input) return false
+          input.focus({ preventScroll: true })
+          return true
         })
       },
     }

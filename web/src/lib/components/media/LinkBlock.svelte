@@ -32,7 +32,13 @@
 
     online?: boolean;
 
-    onShowAsLink?: () => void;
+    onShowAsLink?: (override?: { href: string; label?: string }) => void;
+
+    onSetLink?: (
+      href: string,
+      label: string | undefined,
+      layout: LinkCardLayout,
+    ) => unknown;
 
     onLoadPreview?: () => void;
 
@@ -51,12 +57,20 @@
     canWrite = false,
     online = true,
     onShowAsLink,
+    onSetLink,
     onLoadPreview,
     onLayoutChange,
     onAlignChange,
     blobUrl,
     loadImage = true,
   }: Props = $props();
+
+  let editing = $state(false);
+  let urlDraft = $state("");
+  let labelDraft = $state("");
+  let draftShownAs = $state<LinkShownAs>("side");
+  let draftError = $state<string | null>(null);
+  let urlInputEl = $state<HTMLInputElement | null>(null);
 
   const ALIGNMENTS = [
     { value: "left", label: "Align left" },
@@ -69,7 +83,7 @@
   const layout = $derived(linkBlockLayout(link));
   const align = $derived(linkBlockAlign(link));
   const name = $derived(
-    value ? (value.preview?.title ?? linkHost(value.href)) : "",
+    value ? (value.label ?? value.preview?.title ?? linkHost(value.href)) : "",
   );
   const choices = $derived<LinkShownAs[]>([
     ...(onShowAsLink ? (["link"] as const) : []),
@@ -92,6 +106,7 @@
               type: "link",
               link: {
                 href: value.href,
+                ...(value.label ? { label: value.label } : {}),
                 ...(value.preview ? { preview: value.preview } : {}),
                 ...(layout === "stacked" ? { layout } : {}),
                 ...(align !== "left" ? { align } : {}),
@@ -101,6 +116,47 @@
         }
       : {},
   );
+
+  const showForm = $derived(canWrite && onSetLink !== undefined && (!value || editing));
+
+  $effect(() => {
+    if (!canWrite && editing) {
+      editing = false;
+      draftError = null;
+    }
+  });
+
+  function openEdit(): void {
+    if (!value) return;
+    urlDraft = value.href;
+    labelDraft = value.label ?? "";
+    draftShownAs = layout;
+    draftError = null;
+    editing = true;
+    queueMicrotask(() => urlInputEl?.focus());
+  }
+
+  function submitDraft(mode: LinkShownAs = draftShownAs): void {
+    const raw = urlDraft.trim();
+    const withProtocol =
+      raw !== "" && !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(raw)
+        ? `https://${raw}`
+        : raw;
+    const href = parseLinkValue({ href: withProtocol })?.href ?? null;
+    if (!href) {
+      draftError = "Enter a valid http:// or https:// URL.";
+      urlInputEl?.focus();
+      return;
+    }
+    const label = labelDraft.trim() || undefined;
+    draftError = null;
+    editing = false;
+    if (mode === "link" && onShowAsLink) {
+      onShowAsLink({ href, label });
+      return;
+    }
+    void onSetLink?.(href, label, mode === "stacked" ? "stacked" : "side");
+  }
 
   function choose(choice: LinkShownAs): void {
     if (choice === "link") onShowAsLink?.();
@@ -153,6 +209,17 @@
   {/if}
   {#if value}
     <CopyLinkButton href={value.href} formats={copiedBlock} />
+  {/if}
+  {#if canWrite && value && onSetLink}
+    <button
+      type="button"
+      class="link-action-edit"
+      aria-label={`Edit link: ${name}`}
+      title="Edit link"
+      onclick={openEdit}
+    >
+      <Icon name="pencil" size={14} />
+    </button>
   {/if}
   {#if canChange}
     <span class="link-actions-divider" aria-hidden="true"></span>
@@ -232,7 +299,73 @@
 {/snippet}
 
 <div class="link-section" bind:this={section} use:holdCard>
-  {#if value}
+  {#if showForm}
+    <form
+      class="link-block-form"
+      onsubmit={(event) => {
+        event.preventDefault();
+        submitDraft();
+      }}
+    >
+      <label class="link-block-field">
+        <span>URL</span>
+        <input
+          bind:this={urlInputEl}
+          name="linkUrl"
+          type="text"
+          inputmode="url"
+          placeholder="https://example.com"
+          value={urlDraft}
+          oninput={(event) => {
+            urlDraft = event.currentTarget.value;
+            if (draftError) draftError = null;
+          }}
+        />
+      </label>
+      <label class="link-block-field">
+        <span>Label</span>
+        <input
+          name="linkLabel"
+          type="text"
+          placeholder="Optional label"
+          value={labelDraft}
+          oninput={(event) => {
+            labelDraft = event.currentTarget.value;
+          }}
+        />
+      </label>
+      {#if draftError}
+        <p class="link-block-error" role="alert">{draftError}</p>
+      {/if}
+      <div class="link-block-form-footer">
+        <LinkLayoutChoice
+          current={draftShownAs}
+          choices={onShowAsLink ? ["link", "side", "stacked"] : ["side", "stacked"]}
+          label="Show link as"
+          onchoose={(choice) => {
+            draftShownAs = choice;
+            if (urlDraft.trim() !== "") submitDraft(choice);
+          }}
+        />
+        <div class="link-block-form-actions">
+          {#if value}
+            <button
+              type="button"
+              onclick={() => {
+                editing = false;
+                draftError = null;
+              }}
+            >
+              Cancel
+            </button>
+          {/if}
+          <button type="submit" class="primary">
+            {value ? "Save" : "Add link"}
+          </button>
+        </div>
+      </div>
+    </form>
+  {:else if value}
     <LinkPreviewCard
       link={value}
       {loading}

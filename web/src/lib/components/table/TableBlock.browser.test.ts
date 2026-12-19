@@ -851,13 +851,19 @@ describe('TableBlock layout', () => {
         expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth)
       }
 
-      const alignCenterBtn = content.querySelector<HTMLButtonElement>(
-        'button[aria-label="Align center"]',
+      const gearBtn = content.querySelector<HTMLButtonElement>(
+        'button[aria-label="Layout settings"]',
       )
-      const alignRightBtn = content.querySelector<HTMLButtonElement>(
-        'button[aria-label="Align right"]',
-      )
-      alignCenterBtn?.click()
+      if (!gearBtn) throw new Error('layout gear button missing')
+      gearBtn.click()
+      await waitFor(() => {
+        if (!document.querySelector('button[aria-label="Align center"]')) {
+          throw new Error('layout menu did not open')
+        }
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align center"]')
+        ?.click()
       await waitFor(() => {
         const articleRect = article.getBoundingClientRect()
         const frameRect = frame.getBoundingClientRect()
@@ -865,7 +871,9 @@ describe('TableBlock layout', () => {
         const frameCenter = frameRect.left + frameRect.width / 2
         expect(Math.abs(frameCenter - articleCenter)).toBeLessThanOrEqual(1)
       })
-      alignRightBtn?.click()
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align right"]')
+        ?.click()
       await waitFor(() => {
         const articleRect = article.getBoundingClientRect()
         const frameRect = frame.getBoundingClientRect()
@@ -873,12 +881,28 @@ describe('TableBlock layout', () => {
           Math.abs(frameRect.right - (articleRect.right - 48)),
         ).toBeLessThanOrEqual(1)
       })
-      content
+      document
         .querySelector<HTMLButtonElement>('button[aria-label="Align left"]')
         ?.click()
       await waitFor(() => {
         expect(frame.dataset.align).toBe('left')
       })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Full width"]')
+        ?.click()
+      await waitFor(() => {
+        const articleRect = article.getBoundingClientRect()
+        const frameRect = frame.getBoundingClientRect()
+        expect(frame.hasAttribute('data-full-width')).toBe(true)
+        expect(frameRect.width).toBeCloseTo(articleRect.width - 96, 0)
+      })
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Align left"]')
+        ?.click()
+      await waitFor(() => {
+        expect(frame.hasAttribute('data-full-width')).toBe(false)
+      })
+      gearBtn.click()
 
       article.dataset.width = 'wide'
       dragEdge(resizer(content, 'Column 2'), 600)

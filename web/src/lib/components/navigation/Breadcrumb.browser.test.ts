@@ -56,7 +56,7 @@ describe('Breadcrumb document menu in a real browser', () => {
       name: 'Projects',
     })
     expect(
-      within(menu).getByRole('menuitem', { name: /Go to Projects/ }),
+      within(menu).getByRole('menuitem', { name: /Projects/ }),
     ).toBeInTheDocument()
     const tracker = screen.getByRole('menuitem', { name: 'Release tracker' })
     expect(menu).toContainElement(tracker)

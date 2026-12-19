@@ -648,13 +648,17 @@ describe('switching between a link and a block', () => {
 
     await waitFor(() => expect(types()).toEqual(['text', 'text', 'text']))
     await waitFor(() =>
-      expect(paragraphs(container)).toEqual(['Before', HREF, 'After']),
+      expect(paragraphs(container)).toEqual([
+        'Before',
+        'Example article',
+        'After',
+      ]),
     )
     expect(warn.mock.calls.flat().join(' ')).not.toMatch(/derived_inert/)
     warn.mockRestore()
     expect(
       flowEditor(container).querySelector(`p a[href="${HREF}"]`)?.textContent,
-    ).toBe(HREF)
+    ).toBe('Example article')
     expect(container.querySelector('.link-section')).toBeNull()
 
     await userEvent.keyboard('{Control>}z{/Control}')

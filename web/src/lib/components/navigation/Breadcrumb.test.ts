@@ -52,10 +52,10 @@ describe('Breadcrumb document menu', () => {
       within(menu)
         .getAllByRole('menuitem')
         .map((item) => item.textContent?.trim()),
-    ).toEqual(['🚀 Go to Projects', 'Roadmap', 'Release tracker'])
+    ).toEqual(['🚀 Projects', 'Roadmap', 'Release tracker'])
 
     await userEvent.click(
-      within(menu).getByRole('menuitem', { name: /Go to Projects/ }),
+      within(menu).getByRole('menuitem', { name: /Projects/ }),
     )
     expect(onselect).toHaveBeenCalledWith(
       expect.objectContaining({ label: 'Projects' }),

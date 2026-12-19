@@ -12,7 +12,7 @@ export type { LinkDisplay, LinkPreview, LinkValue }
 export interface LinkBlockEditor {
   writePageBlock: (id: string, block: PageSectionEntry) => boolean
 
-  showBlockAsLink: (id: string, href: string) => boolean
+  showBlockAsLink: (id: string, href: string, label?: string) => boolean
 }
 
 export type LinkBlockEditorSource = () => LinkBlockEditor | null

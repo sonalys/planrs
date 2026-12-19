@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FloatingMenu from "./FloatingMenu.svelte";
   import Icon from "./Icon.svelte";
   import {
     BLOCK_ALIGN_CHOICES,
@@ -7,9 +8,11 @@
 
   interface Props {
     align: BlockAlign;
+    fullWidth: boolean;
     resizing: boolean;
     hasCustomWidth: boolean;
     onAlignChange: (align: BlockAlign) => void;
+    onFullWidth: () => void;
     onToggleResize: () => void;
     onExitResize: () => void;
     onStepWidth: (direction: -1 | 1) => void;
@@ -18,20 +21,30 @@
 
   let {
     align,
+    fullWidth,
     resizing,
     hasCustomWidth,
     onAlignChange,
+    onFullWidth,
     onToggleResize,
     onExitResize,
     onStepWidth,
     onResetWidth,
   }: Props = $props();
 
-  let resizeBtnEl = $state<HTMLButtonElement | null>(null);
+  const uid = $props.id();
+  let menuOpen = $state(false);
+  let gearBtnEl = $state<HTMLButtonElement | null>(null);
 
   function handleWindowKeydown(event: KeyboardEvent): void {
-    if (!resizing || event.defaultPrevented) return;
-    if (document.querySelector("dialog[open], [role='menu']")) return;
+    if (!resizing || event.defaultPrevented || menuOpen) return;
+    if (
+      document.querySelector(
+        "dialog[open], [role='menu'], .block-layout-menu",
+      )
+    ) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -39,12 +52,12 @@
         "block-resize-handle",
       );
       onExitResize();
-      if (handleFocused) resizeBtnEl?.focus();
+      if (handleFocused) gearBtnEl?.focus();
     }
   }
 
-  function handleResizeKeydown(event: KeyboardEvent): void {
-    if (!resizing) return;
+  function handleGearKeydown(event: KeyboardEvent): void {
+    if (!resizing || menuOpen) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       event.stopPropagation();
@@ -55,136 +68,279 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="block-layout-footer" role="group" aria-label="Block layout">
-  <div class="block-layout-align-group" role="group" aria-label="Alignment">
-    {#each BLOCK_ALIGN_CHOICES as choice (choice.value)}
+<button
+  bind:this={gearBtnEl}
+  type="button"
+  class="block-layout-gear"
+  class:is-resizing={resizing}
+  aria-haspopup="true"
+  aria-expanded={menuOpen}
+  aria-controls={menuOpen ? `${uid}-menu` : undefined}
+  aria-label="Layout settings"
+  title={resizing
+    ? "Layout settings (resizing active — Esc to exit, ←/→ arrows to resize)"
+    : "Layout settings"}
+  onclick={() => {
+    menuOpen = !menuOpen;
+  }}
+  onkeydown={handleGearKeydown}
+>
+  <Icon name="settings" size={14} />
+</button>
+
+{#if menuOpen}
+  <FloatingMenu
+    id={`${uid}-menu`}
+    class="block-layout-menu"
+    anchor={gearBtnEl}
+    placement="top-end"
+    gap={6}
+    mode="group"
+    initialFocus="first"
+    restoreFocus="escape"
+    ariaLabel="Table layout settings"
+    onclose={() => {
+      menuOpen = false;
+    }}
+  >
+    <div class="block-layout-section">
+      <span class="block-layout-heading" id={`${uid}-align`}>Alignment</span>
+      <div
+        class="block-layout-align-group"
+        role="group"
+        aria-labelledby={`${uid}-align`}
+      >
+        {#each BLOCK_ALIGN_CHOICES as choice (choice.value)}
+          <button
+            type="button"
+            class="block-layout-btn"
+            aria-pressed={!fullWidth && align === choice.value}
+            aria-label={choice.label}
+            title={choice.label}
+            onclick={() => {
+              onAlignChange(choice.value);
+            }}
+          >
+            <span
+              class="align-glyph"
+              data-align={choice.value}
+              aria-hidden="true"
+            ></span>
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <div class="block-layout-divider" role="separator"></div>
+
+    <div class="block-layout-size-row" role="group" aria-label="Width">
       <button
         type="button"
-        class="block-layout-btn"
-        aria-pressed={align === choice.value}
-        aria-label={choice.label}
-        title={choice.label}
-        onclick={() => onAlignChange(choice.value)}
+        class="block-layout-btn block-layout-full-btn"
+        aria-pressed={fullWidth}
+        aria-label="Full width"
+        title="Full width (100%)"
+        onclick={() => {
+          onFullWidth();
+        }}
       >
-        <span
-          class="align-glyph"
-          data-align={choice.value}
-          aria-hidden="true"
-        ></span>
+        <span class="align-glyph" data-align="full" aria-hidden="true"></span>
       </button>
-    {/each}
-  </div>
+      <button
+        type="button"
+        class="block-layout-item block-layout-resize-item"
+        aria-pressed={resizing}
+        onclick={() => {
+          menuOpen = false;
+          onToggleResize();
+        }}
+      >
+        <Icon name="arrow-left-right" size={13} />
+        <span>{resizing ? "Exit resize" : "Resize"}</span>
+      </button>
+    </div>
 
-  <span class="block-layout-sep" aria-hidden="true"></span>
-
-  <button
-    bind:this={resizeBtnEl}
-    type="button"
-    class="block-layout-btn block-layout-resize-btn"
-    aria-pressed={resizing}
-    title={resizing
-      ? "Exit resize mode (Esc). Use ←/→ arrows to resize."
-      : "Resize width manually (up to page width)"}
-    onclick={onToggleResize}
-    onkeydown={handleResizeKeydown}
-  >
-    <Icon name="arrow-left-right" size={12} />
-    <span>Resize</span>
-  </button>
-
-  {#if resizing && hasCustomWidth && onResetWidth}
-    <button
-      type="button"
-      class="block-layout-btn block-layout-reset-btn"
-      title="Reset width to auto"
-      onclick={onResetWidth}
-    >
-      Reset
-    </button>
-  {/if}
-</div>
+    {#if hasCustomWidth && onResetWidth}
+      <button
+        type="button"
+        class="block-layout-item"
+        onclick={() => {
+          onResetWidth();
+          menuOpen = false;
+        }}
+      >
+        <Icon name="undo" size={13} />
+        <span>Reset width</span>
+      </button>
+    {/if}
+  </FloatingMenu>
+{/if}
 
 <style>
-  .block-layout-footer {
+  .block-layout-gear {
     display: inline-flex;
     flex: none;
-    flex-wrap: nowrap;
     align-items: center;
-    gap: 2px;
+    justify-content: center;
+    inline-size: 30px;
     min-block-size: 30px;
-    padding: 2px 4px;
+    padding: 0;
     border: 1px dashed var(--border);
     border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  .block-layout-gear[aria-expanded="true"] {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .block-layout-gear.is-resizing {
+    border-style: solid;
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  @media (hover: hover) {
+    .block-layout-gear:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+  }
+
+  .block-layout-gear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  :global(.floating-menu.block-layout-menu) {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-inline-size: 168px;
+    padding: 8px;
+  }
+
+  .block-layout-section {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .block-layout-heading {
+    padding-inline: 2px;
     color: var(--muted);
     font-size: var(--text-xs);
+    font-weight: 500;
   }
 
   .block-layout-align-group {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 2px;
-  }
-
-  .block-layout-sep {
-    inline-size: 1px;
-    block-size: 14px;
-    margin-inline: 2px;
-    background: var(--border);
+    gap: 4px;
   }
 
   .block-layout-btn {
     display: inline-flex;
+    flex: 1 1 0;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    min-inline-size: 24px;
-    min-block-size: 24px;
-    padding: 2px 6px;
-    border: 1px solid transparent;
+    min-inline-size: 32px;
+    min-block-size: 28px;
+    padding: 4px 6px;
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted);
-    font: inherit;
-    font-size: var(--text-xs);
-    line-height: 1;
     cursor: pointer;
     transition: background-color 120ms ease, color 120ms ease,
       border-color 120ms ease;
   }
 
   .block-layout-btn[aria-pressed="true"] {
-    border-color: var(--border);
-    background: var(--hover);
-    color: var(--text);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
-  .block-layout-resize-btn[aria-pressed="true"] {
-    border-color: var(--accent);
+  .block-layout-divider {
+    block-size: 1px;
+    background: var(--border);
+  }
+
+  .block-layout-size-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .block-layout-full-btn {
+    flex: none;
+    inline-size: 32px;
+  }
+
+  .block-layout-resize-item {
+    flex: 1 1 auto;
+    inline-size: auto;
+    white-space: nowrap;
+  }
+
+  .block-layout-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    inline-size: 100%;
+    min-block-size: 28px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .block-layout-item[aria-pressed="true"] {
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 500;
   }
 
   @media (hover: hover) {
-    .block-layout-btn:hover {
+    .block-layout-btn:hover,
+    .block-layout-item:hover {
       background: var(--hover);
       color: var(--text);
     }
   }
 
-  .block-layout-btn:focus-visible {
+  .block-layout-btn:focus-visible,
+  .block-layout-item:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
 
   @media (pointer: coarse) {
-    .block-layout-btn {
-      min-inline-size: 32px;
-      min-block-size: 32px;
+    .block-layout-gear {
+      inline-size: 36px;
+      min-block-size: 36px;
+    }
+
+    .block-layout-btn,
+    .block-layout-item {
+      min-block-size: 34px;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .block-layout-gear,
     .block-layout-btn {
       transition: none;
     }

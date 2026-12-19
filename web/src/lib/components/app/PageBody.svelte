@@ -2,7 +2,6 @@
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
   import PageCanvas from './PageCanvas.svelte'
   import PageMap from './PageMap.svelte'
-  import PageTableAddColumn from './PageTableAddColumn.svelte'
   import PageTableCell from './PageTableCell.svelte'
   import PageTableColumnEditor from './PageTableColumnEditor.svelte'
   import PageTableColumnHeader from './PageTableColumnHeader.svelte'
@@ -109,6 +108,7 @@
     requestLinkBlockPreview,
     setLinkBlockAlign,
     setLinkBlockLayout,
+    setLinkBlockLink,
     showLinkBlockAsLink,
   } from '@/lib/app/page/linkBlocks'
   import { linkPreviewPending } from '@/lib/app/page/linkPreviews'
@@ -209,10 +209,6 @@
   context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>
 })}
   <PageTableColumnHeader config={args.config} context={args.context} />
-{/snippet}
-
-{#snippet tableAddColumnSnippet(args: { sectionId: string })}
-  <PageTableAddColumn sectionId={args.sectionId} />
 {/snippet}
 
 {#snippet tableRowHandleSnippet(args: {
@@ -361,6 +357,7 @@
   onSelectionChange={() => refreshCollabSelection()}
   {requestLinkBlockPreview}
   {showLinkBlockAsLink}
+  {setLinkBlockLink}
   {setLinkBlockLayout}
   {setLinkBlockAlign}
   {linkBlockAdded}
@@ -385,7 +382,6 @@
   {tableHeaderSnippet}
   {tableCellSnippet}
   {tableRowHandleSnippet}
-  {tableAddColumnSnippet}
   tableSortLookups={pageTableSortLookups()}
   {activateTableSection}
   {addTableRow}

@@ -280,7 +280,7 @@
                 type="button"
                 class="breadcrumb-link"
                 class:breadcrumb-root={index === 0}
-                title={`Go to ${segment.item.label}`}
+                title={segment.item.label}
                 onclick={() => activateItem(segment.item)}
               >
                 {@render crumbIcon(segment.item)}
@@ -359,7 +359,7 @@
               onclick={() => openMenuItem(currentMenuItem)}
             >
               {@render crumbIcon(currentMenuItem)}
-              <span class="breadcrumb-label">Go to {currentMenuItem.label}</span>
+              <span class="breadcrumb-label">{currentMenuItem.label}</span>
             </button>
           </li>
         </ul>
@@ -413,7 +413,7 @@
               class="breadcrumb-menu-document breadcrumb-path-option"
               class:current={index === items.length - 1}
               aria-current={index === items.length - 1 ? "page" : undefined}
-              title={`Go to ${item.label}`}
+              title={item.label}
               onclick={() => openPathItem(item)}
             >
               {@render crumbIcon(item)}

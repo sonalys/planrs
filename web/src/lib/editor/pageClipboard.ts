@@ -648,6 +648,7 @@ function linkBlockConfig(value: unknown): LinkBlockConfig | null {
   const config: LinkBlockConfig = link.preview
     ? { href: link.href, preview: link.preview }
     : { href: link.href }
+  if (link.label) config.label = link.label
   if (linkBlockLayout(value) === 'stacked') config.layout = 'stacked'
   const align = linkBlockAlign(value)
   if (align !== 'left') config.align = align

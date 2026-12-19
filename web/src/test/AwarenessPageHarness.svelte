@@ -169,7 +169,6 @@
 {#snippet tableColumnEditor()}{/snippet}
 {#snippet viewSourceEditor()}{/snippet}
 {#snippet tableRowHandleSnippet()}{/snippet}
-{#snippet tableAddColumnSnippet()}{/snippet}
 
 {#snippet tableHeaderSnippet({ config, context }: TableHeaderArg)}
   {@const column = config.columns.find((item) => item.id === context.column.id)}
@@ -289,7 +288,6 @@
     {tableHeaderSnippet}
     {tableCellSnippet}
     {tableRowHandleSnippet}
-    {tableAddColumnSnippet}
     activateTableSection={noop}
     tableColumnDrag={null}
     tableColumnDrop={null}

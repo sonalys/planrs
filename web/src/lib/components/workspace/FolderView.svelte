@@ -1308,8 +1308,8 @@
                 use:sortableHeaderAction
                 onclick={() => toggleColumnSort('name')}
               >
-                <span>Name</span>
                 {@render sortIndicator()}
+                <span>Name</span>
               </button>
             </th>
             {#if isCollection}
@@ -1323,8 +1323,8 @@
                   use:sortableHeaderAction
                   onclick={() => togglePropertyColumnSort(entry)}
                 >
-                  <span>{entry.name}</span>
                   {@render sortIndicator()}
+                  <span>{entry.name}</span>
                 </button>
               </th>
             {/each}
@@ -1336,8 +1336,8 @@
                   use:sortableHeaderAction
                   onclick={() => toggleColumnSort('updated_at')}
                 >
-                  <span>Updated</span>
                   {@render sortIndicator()}
+                  <span>Updated</span>
                 </button>
               </th>
             {/if}
@@ -1349,8 +1349,8 @@
                   use:sortableHeaderAction
                   onclick={() => toggleColumnSort('created_at')}
                 >
-                  <span>Created</span>
                   {@render sortIndicator()}
+                  <span>Created</span>
                 </button>
               </th>
             {/if}

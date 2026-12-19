@@ -96,7 +96,14 @@ export async function requestLinkBlockPreview(
     id,
     block.link,
     withAlign(
-      withLayout({ href, preview }, linkBlockLayout(block.link)),
+      withLayout(
+        {
+          href,
+          ...(block.link.label ? { label: block.link.label } : {}),
+          preview,
+        },
+        linkBlockLayout(block.link),
+      ),
       linkBlockAlign(block.link),
     ),
     editor,
@@ -164,15 +171,55 @@ export function linkBlockAdded(
   if (block) void requestLinkBlockPreview(block, editor)
 }
 
+export async function setLinkBlockLink(
+  id: SectionId,
+  rawHref: string,
+  rawLabel: string | undefined,
+  layout: LinkCardLayout,
+  editor: LinkBlockEditorSource,
+): Promise<boolean> {
+  if (!requirePageWrite()) return false
+  const block = findPageSection(id)
+  const href = linkHref(rawHref)
+  if (block?.type !== 'link' || !href) return false
+  const previous: LinkBlockConfig = block.link ?? { href }
+  const hrefChanged = block.link?.href !== href
+  const label = rawLabel?.trim()
+  const base: LinkBlockConfig = {
+    href,
+    ...(label && label !== href ? { label } : {}),
+    ...(!hrefChanged && block.link?.preview
+      ? { preview: block.link.preview }
+      : {}),
+  }
+  const next = withAlign(withLayout(base, layout), linkBlockAlign(block.link))
+  const stored = await writeLinkBlock(id, previous, next, editor)
+  if (!stored) {
+    noticesState.editorError = 'The page could not save this link.'
+    return false
+  }
+  touchSelectedDocument()
+  if (hrefChanged || !next.preview) {
+    void requestLinkBlockPreview(id, editor)
+  }
+  return true
+}
+
 export function showLinkBlockAsLink(
   id: SectionId,
   editor: LinkBlockEditorSource,
+  override?: { href: string; label?: string },
 ): boolean {
   if (!requirePageWrite()) return false
   const block = findPageSection(id)
-  const href = blockHref(id)
+  const href = override ? linkHref(override.href) : blockHref(id)
   if (!block || !href) return false
-  if (!editor()?.showBlockAsLink(id, href)) {
+  const label = override
+    ? override.label?.trim() || undefined
+    : block.type === 'link'
+      ? (block.link?.label ?? block.link?.preview?.title)
+      : undefined
+  if (!editor()?.showBlockAsLink(id, href, label)) {
     noticesState.editorError = 'The page could not show this link in its text.'
     return false
   }

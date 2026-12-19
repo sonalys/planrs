@@ -881,7 +881,7 @@
 
   function previewableLinkAt(
     anchor: HTMLAnchorElement,
-  ): { from: number; to: number; href: string } | null {
+  ): { from: number; to: number; href: string; label?: string } | null {
     if (!onlinkblockadded || !editor || readOnly || !editor.view.editable) {
       return null;
     }
@@ -899,7 +899,13 @@
     if (!range || !href || !clipboard.linkBlockPlace(range.from, range.to)) {
       return null;
     }
-    return { from: range.from, to: range.to, href };
+    const label = state.doc.textBetween(range.from, range.to, " ").trim();
+    return {
+      from: range.from,
+      to: range.to,
+      href,
+      ...(label && label !== href ? { label } : {}),
+    };
   }
 
   function keepLinkPopup(): void {
@@ -1027,7 +1033,12 @@
     showLinkPreview(choice, previewableLinkAt(anchor));
   }
 
-  function linkToPreview(): { from: number; to: number; href: string } | null {
+  function linkToPreview(): {
+    from: number;
+    to: number;
+    href: string;
+    label?: string;
+  } | null {
     revision;
     if (!onlinkblockadded || !editor?.isActive(LINK_MARK)) return null;
     const { state } = editor;
@@ -1041,12 +1052,58 @@
     if (!range || !href || !clipboard.linkBlockPlace(range.from, range.to)) {
       return null;
     }
-    return { from: range.from, to: range.to, href };
+    const label = state.doc.textBetween(range.from, range.to, " ").trim();
+    return {
+      from: range.from,
+      to: range.to,
+      href,
+      ...(label && label !== href ? { label } : {}),
+    };
+  }
+
+  function draftLinkToPreview(): {
+    from: number;
+    to: number;
+    href: string;
+    label?: string;
+  } | null {
+    revision;
+    if (!onlinkblockadded || !editor) return null;
+    const existing = linkToPreview();
+    if (existing && linkUrl.trim() === "") return existing;
+    if (!isValidLinkInput(linkUrl)) return existing;
+    const href = linkHref(normalizeLinkHref(linkUrl));
+    if (!href) return null;
+    const { state } = editor;
+    const linkType = state.schema.marks[LINK_MARK];
+    let from = state.selection.from;
+    let to = state.selection.to;
+    if (linkType && editor.isActive(LINK_MARK)) {
+      const range = getMarkRange(state.doc.resolve(from), linkType);
+      if (range) {
+        from = range.from;
+        to = range.to;
+      }
+    }
+    if (!clipboard.linkBlockPlace(from, to)) return null;
+    const label =
+      linkLabel.trim() || state.doc.textBetween(from, to, " ").trim();
+    return {
+      from,
+      to,
+      href,
+      ...(label && label !== href ? { label } : {}),
+    };
   }
 
   function showLinkPreview(
     layout: LinkCardLayout,
-    link: { from: number; to: number; href: string } | null = linkToPreview(),
+    link: {
+      from: number;
+      to: number;
+      href: string;
+      label?: string;
+    } | null = linkToPreview(),
   ): void {
     if (!link || !onlinkblockadded) return;
     const placed = clipboard.placeLinkBlock(
@@ -1054,6 +1111,7 @@
       link.to,
       link.href,
       layout,
+      link.label,
     );
     if (!placed) return;
     pickers.clearCommandUndo();
@@ -2691,14 +2749,17 @@
                   Enter a valid URL, email, or phone number.
                 </p>
               {/if}
-              {#if linkToPreview()}
+              {#if draftLinkToPreview()}
                 <div class="rich-text-link-row">
                   <span aria-hidden="true">Show</span>
                   <LinkLayoutChoice
                     current="link"
                     label="Show link as"
                     onchoose={(choice) => {
-                      if (choice !== "link") showLinkPreview(choice);
+                      const target = draftLinkToPreview();
+                      if (choice !== "link" && target) {
+                        showLinkPreview(choice, target);
+                      }
                     }}
                   />
                 </div>

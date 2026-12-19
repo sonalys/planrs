@@ -866,8 +866,8 @@
                 use:sortableHeaderAction
                 onclick={() => toggleColumnSort('name')}
               >
-                <span>Name</span>
                 {@render sortIndicator()}
+                <span>Name</span>
               </button>
             </th>
             <th scope="col" aria-sort={ariaSortFor('folder')}>
@@ -877,8 +877,8 @@
                 use:sortableHeaderAction
                 onclick={() => toggleColumnSort('folder')}
               >
-                <span>Folder</span>
                 {@render sortIndicator()}
+                <span>Folder</span>
               </button>
             </th>
             <th scope="col" aria-sort={ariaSortFor('deleted_at')}>
@@ -888,8 +888,8 @@
                 use:sortableHeaderAction
                 onclick={() => toggleColumnSort('deleted_at')}
               >
-                <span>Deleted</span>
                 {@render sortIndicator()}
+                <span>Deleted</span>
               </button>
             </th>
             <th scope="col" aria-sort={ariaSortFor('updated_at')}>
@@ -899,8 +899,8 @@
                 use:sortableHeaderAction
                 onclick={() => toggleColumnSort('updated_at')}
               >
-                <span>Updated</span>
                 {@render sortIndicator()}
+                <span>Updated</span>
               </button>
             </th>
             <th scope="col" class="folder-col-action trash-col-action">

@@ -100,7 +100,7 @@ export interface RichTextSelectionHandle {
 
   writePageBlock?: (id: string, block: object) => boolean
 
-  showBlockAsLink?: (id: string, href: string) => boolean
+  showBlockAsLink?: (id: string, href: string, label?: string) => boolean
 
   movePageBlocks?: (
     ids: readonly string[] | null,

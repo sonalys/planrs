@@ -55,7 +55,7 @@ export const OpensTheDocumentMenu: Story = {
     const menu = screen.getByRole('menu', { name: 'Projects' })
     const options = within(menu).getAllByRole('menuitem')
     await expect(options.map((option) => option.textContent?.trim())).toEqual([
-      '🚀 Go to Projects',
+      '🚀 Projects',
       'Roadmap',
       'Release tracker',
       'Launch checklist',

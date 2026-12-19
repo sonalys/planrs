@@ -289,7 +289,6 @@
     tableHeaderSnippet: (tableHeaderSnippet ?? (() => {})) as never,
     tableCellSnippet: (tableCellSnippet ?? (() => {})) as never,
     tableRowHandleSnippet: undefined,
-    tableAddColumnSnippet: undefined,
     activateTableSection: (id) => onActivateTable?.(id),
     tableColumnDrag: null,
     tableColumnDrop: null,
