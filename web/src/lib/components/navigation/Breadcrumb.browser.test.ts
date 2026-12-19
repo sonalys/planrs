@@ -28,6 +28,7 @@ describe('Breadcrumb document menu in a real browser', () => {
   it('opens the portal menu above the page and selects an option', async () => {
     await page.viewport(1024, 896)
     const onopenpage = vi.fn()
+    const onselect = vi.fn()
     render(Breadcrumb, {
       items: [
         {
@@ -41,18 +42,22 @@ describe('Breadcrumb document menu in a real browser', () => {
           label: 'Roadmap',
         },
       ],
+      onselect,
       onopenpage,
     })
 
     const trigger = screen.getByRole('button', {
-      name: 'List documents in Projects',
+      name: /Projects/,
     })
     await userEvent.click(trigger)
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
 
     const menu = await screen.findByRole('menu', {
-      name: 'Documents in Projects',
+      name: 'Projects',
     })
+    expect(
+      within(menu).getByRole('menuitem', { name: /Go to Projects/ }),
+    ).toBeInTheDocument()
     const tracker = screen.getByRole('menuitem', { name: 'Release tracker' })
     expect(menu).toContainElement(tracker)
     expect(topElementAt(tracker)?.closest('[role="menuitem"]')).toBe(tracker)
@@ -60,7 +65,7 @@ describe('Breadcrumb document menu in a real browser', () => {
     await userEvent.click(tracker)
     expect(onopenpage).toHaveBeenCalledWith(documents[1]?.id)
     expect(
-      screen.queryByRole('menu', { name: 'Documents in Projects' }),
+      screen.queryByRole('menu', { name: 'Projects' }),
     ).not.toBeInTheDocument()
   })
 
@@ -102,11 +107,11 @@ describe('Breadcrumb document menu in a real browser', () => {
     })
 
     const trigger = screen.getByRole('button', {
-      name: 'List documents in Projects',
+      name: /Projects/,
     })
     await userEvent.click(trigger)
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    await screen.findByRole('menu', { name: 'Documents in Projects' })
+    await screen.findByRole('menu', { name: 'Projects' })
 
     const session = cdp() as unknown as {
       send: (method: string, params: Record<string, unknown>) => Promise<void>
@@ -141,7 +146,7 @@ describe('Breadcrumb document menu in a real browser', () => {
     expect(onselect).toHaveBeenCalledTimes(1)
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(
-      screen.queryByRole('menu', { name: 'Documents in Projects' }),
+      screen.queryByRole('menu', { name: 'Projects' }),
     ).not.toBeInTheDocument()
   })
 })

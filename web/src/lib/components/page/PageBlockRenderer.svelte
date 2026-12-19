@@ -1126,7 +1126,6 @@
             headerSnippet={tableHeaderSnippet}
             cellSnippet={tableCellSnippet}
             rowHandleSnippet={tableRowHandleSnippet}
-            addColumnSnippet={tableAddColumnSnippet}
             sortLookups={tableSortLookups}
           />
         {:else}
@@ -1514,6 +1513,7 @@
       >
         {#if RecurringTasksBlockComp}
           <RecurringTasksBlockComp
+            blockId={section.id}
             tasks={recurringTasksFor?.(section.id) ?? []}
             canWrite={pageCanWrite && !pageReorderMode}
             currentUserId={currentUserSummary?.id ?? null}

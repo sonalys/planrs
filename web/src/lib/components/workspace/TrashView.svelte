@@ -68,6 +68,8 @@
     'source',
     'path',
     'width',
+    'created_at',
+    'updated_at',
   ])
 
   const ALL_BUILTIN_PROPERTIES = [
@@ -828,6 +830,20 @@
 
 <svelte:window onkeydown={handleWindowKeydown} onkeyup={handleWindowKeyup} />
 
+{#snippet sortIndicator()}
+  <span class="folder-sort-indicator" aria-hidden="true">
+    <span class="folder-sort-icon folder-sort-icon-idle">
+      <Icon name="arrow-up-down" size={13} />
+    </span>
+    <span class="folder-sort-icon folder-sort-icon-asc">
+      <Icon name="arrow-up" size={13} />
+    </span>
+    <span class="folder-sort-icon folder-sort-icon-desc">
+      <Icon name="arrow-down" size={13} />
+    </span>
+  </span>
+{/snippet}
+
 {#snippet renderDocumentsCollection(
   items: readonly DocumentSummary[],
   regionLabelledBy: string,
@@ -851,7 +867,7 @@
                 onclick={() => toggleColumnSort('name')}
               >
                 <span>Name</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
+                {@render sortIndicator()}
               </button>
             </th>
             <th scope="col" aria-sort={ariaSortFor('folder')}>
@@ -862,7 +878,7 @@
                 onclick={() => toggleColumnSort('folder')}
               >
                 <span>Folder</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
+                {@render sortIndicator()}
               </button>
             </th>
             <th scope="col" aria-sort={ariaSortFor('deleted_at')}>
@@ -873,7 +889,7 @@
                 onclick={() => toggleColumnSort('deleted_at')}
               >
                 <span>Deleted</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
+                {@render sortIndicator()}
               </button>
             </th>
             <th scope="col" aria-sort={ariaSortFor('updated_at')}>
@@ -884,7 +900,7 @@
                 onclick={() => toggleColumnSort('updated_at')}
               >
                 <span>Updated</span>
-                <span class="folder-sort-indicator" aria-hidden="true"></span>
+                {@render sortIndicator()}
               </button>
             </th>
             <th scope="col" class="folder-col-action trash-col-action">
@@ -1275,11 +1291,17 @@
 
         <span
           class="folder-toolbar-sep"
+          class:folder-toolbar-sort-redundant={pref.viewMode === 'table'}
           role="separator"
           aria-orientation="vertical"
         ></span>
 
-        <div class="folder-toolbar-group" role="group" aria-label="Sort">
+        <div
+          class="folder-toolbar-group"
+          class:folder-toolbar-sort-redundant={pref.viewMode === 'table'}
+          role="group"
+          aria-label="Sort"
+        >
           <div class="folder-toolbar-field">
             <span class="folder-toolbar-label" aria-hidden="true">Sort</span>
             <div class="folder-toolbar-select-wrap">

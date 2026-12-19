@@ -50,8 +50,14 @@ describe('FolderPropertySchema', () => {
       screen.queryByRole('button', { name: 'Remove property Status' }),
     ).toBeNull()
     expect(
-      screen.getByText(/Workspace structural properties \(7 locked\)/i),
+      screen.getByText(/Workspace structural properties \(9 locked\)/i),
     ).toBeVisible()
+    const createdRow = screen.getByText('created_at').closest('tr')
+    expect(createdRow).not.toBeNull()
+    expect(within(createdRow!).getByText('Date')).toBeInTheDocument()
+    const updatedRow = screen.getByText('updated_at').closest('tr')
+    expect(updatedRow).not.toBeNull()
+    expect(within(updatedRow!).getByText('Date')).toBeInTheDocument()
     const widthRow = screen.getByText('width').closest('tr')
     expect(widthRow).not.toBeNull()
     expect(within(widthRow!).getByText('Enum<String>')).toBeInTheDocument()

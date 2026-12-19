@@ -1,19 +1,40 @@
 .recurring-card {
+  position: relative;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  inline-size: var(--recurring-frame-width, 100%);
+  max-inline-size: 100%;
+  margin-inline: 0 auto;
   color: var(--text);
   font-size: var(--text-base);
   line-height: 1.45;
 }
 
+.recurring-card[data-align="center"] {
+  margin-inline: auto;
+}
+
+.recurring-card[data-align="right"] {
+  margin-inline: auto 0;
+}
+
+.recurring-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 6px;
+  inline-size: 100%;
+}
+
 .recurring-ghost-add {
   display: inline-flex;
+  flex: 1 1 120px;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  width: 100%;
+  width: auto;
   min-block-size: 30px;
   padding: 4px 8px;
   border: 1px dashed var(--border);
@@ -740,6 +761,11 @@
   outline-offset: 1px;
 }
 
+.recurring-table > tbody > tr > td.recurring-form-cell {
+  padding: 0;
+  border-block-end: 0;
+}
+
 .recurring-form {
   display: flex;
   flex-direction: column;
@@ -748,6 +774,12 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--page);
+}
+
+.recurring-form-row .recurring-form {
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--bg) 28%, var(--page));
 }
 
 .recurring-form-header {
@@ -1024,7 +1056,8 @@
   }
 
   .recurring-table > tbody > tr > td.recurring-expand-cell,
-  .recurring-table > tbody > tr > td.recurring-empty-add-cell {
+  .recurring-table > tbody > tr > td.recurring-empty-add-cell,
+  .recurring-table > tbody > tr > td.recurring-form-cell {
     padding: 0;
   }
 

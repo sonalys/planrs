@@ -1,8 +1,22 @@
 <script lang="ts">
   import "@/styles/recurring-block.css";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
+  import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
+  import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import {
+    BLOCK_WIDTH_STEP,
+    type BlockAlign,
+    blockContainerMaxWidth,
+    clampBlockWidth,
+    onActiveResizeBlockChange,
+    readBlockAlign,
+    readBlockWidth,
+    saveBlockAlign,
+    saveBlockWidth,
+    setActiveResizeBlock,
+  } from "@/lib/table/blockLayout";
   import type {
     SchedulePreview,
     ScheduleTrigger,
@@ -29,6 +43,7 @@
   import RecurringTaskForm from "./RecurringTaskForm.svelte";
 
   interface Props {
+    blockId?: string;
     tasks: readonly RecurringTaskState[];
     canWrite?: boolean;
     currentUserId?: UserId | null;
@@ -49,6 +64,7 @@
   }
 
   let {
+    blockId,
     tasks,
     canWrite = false,
     currentUserId = null,
@@ -76,6 +92,51 @@
   let editingTaskId = $state<SectionId | null>(null);
   let expandedTaskId = $state<SectionId | null>(null);
   let announcement = $state("");
+  let align = $state<BlockAlign>(readBlockAlign(untrack(() => blockId)));
+  let blockWidth = $state<number | null>(readBlockWidth(untrack(() => blockId)));
+  let resizeMode = $state(false);
+  let lastLayoutBlockId = untrack(() => blockId);
+
+  $effect(() => {
+    const unsubscribe = onActiveResizeBlockChange((active) => {
+      resizeMode = active === uid;
+    });
+    return () => {
+      unsubscribe();
+      if (resizeMode) setActiveResizeBlock(null);
+    };
+  });
+
+  $effect(() => {
+    if (blockId === lastLayoutBlockId) return;
+    lastLayoutBlockId = blockId;
+    align = readBlockAlign(blockId);
+    blockWidth = readBlockWidth(blockId);
+    if (resizeMode) setActiveResizeBlock(null);
+  });
+
+  function setBlockAlign(next: BlockAlign): void {
+    align = next;
+    saveBlockAlign(blockId, next);
+  }
+
+  function commitBlockWidth(width: number): void {
+    blockWidth = width;
+    saveBlockWidth(blockId, width);
+  }
+
+  function resetBlockWidth(): void {
+    blockWidth = null;
+    saveBlockWidth(blockId, null);
+  }
+
+  function stepBlockWidth(direction: -1 | 1): void {
+    if (!rootEl) return;
+    const max = blockContainerMaxWidth(rootEl);
+    const current = rootEl.getBoundingClientRect().width;
+    const sign = align === "right" ? -direction : direction;
+    commitBlockWidth(clampBlockWidth(current + sign * BLOCK_WIDTH_STEP, max));
+  }
 
   const userById = $derived(new Map(users.map((entry) => [entry.id, entry])));
 
@@ -373,11 +434,27 @@
 <div
   bind:this={rootEl}
   class="recurring-card"
+  data-align={align}
+  data-custom-width={blockWidth === null ? undefined : ""}
+  style:--recurring-frame-width={blockWidth === null
+    ? undefined
+    : `${blockWidth}px`}
   data-readonly={!canWrite ? "true" : undefined}
   data-editing={canWrite && (addingTask || editingTaskId !== null)
     ? "true"
     : undefined}
 >
+  {#if canWrite && resizeMode}
+    <BlockResizeHandle
+      {align}
+      getHost={() => rootEl}
+      onResize={(width) => {
+        blockWidth = width;
+      }}
+      onCommit={commitBlockWidth}
+      onReset={resetBlockWidth}
+    />
+  {/if}
   <div
     class="recurring-table-wrap"
     role="region"
@@ -777,45 +854,69 @@
               </tr>
             {/if}
           {/each}
+        {#if canWrite && addingTask}
+          <tr class="recurring-form-row">
+            <td colspan={columnCount} class="recurring-form-cell">
+              <RecurringTaskForm
+                {users}
+                {writableUserIds}
+                {previewSchedule}
+                onsubmit={(input) => void handleAddSubmit(input)}
+                oncancel={() => void closeForm()}
+              />
+            </td>
+          </tr>
+        {/if}
+        {#if canWrite && editingTask}
+          <tr class="recurring-form-row">
+            <td colspan={columnCount} class="recurring-form-cell">
+              {#key editingTask.id}
+                <RecurringTaskForm
+                  initial={editingTask}
+                  {users}
+                  {writableUserIds}
+                  {previewSchedule}
+                  onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
+                  oncancel={() => void closeForm()}
+                />
+              {/key}
+            </td>
+          </tr>
+        {/if}
       </tbody>
     </table>
   </div>
 
-  {#if canWrite && onAddTask && !addingTask && visibleRows.length > 0}
-    <button
-      bind:this={addBtnEl}
-      type="button"
-      class="recurring-ghost-add recurring-nav-stop"
-      aria-expanded={addingTask}
-      onclick={openAddForm}
-      onkeydown={handleStopKeydown}
-    >
-      <Icon name="plus" size={13} />
-      <span>Add task</span>
-    </button>
-  {/if}
-
-  {#if canWrite && addingTask}
-    <RecurringTaskForm
-      {users}
-      {writableUserIds}
-      {previewSchedule}
-      onsubmit={(input) => void handleAddSubmit(input)}
-      oncancel={() => void closeForm()}
-    />
-  {/if}
-
-  {#if canWrite && editingTask}
-    {#key editingTask.id}
-      <RecurringTaskForm
-        initial={editingTask}
-        {users}
-        {writableUserIds}
-        {previewSchedule}
-        onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
-        oncancel={() => void closeForm()}
+  {#if canWrite}
+    <div class="recurring-footer-actions">
+      {#if onAddTask && !addingTask && visibleRows.length > 0}
+        <button
+          bind:this={addBtnEl}
+          type="button"
+          class="recurring-ghost-add recurring-nav-stop"
+          aria-expanded={addingTask}
+          onclick={openAddForm}
+          onkeydown={handleStopKeydown}
+        >
+          <Icon name="plus" size={13} />
+          <span>Add task</span>
+        </button>
+      {/if}
+      <BlockLayoutFooter
+        {align}
+        resizing={resizeMode}
+        hasCustomWidth={blockWidth !== null}
+        onAlignChange={setBlockAlign}
+        onToggleResize={() => {
+          setActiveResizeBlock(resizeMode ? null : uid);
+        }}
+        onExitResize={() => {
+          if (resizeMode) setActiveResizeBlock(null);
+        }}
+        onStepWidth={stepBlockWidth}
+        onResetWidth={resetBlockWidth}
       />
-    {/key}
+    </div>
   {/if}
 
   <p class="visually-hidden" aria-live="polite">{announcement}</p>

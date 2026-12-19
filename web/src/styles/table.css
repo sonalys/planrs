@@ -1,7 +1,16 @@
-.table-block.page-block:has(.table-block-frame[data-fixed-width]) {
+.table-block.page-block:has(.table-block-frame[data-fixed-width]),
+.table-block.page-block:has(.table-block-frame[data-custom-width]) {
   inline-size: fit-content;
   max-inline-size: 100%;
+  margin-inline: 0 auto;
+}
+
+.table-block.page-block:has(.table-block-frame[data-align="center"]) {
   margin-inline: auto;
+}
+
+.table-block.page-block:has(.table-block-frame[data-align="right"]) {
+  margin-inline: auto 0;
 }
 
 .table-block > :is(.block-end-caret, .block-start-caret) {
@@ -10,9 +19,22 @@
 }
 
 .table-block-frame {
+  position: relative;
   inline-size: var(--table-frame-width, 100%);
   max-inline-size: 100%;
+  margin-inline: 0 auto;
+}
+
+.table-block-frame[data-align="center"] {
   margin-inline: auto;
+}
+
+.table-block-frame[data-align="right"] {
+  margin-inline: auto 0;
+}
+
+.table-block-frame[data-custom-width] .data-table {
+  min-inline-size: 100%;
 }
 
 .data-table-shell {
@@ -295,6 +317,11 @@
   background-image: linear-gradient(var(--hover), var(--hover));
 }
 
+.data-table thead th:has(button.table-column-button:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .data-table thead th.dragging {
   opacity: 0.45;
 }
@@ -457,8 +484,7 @@
 }
 
 .table-column-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .table-column-name {
@@ -1052,7 +1078,6 @@ div.table-column-button {
   align-items: stretch;
   gap: 6px;
   inline-size: 100%;
-  margin-block-start: -4px;
 }
 
 .table-ghost-add {

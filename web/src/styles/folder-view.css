@@ -288,6 +288,12 @@
   right: 8px;
 }
 
+@media (min-width: 40rem) {
+  .folder-toolbar-sort-redundant {
+    display: none;
+  }
+}
+
 .folder-table-region {
   container-type: inline-size;
   max-inline-size: 100%;
@@ -410,6 +416,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+.folder-table-prop {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-table-prop > .folder-active-chip-swatch {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+
+.folder-table-num {
+  font-variant-numeric: tabular-nums;
+}
+
 .folder-col-action {
   width: 36px;
   padding-inline: 6px;
@@ -497,21 +519,55 @@
 }
 
 .folder-sort-indicator {
-  display: inline-block;
-  width: 0.65em;
-  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  opacity: 0.55;
+  transition: opacity 120ms ease, color 120ms ease;
 }
 
-.folder-table th[aria-sort="ascending"] .folder-sort-indicator::after {
-  content: "▲";
-  font-size: 0.625rem;
-  color: var(--accent);
+.folder-sort-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.folder-table th[aria-sort="descending"] .folder-sort-indicator::after {
-  content: "▼";
-  font-size: 0.625rem;
-  color: var(--accent);
+.folder-sort-icon-asc,
+.folder-sort-icon-desc {
+  display: none;
+}
+
+.folder-sort-header:focus-visible .folder-sort-indicator,
+.folder-table th[aria-sort] .folder-sort-indicator {
+  opacity: 1;
+  color: var(--text);
+}
+
+@media (hover: hover) {
+  .folder-sort-header:hover .folder-sort-indicator {
+    opacity: 1;
+    color: var(--text);
+  }
+}
+
+.folder-table th[aria-sort="ascending"] .folder-sort-icon-idle,
+.folder-table th[aria-sort="descending"] .folder-sort-icon-idle {
+  display: none;
+}
+
+.folder-table th[aria-sort="ascending"] .folder-sort-icon-asc {
+  display: inline-flex;
+}
+
+.folder-table th[aria-sort="descending"] .folder-sort-icon-desc {
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folder-sort-indicator {
+    transition: none;
+  }
 }
 
 @container (max-width: 34rem) {

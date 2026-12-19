@@ -445,4 +445,99 @@ describe('FolderView', () => {
       screen.getByText('Offline · Searching saved pages only'),
     ).toBeVisible()
   })
+
+  it('displays inherited and own schema properties as sortable table columns, sort/group options, and prioritized card badges', async () => {
+    const taskA = {
+      ...firstPage,
+      properties: {
+        content_type: 'page',
+        title: 'Task Alpha',
+        Owner: { type: 'user', value: { $user: 'u-bob' } },
+        Priority: { type: 'integer', value: 1 },
+        Status: { type: 'enum', value: 'Done' },
+      },
+    }
+    const taskB = {
+      ...secondPage,
+      properties: {
+        content_type: 'page',
+        title: 'Task Beta',
+        Owner: { type: 'user', value: { $user: 'u-alice' } },
+        Priority: { type: 'integer', value: 3 },
+        Status: { type: 'enum', value: 'Todo' },
+      },
+    }
+    const schema = resolveFolderPropertySchema('workspace/tasks', [
+      {
+        folder_key: 'workspace',
+        version: 1,
+        updated_at: '2026-12-10T00:00:00Z',
+        entries: [{ name: 'Owner', type: 'user' }],
+      },
+      {
+        folder_key: 'workspace/tasks',
+        version: 2,
+        updated_at: '2026-12-11T00:00:00Z',
+        entries: [
+          { name: 'Priority', type: 'integer' },
+          { name: 'Status', type: 'enum', options: ['Todo', 'Doing', 'Done'] },
+        ],
+      },
+    ])
+
+    const { container } = setup(
+      folder({
+        blockId: 'schema-cols',
+        name: 'Tasks',
+        filter: { folder: 'workspace/tasks' },
+        pages: [taskA, taskB],
+      }),
+      {
+        pageTitle: (id: DocumentId) =>
+          id === taskA.id ? 'Task Alpha' : 'Task Beta',
+        folderPropertySchema: schema,
+        userOptions: [
+          { id: 'u-alice', username: 'alice' },
+          { id: 'u-bob', username: 'bob' },
+        ],
+      },
+    )
+
+    const headers = [...container.querySelectorAll('table.folder-table thead th')].map(
+      (th) => th.textContent?.trim(),
+    )
+    expect(headers).toEqual(['Name', 'Owner', 'Priority', 'Status', 'Updated', 'Created'])
+    expect(screen.getByText('@bob')).toBeVisible()
+    expect(screen.getByText('@alice')).toBeVisible()
+
+    const priorityHeader = screen.getByRole('button', { name: 'Priority' })
+    await fireEvent.click(priorityHeader)
+    expect(priorityHeader.closest('th')?.getAttribute('aria-sort')).toBe(
+      'descending',
+    )
+    const rowTitlesDesc = [
+      ...container.querySelectorAll('table.folder-table tbody th .folder-document-title'),
+    ].map((el) => el.textContent?.trim())
+    expect(rowTitlesDesc).toEqual(['Task Beta', 'Task Alpha'])
+
+    const sortSelect = screen.getByLabelText('Sort documents by') as HTMLSelectElement
+    expect([...sortSelect.options].map((opt) => opt.value)).toContain('prop:Status')
+    await fireEvent.change(sortSelect, { target: { value: 'prop:Status' } })
+    const rowTitlesStatus = [
+      ...container.querySelectorAll('table.folder-table tbody th .folder-document-title'),
+    ].map((el) => el.textContent?.trim())
+    expect(rowTitlesStatus).toEqual(['Task Beta', 'Task Alpha'])
+
+    const groupSelect = screen.getByLabelText('Group documents by') as HTMLSelectElement
+    expect([...groupSelect.options].map((opt) => opt.value)).toContain('prop:Status')
+    await fireEvent.change(groupSelect, { target: { value: 'prop:Status' } })
+    const groupLabels = [
+      ...container.querySelectorAll('.folder-group-label'),
+    ].map((el) => el.textContent?.trim())
+    expect(groupLabels).toEqual(['Todo', 'Done'])
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Card' }))
+    expect(screen.getAllByText('@alice')[0]).toBeVisible()
+    expect(screen.getAllByText('@bob')[0]).toBeVisible()
+  })
 })

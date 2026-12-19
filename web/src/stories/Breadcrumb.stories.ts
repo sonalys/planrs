@@ -47,14 +47,15 @@ export const OpensTheDocumentMenu: Story = {
     const canvas = within(canvasElement)
 
     const trigger = canvas.getByRole('button', {
-      name: 'List documents in Projects',
+      name: /Projects/,
     })
     await userEvent.click(trigger)
     await expect(trigger).toHaveAttribute('aria-expanded', 'true')
 
-    const menu = screen.getByRole('menu', { name: 'Documents in Projects' })
+    const menu = screen.getByRole('menu', { name: 'Projects' })
     const options = within(menu).getAllByRole('menuitem')
     await expect(options.map((option) => option.textContent?.trim())).toEqual([
+      '🚀 Go to Projects',
       'Roadmap',
       'Release tracker',
       'Launch checklist',
@@ -66,7 +67,7 @@ export const OpensTheDocumentMenu: Story = {
 
     await expect(args.onopenpage).toHaveBeenCalledWith(documents[1]?.id)
     await expect(
-      screen.queryByRole('menu', { name: 'Documents in Projects' }),
+      screen.queryByRole('menu', { name: 'Projects' }),
     ).not.toBeInTheDocument()
   },
 }
@@ -76,16 +77,16 @@ export const ClosesWhenClickingOutside: Story = {
     const canvas = within(canvasElement)
 
     await userEvent.click(
-      canvas.getByRole('button', { name: 'List documents in Projects' }),
+      canvas.getByRole('button', { name: /Projects/ }),
     )
     await expect(
-      screen.getByRole('menu', { name: 'Documents in Projects' }),
+      screen.getByRole('menu', { name: 'Projects' }),
     ).toBeInTheDocument()
 
     await userEvent.click(document.body)
 
     await expect(
-      screen.queryByRole('menu', { name: 'Documents in Projects' }),
+      screen.queryByRole('menu', { name: 'Projects' }),
     ).not.toBeInTheDocument()
   },
 }

@@ -82,6 +82,20 @@ const WORKSPACE_STRUCTURAL_SCHEMA_ENTRIES: readonly EffectivePropertySchemaEntry
       inherited: true,
       structural: true,
     },
+    {
+      name: 'created_at',
+      type: 'date',
+      source_folder_key: SYSTEM_SCHEMA_SOURCE,
+      inherited: true,
+      structural: true,
+    },
+    {
+      name: 'updated_at',
+      type: 'date',
+      source_folder_key: SYSTEM_SCHEMA_SOURCE,
+      inherited: true,
+      structural: true,
+    },
   ]
 
 export function folderAncestorsChain(folderKey: string): string[] {

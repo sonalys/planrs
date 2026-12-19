@@ -412,6 +412,19 @@ export const navigationIcons = {
       { type: 'path', d: 'M8.25 10.25 10.75 12.75l2.5-2.5' },
     ],
   },
+  'arrow-left-right': {
+    viewBox: '0 0 16 16',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M2.5 8h11' },
+      { type: 'path', d: 'M5.25 5.25 2.5 8l2.75 2.75' },
+      { type: 'path', d: 'M10.75 5.25 13.5 8l-2.75 2.75' },
+    ],
+  },
   'collapse-all': {
     viewBox: '0 0 16 16',
     width: 14,

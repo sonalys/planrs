@@ -391,7 +391,7 @@ pub fn plan_batch_document_with_schemas(
                         continue;
                     }
                     if INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&key.as_str()) {
-                        if !has_update {
+                        if key != "created_at" && key != "updated_at" && !has_update {
                             doc.set_property(key, value)?;
                         }
                         continue;

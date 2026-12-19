@@ -9,8 +9,22 @@
   import type { TableRowConfig } from "@/lib/models/types";
   import { isNoopReorder } from "@/lib/drag/reorder";
   import { flushSync, untrack, type Snippet } from "svelte";
+  import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
+  import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import ColumnResizer from "./ColumnResizer.svelte";
   import ColumnSortButton from "./ColumnSortButton.svelte";
+  import {
+    BLOCK_WIDTH_STEP,
+    type BlockAlign,
+    blockContainerMaxWidth,
+    clampBlockWidth,
+    onActiveResizeBlockChange,
+    readBlockAlign,
+    readBlockWidth,
+    saveBlockAlign,
+    saveBlockWidth,
+    setActiveResizeBlock,
+  } from "@/lib/table/blockLayout";
   import { ColumnResize } from "@/lib/table/columnResize.svelte";
   import { columnLayout } from "@/lib/table/columnWidths";
   import type { TableSortState } from "@/lib/table/tableSort";
@@ -98,6 +112,52 @@
   const tableElementId = `table-${tableUid}`;
   const isSorted = $derived(sort !== null);
   const rowDragEnabled = $derived(dragEnabled && !isSorted);
+  let frameEl = $state<HTMLElement | null>(null);
+  let align = $state<BlockAlign>(readBlockAlign(untrack(() => tableId)));
+  let blockWidth = $state<number | null>(readBlockWidth(untrack(() => tableId)));
+  let resizeMode = $state(false);
+  let lastLayoutTableId = untrack(() => tableId);
+
+  $effect(() => {
+    const unsubscribe = onActiveResizeBlockChange((active) => {
+      resizeMode = active === tableUid;
+    });
+    return () => {
+      unsubscribe();
+      if (resizeMode) setActiveResizeBlock(null);
+    };
+  });
+
+  $effect(() => {
+    if (tableId === lastLayoutTableId) return;
+    lastLayoutTableId = tableId;
+    align = readBlockAlign(tableId);
+    blockWidth = readBlockWidth(tableId);
+    if (resizeMode) setActiveResizeBlock(null);
+  });
+
+  function setBlockAlign(next: BlockAlign): void {
+    align = next;
+    saveBlockAlign(tableId, next);
+  }
+
+  function commitBlockWidth(width: number): void {
+    blockWidth = width;
+    saveBlockWidth(tableId, width);
+  }
+
+  function resetBlockWidth(): void {
+    blockWidth = null;
+    saveBlockWidth(tableId, null);
+  }
+
+  function stepBlockWidth(direction: -1 | 1): void {
+    if (!frameEl) return;
+    const max = blockContainerMaxWidth(frameEl);
+    const current = frameEl.getBoundingClientRect().width;
+    const sign = align === "right" ? -direction : direction;
+    commitBlockWidth(clampBlockWidth(current + sign * BLOCK_WIDTH_STEP, max));
+  }
   const rowDropEnabled = $derived(pageCanWrite && !isSorted);
   const bodyHandlers = getTableBodyEventHandlers();
   const resize = new ColumnResize(untrack(() => tableId));
@@ -559,12 +619,28 @@
 </script>
 
 <div
+  bind:this={frameEl}
   class="table-block-frame"
+  data-align={align}
   data-fixed-width={layout.width === null ? undefined : ""}
-  style:--table-frame-width={layout.width === null
-    ? undefined
-    : `${layout.width + 2}px`}
+  data-custom-width={blockWidth === null ? undefined : ""}
+  style:--table-frame-width={blockWidth !== null
+    ? `${blockWidth}px`
+    : layout.width === null
+      ? undefined
+      : `${layout.width + 2}px`}
 >
+  {#if pageCanWrite && resizeMode}
+    <BlockResizeHandle
+      {align}
+      getHost={() => frameEl}
+      onResize={(width) => {
+        blockWidth = width;
+      }}
+      onCommit={commitBlockWidth}
+      onReset={resetBlockWidth}
+    />
+  {/if}
   <div
     class="data-table-shell"
     class:is-scrollable={scrollable}
@@ -732,7 +808,7 @@
     </table>
     </div>
   </div>
-  {#if pageCanWrite && (onAddRow || addColumnSnippet)}
+  {#if pageCanWrite}
     <div class="table-footer-actions">
       {#if onAddRow}
         <button
@@ -750,6 +826,20 @@
       {#if addColumnSnippet}
         {@render addColumnSnippet()}
       {/if}
+      <BlockLayoutFooter
+        {align}
+        resizing={resizeMode}
+        hasCustomWidth={blockWidth !== null}
+        onAlignChange={setBlockAlign}
+        onToggleResize={() => {
+          setActiveResizeBlock(resizeMode ? null : tableUid);
+        }}
+        onExitResize={() => {
+          if (resizeMode) setActiveResizeBlock(null);
+        }}
+        onStepWidth={stepBlockWidth}
+        onResetWidth={resetBlockWidth}
+      />
     </div>
   {/if}
 </div>

@@ -39,25 +39,32 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 async function openMenu(): Promise<HTMLElement> {
-  await userEvent.click(
-    screen.getByRole('button', { name: 'List documents in Projects' }),
-  )
-  return screen.getByRole('menu', { name: 'Documents in Projects' })
+  await userEvent.click(screen.getByRole('button', { name: /Projects/ }))
+  return screen.getByRole('menu', { name: 'Projects' })
 }
 
 describe('Breadcrumb document menu', () => {
-  it('opens the folder menu and selects a document', async () => {
-    const { onopenpage } = setup()
+  it('opens the whole-crumb folder menu, navigates via Go to, and selects a document', async () => {
+    const { onselect, onopenpage } = setup()
     const menu = await openMenu()
 
     expect(
       within(menu)
         .getAllByRole('menuitem')
         .map((item) => item.textContent?.trim()),
-    ).toEqual(['Roadmap', 'Release tracker'])
+    ).toEqual(['🚀 Go to Projects', 'Roadmap', 'Release tracker'])
 
     await userEvent.click(
-      within(menu).getByRole('menuitem', { name: 'Release tracker' }),
+      within(menu).getByRole('menuitem', { name: /Go to Projects/ }),
+    )
+    expect(onselect).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'Projects' }),
+    )
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    const reopened = await openMenu()
+    await userEvent.click(
+      within(reopened).getByRole('menuitem', { name: 'Release tracker' }),
     )
 
     expect(onopenpage).toHaveBeenCalledWith(documents[1]?.id)
@@ -68,11 +75,28 @@ describe('Breadcrumb document menu', () => {
     setup()
     await openMenu()
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'List documents in Projects' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: /Projects/ }))
 
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('omits the Go to action when the crumb with documents is the current leaf', async () => {
+    render(Breadcrumb, {
+      items: [{ id: 'folder:projects', label: 'Projects', documents }],
+      onselect: vi.fn(),
+      onopenpage: vi.fn(),
+    })
+
+    const trigger = screen.getByRole('button', { name: 'Projects' })
+    expect(trigger).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(trigger)
+
+    const menu = screen.getByRole('menu', { name: 'Projects' })
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(['Roadmap', 'Release tracker'])
   })
 
   it('closes when the user clicks outside or presses Escape', async () => {

@@ -32,7 +32,11 @@ import { newPage } from './pageCreate.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import { pageTitleState } from '@/lib/app/page/pageTitle.svelte'
 import { pushRoute, routingState } from '@/lib/app/core/routing.svelte'
-import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
+import {
+  resolvePageTree,
+  workspaceIndexState,
+  writeIndex,
+} from './workspaceIndex.svelte'
 
 const storedSidebarCollapsedFolders = readJson<unknown>(
   'sidebarCollapsedFolders',
@@ -290,12 +294,24 @@ export async function savePageRename(draftTitle: string): Promise<void> {
 
 export async function renamePage(id: DocumentId, title: string): Promise<void> {
   if (!requireLocalWrite(id)) return
-  const stored = documentsState.documents.find((document) => document.id === id)
-    ?.properties.title
+  const existing = documentsState.documents.find((document) => document.id === id)
+  const stored = existing?.properties.title
   if (typeof stored === 'string' && stored === title) return
   const previous = documentsState.pageTitles[id] ?? 'Untitled'
   const optimistic = title.trim() || 'Untitled'
   documentsState.pageTitles = { ...documentsState.pageTitles, [id]: optimistic }
+  if (existing) {
+    documentsState.documents = documentsState.documents.map((doc) =>
+      doc.id === id
+        ? {
+            ...doc,
+            properties: { ...doc.properties, title },
+            updated_at: new Date().toISOString(),
+          }
+        : doc,
+    )
+    void resolvePageTree(false)
+  }
   if (id === routingState.selectedId && !pageTitleState.titleEditing)
     pageTitleState.titleDraft.value = title
   pendingPageRenames.set(id, previous)
@@ -312,6 +328,12 @@ export async function renamePage(id: DocumentId, title: string): Promise<void> {
   } catch (error) {
     pendingPageRenames.delete(id)
     documentsState.pageTitles = { ...documentsState.pageTitles, [id]: previous }
+    if (existing) {
+      documentsState.documents = documentsState.documents.map((doc) =>
+        doc.id === id ? existing : doc,
+      )
+      void resolvePageTree(false)
+    }
     noticesState.editorError = errorText(error)
   }
 }
