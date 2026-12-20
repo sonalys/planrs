@@ -2220,6 +2220,8 @@
     open={paletteOpen}
     openedByKey={paletteOpenedByKey}
     options={paletteOptions}
+    {values}
+    graphMode={graph.mode}
     spliceSteps={paletteSpliceSteps}
     dropSteps={paletteDropSteps}
     anchorRect={paletteAnchor}

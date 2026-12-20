@@ -345,18 +345,14 @@ export async function pickValueInTreeDialog(
   dialog: HTMLElement,
   valueName: string,
 ): Promise<void> {
-  const search = within(dialog).getByRole('searchbox', {
+  const search = within(dialog).getByRole('combobox', {
     name: "Search the page's values",
   })
   await fireEvent.input(search, { target: { value: valueName } })
-  const item = within(dialog).getByRole('treeitem', {
-    name: new RegExp(`^${valueName}\\b`, 'i'),
+  const option = within(dialog).getByRole('option', {
+    name: new RegExp(`\\b${valueName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'),
   })
-  await fireEvent.click(item)
-  const pickBtn = within(dialog).getByRole('button', {
-    name: new RegExp(`^Pick\\s+${valueName}`, 'i'),
-  })
-  await fireEvent.click(pickBtn)
+  await fireEvent.click(option)
 }
 
 export function setupAutomationFlowUsabilityHooks(): void {

@@ -630,13 +630,13 @@ describe('FlowCanvas', () => {
     await fireEvent.click(condLeft)
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.input(
-      within(picker).getByRole('searchbox', {
+      within(picker).getByRole('combobox', {
         name: 'Search values to connect',
       }),
       { target: { value: 'Status' } },
     )
     await fireEvent.click(
-      within(picker).getByRole('button', { name: /#Status/ }),
+      within(picker).getByRole('option', { name: /\bStatus\b/ }),
     )
     expect(handlers.onspawnvalueforport).toHaveBeenCalledWith(
       cond.nodeId,
@@ -669,16 +669,16 @@ describe('FlowCanvas', () => {
 
     const dragPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(dragPicker).queryByRole('button', { name: /#Status/ }),
+      within(dragPicker).queryByRole('option', { name: /\bStatus\b/ }),
     ).toBeNull()
     expect(
-      within(dragPicker).queryByRole('button', {
+      within(dragPicker).queryByRole('option', {
         name: /New (text|string) value/,
       }),
     ).toBeNull()
 
-    const confOpt = within(dragPicker).getByRole('button', {
-      name: /#Confidence/,
+    const confOpt = within(dragPicker).getByRole('option', {
+      name: /\bConfidence\b/,
     })
     await fireEvent.click(confOpt)
     expect(handlers.onspawnvalueforport).toHaveBeenCalledWith(
@@ -1114,7 +1114,7 @@ describe('FlowCanvas', () => {
       name: 'Slack',
     })
     expect(
-      within(slackActionGroup).getByRole('button', { name: /Slack\.post/ }),
+      within(slackActionGroup).getByRole('option', { name: /Slack\.post/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.keyDown(document, { key: 'Escape' })
     const confOut = container.querySelector<HTMLButtonElement>(
@@ -1456,16 +1456,16 @@ describe('FlowCanvas', () => {
     })
 
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
-    expect(within(picker).queryByRole('button', { name: /#Status/ })).toBeNull()
+    expect(within(picker).queryByRole('option', { name: /\bStatus\b/ })).toBeNull()
     expect(
-      within(picker).queryByRole('button', { name: /#Confidence/ }),
+      within(picker).queryByRole('option', { name: /\bConfidence\b/ }),
     ).toBeNull()
-    expect(within(picker).queryByRole('button', { name: /^today / })).toBeNull()
+    expect(within(picker).queryByRole('option', { name: /^today / })).toBeNull()
     expect(
-      within(picker).queryByRole('button', { name: /New (text|string) value/ }),
+      within(picker).queryByRole('option', { name: /New (text|string) value/ }),
     ).toBeNull()
 
-    const newPlaceBtn = within(picker).getByRole('button', {
+    const newPlaceBtn = within(picker).getByRole('option', {
       name: /New place/,
     })
     expect(newPlaceBtn.textContent).toContain('place')
@@ -2213,12 +2213,13 @@ describe('FlowCanvas', () => {
       within(blockBar).getByRole('button', { name: 'Add Action' }),
     )
     const actionMenu = screen.getByRole('dialog', { name: 'Add step' })
-    const actionGroups = within(actionMenu)
+    const actionListbox = within(actionMenu).getByRole('listbox')
+    const actionGroups = within(actionListbox)
       .getAllByRole('group')
       .map((el) => el.getAttribute('aria-label'))
     expect(actionGroups).toEqual(['Write Page Value', 'Slack'])
     await fireEvent.click(
-      within(actionMenu).getByRole('button', { name: /Slack\.post/ }),
+      within(actionMenu).getByRole('option', { name: /Slack\.post/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith(
       { pluginInstallationId: SLACK_ID, functionName: 'post' },
@@ -2519,5 +2520,278 @@ describe('FlowCanvas', () => {
 
     await fireEvent.pointerDown(hitPath, { button: 0, pointerType: 'mouse' })
     expect(hoveredActions).toHaveClass('visible')
+  })
+
+  it('drills into 2D table grids in Connect a value and Add Action for columns, cells, whole tables, and Escape step-back', async () => {
+    const ROW_1 = '55555555-5555-4555-8555-555555555551'
+    const ITEM_COL = '44444444-4444-4444-8444-444444444441'
+    const tableValues: ExpressionValues = {
+      values: [
+        ...VALUES.values,
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TABLE_BLOCK, row: ROW_1 },
+          name: 'Row 1',
+          path: ['Table: Expenses'],
+          type: 'row',
+          key: 'row:1',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TABLE_BLOCK, row: ROW_1, column: ITEM_COL },
+          name: 'Item',
+          path: ['Table: Expenses', 'Row 1'],
+          type: 'string',
+          key: 'cell:1:item',
+        },
+        {
+          node: 'value',
+          attrs: {
+            doc: DOC,
+            block: TABLE_BLOCK,
+            row: ROW_1,
+            column: AMOUNT_COL,
+          },
+          name: 'Amount',
+          path: ['Table: Expenses', 'Row 1'],
+          type: 'float',
+          key: 'cell:1:amount',
+        },
+      ],
+      columns: [
+        {
+          node: 'column',
+          attrs: { id: ITEM_COL },
+          name: 'Item',
+          path: ['Table: Expenses'],
+          type: 'string',
+          table: TABLE_BLOCK,
+        },
+        ...VALUES.columns,
+      ],
+      variables: [
+        ...VALUES.variables,
+        {
+          key: 'list:expenses',
+          label: 'Expenses',
+          description: 'Expenses',
+          path: [],
+          name: 'Table: Expenses',
+          place: { block: TABLE_BLOCK },
+          handle: {
+            kind: 'list',
+            block: TABLE_BLOCK,
+            in_page: true,
+            fields: {
+              item: { name: ITEM_COL, type: 'string', typed: true },
+              amount: { name: AMOUNT_COL, type: 'float', typed: true },
+            },
+            source: {
+              kind: 'table',
+              label: 'Expenses',
+              block: TABLE_BLOCK,
+              fields: { item: 'Item', amount: 'Amount' },
+              columns: { item: ITEM_COL, amount: AMOUNT_COL },
+            },
+          },
+        },
+        {
+          key: 'row:1',
+          label: 'Expenses › Row 1',
+          description: 'Row 1',
+          path: ['Table: Expenses'],
+          name: 'Row 1',
+          preview: 'Flight',
+          place: { block: TABLE_BLOCK, row: ROW_1 },
+          handle: {
+            kind: 'object',
+            fields: {
+              item: { name: ITEM_COL, block: ROW_1, type: 'string', typed: true },
+              amount: {
+                name: AMOUNT_COL,
+                block: ROW_1,
+                type: 'float',
+                typed: true,
+              },
+            },
+            source: {
+              kind: 'row',
+              label: 'Expenses › Row 1',
+              block: TABLE_BLOCK,
+            },
+          },
+        },
+        {
+          key: 'cell:1:item',
+          label: 'Expenses › Row 1 › Item',
+          description: 'Item',
+          path: ['Table: Expenses', 'Row 1'],
+          name: 'Item',
+          value: 'Flight',
+          hints: ['', 'Flight'],
+          place: { block: TABLE_BLOCK, row: ROW_1, column: ITEM_COL },
+          handle: {
+            kind: 'property',
+            name: ITEM_COL,
+            block: ROW_1,
+            type: 'string',
+            typed: true,
+            source: {
+              kind: 'cell',
+              label: 'Expenses › Row 1 › Item',
+              block: TABLE_BLOCK,
+            },
+          },
+        },
+        {
+          key: 'cell:1:amount',
+          label: 'Expenses › Row 1 › Amount',
+          description: 'Amount',
+          path: ['Table: Expenses', 'Row 1'],
+          name: 'Amount',
+          value: '240',
+          hints: ['', 'Flight'],
+          place: { block: TABLE_BLOCK, row: ROW_1, column: AMOUNT_COL },
+          handle: {
+            kind: 'property',
+            name: AMOUNT_COL,
+            block: ROW_1,
+            type: 'float',
+            typed: true,
+            source: {
+              kind: 'cell',
+              label: 'Expenses › Row 1 › Amount',
+              block: TABLE_BLOCK,
+            },
+          },
+        },
+      ],
+    }
+
+    let graph = createEmptyFlowGraph('table-2d-test', 'rules')
+    const cond = must(addNode(graph, 'condition', { values: tableValues }))
+    graph = cond.graph
+    const layout = computeFlowLayout(graph, tableValues, CATALOG)
+    const onspawnvalueforport = vi.fn()
+    const onaddstep = vi.fn()
+
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: tableValues,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: cond.nodeId,
+        canEdit: true,
+        onselect: vi.fn(),
+        onaddstep,
+        oninsertstep: vi.fn(),
+        onconnectports: vi.fn(),
+        ondisconnectedge: vi.fn(),
+        onremovenode: vi.fn(),
+        onmovenode: vi.fn(),
+        ontidy: vi.fn(),
+        onspawnvalueforport,
+      },
+    })
+
+    const condLeft = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${cond.nodeId}"][data-port-id="left"]`,
+    )
+    if (!condLeft) throw new Error('expected Condition left port')
+    await fireEvent.click(condLeft)
+
+    const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(picker).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    const grid = within(picker).getByRole('grid', {
+      name: /Expenses/,
+    })
+    expect(within(grid).getByText('Flight')).toBeInTheDocument()
+    expect(within(grid).getByText('240')).toBeInTheDocument()
+
+    const firstCell = within(grid).getByRole('button', {
+      name: /Amount, row 1: 240/,
+    })
+    await fireEvent.keyDown(firstCell, { key: 'Escape' })
+    expect(
+      screen.getByRole('dialog', { name: 'Connect a value' }),
+    ).toBeInTheDocument()
+    expect(within(picker).queryByRole('grid')).toBeNull()
+
+    await fireEvent.click(
+      within(picker).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    const colBtn = within(picker).getByRole('button', {
+      name: /Select column Amount/,
+    })
+    await fireEvent.click(colBtn)
+    expect(onspawnvalueforport).toHaveBeenCalledWith(
+      cond.nodeId,
+      'left',
+      {
+        kind: 'page_value',
+        attrs: { doc: DOC, block: TABLE_BLOCK },
+        column: AMOUNT_COL,
+      },
+      expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+    )
+    onspawnvalueforport.mockClear()
+
+    await fireEvent.click(condLeft)
+    const picker2 = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(picker2).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    await fireEvent.click(
+      within(picker2).getByRole('button', { name: /Amount, row 1: 240/ }),
+    )
+    expect(onspawnvalueforport).toHaveBeenCalledWith(
+      cond.nodeId,
+      'left',
+      {
+        kind: 'page_value',
+        attrs: {
+          doc: DOC,
+          block: TABLE_BLOCK,
+          row: ROW_1,
+          column: AMOUNT_COL,
+        },
+      },
+      expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+    )
+
+    const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Action' }),
+    )
+    const actionDialog = screen.getByRole('dialog', { name: 'Add step' })
+    await fireEvent.click(
+      within(actionDialog).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    const writeGrid = within(actionDialog).getByRole('grid', {
+      name: /Expenses/,
+    })
+    await fireEvent.click(
+      within(writeGrid).getByRole('button', { name: /Item, row 1: Flight/ }),
+    )
+    expect(onaddstep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectGate: true,
+        ref: {
+          kind: 'page_value',
+          attrs: {
+            doc: DOC,
+            block: TABLE_BLOCK,
+            row: ROW_1,
+            column: ITEM_COL,
+          },
+        },
+      }),
+      'value_source',
+    )
   })
 })

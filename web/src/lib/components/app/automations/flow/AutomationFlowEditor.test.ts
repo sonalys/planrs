@@ -291,7 +291,7 @@ describe('AutomationFlowEditor', () => {
     )
     const valuePicker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
-      within(valuePicker).getAllByRole('button', { name: /^#Status\b/ })[0],
+      within(valuePicker).getAllByRole('option', { name: /\bStatus\b/ })[0],
     )
     await fireEvent.click(
       within(valInspector).getByRole('button', { name: /^#status/ }),
@@ -513,10 +513,15 @@ describe('AutomationFlowEditor', () => {
     )
     const valueDialog = screen.getByRole('dialog', { name: 'Connect a value' })
     const expenseBtn = within(valueDialog)
-      .getAllByRole('button', { name: /Expenses/ })
+      .getAllByRole('option', { name: /Expenses/ })
       .find((b) => b.getAttribute('aria-disabled') !== 'true')
     if (!expenseBtn) throw new Error('expected enabled Expenses option')
     await fireEvent.click(expenseBtn)
+    await fireEvent.click(
+      within(valueDialog).getByRole('button', {
+        name: /Use whole table · Expenses/,
+      }),
+    )
     const colSelect = within(txInspector).getByLabelText('Column / field')
     await fireEvent.change(colSelect, {
       target: { value: `col:${COL_AMOUNT}` },
@@ -525,7 +530,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     const palette2 = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
-      within(palette2).getByRole('button', { name: /Slack\.post/ }),
+      within(palette2).getByRole('option', { name: /Slack\.post/ }),
     )
     const callCard = container.querySelector<HTMLElement>(
       '[data-category="plugin"]',
@@ -560,7 +565,7 @@ describe('AutomationFlowEditor', () => {
     )
     const argPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
-      within(argPicker).getByRole('button', { name: /^#Summary\b/ }),
+      within(argPicker).getByRole('option', { name: /\bSummary\b/ }),
     )
     await fireEvent.input(
       within(callInspector).getByLabelText('Save result as (optional)'),
@@ -1209,7 +1214,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(setValuePort)
     const valuePicker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(valuePicker).getByRole('button', { name: /old\(#Status\)/ }),
+      within(valuePicker).getByRole('option', { name: /old\(#Status\)/ }),
     ).toBeInTheDocument()
     await fireEvent.keyDown(document, { key: 'Escape' })
     const valueCard = [
@@ -1296,7 +1301,7 @@ describe('AutomationFlowEditor', () => {
     )
     const picker1 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
-      within(picker1).getByRole('button', {
+      within(picker1).getByRole('option', {
         name: /#Status string Triggered value/,
       }),
     )
@@ -1312,7 +1317,7 @@ describe('AutomationFlowEditor', () => {
     )
     const rightPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
-      within(rightPicker).getByRole('button', { name: /#Summary/ }),
+      within(rightPicker).getByRole('option', { name: /\bSummary\b/ }),
     )
 
     await fireEvent.click(
@@ -1333,7 +1338,7 @@ describe('AutomationFlowEditor', () => {
     )
     const picker2 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
-      within(picker2).getByRole('button', { name: /#Summary/ }),
+      within(picker2).getByRole('option', { name: /\bSummary\b/ }),
     )
     await fireEvent.change(within(cond2Inspector).getByLabelText('Operator'), {
       target: { value: 'is_set' },
@@ -1603,7 +1608,7 @@ describe('AutomationFlowEditor', () => {
       )
       const cityPicker = screen.getByRole('dialog', { name: 'Connect a value' })
       await fireEvent.click(
-        within(cityPicker).getByRole('button', { name: /^#Status\b/ }),
+        within(cityPicker).getByRole('option', { name: /\bStatus\b/ }),
       )
       await fireEvent.click(
         within(blockBar).getByRole('button', { name: 'Add Transform' }),
@@ -2582,7 +2587,7 @@ describe('AutomationFlowEditor', () => {
         name: 'Connect a value',
       })
       const tagsOpt = within(valueDialog)
-        .getAllByRole('button', { name: /Tags/ })
+        .getAllByRole('option', { name: /Tags/ })
         .find((b) => b.getAttribute('aria-disabled') !== 'true')
       if (!tagsOpt) throw new Error('expected Tags list option')
       await fireEvent.click(tagsOpt)
@@ -2756,7 +2761,7 @@ describe('AutomationFlowEditor', () => {
       )
       const picker = screen.getByRole('dialog', { name: 'Connect a value' })
       await fireEvent.click(
-        within(picker).getByRole('button', { name: /^#Status\b/ }),
+        within(picker).getByRole('option', { name: /\bStatus\b/ }),
       )
       await fireEvent.click(
         within(tplInspector).getByRole('button', { name: /^#status/ }),
@@ -3768,13 +3773,14 @@ describe('AutomationFlowEditor', () => {
         within(blockBar).getByRole('button', { name: 'Add Action' }),
       )
       const actDialog = screen.getByRole('dialog', { name: 'Add step' })
+      const actListbox = within(actDialog).getByRole('listbox')
       expect(
-        within(actDialog)
+        within(actListbox)
           .getAllByRole('group')
           .map((el) => el.getAttribute('aria-label')),
       ).toEqual(['Write Page Value', 'Slack'])
       expect(
-        within(actDialog).getByRole('button', { name: /Slack\.post/ }),
+        within(actDialog).getByRole('option', { name: /Slack\.post/ }),
       ).toBeInTheDocument()
       await fireEvent.keyDown(document, { key: 'Escape' })
       pluginCatalogState.catalog = {

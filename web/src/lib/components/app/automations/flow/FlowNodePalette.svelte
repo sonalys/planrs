@@ -724,12 +724,32 @@
   import { tick } from "svelte";
   import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
+  import ReferencePicker from "@/lib/components/properties/ReferencePicker.svelte";
+  import {
+    buildWritableValuesReferenceModel,
+    type WritablePageTarget,
+  } from "@/lib/models/automations/automationReferencePicker";
+  import {
+    filterReferencePickerPrefixGroups,
+    filterReferencePickerRows,
+    filterReferenceTable,
+    initialTableCellPosition,
+    referencePickerRowTypes,
+    type ReferencePickerPrefixGroup,
+    type ReferencePickerPrefixItem,
+    type ReferencePickerRow,
+    type ReferenceTableCellPosition,
+    type ReferenceTableOption,
+  } from "@/lib/models/page/referencePicker";
+  import { handleReferencePickerSectionKeydown } from "@/lib/models/page/referencePickerKeyboard";
   import FlowIcon from "./FlowIcon.svelte";
 
   interface Props {
     open: boolean;
     openedByKey?: string | null;
     options: readonly FlowPaletteOption[];
+    values?: ExpressionValues;
+    graphMode?: FlowGraph["mode"];
 
     spliceSteps?: readonly InsertableStep[] | null;
 
@@ -757,6 +777,8 @@
     open,
     openedByKey = null,
     options,
+    values,
+    graphMode = "rules",
     spliceSteps = null,
     dropSteps = null,
     anchorRect,
@@ -771,10 +793,165 @@
   let query = $state("");
   let panel = $state<HTMLDivElement | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
-  let suppressedOpeningKey: string | null = null;
+  let refPickerComponent = $state<{
+    focusSearch: (suppressSlash?: boolean) => boolean;
+    isSearchFocused: () => boolean;
+  } | null>(null);
+  let suppressedOpeningKey = $state<string | null>(null);
+
+  let browseWriteValues = $state(false);
+  let refStage = $state<"section" | "table">("section");
+  let refSectionQuery = $state("");
+  let refSectionType = $state<string | null>(null);
+  let refActiveIndex = $state(0);
+  let refTableId = $state<string | null>(null);
+  let refTableQuery = $state("");
+  let refActiveCell = $state<ReferenceTableCellPosition>({ row: 0, col: 0 });
 
   const isSpliceMode = $derived(spliceSteps !== null);
   const isDropMode = $derived(!isSpliceMode && dropSteps !== null);
+
+  const writeRefOptions = $derived(
+    options.filter((opt) => opt.id.startsWith("write-ref:")),
+  );
+  const nonWriteRefOptions = $derived(
+    options.filter((opt) => !opt.id.startsWith("write-ref:")),
+  );
+  const hasWriteSection = $derived(
+    Boolean(values && !isSpliceMode && !isDropMode && writeRefOptions.length > 0),
+  );
+  const writeDisabledReason = $derived.by((): string | null => {
+    const firstConcrete = writeRefOptions.find(
+      (opt) => opt.id !== "write-ref:empty",
+    );
+    if (firstConcrete) return firstConcrete.disabledReason;
+    return writeRefOptions[0]?.disabledReason ?? null;
+  });
+  const isActionOnlyMode = $derived(
+    hasWriteSection &&
+      nonWriteRefOptions.every(
+        (opt) =>
+          opt.group === "Write Page Value" || opt.group === "Plugin Calls",
+      ),
+  );
+  const showWriteReferencePicker = $derived(
+    isActionOnlyMode || (hasWriteSection && browseWriteValues),
+  );
+
+  const writeModel = $derived(
+    showWriteReferencePicker && values
+      ? buildWritableValuesReferenceModel(values, graphMode, writeDisabledReason)
+      : null,
+  );
+  const notifyOption = $derived(
+    isActionOnlyMode
+      ? (nonWriteRefOptions.find((opt) => opt.group === "Write Page Value") ??
+        null)
+      : null,
+  );
+  const allWriteRows = $derived.by((): ReferencePickerRow[] => {
+    const rows = [...(writeModel?.rows ?? [])];
+    if (notifyOption) {
+      rows.push({
+        key: notifyOption.id,
+        type: "action",
+        name: notifyOption.title,
+        value: "Notification",
+        section: notifyOption.id,
+        property: null,
+        depth: 0,
+        disabled: Boolean(notifyOption.disabledReason) || undefined,
+        disabledReason: notifyOption.disabledReason ?? undefined,
+        searchText: `${notifyOption.title} ${notifyOption.description}`,
+      });
+    }
+    return rows;
+  });
+  const availableWriteTypes = $derived(referencePickerRowTypes(allWriteRows));
+  const pluginCallOptions = $derived(
+    isActionOnlyMode
+      ? nonWriteRefOptions.filter((opt) => opt.group === "Plugin Calls")
+      : [],
+  );
+  const pluginOptionById = $derived(
+    new Map(pluginCallOptions.map((opt) => [opt.id, opt])),
+  );
+  const rawPluginSuffixGroups = $derived.by((): ReferencePickerPrefixGroup[] => {
+    if (!isActionOnlyMode || pluginCallOptions.length === 0) return [];
+    return groupItemsIntoSections(pluginCallOptions).map((section) => ({
+      key: section.key,
+      label: section.label,
+      items: section.items.map((opt) => ({
+        id: opt.id,
+        title: opt.title,
+        subtitle: opt.description,
+        icon: "plugin",
+        disabled: Boolean(opt.disabledReason) || undefined,
+        disabledReason: opt.disabledReason ?? undefined,
+        titleAttr: opt.title,
+        searchText: `${opt.title} ${opt.description} ${opt.section ?? ""}`,
+      })),
+    }));
+  });
+  const filteredWriteRows = $derived(
+    filterReferencePickerRows(
+      allWriteRows,
+      refSectionQuery,
+      writeModel?.tables ?? [],
+      refSectionType,
+    ),
+  );
+  const filteredPluginSuffixGroups = $derived(
+    refSectionType !== null
+      ? []
+      : filterReferencePickerPrefixGroups(
+          rawPluginSuffixGroups,
+          refSectionQuery,
+        ),
+  );
+  const flatPluginSuffixItems = $derived(
+    filteredPluginSuffixGroups.flatMap((group) => group.items),
+  );
+  const activeWriteTable = $derived<ReferenceTableOption | null>(
+    refTableId
+      ? (writeModel?.tables.find((table) => table.id === refTableId) ?? null)
+      : null,
+  );
+  const canCloseOnEscape = $derived(
+    !showWriteReferencePicker ||
+      (refStage === "section" &&
+        refSectionQuery.trim() === "" &&
+        refSectionType === null &&
+        !browseWriteValues),
+  );
+
+  const displayOptions = $derived.by((): readonly FlowPaletteOption[] => {
+    if (!hasWriteSection || isActionOnlyMode) return options;
+    const browseOption: FlowPaletteOption = {
+      id: "write-ref:browse",
+      kind: "value_source",
+      group: "Write Page Value",
+      category: "action",
+      icon: "set",
+      title: "Write Page Value",
+      description:
+        "Pick a property, 2D table cell, checklist, or writable block…",
+      disabledReason: writeDisabledReason,
+    };
+    const out: FlowPaletteOption[] = [];
+    let insertedBrowse = false;
+    for (const opt of options) {
+      if (opt.id.startsWith("write-ref:")) {
+        if (!insertedBrowse) {
+          out.push(browseOption);
+          insertedBrowse = true;
+        }
+        continue;
+      }
+      out.push(opt);
+    }
+    return out;
+  });
 
   const filteredSplice = $derived.by(() => {
     if (!spliceSteps) return [];
@@ -806,8 +983,8 @@
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter(
+    if (!q) return displayOptions;
+    return displayOptions.filter(
       (opt) =>
         opt.title.toLowerCase().includes(q) ||
         opt.description.toLowerCase().includes(q) ||
@@ -818,10 +995,22 @@
 
   const grouped = $derived.by(() => groupItemsIntoSections(filtered));
 
+  function resetRefState(): void {
+    browseWriteValues = false;
+    refStage = "section";
+    refSectionQuery = "";
+    refSectionType = null;
+    refActiveIndex = 0;
+    refTableId = null;
+    refTableQuery = "";
+    refActiveCell = { row: 0, col: 0 };
+  }
+
   $effect(() => {
     if (!open) {
       query = "";
       suppressedOpeningKey = null;
+      resetRefState();
       return;
     }
     const openingKey =
@@ -853,13 +1042,19 @@
       if (cancelled) return;
       frame = requestAnimationFrame(() => {
         if (cancelled) return;
-        if (
-          suppressedOpeningKey !== null &&
-          query.toLowerCase() === suppressedOpeningKey
-        ) {
-          query = "";
+        if (suppressedOpeningKey !== null) {
+          if (query.toLowerCase() === suppressedOpeningKey) {
+            query = "";
+          }
+          if (refSectionQuery.toLowerCase() === suppressedOpeningKey) {
+            refSectionQuery = "";
+          }
         }
-        searchInput?.focus({ preventScroll: true });
+        if (showWriteReferencePicker) {
+          refPickerComponent?.focusSearch(false);
+        } else {
+          searchInput?.focus({ preventScroll: true });
+        }
       });
     });
     return () => {
@@ -872,8 +1067,147 @@
     };
   });
 
+  function optionForWritableTarget(
+    target: WritablePageTarget,
+  ): FlowPaletteOption {
+    const parentNote = target.parentPath ? `From ${target.parentPath}. ` : "";
+    return {
+      id: `write-ref:${target.key}`,
+      kind: "value_source",
+      group: "Write Page Value",
+      category: "action",
+      icon: target.canSet ? "set" : "append",
+      title: target.canSet
+        ? `Write #${target.label}`
+        : `Add to #${target.label}`,
+      description: !target.canSet
+        ? `${parentNote}Append reference gate for #${target.label} (When, Add item, Then).`
+        : target.canAppend
+          ? `${parentNote}Writable reference gate for #${target.label} (When, Set, Add item, Then).`
+          : `${parentNote}Writable reference gate for #${target.label} (When, Set, Then).`,
+      disabledReason: writeDisabledReason,
+      preset: { ref: target.ref, connectGate: true },
+    };
+  }
+
+  function openWriteTable(id: string): void {
+    const table = writeModel?.tables.find((entry) => entry.id === id);
+    if (!table) return;
+    refTableId = table.id;
+    refTableQuery = "";
+    refActiveCell = initialTableCellPosition(table);
+    refStage = "table";
+  }
+
+  function backFromWritePicker(): void {
+    if (refStage === "table") {
+      const prevId = refTableId;
+      refStage = "section";
+      refTableId = null;
+      refTableQuery = "";
+      refActiveCell = { row: 0, col: 0 };
+      if (prevId) {
+        const idx = filteredWriteRows.findIndex((row) => row.tableId === prevId);
+        if (idx >= 0) refActiveIndex = idx;
+      }
+      return;
+    }
+    if (browseWriteValues) {
+      browseWriteValues = false;
+      refSectionQuery = "";
+      refSectionType = null;
+      refActiveIndex = 0;
+      void tick().then(() => searchInput?.focus({ preventScroll: true }));
+    }
+  }
+
+  function handleSelectWriteRow(row: ReferencePickerRow): void {
+    if (row.tableId) {
+      openWriteTable(row.tableId);
+      return;
+    }
+    if (!row.section) return;
+    if (notifyOption && row.section === notifyOption.id) {
+      choose(notifyOption);
+      return;
+    }
+    const target =
+      refStage === "table"
+        ? writeModel?.cellValues.get(row.section)
+        : writeModel?.rowValues.get(row.section);
+    if (target) choose(optionForWritableTarget(target));
+  }
+
+  function handleSelectWholeWriteTable(table: ReferenceTableOption): void {
+    const target = writeModel?.wholeTableValues.get(table.id);
+    if (target) choose(optionForWritableTarget(target));
+  }
+
+  function handleSelectPluginItem(item: ReferencePickerPrefixItem): void {
+    const opt = pluginOptionById.get(item.id);
+    if (opt) choose(opt);
+  }
+
+  function handleWriteKeydown(event: KeyboardEvent): void {
+    handleReferencePickerSectionKeydown(
+      event,
+      {
+        stage: refStage,
+        sectionQuery: refSectionQuery,
+        sectionType: refSectionType,
+        tableQuery: refTableQuery,
+        activeIndex: refActiveIndex,
+        prefixItems: [],
+        rows: filteredWriteRows,
+        suffixItems: flatPluginSuffixItems,
+        activeTable: activeWriteTable,
+        activeCell: refActiveCell,
+        allowColumnHeaders: false,
+        allowRowHeaders: false,
+        canGoBackFromSection: browseWriteValues,
+        acceptOnTab: false,
+      },
+      {
+        focusSearch: () => refPickerComponent?.focusSearch() ?? false,
+        setSectionQuery: (next) => {
+          refSectionQuery = next;
+          refActiveIndex = 0;
+        },
+        setSectionType: (next) => {
+          refSectionType = next;
+          refActiveIndex = 0;
+        },
+        setTableQuery: (next) => {
+          refTableQuery = next;
+        },
+        setActiveIndex: (next) => {
+          refActiveIndex = next;
+        },
+        setActiveCell: (next) => {
+          refActiveCell = next;
+        },
+        openTable: openWriteTable,
+        selectPrefixItem: handleSelectPluginItem,
+        selectRow: handleSelectWriteRow,
+        selectWholeTable: handleSelectWholeWriteTable,
+        backFromTable: backFromWritePicker,
+        backFromSection: backFromWritePicker,
+        close: () => onclose(),
+      },
+    );
+  }
+
   function choose(option: FlowPaletteOption): void {
     if (option.disabledReason) return;
+    if (option.id === "write-ref:browse") {
+      browseWriteValues = true;
+      refStage = "section";
+      refSectionQuery = "";
+      refSectionType = null;
+      refActiveIndex = 0;
+      void tick().then(() => refPickerComponent?.focusSearch(false));
+      return;
+    }
     onselect(option);
   }
 
@@ -964,7 +1298,9 @@
 {#if open}
   <FloatingMenu
     bind:element={panel}
-    class="flow-palette-popover"
+    class={showWriteReferencePicker
+      ? `flow-palette-popover flow-reference-popover${refStage === "table" ? " table-stage" : ""}`
+      : "flow-palette-popover"}
     anchorRect={anchorRect
       ? {
           left: anchorRect.left,
@@ -991,6 +1327,7 @@
     mode="dialog"
     initialFocus="none"
     restoreFocus="none"
+    closeOnEscape={canCloseOnEscape}
     ariaLabel={isSpliceMode
       ? "Insert step on wire"
       : isDropMode
@@ -998,11 +1335,95 @@
         : "Add step"}
     onclose={() => onclose()}
   >
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="flow-palette-search"
-      onpointerdown={(event) => event.stopPropagation()}
-    >
+    {#if showWriteReferencePicker}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="flow-reference-popover-body"
+        onpointerdown={(event) => event.stopPropagation()}
+      >
+        <ReferencePicker
+          bind:this={refPickerComponent}
+          embedded
+          hideBackOnSection={!browseWriteValues}
+          autofocus={browseWriteValues || !openedByKey}
+          acceptOnTab={false}
+          suppressKey={browseWriteValues ? null : suppressedOpeningKey}
+          onclearSuppressKey={() => {
+            suppressedOpeningKey = null;
+          }}
+          stage={refStage}
+          documents={[]}
+          kicker={refStage === "table" ? "Write Page Value" : "Add action"}
+          heading="Write Page Value"
+          closeLabel="Close step palette"
+          backLabel={refStage === "table"
+            ? "Back to writable values"
+            : "Back to all steps"}
+          rows={filteredWriteRows}
+          availableTypes={availableWriteTypes}
+          sectionSuffixGroups={filteredPluginSuffixGroups}
+          sectionGroupLabel="Write Page Value"
+          sectionQuery={refSectionQuery}
+          sectionType={refSectionType}
+          activeTable={activeWriteTable}
+          activeCell={refActiveCell}
+          tableQuery={refTableQuery}
+          activeIndex={refActiveIndex}
+          sectionSearchPlaceholder={isActionOnlyMode
+            ? "Press / to search actions or writable values…"
+            : "Press / to filter writable values…"}
+          sectionSearchLabel="Search steps"
+          sectionListLabel="Writable page values and actions"
+          emptySectionMessage={refSectionQuery.trim()
+            ? "No matching steps."
+            : "Add a writable property, checklist, or table on this page first."}
+          tableSearchPlaceholder="Press / to filter rows or columns…"
+          tableSearchLabel="Filter table cells"
+          emptyTableMessage="No matching cells"
+          onsectionquery={(next) => {
+            if (
+              suppressedOpeningKey !== null &&
+              next.toLowerCase() === suppressedOpeningKey
+            ) {
+              suppressedOpeningKey = null;
+              refSectionQuery = "";
+              return;
+            }
+            refSectionQuery = next;
+            refActiveIndex = 0;
+          }}
+          onsectiontype={(next) => {
+            refSectionType = next;
+            refActiveIndex = 0;
+          }}
+          ontablequery={(next) => {
+            refTableQuery = next;
+            if (activeWriteTable) {
+              refActiveCell = initialTableCellPosition(
+                filterReferenceTable(activeWriteTable, next),
+              );
+            }
+          }}
+          onactive={(index) => {
+            refActiveIndex = index;
+          }}
+          onactiveCell={(pos) => {
+            refActiveCell = pos;
+          }}
+          onselectPrefixItem={handleSelectPluginItem}
+          onselectRow={handleSelectWriteRow}
+          onselectWholeTable={handleSelectWholeWriteTable}
+          onback={backFromWritePicker}
+          onclose={onclose}
+          onkeydown={handleWriteKeydown}
+        />
+      </div>
+    {:else}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="flow-palette-search"
+        onpointerdown={(event) => event.stopPropagation()}
+      >
       <Icon name="search" size={14} />
       <input
         type="search"
@@ -1192,6 +1613,11 @@
                         {option.disabledReason ?? option.description}
                       </span>
                     </span>
+                    {#if option.id === "write-ref:browse"}
+                      <span class="flow-palette-drill" aria-hidden="true">
+                        <Icon name="chevron-right" size={13} />
+                      </span>
+                    {/if}
                   </button>
                 </li>
               {/each}
@@ -1200,5 +1626,6 @@
         {/each}
       {/if}
     </div>
+    {/if}
   </FloatingMenu>
 {/if}
