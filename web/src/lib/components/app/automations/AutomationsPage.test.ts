@@ -1079,4 +1079,26 @@ describe('AutomationsPage', () => {
     expect(alert).toHaveTextContent('limit of 64')
     expect(alert).toHaveTextContent('first 64 (by ID order)')
   })
+
+  it('keeps script-like automation names uncorrupted in Delete button aria-label', () => {
+    const xssAutomation: Automation = {
+      name: '<script>alert(1)</script>',
+      enabled: true,
+      context: {},
+      when: [],
+      if: [],
+      then: [],
+    }
+    setup({
+      automations: [
+        { id: 'xss1', automation: xssAutomation, report: reportOf(xssAutomation) },
+      ],
+    })
+    const delBtn = screen.getByRole('button', {
+      name: 'Delete “<script>alert(1)</script>”',
+    })
+    expect(delBtn.getAttribute('aria-label')).toBe(
+      'Delete “<script>alert(1)</script>”',
+    )
+  })
 })

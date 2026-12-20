@@ -121,9 +121,35 @@
   let savedProblems = $state<AutomationProblem[]>([]);
   let summary = $state<HTMLElement | null>(null);
   let nameInput = $state<HTMLInputElement | null>(null);
+  let actionsEl = $state<HTMLDivElement | null>(null);
   onMount(() => {
     if (canEdit) nameInput?.focus();
     void refreshPluginCatalog();
+  });
+
+  $effect(() => {
+    const el = actionsEl;
+    const root = el?.ownerDocument?.documentElement;
+    if (!el || !root) return;
+    const syncNoticeOffset = () => {
+      const height = Math.ceil(el.getBoundingClientRect().height);
+      if (height <= 0) {
+        root.style.removeProperty("--editor-actions-notice-offset");
+        return;
+      }
+      const offset = Math.max(68, height);
+      root.style.setProperty("--editor-actions-notice-offset", `${offset}px`);
+    };
+    syncNoticeOffset();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(syncNoticeOffset)
+        : null;
+    observer?.observe(el);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty("--editor-actions-notice-offset");
+    };
   });
 
   const report = $derived(analyze(edited));
@@ -983,7 +1009,7 @@
     </details>
   {/if}
 
-  <div class="automation-editor-actions">
+  <div class="automation-editor-actions" bind:this={actionsEl}>
     {#if canEdit}
       <span class="muted small automation-unsaved">
         {restored

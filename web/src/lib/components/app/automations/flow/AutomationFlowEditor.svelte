@@ -1265,9 +1265,13 @@
   }
 
   function handleInspectorReturnFocus(nodeId: string): void {
-    if (displayGraph.nodes[nodeId]) {
-      canvasRef?.focusNode(nodeId, { pan: false });
+    if (
+      displayGraph.nodes[nodeId] &&
+      canvasRef?.focusNode(nodeId, { pan: false })
+    ) {
+      return;
     }
+    handleInspectorClose({ restoreFocus: false });
   }
 
   function focusNodeAcrossScopes(

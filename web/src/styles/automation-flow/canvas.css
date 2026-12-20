@@ -98,8 +98,8 @@
       --flow-edge-bool: #fbc458;
       --flow-edge-bool-active: #ffe4a3;
       --flow-edge-crest-tint: #ffffff;
-      --flow-save-saved-bg: #1f8a52;
-      --flow-save-saved-border: #29a366;
+      --flow-save-saved-bg: #15803d;
+      --flow-save-saved-border: #16a34a;
       --flow-save-error-bg: #b91c1c;
       --flow-save-error-border: #dc2626;
     }
@@ -160,8 +160,8 @@
       --flow-edge-bool: light-dark(#633300, #fbc458);
       --flow-edge-bool-active: light-dark(#3c1e00, #ffe4a3);
       --flow-edge-crest-tint: light-dark(#000000, #ffffff);
-      --flow-save-saved-bg: light-dark(#15803d, #1f8a52);
-      --flow-save-saved-border: light-dark(#15803d, #29a366);
+      --flow-save-saved-bg: light-dark(#15803d, #15803d);
+      --flow-save-saved-border: light-dark(#15803d, #16a34a);
       --flow-save-error-bg: light-dark(#b42318, #b91c1c);
       --flow-save-error-border: light-dark(#b42318, #dc2626);
     }
@@ -209,8 +209,8 @@
       --flow-edge-bool: #fbc458;
       --flow-edge-bool-active: #ffe4a3;
       --flow-edge-crest-tint: #ffffff;
-      --flow-save-saved-bg: #1f8a52;
-      --flow-save-saved-border: #29a366;
+      --flow-save-saved-bg: #15803d;
+      --flow-save-saved-border: #16a34a;
       --flow-save-error-bg: #b91c1c;
       --flow-save-error-border: #dc2626;
     }
@@ -384,6 +384,7 @@
   right: 8px;
 }
 
+.flow-topbar button[type="submit"].flow-save-btn,
 .flow-topbar button.flow-save-btn {
   display: inline-flex;
   flex: 0 0 auto;
@@ -393,15 +394,14 @@
   gap: 5px;
   white-space: nowrap;
   overflow: hidden;
-  background-color: var(--accent);
+  background: var(--accent);
   border-color: transparent;
   color: var(--on-accent);
 
   transition:
-    background-color 1s ease,
-    border-color 1s ease,
-    color 1s ease,
-    box-shadow 1s ease;
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
 }
 
 .flow-topbar button.flow-save-btn .flow-save-btn-state {
@@ -421,18 +421,18 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .flow-topbar button[type="submit"].flow-save-btn,
   .flow-topbar button.flow-save-btn {
     interpolate-size: allow-keywords;
     transition:
-      width 1s cubic-bezier(0.22, 1, 0.36, 1),
-      background-color 1s ease,
-      border-color 1s ease,
-      color 1s ease,
-      box-shadow 1s ease;
+      width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      box-shadow 160ms ease;
   }
 
   .flow-topbar button.flow-save-btn .flow-save-btn-content {
-    transition: opacity 320ms ease-out;
+    transition: opacity 180ms ease-out;
   }
 
   @starting-style {
@@ -442,31 +442,37 @@
   }
 }
 
+.flow-topbar button[type="submit"].flow-save-btn.saved,
 .flow-topbar button.flow-save-btn.saved {
-  background-color: var(--flow-save-saved-bg);
+  background: var(--flow-save-saved-bg);
   border-color: var(--flow-save-saved-border);
-  color: #fff;
+  color: #ffffff;
+  transition: none;
 }
 
 @media (hover: hover) {
+  .flow-topbar button[type="submit"].flow-save-btn.saved:hover,
   .flow-topbar button.flow-save-btn.saved:hover {
-    background-color: var(--flow-save-saved-bg);
+    background: var(--flow-save-saved-bg);
     border-color: var(--flow-save-saved-border);
-    color: #fff;
+    color: #ffffff;
   }
 }
 
+.flow-topbar button[type="submit"].flow-save-btn.save-error,
 .flow-topbar button.flow-save-btn.save-error {
-  background-color: var(--flow-save-error-bg);
+  background: var(--flow-save-error-bg);
   border-color: var(--flow-save-error-border);
-  color: #fff;
+  color: #ffffff;
+  transition: none;
 }
 
 @media (hover: hover) {
+  .flow-topbar button[type="submit"].flow-save-btn.save-error:hover,
   .flow-topbar button.flow-save-btn.save-error:hover {
-    background-color: var(--flow-save-error-bg);
+    background: var(--flow-save-error-bg);
     border-color: var(--flow-save-error-border);
-    color: #fff;
+    color: #ffffff;
   }
 }
 

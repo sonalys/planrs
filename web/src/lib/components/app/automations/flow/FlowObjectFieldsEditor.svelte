@@ -12,6 +12,10 @@
   import { isImeEnter } from "@/lib/utils/keyboard";
   import FlowObjectFieldsEditor from "./FlowObjectFieldsEditor.svelte";
   import FlowRefText from "./FlowRefText.svelte";
+  import {
+    isInvalidNumericLiteral,
+    parseNumericLiteralInput,
+  } from "./numericLiteralInput";
 
   export type ObjectFieldKind =
     | "string"
@@ -527,6 +531,12 @@
                   : fieldKind === "url"
                     ? "url"
                     : undefined}
+              aria-invalid={(fieldKind === "integer" ||
+                fieldKind === "float") &&
+              slot.kind === "literal" &&
+              isInvalidNumericLiteral(slot.value, fieldKind)
+                ? "true"
+                : undefined}
               {disabled}
               placeholder={fieldKind === "url"
                 ? "https://example.com"
@@ -534,19 +544,11 @@
               value={slot.kind === "literal" ? String(slot.value) : ""}
               oninput={(e) => {
                 const raw = e.currentTarget.value;
-                if (fieldKind === "integer") {
-                  const n = Number.parseInt(raw, 10);
+                if (fieldKind === "integer" || fieldKind === "float") {
                   updateField(key, {
                     kind: "literal",
-                    valueType: "integer",
-                    value: Number.isFinite(n) ? n : 0,
-                  });
-                } else if (fieldKind === "float") {
-                  const n = Number.parseFloat(raw);
-                  updateField(key, {
-                    kind: "literal",
-                    valueType: "float",
-                    value: Number.isFinite(n) ? n : 0,
+                    valueType: fieldKind,
+                    value: parseNumericLiteralInput(raw, fieldKind),
                   });
                 } else if (fieldKind === "url") {
                   updateField(key, {

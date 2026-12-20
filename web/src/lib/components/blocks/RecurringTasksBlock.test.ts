@@ -545,4 +545,49 @@ describe('RecurringTasksBlock', () => {
       vi.useRealTimers()
     }
   })
+
+  it('expires cached RecurringTaskForm schedule previews across TTL and minute buckets', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-20T12:00:05.000Z'))
+      const previewSchedule = vi.fn(() => ({
+        next: [new Date(Date.now() + 60_000).toISOString()],
+      }))
+      render(RecurringTasksBlock, {
+        tasks: [],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: USERS,
+        writableUserIds: [ALICE_ID],
+        previewSchedule,
+        onAddTask: vi.fn(),
+      })
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+      const form = screen.getByRole('form', { name: 'Add recurring task' })
+      await fireEvent.change(
+        within(form).getByRole('combobox', { name: 'Repeats' }),
+        { target: { value: 'cron' } },
+      )
+      const cronInput = within(form).getByLabelText('Pattern')
+      await fireEvent.input(cronInput, { target: { value: '* * * * *' } })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(previewSchedule).toHaveBeenCalledTimes(1)
+
+      await fireEvent.input(cronInput, { target: { value: '*/5 * * * *' } })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(previewSchedule).toHaveBeenCalledTimes(2)
+
+      await fireEvent.input(cronInput, { target: { value: '* * * * *' } })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(previewSchedule).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      await fireEvent.input(cronInput, { target: { value: '*/5 * * * *' } })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(previewSchedule).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

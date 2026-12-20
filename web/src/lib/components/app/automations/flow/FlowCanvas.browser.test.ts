@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/svelte'
+import { render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -3014,5 +3014,334 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(container.querySelectorAll('.flow-edge-actions').length).toBe(0)
+  })
+
+  it('does not leak shortcut keys into Search steps and exposes clean Transform palette accessible names', async () => {
+    await page.viewport(1280, 800)
+    const host = createHost(1280, 760)
+    const { container } = render(AutomationFlowEditor, {
+      target: host,
+      props: {
+        draft: newRulesDraft('shortcut-qa'),
+        page: DOC,
+        pageTitle: 'Shortcut QA',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+    await nextFrame()
+
+    const canvasSurface = container.querySelector<HTMLElement>(
+      '.flow-canvas-surface',
+    )
+    if (!canvasSurface) throw new Error('expected canvas surface')
+    canvasSurface.focus()
+    await nextFrame()
+
+    for (const key of ['2', '5', '6', '1']) {
+      canvasSurface.focus()
+      await nextFrame()
+      await userEvent.keyboard(key)
+      const search = await waitFor(() => {
+        const input = document.querySelector<HTMLInputElement>(
+          '.flow-palette-search input[type="search"]',
+        )
+        if (!input) throw new Error(`expected palette for shortcut ${key}`)
+        return input
+      })
+      await waitFor(() => {
+        expect(document.activeElement).toBe(search)
+      })
+      expect(search.value).toBe('')
+
+      if (key === '5') {
+        const items = [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '.flow-palette-popover .flow-palette-item',
+          ),
+        ]
+        expect(items.length).toBeGreaterThan(0)
+        for (const item of items) {
+          const labelledBy = item.getAttribute('aria-labelledby')
+          expect(labelledBy).toBeTruthy()
+          const labelEl = labelledBy ? document.getElementById(labelledBy) : null
+          const accessibleTitle = labelEl?.textContent?.trim() ?? ''
+          expect(accessibleTitle.length).toBeGreaterThan(0)
+          expect(accessibleTitle).not.toContain('min, max')
+          expect(accessibleTitle).not.toContain('abs')
+          const describedBy = item.getAttribute('aria-describedby')
+          expect(describedBy).toBeTruthy()
+          expect(
+            describedBy
+              ? (document.getElementById(describedBy)?.textContent?.trim().length ?? 0)
+              : 0,
+          ).toBeGreaterThan(0)
+        }
+      }
+
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(
+          document.querySelector('.flow-palette-search input[type="search"]'),
+        ).toBeNull()
+      })
+    }
+
+    canvasSurface.focus()
+    await nextFrame()
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }),
+    )
+    const searchAfterSynthetic = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '.flow-palette-search input[type="search"]',
+      )
+      if (!input) throw new Error('expected palette for synthetic 2')
+      return input
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(searchAfterSynthetic)
+    })
+    const leakedBeforeInput = new InputEvent('beforeinput', {
+      data: '2',
+      inputType: 'insertText',
+      bubbles: true,
+      cancelable: true,
+    })
+    searchAfterSynthetic.dispatchEvent(leakedBeforeInput)
+    expect(leakedBeforeInput.defaultPrevented).toBe(true)
+    expect(searchAfterSynthetic.value).toBe('')
+
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: '2', bubbles: true }))
+    await userEvent.keyboard('const')
+    expect(searchAfterSynthetic.value).toBe('const')
+  })
+
+  it('renders Save error button with WCAG AA contrast immediately in light and dark modes', async () => {
+    const parseRgb = (css: string): [number, number, number] => {
+      const m = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i)
+      if (!m) throw new Error(`unexpected color: ${css}`)
+      return [Number(m[1]), Number(m[2]), Number(m[3])]
+    }
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const lin = [r, g, b].map((c) => {
+        const s = c / 255
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    }
+    const contrast = (fg: string, bg: string): number => {
+      const l1 = luminance(parseRgb(fg))
+      const l2 = luminance(parseRgb(bg))
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }
+
+    const devtools = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    const meta = document.createElement('meta')
+    meta.name = 'color-scheme'
+    document.head.append(meta)
+
+    try {
+      await page.viewport(1280, 800)
+      for (const scheme of ['light', 'dark'] as const) {
+        meta.content = scheme
+        await devtools.send('Emulation.setEmulatedMedia', {
+          features: [
+            { name: 'prefers-color-scheme', value: scheme },
+            { name: 'prefers-reduced-motion', value: 'no-preference' },
+          ],
+        })
+        const host = createHost(1280, 760)
+        const view = render(AutomationFlowEditor, {
+          target: host,
+          props: {
+            draft: newRulesDraft(`contrast-${scheme}`),
+            page: DOC,
+            pageTitle: `Contrast ${scheme}`,
+            creating: true,
+            canEdit: true,
+            analyze: analyzeDraft,
+            context: contextFor,
+            onsave: vi.fn(() => false),
+            oncancel: vi.fn(),
+          },
+        })
+        await nextFrame()
+        const saveBtn = view.container.querySelector<HTMLButtonElement>(
+          '[data-flow-save]',
+        )
+        if (!saveBtn) throw new Error('expected save button')
+        await userEvent.click(saveBtn)
+        await waitFor(() => {
+          expect(saveBtn.classList.contains('save-error')).toBe(true)
+        })
+        const style = getComputedStyle(saveBtn)
+        expect(contrast(style.color, style.backgroundColor)).toBeGreaterThanOrEqual(
+          4.5,
+        )
+        view.unmount()
+      }
+    } finally {
+      meta.remove()
+      await devtools.send('Emulation.setEmulatedMedia', {
+        features: [
+          { name: 'prefers-color-scheme', value: 'light' },
+          { name: 'prefers-reduced-motion', value: 'reduce' },
+        ],
+      })
+    }
+  })
+
+  it('refits FlowCanvas when resized from mobile back to desktop without overriding manual zoom', async () => {
+    await page.viewport(390, 844)
+    const { graph } = buildPostmanMultiPortGraph()
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const host = createHost(390, 760)
+    const { container } = render(FlowCanvas, {
+      target: host,
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...defaultCanvasHandlers(),
+      },
+    })
+
+    const readScale = (): number => {
+      const world = container.querySelector<HTMLElement>('.flow-world')
+      if (!world) throw new Error('expected flow world')
+      const match = /scale\(([\d.]+)\)/.exec(world.style.transform)
+      return match ? Number(match[1]) : 1
+    }
+
+    await waitFor(() => {
+      expect(readScale()).toBeLessThan(0.5)
+    })
+    const mobileScale = readScale()
+
+    await page.viewport(1440, 900)
+    host.style.width = '1400px'
+    host.style.height = '820px'
+
+    await waitFor(() => {
+      expect(readScale()).toBeGreaterThan(mobileScale * 1.5)
+    })
+    const desktopFittedScale = readScale()
+
+    const zoomInBtn = container.querySelector<HTMLButtonElement>(
+      'button[title="Zoom in (+)"]',
+    )
+    if (!zoomInBtn) throw new Error('expected zoom in button')
+    await userEvent.click(zoomInBtn)
+    await waitFor(() => {
+      expect(readScale()).toBeGreaterThan(desktopFittedScale)
+    })
+    const manualScale = readScale()
+
+    host.style.width = '1200px'
+    host.style.height = '760px'
+    await nextFrame()
+    await nextFrame()
+    expect(readScale()).toBeCloseTo(manualScale, 3)
+  })
+
+  it('handles Escape inside FlowInspector on desktop (focus card then close) and mobile (immediate close)', async () => {
+    const initial: RulesDraft = {
+      id: 'esc-inspector-flow',
+      name: 'Escape inspector flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Ready&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    await page.viewport(1280, 800)
+    const desktopHost = createHost(1280, 760)
+    const desktopView = render(AutomationFlowEditor, {
+      target: desktopHost,
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Escape Desktop',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+    await nextFrame()
+    const actionCard = desktopView.container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    if (!actionCard) throw new Error('expected action card')
+    actionCard.focus()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => {
+      const inspector = desktopView.container.querySelector('.flow-inspector')
+      expect(inspector).not.toBeNull()
+      expect(inspector?.contains(document.activeElement)).toBe(true)
+    })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(actionCard)
+    })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(desktopView.container.querySelector('.flow-inspector')).toBeNull()
+    })
+    desktopView.unmount()
+
+    await page.viewport(390, 844)
+    const mobileHost = createHost(390, 780)
+    const mobileView = render(AutomationFlowEditor, {
+      target: mobileHost,
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Escape Mobile',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+    await nextFrame()
+    const mobileAction = mobileView.container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    if (!mobileAction) throw new Error('expected mobile action card')
+    mobileAction.focus()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(mobileView.container.querySelector('.flow-inspector')).not.toBeNull()
+    })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(mobileView.container.querySelector('.flow-inspector')).toBeNull()
+    })
+    mobileView.unmount()
   })
 })

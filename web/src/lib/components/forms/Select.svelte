@@ -101,13 +101,21 @@
       {#if block.kind === "group"}
         <optgroup label={block.label}>
           {#each block.options as option (option.value)}
-            <option value={option.value} disabled={option.disabled}>
+            <option
+              value={option.value}
+              selected={option.value === value}
+              disabled={option.disabled}
+            >
               {option.label}
             </option>
           {/each}
         </optgroup>
       {:else}
-        <option value={block.option.value} disabled={block.option.disabled}>
+        <option
+          value={block.option.value}
+          selected={block.option.value === value}
+          disabled={block.option.disabled}
+        >
           {block.option.label}
         </option>
       {/if}

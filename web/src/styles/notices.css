@@ -22,7 +22,13 @@
 }
 
 :root:has(.automation-editor-actions) .notice-stack {
-  --notice-bottom-offset: 68px;
+  --notice-bottom-offset: var(--editor-actions-notice-offset, 68px);
+}
+
+@media (max-width: 600px) {
+  :root:has(.automation-editor-actions) .notice-stack {
+    --notice-bottom-offset: var(--editor-actions-notice-offset, 116px);
+  }
 }
 
 :root:has(.flow-editor-root) .notice-stack {

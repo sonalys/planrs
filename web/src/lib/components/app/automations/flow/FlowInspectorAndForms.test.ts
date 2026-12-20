@@ -8,14 +8,17 @@ import {
   type MapListNode,
   type TransformNode,
   type TriggerNode,
+  type ValueSourceNode,
 } from '@/lib/models/automations/flowGraph'
 import ScheduleField from '@/lib/components/app/automations/ScheduleField.svelte'
 import FlowInspector from './FlowInspector.svelte'
 import FlowNodePalette, { buildPaletteOptions } from './FlowNodePalette.svelte'
+import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
 import TransformListForm from './TransformListForm.svelte'
 import TransformMathForm from './TransformMathForm.svelte'
 import TransformObjectForm from './TransformObjectForm.svelte'
 import TriggerNodeForm from './TriggerNodeForm.svelte'
+import ValueSourceNodeForm from './ValueSourceNodeForm.svelte'
 
 const EMPTY_VALUES: ExpressionValues = {
   values: [],
@@ -1080,5 +1083,158 @@ describe('Wave 2A automation UI fixes', () => {
     expect(
       screen.getByTitle('Write #Status (Table: Tasks · 00aaa1)'),
     ).toBeInTheDocument()
+  })
+
+  it('preserves fractional and unsafe integer inputs untruncated in ValueSourceNodeForm instead of parseInt truncation', async () => {
+    const empty = createEmptyFlowGraph('int-lit-qa', 'rules')
+    const added = addNode(empty, 'value_source', {
+      value: { kind: 'literal', valueType: 'integer', value: 1 },
+      values: EMPTY_VALUES,
+      catalog: null,
+    })
+    if (!added) throw new Error('expected value_source node')
+    const baseNode = added.graph.nodes[added.nodeId] as ValueSourceNode
+    const emitted: ValueSourceNode[] = []
+    const { rerender } = render(ValueSourceNodeForm, {
+      node: baseNode,
+      graph: added.graph,
+      values: EMPTY_VALUES,
+      catalog: null,
+      disabled: false,
+      onrebind: vi.fn(),
+      onchange: (next: ValueSourceNode) => {
+        emitted.push(next)
+      },
+    })
+
+    const input = screen.getByLabelText('int value') as HTMLInputElement
+    await fireEvent.input(input, { target: { value: '3.14' } })
+    expect(emitted.at(-1)?.value).toEqual({
+      kind: 'literal',
+      valueType: 'integer',
+      value: '3.14',
+    })
+    await rerender({
+      node: emitted.at(-1) as ValueSourceNode,
+      graph: {
+        ...added.graph,
+        nodes: {
+          ...added.graph.nodes,
+          [added.nodeId]: emitted.at(-1) as ValueSourceNode,
+        },
+      },
+      values: EMPTY_VALUES,
+      catalog: null,
+      disabled: false,
+      onrebind: vi.fn(),
+      onchange: (next: ValueSourceNode) => {
+        emitted.push(next)
+      },
+    })
+    expect(screen.getByLabelText('int value')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    )
+
+    await fireEvent.input(input, { target: { value: '99999999999999999999' } })
+    expect(emitted.at(-1)?.value).toEqual({
+      kind: 'literal',
+      valueType: 'integer',
+      value: '99999999999999999999',
+    })
+
+    await fireEvent.input(input, { target: { value: '-0' } })
+    const negZeroValue = emitted.at(-1)?.value
+    expect(negZeroValue).toEqual({
+      kind: 'literal',
+      valueType: 'integer',
+      value: 0,
+    })
+    expect(
+      negZeroValue?.kind === 'literal' && Object.is(negZeroValue.value, 0),
+    ).toBe(true)
+
+    await fireEvent.input(input, { target: { value: '42' } })
+    expect(emitted.at(-1)?.value).toEqual({
+      kind: 'literal',
+      valueType: 'integer',
+      value: 42,
+    })
+  })
+
+  it('preserves invalid numeric literals with aria-invalid in FlowObjectFieldsEditor and normalizes -0 to 0', async () => {
+    let currentFields: Record<
+      string,
+      { kind: 'literal'; valueType: 'integer' | 'float'; value: string | number }
+    > = {
+      count: { kind: 'literal', valueType: 'integer', value: 1 },
+      ratio: { kind: 'literal', valueType: 'float', value: 1.5 },
+    }
+    const { rerender } = render(FlowObjectFieldsEditor, {
+      fields: currentFields,
+      personOptions: [],
+      onchange: (next) => {
+        currentFields = next as typeof currentFields
+      },
+    })
+
+    const syncRender = async () => {
+      await rerender({
+        fields: currentFields,
+        personOptions: [],
+        onchange: (next) => {
+          currentFields = next as typeof currentFields
+        },
+      })
+    }
+
+    const intInput = screen.getByLabelText('count value') as HTMLInputElement
+    expect(intInput).not.toHaveAttribute('aria-invalid')
+
+    for (const bad of ['3.14', '99999999999999999999', '1e5', '']) {
+      await fireEvent.input(intInput, { target: { value: bad } })
+      expect(currentFields.count).toEqual({
+        kind: 'literal',
+        valueType: 'integer',
+        value: bad,
+      })
+      await syncRender()
+      expect(screen.getByLabelText('count value')).toHaveAttribute(
+        'aria-invalid',
+        'true',
+      )
+    }
+
+    await fireEvent.input(intInput, { target: { value: '-0' } })
+    expect(currentFields.count).toEqual({
+      kind: 'literal',
+      valueType: 'integer',
+      value: 0,
+    })
+    expect(Object.is(currentFields.count?.value, 0)).toBe(true)
+    await syncRender()
+    expect(screen.getByLabelText('count value')).not.toHaveAttribute(
+      'aria-invalid',
+    )
+
+    const floatInput = screen.getByLabelText('ratio value') as HTMLInputElement
+    await fireEvent.input(floatInput, { target: { value: '' } })
+    expect(currentFields.ratio).toEqual({
+      kind: 'literal',
+      valueType: 'float',
+      value: '',
+    })
+    await syncRender()
+    expect(screen.getByLabelText('ratio value')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    )
+
+    await fireEvent.input(floatInput, { target: { value: '-0' } })
+    expect(Object.is(currentFields.ratio?.value, 0)).toBe(true)
+    await syncRender()
+    expect(screen.getByLabelText('ratio value')).not.toHaveAttribute(
+      'aria-invalid',
+    )
   })
 })

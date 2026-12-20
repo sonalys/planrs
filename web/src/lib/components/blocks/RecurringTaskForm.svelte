@@ -62,6 +62,11 @@
     if (zones.length === 0) zones = FALLBACK_ZONES;
     return ["UTC", ...zones.filter((zone) => zone !== "UTC")];
   })();
+
+  const DEFAULT_ZONE_OPTIONS = ZONES.map((zone) => ({
+    value: zone,
+    label: zone.replaceAll("_", " "),
+  }));
 </script>
 
 <script lang="ts">
@@ -303,14 +308,13 @@
   );
 
   const zoneOptions = $derived.by(() => {
-    const zones =
-      timeZone === "" || ZONES.includes(timeZone)
-        ? ZONES
-        : [timeZone, ...ZONES];
-    return zones.map((zone) => ({
-      value: zone,
-      label: zone.replaceAll("_", " "),
-    }));
+    if (timeZone === "" || ZONES.includes(timeZone)) {
+      return DEFAULT_ZONE_OPTIONS;
+    }
+    return [
+      { value: timeZone, label: timeZone.replaceAll("_", " ") },
+      ...DEFAULT_ZONE_OPTIONS,
+    ];
   });
 
   const availableMembers = $derived(
@@ -438,14 +442,50 @@
     return JSON.stringify(trigger);
   });
 
+  const MAX_PREVIEW_CACHE = 64;
+  const PREVIEW_CACHE_TTL_MS = 30_000;
   let previewGen = 0;
   let previewAnswer = $state<{
     result: SchedulePreview;
     zone: string | undefined;
   } | null>(null);
   let previewAnswered = "";
+  let cachedPreviewFn: Props["previewSchedule"] | undefined;
+  const previewCache = new Map<
+    string,
+    { result: SchedulePreview; expiresAt: number }
+  >();
   let validating = $state(false);
   let destroyed = false;
+
+  function previewCacheKey(asked: string, nowMs = Date.now()): string {
+    return `${Math.floor(nowMs / 60_000)}|${asked}`;
+  }
+
+  function readCachedPreview(asked: string): SchedulePreview | null {
+    const nowMs = Date.now();
+    const key = previewCacheKey(asked, nowMs);
+    const entry = previewCache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= nowMs) {
+      previewCache.delete(key);
+      return null;
+    }
+    return entry.result;
+  }
+
+  function cachePreviewResult(asked: string, result: SchedulePreview): void {
+    const nowMs = Date.now();
+    const key = previewCacheKey(asked, nowMs);
+    if (!previewCache.has(key) && previewCache.size >= MAX_PREVIEW_CACHE) {
+      const oldest = previewCache.keys().next().value;
+      if (oldest !== undefined) previewCache.delete(oldest);
+    }
+    previewCache.set(key, {
+      result,
+      expiresAt: nowMs + PREVIEW_CACHE_TTL_MS,
+    });
+  }
 
   onDestroy(() => {
     destroyed = true;
@@ -455,6 +495,10 @@
   $effect(() => {
     const ask = previewSchedule;
     const asked = previewRequest;
+    if (ask !== cachedPreviewFn) {
+      previewCache.clear();
+      cachedPreviewFn = ask;
+    }
     if (!ask || !asked) {
       previewGen += 1;
       previewAnswer = null;
@@ -462,6 +506,14 @@
       return;
     }
     if (asked === previewAnswered) return;
+    const cached = readCachedPreview(asked);
+    if (cached) {
+      const trigger = JSON.parse(asked) as ScheduleTrigger;
+      previewGen += 1;
+      previewAnswered = asked;
+      previewAnswer = { result: cached, zone: trigger.time_zone };
+      return;
+    }
     previewGen += 1;
     const gen = previewGen;
     previewAnswer = null;
@@ -477,6 +529,7 @@
       }
       const commit = (result: SchedulePreview): void => {
         if (gen !== previewGen) return;
+        cachePreviewResult(asked, result);
         previewAnswered = asked;
         if (
           previewAnswer &&
@@ -547,6 +600,11 @@
       return;
     }
     let effectivePreviewError = previewError;
+    let effectivePreviewEmpty = Boolean(
+      previewAnswer?.result &&
+        "next" in previewAnswer.result &&
+        previewAnswer.result.next.length === 0,
+    );
     if (
       previewSchedule &&
       previewRequest &&
@@ -554,29 +612,41 @@
     ) {
       const asked = previewRequest;
       const trigger = JSON.parse(asked) as ScheduleTrigger;
-      previewGen += 1;
-      const gen = previewGen;
-      validating = true;
-      let result: SchedulePreview | null = null;
-      try {
-        const outcome = previewSchedule(trigger);
-        result = outcome instanceof Promise ? await outcome : outcome;
-      } catch {
-        result = null;
-      } finally {
-        validating = false;
-      }
-      if (destroyed || gen !== previewGen || asked !== previewRequest) {
-        return;
-      }
-      if (result) {
+      const cached = readCachedPreview(asked);
+      if (cached) {
         previewAnswered = asked;
-        previewAnswer = { result, zone: trigger.time_zone };
-        effectivePreviewError = "error" in result ? result.error : null;
+        previewAnswer = { result: cached, zone: trigger.time_zone };
+        effectivePreviewError = "error" in cached ? cached.error : null;
+        effectivePreviewEmpty = "next" in cached && cached.next.length === 0;
+      } else {
+        previewGen += 1;
+        const gen = previewGen;
+        validating = true;
+        let result: SchedulePreview | null = null;
+        try {
+          const outcome = previewSchedule(trigger);
+          result = outcome instanceof Promise ? await outcome : outcome;
+        } catch {
+          result = null;
+        } finally {
+          validating = false;
+        }
+        if (destroyed || gen !== previewGen || asked !== previewRequest) {
+          return;
+        }
+        if (result) {
+          cachePreviewResult(asked, result);
+          previewAnswered = asked;
+          previewAnswer = { result, zone: trigger.time_zone };
+          effectivePreviewError = "error" in result ? result.error : null;
+          effectivePreviewEmpty = "next" in result && result.next.length === 0;
+        }
       }
     }
-    if (effectivePreviewError) {
-      formError = `Invalid schedule: ${effectivePreviewError}`;
+    if (effectivePreviewError || effectivePreviewEmpty) {
+      formError = effectivePreviewError
+        ? `Invalid schedule: ${effectivePreviewError}`
+        : "This schedule has no upcoming runs.";
       if (preset === "interval") {
         formErrorField = "interval";
         everyInputEl?.focus();
@@ -837,12 +907,6 @@
                 formErrorField = null;
               }
             }}
-            onchange={() => {
-              if (formErrorField === "time") {
-                formError = "";
-                formErrorField = null;
-              }
-            }}
           />
           <Select
             id={`${uid}-zone`}
@@ -890,9 +954,14 @@
         <span class="recurring-form-label" aria-hidden="true">
           {scheduleMode === "after_completion" ? "If done now" : "Next due"}
         </span>
-        <div class="recurring-form-control" aria-live="polite">
+        <div
+          class="recurring-form-control recurring-preview-control"
+          aria-live="polite"
+        >
           {#if previewError}
-            <p class="recurring-form-error">{previewError}</p>
+            <p class="recurring-preview-error">{previewError}</p>
+          {:else if previewAnswer && "next" in previewAnswer.result && previewAnswer.result.next.length === 0}
+            <span class="recurring-field-hint">No upcoming runs.</span>
           {:else if previewAnswer && "next" in previewAnswer.result && previewAnswer.result.next.length > 0}
             <ol class="recurring-preview-times">
               {#each previewAnswer.result.next as instant (instant)}

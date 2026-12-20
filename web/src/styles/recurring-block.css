@@ -304,8 +304,7 @@
 @media (hover: hover) {
   .recurring-check-btn:hover:not(:disabled) {
     border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--hover);
     filter: none;
   }
 
@@ -775,25 +774,23 @@
   outline-offset: 1px;
 }
 
-.recurring-table > tbody > tr > td.recurring-form-cell {
-  padding: 0;
-  border-block-end: 0;
-}
-
 .recurring-form {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--page);
+  background: color-mix(in srgb, var(--bg) 28%, var(--page));
 }
 
-.recurring-form-row .recurring-form {
-  border: 0;
-  border-radius: 0;
-  background: color-mix(in srgb, var(--bg) 28%, var(--page));
+.recurring-form input,
+.recurring-form .select-control {
+  max-inline-size: 100%;
 }
 
 .recurring-form-header {
@@ -801,6 +798,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-inline-size: 0;
 }
 
 .recurring-form-heading {
@@ -820,10 +818,31 @@
   font-weight: 500;
 }
 
+.recurring-preview-control {
+  display: flex;
+  align-items: center;
+  min-block-size: 2.25rem;
+}
+
+.recurring-preview-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
 .recurring-form-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-inline-size: 0;
+}
+
+.recurring-form-field input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
 .recurring-form-section {
@@ -902,12 +921,12 @@
   font-weight: 600;
 }
 
-.recurring-card ul.recurring-preview-times {
+.recurring-card .recurring-preview-times {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
   margin: 0;
-  padding: 6px 0 0;
+  padding: 0;
   list-style: none;
   color: var(--muted);
   font-size: var(--text-xs);

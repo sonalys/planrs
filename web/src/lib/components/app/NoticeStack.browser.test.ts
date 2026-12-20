@@ -13,6 +13,8 @@ import {
   showWarning,
 } from '@/lib/app/core/notices.svelte'
 import NoticeStackHarness from '@/test/NoticeStackHarness.svelte'
+import AutomationEditor from '@/lib/components/app/automations/AutomationEditor.svelte'
+import { newAutomationDraft } from '@/lib/models/automations/automations'
 
 function devtools(): {
   send: (method: string, params?: object) => Promise<unknown>
@@ -260,6 +262,62 @@ describe('NoticeStack in a browser', () => {
     } finally {
       legacyFooter.remove()
       flowRoot.remove()
+    }
+  })
+
+  it('clears a wrapped legacy AutomationEditor footer at 390x844 without overlap', async () => {
+    await page.viewport(390, 844)
+    render(NoticeStackHarness)
+
+    const shell = document.createElement('div')
+    shell.style.cssText =
+      'position:fixed;inset:0;overflow:auto;padding:12px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:flex-end;'
+    document.body.append(shell)
+
+    const editor = render(AutomationEditor, {
+      target: shell,
+      props: {
+        draft: newAutomationDraft('notice-mobile-qa'),
+        variables: [],
+        canEdit: true,
+        analyze: () => ({
+          problems: [],
+          analysis: null,
+          listing: null,
+        }),
+        check: () => ({
+          type: { type: 'any' },
+          type_name: 'any',
+          understood: true,
+          diagnostics: [],
+        }),
+        complete: () => [],
+        onsave: () => true,
+        oncancel: () => {},
+      },
+    })
+
+    try {
+      const actions = shell.querySelector(
+        '.automation-editor-actions',
+      ) as HTMLElement
+      expect(actions).not.toBeNull()
+      await waitFor(() => {
+        expect(actions.getBoundingClientRect().height).toBeGreaterThan(72)
+      })
+
+      showNotice('Saved automation.')
+      await settledItems(1)
+      const stack = screen.getByRole('region', { name: 'Notifications' })
+
+      await waitFor(() => {
+        const noticeRect = stack.getBoundingClientRect()
+        const actionsRect = actions.getBoundingClientRect()
+        expect(noticeRect.bottom).toBeLessThanOrEqual(actionsRect.top)
+      })
+    } finally {
+      editor.unmount()
+      shell.remove()
     }
   })
 })
