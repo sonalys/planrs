@@ -45,7 +45,7 @@ import {
   type ValueRef,
 } from './flowCatalog'
 
-export const MAX_COMPILED_EXPR_BYTES = 32 * 1024
+const MAX_COMPILED_EXPR_BYTES = 32 * 1024
 export const MAX_EXPR_EXPANSIONS = 512
 const xmlByteEncoder = new TextEncoder()
 
