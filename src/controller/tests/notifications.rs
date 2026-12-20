@@ -4820,15 +4820,88 @@ async fn undo_recurring_task_rejects_zero_count_and_mid_history_and_deduplicates
         "task_id": task_id,
     })
     .to_string();
-    server
-        .documents
-        .set_apply_command_barrier(Some(Arc::new(tokio::sync::Barrier::new(5))));
-    let mut handles = Vec::new();
+    let mut bare_handles = Vec::new();
     for _ in 0..5 {
         let app_clone = app.clone();
         let token = alice_token.clone();
         let body = bare_body.clone();
-        handles.push(tokio::spawn(async move {
+        bare_handles.push(tokio::spawn(async move {
+            let res = tower::ServiceExt::oneshot(
+                app_clone,
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/push/undo-recurring")
+                    .header("cookie", format!("session={token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            res.status()
+        }));
+    }
+    for handle in bare_handles {
+        assert_eq!(handle.await.unwrap(), StatusCode::BAD_REQUEST);
+    }
+
+    let blank_id_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/undo-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "document_id": doc.id.to_string(),
+                    "task_id": task_id,
+                    "completion_id": "   ",
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blank_id_res.status(), StatusCode::BAD_REQUEST);
+
+    let after_bare_ids: Vec<String> = server
+        .documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|block| block.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    assert_eq!(after_bare_ids.len(), 3);
+    assert!(after_bare_ids.contains(&comp_1.to_string()));
+    assert!(after_bare_ids.contains(&comp_2.to_string()));
+    assert!(after_bare_ids.contains(&comp_3.to_string()));
+
+    let pinned_id_body = json!({
+        "document_id": doc.id.to_string(),
+        "task_id": task_id,
+        "completion_id": comp_3,
+    })
+    .to_string();
+    server
+        .documents
+        .set_apply_command_barrier(Some(Arc::new(tokio::sync::Barrier::new(5))));
+    let mut id_handles = Vec::new();
+    for _ in 0..5 {
+        let app_clone = app.clone();
+        let token = alice_token.clone();
+        let body = pinned_id_body.clone();
+        id_handles.push(tokio::spawn(async move {
             let res = tower::ServiceExt::oneshot(
                 app_clone,
                 axum::http::Request::builder()
@@ -4848,18 +4921,86 @@ async fn undo_recurring_task_rejects_zero_count_and_mid_history_and_deduplicates
             parsed["already_undone"].as_bool().unwrap()
         }));
     }
-    let mut winners = 0usize;
-    let mut noops = 0usize;
-    for handle in handles {
+    let mut id_winners = 0usize;
+    let mut id_noops = 0usize;
+    for handle in id_handles {
         if handle.await.unwrap() {
-            noops += 1;
+            id_noops += 1;
         } else {
-            winners += 1;
+            id_winners += 1;
         }
     }
     server.documents.set_apply_command_barrier(None);
-    assert_eq!(winners, 1);
-    assert_eq!(noops, 4);
+    assert_eq!(id_winners, 1);
+    assert_eq!(id_noops, 4);
+
+    let after_id_undo_ids: Vec<String> = server
+        .documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|block| block.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    assert_eq!(after_id_undo_ids.len(), 2);
+    assert!(after_id_undo_ids.contains(&comp_1.to_string()));
+    assert!(after_id_undo_ids.contains(&comp_2.to_string()));
+    assert!(!after_id_undo_ids.contains(&comp_3.to_string()));
+
+    let pinned_count_body = json!({
+        "document_id": doc.id.to_string(),
+        "task_id": task_id,
+        "completed_count": 2,
+    })
+    .to_string();
+    server
+        .documents
+        .set_apply_command_barrier(Some(Arc::new(tokio::sync::Barrier::new(5))));
+    let mut count_handles = Vec::new();
+    for _ in 0..5 {
+        let app_clone = app.clone();
+        let token = alice_token.clone();
+        let body = pinned_count_body.clone();
+        count_handles.push(tokio::spawn(async move {
+            let res = tower::ServiceExt::oneshot(
+                app_clone,
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/push/undo-recurring")
+                    .header("cookie", format!("session={token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            parsed["already_undone"].as_bool().unwrap()
+        }));
+    }
+    let mut count_winners = 0usize;
+    let mut count_noops = 0usize;
+    for handle in count_handles {
+        if handle.await.unwrap() {
+            count_noops += 1;
+        } else {
+            count_winners += 1;
+        }
+    }
+    server.documents.set_apply_command_barrier(None);
+    assert_eq!(count_winners, 1);
+    assert_eq!(count_noops, 4);
 
     let remaining_ids: Vec<String> = server
         .documents
@@ -4877,9 +5018,9 @@ async fn undo_recurring_task_rejects_zero_count_and_mid_history_and_deduplicates
         .into_iter()
         .filter_map(|block| block.get("id").and_then(Value::as_str).map(str::to_owned))
         .collect();
-    assert_eq!(remaining_ids.len(), 2);
+    assert_eq!(remaining_ids.len(), 1);
     assert!(remaining_ids.contains(&comp_1.to_string()));
-    assert!(remaining_ids.contains(&comp_2.to_string()));
+    assert!(!remaining_ids.contains(&comp_2.to_string()));
     assert!(!remaining_ids.contains(&comp_3.to_string()));
 }
 
