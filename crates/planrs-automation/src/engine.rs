@@ -460,6 +460,10 @@ fn was(item: &Dynamic) -> Dynamic {
         .unwrap_or_else(|| Dynamic::from_map(rhai::Map::new()))
 }
 pub(crate) const MOST_OLDS: usize = 32_767;
+#[cfg(target_pointer_width = "64")]
+pub(crate) type DynamicTag = i32;
+#[cfg(target_pointer_width = "32")]
+pub(crate) type DynamicTag = i16;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Item {
     pub(crate) now: Value,
@@ -547,7 +551,7 @@ impl Bindings {
         &mut self,
         items: &[Item],
         ty: &Type,
-    ) -> Result<(Dynamic, HashMap<i32, usize>), String> {
+    ) -> Result<(Dynamic, HashMap<DynamicTag, usize>), String> {
         let of = match ty {
             Type::List {
                 item: Some(item), ..
@@ -561,10 +565,10 @@ impl Bindings {
             let tag = if value.tag() > 0 {
                 value.tag()
             } else {
-                let raw = i32::try_from(index)
+                let raw = DynamicTag::try_from(index)
                     .ok()
                     .and_then(|n| n.checked_add(1))
-                    .and_then(i32::checked_neg)
+                    .and_then(DynamicTag::checked_neg)
                     .ok_or_else(|| "list holds too many items".to_owned())?;
                 value.set_tag(raw);
                 raw

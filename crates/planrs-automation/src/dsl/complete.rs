@@ -589,11 +589,6 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
         let Some(close) = header.find('|') else {
             continue;
         };
-        let params: Vec<&str> = header[..close]
-            .split(',')
-            .map(str::trim)
-            .filter(|param| !param.is_empty())
-            .collect();
         let item = match type_of_in(&receiver, &scope, catalog, rule).ty {
             Type::List {
                 item: Some(item), ..
@@ -605,7 +600,12 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
         } else {
             vec![item]
         };
-        for (param, ty) in params.into_iter().zip(types) {
+        for (param, ty) in header[..close]
+            .split(',')
+            .map(str::trim)
+            .filter(|param| !param.is_empty())
+            .zip(types)
+        {
             scope.insert(param.to_owned(), ty);
         }
     }

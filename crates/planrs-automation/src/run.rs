@@ -2114,10 +2114,10 @@ fn validate_table_row(value: Value, fields: &BTreeMap<String, Slot>) -> Result<V
             continue;
         }
         let by_key = map.remove(dsl_key);
-        let by_id = if col_id != dsl_key {
-            map.remove(col_id)
-        } else {
+        let by_id = if col_id == dsl_key {
             None
+        } else {
+            map.remove(col_id)
         };
         if by_key.is_some() && by_id.is_some() {
             return Err(format!("sets column '{dsl_key}' more than once"));

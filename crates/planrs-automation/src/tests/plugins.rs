@@ -1052,15 +1052,15 @@ fn device_trigger_rule_coexists_with_scheduled_plugin_rule() {
     let formula_auto = parse_with(&formula_no_reads, PAGE, &lookup).unwrap();
     assert!(formula_auto.rules[0].triggers.is_empty());
     let formula_errs = analyze_with(&formula_auto, &catalog).unwrap_err();
-    let formula_locality: Vec<_> = formula_errs
+    let formula_locality = formula_errs
         .iter()
         .filter(|p| {
             p.rule == Some(0)
                 && p.message
                     .contains("a plugin can only be used on a schedule or plugin trigger")
         })
-        .collect();
-    assert_eq!(formula_locality.len(), 1, "{formula_errs:?}");
+        .count();
+    assert_eq!(formula_locality, 1, "{formula_errs:?}");
 
     let multi_trigger = json!({
         "name": "Multi device triggers calling plugin",
@@ -1076,13 +1076,13 @@ fn device_trigger_rule_coexists_with_scheduled_plugin_rule() {
     let multi_auto = parse_with(&multi_trigger, PAGE, &lookup).unwrap();
     assert_eq!(multi_auto.rules[0].triggers.len(), 2);
     let multi_errs = analyze_with(&multi_auto, &catalog).unwrap_err();
-    let multi_locality: Vec<_> = multi_errs
+    let multi_locality = multi_errs
         .iter()
         .filter(|p| {
             p.rule == Some(0)
                 && p.message
                     .contains("a plugin can only be used on a schedule or plugin trigger")
         })
-        .collect();
-    assert_eq!(multi_locality.len(), 1, "{multi_errs:?}");
+        .count();
+    assert_eq!(multi_locality, 1, "{multi_errs:?}");
 }

@@ -1543,10 +1543,9 @@ mod tests {
     #[test]
     fn trigger_args_reject_clock_reads() {
         let p = page();
-        let catalog = crate::plugins::fixture();
+        let mut with_trigger = crate::plugins::fixture();
         let hc_id = "0190a000-0000-7000-8000-00000000f003";
         let hc_chip = super::super::document::plugin_name(hc_id);
-        let mut with_trigger = catalog.clone();
         with_trigger.plugins.push(crate::plugins::CatalogPlugin {
             id: hc_id.to_owned(),
             name: "HC".to_owned(),
