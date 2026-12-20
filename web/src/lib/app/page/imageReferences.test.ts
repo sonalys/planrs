@@ -1,48 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { documentId, newDocumentId } from '@/lib/models/ids'
-import type { DocumentSummary, PageSectionEntry } from '@/lib/models/types'
-
-const fake = vi.hoisted(() => ({
-  sourceBlocks: [] as unknown[],
-  copyId: '',
-}))
+import { documentId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/app/core/access.svelte')>()),
   requirePageWrite: () => true,
-  canCreateFolderKey: () => true,
 }))
-vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
-  readPageState: async () => new Uint8Array(),
-}))
-vi.mock('@/lib/api/wasm', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api/wasm')>()),
-  WasmCrdtDocument: class {
-    loadSnapshot(): void {}
-  },
-  parseSnapshot: () => ({
-    properties: { title: 'Plans' },
-    blocks: fake.sourceBlocks,
-  }),
-}))
-vi.mock('@/lib/collab/deepClone', () => ({
-  planDeepClone: async () => ({ rootId: fake.copyId, operations: [] }),
-}))
-vi.mock(
-  '@/lib/app/workspace/workspaceIndex.svelte',
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import('@/lib/app/workspace/workspaceIndex.svelte')
-    >()),
-    resolvePageTree: async () => {},
-  }),
-)
 
 const { pastePageBlocks } = await import('./pageSections.svelte')
-const { duplicatePages } = await import('@/lib/app/workspace/duplicate')
-const { workspace } = await import('@/lib/app/core/connection.svelte')
-const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { clearNotices, noticesState } = await import(
   '@/lib/app/core/notices.svelte'
 )
@@ -51,7 +16,6 @@ const { routingState } = await import('@/lib/app/core/routing.svelte')
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000e2')
 const OTHER = documentId('0190a000-0000-7000-8000-0000000000e3')
-const FILE_BLOB = documentId('0190a000-0000-7000-8000-0000000000e4')
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -180,66 +144,5 @@ describe('pasting image blocks', () => {
     )
     await vi.waitFor(() => expect(references()).toHaveLength(2))
     expect(references()).toEqual([`${BLOB} → ${PAGE}`, `${OTHER} → ${PAGE}`])
-  })
-})
-
-describe('duplicating a page with image blocks', () => {
-  const source = PAGE
-
-  beforeEach(() => {
-    fake.copyId = newDocumentId()
-    fake.sourceBlocks = [
-      { id: 'a', type: 'image', image: { blob: BLOB } },
-      { id: 'b', type: 'image', image: { blob: '..' } },
-      { id: 'c', type: 'image', image: { blob: '../users' } },
-      { id: 'd', type: 'text', value: '<p>x</p>' },
-      { id: 'e', type: 'image', image: { blob: OTHER } },
-      {
-        id: 'f',
-        type: 'file',
-        file: {
-          blob: FILE_BLOB,
-          name: 'brief.pdf',
-          mediaType: 'application/pdf',
-          size: 512,
-        },
-      },
-    ]
-    documentsState.documents = [
-      {
-        id: source,
-        properties: { folder: 'plans' },
-      } as unknown as DocumentSummary,
-    ]
-    vi.spyOn(workspace, 'applyDocumentBatch').mockResolvedValue([])
-  })
-  it('adds the copy as a referrer of each valid blob it holds', async () => {
-    await duplicatePages([source])
-    expect(references()).toEqual([
-      `${BLOB} → ${fake.copyId}`,
-      `${OTHER} → ${fake.copyId}`,
-      `${FILE_BLOB} → ${fake.copyId}`,
-    ])
-    expect(noticesState.noticeTone).toBe('success')
-    expect(noticesState.editorNotice).toBe('Duplicated 1 page.')
-  })
-  it('warns after the success notice when a reference fails', async () => {
-    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
-      String(init.body ?? '').includes(OTHER)
-        ? new Response(
-            JSON.stringify({
-              errors: [
-                { message: 'Conflict', extensions: { code: 'CONFLICT' } },
-              ],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          )
-        : graphqlOk(),
-    )
-    await duplicatePages([source])
-    expect(noticesState.noticeTone).toBe('warning')
-    expect(noticesState.editorNotice).toBe(
-      'Duplicated 1 page. Some images may not be visible to other readers of this page.',
-    )
   })
 })

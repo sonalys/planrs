@@ -46,7 +46,6 @@
     creatingFolderParentId: string | null
     creatingCollectionParentId?: string | null
     canCreateFolderKey: (key: string | null | undefined) => boolean
-    canCreateInPageFolder: (pageId: DocumentId) => boolean
     canWriteReference: (id: DocumentId | null | undefined) => boolean
     canSharePage: (id: DocumentId) => boolean
     isFavorited?: (
@@ -61,10 +60,8 @@
     onSetOfflinePolicy: (pageId: string, value: string) => void
     onSharePage: (id: DocumentId) => void
     onConfirmTrashPage: (id: DocumentId) => void
-    onDuplicatePages: (ids: DocumentId[]) => void
     onConfirmTrashPages: (ids: DocumentId[]) => void
     onClearSelection: () => void
-    onDuplicateFolders: (ids: string[]) => void
     onConfirmDeleteFolders: (ids: string[]) => void
     onStartFolderRename: (folder: ResolvedFolder) => void
     onStartCreateFolder: (parentId: string) => void
@@ -100,7 +97,6 @@
     creatingFolderParentId,
     creatingCollectionParentId = null,
     canCreateFolderKey,
-    canCreateInPageFolder,
     canWriteReference,
     canSharePage,
     isFavorited,
@@ -112,10 +108,8 @@
     onSetOfflinePolicy,
     onSharePage,
     onConfirmTrashPage,
-    onDuplicatePages,
     onConfirmTrashPages,
     onClearSelection,
-    onDuplicateFolders,
     onConfirmDeleteFolders,
     onStartFolderRename,
     onStartCreateFolder,
@@ -502,21 +496,6 @@
     {@const pagesWritable =
       isAdmin ||
       target.pageIds.every((pageId) => canWriteReference(pageId))}
-    {@const pagesDuplicatable =
-      target.pageIds.every(canCreateInPageFolder)}
-    {#if pagesWritable && pagesDuplicatable}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const pageIds = [...target.pageIds]
-          onClose()
-          void onDuplicatePages(pageIds)
-        }}
-      >
-        <Icon name="copy" />
-        Duplicate {target.pageIds.length} pages
-      </button>
-    {/if}
     <button
       role="menuitem"
       onclick={() => {
@@ -561,19 +540,6 @@
       : anyCollections
         ? 'items'
         : 'folders'}
-    {#if isAdmin}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderIds = [...target.folderIds]
-          onClose()
-          void onDuplicateFolders(folderIds)
-        }}
-      >
-        <Icon name="copy" />
-        Duplicate {target.folderIds.length} {pluralLabel}
-      </button>
-    {/if}
     <button
       role="menuitem"
       onclick={() => {

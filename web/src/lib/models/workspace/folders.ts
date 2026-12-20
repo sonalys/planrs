@@ -993,15 +993,3 @@ export function topLevelFolderIds(ids: string[]): string[] {
     (id) => !unique.some((other) => other !== id && id.startsWith(`${other}.`)),
   )
 }
-
-export function copyFolderFilter(
-  sourceFilter: Record<string, string>,
-  targetFilter: Record<string, string>,
-): Record<string, unknown> {
-  const properties: Record<string, unknown> = {}
-  for (const key of Object.keys(sourceFilter)) {
-    if (!(key in targetFilter)) properties[key] = null
-  }
-  Object.assign(properties, targetFilter)
-  return properties
-}

@@ -15,7 +15,6 @@
   import type { ConfirmOptions } from '@/lib/utils/confirm'
   import {
     canCreateFolderKey,
-    canCreateInPageFolder,
     canWriteReference,
   } from '@/lib/app/core/access.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
@@ -27,12 +26,6 @@
     emojiDrawer,
     runConfirm,
   } from '@/lib/app/core/dialogs.svelte'
-  import {
-    canDuplicateSelection,
-    duplicateFolders,
-    duplicatePages,
-    duplicateSelection,
-  } from '@/lib/app/workspace/duplicate'
   import {
     isFavorited,
     toggleFavorite,
@@ -168,9 +161,7 @@
     countLabel={selectionCountLabel()}
     folderSelection={sidebarSelectionState.selectedFolderIds.length > 0}
     busy={sidebarActionsState.bulkBusy}
-    canDuplicate={canDuplicateSelection()}
     ondelete={confirmDeleteSelection}
-    onduplicate={() => void duplicateSelection()}
     onclear={clearSelection}
   />
 {/if}
@@ -194,7 +185,6 @@
     creatingFolderParentId={workspaceTreeState.creatingFolderParentId}
     creatingCollectionParentId={workspaceTreeState.creatingCollectionParentId}
     {canCreateFolderKey}
-    {canCreateInPageFolder}
     {canWriteReference}
     {canSharePage}
     {isFavorited}
@@ -206,10 +196,8 @@
     onSetOfflinePolicy={setOfflinePolicy}
     onSharePage={sharePageById}
     onConfirmTrashPage={confirmTrashPage}
-    onDuplicatePages={(ids) => void duplicatePages(ids)}
     onConfirmTrashPages={confirmTrashPages}
     onClearSelection={clearSelection}
-    onDuplicateFolders={(ids) => void duplicateFolders(ids)}
     onConfirmDeleteFolders={confirmDeleteFolders}
     onStartFolderRename={startFolderRename}
     onStartCreateFolder={startCreateFolder}

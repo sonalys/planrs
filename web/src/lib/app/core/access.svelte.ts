@@ -750,12 +750,6 @@ export function canWriteFolderKey(key: string | null | undefined): boolean {
   }
 }
 
-export function canCreateInPageFolder(pageId: DocumentId): boolean {
-  const folder = documentSummary(pageId)?.properties.folder
-  if (typeof folder !== 'string') return authState.isAdmin
-  return canCreateFolderKey(folder)
-}
-
 export function filterReadableDocuments(
   source: DocumentSummary[],
 ): DocumentSummary[] {

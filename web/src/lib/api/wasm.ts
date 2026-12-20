@@ -313,10 +313,6 @@ export function takeAutomationTracesChanged(
   return document.takeAutomationTracesChanged()
 }
 
-export function clearAutomationTraces(document: WasmCrdtDocument): Uint8Array {
-  return document.clearAutomationTraces()
-}
-
 export function setPropertySchemaContext(
   document: WasmCrdtDocument,
   folderKey: string | null,
