@@ -1808,3 +1808,63 @@ fn rewrite_document_id_rewrites_shape2_flow_links_and_shape1_handles() {
         json!(OTHER)
     );
 }
+#[test]
+fn empty_expression_hints_match_action_and_condition_roles() {
+    let on = format!("{}.changed", property(STATUS));
+    let if_empty = rules(&json!([rule(
+        Some(&on),
+        &json!([{
+            "kind": "if",
+            "condition": document(""),
+            "then": [set(PROGRESS, "1")]
+        }])
+    )]));
+    assert!(
+        problems_of(&if_empty).iter().any(|(_, part, msg)| {
+            *part == Part::Action(0) && msg == "Connect a comparison value"
+        }),
+        "{:?}",
+        problems_of(&if_empty)
+    );
+
+    let set_empty = rules(&json!([rule(Some(&on), &json!([set(PROGRESS, "")]))]));
+    assert!(
+        problems_of(&set_empty).iter().any(|(_, part, msg)| {
+            *part == Part::Action(0) && msg == "Connect a value to write"
+        }),
+        "{:?}",
+        problems_of(&set_empty)
+    );
+
+    let let_empty = rules(&json!([rule(
+        Some(&on),
+        &json!([
+            { "kind": "let", "as": "_x", "value": document("") },
+            set(PROGRESS, "1")
+        ])
+    )]));
+    assert!(
+        problems_of(&let_empty)
+            .iter()
+            .any(|(_, part, msg)| *part == Part::Action(0) && msg == "Write an expression"),
+        "{:?}",
+        problems_of(&let_empty)
+    );
+
+    let foreach_empty = rules(&json!([rule(
+        Some(&on),
+        &json!([{
+            "kind": "for_each",
+            "list": document(""),
+            "item": "row",
+            "then": [set(PROGRESS, "1")]
+        }])
+    )]));
+    assert!(
+        problems_of(&foreach_empty)
+            .iter()
+            .any(|(_, part, msg)| *part == Part::Action(0) && msg == "Write an expression"),
+        "{:?}",
+        problems_of(&foreach_empty)
+    );
+}

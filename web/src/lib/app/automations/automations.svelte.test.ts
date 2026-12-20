@@ -77,8 +77,12 @@ import {
   pageAutomations,
   pageAutomationTraces,
   pageAutomationTraceSummary,
+  reportForRules,
   showAutomations,
 } from './automations.svelte'
+import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
+import { graphProblems } from '@/lib/models/automations/flowDiagnostics'
+import type { FlowGraph } from '@/lib/models/automations/flowTypes'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
 const PAGE_ID = '0190a000-0000-7000-8000-000000000249' as DocumentId
@@ -337,5 +341,118 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
         automationValuesForMock.mock.results[i]?.value,
       )
     }
+  })
+
+  it('normalizes WASM cron header errors in reportForRules to match graphProblems so client and WASM deduplicate', () => {
+    const crdt = pageDoc.crdt
+    expect(crdt).not.toBeNull()
+    if (!crdt) return
+    writePageProperty(crdt, PAGE_ID, 'Out', { type: 'integer', value: 0 })
+    const outId = propertiesById(crdt).find((p) => p.name === 'Out')?.id
+    expect(outId).toBeDefined()
+    if (!outId) return
+
+    const graph: FlowGraph = {
+      id: 'auto-cron-dedup',
+      name: 'Invalid cron dedup',
+      enabled: true,
+      mode: 'rules',
+      nextId: 5,
+      nodes: {
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'schedule',
+              schedule: {
+                kind: 'schedule',
+                mode: 'cron',
+                cron: '0 0 30 2 *',
+                time_zone: 'UTC',
+              },
+            },
+          ],
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 240, y: 0 },
+          target: { doc: PAGE_ID, property: outId },
+          value: { kind: 'literal', valueType: 'integer', value: 1 },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+      ],
+    }
+
+    const draft = compileFlowToRules(graph)
+    const clientProbs = graphProblems(graph).filter((p) => p.nodeId === 'n1')
+    const wasmProbs = reportForRules(draft).problems.filter(
+      (p) => p.part === 'header',
+    )
+    expect(clientProbs).toHaveLength(1)
+    expect(wasmProbs).toHaveLength(1)
+    expect(wasmProbs[0]?.message).toBe(clientProbs[0]?.message)
+
+    const mixedGraph: FlowGraph = {
+      ...graph,
+      id: 'auto-cron-plus-missing-fields',
+      nodes: {
+        ...graph.nodes,
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'schedule',
+              schedule: {
+                kind: 'schedule',
+                mode: 'cron',
+                cron: '0 0 30 2 *',
+                time_zone: 'UTC',
+              },
+            },
+            {
+              kind: 'value_change',
+              attrs: {
+                doc: PAGE_ID,
+                property: '0190a000-0000-7000-8000-000000009999',
+              },
+              event: 'changed',
+              field: 'Fields',
+            },
+          ],
+        },
+      },
+    }
+    const mixedDraft = compileFlowToRules(mixedGraph)
+    const mixedHeaderProbs = reportForRules(mixedDraft).problems.filter(
+      (p) => p.part === 'header',
+    )
+    expect(mixedHeaderProbs.length).toBeGreaterThanOrEqual(2)
+    expect(
+      mixedHeaderProbs.some(
+        (p) =>
+          p.message ===
+          'Schedule: cron day and month never match a valid calendar date',
+      ),
+    ).toBe(true)
+    expect(
+      mixedHeaderProbs.some((p) => !p.message.startsWith('Schedule:')),
+    ).toBe(true)
   })
 })

@@ -197,7 +197,11 @@ function unwrapExpressionInner(xml: string): string {
   const trimmed = xml.trim()
   if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
   const match = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
-  return match ? match[1].trim() : trimmed
+  return match &&
+    !match[1].includes('<expression') &&
+    !match[1].includes('</expression>')
+    ? match[1].trim()
+    : trimmed
 }
 
 function flattenConditionInner(expr: ConditionExpr): string {
