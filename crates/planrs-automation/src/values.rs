@@ -111,18 +111,36 @@ pub(crate) fn with_value_at(
         None => typed_value("dict", Value::Object(held), None),
     }))
 }
-fn coerce_typed_list_item(item_kind: &str, value: Value) -> Value {
-    let item = match (item_kind, value) {
+fn date_prefix(text: &str) -> Option<&str> {
+    if text.len() <= 10
+        || !matches!(text.as_bytes().get(10), Some(b'T' | b't'))
+        || !is_date(&text[..10])
+    {
+        return None;
+    }
+    let rest = &text[11..];
+    let valid_suffix = chrono::DateTime::parse_from_rfc3339(text).is_ok()
+        || chrono::NaiveTime::parse_from_str(rest, "%H:%M").is_ok()
+        || chrono::NaiveTime::parse_from_str(rest, "%H:%M:%S%.f").is_ok()
+        || rest
+            .strip_suffix(['Z', 'z'])
+            .is_some_and(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok());
+    valid_suffix.then_some(&text[..10])
+}
+fn coerce_typed_item(item_kind: &str, value: Value) -> Value {
+    match (item_kind, value) {
         ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
         ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
-        ("date", Value::String(text))
-            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
-        {
-            Value::String(text[..10].to_owned())
-        }
+        ("date", Value::String(text)) => match date_prefix(&text) {
+            Some(day) => Value::String(day.to_owned()),
+            None => Value::String(text),
+        },
         (_, value) => value,
-    };
-    if item_kind == "url" {
+    }
+}
+fn coerce_typed_list_item(item_kind: &str, value: Value) -> Value {
+    let item = coerce_typed_item(item_kind, value);
+    if item_kind == "url" && fits("url", &item) {
         url_value(item)
     } else {
         item
@@ -177,19 +195,7 @@ pub(crate) fn stored_value(
     };
     let item_type = record.get("item_type").and_then(Value::as_str);
     let value = coerce_typed_list(kind, item_type, value);
-    let value = match (kind, value) {
-        ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
-        ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
-        (_, value) => value,
-    };
-    let value = match (kind, value) {
-        ("date", Value::String(text))
-            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
-        {
-            Value::String(text[..10].to_owned())
-        }
-        (_, value) => value,
-    };
+    let value = coerce_typed_item(kind, value);
     let kind = if fits(kind, &value) {
         kind
     } else {
@@ -258,19 +264,7 @@ pub(crate) fn cell_value(
             .and_then(|(_, record)| record.get("item_type").and_then(Value::as_str))
     });
     let value = coerce_typed_list(kind, item_type, value);
-    let value = match (kind, value) {
-        ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
-        ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
-        (_, value) => value,
-    };
-    let value = match (kind, value) {
-        ("date", Value::String(text))
-            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
-        {
-            Value::String(text[..10].to_owned())
-        }
-        (_, value) => value,
-    };
+    let value = coerce_typed_item(kind, value);
     if !fits(kind, &value) {
         let ty = Type::of(expected, None);
         return Err(format!(
@@ -315,15 +309,9 @@ pub(crate) fn cell_appended_value(
         None => (Vec::new(), None),
     };
     let kind = stored_item_type.or_else(|| item_type.map(crate::ValueType::as_str));
-    let item = match (kind, item) {
-        (Some("reference"), Value::String(id)) if !id.is_empty() => keyed("$ref", id),
-        (Some("user"), Value::String(id)) if !id.is_empty() => keyed("$user", id),
-        (Some("date"), Value::String(text))
-            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
-        {
-            Value::String(text[..10].to_owned())
-        }
-        (_, item) => item,
+    let item = match kind {
+        Some(kind) => coerce_typed_item(kind, item),
+        None => item,
     };
     if let Some(kind) = kind
         && PROPERTY_TYPES.contains(&kind)
@@ -382,8 +370,8 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
     };
     let item_type = record.get("item_type").and_then(Value::as_str);
     let item = match item_type {
-        Some("url") => url_value(item),
-        _ => item,
+        Some(kind) => coerce_typed_item(kind, item),
+        None => item,
     };
     if let Some(kind) = item_type
         && PROPERTY_TYPES.contains(&kind)
@@ -398,6 +386,10 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
             item_type.name()
         ));
     }
+    let item = match item_type {
+        Some("url") => url_value(item),
+        _ => item,
+    };
     items.push(item);
     Ok(typed_value("list", Value::Array(items), item_type))
 }
@@ -465,7 +457,14 @@ fn is_color(text: &str) -> bool {
 }
 
 pub(crate) fn is_link(text: &str) -> bool {
-    text.starts_with("https://") || text.starts_with("http://")
+    let Some(rest) = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.chars().any(char::is_whitespace)
 }
 fn fits(kind: &str, value: &Value) -> bool {
     match (kind, value) {
@@ -647,6 +646,30 @@ mod tests {
             stored_value(Some("Due"), Some(&date), json!("+2026-1-01")).unwrap(),
             Some(json!({ "type": "string", "value": "+2026-1-01" }))
         );
+        assert_eq!(
+            stored_value(Some("Due"), Some(&date), json!("2026-01-01Tgarbage")).unwrap(),
+            Some(json!({ "type": "string", "value": "2026-01-01Tgarbage" }))
+        );
+        assert_eq!(
+            stored_value(Some("Due"), Some(&date), json!("2026-01-01T12:30:00Z")).unwrap(),
+            Some(json!({ "type": "date", "value": "2026-01-01" }))
+        );
+        assert_eq!(
+            stored_value(Some("Due"), Some(&date), json!("2026-01-01T10:00Z")).unwrap(),
+            Some(json!({ "type": "date", "value": "2026-01-01" }))
+        );
+        assert_eq!(
+            stored_value(Some("Due"), Some(&date), json!("2026-01-01t12:30:00z")).unwrap(),
+            Some(json!({ "type": "date", "value": "2026-01-01" }))
+        );
+        assert_eq!(
+            stored_value(Some("Due"), Some(&date), json!("2026-01-01t10:00z")).unwrap(),
+            Some(json!({ "type": "date", "value": "2026-01-01" }))
+        );
+        assert!(!is_link("http://"));
+        assert!(!is_link("https://"));
+        assert!(!is_link("https:///path"));
+        assert!(is_link("https://example.com/path"));
     }
 
     #[test]
@@ -656,6 +679,24 @@ mod tests {
             appended_value(Some(&links), json!("https://a.example")).unwrap(),
             json!({ "type": "list", "item_type": "url", "value": [{ "href": "https://a.example" }] })
         );
+        assert!(appended_value(Some(&links), json!("http://")).is_err());
+        assert!(appended_value(Some(&links), json!("not-a-url")).is_err());
+        let refs = json!({ "type": "list", "item_type": "reference", "value": [] });
+        assert_eq!(
+            appended_value(Some(&refs), json!("p1")).unwrap(),
+            json!({ "type": "list", "item_type": "reference", "value": [{ "$ref": "p1" }] })
+        );
+        let users = json!({ "type": "list", "item_type": "user", "value": [] });
+        assert_eq!(
+            appended_value(Some(&users), json!("u1")).unwrap(),
+            json!({ "type": "list", "item_type": "user", "value": [{ "$user": "u1" }] })
+        );
+        let dates = json!({ "type": "list", "item_type": "date", "value": [] });
+        assert_eq!(
+            appended_value(Some(&dates), json!("2026-01-02T10:00")).unwrap(),
+            json!({ "type": "list", "item_type": "date", "value": ["2026-01-02"] })
+        );
+        assert!(appended_value(Some(&dates), json!("2026-01-02Tgarbage")).is_err());
         let numbers = json!({ "type": "list", "item_type": "integer", "value": [1] });
         assert_eq!(
             appended_value(Some(&numbers), json!("two")),

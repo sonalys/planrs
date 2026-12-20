@@ -2428,6 +2428,34 @@ fn exec_compiled_steps(
                     stats.total_extra_us = stats.total_extra_us.saturating_add(p_us);
                     match evaluated {
                         Ok(val) => {
+                            if val.as_float().is_ok_and(|n| !n.is_finite()) {
+                                let msg = "is not a finite number".to_owned();
+                                let eval_us = charge_elapsed(collector, phase_t);
+                                collector.exclude_overhead(|_| {
+                                    let entry = stats.ensure_node(
+                                        node_id,
+                                        TraceStepKind::Transform,
+                                        label,
+                                        false,
+                                    );
+                                    if !*compile_counted {
+                                        entry.duration_us =
+                                            entry.duration_us.saturating_add(*compile_us);
+                                        *compile_counted = true;
+                                    }
+                                    entry.executions = entry.executions.saturating_add(1);
+                                    entry.duration_us = entry
+                                        .duration_us
+                                        .saturating_add(eval_us)
+                                        .saturating_add(p_us);
+                                    entry.plugin_us = entry.plugin_us.saturating_add(p_us);
+                                    entry.error = Some(msg.clone());
+                                });
+                                return Err(RunError {
+                                    message: msg,
+                                    positions: None,
+                                });
+                            }
                             let truth = crate::dsl::truthy(&val);
                             cond_eval_us = charge_elapsed(collector, phase_t);
                             cond_p_us = p_us;
@@ -3205,4 +3233,87 @@ pub(crate) fn exec_root_loop_plan(
     });
 
     res_for_finish.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_condition_rejects_non_finite_floats() {
+        for expr in ["0.0 / 0.0", "1.0 / 0.0", "-1.0 / 0.0"] {
+            let plan = LoopTracePlan {
+                mode: LoopTraceMode::MapList,
+                item: "item".to_owned(),
+                list: r#"<expression v="1">[1.0]</expression>"#.to_owned(),
+                start: LoopAnchorPlan {
+                    node_id: "start".to_owned(),
+                    label: None,
+                },
+                end: LoopAnchorPlan {
+                    node_id: "end".to_owned(),
+                    label: None,
+                },
+                inputs: Vec::new(),
+                steps: vec![LoopStepPlan::Branch {
+                    node_id: "branch_1".to_owned(),
+                    label: Some("Branch".to_owned()),
+                    binding: "b".to_owned(),
+                    condition: None,
+                    condition_expr: Some(format!(r#"<expression v="1">{expr}</expression>"#)),
+                    then_steps: Vec::new(),
+                    then_expr: r#"<expression v="1">1</expression>"#.to_owned(),
+                    else_steps: Vec::new(),
+                    else_expr: r#"<expression v="1">0</expression>"#.to_owned(),
+                }],
+                result: Some(r#"<expression v="1">b</expression>"#.to_owned()),
+                predicate: None,
+                negate: false,
+                always: None,
+            };
+            let value_doc = Expression::Code(Vec::new());
+            let mut env = Env::new();
+            let scope = ScopeRule::default();
+            let catalog = PluginCatalog::default();
+            let flow_reads = FlowReadIndex::default();
+            let read_durations = BTreeMap::new();
+            let mut bindings = Bindings::values(
+                std::iter::empty(),
+                0,
+                &Value::Null,
+                (Value::Null, Type::Any),
+            )
+            .unwrap();
+            let mut collector = TraceCollector::new(None, BTreeMap::new());
+            let start = collector.begin_step();
+
+            let err = exec_root_loop_plan(
+                "loop_1",
+                "_loop",
+                "Map",
+                &value_doc,
+                "",
+                &plan,
+                (&mut env, &scope),
+                &catalog,
+                &flow_reads,
+                &read_durations,
+                &mut bindings,
+                &mut collector,
+                start,
+            )
+            .unwrap_err();
+            assert_eq!(err.message, "is not a finite number", "{expr}");
+
+            let (steps, _, _) = collector.into_parts();
+            assert!(
+                steps.iter().any(|step| {
+                    step.node_id.as_deref() == Some("branch_1")
+                        && step.status == TraceStepStatus::Error
+                        && step.error.as_deref() == Some("is not a finite number")
+                }),
+                "{expr}: {steps:?}"
+            );
+        }
+    }
 }

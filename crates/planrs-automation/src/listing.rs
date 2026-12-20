@@ -167,6 +167,121 @@ fn needs_parens(expr: &str) -> bool {
     }
     false
 }
+enum SubstFrame {
+    Code { braces: usize },
+    Template,
+}
+
+fn skip_quoted(text: &str, mut i: usize, quote: u8) -> usize {
+    let bytes = text.as_bytes();
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = advance_escaped(text, i);
+        } else if bytes[i] == quote {
+            i += 1;
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    i.min(bytes.len())
+}
+
+fn skip_char_literal(text: &str, start: usize) -> Option<usize> {
+    let rest = text.get(start + 1..)?;
+    if let Some(after_bs) = rest.strip_prefix('\\') {
+        let esc = after_bs.chars().next()?;
+        let body_after_bs = match esc {
+            'n' | 'r' | 't' | '0' | '\'' | '"' | '\\' => 1,
+            'x' => {
+                let hex = after_bs.get(1..3)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                3
+            }
+            'u' => {
+                if let Some(braced) = after_bs.strip_prefix("u{") {
+                    let close = braced.find('}')?;
+                    if !(1..=6).contains(&close)
+                        || !braced[..close].bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return None;
+                    }
+                    2 + close + 1
+                } else {
+                    let hex = after_bs.get(1..5)?;
+                    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return None;
+                    }
+                    5
+                }
+            }
+            'U' => {
+                let hex = after_bs.get(1..9)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                9
+            }
+            _ => return None,
+        };
+        let close_idx = start + 2 + body_after_bs;
+        return (text.as_bytes().get(close_idx) == Some(&b'\'')).then_some(close_idx + 1);
+    }
+    let ch = rest.chars().next()?;
+    if matches!(ch, '\'' | '\n' | '\r') {
+        return None;
+    }
+    let close_idx = start + 1 + ch.len_utf8();
+    (text.as_bytes().get(close_idx) == Some(&b'\'')).then_some(close_idx + 1)
+}
+
+fn skip_raw_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut quote = start;
+    while quote < bytes.len() && bytes[quote] == b'#' {
+        quote += 1;
+    }
+    let hashes = quote - start;
+    if hashes == 0 || bytes.get(quote) != Some(&b'"') {
+        return None;
+    }
+    let mut seen: Option<usize> = None;
+    let mut i = quote + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        i += 1;
+        seen = match (b, seen) {
+            (b'"', _) => Some(0),
+            (b'#', Some(count)) if count + 1 == hashes => return Some(i),
+            (b'#', Some(count)) => Some(count + 1),
+            _ => None,
+        };
+    }
+    Some(bytes.len())
+}
+
+fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    let mut depth = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            depth += 1;
+            i += 2;
+        } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
+}
+
 fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) -> (String, bool) {
     if inlined.is_empty() {
         return (text.to_owned(), false);
@@ -174,13 +289,12 @@ fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) ->
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
-    let mut in_template = false;
-    let mut interp_depth: usize = 0;
+    let mut frames = vec![SubstFrame::Code { braces: 0 }];
     let mut growth: usize = 0;
     let mut capped = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if in_template && interp_depth == 0 {
+        if matches!(frames.last(), Some(SubstFrame::Template)) {
             if b == b'`' {
                 out.push('`');
                 i += 1;
@@ -188,7 +302,7 @@ fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) ->
                     out.push('`');
                     i += 1;
                 } else {
-                    in_template = false;
+                    frames.pop();
                 }
                 continue;
             }
@@ -201,7 +315,7 @@ fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) ->
             if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
                 out.push_str("${");
                 i += 2;
-                interp_depth = 1;
+                frames.push(SubstFrame::Code { braces: 0 });
                 continue;
             }
             let ch = text[i..].chars().next().unwrap_or('\0');
@@ -209,41 +323,65 @@ fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) ->
             i += ch.len_utf8();
             continue;
         }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            out.push_str(&text[start..i]);
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let end = skip_block_comment(bytes, i);
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if b == b'#'
+            && let Some(end) = skip_raw_string(bytes, i)
+        {
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
         if b == b'`' {
-            in_template = true;
+            frames.push(SubstFrame::Template);
             out.push('`');
             i += 1;
             continue;
         }
         if b == b'"' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = advance_escaped(text, i);
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            out.push_str(&text[start..i.min(bytes.len())]);
+            let end = skip_quoted(text, i, b);
+            out.push_str(&text[i..end]);
+            i = end;
             continue;
         }
-        if interp_depth > 0 {
-            if b == b'{' {
-                interp_depth += 1;
-                out.push('{');
-                i += 1;
-                continue;
+        if b == b'\''
+            && let Some(end) = skip_char_literal(text, i)
+        {
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if b == b'{' {
+            if let Some(SubstFrame::Code { braces }) = frames.last_mut() {
+                *braces += 1;
             }
-            if b == b'}' {
-                interp_depth -= 1;
-                out.push('}');
-                i += 1;
-                continue;
+            out.push('{');
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            let pop =
+                matches!(frames.last(), Some(SubstFrame::Code { braces: 0 })) && frames.len() > 1;
+            if pop {
+                frames.pop();
+            } else if let Some(SubstFrame::Code { braces }) = frames.last_mut() {
+                *braces = braces.saturating_sub(1);
             }
+            out.push('}');
+            i += 1;
+            continue;
         }
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
@@ -799,4 +937,46 @@ fn write_action(out: &mut String, indent: &str, action: &Action) {
             None => writeln!(out, "{indent}{};", value.trim()),
         },
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitute_inlined_handles_nested_templates_raw_strings_and_comments() {
+        let inlined = BTreeMap::from([
+            ("x".to_owned(), "1 + 2".to_owned()),
+            ("y".to_owned(), "9".to_owned()),
+        ]);
+        assert_eq!(
+            substitute_inlined("`outer ${`inner ${x}`} ${y}`", &inlined),
+            "`outer ${`inner ${(1 + 2)}`} ${9}`"
+        );
+        assert_eq!(
+            substitute_inlined("`literal x` + #\"x\"# + ##\"a \"# x\"## + x", &inlined),
+            "`literal x` + #\"x\"# + ##\"a \"# x\"## + (1 + 2)"
+        );
+        assert_eq!(
+            substitute_inlined("// x\n/* x /* y */ x */ x", &inlined),
+            "// x\n/* x /* y */ x */ (1 + 2)"
+        );
+    }
+
+    #[test]
+    fn substitute_inlined_preserves_apostrophized_labels_and_char_literals() {
+        let inlined = BTreeMap::from([("x".to_owned(), "1 + 2".to_owned())]);
+        assert_eq!(
+            substitute_inlined("#Today's budget + x", &inlined),
+            "#Today's budget + (1 + 2)"
+        );
+        assert_eq!(
+            substitute_inlined("#Bob's total + x + #Alice's total", &inlined),
+            "#Bob's total + (1 + 2) + #Alice's total"
+        );
+        assert_eq!(
+            substitute_inlined("'x' + '\\n' + '\\'' + '\\u{1f600}' + x", &inlined),
+            "'x' + '\\n' + '\\'' + '\\u{1f600}' + (1 + 2)"
+        );
+    }
 }

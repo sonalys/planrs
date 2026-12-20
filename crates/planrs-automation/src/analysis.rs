@@ -1144,19 +1144,22 @@ pub(crate) fn analyze_in(
             .iter()
             .map(|call| (call.installation_id.clone(), call.function.clone())),
     );
-    if let Some((installation_id, function)) = analysis.plugins.first() {
+    if !analysis.plugins.is_empty() {
         analysis.needs_server = true;
         analysis.runs_offline = false;
+    }
+    if let Some(call) = reading.calls.first() {
         let plugin_label = plugins
             .catalog
-            .plugin(installation_id)
+            .plugin(&call.installation_id)
             .map_or("a missing plugin", |plugin| plugin.name.as_str());
         for (index, trigger) in automation.when.iter().enumerate() {
             if trigger.runs_on_device() {
                 problems.push(Problem::new(
                     Part::Trigger(index),
                     format!(
-                        "calls {plugin_label}.{function}: a plugin can only be used on a schedule or plugin trigger"
+                        "calls {plugin_label}.{}: a plugin can only be used on a schedule or plugin trigger",
+                        call.function
                     ),
                 ));
             }

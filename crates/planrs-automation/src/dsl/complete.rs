@@ -215,10 +215,78 @@ fn complete_in(
     };
     place(offers)
 }
+fn skip_comment(chars: &[char], index: usize) -> Option<usize> {
+    match (char_at(chars, index), char_at(chars, index + 1)) {
+        (Some('/'), Some('/')) => {
+            let mut at = index + 2;
+            while let Some(c) = char_at(chars, at) {
+                if c == '\n' || c == '\r' {
+                    break;
+                }
+                at += 1;
+            }
+            Some(at)
+        }
+        (Some('/'), Some('*')) => {
+            let mut at = index;
+            let mut depth = 0_usize;
+            while let Some(c) = char_at(chars, at) {
+                match (c, char_at(chars, at + 1)) {
+                    ('/', Some('*')) => {
+                        depth += 1;
+                        at += 2;
+                    }
+                    ('*', Some('/')) => {
+                        depth -= 1;
+                        at += 2;
+                        if depth == 0 {
+                            return Some(at);
+                        }
+                    }
+                    _ => at += 1,
+                }
+            }
+            Some(at)
+        }
+        _ => None,
+    }
+}
+fn skip_raw_string(chars: &[char], index: usize) -> Option<usize> {
+    let mut quote = index;
+    while char_at(chars, quote) == Some('#') {
+        quote += 1;
+    }
+    let hashes = quote - index;
+    if hashes == 0 || char_at(chars, quote) != Some('"') {
+        return None;
+    }
+    let mut seen: Option<usize> = None;
+    let mut at = quote + 1;
+    while let Some(c) = char_at(chars, at) {
+        at += 1;
+        seen = match (c, seen) {
+            ('"', _) => Some(0),
+            ('#', Some(count)) if count + 1 == hashes => return Some(at),
+            ('#', Some(count)) => Some(count + 1),
+            _ => None,
+        };
+    }
+    Some(at)
+}
 fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<Vec<Offer>> {
     let mut open: Vec<usize> = Vec::new();
     let mut index = 0;
     while index < start {
+        if let Some(end) = skip_comment(chars, index) {
+            index = end;
+            continue;
+        }
+        if char_at(chars, index) == Some('#')
+            && let Some(end) = skip_raw_string(chars, index)
+        {
+            index = end;
+            continue;
+        }
         match char_at(chars, index) {
             Some(quote @ ('"' | '\'' | '`')) => {
                 index += 1;
@@ -318,10 +386,38 @@ fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
     let mut segment = String::new();
     let mut index = brace + 1;
     while let Some(c) = char_at(chars, index) {
+        if let Some(end) = skip_comment(chars, index) {
+            index = end;
+            continue;
+        }
+        if c == '#'
+            && let Some(end) = skip_raw_string(chars, index)
+        {
+            if depth == 0 {
+                let mut quote = index;
+                while char_at(chars, quote) == Some('#') {
+                    quote += 1;
+                }
+                let inner_end = end.saturating_sub(quote - index + 1);
+                if inner_end > quote {
+                    segment.extend(chars.get(quote + 1..inner_end).unwrap_or_default());
+                }
+            }
+            index = end;
+            continue;
+        }
         match c {
             '"' | '\'' | '`' if depth == 0 => {
                 index += 1;
                 while let Some(inner) = char_at(chars, index) {
+                    if inner == '\\' && c != '`' {
+                        index += 1;
+                        if let Some(escaped) = char_at(chars, index) {
+                            segment.push(escaped);
+                            index += 1;
+                        }
+                        continue;
+                    }
                     if inner == c {
                         break;
                     }
@@ -344,12 +440,52 @@ fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
     }
     keys
 }
-fn dot_before(chars: &[char], start: usize) -> Option<usize> {
-    let mut index = start;
-    while index > 0 && char_at(chars, index - 1).is_some_and(char::is_whitespace) {
-        index -= 1;
+fn last_code_char(chars: &[char], start: usize) -> Option<usize> {
+    let mut last = None;
+    let mut index = 0;
+    while index < start {
+        if let Some(end) = skip_comment(chars, index) {
+            index = end;
+            continue;
+        }
+        if char_at(chars, index) == Some('#')
+            && let Some(end) = skip_raw_string(chars, index)
+        {
+            last = end.checked_sub(1).filter(|&pos| pos < start);
+            index = end;
+            continue;
+        }
+        let Some(c) = char_at(chars, index) else {
+            break;
+        };
+        if matches!(c, '"' | '\'' | '`') {
+            index += 1;
+            while index < start {
+                let Some(inner) = char_at(chars, index) else {
+                    break;
+                };
+                if inner == '\\' && c != '`' {
+                    index += 2;
+                    continue;
+                }
+                if inner == c {
+                    last = Some(index);
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if !c.is_whitespace() {
+            last = Some(index);
+        }
+        index += 1;
     }
-    let dot = index.checked_sub(1)?;
+    last
+}
+fn dot_before(chars: &[char], start: usize) -> Option<usize> {
+    let dot = last_code_char(chars, start)?;
     let range = dot > 0 && char_at(chars, dot - 1) == Some('.');
     (char_at(chars, dot) == Some('.') && !range).then_some(dot)
 }
@@ -358,6 +494,16 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
     let mut open: Vec<usize> = Vec::new();
     let mut index = 0;
     while let Some(c) = char_at(before, index) {
+        if let Some(end) = skip_comment(before, index) {
+            index = end;
+            continue;
+        }
+        if c == '#'
+            && let Some(end) = skip_raw_string(before, index)
+        {
+            index = end;
+            continue;
+        }
         match c {
             '"' | '\'' | '`' => {
                 index += 1;
@@ -454,7 +600,7 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
             } => *item,
             _ => Type::Any,
         };
-        let types = if name == "reduce" && params.len() == 2 {
+        let types = if name == "reduce" {
             vec![Type::Any, item]
         } else {
             vec![item]
@@ -470,6 +616,19 @@ fn openings(chars: &[char]) -> Vec<Option<usize>> {
     let mut open = Vec::new();
     let mut index = 0;
     while let Some(c) = char_at(chars, index) {
+        if let Some(end) = skip_comment(chars, index) {
+            index = end;
+            continue;
+        }
+        if c == '#'
+            && let Some(end) = skip_raw_string(chars, index)
+        {
+            if let Some(slot) = end.checked_sub(1).and_then(|pos| opening.get_mut(pos)) {
+                *slot = Some(index);
+            }
+            index = end;
+            continue;
+        }
         match c {
             '"' | '\'' | '`' => {
                 let start = index;
@@ -511,7 +670,7 @@ fn receiver_start(chars: &[char], dot: usize) -> usize {
             return end;
         };
         let mut start = match char_at(chars, last) {
-            Some(')' | ']' | '"' | '`' | '\'') => match opening_of(last) {
+            Some(')' | ']' | '"' | '`' | '\'' | '#') => match opening_of(last) {
                 Some(start) => start,
                 None => return end,
             },
@@ -1695,6 +1854,68 @@ mod plugin_tests {
             offered
                 .iter()
                 .any(|offer| offer.label == "observed_at" && offer.detail == "a time")
+        );
+    }
+    #[test]
+    fn comments_escaped_keys_and_single_arg_reduce_are_handled() {
+        let mut fields = BTreeMap::new();
+        fields.insert("a\"b".to_owned(), Type::Integer);
+        fields.insert("other".to_owned(), Type::Integer);
+        let expected = Type::Record { fields };
+        let task_fields = BTreeMap::from([("checked".to_owned(), Type::Boolean)]);
+        let env = BTreeMap::from([(
+            "tasks".to_owned(),
+            Type::list(Some(Type::Record {
+                fields: task_fields,
+            })),
+        )]);
+        let complete_at = |expr: &str, want: Option<&Type>| {
+            complete_with(expr, expr.encode_utf16().count(), &env, want, &fixture())
+        };
+        let after_comment = complete_at("// tasks.\n", None);
+        assert!(
+            after_comment.iter().any(|offer| offer.label == "tasks"),
+            "{after_comment:?}"
+        );
+        assert!(
+            !after_comment.iter().any(|offer| offer.label == "checked"),
+            "{after_comment:?}"
+        );
+        let after_block_comment = complete_at("/* tasks. */ ", None);
+        assert!(
+            after_block_comment
+                .iter()
+                .any(|offer| offer.label == "tasks"),
+            "{after_block_comment:?}"
+        );
+        assert!(
+            !after_block_comment
+                .iter()
+                .any(|offer| offer.label == "checked"),
+            "{after_block_comment:?}"
+        );
+        let after_escaped_key = complete_at("#{ \"a\\\"b\": 1, ", Some(&expected));
+        let labels: Vec<&str> = after_escaped_key
+            .iter()
+            .map(|offer| offer.label.as_str())
+            .collect();
+        assert_eq!(labels, ["other"]);
+        let reduce_one_arg = complete_at("tasks.reduce(|acc| acc.", None);
+        assert!(
+            !reduce_one_arg.iter().any(|offer| offer.label == "checked"),
+            "{reduce_one_arg:?}"
+        );
+        let raw_str = complete_at("#\"hello\"#.", None);
+        assert!(
+            raw_str.iter().any(|offer| offer.label == "starts_with"),
+            "{raw_str:?}"
+        );
+        let multi_hash_raw_str = complete_at("##\"a \\\"# b\"##.", None);
+        assert!(
+            multi_hash_raw_str
+                .iter()
+                .any(|offer| offer.label == "starts_with"),
+            "{multi_hash_raw_str:?}"
         );
     }
 }

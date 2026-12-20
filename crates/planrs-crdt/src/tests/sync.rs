@@ -788,6 +788,7 @@ fn restore_content_from_emits_forward_delta_for_maps_lists_and_rich_text() {
     assert!(!peer.extract_search_text().contains("Mutated paragraph"));
 }
 
+#[cfg(feature = "server")]
 #[test]
 fn restore_content_from_preserves_flow_sections_refs_widgets_and_labels() {
     use yrs::{GetString as _, Xml as _, XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
@@ -898,4 +899,31 @@ fn apply_update_rolls_back_when_benign_update_unblocks_invalid_pending_update() 
     let snap = victim.snapshot().unwrap();
     assert!(!snap.properties.contains_key("folder"));
     assert_eq!(victim.encode_state(), state_before_u1);
+}
+
+#[test]
+fn rebuild_keeping_preserves_automation_users_groups_and_writers() {
+    let mut doc = CrdtDocument::with_client_id(1);
+    let users = BTreeMap::from([("u1".to_owned(), "Alice".to_owned())]);
+    let groups = BTreeMap::from([("eng".to_owned(), vec!["u1".to_owned()])]);
+    let writers = Some(vec!["u1".to_owned()]);
+    doc.set_automation_users(users.clone());
+    doc.set_automation_groups(groups.clone());
+    doc.set_document_writers(writers.clone());
+    doc.set_property_schema_context(Some("projects/roadmap"), 4);
+    let peer = CrdtDocument::with_client_id(2);
+    peer.properties.insert(
+        &mut peer.doc.transact_mut(),
+        "folder",
+        Any::String("evil".into()),
+    );
+    let invalid = peer.encode_state();
+    assert!(doc.apply_update(&invalid).is_err());
+    assert_eq!(doc.automation_users, users);
+    assert_eq!(doc.automation_groups, groups);
+    assert_eq!(doc.document_writers, writers);
+    assert_eq!(
+        doc.property_schema_context,
+        Some(("projects/roadmap".to_owned(), 4))
+    );
 }

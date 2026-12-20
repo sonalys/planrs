@@ -2595,3 +2595,52 @@ fn a_schedule_uses_the_pages_own_entries() {
             .contains("a schedule can use only")
     );
 }
+
+#[test]
+fn list_column_label_does_not_steal_unrelated_block_slot_label() {
+    let mut auto = Automation::default();
+    auto.context.insert(
+        "a_table".to_owned(),
+        Handle::List {
+            block: "tbl-1".to_owned(),
+            in_page: true,
+            fields: BTreeMap::from([(
+                "v_col_1".to_owned(),
+                Slot {
+                    name: "title".to_owned(),
+                    document: None,
+                    block: None,
+                    value_type: Some(ValueType::String),
+                    item_type: None,
+                    path: Vec::new(),
+                    typed: true,
+                },
+            )]),
+            source: Some(json!({ "kind": "table", "fields": { "v_col_1": "Table Title" } })),
+        },
+    );
+    auto.context.insert(
+        "z_block".to_owned(),
+        Handle::Property {
+            name: "title".to_owned(),
+            document: None,
+            block: Some("blk-2".to_owned()),
+            value_type: Some(ValueType::String),
+            item_type: None,
+            path: Vec::new(),
+            typed: false,
+            source: Some(json!({ "kind": "field", "label": "Block Title" })),
+        },
+    );
+    assert_eq!(
+        auto.location_label(&Location::field("blk-2".to_owned(), "title".to_owned())),
+        "Block Title"
+    );
+    assert_eq!(
+        auto.location_label(&Location {
+            list: Some("tbl-1".to_owned()),
+            ..here("title")
+        }),
+        "Table Title"
+    );
+}

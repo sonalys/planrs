@@ -2113,7 +2113,16 @@ fn validate_table_row(value: Value, fields: &BTreeMap<String, Slot>) -> Result<V
         if col_id.is_empty() {
             continue;
         }
-        let raw = map.remove(dsl_key).or_else(|| map.remove(col_id));
+        let by_key = map.remove(dsl_key);
+        let by_id = if col_id != dsl_key {
+            map.remove(col_id)
+        } else {
+            None
+        };
+        if by_key.is_some() && by_id.is_some() {
+            return Err(format!("sets column '{dsl_key}' more than once"));
+        }
+        let raw = by_key.or(by_id);
         if let Some(raw_val) = raw
             && let Some(typed_cell) =
                 values::cell_value(slot.value_type, slot.item_type, None, raw_val)?
@@ -2296,6 +2305,36 @@ impl Combined {
         out
     }
 }
+const MAX_PENDING_ENTRY_WRITES: usize = MAX_MEMBERS * 4;
+
+fn pending_member_count_for_block(combined: &Combined, block: &str) -> usize {
+    let mut count = 0_usize;
+    for write in &combined.appended_entries {
+        if write.block.as_deref() != Some(block) {
+            continue;
+        }
+        if write.replace_checklist || write.replace_table {
+            count = write
+                .value
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+        } else {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+fn check_pending_entry_write_cap(combined: &Combined) -> Result<(), String> {
+    if combined.appended_entries.len() >= MAX_PENDING_ENTRY_WRITES {
+        return Err(format!(
+            "an automation run queues at most {MAX_PENDING_ENTRY_WRITES} list writes"
+        ));
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "validates and merges every PlannedTarget variant"
@@ -2311,7 +2350,8 @@ pub(crate) fn combine_write(
 ) -> Result<(), String> {
     let slot = match target {
         PlannedTarget::ChecklistEntry { block, location } => {
-            if combined.appended_entries.len() >= MAX_MEMBERS {
+            check_pending_entry_write_cap(combined)?;
+            if pending_member_count_for_block(combined, &block) >= MAX_MEMBERS {
                 return Err(format!(
                     "'{}' cannot add more than {MAX_MEMBERS} entries in one run",
                     automation.location_label(&location)
@@ -2334,6 +2374,7 @@ pub(crate) fn combine_write(
             return Ok(());
         }
         PlannedTarget::ChecklistReplace { block, location } => {
+            check_pending_entry_write_cap(combined)?;
             let raw_items = match value {
                 Value::Array(items) => items,
                 Value::Null => Vec::new(),
@@ -2376,6 +2417,7 @@ pub(crate) fn combine_write(
             location,
             fields,
         } => {
+            check_pending_entry_write_cap(combined)?;
             let raw_items = match value {
                 Value::Array(items) => items,
                 Value::Null => Vec::new(),
@@ -2414,7 +2456,8 @@ pub(crate) fn combine_write(
             return Ok(());
         }
         PlannedTarget::CommentAppend { block, location } => {
-            if combined.appended_entries.len() >= MAX_MEMBERS {
+            check_pending_entry_write_cap(combined)?;
+            if pending_member_count_for_block(combined, &block) >= MAX_MEMBERS {
                 return Err(format!(
                     "'{}' cannot add more than {MAX_MEMBERS} comments in one run",
                     automation.location_label(&location)
@@ -2437,7 +2480,8 @@ pub(crate) fn combine_write(
             return Ok(());
         }
         PlannedTarget::RecurringTaskAppend { block, location } => {
-            if combined.appended_entries.len() >= MAX_MEMBERS {
+            check_pending_entry_write_cap(combined)?;
+            if pending_member_count_for_block(combined, &block) >= MAX_MEMBERS {
                 return Err(format!(
                     "'{}' cannot add more than {MAX_MEMBERS} tasks in one run",
                     automation.location_label(&location)
@@ -2594,4 +2638,269 @@ fn check_members(automation: &Automation, members: &Members) -> Result<(), Failu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_row_rejects_duplicate_dsl_key_and_col_id() {
+        let fields = BTreeMap::from([(
+            "v_col_1".to_owned(),
+            Slot {
+                name: "col_1".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(crate::ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: true,
+            },
+        )]);
+        let err = validate_table_row(json!({ "v_col_1": "a", "col_1": "b" }), &fields).unwrap_err();
+        assert!(err.contains("more than once"), "{err}");
+    }
+
+    #[test]
+    fn combined_member_limit_accounts_for_replace_and_append() {
+        let auto = Automation::default();
+        let stored = BTreeMap::new();
+        let mut combined = Combined::default();
+        let mut touched = BTreeSet::new();
+        let loc = Location {
+            list: Some("cl-1".to_owned()),
+            ..Location::property(None, String::new())
+        };
+        let entries: Vec<Value> = (0..MAX_MEMBERS)
+            .map(|i| json!({ "label": format!("item {i}"), "checked": false }))
+            .collect();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-1".to_owned(),
+                location: loc.clone(),
+            },
+            false,
+            Value::Array(entries),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        let err = combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistEntry {
+                block: "cl-1".to_owned(),
+                location: loc,
+            },
+            true,
+            json!({ "label": "extra", "checked": false }),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+    }
+
+    #[test]
+    fn combined_member_limit_is_tracked_per_block_and_resets_on_replace() {
+        let auto = Automation::default();
+        let stored = BTreeMap::new();
+        let make_checklist = |count: usize| -> Value {
+            Value::Array(
+                (0..count)
+                    .map(|i| json!({ "label": format!("item {i}"), "checked": false }))
+                    .collect(),
+            )
+        };
+        let loc_for = |id: &str| Location {
+            list: Some(id.to_owned()),
+            ..Location::property(None, String::new())
+        };
+        let table_fields = BTreeMap::from([(
+            "v_col_1".to_owned(),
+            Slot {
+                name: "col_1".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(crate::ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: true,
+            },
+        )]);
+
+        let mut combined = Combined::default();
+        let mut touched = BTreeSet::new();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            false,
+            make_checklist(900),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            false,
+            make_checklist(200),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(pending_member_count_for_block(&combined, "cl-a"), 200);
+
+        let mut combined = Combined::default();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            false,
+            make_checklist(600),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        let rows: Vec<Value> = (0..600)
+            .map(|i| json!({ "v_col_1": format!("row {i}") }))
+            .collect();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::TableReplace {
+                block: "tbl-b".to_owned(),
+                location: loc_for("tbl-b"),
+                fields: table_fields,
+            },
+            false,
+            Value::Array(rows),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(pending_member_count_for_block(&combined, "cl-a"), 600);
+        assert_eq!(pending_member_count_for_block(&combined, "tbl-b"), 600);
+
+        let mut combined = Combined::default();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistEntry {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            true,
+            json!({ "label": "before replace", "checked": false }),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            false,
+            make_checklist(MAX_MEMBERS),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(
+            pending_member_count_for_block(&combined, "cl-a"),
+            MAX_MEMBERS
+        );
+
+        let mut combined = Combined::default();
+        combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            false,
+            make_checklist(900),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap();
+        for i in 0..100 {
+            combine_write(
+                &auto,
+                &stored,
+                PlannedTarget::ChecklistEntry {
+                    block: "cl-a".to_owned(),
+                    location: loc_for("cl-a"),
+                },
+                true,
+                json!({ "label": format!("added {i}"), "checked": false }),
+                &mut combined,
+                &mut touched,
+            )
+            .unwrap();
+        }
+        let err = combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistEntry {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            true,
+            json!({ "label": "overflow", "checked": false }),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+
+        let mut combined = Combined::default();
+        for _ in 0..MAX_PENDING_ENTRY_WRITES {
+            combine_write(
+                &auto,
+                &stored,
+                PlannedTarget::ChecklistReplace {
+                    block: "cl-a".to_owned(),
+                    location: loc_for("cl-a"),
+                },
+                false,
+                Value::Array(Vec::new()),
+                &mut combined,
+                &mut touched,
+            )
+            .unwrap();
+        }
+        let cap_err = combine_write(
+            &auto,
+            &stored,
+            PlannedTarget::ChecklistReplace {
+                block: "cl-a".to_owned(),
+                location: loc_for("cl-a"),
+            },
+            false,
+            Value::Array(Vec::new()),
+            &mut combined,
+            &mut touched,
+        )
+        .unwrap_err();
+        assert!(cap_err.contains("at most"), "{cap_err}");
+    }
 }

@@ -1522,6 +1522,7 @@ pub(crate) fn check_rules(
     }
     let fn_scopes = derive_function_scopes(automation, &rule_scopes);
     let mut fn_writes: BTreeMap<String, Vec<Written>> = BTreeMap::new();
+    let mut fn_calls: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
     for &name in &topo_order {
         let Some(func) = fn_map.get(name) else {
             continue;
@@ -1536,6 +1537,7 @@ pub(crate) fn check_rules(
         let scope = fn_scopes.get(name).cloned().unwrap_or_default();
         let mut func_env = checking.env.clone();
         let mut written = Vec::new();
+        let calls_start = checking.calls.len();
         checking.actions(
             CheckOwner::Function(name),
             &func.then,
@@ -1543,6 +1545,13 @@ pub(crate) fn check_rules(
             (&fn_map, &fn_writes),
             &mut written,
             1,
+        );
+        fn_calls.insert(
+            name.to_owned(),
+            checking
+                .calls
+                .get(calls_start)
+                .map(|call| (call.installation_id.clone(), call.function.clone())),
         );
         fn_writes.insert(name.to_owned(), written);
     }
@@ -1553,6 +1562,7 @@ pub(crate) fn check_rules(
             continue;
         };
         let mut env = checking.env.clone();
+        let calls_start = checking.calls.len();
         for (number, condition) in rule.conditions.iter().enumerate() {
             let part = Part::Condition(number);
             if scope.formula {
@@ -1578,6 +1588,39 @@ pub(crate) fn check_rules(
             &mut written,
             1,
         );
+        let first_plugin = checking
+            .calls
+            .get(calls_start)
+            .map(|call| (call.installation_id.clone(), call.function.clone()))
+            .or_else(|| {
+                let mut reachable = BTreeSet::new();
+                collect_reachable_functions(&rule.then, &fn_map, &mut reachable);
+                reachable
+                    .into_iter()
+                    .find_map(|name| fn_calls.get(name).and_then(Clone::clone))
+            });
+        if let Some((installation_id, function)) = first_plugin
+            && (scope.formula
+                || rule.triggers.iter().any(|&idx| {
+                    automation
+                        .when
+                        .get(idx)
+                        .is_some_and(Trigger::runs_on_device)
+                }))
+        {
+            let plugin_label = checking
+                .plugins
+                .catalog
+                .plugin(&installation_id)
+                .map_or("a missing plugin", |plugin| plugin.name.as_str());
+            checking.problems.push(Problem::in_rule(
+                index,
+                Part::Header,
+                format!(
+                    "calls {plugin_label}.{function}: a plugin can only be used on a schedule or plugin trigger"
+                ),
+            ));
+        }
         if rule.then.is_empty() {
             checking
                 .problems

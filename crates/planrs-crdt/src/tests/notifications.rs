@@ -564,6 +564,7 @@ fn dirty_gated_incremental_snapshot_matches_full_snapshot_across_mutations() {
     assert_step(&doc, &mut cached, &mut seen_inc, &mut seen_full, true);
 }
 
+#[cfg(feature = "server")]
 #[test]
 fn deleting_root_comment_updates_seen_keys_for_orphaned_replies() {
     let mut doc = CrdtDocument::new();

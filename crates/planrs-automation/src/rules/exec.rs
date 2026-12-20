@@ -1894,52 +1894,58 @@ fn exec_actions(
                 let mut write_count: usize = 0;
                 let mut loop_plugin_us: u64 = 0;
                 let loop_input = Some(json!({ "list": list_label, "item_count": item_count }));
-                for (number, (member, entry)) in list_items.into_iter().enumerate() {
-                    let at = |error: String| message(&format!("item {}: {error}", number + 1));
-                    crate::plugins::clear_step_calls();
-                    let narrowed_res = bindings.with_bound(
-                        &root,
-                        |bindings| bindings.items(std::slice::from_ref(&entry), &list_type),
-                        |bindings| Ok(document.json(bindings)),
-                    );
-                    let calls = crate::plugins::take_step_calls();
-                    loop_plugin_us = loop_plugin_us.saturating_add(
-                        calls
-                            .iter()
-                            .map(|c| c.duration_us)
-                            .fold(0_u64, u64::saturating_add),
-                    );
-                    let narrowed = match narrowed_res {
-                        Ok(Ok(val)) => val,
-                        Ok(Err(error)) => {
-                            record_loop_error(
-                                collector,
-                                label,
-                                loop_input,
-                                &error.message,
-                                loop_plugin_us,
-                            );
-                            return Err(fail(error));
-                        }
-                        Err(error) => {
-                            record_loop_error(
-                                collector,
-                                label,
-                                loop_input,
-                                &format!("item {}: {error}", number + 1),
-                                loop_plugin_us,
-                            );
-                            return Err(at(error));
-                        }
-                    };
-                    if !matches!(&narrowed, Value::Array(kept) if !kept.is_empty()) {
-                        continue;
+                let entries: Vec<Item> =
+                    list_items.iter().map(|(_, entry)| entry.clone()).collect();
+                crate::plugins::clear_step_calls();
+                let mark = bindings.mark();
+                let narrowed_res =
+                    bindings
+                        .items_indexed(&entries, &list_type)
+                        .map(|(value, index_by_tag)| {
+                            bindings.bind(&root, value);
+                            document
+                                .value(bindings)
+                                .map(|result| (result, index_by_tag))
+                        });
+                bindings.rewind(mark);
+                let calls = crate::plugins::take_step_calls();
+                loop_plugin_us = loop_plugin_us.saturating_add(
+                    calls
+                        .iter()
+                        .map(|c| c.duration_us)
+                        .fold(0_u64, u64::saturating_add),
+                );
+                let selected_indices = match narrowed_res {
+                    Ok(Ok((val, index_by_tag))) => match val.try_cast::<rhai::Array>() {
+                        Some(kept) => kept
+                            .into_iter()
+                            .filter_map(|elem| index_by_tag.get(&elem.tag()).copied())
+                            .collect::<Vec<_>>(),
+                        None => Vec::new(),
+                    },
+                    Ok(Err(error)) => {
+                        record_loop_error(
+                            collector,
+                            label,
+                            loop_input,
+                            &error.message,
+                            loop_plugin_us,
+                        );
+                        return Err(fail(error));
                     }
+                    Err(error) => {
+                        record_loop_error(collector, label, loop_input, &error, loop_plugin_us);
+                        return Err(message(&error));
+                    }
+                };
+                for number in selected_indices {
+                    let (member, entry) = &list_items[number];
+                    let at = |error: String| message(&format!("item {}: {error}", number + 1));
                     matched_count += 1;
                     crate::plugins::clear_step_calls();
                     let written_res = bindings.with_bound(
                         item,
-                        |bindings| bindings.item(&entry, &item_type),
+                        |bindings| bindings.item(entry, &item_type),
                         |bindings| {
                             let mut results = Vec::new();
                             Ok(eval_loop_actions(&compiled, bindings, &mut results)

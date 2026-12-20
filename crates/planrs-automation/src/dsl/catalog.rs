@@ -1033,7 +1033,7 @@ static FUNCTIONS: &[Function] = &[
         Form::Call,
         "counts as true",
         "Whether the value counts as true: anything but false, 0, empty text, an empty \
-         list or object, no time, or nothing.",
+         list or object, a 0s duration, or nothing.",
         VALUE,
         Returns::Boolean,
     ),
