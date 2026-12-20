@@ -9,8 +9,8 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use planrs_api::{
-    FolderPropertySchemaRecord, PropertySchemaEntry, folder_ancestors_chain,
-    resolve_folder_property_schema, validate_properties_map_against_schema,
+    FolderPropertySchemaRecord, PropertySchemaEntry, resolve_folder_property_schema,
+    validate_properties_map_against_schema,
 };
 use planrs_automation::{
     DocumentTriggerProjection, ExecutionLocality, ExistingTriggerState, MissedFirePolicy,
@@ -963,6 +963,54 @@ pub(super) fn folder_property_schema_from_row(
     })
 }
 
+fn folder_property_schemas_from_json(
+    raw: &Value,
+) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
+    let items = raw.as_array().ok_or_else(|| {
+        RepositoryError::corrupt("Stored folder property schema list is invalid")("expected array")
+    })?;
+    let mut records = Vec::with_capacity(items.len());
+    for item in items {
+        let folder_key = item
+            .get("folder_key")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                RepositoryError::corrupt("Stored folder property schema is missing folder_key")(
+                    "missing folder_key",
+                )
+            })?
+            .to_owned();
+        let raw_schema = item.get("schema").cloned().ok_or_else(|| {
+            RepositoryError::corrupt("Stored folder property schema is missing schema")(
+                "missing schema",
+            )
+        })?;
+        let entries: Vec<PropertySchemaEntry> = serde_json::from_value(raw_schema).map_err(
+            RepositoryError::corrupt("Stored folder property schema is invalid"),
+        )?;
+        let raw_version = item.get("version").and_then(Value::as_i64).ok_or_else(|| {
+            RepositoryError::corrupt("Stored folder property schema version is missing")(
+                "missing version",
+            )
+        })?;
+        let version = u64::try_from(raw_version).map_err(RepositoryError::corrupt(
+            "Stored folder property schema version is negative",
+        ))?;
+        let updated_at = item
+            .get("updated_at")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        records.push(FolderPropertySchemaRecord {
+            folder_key,
+            entries,
+            version,
+            updated_at,
+        });
+    }
+    Ok(records)
+}
+
 pub(super) async fn load_folder_property_schemas_in_tx(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     folder_keys: &[String],
@@ -1241,16 +1289,9 @@ pub(super) async fn sync_automation_trigger_subscriptions(
     Ok(())
 }
 
-pub(super) async fn sync_document_triggers(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: DocumentId,
-    projection: &DocumentTriggerProjection,
-    now: DateTime<Utc>,
-    suppress_past_on_insert: bool,
-) -> RepositoryResult<()> {
-    let mut resolved_projection = projection.clone();
-    let mut source_ids: Vec<Uuid> = Vec::new();
-    for trig in &resolved_projection.triggers {
+pub(super) fn unresolved_trigger_source_ids(projection: &DocumentTriggerProjection) -> Vec<Uuid> {
+    let mut ids: BTreeSet<Uuid> = BTreeSet::new();
+    for trig in &projection.triggers {
         if trig.fire_at_ms.is_some() {
             continue;
         }
@@ -1260,32 +1301,88 @@ pub(super) async fn sync_document_triggers(
                 ..
             } = dep;
             if let Ok(src_doc) = DocumentId::parse(src_doc_str) {
-                let uuid = src_doc.as_uuid();
-                if !source_ids.contains(&uuid) {
-                    source_ids.push(uuid);
-                }
+                ids.insert(src_doc.as_uuid());
             }
         }
     }
-    if !source_ids.is_empty() {
-        let rows = sqlx::query(
-            "SELECT id, properties FROM documents \
-             WHERE id = ANY($1) AND deleted_at IS NULL \
-             ORDER BY id \
-             FOR SHARE",
-        )
-        .bind(&source_ids)
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to read trigger dependency source documents",
-        ))?;
-        let mut source_props: HashMap<DocumentId, Value> = HashMap::with_capacity(rows.len());
-        for row in &rows {
-            let doc_id = DocumentId::from(column::<Uuid>(row, "id")?);
-            let props = column::<Json<Value>>(row, "properties")?.0;
-            source_props.insert(doc_id, props);
-        }
+    ids.into_iter().collect()
+}
+
+pub(super) async fn load_trigger_source_properties_for_share(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_ids: &[Uuid],
+) -> RepositoryResult<HashMap<DocumentId, Value>> {
+    if source_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT id, properties FROM documents \
+         WHERE id = ANY($1) AND deleted_at IS NULL \
+         ORDER BY id \
+         FOR SHARE",
+    )
+    .bind(source_ids)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to read trigger dependency source documents",
+    ))?;
+    let mut source_props = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let doc_id = DocumentId::from(column::<Uuid>(row, "id")?);
+        let props = column::<Json<Value>>(row, "properties")?.0;
+        source_props.insert(doc_id, props);
+    }
+    Ok(source_props)
+}
+
+pub(super) async fn lock_document_and_dependent_triggers(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_ids: &[Uuid],
+) -> RepositoryResult<()> {
+    if document_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "WITH target_keys AS ( \
+             SELECT document_id, owner_kind, owner_id, trigger_kind, slot_key \
+             FROM document_triggers \
+             WHERE document_id = ANY($1) \
+             UNION \
+             SELECT document_id, owner_kind, owner_id, trigger_kind, slot_key \
+             FROM document_trigger_dependencies \
+             WHERE source_document_id = ANY($1) \
+         ) \
+         SELECT t.document_id \
+         FROM document_triggers t \
+         JOIN target_keys k \
+           ON k.document_id = t.document_id \
+          AND k.owner_kind = t.owner_kind \
+          AND k.owner_id = t.owner_id \
+          AND k.trigger_kind = t.trigger_kind \
+          AND k.slot_key = t.slot_key \
+         ORDER BY t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key \
+         FOR UPDATE OF t",
+    )
+    .bind(document_ids)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to lock document and dependent triggers",
+    ))?;
+    Ok(())
+}
+
+pub(super) async fn sync_document_triggers(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: DocumentId,
+    projection: &DocumentTriggerProjection,
+    source_props: &HashMap<DocumentId, Value>,
+    now: DateTime<Utc>,
+    suppress_past_on_insert: bool,
+) -> RepositoryResult<()> {
+    let mut resolved_projection = projection.clone();
+    if !source_props.is_empty() {
         let registry = TriggerRegistry::global();
         for trig in &mut resolved_projection.triggers {
             if trig.fire_at_ms.is_some() {
@@ -1311,28 +1408,6 @@ pub(super) async fn sync_document_triggers(
                     break;
                 }
             }
-        }
-    }
-
-    let owner_rows = sqlx::query(
-        "SELECT owner_kind, owner_id \
-         FROM document_trigger_owners \
-         WHERE document_id = $1 \
-         ORDER BY owner_kind, owner_id \
-         FOR UPDATE",
-    )
-    .bind(document_id.as_uuid())
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to read existing document trigger owners",
-    ))?;
-    let mut existing_owners: Vec<(TriggerOwnerKind, String)> = Vec::with_capacity(owner_rows.len());
-    for row in &owner_rows {
-        let kind_str: String = column(row, "owner_kind")?;
-        let owner_id: String = column(row, "owner_id")?;
-        if let Some(kind) = TriggerOwnerKind::parse(&kind_str) {
-            existing_owners.push((kind, owner_id));
         }
     }
 
@@ -1371,6 +1446,28 @@ pub(super) async fn sync_document_triggers(
                 .map(|at| at.timestamp_millis()),
             spec_hash: column(row, "spec_hash")?,
         });
+    }
+
+    let owner_rows = sqlx::query(
+        "SELECT owner_kind, owner_id \
+         FROM document_trigger_owners \
+         WHERE document_id = $1 \
+         ORDER BY owner_kind, owner_id \
+         FOR UPDATE",
+    )
+    .bind(document_id.as_uuid())
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to read existing document trigger owners",
+    ))?;
+    let mut existing_owners: Vec<(TriggerOwnerKind, String)> = Vec::with_capacity(owner_rows.len());
+    for row in &owner_rows {
+        let kind_str: String = column(row, "owner_kind")?;
+        let owner_id: String = column(row, "owner_id")?;
+        if let Some(kind) = TriggerOwnerKind::parse(&kind_str) {
+            existing_owners.push((kind, owner_id));
+        }
     }
 
     let plan = reconcile_triggers(
@@ -2294,16 +2391,57 @@ impl DocumentStore for PgDocumentStore {
                         .map_err(RepositoryError::InvalidUpdate)?;
                 }
             }
+            let self_uuid = append.id.as_uuid();
+            let trigger_sources = append
+                .triggers
+                .map_or_default(unresolved_trigger_source_ids);
+            let needs_self_source = trigger_sources.binary_search(&self_uuid).is_ok();
+            let (before_sources, after_sources): (Vec<Uuid>, Vec<Uuid>) = trigger_sources
+                .into_iter()
+                .filter(|&id| id != self_uuid)
+                .partition(|&id| id < self_uuid);
+            let mut source_props =
+                load_trigger_source_properties_for_share(&mut transaction, &before_sources).await?;
             if let Some(props) = append.properties {
                 let meta_row = sqlx::query(
-                    "SELECT properties->>'content_type' AS content_type, \
-                            properties->>'folder' AS folder, \
-                            properties->>'parent' AS parent \
-                     FROM documents \
-                     WHERE id = $1 AND deleted_at IS NULL \
-                     FOR KEY SHARE",
+                    "WITH doc AS ( \
+                         SELECT properties->>'content_type' AS content_type, \
+                                properties->>'folder' AS folder, \
+                                properties->>'parent' AS parent \
+                         FROM documents \
+                         WHERE id = $1 AND deleted_at IS NULL \
+                         FOR NO KEY UPDATE \
+                     ) \
+                     SELECT doc.content_type, doc.folder, doc.parent, \
+                            COALESCE( \
+                                (SELECT jsonb_agg( \
+                                     jsonb_build_object( \
+                                         'folder_key', s.folder_key, \
+                                         'schema', s.schema, \
+                                         'version', s.version, \
+                                         'updated_at', s.updated_at \
+                                     ) ORDER BY s.folder_key ASC \
+                                 ) \
+                                 FROM ( \
+                                     SELECT array_remove( \
+                                         string_to_array( \
+                                             btrim(btrim(COALESCE(doc.folder, ''), E' \\t\\n\\r'), '/'), \
+                                             '/' \
+                                         ), \
+                                         '' \
+                                     ) AS parts \
+                                     WHERE doc.content_type = 'page' \
+                                       AND NULLIF(btrim(COALESCE(doc.parent, ''), E' \\t\\n\\r'), '') IS NULL \
+                                       AND NULLIF(btrim(COALESCE(doc.folder, ''), E' \\t\\n\\r'), '') IS NOT NULL \
+                                 ) p \
+                                 CROSS JOIN LATERAL generate_subscripts(p.parts, 1) AS i \
+                                 JOIN folder_property_schemas s \
+                                   ON s.folder_key = array_to_string(p.parts[1:i], '/')), \
+                                '[]'::jsonb \
+                            ) AS schemas \
+                     FROM doc",
                 )
-                .bind(append.id.as_uuid())
+                .bind(self_uuid)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage(
@@ -2320,9 +2458,8 @@ impl DocumentStore for PgDocumentStore {
                         && let Some(folder) =
                             folder.as_deref().filter(|value| !value.trim().is_empty())
                     {
-                        let chain = folder_ancestors_chain(folder);
-                        let records =
-                            load_folder_property_schemas_in_tx(&mut transaction, &chain).await?;
+                        let raw_schemas = column::<Json<Value>>(&meta_row, "schemas")?.0;
+                        let records = folder_property_schemas_from_json(&raw_schemas)?;
                         let resolved = resolve_folder_property_schema(folder, &records);
                         let schema = resolved.custom_effective_entries();
                         if !schema.is_empty() {
@@ -2331,7 +2468,20 @@ impl DocumentStore for PgDocumentStore {
                         }
                     }
                 }
+            } else if !after_sources.is_empty() || needs_self_source {
+                sqlx::query(
+                    "SELECT 1 FROM documents WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+                )
+                .bind(self_uuid)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to lock document for trigger dependency sync",
+                ))?;
             }
+            source_props.extend(
+                load_trigger_source_properties_for_share(&mut transaction, &after_sources).await?,
+            );
             let row = sqlx::query(APPEND_UPDATE)
                 .bind(append.id.as_uuid())
                 .bind(append.actor_id.as_uuid())
@@ -2352,6 +2502,19 @@ impl DocumentStore for PgDocumentStore {
                 ))?;
             if let Some(ref row) = row {
                 let stored_at: DateTime<Utc> = column(row, "created_at")?;
+                if needs_self_source
+                    && let Some(self_props) = sqlx::query_scalar::<_, Json<Value>>(
+                        "SELECT properties FROM documents WHERE id = $1 AND deleted_at IS NULL",
+                    )
+                    .bind(self_uuid)
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to read updated document properties for trigger sync",
+                    ))?
+                {
+                    source_props.insert(append.id, self_props.0);
+                }
                 if !append.removed_index_folders.is_empty() {
                     sqlx::query("DELETE FROM folder_property_schemas WHERE folder_key = ANY($1)")
                         .bind(append.removed_index_folders)
@@ -2365,9 +2528,19 @@ impl DocumentStore for PgDocumentStore {
                     sync_automation_trigger_subscriptions(&mut transaction, append.id, automations)
                         .await?;
                 }
+                if append.triggers.is_some() && append.properties.is_some() {
+                    lock_document_and_dependent_triggers(&mut transaction, &[self_uuid]).await?;
+                }
                 if let Some(triggers) = append.triggers {
-                    sync_document_triggers(&mut transaction, append.id, triggers, stored_at, true)
-                        .await?;
+                    sync_document_triggers(
+                        &mut transaction,
+                        append.id,
+                        triggers,
+                        &source_props,
+                        stored_at,
+                        true,
+                    )
+                    .await?;
                 }
                 if let Some(props) = append.properties {
                     refresh_dependent_triggers_for_source(
@@ -2507,13 +2680,22 @@ impl DocumentStore for PgDocumentStore {
                 .map(|automation| scheduled_automation_json(automation, now))
                 .collect(),
         ));
+        let self_uuid = restore.id.as_uuid();
+        let trigger_sources = unresolved_trigger_source_ids(restore.triggers);
+        let needs_self_source = trigger_sources.binary_search(&self_uuid).is_ok();
+        let (before_sources, after_sources): (Vec<Uuid>, Vec<Uuid>) = trigger_sources
+            .into_iter()
+            .filter(|&id| id != self_uuid)
+            .partition(|&id| id < self_uuid);
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut source_props =
+            load_trigger_source_properties_for_share(&mut transaction, &before_sources).await?;
         let row = sqlx::query("SELECT deleted_at FROM documents WHERE id = $1 FOR UPDATE")
-            .bind(restore.id.as_uuid())
+            .bind(self_uuid)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
@@ -2525,6 +2707,9 @@ impl DocumentStore for PgDocumentStore {
             pending_guard.disarm();
             return Ok(RestoredSnapshotWrite::Trashed);
         }
+        source_props.extend(
+            load_trigger_source_properties_for_share(&mut transaction, &after_sources).await?,
+        );
         let event_row = sqlx::query(
             "INSERT INTO document_updates (document_id, actor_id, update_data) \
              VALUES ($1, $2, $3) \
@@ -2658,10 +2843,15 @@ impl DocumentStore for PgDocumentStore {
         }
         sync_automation_trigger_subscriptions(&mut transaction, restore.id, restore.automations)
             .await?;
+        if needs_self_source {
+            source_props.insert(restore.id, persisted_properties.clone());
+        }
+        lock_document_and_dependent_triggers(&mut transaction, &[self_uuid]).await?;
         sync_document_triggers(
             &mut transaction,
             restore.id,
             restore.triggers,
+            &source_props,
             created_at,
             true,
         )
@@ -2975,11 +3165,24 @@ impl DocumentRepository for PostgresRepository {
 
         let is_blob = merged.get("content_type").and_then(Value::as_str)
             == Some(crate::auth::BLOB_CONTENT_TYPE);
+        let clone_uuid = id.as_uuid();
+        let trigger_sources = if is_blob {
+            Vec::new()
+        } else {
+            unresolved_trigger_source_ids(&cloned_triggers)
+        };
+        let needs_self_source = trigger_sources.binary_search(&clone_uuid).is_ok();
+        let external_sources: Vec<Uuid> = trigger_sources
+            .into_iter()
+            .filter(|&src_id| src_id != clone_uuid)
+            .collect();
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(RepositoryError::storage("Failed to begin document clone"))?;
+        let mut source_props =
+            load_trigger_source_properties_for_share(&mut transaction, &external_sources).await?;
         if !is_blob {
             sqlx::query("SELECT set_config('planrs.skip_search_title_trigger', 'on', true)")
                 .execute(&mut *transaction)
@@ -3126,7 +3329,19 @@ impl DocumentRepository for PostgresRepository {
         if !is_blob {
             replace_search_chunks_in_tx(&mut transaction, id, &search_chunks, summary.updated_at)
                 .await?;
-            sync_document_triggers(&mut transaction, id, &cloned_triggers, now, true).await?;
+            if needs_self_source {
+                source_props.insert(id, summary.properties.clone());
+            }
+            lock_document_and_dependent_triggers(&mut transaction, &[clone_uuid]).await?;
+            sync_document_triggers(
+                &mut transaction,
+                id,
+                &cloned_triggers,
+                &source_props,
+                now,
+                true,
+            )
+            .await?;
             refresh_dependent_triggers_for_source(
                 &mut transaction,
                 id,
@@ -4515,28 +4730,50 @@ impl DocumentRepository for PostgresRepository {
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to start document deletion",
         ))?;
-        let exists = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM documents WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-        )
-        .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage("Failed to lock document"))?;
-        if exists.is_none() {
-            return Ok(Vec::new());
-        }
-        let affected = sqlx::query_scalar::<_, Uuid>(
+        let subtree_ids = sqlx::query_scalar::<_, Uuid>(
             "WITH RECURSIVE subtree AS ( \
-                 SELECT id FROM documents WHERE id = $1 \
+                 SELECT id FROM documents WHERE id = $1 AND deleted_at IS NULL \
                  UNION \
                  SELECT child.id FROM documents child \
                  JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
              ) \
-             UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
-             WHERE id IN (SELECT id FROM subtree) AND deleted_at IS NULL \
-             RETURNING id",
+             SELECT id FROM subtree ORDER BY id ASC",
         )
         .bind(id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to resolve document subtree for deletion",
+        ))?;
+        if subtree_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let locked_rows = sqlx::query(
+            "SELECT id, deleted_at FROM documents \
+             WHERE id = ANY($1) \
+             ORDER BY id ASC \
+             FOR UPDATE",
+        )
+        .bind(&subtree_ids)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage("Failed to lock document subtree"))?;
+        let root_live = locked_rows.iter().any(|row| {
+            column::<Uuid>(row, "id").ok() == Some(id.as_uuid())
+                && column::<Option<DateTime<Utc>>>(row, "deleted_at")
+                    .ok()
+                    .flatten()
+                    .is_none()
+        });
+        if !root_live {
+            return Ok(Vec::new());
+        }
+        let affected = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
+             WHERE id = ANY($1) AND deleted_at IS NULL \
+             RETURNING id",
+        )
+        .bind(&subtree_ids)
         .bind(actor_id.as_uuid())
         .fetch_all(&mut *transaction)
         .await
@@ -4575,28 +4812,53 @@ impl DocumentRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage("Failed to start document restore"))?;
-        let deleted_at = sqlx::query_scalar::<_, DateTime<Utc>>(
-            "SELECT deleted_at FROM documents WHERE id = $1 AND deleted_at IS NOT NULL FOR UPDATE",
-        )
-        .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage("Failed to lock document"))?;
-        let Some(deleted_at) = deleted_at else {
-            return Ok(None);
-        };
-        let rows = sqlx::query(
-            "WITH RECURSIVE subtree AS ( \
-                 SELECT id FROM documents WHERE id = $1 \
+        let subtree_ids = sqlx::query_scalar::<_, Uuid>(
+            "WITH RECURSIVE root AS ( \
+                 SELECT id FROM documents WHERE id = $1 AND deleted_at IS NOT NULL \
+             ), \
+             subtree AS ( \
+                 SELECT id FROM root \
                  UNION \
                  SELECT child.id FROM documents child \
                  JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
              ) \
-             UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
-             WHERE id IN (SELECT id FROM subtree) AND deleted_at = $2 \
-             RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+             SELECT id FROM subtree ORDER BY id ASC",
         )
         .bind(id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to resolve document subtree for restore",
+        ))?;
+        if subtree_ids.is_empty() {
+            return Ok(None);
+        }
+        let locked_rows = sqlx::query(
+            "SELECT id, deleted_at FROM documents \
+             WHERE id = ANY($1) \
+             ORDER BY id ASC \
+             FOR UPDATE",
+        )
+        .bind(&subtree_ids)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage("Failed to lock document subtree"))?;
+        let mut deleted_at: Option<DateTime<Utc>> = None;
+        for row in &locked_rows {
+            if column::<Uuid>(row, "id")? == id.as_uuid() {
+                deleted_at = column::<Option<DateTime<Utc>>>(row, "deleted_at")?;
+                break;
+            }
+        }
+        let Some(deleted_at) = deleted_at else {
+            return Ok(None);
+        };
+        let rows = sqlx::query(
+            "UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
+             WHERE id = ANY($1) AND deleted_at = $2 \
+             RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+        )
+        .bind(&subtree_ids)
         .bind(deleted_at)
         .fetch_all(&mut *transaction)
         .await
@@ -4617,6 +4879,7 @@ impl DocumentRepository for PostgresRepository {
             }
             summaries.push(summary);
         }
+        lock_document_and_dependent_triggers(&mut transaction, &affected_uuids).await?;
         refresh_dependent_triggers_for_sources(&mut transaction, &summaries).await?;
         if !affected_uuids.is_empty() {
             let restore_rows = sqlx::query(
@@ -5419,28 +5682,39 @@ impl DocumentRepository for PostgresRepository {
         }
 
         let sub_rows = sqlx::query(
-            "SELECT DISTINCT ON (c.idx, a.automation_id) \
-                    c.idx, a.document_id, a.automation_id, a.author_id, a.definition, \
+            "WITH claimed AS MATERIALIZED ( \
+                 SELECT document_id, owner_kind, owner_id, parent_block_id, trigger_kind, idx \
+                 FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) \
+                      WITH ORDINALITY AS c(document_id, owner_kind, owner_id, parent_block_id, trigger_kind, idx) \
+             ), \
+             matched AS ( \
+                 SELECT c.idx, s.document_id, s.automation_id \
+                 FROM claimed c \
+                 JOIN automation_trigger_subscriptions s \
+                   ON s.document_id = c.document_id \
+                  AND s.target_owner_kind = c.owner_kind \
+                  AND s.target_owner_id = c.owner_id \
+                  AND s.trigger_kind = c.trigger_kind \
+                  AND s.match_scope = 'exact' \
+                 UNION ALL \
+                 SELECT c.idx, s.document_id, s.automation_id \
+                 FROM claimed c \
+                 JOIN automation_trigger_subscriptions s \
+                   ON s.document_id = c.document_id \
+                  AND s.target_owner_kind = 'block' \
+                  AND s.target_owner_id = c.parent_block_id \
+                  AND s.trigger_kind = c.trigger_kind \
+                  AND s.match_scope = 'children' \
+                 WHERE c.parent_block_id IS NOT NULL \
+             ) \
+             SELECT DISTINCT ON (m.idx, a.automation_id) \
+                    m.idx, a.document_id, a.automation_id, a.author_id, a.definition, \
                     COALESCE(btrim(a.definition->>'name'), '') AS name \
-             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) \
-                  WITH ORDINALITY AS c(document_id, owner_kind, owner_id, parent_block_id, trigger_kind, idx) \
-             JOIN automation_trigger_subscriptions s \
-               ON s.document_id = c.document_id \
-              AND s.trigger_kind = c.trigger_kind \
-              AND ( \
-                  (s.match_scope = 'exact' \
-                   AND s.target_owner_kind = c.owner_kind \
-                   AND s.target_owner_id = c.owner_id) \
-                  OR \
-                  (s.match_scope = 'children' \
-                   AND s.target_owner_kind = 'block' \
-                   AND c.parent_block_id IS NOT NULL \
-                   AND s.target_owner_id = c.parent_block_id) \
-              ) \
+             FROM matched m \
              JOIN document_automations a \
-               ON a.document_id = s.document_id \
-              AND a.automation_id = s.automation_id \
-             ORDER BY c.idx, a.automation_id",
+               ON a.document_id = m.document_id \
+              AND a.automation_id = m.automation_id \
+             ORDER BY m.idx, a.automation_id",
         )
         .bind(&u_docs)
         .bind(&u_owner_kinds)
@@ -5826,36 +6100,49 @@ impl DocumentRepository for PostgresRepository {
             },
             async {
                 sqlx::query(
-                    "SELECT s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
-                            t.fire_at, \
+                    "WITH active_triggers AS MATERIALIZED ( \
+                         SELECT owner_kind, owner_id, parent_block_id, trigger_kind, slot_key, fire_at \
+                         FROM document_triggers \
+                         WHERE document_id = $1 \
+                           AND fire_at IS NOT NULL \
+                           AND (last_fired_occurrence_key IS NULL \
+                                OR last_fired_occurrence_key IS DISTINCT FROM occurrence_key) \
+                           AND (occurrence_key IS NOT NULL OR last_fired_at IS NULL) \
+                     ), \
+                     matched AS ( \
+                         SELECT s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, \
+                                t.slot_key, t.fire_at \
+                         FROM active_triggers t \
+                         JOIN automation_trigger_subscriptions s \
+                           ON s.document_id = $1 \
+                          AND s.target_owner_kind = t.owner_kind \
+                          AND s.target_owner_id = t.owner_id \
+                          AND s.trigger_kind = t.trigger_kind \
+                          AND s.match_scope = 'exact' \
+                         UNION \
+                         SELECT s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, \
+                                t.slot_key, t.fire_at \
+                         FROM active_triggers t \
+                         JOIN automation_trigger_subscriptions s \
+                           ON s.document_id = $1 \
+                          AND s.target_owner_kind = 'block' \
+                          AND s.target_owner_id = t.parent_block_id \
+                          AND s.trigger_kind = t.trigger_kind \
+                          AND s.match_scope = 'children' \
+                         WHERE t.parent_block_id IS NOT NULL \
+                     ) \
+                     SELECT m.automation_id, m.owner_kind, m.owner_id, m.trigger_kind, m.slot_key, \
+                            m.fire_at, \
                             COALESCE(ARRAY_AGG(DISTINCT d.source_document_id) \
                                      FILTER (WHERE d.source_document_id IS NOT NULL), '{}'::uuid[]) AS source_docs \
-                     FROM automation_trigger_subscriptions s \
-                     JOIN document_triggers t \
-                       ON t.document_id = s.document_id \
-                      AND t.trigger_kind = s.trigger_kind \
-                      AND ( \
-                          (s.match_scope = 'exact' \
-                           AND s.target_owner_kind = t.owner_kind \
-                           AND s.target_owner_id = t.owner_id) \
-                          OR \
-                          (s.match_scope = 'children' \
-                           AND s.target_owner_kind = 'block' \
-                           AND t.parent_block_id IS NOT NULL \
-                           AND s.target_owner_id = t.parent_block_id) \
-                      ) \
+                     FROM matched m \
                      LEFT JOIN document_trigger_dependencies d \
-                       ON d.document_id = t.document_id \
-                      AND d.owner_kind = t.owner_kind \
-                      AND d.owner_id = t.owner_id \
-                      AND d.trigger_kind = t.trigger_kind \
-                      AND d.slot_key = t.slot_key \
-                     WHERE s.document_id = $1 \
-                       AND t.fire_at IS NOT NULL \
-                       AND (t.last_fired_occurrence_key IS NULL \
-                            OR t.last_fired_occurrence_key IS DISTINCT FROM t.occurrence_key) \
-                       AND (t.occurrence_key IS NOT NULL OR t.last_fired_at IS NULL) \
-                     GROUP BY s.automation_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, t.fire_at",
+                       ON d.document_id = $1 \
+                      AND d.owner_kind = m.owner_kind \
+                      AND d.owner_id = m.owner_id \
+                      AND d.trigger_kind = m.trigger_kind \
+                      AND d.slot_key = m.slot_key \
+                     GROUP BY m.automation_id, m.owner_kind, m.owner_id, m.trigger_kind, m.slot_key, m.fire_at",
                 )
                 .bind(id.as_uuid())
                 .fetch_all(&self.pool)

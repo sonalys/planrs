@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -57,7 +57,7 @@ async fn load_batch_sources(
     }
     let rows = sqlx::query(
         "SELECT id, snapshot, snapshot_event_id, state_current, properties, author_id \
-         FROM documents WHERE id = ANY($1) FOR SHARE",
+         FROM documents WHERE id = ANY($1) ORDER BY id",
     )
     .bind(ids)
     .fetch_all(&mut **transaction)
@@ -554,7 +554,25 @@ impl DocumentBatchWriter for PostgresRepository {
 
         let events = planned.iter().map(|plan| plan.events.len()).sum();
         let event_ids = reserve_event_ids(&mut transaction, events).await?;
-        let rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
+        let mut rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
+        let batch_doc_ids: HashSet<Uuid> = ids.iter().copied().collect();
+        let mut lock_source_ids: BTreeSet<Uuid> = stored_source_ids.iter().copied().collect();
+        for (_, doc_triggers, _) in &rows.trigger_docs {
+            for src_id in super::documents::unresolved_trigger_source_ids(doc_triggers) {
+                if !batch_doc_ids.contains(&src_id) {
+                    lock_source_ids.insert(src_id);
+                }
+            }
+        }
+        let lock_source_vec: Vec<Uuid> = lock_source_ids.into_iter().collect();
+        let mut trigger_source_props = super::documents::load_trigger_source_properties_for_share(
+            &mut transaction,
+            &lock_source_vec,
+        )
+        .await?;
+        for summary in &rows.summaries {
+            trigger_source_props.insert(summary.id, summary.properties.clone());
+        }
         if !rows.search_index_ids.is_empty() {
             sqlx::query("SELECT set_config('planrs.skip_search_title_trigger', 'on', true)")
                 .execute(&mut *transaction)
@@ -693,16 +711,8 @@ impl DocumentBatchWriter for PostgresRepository {
             )
             .await?;
         }
-        for (doc_id, doc_triggers, doc_updated_at) in &rows.trigger_docs {
-            super::documents::sync_document_triggers(
-                &mut transaction,
-                *doc_id,
-                doc_triggers,
-                *doc_updated_at,
-                true,
-            )
-            .await?;
-        }
+        rows.trigger_docs
+            .sort_by_key(|(doc_id, _, _)| doc_id.as_uuid());
         let trigger_sources: Vec<DocumentSummary> = rows
             .summaries
             .iter()
@@ -715,6 +725,25 @@ impl DocumentBatchWriter for PostgresRepository {
             })
             .cloned()
             .collect();
+        if !rows.trigger_docs.is_empty() && !trigger_sources.is_empty() {
+            let lock_doc_ids: Vec<Uuid> = trigger_sources
+                .iter()
+                .map(|summary| summary.id.as_uuid())
+                .collect();
+            super::documents::lock_document_and_dependent_triggers(&mut transaction, &lock_doc_ids)
+                .await?;
+        }
+        for (doc_id, doc_triggers, doc_updated_at) in &rows.trigger_docs {
+            super::documents::sync_document_triggers(
+                &mut transaction,
+                *doc_id,
+                doc_triggers,
+                &trigger_source_props,
+                *doc_updated_at,
+                true,
+            )
+            .await?;
+        }
         if !trigger_sources.is_empty() {
             super::documents::refresh_dependent_triggers_for_sources(
                 &mut transaction,

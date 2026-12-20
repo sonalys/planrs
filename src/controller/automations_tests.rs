@@ -10,8 +10,9 @@ use chrono::{DateTime, Duration, Timelike as _, Utc};
 use serde_json::{Value, json};
 
 use super::automations::{
-    ABORTED_BY_NEWER_RUN, PAGE_CHANGED, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked,
-    dispatch_plugin_trigger_now, run_due_automations, run_one, spawn_scheduler,
+    ABORTED_BY_NEWER_RUN, CONCURRENT_RUNS, MAX_RUNS_PER_TICK, PAGE_CHANGED, PLUGINS_OFF,
+    STOPPED_UNEXPECTEDLY, Ticked, dispatch_plugin_trigger_now, run_due_automations, run_one,
+    run_scheduled_with_semaphore, run_scheduled_with_shared_tick_cache, spawn_scheduler,
 };
 use super::events::subscribe_updates;
 use super::graphql::{GraphqlRequest, execute_graphql};
@@ -3521,4 +3522,461 @@ async fn plugin_storage_commit_detects_concurrent_lost_update_conflict() {
     let final_store = repo.storage(id).await.unwrap();
     assert_eq!(final_store.get("counter"), Some(&b"2".to_vec()));
     assert_eq!(final_store.get("other"), Some(&b"ok".to_vec()));
+}
+
+#[tokio::test]
+async fn single_lane_queue_does_not_starve_unrelated_automations_on_global_semaphore() {
+    let queued_runs = CONCURRENT_RUNS + 2;
+    let bodies = vec![OPEN_METEO.to_owned(); queued_runs];
+    let (plugins, _repositories, gate, weather_id) = installed_with_gate(bodies).await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    let slow_def = weather_with_concurrency(weather_id, "single");
+    workspace
+        .save_calling(author, "slow_a", &slow_def, &plugins.catalog())
+        .await;
+
+    let doc_b = workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page" }))
+        .await
+        .unwrap()
+        .id;
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &doc_b.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    let fast_def = stamp(60);
+    let mut crdt_b = workspace
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc_b)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let sv_b = crdt_b.state_vector();
+    crdt_b.set_automation("fast_b", &fast_def).unwrap();
+    persist_update(
+        &workspace.state,
+        doc_b,
+        author,
+        &crdt_b.encode_state_since(&sv_b),
+    )
+    .await
+    .unwrap();
+
+    let catalog = Arc::new(plugins.catalog());
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(CONCURRENT_RUNS));
+    let now = Utc::now();
+    let entered = gate.entered.notified();
+    let mut slow_handles = Vec::with_capacity(queued_runs);
+    for idx in 0..queued_runs {
+        let state = workspace.state.clone();
+        let catalog = Arc::clone(&catalog);
+        let semaphore = Arc::clone(&semaphore);
+        let due_a = DueAutomation {
+            document_id: workspace.document,
+            automation_id: "slow_a".to_owned(),
+            author_id: author,
+            name: "Weather".to_owned(),
+            concurrency: planrs_automation::ConcurrencyPolicy::Single,
+            definition: slow_def.clone(),
+        };
+        let run_at = now + Duration::seconds(i64::try_from(idx).unwrap_or(0));
+        slow_handles.push(tokio::spawn(async move {
+            run_scheduled_with_semaphore(&state, due_a, run_at, &catalog, &semaphore).await
+        }));
+    }
+    entered.await;
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(semaphore.available_permits(), CONCURRENT_RUNS - 1);
+
+    let due_b = DueAutomation {
+        document_id: doc_b,
+        automation_id: "fast_b".to_owned(),
+        author_id: author,
+        name: "Stamp".to_owned(),
+        concurrency: planrs_automation::ConcurrencyPolicy::Single,
+        definition: fast_def,
+    };
+    let fast_outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        run_scheduled_with_semaphore(&workspace.state, due_b, now, &catalog, &semaphore),
+    )
+    .await
+    .expect("unrelated automation must not starve behind queued single-lane runs");
+    assert_eq!(fast_outcome, Some((true, false)));
+    let stored_b = workspace
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc_b)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    assert!(stored_b.get_properties().unwrap().get("Stamp").is_some());
+
+    gate.release.notify_waiters();
+    for handle in slow_handles {
+        let res = handle.await.unwrap();
+        assert_eq!(res, Some((true, false)));
+    }
+    assert_eq!(semaphore.available_permits(), CONCURRENT_RUNS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn saturated_scheduler_drains_immediately_without_waiting_for_next_tick() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let total = usize::try_from(MAX_RUNS_PER_TICK).unwrap() + 6;
+    let def = stamp(60);
+    let past = Utc::now() - Duration::minutes(1);
+    let mut doc_ids = Vec::with_capacity(total);
+    for _ in 0..total {
+        let doc_id = workspace
+            .state
+            .dependencies
+            .document_repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap()
+            .id;
+        workspace
+            .state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(author),
+                "document",
+                &doc_id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+        let mut crdt = workspace
+            .state
+            .dependencies
+            .document_repository
+            .load_document(doc_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.set_automation("a", &def).unwrap();
+        persist_update(
+            &workspace.state,
+            doc_id,
+            author,
+            &crdt.encode_state_since(&sv),
+        )
+        .await
+        .unwrap();
+        workspace
+            .documents
+            .set_automation_next_run_at(doc_id, "a", past)
+            .await;
+        doc_ids.push(doc_id);
+    }
+
+    let start = tokio::time::Instant::now();
+    let scheduler = spawn_scheduler(workspace.state.clone(), std::time::Duration::from_secs(30));
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        tokio::task::yield_now().await;
+        let mut ran = 0usize;
+        for &doc_id in &doc_ids {
+            let listed = workspace
+                .state
+                .dependencies
+                .document_repository
+                .list_document_automations(doc_id)
+                .await
+                .unwrap();
+            if listed.first().and_then(|s| s.last_run_at).is_some() {
+                ran += 1;
+            }
+        }
+        if ran == total {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected all {total} saturated automations to drain on one tick, only {ran} ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(35),
+        "scheduler waited for a second 30s tick instead of draining immediately"
+    );
+    scheduler.stop().await;
+}
+
+#[tokio::test]
+async fn single_lane_waiter_bypasses_stale_tick_cache_when_permission_revoked() {
+    let (plugins, _repositories, gate, weather_id) = installed_with_gate(vec![
+        OPEN_METEO.to_owned(),
+        OPEN_METEO.replace("21.5", "29.0"),
+    ])
+    .await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    let def = weather_with_concurrency(weather_id, "single");
+    workspace
+        .save_calling(author, "w", &def, &plugins.catalog())
+        .await;
+    let due_template = DueAutomation {
+        document_id: workspace.document,
+        automation_id: "w".to_owned(),
+        author_id: author,
+        name: "Weather".to_owned(),
+        concurrency: planrs_automation::ConcurrencyPolicy::Single,
+        definition: def,
+    };
+    let catalog = plugins.catalog();
+    let semaphore = tokio::sync::Semaphore::new(CONCURRENT_RUNS);
+    let entered = gate.entered.notified();
+    let state_clone = workspace.state.clone();
+    let due_items = vec![due_template.clone(), due_template];
+    let now = Utc::now();
+    let batch = tokio::spawn(async move {
+        run_scheduled_with_shared_tick_cache(&state_clone, due_items, now, &catalog, &semaphore)
+            .await
+    });
+    entered.await;
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &workspace.document.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    gate.release.notify_waiters();
+    let results = batch.await.unwrap();
+    assert_eq!(results, vec![Some((false, true)), Some((false, true))]);
+    assert!(workspace.property("Temperature").await.is_none());
+}
+
+#[tokio::test]
+async fn abort_previous_superseded_while_waiting_for_semaphore_cancels_cleanly() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let mut def = stamp(60);
+    def["concurrency"] = json!("abort_previous");
+    workspace.save_automation(author, "ab", &def).await;
+
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    let held_permit = semaphore.acquire().await.unwrap();
+    let catalog = Arc::new(PluginCatalog::default());
+    let first_time = Utc::now();
+    let second_time = first_time + Duration::seconds(1);
+
+    let first_due = DueAutomation {
+        document_id: workspace.document,
+        automation_id: "ab".to_owned(),
+        author_id: author,
+        name: "Stamp".to_owned(),
+        concurrency: planrs_automation::ConcurrencyPolicy::AbortPrevious,
+        definition: def.clone(),
+    };
+    let state_first = workspace.state.clone();
+    let catalog_first = Arc::clone(&catalog);
+    let sem_first = Arc::clone(&semaphore);
+    let first_handle = tokio::spawn(async move {
+        run_scheduled_with_semaphore(
+            &state_first,
+            first_due,
+            first_time,
+            &catalog_first,
+            &sem_first,
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    assert_eq!(workspace.state.automation_runs.lane_count(), 1);
+    assert_eq!(semaphore.available_permits(), 0);
+
+    let second_due = DueAutomation {
+        document_id: workspace.document,
+        automation_id: "ab".to_owned(),
+        author_id: author,
+        name: "Stamp".to_owned(),
+        concurrency: planrs_automation::ConcurrencyPolicy::AbortPrevious,
+        definition: def,
+    };
+    let state_second = workspace.state.clone();
+    let catalog_second = Arc::clone(&catalog);
+    let sem_second = Arc::clone(&semaphore);
+    let second_handle = tokio::spawn(async move {
+        run_scheduled_with_semaphore(
+            &state_second,
+            second_due,
+            second_time,
+            &catalog_second,
+            &sem_second,
+        )
+        .await
+    });
+
+    let first_result = tokio::time::timeout(std::time::Duration::from_secs(2), first_handle)
+        .await
+        .expect("superseded run waiting on semaphore must cancel immediately")
+        .unwrap();
+    assert_eq!(first_result, Some((false, true)));
+    let recorded_after_abort = workspace.schedule("ab").await.last_result.unwrap();
+    assert_eq!(recorded_after_abort["result"], json!("failed"));
+    assert_eq!(recorded_after_abort["message"], json!(ABORTED_BY_NEWER_RUN));
+    assert_eq!(semaphore.available_permits(), 0);
+
+    drop(held_permit);
+    let second_result = tokio::time::timeout(std::time::Duration::from_secs(2), second_handle)
+        .await
+        .expect("newer run must complete once permit is released")
+        .unwrap();
+    assert_eq!(second_result, Some((true, false)));
+    assert_eq!(semaphore.available_permits(), 1);
+    assert_eq!(workspace.state.automation_runs.lane_count(), 0);
+    assert!(workspace.property("Stamp").await.is_some());
+    let recorded_final = workspace.schedule("ab").await.last_result.unwrap();
+    assert_ne!(recorded_final["result"], json!("failed"));
+}
+
+#[tokio::test]
+async fn semaphore_queued_run_bypasses_stale_tick_cache_when_permission_revoked() {
+    let (plugins, _repositories, gate, weather_id) =
+        installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    let slow_def = weather_with_concurrency(weather_id, "single");
+    workspace
+        .save_calling(author, "slow_a", &slow_def, &plugins.catalog())
+        .await;
+
+    let doc_b = workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page" }))
+        .await
+        .unwrap()
+        .id;
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &doc_b.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    let fast_def = stamp(60);
+    let mut crdt_b = workspace
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc_b)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let sv_b = crdt_b.state_vector();
+    crdt_b.set_automation("fast_b", &fast_def).unwrap();
+    persist_update(
+        &workspace.state,
+        doc_b,
+        author,
+        &crdt_b.encode_state_since(&sv_b),
+    )
+    .await
+    .unwrap();
+
+    let due_items = vec![
+        DueAutomation {
+            document_id: workspace.document,
+            automation_id: "slow_a".to_owned(),
+            author_id: author,
+            name: "Weather".to_owned(),
+            concurrency: planrs_automation::ConcurrencyPolicy::Single,
+            definition: slow_def,
+        },
+        DueAutomation {
+            document_id: doc_b,
+            automation_id: "fast_b".to_owned(),
+            author_id: author,
+            name: "Stamp".to_owned(),
+            concurrency: planrs_automation::ConcurrencyPolicy::Single,
+            definition: fast_def,
+        },
+    ];
+
+    let catalog = plugins.catalog();
+    let semaphore = tokio::sync::Semaphore::new(1);
+    let entered = gate.entered.notified();
+    let state_clone = workspace.state.clone();
+    let now = Utc::now();
+    let batch = tokio::spawn(async move {
+        run_scheduled_with_shared_tick_cache(&state_clone, due_items, now, &catalog, &semaphore)
+            .await
+    });
+    entered.await;
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &doc_b.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    gate.release.notify_waiters();
+
+    let results = batch.await.unwrap();
+    assert_eq!(results, vec![Some((true, false)), Some((false, true))]);
+    assert!(workspace.property("Temperature").await.is_some());
+    let stored_b = workspace
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc_b)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    assert!(stored_b.get_properties().unwrap().get("Stamp").is_none());
 }

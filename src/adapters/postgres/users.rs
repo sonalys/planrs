@@ -348,12 +348,17 @@ impl UserRepository for PostgresRepository {
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>> {
         let users = sqlx::query(
             "SELECT account.id, account.username, \
-                    COALESCE(ARRAY(SELECT ug.group_name FROM user_groups ug \
-                                   WHERE ug.user_id = account.id ORDER BY ug.group_name COLLATE \"C\" ASC), \
-                             ARRAY[]::TEXT[]) AS groups, \
+                    COALESCE( \
+                        ARRAY_AGG(ug.group_name ORDER BY ug.group_name COLLATE \"C\" ASC) \
+                            FILTER (WHERE ug.group_name IS NOT NULL), \
+                        ARRAY[]::TEXT[] \
+                    ) AS groups, \
                     account.first_name, account.last_name, account.avatar_url \
              FROM users account \
-             WHERE account.deleted_at IS NULL ORDER BY account.username ASC",
+             LEFT JOIN user_groups ug ON ug.user_id = account.id \
+             WHERE account.deleted_at IS NULL \
+             GROUP BY account.id \
+             ORDER BY account.username ASC",
         )
         .fetch_all(&self.pool)
         .await

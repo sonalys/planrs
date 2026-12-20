@@ -578,6 +578,23 @@ impl InMemoryDocumentRepository {
     }
 
     #[cfg(test)]
+    pub async fn set_automation_next_run_at(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        next_run_at: DateTime<Utc>,
+    ) {
+        let mut documents = self.documents.lock().await;
+        let document = documents.get_mut(&id).expect("the document exists");
+        let automation = document
+            .automations
+            .get_mut(automation_id)
+            .expect("the automation exists");
+        automation.next_run_at = Some(next_run_at);
+        automation.schedule_error = None;
+    }
+
+    #[cfg(test)]
     pub fn remove_block_before_next_command(&self, block_id: &str) {
         *self.remove_block_before_command.lock().unwrap() = Some(block_id.to_owned());
     }
