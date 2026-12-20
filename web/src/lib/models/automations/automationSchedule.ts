@@ -641,6 +641,56 @@ function cronPatternProblem(raw: string): string | null {
   return null
 }
 
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function zoneOffsetMinutes(epochMs: number, tz: string): number {
+  const local = localDateTimeInZone(epochMs, tz)
+  const [datePart, timePart] = local.split('T')
+  const [y, mo, da] = datePart.split('-').map(Number)
+  const [hh, mm] = timePart.split(':').map(Number)
+  return Math.round((Date.UTC(y, mo - 1, da, hh, mm) - epochMs) / 60_000)
+}
+
+export function scheduleDstShiftNotice(
+  block: ScheduleBlock,
+  resolvedIso?: string | null,
+): string | null {
+  if (block.mode !== 'once' || !resolvedIso) return null
+  if (!validCalendarDate(block.date)) return null
+  const tp = timeParts(block.time)
+  if (!tp) return null
+  const tz = block.time_zone.trim()
+  if (!tz || !isValidTimeZone(tz)) return null
+  const ms = Date.parse(resolvedIso)
+  if (Number.isNaN(ms)) return null
+  const requested = `${block.date}T${block.time}`
+  const actual = localDateTimeInZone(ms, tz)
+  if (actual === requested) return null
+  const [y, mo, da] = block.date.split('-').map(Number)
+  const utcGuess = Date.UTC(y, mo - 1, da, tp.hour, tp.minute)
+  const offBefore = zoneOffsetMinutes(utcGuess - 24 * 3_600_000, tz)
+  const offAfter = zoneOffsetMinutes(utcGuess + 24 * 3_600_000, tz)
+  if (offAfter <= offBefore) return null
+  const candBefore = utcGuess - offBefore * 60_000
+  const candAfter = utcGuess - offAfter * 60_000
+  if (
+    localDateTimeInZone(candBefore, tz) === requested ||
+    localDateTimeInZone(candAfter, tz) === requested
+  ) {
+    return null
+  }
+  if (ms < candAfter || ms > candBefore || actual <= requested) return null
+  const actualTime = actual.slice(11)
+  return `${block.time} does not exist on ${block.date} in ${tz} due to daylight saving time; runs at ${actualTime}`
+}
+
 export function scheduleProblem(
   block: ScheduleBlock,
   now?: number,
@@ -650,8 +700,11 @@ export function scheduleProblem(
       return scheduleMinutes(block) === 0
         ? 'needs how often, in whole units'
         : null
-    case 'cron':
-      return cronPatternProblem(block.cron)
+    case 'cron': {
+      const cronErr = cronPatternProblem(block.cron)
+      if (cronErr) return cronErr
+      return block.time_zone.trim() === '' ? 'needs a time zone' : null
+    }
     default:
       if (!timeParts(block.time)) return 'needs a time'
       if (block.mode === 'weekly' && block.days.length === 0)
@@ -661,6 +714,7 @@ export function scheduleProblem(
         if (!validCalendarDate(block.date)) {
           return 'is not a valid calendar date'
         }
+        if (block.time_zone.trim() === '') return 'needs a time zone'
         if (
           now !== undefined &&
           `${block.date}T${block.time}` <=
@@ -668,8 +722,9 @@ export function scheduleProblem(
         ) {
           return 'date and time is in the past and will not run'
         }
+        return null
       }
-      return null
+      return block.time_zone.trim() === '' ? 'needs a time zone' : null
   }
 }
 

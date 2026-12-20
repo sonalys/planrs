@@ -34,6 +34,7 @@ import {
   type TraceStatus,
 } from '@/lib/models/automations/automations'
 import { uuidv7 } from '@/lib/models/ids'
+import { normalizeFlowRuleProblems } from '@/lib/models/automations/flowDiagnostics'
 import {
   automationFromRulesDraft,
   newRulesDraft,
@@ -706,21 +707,25 @@ export function reportForRules(draft: RulesDraft): AutomationReport {
   const scheduleHeaderRe =
     /^(?:a cron pattern holds at most |schedule\(|at\(|every\(|runs every |['‘][^'’]*['’] (?:has \d+ fields; a pattern has five|is not a cron pattern:|never matches a calendar date|is no(?:t a)? date and time like))/
   const usedRuleScheduleIdx = new Map<number, number>()
-  const normalizedProblems = report.problems.map((problem) => {
-    if (
-      problem.part !== 'header' ||
-      problem.rule === undefined ||
-      !scheduleHeaderRe.test(problem.message)
-    ) {
-      return problem
-    }
-    const errs = flowScheduleErrorsByRule.get(problem.rule)
-    if (!errs || errs.length === 0) return problem
-    const nextIdx = usedRuleScheduleIdx.get(problem.rule) ?? 0
-    if (nextIdx >= errs.length) return problem
-    usedRuleScheduleIdx.set(problem.rule, nextIdx + 1)
-    return { ...problem, message: errs[nextIdx] }
-  })
+  const normalizedProblems = normalizeFlowRuleProblems(
+    draft,
+    report.problems.map((problem) => {
+      if (
+        problem.part !== 'header' ||
+        problem.rule === undefined ||
+        !scheduleHeaderRe.test(problem.message)
+      ) {
+        return problem
+      }
+      const errs = flowScheduleErrorsByRule.get(problem.rule)
+      if (!errs || errs.length === 0) return problem
+      const nextIdx = usedRuleScheduleIdx.get(problem.rule) ?? 0
+      if (nextIdx >= errs.length) return problem
+      usedRuleScheduleIdx.set(problem.rule, nextIdx + 1)
+      return { ...problem, message: errs[nextIdx] }
+    }),
+    pluginCatalogState.catalog,
+  )
   return {
     ...report,
     problems: [...unpicked, ...normalizedProblems, ...conflicts],

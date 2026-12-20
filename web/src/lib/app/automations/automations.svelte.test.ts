@@ -8,7 +8,12 @@ import {
   takeAutomationTracesChanged,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import type { AutomationServerStatus } from '@/lib/models/automations/automations'
+import {
+  type AutomationServerStatus,
+  scheduleDstShiftNotice,
+  scheduleProblem,
+  scheduleTrigger,
+} from '@/lib/models/automations/automations'
 import type { DocumentId } from '@/lib/models/ids'
 
 vi.mock('@/lib/app/core/access.svelte', () => ({
@@ -454,5 +459,261 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     expect(
       mixedHeaderProbs.some((p) => !p.message.startsWith('Schedule:')),
     ).toBe(true)
+  })
+
+  it('normalizes flow action diagnostics and previews cron, monthly, and DST once schedules', async () => {
+    const { previewSchedule, reportForRules } = await import(
+      './automations.svelte'
+    )
+    const { compileFlowToRules } = await import(
+      '@/lib/models/automations/flowCompile'
+    )
+    const { addNode, connectPorts, createEmptyFlowGraph, updateNode } =
+      await import('@/lib/models/automations/flowGraphMutations')
+
+    const crdt = pageDoc.crdt
+    expect(crdt).not.toBeNull()
+    if (!crdt) return
+    writePageProperty(crdt, PAGE_ID, 'x', { type: 'integer', value: 1 })
+    writePageProperty(crdt, PAGE_ID, 'out', { type: 'integer', value: 0 })
+    const props = propertiesById(crdt)
+    const xId = props.find((p) => p.name === 'x')?.id
+    const outId = props.find((p) => p.name === 'out')?.id
+    expect(xId).toBeDefined()
+    expect(outId).toBeDefined()
+    if (!xId || !outId) return
+
+    const vKey = (id: string) =>
+      `v_${PAGE_ID.replaceAll('-', '_')}_prop_${id.replaceAll('-', '_')}`
+    const prevImpl = automationValuesForMock.getMockImplementation()
+    automationValuesForMock.mockImplementation(() => ({
+      handles: {
+        [vKey(xId)]: { kind: 'property', name: 'x', type: 'integer' },
+        [vKey(outId)]: { kind: 'property', name: 'out', type: 'integer' },
+      },
+      labels: {},
+      checked: [],
+      unloaded: [],
+    }))
+    try {
+      let emptyGraph = createEmptyFlowGraph('auto-needs-action', 'rules')
+      emptyGraph.name = 'NoAction'
+      const trigId = Object.keys(emptyGraph.nodes)[0]
+      emptyGraph = updateNode(emptyGraph, trigId, (nd) =>
+        nd.kind === 'trigger'
+          ? {
+              ...nd,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: PAGE_ID, property: xId },
+                  event: 'changed',
+                },
+              ],
+            }
+          : nd,
+      )
+      const emptyReport = reportForRules(compileFlowToRules(emptyGraph))
+      expect(
+        emptyReport.problems.some((p) => p.message === 'needs an action'),
+      ).toBe(false)
+      expect(
+        emptyReport.problems.some(
+          (p) =>
+            p.nodeId === trigId &&
+            p.message === 'Connect a trigger to at least one action',
+        ),
+      ).toBe(true)
+
+      let branchGraph = emptyGraph
+      const cond = addNode(branchGraph, 'condition')!
+      branchGraph = updateNode(cond.graph, cond.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: {
+                  kind: 'ref',
+                  ref: {
+                    kind: 'page_value',
+                    attrs: { doc: PAGE_ID, property: xId },
+                  },
+                },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const notify = addNode(branchGraph, 'notify')!
+      branchGraph = notify.graph
+      const condTx = addNode(branchGraph, 'conditional')!
+      branchGraph = condTx.graph
+      const setOut = addNode(branchGraph, 'set')!
+      branchGraph = updateNode(setOut.graph, setOut.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: PAGE_ID, property: outId },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      branchGraph = connectPorts(branchGraph, trigId, 'out', cond.nodeId, 'gate')
+      branchGraph = connectPorts(
+        branchGraph,
+        cond.nodeId,
+        'out',
+        notify.nodeId,
+        'gate',
+      )
+      branchGraph = connectPorts(
+        branchGraph,
+        cond.nodeId,
+        'else',
+        condTx.nodeId,
+        'gate',
+      )
+      branchGraph = connectPorts(
+        branchGraph,
+        condTx.nodeId,
+        'then',
+        setOut.nodeId,
+        'gate',
+      )
+      branchGraph = connectPorts(
+        branchGraph,
+        condTx.nodeId,
+        'out',
+        setOut.nodeId,
+        'value',
+      )
+      const branchReport = reportForRules(compileFlowToRules(branchGraph))
+      expect(
+        branchReport.problems.filter((p) => p.nodeId === cond.nodeId),
+      ).toEqual([])
+      expect(
+        branchReport.problems.filter((p) => p.nodeId === setOut.nodeId),
+      ).toEqual([])
+      expect(
+        branchReport.problems.some(
+          (p) =>
+            p.nodeId === notify.nodeId &&
+            p.message.includes('notification title'),
+        ),
+      ).toBe(true)
+      expect(
+        branchReport.problems.some((p) => p.nodeId === condTx.nodeId),
+      ).toBe(true)
+    } finally {
+      if (prevImpl) automationValuesForMock.mockImplementation(prevImpl)
+      else
+        automationValuesForMock.mockImplementation(() => ({
+          handles: {},
+          labels: {},
+          checked: [],
+          unloaded: [],
+        }))
+    }
+
+    const cronPatterns = [
+      '0 9 * * *',
+      '0 9 * * 1-5',
+      '0 9 L * *',
+      '0 9 * * 1#2',
+      '0 14 L * *',
+    ]
+    for (const cron of cronPatterns) {
+      const block = {
+        kind: 'schedule' as const,
+        mode: 'cron' as const,
+        cron,
+        time_zone: 'UTC',
+      }
+      expect(scheduleProblem(block)).toBeNull()
+      const preview = previewSchedule(scheduleTrigger(block))
+      expect('next' in preview && preview.next.length).toBe(5)
+    }
+
+    const monthlyFirst = {
+      kind: 'schedule' as const,
+      mode: 'monthly' as const,
+      day: '1',
+      time: '09:00',
+      time_zone: 'UTC',
+    }
+    expect(scheduleProblem(monthlyFirst)).toBeNull()
+    const monthlyPreview = previewSchedule(scheduleTrigger(monthlyFirst))
+    expect('next' in monthlyPreview && monthlyPreview.next.length).toBe(5)
+
+    const dstOnce = {
+      kind: 'schedule' as const,
+      mode: 'once' as const,
+      date: '2027-03-14',
+      time: '02:30',
+      time_zone: 'America/New_York',
+    }
+    expect(scheduleProblem(dstOnce)).toBeNull()
+    const dstPreview = previewSchedule(scheduleTrigger(dstOnce))
+    expect('next' in dstPreview ? dstPreview.next : []).toEqual([
+      '2027-03-14T07:30:00.000Z',
+    ])
+    expect(
+      scheduleDstShiftNotice(
+        dstOnce,
+        'next' in dstPreview ? dstPreview.next[0] : null,
+      ),
+    ).toBe(
+      '02:30 does not exist on 2027-03-14 in America/New_York due to daylight saving time; runs at 03:30',
+    )
+    expect(
+      scheduleDstShiftNotice(
+        {
+          kind: 'schedule',
+          mode: 'once',
+          date: '2027-03-14',
+          time: '09:00',
+          time_zone: 'America/New_York',
+        },
+        '2027-03-15T13:00:00.000Z',
+      ),
+    ).toBeNull()
+    expect(
+      scheduleDstShiftNotice(
+        {
+          kind: 'schedule',
+          mode: 'once',
+          date: '2027-03-14',
+          time: '02:30',
+          time_zone: 'Mars/Olympus',
+        },
+        '2027-03-14T07:30:00.000Z',
+      ),
+    ).toBeNull()
+    expect(
+      scheduleDstShiftNotice(dstOnce, '2027-03-15T07:30:00.000Z'),
+    ).toBeNull()
+    expect(
+      scheduleDstShiftNotice(
+        {
+          kind: 'schedule',
+          mode: 'once',
+          date: '2027-03-14',
+          time: '02:30',
+          time_zone: 'Pacific/Kiritimati',
+        },
+        '2027-03-13T12:30:00.000Z',
+      ),
+    ).toBeNull()
+    expect(
+      scheduleProblem({
+        kind: 'schedule',
+        mode: 'cron',
+        cron: '0 9 * * *',
+        time_zone: '',
+      }),
+    ).toBe('needs a time zone')
   })
 })

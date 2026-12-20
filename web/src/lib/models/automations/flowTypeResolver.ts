@@ -1192,7 +1192,7 @@ export function effectiveValueSourceSlot(
         continue
       }
       if (items.length > 1) {
-        fields[key] = { kind: 'list', items }
+        fields[key] = { kind: 'list', items, syntheticMerge: true }
         continue
       }
     }
@@ -1777,7 +1777,7 @@ export function effectivePortSlot(
       if (slot) items.push(slot)
     }
     if (items.length === 1) return items[0]
-    if (items.length > 1) return { kind: 'list', items }
+    if (items.length > 1) return { kind: 'list', items, syntheticMerge: true }
   }
   return fallback ?? { kind: 'empty' }
 }
@@ -1991,23 +1991,50 @@ export function resolveSlotValueType(
       return { type: 'record', fields }
     }
     case 'list': {
+      const mergeListItemTypes = (a: DslType, b: DslType): DslType => {
+        if (a.type === 'any' || b.type === 'any') return { type: 'any' }
+        if (
+          (a.type === 'integer' && b.type === 'float') ||
+          (a.type === 'float' && b.type === 'integer')
+        ) {
+          return { type: 'float' }
+        }
+        if (a.type === 'list' && b.type === 'list') {
+          const item = mergeListItemTypes(
+            a.item ?? { type: 'any' },
+            b.item ?? { type: 'any' },
+          )
+          return a.unordered === true || b.unordered === true
+            ? { type: 'list', item, unordered: true }
+            : { type: 'list', item }
+        }
+        if (a.type === 'record' && b.type === 'record') {
+          const aKeys = Object.keys(a.fields)
+          const bKeys = Object.keys(b.fields)
+          if (aKeys.length !== bKeys.length) return { type: 'any' }
+          const mergedFields: Record<string, DslType> = {}
+          for (const k of aKeys) {
+            if (!(k in b.fields)) return { type: 'any' }
+            mergedFields[k] = mergeListItemTypes(a.fields[k], b.fields[k])
+          }
+          return { type: 'record', fields: mergedFields }
+        }
+        if (a.type !== b.type) return { type: 'any' }
+        return a
+      }
       let common: DslType | null = null
       for (const item of slot.items) {
         if (item.kind === 'empty') continue
         const raw = resolveSlotValueType(item, graph, values, catalog, visited)
         const elem =
-          raw.type === 'list' ? (raw.item ?? { type: 'any' as const }) : raw
-        if (!common || common.type === 'any') {
+          (slot.syntheticMerge === true || item.kind !== 'list') &&
+          raw.type === 'list'
+            ? (raw.item ?? { type: 'any' as const })
+            : raw
+        if (!common) {
           common = elem
-        } else if (elem.type !== 'any' && common.type !== elem.type) {
-          if (
-            (common.type === 'integer' && elem.type === 'float') ||
-            (common.type === 'float' && elem.type === 'integer')
-          ) {
-            common = { type: 'float' }
-          } else {
-            common = { type: 'any' }
-          }
+        } else {
+          common = mergeListItemTypes(common, elem)
         }
       }
       return { type: 'list', item: common ?? { type: 'any' } }
@@ -2314,6 +2341,7 @@ function computeTransformOutputType(
       if (config.op === 'abs') {
         if (l.type === 'integer') return { type: 'integer' }
         if (l.type === 'duration') return { type: 'duration' }
+        if (l.type === 'any') return { type: 'any' }
         return { type: 'float' }
       }
       if (config.op === 'clamp') {
@@ -2328,6 +2356,16 @@ function computeTransformOutputType(
             ? resolveSlotValueType(maxSlot, graph, values, catalog, visited)
             : ({ type: 'integer' } as const)
         if (
+          l.type === 'float' ||
+          minT.type === 'float' ||
+          maxT.type === 'float'
+        ) {
+          return { type: 'float' }
+        }
+        if (l.type === 'any' || minT.type === 'any' || maxT.type === 'any') {
+          return { type: 'any' }
+        }
+        if (
           l.type === 'integer' &&
           minT.type === 'integer' &&
           maxT.type === 'integer'
@@ -2341,6 +2379,8 @@ function computeTransformOutputType(
         rightSlot.kind !== 'empty'
           ? resolveSlotValueType(rightSlot, graph, values, catalog, visited)
           : l
+      if (l.type === 'float' || r.type === 'float') return { type: 'float' }
+      if (l.type === 'any' || r.type === 'any') return { type: 'any' }
       if (l.type === 'integer' && r.type === 'integer') {
         return { type: 'integer' }
       }

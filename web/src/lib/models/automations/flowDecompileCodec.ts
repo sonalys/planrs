@@ -29,7 +29,7 @@ type ParsedXml =
 function decodeXmlEntities(raw: string): string {
   return raw.replace(
     /&(amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#[0-9]+);/g,
-    (_, entity: string) => {
+    (match, entity: string) => {
       switch (entity) {
         case 'amp':
           return '&'
@@ -41,11 +41,17 @@ function decodeXmlEntities(raw: string): string {
           return '"'
         case 'apos':
           return "'"
-        default:
-          if (entity.startsWith('#x')) {
-            return String.fromCodePoint(Number.parseInt(entity.slice(2), 16))
-          }
-          return String.fromCodePoint(Number.parseInt(entity.slice(1), 10))
+        default: {
+          const cp = entity.startsWith('#x')
+            ? Number.parseInt(entity.slice(2), 16)
+            : Number.parseInt(entity.slice(1), 10)
+          return Number.isInteger(cp) &&
+            cp > 0 &&
+            cp <= 0x10ffff &&
+            (cp < 0xd800 || cp > 0xdfff)
+            ? String.fromCodePoint(cp)
+            : match
+        }
       }
     },
   )
@@ -93,6 +99,7 @@ function parseCodePieces(inner: string): XmlPiece[] | null {
 }
 
 export function parseExpressionXml(xml: string): ParsedXml {
+  if (typeof xml !== 'string') return { kind: 'invalid' }
   const trimmed = xml.trim()
   if (trimmed === '' || trimmed === '<expression v="1"/>') {
     return { kind: 'empty' }
@@ -216,9 +223,33 @@ export function isSingleBalancedParens(text: string): boolean {
   const s = text.trim()
   if (s.length <= 2 || !s.startsWith('(') || !s.endsWith(')')) return false
   let depth = 0
+  let brace = 0
   let inStr: string | null = null
+  const templateBraceDepths: number[] = []
   for (let i = 0; i < s.length; i += 1) {
     const ch = s[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (s[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && s[i + 1] === '$' && s[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && s[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
     if (inStr) {
       if (ch === '\\') i += 1
       else if (ch === inStr) inStr = null
@@ -228,7 +259,17 @@ export function isSingleBalancedParens(text: string): boolean {
       inStr = ch
       continue
     }
-    if (ch === '(') depth += 1
+    if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    } else if (ch === '(') depth += 1
     else if (ch === ')') {
       depth -= 1
       if (depth === 0 && i < s.length - 1) return false
@@ -252,8 +293,31 @@ export function splitTopLevel(text: string, delimiter: string): string[] {
   let brace = 0
   let bracket = 0
   let inStr: string | null = null
+  const templateBraceDepths: number[] = []
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (text[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && text[i + 1] === '$' && text[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && text[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
     if (inStr) {
       if (ch === '\\') i += 1
       else if (ch === inStr) inStr = null
@@ -266,8 +330,16 @@ export function splitTopLevel(text: string, delimiter: string): string[] {
     if (ch === '(') paren += 1
     else if (ch === ')') paren -= 1
     else if (ch === '{') brace += 1
-    else if (ch === '}') brace -= 1
-    else if (ch === '[') bracket += 1
+    else if (ch === '}') {
+      brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    } else if (ch === '[') bracket += 1
     else if (ch === ']') bracket -= 1
     else if (
       paren === 0 &&
@@ -344,10 +416,13 @@ function decompileTriggerArg(
     return { kind: 'literal', valueType: 'boolean', value: s === 'true' }
   }
   if (/^-?\d+$/.test(s)) {
-    return {
-      kind: 'literal',
-      valueType: 'integer',
-      value: Number.parseInt(s, 10),
+    const num = Number(s)
+    if (Number.isSafeInteger(num)) {
+      return {
+        kind: 'literal',
+        valueType: 'integer',
+        value: num,
+      }
     }
   }
   if (/^-?\d+\.\d+$/.test(s)) {

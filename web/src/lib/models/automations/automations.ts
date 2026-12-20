@@ -22,6 +22,7 @@ export {
   type ScheduleMode,
   type ScheduleUnit,
   scheduleDescription,
+  scheduleDstShiftNotice,
   scheduleFromTrigger,
   scheduleInMode,
   scheduleLabel,

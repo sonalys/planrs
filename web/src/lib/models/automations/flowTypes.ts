@@ -397,6 +397,7 @@ export type SlotValue =
   | {
       kind: 'list'
       items: SlotValue[]
+      syntheticMerge?: true
     }
   | {
       kind: 'conditional'
