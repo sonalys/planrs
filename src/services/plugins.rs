@@ -536,6 +536,15 @@ impl Plugins {
                     }));
                     answer = Err(why.to_owned());
                 }
+                Err(RepositoryError::PluginStorageConflict) => {
+                    let why = "The plugin's store changed while the call was running: its writes were not kept.";
+                    lines.push(line(LogLine {
+                        level: LogLevel::Warn,
+                        source: LogSource::Host,
+                        message: why.to_owned(),
+                    }));
+                    answer = Err(why.to_owned());
+                }
                 Err(error) => {
                     tracing::error!(
                         target: LOG_TARGET,

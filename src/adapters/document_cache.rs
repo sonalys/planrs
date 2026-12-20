@@ -425,6 +425,20 @@ impl OwnedChange {
     }
 }
 
+enum OwnedAppendChange {
+    Update(Arc<[u8]>),
+    Local(Arc<OwnedChange>),
+}
+
+impl OwnedAppendChange {
+    fn from_borrowed(change: Change<'_>) -> Self {
+        match change {
+            Change::Update(update) => Self::Update(Arc::from(update)),
+            local => Self::Local(Arc::new(OwnedChange::from_local(local))),
+        }
+    }
+}
+
 enum LocalChangeOutcome {
     Changed(Box<Applied>, Option<AutomationRun>),
     Unchanged(Option<AutomationRun>),
@@ -1150,9 +1164,58 @@ impl<S: DocumentStore> DocumentCache<S> {
         expected_permission_generation: Option<i64>,
         expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
-        let slot = self.touch(id);
+        let cache = self.clone();
+        let owned = OwnedAppendChange::from_borrowed(change);
+        tokio::spawn(
+            async move {
+                cache
+                    .append_with_generation_owned(
+                        id,
+                        actor_id,
+                        owned,
+                        expected_permission_generation,
+                        expected_snapshot_epoch,
+                    )
+                    .await
+            }
+            .in_current_span(),
+        )
+        .await
+        .map_err(RepositoryError::storage("Document update task failed"))?
+    }
+    async fn append_with_generation_owned(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        change: OwnedAppendChange,
+        expected_permission_generation: Option<i64>,
+        expected_snapshot_epoch: Option<i64>,
+    ) -> RepositoryResult<Option<AppendOutcome>> {
+        struct SlotFinishGuard<'a, S: DocumentStore> {
+            cache: &'a DocumentCache<S>,
+            id: DocumentId,
+            slot: Option<Arc<Slot>>,
+        }
+        impl<S: DocumentStore> SlotFinishGuard<'_, S> {
+            fn slot(&self) -> &Slot {
+                self.slot.as_deref().expect("slot guard active")
+            }
+        }
+        impl<S: DocumentStore> Drop for SlotFinishGuard<'_, S> {
+            fn drop(&mut self) {
+                if let Some(slot) = self.slot.take() {
+                    self.cache.finish(self.id, slot);
+                }
+            }
+        }
+
+        let finish_guard = SlotFinishGuard {
+            cache: self,
+            id,
+            slot: Some(self.touch(id)),
+        };
         let result = async {
-            let mut guard = slot.entry.lock().await;
+            let mut guard = finish_guard.slot().entry.lock().await;
             let mut reloaded = false;
             loop {
                 match self
@@ -1160,7 +1223,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                         &mut guard,
                         id,
                         actor_id,
-                        change,
+                        &change,
                         expected_permission_generation,
                         expected_snapshot_epoch,
                     )
@@ -1188,7 +1251,7 @@ impl<S: DocumentStore> DocumentCache<S> {
             }
         }
         .await;
-        self.finish(id, slot);
+        drop(finish_guard);
         result
     }
     async fn append_once(
@@ -1196,7 +1259,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         guard: &mut Option<Entry>,
         id: DocumentId,
         actor_id: UserId,
-        change: Change<'_>,
+        change: &OwnedAppendChange,
         expected_permission_generation: Option<i64>,
         expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Result<Option<AppendOutcome>, Appended>> {
@@ -1205,90 +1268,95 @@ impl<S: DocumentStore> DocumentCache<S> {
         };
         let mut claims: Vec<(u64, Option<UserId>)> = Vec::new();
         let mut run = None;
-        let (mut entry, applied) = if let Change::Update(update) = change {
-            let Some(entry) = guard.take() else {
-                return Ok(Ok(None));
-            };
-            let bytes = update.to_vec();
-            let limit = self.inner.max_state_bytes;
-            let (restored, outcome) = ValidationPool::global()
-                .run(move || {
-                    apply_client_update_on_entry(
-                        id,
-                        entry,
-                        &bytes,
-                        actor_id,
-                        limit,
-                        expected_snapshot_epoch,
-                    )
+        let (mut entry, applied) = match change {
+            OwnedAppendChange::Update(update) => {
+                let Some(entry) = guard.take() else {
+                    return Ok(Ok(None));
+                };
+                let bytes = Arc::clone(update);
+                let limit = self.inner.max_state_bytes;
+                let (restored, outcome) = ValidationPool::global()
+                    .run(move || {
+                        apply_client_update_on_entry(
+                            id,
+                            entry,
+                            &bytes,
+                            actor_id,
+                            limit,
+                            expected_snapshot_epoch,
+                        )
+                    })
+                    .await
+                    .map_err(RepositoryError::from)?;
+                match outcome {
+                    Ok(Some((applied, update_claims))) => {
+                        let Some(entry) = restored else {
+                            return Err(RepositoryError::storage(
+                                "Document entry disappeared after update",
+                            )("missing entry"));
+                        };
+                        claims = update_claims;
+                        (entry, applied)
+                    }
+                    Ok(None) => {
+                        let last_event_id =
+                            restored.as_ref().map_or(0, |entry| entry.last_event_id);
+                        *guard = restored;
+                        return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, None))));
+                    }
+                    Err(error) => {
+                        if let Some(entry) = restored {
+                            *guard = Some(entry);
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            OwnedAppendChange::Local(owned) => {
+                let Some(entry) = guard.as_ref() else {
+                    return Ok(Ok(None));
+                };
+                let client = entry.document.client_id();
+                match entry.clients.get(&client) {
+                    None => claims.push((client, None)),
+                    Some(None) => {}
+                    Some(Some(_)) => {
+                        guard.take();
+                        return Ok(Err(Appended::Stale));
+                    }
+                }
+                let Some(entry) = guard.take() else {
+                    return Ok(Ok(None));
+                };
+                let owned = Arc::clone(owned);
+                let limit = self.inner.max_state_bytes;
+                let (restored, outcome) = tokio::task::spawn_blocking(move || {
+                    apply_local_change_on_entry(id, entry, &owned, actor_id, limit)
                 })
                 .await
-                .map_err(RepositoryError::from)?;
-            match outcome {
-                Ok(Some((applied, update_claims))) => {
-                    let Some(entry) = restored else {
-                        return Err(RepositoryError::storage(
-                            "Document entry disappeared after update",
-                        )("missing entry"));
-                    };
-                    claims = update_claims;
-                    (entry, applied)
-                }
-                Ok(None) => {
-                    let last_event_id = restored.as_ref().map_or(0, |entry| entry.last_event_id);
-                    *guard = restored;
-                    return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, None))));
-                }
-                Err(error) => {
-                    if let Some(entry) = restored {
-                        *guard = Some(entry);
+                .map_err(RepositoryError::storage("Document update task failed"))?;
+                match outcome {
+                    Ok(LocalChangeOutcome::Changed(applied, ran)) => {
+                        let Some(entry) = restored else {
+                            return Err(RepositoryError::storage(
+                                "Document entry disappeared after update",
+                            )("missing entry"));
+                        };
+                        run = ran;
+                        (entry, *applied)
                     }
-                    return Err(error);
-                }
-            }
-        } else {
-            let Some(entry) = guard.as_ref() else {
-                return Ok(Ok(None));
-            };
-            let client = entry.document.client_id();
-            match entry.clients.get(&client) {
-                None => claims.push((client, None)),
-                Some(None) => {}
-                Some(Some(_)) => {
-                    guard.take();
-                    return Ok(Err(Appended::Stale));
-                }
-            }
-            let Some(entry) = guard.take() else {
-                return Ok(Ok(None));
-            };
-            let owned = OwnedChange::from_local(change);
-            let limit = self.inner.max_state_bytes;
-            let (restored, outcome) = tokio::task::spawn_blocking(move || {
-                apply_local_change_on_entry(id, entry, &owned, actor_id, limit)
-            })
-            .await
-            .map_err(RepositoryError::storage("Document update task failed"))?;
-            match outcome {
-                Ok(LocalChangeOutcome::Changed(applied, ran)) => {
-                    let Some(entry) = restored else {
-                        return Err(RepositoryError::storage(
-                            "Document entry disappeared after update",
-                        )("missing entry"));
-                    };
-                    run = ran;
-                    (entry, *applied)
-                }
-                Ok(LocalChangeOutcome::Unchanged(ran)) => {
-                    let last_event_id = restored.as_ref().map_or(0, |entry| entry.last_event_id);
-                    *guard = restored;
-                    return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, ran))));
-                }
-                Err(error) => {
-                    if let Some(entry) = restored {
-                        *guard = Some(entry);
+                    Ok(LocalChangeOutcome::Unchanged(ran)) => {
+                        let last_event_id =
+                            restored.as_ref().map_or(0, |entry| entry.last_event_id);
+                        *guard = restored;
+                        return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, ran))));
                     }
-                    return Err(error);
+                    Err(error) => {
+                        if let Some(entry) = restored {
+                            *guard = Some(entry);
+                        }
+                        return Err(error);
+                    }
                 }
             }
         };
@@ -1878,5 +1946,138 @@ mod section_cache_tests {
             .unwrap();
         let stored = outcome.stored().unwrap();
         assert!(stored.detected_notifications.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_append_completes_store_and_preserves_cache_entry() {
+        struct DelayedStore {
+            inner: OneDocStore,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            appended: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl DocumentStore for DelayedStore {
+            async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
+                self.inner.load(id).await
+            }
+
+            async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended> {
+                self.entered.notify_waiters();
+                self.release.notified().await;
+                let res = self.inner.append(append).await?;
+                self.appended
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(res)
+            }
+
+            async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
+                self.inner.write_back(write).await
+            }
+        }
+
+        let mut initial = CrdtDocument::new();
+        initial.set_property("title", &json!("Before")).unwrap();
+        let id = DocumentId::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let appended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = DelayedStore {
+            inner: OneDocStore::new(&initial),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            appended: Arc::clone(&appended),
+        };
+        let cache = DocumentCache::new(store, 4);
+
+        let mut peer = CrdtDocument::restore(&initial.encode_state(), &[]).unwrap();
+        let sv = peer.state_vector();
+        peer.set_property("title", &json!("After")).unwrap();
+        let delta = peer.encode_rest(&sv).unwrap();
+
+        let entered_fut = entered.notified();
+        {
+            let append_fut = cache.append_update(id, UserId::new(), &delta);
+            tokio::select! {
+                biased;
+                _ = entered_fut => {}
+                _ = append_fut => panic!("append should wait on release"),
+            }
+        }
+        release.notify_waiters();
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        assert_eq!(appended.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(loaded.last_event_id, 1);
+        assert_eq!(
+            loaded.document().get_properties().unwrap()["title"],
+            json!("After")
+        );
+    }
+
+    #[tokio::test]
+    async fn panicking_append_releases_slot_via_finish_guard() {
+        struct PanicOnceStore {
+            inner: OneDocStore,
+            panicked: std::sync::atomic::AtomicBool,
+        }
+
+        #[async_trait::async_trait]
+        impl DocumentStore for PanicOnceStore {
+            async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
+                self.inner.load(id).await
+            }
+
+            async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended> {
+                if !self
+                    .panicked
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    panic!("simulated append panic");
+                }
+                self.inner.append(append).await
+            }
+
+            async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
+                self.inner.write_back(write).await
+            }
+        }
+
+        let mut initial = CrdtDocument::new();
+        initial.set_property("title", &json!("Before")).unwrap();
+        let id = DocumentId::new();
+        let cache = DocumentCache::new(
+            PanicOnceStore {
+                inner: OneDocStore::new(&initial),
+                panicked: std::sync::atomic::AtomicBool::new(false),
+            },
+            1,
+        );
+        let mut peer = CrdtDocument::restore(&initial.encode_state(), &[]).unwrap();
+        let sv = peer.state_vector();
+        peer.set_property("title", &json!("After")).unwrap();
+        let delta = peer.encode_rest(&sv).unwrap();
+
+        let err = cache
+            .append_update(id, UserId::new(), &delta)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RepositoryError::Storage { .. }));
+
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        assert_eq!(
+            loaded.document().get_properties().unwrap()["title"],
+            json!("Before")
+        );
+        cache
+            .append_update(id, UserId::new(), &delta)
+            .await
+            .unwrap()
+            .unwrap();
+        let after = cache.load(id).await.unwrap().unwrap();
+        assert_eq!(
+            after.document().get_properties().unwrap()["title"],
+            json!("After")
+        );
     }
 }

@@ -124,21 +124,31 @@ pub struct InstallationState {
 pub struct StorageChange {
     pub set: BTreeMap<String, Vec<u8>>,
     pub removed: Vec<String>,
+    pub expected: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl StorageChange {
     pub fn between(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec<u8>>) -> Self {
+        let mut set = BTreeMap::new();
+        let mut expected = BTreeMap::new();
+        for (key, value) in after {
+            let previous = before.get(key);
+            if previous != Some(value) {
+                set.insert(key.clone(), value.clone());
+                expected.insert(key.clone(), previous.cloned());
+            }
+        }
+        let mut removed = Vec::new();
+        for (key, previous) in before {
+            if !after.contains_key(key) {
+                removed.push(key.clone());
+                expected.insert(key.clone(), Some(previous.clone()));
+            }
+        }
         Self {
-            set: after
-                .iter()
-                .filter(|(key, value)| before.get(*key) != Some(*value))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            removed: before
-                .keys()
-                .filter(|key| !after.contains_key(*key))
-                .cloned()
-                .collect(),
+            set,
+            removed,
+            expected,
         }
     }
 

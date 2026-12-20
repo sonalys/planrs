@@ -788,6 +788,26 @@ impl PluginRepository for PostgresRepository {
         if exists.is_none() {
             return Ok(());
         }
+        if !change.expected.is_empty() {
+            let expected_keys: Vec<&str> = change.expected.keys().map(String::as_str).collect();
+            let current_rows = sqlx::query(
+                "SELECT key, value FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)",
+            )
+            .bind(id)
+            .bind(&expected_keys)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to verify a plugin's store"))?;
+            let mut current: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            for row in &current_rows {
+                current.insert(column(row, "key")?, column(row, "value")?);
+            }
+            for (key, expected) in &change.expected {
+                if current.get(key) != expected.as_ref() {
+                    return Err(RepositoryError::PluginStorageConflict);
+                }
+            }
+        }
         if !change.removed.is_empty() {
             sqlx::query("DELETE FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)")
                 .bind(id)
@@ -830,12 +850,25 @@ impl PluginRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn clear_storage(&self, id: Uuid) -> RepositoryResult<()> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start emptying a plugin's store",
+        ))?;
+        let exists = sqlx::query("SELECT 1 FROM plugin_installations WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to lock a plugin's store"))?;
+        if exists.is_none() {
+            return Ok(());
+        }
         sqlx::query("DELETE FROM plugin_storage WHERE installation_id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage("Failed to empty a plugin's store"))?;
-        Ok(())
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to empty a plugin's store"))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

@@ -549,8 +549,16 @@ impl PluginRepository for InMemoryPluginRepository {
         change: &StorageChange,
         quota: u64,
     ) -> RepositoryResult<()> {
+        if change.is_empty() {
+            return Ok(());
+        }
         let mut tables = self.tables.lock().unwrap();
         let mut store = tables.storage.get(&id).cloned().unwrap_or_default();
+        for (key, expected) in &change.expected {
+            if store.get(key) != expected.as_ref() {
+                return Err(RepositoryError::PluginStorageConflict);
+            }
+        }
         for key in &change.removed {
             store.remove(key);
         }

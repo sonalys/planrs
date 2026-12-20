@@ -3327,3 +3327,198 @@ async fn block_owned_trigger_projects_without_automations_cascades_on_delete_and
     let second_tick = workspace.tick(t3 + Duration::minutes(1)).await;
     assert_eq!(second_tick.claimed, 0);
 }
+
+#[tokio::test]
+async fn author_access_rechecked_after_slow_plugin_call_blocks_revoked_writes() {
+    let (plugins, _repositories, gate, weather_id) =
+        installed_with_gate(vec![format!("HOLD{OPEN_METEO}")]).await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(
+            author,
+            "w",
+            &weather_with_concurrency(weather_id, "single"),
+            &plugins.catalog(),
+        )
+        .await;
+    let t1 = workspace.next_run().await;
+
+    let entered = gate.entered.notified();
+    let state_clone = workspace.state.clone();
+    let handle = tokio::spawn(async move { run_due_automations(&state_clone, t1).await });
+    entered.await;
+
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &workspace.document.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    gate.release.notify_waiters();
+
+    let ticked = handle.await.unwrap();
+    assert_eq!(ticked.stored, 0);
+    assert_eq!(ticked.failed, 1);
+    assert!(workspace.property("Temperature").await.is_none());
+    let recorded = workspace.schedule("w").await.last_result.unwrap();
+    assert_eq!(recorded["result"], json!("failed"));
+    assert!(
+        recorded["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("can no longer edit"))
+    );
+}
+
+#[tokio::test]
+async fn reschedule_unreadable_skips_trashed_and_record_run_guards_deleted_or_edited() {
+    let workspace = Workspace::with_plugins(None).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    let old_def = stamp(30);
+    workspace.save_automation(author, "a1", &old_def).await;
+    let t1 = Utc::now();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .record_automation_run_if_unchanged(
+            workspace.document,
+            "a1",
+            Some(&json!({ "name": "Different" })),
+            t1,
+            &json!({ "result": "stale" }),
+        )
+        .await
+        .unwrap();
+    assert!(workspace.schedule("a1").await.last_result.is_none());
+
+    let new_def = stamp(60);
+    workspace.save_automation(author, "a1", &new_def).await;
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .record_automation_run_if_unchanged(
+            workspace.document,
+            "a1",
+            Some(&old_def),
+            t1,
+            &json!({ "result": "stale" }),
+        )
+        .await
+        .unwrap();
+    assert!(workspace.schedule("a1").await.last_result.is_none());
+
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .delete_document(workspace.document, author)
+        .await
+        .unwrap();
+    workspace
+        .documents
+        .mark_automation_unreadable(workspace.document, "a1", "stale zone")
+        .await;
+    assert_eq!(
+        workspace
+            .state
+            .dependencies
+            .document_repository
+            .reschedule_unreadable_automations(t1 + Duration::minutes(1))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        workspace.schedule("a1").await.schedule_error.as_deref(),
+        Some("stale zone")
+    );
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .record_automation_run_if_unchanged(
+            workspace.document,
+            "a1",
+            Some(&new_def),
+            t1 + Duration::minutes(1),
+            &json!({ "result": "trashed" }),
+        )
+        .await
+        .unwrap();
+    assert!(workspace.schedule("a1").await.last_result.is_none());
+
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document(workspace.document)
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace
+            .state
+            .dependencies
+            .document_repository
+            .reschedule_unreadable_automations(t1 + Duration::minutes(2))
+            .await
+            .unwrap(),
+        1
+    );
+    let restored = workspace.schedule("a1").await;
+    assert_eq!(restored.schedule_error, None);
+    assert!(restored.next_run_at.is_some());
+}
+
+#[tokio::test]
+async fn plugin_storage_commit_detects_concurrent_lost_update_conflict() {
+    use crate::ports::{
+        error::RepositoryError,
+        plugins::{PluginRepository, StorageChange},
+    };
+    use std::collections::BTreeMap;
+
+    let repo = InMemoryPluginRepository::default();
+    let id = Uuid::now_v7();
+    let initial = BTreeMap::from([("counter".to_owned(), b"1".to_vec())]);
+    repo.commit_storage(
+        id,
+        &StorageChange::between(&BTreeMap::new(), &initial),
+        1024,
+    )
+    .await
+    .unwrap();
+
+    let snap_a = repo.storage(id).await.unwrap();
+    let snap_b = repo.storage(id).await.unwrap();
+    let mut after_a = snap_a.clone();
+    after_a.insert("counter".to_owned(), b"2".to_vec());
+    let mut after_b = snap_b.clone();
+    after_b.insert("counter".to_owned(), b"3".to_vec());
+    let mut after_disjoint = snap_b.clone();
+    after_disjoint.insert("other".to_owned(), b"ok".to_vec());
+
+    repo.commit_storage(id, &StorageChange::between(&snap_a, &after_a), 1024)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.commit_storage(id, &StorageChange::between(&snap_b, &after_b), 1024)
+            .await,
+        Err(RepositoryError::PluginStorageConflict)
+    ));
+    repo.commit_storage(id, &StorageChange::between(&snap_b, &after_disjoint), 1024)
+        .await
+        .unwrap();
+    let final_store = repo.storage(id).await.unwrap();
+    assert_eq!(final_store.get("counter"), Some(&b"2".to_vec()));
+    assert_eq!(final_store.get("other"), Some(&b"ok".to_vec()));
+}

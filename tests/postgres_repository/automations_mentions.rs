@@ -7,7 +7,7 @@ use planrs::{
     },
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as _};
 
 use super::harness::{edit_as, edit_of, with_database};
 fn mention_as(client: u64, state: &[u8], member: UserId, tagged: bool) -> Vec<u8> {
@@ -1393,6 +1393,433 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .scheduled_triggers
                 .is_empty(),
             "deleting a trigger-owning block must cascade-delete its triggers"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_null_occurrence_trigger_fires_once_and_does_not_loop() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let doc_id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let past = Utc::now() - chrono::Duration::minutes(5);
+        sqlx::query(
+            "INSERT INTO document_trigger_owners \
+                 (document_id, owner_kind, owner_id, owner_type) \
+             VALUES ($1, 'block', 'null-occ-owner', 'poll')",
+        )
+        .bind(doc_id.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO document_triggers \
+                 (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                  recurrence_kind, missed_policy, locality, fire_at, occurrence_key, spec_hash) \
+             VALUES ($1, 'block', 'null-occ-owner', 'poll.deadline', '', \
+                     'one_shot', 'suppress_past_on_learn', 'server_only', $2, NULL, 'hash-null-occ')",
+        )
+        .bind(doc_id.as_uuid())
+        .bind(past)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+        let first = database
+            .repository
+            .claim_due_triggers(Utc::now(), 10)
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].owner_id, "null-occ-owner");
+
+        let second = database
+            .repository
+            .claim_due_triggers(Utc::now(), 10)
+            .await
+            .unwrap();
+        assert!(second.is_empty());
+
+        let row = sqlx::query(
+            "SELECT fire_at, last_fired_at FROM document_triggers \
+             WHERE document_id = $1 AND owner_id = 'null-occ-owner'",
+        )
+        .bind(doc_id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        let fire_at: Option<chrono::DateTime<Utc>> = row.try_get("fire_at").unwrap();
+        let last_fired_at: Option<chrono::DateTime<Utc>> = row.try_get("last_fired_at").unwrap();
+        assert!(fire_at.is_none());
+        assert!(last_fired_at.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_multi_dependency_refresh_preserves_full_spec_hash_and_deduplicates() {
+    with_database(|database| async move {
+        use planrs_automation::{
+            ExecutionLocality, MissedFirePolicy, TriggerDependency, TriggerOwner, TriggerOwnerKind,
+            TriggerRecurrence, compute_spec_hash,
+        };
+
+        let ann = UserId::new();
+        let src_a = database
+            .seed(
+                ann,
+                json!({ "content_type": "page", "cutoff": { "type": "date", "value": "2030-07-10" } }),
+            )
+            .await;
+        let src_b = database
+            .seed(
+                ann,
+                json!({ "content_type": "page", "cutoff": { "type": "date", "value": "2030-08-10" } }),
+            )
+            .await;
+        let target_doc = database.seed(ann, json!({ "content_type": "page" })).await;
+        sqlx::query(
+            "INSERT INTO document_trigger_owners \
+                 (document_id, owner_kind, owner_id, owner_type) \
+             VALUES ($1, 'block', 'multi-dep-poll', 'poll')",
+        )
+        .bind(target_doc.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO document_triggers \
+                 (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                  recurrence_kind, missed_policy, locality, fire_at, occurrence_key, spec_hash) \
+             VALUES ($1, 'block', 'multi-dep-poll', 'poll.deadline', '', \
+                     'one_shot', 'suppress_past_on_learn', 'server_only', NULL, NULL, 'stale-hash')",
+        )
+        .bind(target_doc.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        for src in [src_a, src_b] {
+            sqlx::query(
+                "INSERT INTO document_trigger_dependencies \
+                     (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                      source_document_id, source_property) \
+                 VALUES ($1, 'block', 'multi-dep-poll', 'poll.deadline', '', $2, 'cutoff')",
+            )
+            .bind(target_doc.as_uuid())
+            .bind(src.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        }
+
+        database
+            .repository
+            .update_document_properties(
+                src_a,
+                &json!({ "cutoff": { "type": "date", "value": "2030-07-20" } }),
+            )
+            .await
+            .unwrap();
+
+        let row = sqlx::query(
+            "SELECT fire_at, occurrence_key, spec_hash FROM document_triggers \
+             WHERE document_id = $1 AND owner_id = 'multi-dep-poll'",
+        )
+        .bind(target_doc.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        let fire_at: Option<chrono::DateTime<Utc>> = row.try_get("fire_at").unwrap();
+        let occ: Option<String> = row.try_get("occurrence_key").unwrap();
+        let spec_hash: String = row.try_get("spec_hash").unwrap();
+        let mut expected_sources = vec![src_a, src_b];
+        expected_sources.sort_by_key(DocumentId::as_uuid);
+        let expected_deps: Vec<TriggerDependency> = expected_sources
+            .into_iter()
+            .map(|id| TriggerDependency::DocumentProperty {
+                document_id: id.to_string(),
+                property: "cutoff".to_owned(),
+            })
+            .collect();
+        let expected_hash = compute_spec_hash(
+            &TriggerOwner {
+                kind: TriggerOwnerKind::Block,
+                id: "multi-dep-poll".to_owned(),
+                owner_type: "poll".to_owned(),
+                parent_block_id: None,
+            },
+            "poll.deadline",
+            "",
+            &TriggerRecurrence::OneShot,
+            MissedFirePolicy::SuppressPastOnLearn,
+            ExecutionLocality::ServerOnly,
+            fire_at.map(|ts| ts.timestamp_millis()),
+            occ.as_deref(),
+            &expected_deps,
+            None,
+            None,
+        );
+        assert_eq!(spec_hash, expected_hash);
+
+        let batch_src_a = DocumentId::new();
+        let batch_src_b = DocumentId::new();
+        sqlx::query(
+            "INSERT INTO document_trigger_owners \
+                 (document_id, owner_kind, owner_id, owner_type) \
+             VALUES ($1, 'block', 'batch-multi-dep', 'poll')",
+        )
+        .bind(target_doc.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO document_triggers \
+                 (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                  recurrence_kind, missed_policy, locality, fire_at, occurrence_key, spec_hash) \
+             VALUES ($1, 'block', 'batch-multi-dep', 'poll.deadline', '', \
+                     'one_shot', 'suppress_past_on_learn', 'server_only', NULL, NULL, 'stale-batch')",
+        )
+        .bind(target_doc.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        for src in [batch_src_a, batch_src_b] {
+            sqlx::query(
+                "INSERT INTO document_trigger_dependencies \
+                     (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                      source_document_id, source_property) \
+                 VALUES ($1, 'block', 'batch-multi-dep', 'poll.deadline', '', $2, 'cutoff')",
+            )
+            .bind(target_doc.as_uuid())
+            .bind(src.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        }
+        database
+            .repository
+            .apply_document_batch(
+                ann,
+                &[
+                    DocumentBatchEntry {
+                        id: batch_src_a,
+                        source: None,
+                        properties: json!({
+                            "content_type": "page",
+                            "cutoff": { "type": "date", "value": "2030-09-01" }
+                        }),
+                        update: None,
+                        relations: Vec::new(),
+                        uploaded_blob: None,
+                    },
+                    DocumentBatchEntry {
+                        id: batch_src_b,
+                        source: None,
+                        properties: json!({
+                            "content_type": "page",
+                            "cutoff": { "type": "date", "value": "2030-10-01" }
+                        }),
+                        update: None,
+                        relations: Vec::new(),
+                        uploaded_blob: None,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        let batch_row = sqlx::query(
+            "SELECT fire_at FROM document_triggers \
+             WHERE document_id = $1 AND owner_id = 'batch-multi-dep'",
+        )
+        .bind(target_doc.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        let batch_fire_at: Option<chrono::DateTime<Utc>> = batch_row.try_get("fire_at").unwrap();
+        assert!(batch_fire_at.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_record_run_and_reschedule_guard_trashed_and_edited_automations() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let def_v1 = stamp(30);
+        let def_v2 = stamp(60);
+        database
+            .repository
+            .append_update(
+                id,
+                ann,
+                &automation_of(&database.state(id).await, "guarded", Some(&def_v1)),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let now = Utc::now();
+        database
+            .repository
+            .record_automation_run_if_unchanged(
+                id,
+                "guarded",
+                Some(&def_v2),
+                now,
+                &json!({ "result": "wrong_def" }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            database
+                .repository
+                .list_document_automations(id)
+                .await
+                .unwrap()[0]
+                .last_result
+                .is_none()
+        );
+        database
+            .repository
+            .record_automation_run_if_unchanged(
+                id,
+                "guarded",
+                Some(&def_v1),
+                now,
+                &json!({ "result": "ok" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            database
+                .repository
+                .list_document_automations(id)
+                .await
+                .unwrap()[0]
+                .last_result,
+            Some(json!({ "result": "ok" }))
+        );
+
+        sqlx::query(
+            "UPDATE document_automations SET next_run_at = NULL, schedule_error = 'legacy error' \
+             WHERE document_id = $1 AND automation_id = 'guarded'",
+        )
+        .bind(id.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        database.repository.delete_document(id, ann).await.unwrap();
+        let rescheduled = database
+            .repository
+            .reschedule_unreadable_automations(now + chrono::Duration::minutes(10))
+            .await
+            .unwrap();
+        assert_eq!(rescheduled, 0);
+        database
+            .repository
+            .record_automation_run_if_unchanged(
+                id,
+                "guarded",
+                Some(&def_v1),
+                now + chrono::Duration::minutes(5),
+                &json!({ "result": "after_trash" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            database
+                .repository
+                .list_document_automations(id)
+                .await
+                .unwrap()[0]
+                .last_result,
+            Some(json!({ "result": "ok" }))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_list_recurring_task_triggers_keyset_pagination() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let doc_a = database.seed(ann, json!({ "content_type": "page" })).await;
+        let doc_b = database.seed(ann, json!({ "content_type": "page" })).await;
+        let (low_doc, high_doc) = if doc_a.as_uuid() < doc_b.as_uuid() {
+            (doc_a, doc_b)
+        } else {
+            (doc_b, doc_a)
+        };
+        let t0 = Utc::now() - chrono::Duration::hours(2);
+        let t1 = t0 + chrono::Duration::minutes(5);
+        let seeds = vec![
+            (low_doc, "task-a1", t0),
+            (low_doc, "task-a2", t0),
+            (low_doc, "task-a3", t0),
+            (high_doc, "task-b1", t0),
+            (high_doc, "task-b2", t0),
+            (low_doc, "task-c1", t1),
+        ];
+        for (idx, (doc_id, owner_id, fire_at)) in seeds.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO document_trigger_owners \
+                     (document_id, owner_kind, owner_id, owner_type) \
+                 VALUES ($1, 'block', $2, 'recurring_task')",
+            )
+            .bind(doc_id.as_uuid())
+            .bind(*owner_id)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO document_triggers \
+                     (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                      recurrence_kind, missed_policy, locality, fire_at, occurrence_key, spec_hash) \
+                 VALUES ($1, 'block', $2, 'recurring.task_due', '', \
+                         'one_shot', 'suppress_past_on_learn', 'server_only', $3, $4, $5)",
+            )
+            .bind(doc_id.as_uuid())
+            .bind(*owner_id)
+            .bind(*fire_at)
+            .bind(format!("count:1@{idx}"))
+            .bind(format!("hash-{idx}"))
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        }
+        let mut collected = Vec::new();
+        let mut cursor: Option<(chrono::DateTime<Utc>, DocumentId, String)> = None;
+        loop {
+            let after = cursor
+                .as_ref()
+                .map(|(at, did, tid)| (*at, *did, tid.as_str()));
+            let page = database
+                .repository
+                .list_recurring_task_triggers(after, 2)
+                .await
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            cursor = page
+                .last()
+                .map(|entry| (entry.fire_at, entry.document.id, entry.task_id.clone()));
+            collected.extend(
+                page.into_iter()
+                    .map(|entry| (entry.document.id, entry.task_id)),
+            );
+        }
+        assert_eq!(
+            collected,
+            vec![
+                (low_doc, "task-a1".to_owned()),
+                (low_doc, "task-a2".to_owned()),
+                (low_doc, "task-a3".to_owned()),
+                (high_doc, "task-b1".to_owned()),
+                (high_doc, "task-b2".to_owned()),
+                (low_doc, "task-c1".to_owned()),
+            ]
         );
     })
     .await;

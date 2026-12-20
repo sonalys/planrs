@@ -965,6 +965,8 @@ impl GraphqlQuery {
         let mut kept: Vec<crate::ports::repository::UserNotificationRecord> =
             Vec::with_capacity(page_limit + 1);
         let mut has_more = false;
+        let mut exhausted = false;
+        let mut last_scanned_key: Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)> = None;
         for _ in 0..5 {
             let batch = context
                 .state
@@ -974,6 +976,7 @@ impl GraphqlQuery {
                 .await
                 .map_err(graphql_repository_error)?;
             if batch.is_empty() {
+                exhausted = true;
                 break;
             }
             let fetched_full = batch.len() > page_limit;
@@ -991,6 +994,15 @@ impl GraphqlQuery {
                     && seen_docs.insert(doc_id)
                 {
                     doc_ids.push(doc_id);
+                }
+                let crate::ports::repository::NotificationAction::Redirect {
+                    document_id: ref target_str,
+                    ..
+                } = item.action;
+                if let Ok(target_doc_id) = DocumentId::parse(target_str)
+                    && seen_docs.insert(target_doc_id)
+                {
+                    doc_ids.push(target_doc_id);
                 }
             }
             let readable_docs: HashSet<DocumentId> = if doc_ids.is_empty() {
@@ -1027,12 +1039,31 @@ impl GraphqlQuery {
                     })
                     .collect()
             };
-            for item in batch {
+            for mut item in batch {
                 if item
                     .document_id
                     .is_some_and(|doc_id| !readable_docs.contains(&doc_id))
                 {
                     continue;
+                }
+                let crate::ports::repository::NotificationAction::Redirect {
+                    document_id: ref target_str,
+                    ..
+                } = item.action;
+                if let Ok(target_doc_id) = DocumentId::parse(target_str)
+                    && Some(target_doc_id) != item.document_id
+                    && !readable_docs.contains(&target_doc_id)
+                {
+                    if let Some(owner_doc_id) = item.document_id {
+                        item.action = crate::ports::repository::NotificationAction::Redirect {
+                            document_id: owner_doc_id.to_string(),
+                            block_id: None,
+                            property: None,
+                            label: None,
+                        };
+                    } else {
+                        continue;
+                    }
                 }
                 if kept.len() == page_limit {
                     has_more = true;
@@ -1040,12 +1071,18 @@ impl GraphqlQuery {
                 }
                 kept.push(item);
             }
-            if has_more || !fetched_full {
+            if has_more {
+                break;
+            }
+            if !fetched_full {
+                exhausted = true;
                 break;
             }
             let Some(next_key) = last_batch_key else {
+                exhausted = true;
                 break;
             };
+            last_scanned_key = Some(next_key);
             cursor = Some(next_key);
         }
         let next_cursor = if has_more {
@@ -1056,6 +1093,8 @@ impl GraphqlQuery {
                 let id = uuid::Uuid::parse_str(&item.id).ok()?;
                 Some(planrs_api::format_notification_page_cursor(ts, id))
             })
+        } else if !exhausted {
+            last_scanned_key.map(|(ts, id)| planrs_api::format_notification_page_cursor(ts, id))
         } else {
             None
         };
