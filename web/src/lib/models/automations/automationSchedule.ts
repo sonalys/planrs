@@ -404,6 +404,110 @@ const CRON_WEEKDAY_MAP: Readonly<Record<string, number>> = {
 }
 
 const MAX_CRON_BYTES = 120
+const MAX_DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+}
+
+function validCalendarDate(date: string): boolean {
+  const match = DATE.exec(date)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) {
+    return false
+  }
+  const maxDay =
+    month === 2 ? (isLeapYear(year) ? 29 : 28) : MAX_DAYS_IN_MONTH[month]
+  return day <= maxDay
+}
+
+function localDateTimeInZone(now: number, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone.trim() || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now)
+    const get = (type: Intl.DateTimeFormatPartTypes): string =>
+      parts.find((p) => p.type === type)?.value ?? ''
+    const hour = get('hour') === '24' ? '00' : get('hour')
+    return `${get('year')}-${get('month')}-${get('day')}T${hour}:${get('minute')}`
+  } catch {
+    return new Date(now).toISOString().slice(0, 16)
+  }
+}
+
+function cronMatchedMonths(rawField: string): number[] {
+  const months = new Set<number>()
+  for (const part of rawField.split(',')) {
+    const slashParts = part.split('/')
+    const rangePart = slashParts[0]
+    const step = slashParts.length === 2 ? Number.parseInt(slashParts[1], 10) : 1
+    if (rangePart === '*') {
+      for (let m = 1; m <= 12; m += step) months.add(m)
+      continue
+    }
+    if (rangePart.includes('-')) {
+      const [startRaw, endRaw] = rangePart.split('-')
+      const start = parseCronAtom(startRaw, 1, 12, CRON_MONTH_MAP)
+      const end = parseCronAtom(endRaw, 1, 12, CRON_MONTH_MAP)
+      if (start !== null && end !== null) {
+        for (let m = start; m <= end; m += step) months.add(m)
+      }
+      continue
+    }
+    const single = parseCronAtom(rangePart, 1, 12, CRON_MONTH_MAP)
+    if (single !== null) months.add(single)
+  }
+  return [...months]
+}
+
+function minCronDay(rawField: string): number {
+  let minDay = 32
+  for (const part of rawField.split(',')) {
+    const upper = part.toUpperCase()
+    if (upper === '*' || upper === '?' || upper === 'L' || upper === 'LW') {
+      return 1
+    }
+    const wMatch = /^(\d+)W$/.exec(upper)
+    if (wMatch) {
+      minDay = Math.min(minDay, Number.parseInt(wMatch[1], 10))
+      continue
+    }
+    const rangePart = upper.split('/')[0]
+    if (rangePart === '*') return 1
+    if (rangePart.includes('-')) {
+      const start = parseCronAtom(rangePart.split('-')[0], 1, 31)
+      if (start !== null) minDay = Math.min(minDay, start)
+      continue
+    }
+    const single = parseCronAtom(rangePart, 1, 31)
+    if (single !== null) minDay = Math.min(minDay, single)
+  }
+  return minDay
+}
+
+function hasValidCronCalendarDate(
+  dayField: string,
+  monthField: string,
+  weekdayField: string,
+): boolean {
+  const months = cronMatchedMonths(monthField)
+  if (months.length === 0) return false
+  if (weekdayField !== '*' && weekdayField !== '?') return true
+  let maxMonthDays = 0
+  for (const m of months) {
+    maxMonthDays = Math.max(maxMonthDays, MAX_DAYS_IN_MONTH[m] ?? 0)
+  }
+  return minCronDay(dayField) <= maxMonthDays
+}
 
 function parseCronAtom(
   token: string,
@@ -531,10 +635,16 @@ function cronPatternProblem(raw: string): string | null {
       return `invalid cron ${kinds[i]} field "${fields[i]}"`
     }
   }
+  if (!hasValidCronCalendarDate(fields[2], fields[3], fields[4])) {
+    return 'cron day and month never match a valid calendar date'
+  }
   return null
 }
 
-export function scheduleProblem(block: ScheduleBlock): string | null {
+export function scheduleProblem(
+  block: ScheduleBlock,
+  now?: number,
+): string | null {
   switch (block.mode) {
     case 'interval':
       return scheduleMinutes(block) === 0
@@ -546,7 +656,19 @@ export function scheduleProblem(block: ScheduleBlock): string | null {
       if (!timeParts(block.time)) return 'needs a time'
       if (block.mode === 'weekly' && block.days.length === 0)
         return 'needs a day of the week'
-      if (block.mode === 'once' && !DATE.test(block.date)) return 'needs a date'
+      if (block.mode === 'once') {
+        if (!DATE.test(block.date)) return 'needs a date'
+        if (!validCalendarDate(block.date)) {
+          return 'is not a valid calendar date'
+        }
+        if (
+          now !== undefined &&
+          `${block.date}T${block.time}` <=
+            localDateTimeInZone(now, block.time_zone)
+        ) {
+          return 'date and time is in the past and will not run'
+        }
+      }
       return null
   }
 }

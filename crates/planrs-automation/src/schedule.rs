@@ -97,9 +97,35 @@ impl Schedule {
         }
     }
 }
+const MAX_DAYS_IN_MONTH: [u8; 13] = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+fn cron_has_valid_calendar_date(cron: &croner::Cron) -> bool {
+    for month in 1..=12_u32 {
+        if !cron.pattern.month_match(month).unwrap_or(false) {
+            continue;
+        }
+        let days = u32::from(MAX_DAYS_IN_MONTH[month as usize]);
+        for day in 1..=days {
+            for wd_offset in 0..7_i32 {
+                let wd = croner::Weekday::Monday.shift(wd_offset);
+                if cron
+                    .pattern
+                    .day_match(2024, month, day, wd)
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn parse_cron(pattern: &str) -> Result<croner::Cron, String> {
     if pattern.len() > MAX_PATTERN_BYTES {
-        return Err(format!("a pattern holds at most {MAX_PATTERN_BYTES} bytes"));
+        return Err(format!(
+            "a cron pattern holds at most {MAX_PATTERN_BYTES} bytes"
+        ));
     }
     let fields = pattern.split_whitespace().count();
     if fields != 5 {
@@ -107,13 +133,17 @@ pub fn parse_cron(pattern: &str) -> Result<croner::Cron, String> {
             "'{pattern}' has {fields} fields; a pattern has five: minute, hour, day of the month, month, day of the week"
         ));
     }
-    croner::parser::CronParser::builder()
+    let cron = croner::parser::CronParser::builder()
         .seconds(croner::parser::Seconds::Disallowed)
         .year(croner::parser::Year::Disallowed)
         .fixed_time_rule(croner::parser::FixedTimeRule::NoWildcard)
         .build()
         .parse(pattern)
-        .map_err(|error| format!("'{pattern}' is not a cron pattern: {error}"))
+        .map_err(|error| format!("'{pattern}' is not a cron pattern: {error}"))?;
+    if !cron_has_valid_calendar_date(&cron) {
+        return Err(format!("'{pattern}' never matches a calendar date"));
+    }
+    Ok(cron)
 }
 
 pub use times::{next_occurrence, next_run, next_runs};
@@ -491,6 +521,58 @@ mod tests {
             assert_eq!(
                 next_occurrence(&mon_thu, anchor, ms("2026-12-17T09:00:00Z")),
                 Ok(Some(ms("2026-12-21T09:00:00Z")))
+            );
+        }
+        #[test]
+        fn impossible_calendar_dates_are_rejected_while_leap_day_is_accepted() {
+            for impossible in [
+                "0 0 30 2 *",
+                "0 0 31 2 *",
+                "0 0 30-31 2 *",
+                "0 0 30W 2 *",
+                "0 0 30 FEB *",
+                "0 0 31 4 *",
+                "0 0 31 6 *",
+                "0 0 31 9 *",
+                "0 0 31 11 *",
+                "0 0 31 4,6,9,11 *",
+                "0 0 31 APR,JUN,SEP,NOV *",
+                "0 0 31 2,4,6,9,11 *",
+                "0 0 31 2-6/2 *",
+                "0 0 31W 4 *",
+                "0 0 30 2 +1",
+            ] {
+                assert!(
+                    parse_cron(impossible).is_err(),
+                    "expected impossible cron to fail: {impossible}"
+                );
+                assert!(
+                    next_runs(&cron(impossible, "UTC"), ms("2026-12-20T00:00:00Z"), 3).is_err(),
+                    "expected next_runs to reject impossible cron: {impossible}"
+                );
+            }
+            for valid in [
+                "0 0 29 2 *",
+                "0 0 L 2 *",
+                "0 0 LW 2 *",
+                "0 0 31 1,2 *",
+                "0 0 31 * *",
+                "0 0 29-31 2 *",
+                "0 0 15,31 4 *",
+                "0 0 31 1-12/2 *",
+                "0 0 31 2-12/2 *",
+                "0 0 31 2 1",
+                "0 0 30 2 MON",
+                "0 0 31 4 FRI",
+            ] {
+                assert!(
+                    parse_cron(valid).is_ok(),
+                    "expected valid cron to pass: {valid}"
+                );
+            }
+            assert_eq!(
+                runs(&cron("0 0 29 2 *", "UTC"), "2026-12-20T00:00:00Z", 1),
+                ["2028-02-29T00:00:00Z"]
             );
         }
     }

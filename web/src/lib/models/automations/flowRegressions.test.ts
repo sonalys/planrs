@@ -3,6 +3,8 @@ import type { PluginCatalog } from '@/lib/api/plugins'
 import {
   analyzeAutomation,
   initWasm,
+  type RunAutomationReport,
+  runAutomation,
   setPluginCatalog,
 } from '@/lib/api/wasm'
 import {
@@ -5533,5 +5535,2549 @@ describe('automation flow wave 3 regressions', () => {
       'LEAKED_UNCONDITIONAL',
     )
     expect(flRes.compileProblems.length).toBeGreaterThan(0)
+  })
+})
+
+describe('Wave 4 Round 2B core bug regressions', () => {
+  const W4_DOC = '0190a000-0000-7000-8000-000000000401'
+  const W4_PROP_NUMA = '0190a000-0000-7000-8000-000000000402'
+  const W4_PROP_OUT = '0190a000-0000-7000-8000-000000000403'
+
+  const w4PropKey = (propId: string): string =>
+    `v_${W4_DOC.replaceAll('-', '_')}_prop_${propId.replaceAll('-', '_')}`
+
+  const w4Values = (): ExpressionValues => ({
+    variables: [
+      {
+        key: 'prop:numa',
+        label: 'NumA',
+        description: 'Page property',
+        path: ['Properties'],
+        name: 'NumA',
+        handle: {
+          kind: 'property',
+          name: 'NumA',
+          type: 'integer',
+          source: { kind: 'property', label: 'NumA' },
+        },
+      },
+      {
+        key: 'prop:out',
+        label: 'Out',
+        description: 'Page property',
+        path: ['Properties'],
+        name: 'Out',
+        handle: {
+          kind: 'property',
+          name: 'Out',
+          type: 'integer',
+          source: { kind: 'property', label: 'Out' },
+        },
+      },
+    ],
+    values: [
+      {
+        node: 'value',
+        attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+        name: 'NumA',
+        path: ['Properties'],
+        type: 'integer',
+        key: 'prop:numa',
+      },
+      {
+        node: 'value',
+        attrs: { doc: W4_DOC, property: W4_PROP_OUT },
+        name: 'Out',
+        path: ['Properties'],
+        type: 'integer',
+        key: 'prop:out',
+      },
+    ],
+    columns: [],
+  })
+
+  const w4Handles = () => ({
+    [w4PropKey(W4_PROP_NUMA)]: {
+      kind: 'property',
+      name: 'NumA',
+      type: 'integer',
+    },
+    [w4PropKey(W4_PROP_OUT)]: {
+      kind: 'property',
+      name: 'Out',
+      type: 'integer',
+    },
+  })
+
+  const w4Labels = () => ({
+    [w4PropKey(W4_PROP_NUMA)]: 'NumA',
+    [w4PropKey(W4_PROP_OUT)]: 'Out',
+  })
+
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  it('blocks downstream Math, Set Value, and Notify when AND gate combines Condition.Match and Trigger.When and Condition is false (BLOCKER #1)', () => {
+    const values = w4Values()
+    const graph: FlowGraph = {
+      id: 'w4_and_trigger_cond',
+      name: 'AND gate with Trigger.When + Condition.Match',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_numa: {
+          id: 'n_numa',
+          category: 'value_source',
+          kind: 'value_source',
+          pos: { x: 0, y: 120 },
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+          },
+        },
+        n_cond: {
+          id: 'n_cond',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 220, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: { kind: 'empty' },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 440, y: 0 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_div: {
+          id: 'n_div',
+          category: 'transform',
+          kind: 'transform',
+          pos: { x: 660, y: 0 },
+          config: {
+            kind: 'math',
+            op: 'div',
+            left: { kind: 'empty' },
+            right: { kind: 'literal', valueType: 'integer', value: 5 },
+          },
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 880, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'empty' },
+        },
+        n_notify: {
+          id: 'n_notify',
+          category: 'action',
+          kind: 'notify',
+          pos: { x: 880, y: 160 },
+          title: { kind: 'literal', valueType: 'string', value: 'Divided' },
+          body: { kind: 'empty' },
+          recipient: { kind: 'empty' },
+          actionLabel: { kind: 'empty' },
+          link: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_cond',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e2',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'e3',
+          kind: 'data',
+          fromNodeId: 'n_numa',
+          fromPortId: 'out',
+          toNodeId: 'n_cond',
+          toPortId: 'left',
+        },
+        {
+          id: 'e4',
+          kind: 'bool',
+          fromNodeId: 'n_cond',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'e5',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_div',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e6',
+          kind: 'data',
+          fromNodeId: 'n_numa',
+          fromPortId: 'out',
+          toNodeId: 'n_div',
+          toPortId: 'left',
+        },
+        {
+          id: 'e7',
+          kind: 'bool',
+          fromNodeId: 'n_div',
+          fromPortId: 'then',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e8',
+          kind: 'data',
+          fromNodeId: 'n_div',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'value',
+        },
+        {
+          id: 'e9',
+          kind: 'bool',
+          fromNodeId: 'n_div',
+          fromPortId: 'then',
+          toNodeId: 'n_notify',
+          toPortId: 'gate',
+        },
+      ],
+    }
+
+    const draft = compileFlowToRules(graph, values)
+    const automation = automationFromRulesDraft(draft)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(automation),
+        W4_DOC,
+        JSON.stringify(w4Handles()),
+        JSON.stringify(w4Labels()),
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(draft.functions ?? []).toEqual([])
+
+    const runWithNumA = (numA: number): RunAutomationReport =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(automation),
+          JSON.stringify([
+            {
+              property: 'NumA',
+              value: { type: 'integer', value: numA },
+              changed: true,
+              old: { type: 'integer', value: 0 },
+            },
+            {
+              property: 'Out',
+              value: { type: 'integer', value: 0 },
+            },
+          ]),
+          '{}',
+          '{}',
+          JSON.stringify({ kind: 'changed' }),
+          Date.UTC(2026, 11, 20, 12, 0),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+          '{}',
+          '{}',
+        ),
+      ) as RunAutomationReport
+
+    const blocked = runWithNumA(8)
+    expect(blocked.outcome).toBe('rules')
+    if (blocked.outcome === 'rules') {
+      expect(blocked.trace?.status).toBe('skipped')
+      expect(blocked.writes).toEqual([])
+      expect(blocked.notifications ?? []).toEqual([])
+      expect(
+        blocked.trace?.steps.some(
+          (s) =>
+            s.node_id === 'n_and' &&
+            s.kind === 'logic_gate' &&
+            s.output === false,
+        ),
+      ).toBe(true)
+      expect(
+        blocked.trace?.steps.some(
+          (s) => s.node_id === 'n_div' || s.node_id === 'n_set' || s.node_id === 'n_notify',
+        ),
+      ).toBe(false)
+    }
+
+    const allowed = runWithNumA(20)
+    expect(allowed.outcome).toBe('rules')
+    if (allowed.outcome === 'rules') {
+      expect(allowed.trace?.status).toBe('ran')
+      expect(allowed.writes).toEqual([
+        { property: 'Out', value: { type: 'integer', value: 4 } },
+      ])
+      expect(allowed.notifications).toHaveLength(1)
+      expect(
+        allowed.trace?.steps.some(
+          (s) =>
+            s.node_id === 'n_and' &&
+            s.kind === 'logic_gate' &&
+            s.output === true,
+        ),
+      ).toBe(true)
+    }
+  })
+
+  it('blocks downstream actions on chained-condition and action-joined AND gates without duplicate execution', () => {
+    const values = w4Values()
+    const chainedGraph: FlowGraph = {
+      id: 'w4_and_chained',
+      name: 'AND with chained conditions',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_c1: {
+          id: 'n_c1',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 200, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 0 },
+          },
+        },
+        n_c2: {
+          id: 'n_c2',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 400, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r2',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'lt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 600, y: 0 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 800, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 99 },
+        },
+      },
+      edges: [
+        {
+          id: 'ec1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_c1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'ec2',
+          kind: 'bool',
+          fromNodeId: 'n_c1',
+          fromPortId: 'out',
+          toNodeId: 'n_c2',
+          toPortId: 'gate',
+        },
+        {
+          id: 'ec3',
+          kind: 'bool',
+          fromNodeId: 'n_c2',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'ec4',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'ec5',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+      ],
+    }
+
+    const draft = compileFlowToRules(chainedGraph, values)
+    const automation = automationFromRulesDraft(draft)
+    const runVal = (numA: number): RunAutomationReport =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(automation),
+          JSON.stringify([
+            {
+              property: 'NumA',
+              value: { type: 'integer', value: numA },
+              changed: true,
+              old: { type: 'integer', value: 0 },
+            },
+            {
+              property: 'Out',
+              value: { type: 'integer', value: 0 },
+            },
+          ]),
+          '{}',
+          '{}',
+          JSON.stringify({ kind: 'changed' }),
+          Date.UTC(2026, 11, 20, 12, 0),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+          '{}',
+          '{}',
+        ),
+      ) as RunAutomationReport
+
+    const rNeg = runVal(-5)
+    expect(rNeg.outcome === 'rules' && rNeg.writes).toEqual([])
+    const rHigh = runVal(20)
+    expect(rHigh.outcome === 'rules' && rHigh.writes).toEqual([])
+    const rOk = runVal(5)
+    expect(rOk.outcome === 'rules' && rOk.writes).toEqual([
+      { property: 'Out', value: { type: 'integer', value: 99 } },
+    ])
+
+    const actionJoinedGraph: FlowGraph = {
+      id: 'w4_and_action_joined',
+      name: 'AND with Action and Condition',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 200, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 7 },
+        },
+        n_cond: {
+          id: 'n_cond',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 200, y: 140 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 420, y: 70 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_notify: {
+          id: 'n_notify',
+          category: 'action',
+          kind: 'notify',
+          pos: { x: 640, y: 70 },
+          title: { kind: 'literal', valueType: 'string', value: 'After set' },
+          body: { kind: 'empty' },
+          recipient: { kind: 'empty' },
+          actionLabel: { kind: 'empty' },
+          link: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'ea1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'ea2',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_cond',
+          toPortId: 'gate',
+        },
+        {
+          id: 'ea3',
+          kind: 'bool',
+          fromNodeId: 'n_set',
+          fromPortId: 'then',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'ea4',
+          kind: 'bool',
+          fromNodeId: 'n_cond',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'ea5',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_notify',
+          toPortId: 'gate',
+        },
+      ],
+    }
+    const actDraft = compileFlowToRules(actionJoinedGraph, values)
+    const actAuto = automationFromRulesDraft(actDraft)
+    const runAct = (numA: number): RunAutomationReport =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(actAuto),
+          JSON.stringify([
+            {
+              property: 'NumA',
+              value: { type: 'integer', value: numA },
+              changed: true,
+              old: { type: 'integer', value: 0 },
+            },
+            {
+              property: 'Out',
+              value: { type: 'integer', value: 0 },
+            },
+          ]),
+          '{}',
+          '{}',
+          JSON.stringify({ kind: 'changed' }),
+          Date.UTC(2026, 11, 20, 12, 0),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+          '{}',
+          '{}',
+        ),
+      ) as RunAutomationReport
+    const actLow = runAct(5)
+    expect(actLow.outcome).toBe('rules')
+    if (actLow.outcome === 'rules') {
+      expect(actLow.writes).toEqual([
+        { property: 'Out', value: { type: 'integer', value: 7 } },
+      ])
+      expect(actLow.notifications ?? []).toEqual([])
+    }
+    const actHigh = runAct(20)
+    expect(actHigh.outcome).toBe('rules')
+    if (actHigh.outcome === 'rules') {
+      expect(actHigh.writes).toEqual([
+        { property: 'Out', value: { type: 'integer', value: 7 } },
+      ])
+      expect(actHigh.notifications).toHaveLength(1)
+    }
+  })
+
+  it('rejects impossible calendar dates in cron and once schedules and flags past once dates (HIGH #3)', () => {
+    for (const bad of [
+      '0 0 30 2 *',
+      '0 0 31 2 *',
+      '0 0 31 4 *',
+      '0 0 31 6 *',
+      '0 0 31 9 *',
+      '0 0 31 11 *',
+      '0 0 30-31 2 *',
+      '0 0 30W 2 *',
+      '0 0 31 4,6,9,11 *',
+      '0 0 31 2-6/2 *',
+    ]) {
+      expect(
+        scheduleProblem({
+          kind: 'schedule',
+          mode: 'cron',
+          cron: bad,
+          time_zone: 'UTC',
+        }),
+        bad,
+      ).not.toBeNull()
+    }
+    expect(
+      scheduleProblem({
+        kind: 'schedule',
+        mode: 'cron',
+        cron: '0 0 29 2 *',
+        time_zone: 'UTC',
+      }),
+    ).toBeNull()
+    expect(
+      scheduleProblem({
+        kind: 'schedule',
+        mode: 'once',
+        date: '2026-02-30',
+        time: '09:00',
+        time_zone: 'UTC',
+      }),
+    ).not.toBeNull()
+    const now = Date.UTC(2026, 11, 20, 12, 0)
+    expect(
+      scheduleProblem(
+        {
+          kind: 'schedule',
+          mode: 'once',
+          date: '2020-01-01',
+          time: '09:00',
+          time_zone: 'UTC',
+        },
+        now,
+      ),
+    ).toMatch(/past/i)
+    expect(
+      scheduleProblem(
+        {
+          kind: 'schedule',
+          mode: 'once',
+          date: '2027-01-15',
+          time: '09:00',
+          time_zone: 'UTC',
+        },
+        now,
+      ),
+    ).toBeNull()
+
+    const analyzeCron = (cron: string): AutomationReport => {
+      const draft: RulesDraft = {
+        id: 'w4_cron_wasm',
+        name: 'Cron wasm check',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1">schedule(&quot;${cron}&quot;)</expression>`,
+            if: [],
+            actions: [
+              {
+                kind: 'set',
+                target: { doc: W4_DOC, property: W4_PROP_OUT },
+                value: '<expression v="1">1</expression>',
+              },
+            ],
+          },
+        ],
+      }
+      return JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(automationFromRulesDraft(draft)),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+        ),
+      ) as AutomationReport
+    }
+    expect(analyzeCron('0 0 30 2 *').problems.length).toBeGreaterThan(0)
+    expect(analyzeCron('0 0 31 4 *').problems.length).toBeGreaterThan(0)
+    expect(analyzeCron('0 0 29 2 *').problems).toEqual([])
+    for (const domOrDow of ['0 0 31 2 1', '0 0 30 2 MON', '0 0 31 4 FRI']) {
+      expect(
+        scheduleProblem({
+          kind: 'schedule',
+          mode: 'cron',
+          cron: domOrDow,
+          time_zone: 'UTC',
+        }),
+        domOrDow,
+      ).toBeNull()
+      expect(analyzeCron(domOrDow).problems, domOrDow).toEqual([])
+    }
+    const longReport = analyzeCron(`${'0,'.repeat(60)}0 * * * *`)
+    expect(longReport.problems.length).toBeGreaterThan(0)
+    expect(longReport.problems[0]?.message).not.toContain(
+      'The pattern a pattern',
+    )
+
+    const pastOnceGraph: FlowGraph = {
+      id: 'w4_past_once',
+      name: 'Past once schedule',
+      enabled: true,
+      mode: 'rules',
+      nextId: 5,
+      nodes: {
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'schedule',
+              schedule: {
+                kind: 'schedule',
+                mode: 'once',
+                date: '2020-01-01',
+                time: '09:00',
+                time_zone: 'UTC',
+              },
+            },
+          ],
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 240, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 1 },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+      ],
+    }
+    expect(
+      graphProblems(pastOnceGraph, w4Values(), null, now).some(
+        (p) => p.nodeId === 'n1' && /past/i.test(p.message),
+      ),
+    ).toBe(true)
+  })
+
+  it('reports clear diagnostics for decimal and overflowing integer Constant value blocks (MEDIUM #14)', () => {
+    const values = w4Values()
+    const makeGraph = (badVal: number | string): FlowGraph => ({
+      id: 'w4_bad_int',
+      name: 'Bad int constant',
+      enabled: true,
+      mode: 'rules',
+      nextId: 10,
+      nodes: {
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_const: {
+          id: 'n_const',
+          category: 'value_source',
+          kind: 'value_source',
+          pos: { x: 0, y: 120 },
+          ref: { kind: 'page_value', attrs: {} },
+          value: { kind: 'literal', valueType: 'integer', value: badVal },
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 240, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e2',
+          kind: 'data',
+          fromNodeId: 'n_const',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'value',
+        },
+      ],
+    })
+
+    for (const bad of [3.14, '3.14', 1e20, '99999999999999999999']) {
+      const probs = graphProblems(makeGraph(bad), values)
+      expect(
+        probs.some((p) => p.nodeId === 'n_const' && p.live === true),
+        `expected node-attributed live error for ${String(bad)}`,
+      ).toBe(true)
+    }
+
+    const floatDotGraph: FlowGraph = {
+      ...makeGraph(1),
+      id: 'w4_float_dot',
+      nodes: {
+        ...makeGraph(1).nodes,
+        n_const: {
+          id: 'n_const',
+          category: 'value_source',
+          kind: 'value_source',
+          pos: { x: 0, y: 120 },
+          ref: { kind: 'page_value', attrs: {} },
+          value: { kind: 'literal', valueType: 'float', value: '.5' },
+        },
+      },
+    }
+    expect(
+      graphProblems(floatDotGraph, values).some(
+        (p) => p.nodeId === 'n_const' && p.live === true,
+      ),
+    ).toBe(true)
+
+    const mixedInvalidGraph: FlowGraph = {
+      id: 'w4_per_literal_suppress',
+      name: 'Per-literal suppression',
+      enabled: true,
+      mode: 'rules',
+      nextId: 10,
+      nodes: {
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_const: {
+          id: 'n_const',
+          category: 'value_source',
+          kind: 'value_source',
+          pos: { x: 0, y: 120 },
+          ref: { kind: 'page_value', attrs: {} },
+          value: { kind: 'literal', valueType: 'integer', value: '3.14' },
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 240, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'empty' },
+        },
+        n_set_inline: {
+          id: 'n_set_inline',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 240, y: 140 },
+          target: { doc: W4_DOC, property: W4_PROP_NUMA },
+          value: { kind: 'literal', valueType: 'integer', value: '99.9' },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e2',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_set_inline',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e3',
+          kind: 'data',
+          fromNodeId: 'n_const',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'value',
+        },
+      ],
+    }
+    const mixedProbs = graphProblems(mixedInvalidGraph, values)
+    expect(
+      mixedProbs.some(
+        (p) => p.nodeId === 'n_const' && p.message.includes('3.14'),
+      ),
+    ).toBe(true)
+    expect(
+      mixedProbs.some((p) => p.message === 'Invalid integer literal "3.14"'),
+    ).toBe(false)
+    expect(
+      mixedProbs.some((p) => p.message === 'Invalid integer literal "99.9"'),
+    ).toBe(true)
+  })
+
+  it('matches Inspector UI copy on Condition and Set Value missing-value diagnostics (HIGH #5)', () => {
+    const values = w4Values()
+    const graph: FlowGraph = {
+      id: 'w4_copy',
+      name: 'Error copy check',
+      enabled: true,
+      mode: 'rules',
+      nextId: 10,
+      nodes: {
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_cond: {
+          id: 'n_cond',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 200, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'empty' },
+          },
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 420, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_cond',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e2',
+          kind: 'bool',
+          fromNodeId: 'n_cond',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+      ],
+    }
+
+    const probs = graphProblems(graph, values)
+    const condMsg = probs.find((p) => p.nodeId === 'n_cond')?.message ?? ''
+    expect(condMsg).toMatch(/connect a comparison value/i)
+    expect(condMsg).not.toMatch(/enter or connect/i)
+
+    const setMsg = probs.find((p) => p.nodeId === 'n_set')?.message ?? ''
+    expect(setMsg).toBe('Connect a value to write')
+
+    const wasmSetDraft: RulesDraft = {
+      id: 'w4_empty_set',
+      name: 'Empty set value',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${W4_DOC}" property="${W4_PROP_NUMA}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: W4_DOC, property: W4_PROP_OUT },
+              value: '',
+            },
+          ],
+        },
+      ],
+    }
+    const wasmSetReport = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(automationFromRulesDraft(wasmSetDraft)),
+        W4_DOC,
+        JSON.stringify(w4Handles()),
+        JSON.stringify(w4Labels()),
+      ),
+    ) as AutomationReport
+    expect(wasmSetReport.problems.map((p) => p.message)).toEqual([
+      'Connect a value to write',
+    ])
+  })
+
+  it('does not greedily unwrap multi-root expression XML in unwrapExpressionInner', () => {
+    const graph: FlowGraph = {
+      id: 'w4_expr_xml',
+      name: 'Expr XML hardening',
+      enabled: true,
+      mode: 'rules',
+      nextId: 5,
+      nodes: {},
+      edges: [],
+    }
+    const crafted =
+      '<expression v="1">a</expression><expression v="1">b</expression>'
+    const inner = compileSlotInner(
+      { kind: 'expr', xml: crafted },
+      { graph, visited: new Set() },
+    )
+    expect(inner).not.toContain('</expression><expression')
+    expect(inner).toContain('&lt;/expression&gt;')
+    const craftedTpl =
+      '<expression v="1"><template>a</template><template>b</template></expression>'
+    const tplInner = compileSlotInner(
+      { kind: 'expr', xml: craftedTpl },
+      { graph, visited: new Set() },
+    )
+    expect(tplInner).not.toBe('`a</template><template>b`')
+    expect(tplInner).not.toContain('<template>')
+    expect(tplInner).toContain('&lt;template&gt;')
+    const nestedExpr = '<expression v="1">a<expression v="1">b</expression>'
+    const nestedInner = compileSlotInner(
+      { kind: 'expr', xml: nestedExpr },
+      { graph, visited: new Set() },
+    )
+    expect(nestedInner).not.toContain('<expression')
+  })
+
+  it('handles all 5 AND/NOT barrier sub-cases: chained cond+action, multi-branch actions, NOT after lifted AND, upstream ancestor action, and upstream PluginQuery binding', () => {
+    const values = w4Values()
+    const runRules = (
+      automation: ReturnType<typeof automationFromRulesDraft>,
+      numA: number,
+    ): RunAutomationReport =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(automation),
+          JSON.stringify([
+            {
+              property: 'NumA',
+              value: { type: 'integer', value: numA },
+              changed: true,
+              old: { type: 'integer', value: 0 },
+            },
+            {
+              property: 'Out',
+              value: { type: 'integer', value: 0 },
+            },
+          ]),
+          '{}',
+          '{}',
+          JSON.stringify({ kind: 'changed' }),
+          Date.UTC(2026, 11, 20, 12, 0),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+          '{}',
+          '{}',
+        ),
+      ) as RunAutomationReport
+
+    const chainedCondPlusAction: FlowGraph = {
+      id: 'w4_sub1_chained_action',
+      name: 'Chained cond + action into AND',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_c1: {
+          id: 'n_c1',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 200, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 0 },
+          },
+        },
+        n_c2: {
+          id: 'n_c2',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 400, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r2',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'lt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 200, y: 160 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 11 },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 600, y: 80 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_notify: {
+          id: 'n_notify',
+          category: 'action',
+          kind: 'notify',
+          pos: { x: 800, y: 80 },
+          title: { kind: 'literal', valueType: 'string', value: 'Sub1' },
+          body: { kind: 'empty' },
+          recipient: { kind: 'empty' },
+          actionLabel: { kind: 'empty' },
+          link: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'e1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_c1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e2',
+          kind: 'bool',
+          fromNodeId: 'n_c1',
+          fromPortId: 'out',
+          toNodeId: 'n_c2',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e3',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e4',
+          kind: 'bool',
+          fromNodeId: 'n_c2',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'e5',
+          kind: 'bool',
+          fromNodeId: 'n_set',
+          fromPortId: 'then',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'e6',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_notify',
+          toPortId: 'gate',
+        },
+      ],
+    }
+    const sub1Auto = automationFromRulesDraft(
+      compileFlowToRules(chainedCondPlusAction, values),
+    )
+    const sub1FailC1 = runRules(sub1Auto, -1)
+    expect(sub1FailC1.outcome === 'rules' && (sub1FailC1.notifications ?? [])).toEqual([])
+    const sub1FailC2 = runRules(sub1Auto, 20)
+    expect(sub1FailC2.outcome === 'rules' && (sub1FailC2.notifications ?? [])).toEqual([])
+    const sub1Pass = runRules(sub1Auto, 5)
+    expect(sub1Pass.outcome === 'rules' && sub1Pass.notifications).toHaveLength(1)
+
+    const multiBranchActionGraph: FlowGraph = {
+      id: 'w4_sub2_multi_branch',
+      name: 'Multi-branch actions into AND',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_c0: {
+          id: 'n_c0',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 180, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r0',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 5 },
+          },
+        },
+        n_set_a: {
+          id: 'n_set_a',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 360, y: -60 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 1 },
+        },
+        n_set_b: {
+          id: 'n_set_b',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 360, y: 60 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 2 },
+        },
+        n_c1: {
+          id: 'n_c1',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 360, y: 180 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 600, y: 60 },
+          op: 'and',
+          inputCount: 3,
+        },
+        n_notify: {
+          id: 'n_notify',
+          category: 'action',
+          kind: 'notify',
+          pos: { x: 800, y: 60 },
+          title: { kind: 'literal', valueType: 'string', value: 'Sub2' },
+          body: { kind: 'empty' },
+          recipient: { kind: 'empty' },
+          actionLabel: { kind: 'empty' },
+          link: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'em1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_c0',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em2',
+          kind: 'bool',
+          fromNodeId: 'n_c0',
+          fromPortId: 'out',
+          toNodeId: 'n_set_a',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em3',
+          kind: 'bool',
+          fromNodeId: 'n_c0',
+          fromPortId: 'else',
+          toNodeId: 'n_set_b',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em4',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_c1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em5',
+          kind: 'bool',
+          fromNodeId: 'n_set_a',
+          fromPortId: 'then',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'em6',
+          kind: 'bool',
+          fromNodeId: 'n_set_b',
+          fromPortId: 'then',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'em7',
+          kind: 'bool',
+          fromNodeId: 'n_c1',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:2',
+        },
+        {
+          id: 'em8',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_notify',
+          toPortId: 'gate',
+        },
+      ],
+    }
+    const sub2Draft = compileFlowToRules(multiBranchActionGraph, values)
+    const sub2Auto = automationFromRulesDraft(sub2Draft)
+    const sub2Low = runRules(sub2Auto, 3)
+    expect(sub2Low.outcome === 'rules' && (sub2Low.notifications ?? [])).toEqual([])
+    const sub2Mid = runRules(sub2Auto, 8)
+    expect(sub2Mid.outcome === 'rules' && (sub2Mid.notifications ?? [])).toEqual([])
+
+    const notAfterLiftedAnd: FlowGraph = {
+      id: 'w4_sub3_not_lifted',
+      name: 'NOT after lifted AND',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_c1: {
+          id: 'n_c1',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 180, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 0 },
+          },
+        },
+        n_c2: {
+          id: 'n_c2',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 360, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r2',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 540, y: 0 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_not: {
+          id: 'n_not',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 700, y: 0 },
+          op: 'not',
+          inputCount: 1,
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 860, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 42 },
+        },
+      },
+      edges: [
+        {
+          id: 'en1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_c1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'en2',
+          kind: 'bool',
+          fromNodeId: 'n_c1',
+          fromPortId: 'out',
+          toNodeId: 'n_c2',
+          toPortId: 'gate',
+        },
+        {
+          id: 'en3',
+          kind: 'bool',
+          fromNodeId: 'n_c2',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'en4',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'en5',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_not',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'en6',
+          kind: 'bool',
+          fromNodeId: 'n_not',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+      ],
+    }
+    const sub3Auto = automationFromRulesDraft(
+      compileFlowToRules(notAfterLiftedAnd, values),
+    )
+    const sub3BlockedTrue = runRules(sub3Auto, 20)
+    expect(sub3BlockedTrue.outcome === 'rules' && sub3BlockedTrue.writes).toEqual([])
+    const sub3NegatedRuns = runRules(sub3Auto, 5)
+    expect(sub3NegatedRuns.outcome === 'rules' && sub3NegatedRuns.writes).toEqual([
+      { property: 'Out', value: { type: 'integer', value: 42 } },
+    ])
+    const sub3BlockedOuter = runRules(sub3Auto, -3)
+    expect(sub3BlockedOuter.outcome === 'rules' && sub3BlockedOuter.writes).toEqual([])
+
+    const dualUpstreamAction: FlowGraph = {
+      id: 'w4_sub4_upstream_trig',
+      name: 'Trigger -> Action -> Cond -> AND plus Trigger -> AND',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 180, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'literal', valueType: 'integer', value: 77 },
+        },
+        n_cond: {
+          id: 'n_cond',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 360, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 540, y: 0 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_notify: {
+          id: 'n_notify',
+          category: 'action',
+          kind: 'notify',
+          pos: { x: 720, y: 0 },
+          title: { kind: 'literal', valueType: 'string', value: 'Sub4' },
+          body: { kind: 'empty' },
+          recipient: { kind: 'empty' },
+          actionLabel: { kind: 'empty' },
+          link: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'eu1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'eu2',
+          kind: 'bool',
+          fromNodeId: 'n_set',
+          fromPortId: 'then',
+          toNodeId: 'n_cond',
+          toPortId: 'gate',
+        },
+        {
+          id: 'eu3',
+          kind: 'bool',
+          fromNodeId: 'n_cond',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'eu4',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'eu5',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_notify',
+          toPortId: 'gate',
+        },
+      ],
+    }
+    const sub4Draft = compileFlowToRules(dualUpstreamAction, values)
+    expect(sub4Draft.functions ?? []).toEqual([])
+    const sub4Auto = automationFromRulesDraft(sub4Draft)
+    const sub4Fail = runRules(sub4Auto, 5)
+    expect(sub4Fail.outcome === 'rules' && sub4Fail.writes).toEqual([
+      { property: 'Out', value: { type: 'integer', value: 77 } },
+    ])
+    expect(sub4Fail.outcome === 'rules' && (sub4Fail.notifications ?? [])).toEqual([])
+    const sub4Pass = runRules(sub4Auto, 20)
+    expect(sub4Pass.outcome === 'rules' && sub4Pass.writes).toEqual([
+      { property: 'Out', value: { type: 'integer', value: 77 } },
+    ])
+    expect(sub4Pass.outcome === 'rules' && sub4Pass.notifications).toHaveLength(1)
+
+    const weatherId = '0190a000-0000-7000-8000-00000000f405'
+    const weatherCatalog: PluginCatalog = {
+      plugins: [
+        {
+          id: weatherId,
+          name: 'Weather',
+          summary: '',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              about: '',
+              kind: 'query',
+              params: [{ name: 'city', type: { type: 'string' }, about: '' }],
+              returns: {
+                type: 'record',
+                fields: { temp: { type: 'integer' } },
+              },
+            },
+          ],
+          triggers: [],
+        },
+      ],
+    }
+    setPluginCatalog(JSON.stringify(weatherCatalog))
+    try {
+      const pqUpstreamGraph: FlowGraph = {
+        id: 'w4_sub5_pq_upstream',
+        name: 'Upstream PluginQuery before lifted prereqGuards',
+        enabled: true,
+        mode: 'rules',
+        nextId: 20,
+        nodes: {
+          n_trig: {
+            id: 'n_trig',
+            category: 'trigger',
+            kind: 'trigger',
+            pos: { x: 0, y: 0 },
+            events: [
+              {
+                kind: 'schedule',
+                schedule: {
+                  kind: 'schedule',
+                  mode: 'interval',
+                  every: '60',
+                  unit: 'minutes',
+                },
+              },
+            ],
+          },
+          n_pq: {
+            id: 'n_pq',
+            category: 'transform',
+            kind: 'transform',
+            pos: { x: 160, y: 0 },
+            config: {
+              kind: 'plugin_query',
+              pluginInstallationId: weatherId,
+              functionName: 'current',
+              args: [{ kind: 'literal', valueType: 'string', value: 'NYC' }],
+            },
+          },
+          n_c1: {
+            id: 'n_c1',
+            category: 'condition',
+            kind: 'condition',
+            pos: { x: 340, y: 0 },
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'empty' },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          },
+          n_c2: {
+            id: 'n_c2',
+            category: 'condition',
+            kind: 'condition',
+            pos: { x: 520, y: 0 },
+            row: {
+              kind: 'compare',
+              id: 'r2',
+              left: { kind: 'empty' },
+              operator: 'lt',
+              right: { kind: 'literal', valueType: 'integer', value: 100 },
+            },
+          },
+          n_and: {
+            id: 'n_and',
+            category: 'logic_gate',
+            kind: 'logic_gate',
+            pos: { x: 700, y: 0 },
+            op: 'and',
+            inputCount: 2,
+          },
+          n_set: {
+            id: 'n_set',
+            category: 'action',
+            kind: 'set',
+            pos: { x: 880, y: 0 },
+            target: { doc: W4_DOC, property: W4_PROP_OUT },
+            value: { kind: 'empty' },
+          },
+        },
+        edges: [
+          {
+            id: 'ep1',
+            kind: 'bool',
+            fromNodeId: 'n_trig',
+            fromPortId: 'out',
+            toNodeId: 'n_pq',
+            toPortId: 'gate',
+          },
+          {
+            id: 'ep2',
+            kind: 'bool',
+            fromNodeId: 'n_pq',
+            fromPortId: 'then',
+            toNodeId: 'n_c1',
+            toPortId: 'gate',
+          },
+          {
+            id: 'ep3',
+            kind: 'data',
+            fromNodeId: 'n_pq',
+            fromPortId: 'field_out:temp',
+            toNodeId: 'n_c1',
+            toPortId: 'left',
+          },
+          {
+            id: 'ep4',
+            kind: 'bool',
+            fromNodeId: 'n_c1',
+            fromPortId: 'out',
+            toNodeId: 'n_c2',
+            toPortId: 'gate',
+          },
+          {
+            id: 'ep5',
+            kind: 'data',
+            fromNodeId: 'n_pq',
+            fromPortId: 'field_out:temp',
+            toNodeId: 'n_c2',
+            toPortId: 'left',
+          },
+          {
+            id: 'ep6',
+            kind: 'bool',
+            fromNodeId: 'n_c2',
+            fromPortId: 'out',
+            toNodeId: 'n_and',
+            toPortId: 'in:0',
+          },
+          {
+            id: 'ep7',
+            kind: 'bool',
+            fromNodeId: 'n_trig',
+            fromPortId: 'out',
+            toNodeId: 'n_and',
+            toPortId: 'in:1',
+          },
+          {
+            id: 'ep8',
+            kind: 'bool',
+            fromNodeId: 'n_and',
+            fromPortId: 'out',
+            toNodeId: 'n_set',
+            toPortId: 'gate',
+          },
+          {
+            id: 'ep9',
+            kind: 'data',
+            fromNodeId: 'n_pq',
+            fromPortId: 'field_out:temp',
+            toNodeId: 'n_set',
+            toPortId: 'value',
+          },
+        ],
+      }
+      const sub5Draft = compileFlowToRules(
+        pqUpstreamGraph,
+        values,
+        weatherCatalog,
+      )
+      const sub5Json = JSON.stringify(sub5Draft.rules)
+      const currentCallMatches = sub5Json.match(/\.current\(/g) ?? []
+      expect(currentCallMatches).toHaveLength(1)
+      expect(sub5Draft.rules[0]?.actions[0]?.kind).toBe('let')
+      const sub5Report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(automationFromRulesDraft(sub5Draft)),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+        ),
+      ) as AutomationReport
+      expect(sub5Report.problems).toEqual([])
+    } finally {
+      setPluginCatalog(JSON.stringify({ plugins: [] }))
+    }
+  })
+
+  it('partitions causal operations across multiple lifted guard slots without hoisting past an upstream guard', () => {
+    const values = w4Values()
+    const runRules = (
+      automation: ReturnType<typeof automationFromRulesDraft>,
+      numA: number,
+    ): RunAutomationReport =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(automation),
+          JSON.stringify([
+            {
+              property: 'NumA',
+              value: { type: 'integer', value: numA },
+              changed: true,
+              old: { type: 'integer', value: 1 },
+            },
+            {
+              property: 'Out',
+              value: { type: 'integer', value: 0 },
+            },
+          ]),
+          '{}',
+          '{}',
+          JSON.stringify({ kind: 'changed' }),
+          Date.UTC(2026, 11, 20, 12, 0),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+          '{}',
+          '{}',
+        ),
+      ) as RunAutomationReport
+
+    const multiLevelGraph: FlowGraph = {
+      id: 'w4_delta_multi_level_causal',
+      name: 'Multi-level guarded math before Cond2 and AND',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_c1: {
+          id: 'n_c1',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 160, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r1',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'neq',
+            right: { kind: 'literal', valueType: 'integer', value: 0 },
+          },
+        },
+        n_math: {
+          id: 'n_math',
+          category: 'transform',
+          kind: 'transform',
+          pos: { x: 320, y: 0 },
+          config: {
+            kind: 'math',
+            op: 'div',
+            left: { kind: 'literal', valueType: 'integer', value: 100 },
+            right: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+          },
+        },
+        n_c2: {
+          id: 'n_c2',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 480, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r2',
+            left: { kind: 'empty' },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 5 },
+          },
+        },
+        n_c3: {
+          id: 'n_c3',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 640, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'r3',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'lt',
+            right: { kind: 'literal', valueType: 'integer', value: 100 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 800, y: 0 },
+          op: 'and',
+          inputCount: 2,
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 960, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'em1',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_c1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em2',
+          kind: 'bool',
+          fromNodeId: 'n_c1',
+          fromPortId: 'out',
+          toNodeId: 'n_math',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em3',
+          kind: 'bool',
+          fromNodeId: 'n_math',
+          fromPortId: 'then',
+          toNodeId: 'n_c2',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em4',
+          kind: 'data',
+          fromNodeId: 'n_math',
+          fromPortId: 'out',
+          toNodeId: 'n_c2',
+          toPortId: 'left',
+        },
+        {
+          id: 'em5',
+          kind: 'bool',
+          fromNodeId: 'n_c2',
+          fromPortId: 'out',
+          toNodeId: 'n_c3',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em6',
+          kind: 'bool',
+          fromNodeId: 'n_c3',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'em7',
+          kind: 'bool',
+          fromNodeId: 'n_trig',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'em8',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'em9',
+          kind: 'data',
+          fromNodeId: 'n_math',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'value',
+        },
+      ],
+    }
+
+    const draft = compileFlowToRules(multiLevelGraph, values)
+    const ruleJson = JSON.stringify(draft.rules)
+    expect(ruleJson.match(/100\s*\//g) ?? []).toHaveLength(1)
+    expect(draft.rules[0]?.if.length).toBeGreaterThanOrEqual(1)
+    const auto = automationFromRulesDraft(draft)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(auto),
+        W4_DOC,
+        JSON.stringify(w4Handles()),
+        JSON.stringify(w4Labels()),
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    const zeroRun = runRules(auto, 0)
+    expect(zeroRun.outcome).toBe('rules')
+    if (zeroRun.outcome === 'rules') {
+      expect(zeroRun.writes).toEqual([])
+      expect(zeroRun.trace?.status).toBe('skipped')
+      expect(
+        (zeroRun.trace?.steps ?? []).filter((s) => s.status === 'error'),
+      ).toEqual([])
+    }
+
+    const tenRun = runRules(auto, 10)
+    expect(tenRun.outcome).toBe('rules')
+    if (tenRun.outcome === 'rules') {
+      expect(tenRun.trace?.status).toBe('ran')
+      expect(tenRun.writes).toHaveLength(1)
+      expect(tenRun.writes[0]?.value).toEqual({ type: 'integer', value: 10 })
+    }
+
+    const fiftyRun = runRules(auto, 50)
+    expect(fiftyRun.outcome).toBe('rules')
+    if (fiftyRun.outcome === 'rules') {
+      expect(fiftyRun.writes).toEqual([])
+    }
+  })
+
+  it('requires matching portId in anchorDominatesAnchor so opposite condition branches never collapse into AND', () => {
+    const values = w4Values()
+    const runRules = (
+      automation: ReturnType<typeof automationFromRulesDraft>,
+      numA: number,
+    ): RunAutomationReport =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(automation),
+          JSON.stringify([
+            {
+              property: 'NumA',
+              value: { type: 'integer', value: numA },
+              changed: true,
+              old: { type: 'integer', value: 0 },
+            },
+            {
+              property: 'Out',
+              value: { type: 'integer', value: 0 },
+            },
+          ]),
+          '{}',
+          '{}',
+          JSON.stringify({ kind: 'changed' }),
+          Date.UTC(2026, 11, 20, 12, 0),
+          W4_DOC,
+          JSON.stringify(w4Handles()),
+          JSON.stringify(w4Labels()),
+          '{}',
+          '{}',
+        ),
+      ) as RunAutomationReport
+
+    const makeBranchGraph = (
+      transformFromPort: 'else' | 'out',
+      withLeadingAction: boolean,
+    ): FlowGraph => ({
+      id: `w4_delta_port_dom_${transformFromPort}_${withLeadingAction ? 'act' : 'direct'}`,
+      name: 'Opposite condition branches into AND',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        n_trig: {
+          id: 'n_trig',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        ...(withLeadingAction
+          ? {
+              n_act: {
+                id: 'n_act',
+                category: 'action' as const,
+                kind: 'set' as const,
+                pos: { x: 140, y: 0 },
+                target: { doc: W4_DOC, property: W4_PROP_OUT },
+                value: { kind: 'literal' as const, valueType: 'integer' as const, value: 7 },
+              },
+            }
+          : {}),
+        n_pure: {
+          id: 'n_pure',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 280, y: 0 },
+          row: {
+            kind: 'compare',
+            id: 'rp',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 10 },
+          },
+        },
+        n_xform: {
+          id: 'n_xform',
+          category: 'transform',
+          kind: 'transform',
+          pos: { x: 460, y: -80 },
+          config: {
+            kind: 'math',
+            op: 'add',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            right: { kind: 'literal', valueType: 'integer', value: 1 },
+          },
+        },
+        n_c2: {
+          id: 'n_c2',
+          category: 'condition',
+          kind: 'condition',
+          pos: { x: 460, y: 80 },
+          row: {
+            kind: 'compare',
+            id: 'r2',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              },
+            },
+            operator: 'gt',
+            right: { kind: 'literal', valueType: 'integer', value: 0 },
+          },
+        },
+        n_and: {
+          id: 'n_and',
+          category: 'logic_gate',
+          kind: 'logic_gate',
+          pos: { x: 660, y: 0 },
+          op: 'and',
+          inputCount: withLeadingAction ? 3 : 2,
+        },
+        n_notify: {
+          id: 'n_notify',
+          category: 'action',
+          kind: 'notify',
+          pos: { x: 840, y: 0 },
+          title: { kind: 'literal', valueType: 'string', value: 'BranchMatch' },
+          body: { kind: 'empty' },
+          recipient: { kind: 'empty' },
+          actionLabel: { kind: 'empty' },
+          link: { kind: 'empty' },
+        },
+      },
+      edges: [
+        ...(withLeadingAction
+          ? [
+              {
+                id: 'e_ta',
+                kind: 'bool' as const,
+                fromNodeId: 'n_trig',
+                fromPortId: 'out',
+                toNodeId: 'n_act',
+                toPortId: 'gate',
+              },
+              {
+                id: 'e_ap',
+                kind: 'bool' as const,
+                fromNodeId: 'n_act',
+                fromPortId: 'then',
+                toNodeId: 'n_pure',
+                toPortId: 'gate',
+              },
+              {
+                id: 'e_t_and',
+                kind: 'bool' as const,
+                fromNodeId: 'n_trig',
+                fromPortId: 'out',
+                toNodeId: 'n_and',
+                toPortId: 'in:2',
+              },
+            ]
+          : [
+              {
+                id: 'e_tp',
+                kind: 'bool' as const,
+                fromNodeId: 'n_trig',
+                fromPortId: 'out',
+                toNodeId: 'n_pure',
+                toPortId: 'gate',
+              },
+            ]),
+        {
+          id: 'e_px',
+          kind: 'bool',
+          fromNodeId: 'n_pure',
+          fromPortId: transformFromPort,
+          toNodeId: 'n_xform',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e_pc2',
+          kind: 'bool',
+          fromNodeId: 'n_pure',
+          fromPortId: 'out',
+          toNodeId: 'n_c2',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e_x_and',
+          kind: 'bool',
+          fromNodeId: 'n_xform',
+          fromPortId: 'then',
+          toNodeId: 'n_and',
+          toPortId: 'in:0',
+        },
+        {
+          id: 'e_c2_and',
+          kind: 'bool',
+          fromNodeId: 'n_c2',
+          fromPortId: 'out',
+          toNodeId: 'n_and',
+          toPortId: 'in:1',
+        },
+        {
+          id: 'e_and_n',
+          kind: 'bool',
+          fromNodeId: 'n_and',
+          fromPortId: 'out',
+          toNodeId: 'n_notify',
+          toPortId: 'gate',
+        },
+      ],
+    })
+
+    const oppositeWithAction = automationFromRulesDraft(
+      compileFlowToRules(makeBranchGraph('else', true), values),
+    )
+    const oppHigh = runRules(oppositeWithAction, 15)
+    expect(oppHigh.outcome).toBe('rules')
+    if (oppHigh.outcome === 'rules') {
+      expect(oppHigh.writes).toHaveLength(1)
+      expect(oppHigh.notifications ?? []).toEqual([])
+    }
+    const oppLow = runRules(oppositeWithAction, 5)
+    expect(oppLow.outcome).toBe('rules')
+    if (oppLow.outcome === 'rules') {
+      expect(oppLow.writes).toHaveLength(1)
+      expect(oppLow.notifications ?? []).toEqual([])
+    }
+
+    const samePortWithAction = automationFromRulesDraft(
+      compileFlowToRules(makeBranchGraph('out', true), values),
+    )
+    const sameHigh = runRules(samePortWithAction, 15)
+    expect(sameHigh.outcome).toBe('rules')
+    if (sameHigh.outcome === 'rules') {
+      expect(sameHigh.notifications).toHaveLength(1)
+    }
+    const sameLow = runRules(samePortWithAction, 5)
+    expect(sameLow.outcome).toBe('rules')
+    if (sameLow.outcome === 'rules') {
+      expect(sameLow.notifications ?? []).toEqual([])
+    }
+
+    const oppositeDirect = automationFromRulesDraft(
+      compileFlowToRules(makeBranchGraph('else', false), values),
+    )
+    expect(
+      runRules(oppositeDirect, 15).outcome === 'rules'
+        ? (runRules(oppositeDirect, 15) as { notifications?: unknown[] }).notifications ?? []
+        : null,
+    ).toEqual([])
+    expect(
+      runRules(oppositeDirect, 5).outcome === 'rules'
+        ? (runRules(oppositeDirect, 5) as { notifications?: unknown[] }).notifications ?? []
+        : null,
+    ).toEqual([])
+  })
+
+  it('trims padded literal strings when deduplicating global compile literal errors', () => {
+    const values = w4Values()
+    const paddedGraph: FlowGraph = {
+      id: 'w4_delta_padded_literal',
+      name: 'Padded invalid int literal',
+      enabled: true,
+      mode: 'rules',
+      nextId: 10,
+      nodes: {
+        n1: {
+          id: 'n1',
+          category: 'trigger',
+          kind: 'trigger',
+          pos: { x: 0, y: 0 },
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: W4_DOC, property: W4_PROP_NUMA },
+              event: 'changed',
+            },
+          ],
+        },
+        n_const: {
+          id: 'n_const',
+          category: 'value_source',
+          kind: 'value_source',
+          pos: { x: 180, y: 80 },
+          ref: { kind: 'page_value', attrs: {} },
+          value: { kind: 'literal', valueType: 'integer', value: ' 3.14 ' },
+        },
+        n_set: {
+          id: 'n_set',
+          category: 'action',
+          kind: 'set',
+          pos: { x: 360, y: 0 },
+          target: { doc: W4_DOC, property: W4_PROP_OUT },
+          value: { kind: 'empty' },
+        },
+      },
+      edges: [
+        {
+          id: 'ep1',
+          kind: 'bool',
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'gate',
+        },
+        {
+          id: 'ep2',
+          kind: 'data',
+          fromNodeId: 'n_const',
+          fromPortId: 'out',
+          toNodeId: 'n_set',
+          toPortId: 'value',
+        },
+      ],
+    }
+    const problems = graphProblems(paddedGraph, values)
+    expect(
+      problems.filter(
+        (p) => p.nodeId === 'n_const' && p.message.includes('whole number'),
+      ),
+    ).toHaveLength(1)
+    expect(
+      problems.filter(
+        (p) =>
+          p.nodeId === undefined &&
+          p.message.includes('Invalid integer literal'),
+      ),
+    ).toEqual([])
   })
 })

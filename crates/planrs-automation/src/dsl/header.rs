@@ -1057,8 +1057,7 @@ fn schedule(
                     "schedule( takes a cron pattern as text: schedule(\"0 9 * * 1-5\")".to_owned(),
                 )
             })?;
-            crate::schedule::parse_cron(pattern.trim())
-                .map_err(|error| (at(), format!("The pattern {error}")))?;
+            crate::schedule::parse_cron(pattern.trim()).map_err(|error| (at(), error))?;
             When::Cron(pattern.trim().to_owned())
         }
         "at" => {
@@ -1594,5 +1593,18 @@ mod tests {
                 checked.diagnostics
             );
         }
+    }
+    #[test]
+    fn cron_errors_have_no_double_prefix_and_reject_impossible_dates() {
+        let p = page();
+        let long_cron = format!("{}0 * * * *", "0,".repeat(60));
+        let (msg, _) = refused(&format!("schedule(\"{long_cron}\")"), &p);
+        assert!(msg.contains("holds at most 120 bytes"), "{msg}");
+        assert!(
+            !msg.contains("The pattern a pattern"),
+            "double prefix in error message: {msg}"
+        );
+        let (feb30, _) = refused("schedule(\"0 0 30 2 *\")", &p);
+        assert!(feb30.contains("never matches a calendar date"), "{feb30}");
     }
 }

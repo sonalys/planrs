@@ -27,8 +27,10 @@ import {
   handleType,
   hasRules,
   parseAutomations,
+  type ScheduleBlock,
   type SchedulePreview,
   type ScheduleTrigger,
+  scheduleProblem,
   type TraceStatus,
 } from '@/lib/models/automations/automations'
 import { uuidv7 } from '@/lib/models/ids'
@@ -670,9 +672,58 @@ export function reportForRules(draft: RulesDraft): AutomationReport {
       message: 'pick what it writes to',
     }),
   )
+  const flowScheduleErrorsByRule = new Map<number, string[]>()
+  if (draft.flow) {
+    const nodesById = new Map(draft.flow.nodes.map((node) => [node.id, node]))
+    draft.rules.forEach((rule, ruleIdx) => {
+      const seenTrigs = new Set<string>()
+      const errs: string[] = []
+      for (const meta of rule.triggerNodes ?? []) {
+        if (seenTrigs.has(meta.node_id)) continue
+        seenTrigs.add(meta.node_id)
+        const stored = nodesById.get(meta.node_id)
+        if (stored?.kind !== 'trigger') continue
+        const rawEvents = stored.data.events
+        if (!Array.isArray(rawEvents)) continue
+        for (const ev of rawEvents) {
+          if (
+            ev &&
+            typeof ev === 'object' &&
+            'kind' in ev &&
+            ev.kind === 'schedule' &&
+            'schedule' in ev &&
+            ev.schedule &&
+            typeof ev.schedule === 'object'
+          ) {
+            const err = scheduleProblem(ev.schedule as ScheduleBlock)
+            if (err) errs.push(`Schedule: ${err}`)
+          }
+        }
+      }
+      if (errs.length > 0) flowScheduleErrorsByRule.set(ruleIdx, errs)
+    })
+  }
+  const scheduleHeaderRe =
+    /^(?:a cron pattern holds at most |schedule\(|at\(|every\(|runs every |['‘][^'’]*['’] (?:has \d+ fields; a pattern has five|is not a cron pattern:|never matches a calendar date|is no(?:t a)? date and time like))/
+  const usedRuleScheduleIdx = new Map<number, number>()
+  const normalizedProblems = report.problems.map((problem) => {
+    if (
+      problem.part !== 'header' ||
+      problem.rule === undefined ||
+      !scheduleHeaderRe.test(problem.message)
+    ) {
+      return problem
+    }
+    const errs = flowScheduleErrorsByRule.get(problem.rule)
+    if (!errs || errs.length === 0) return problem
+    const nextIdx = usedRuleScheduleIdx.get(problem.rule) ?? 0
+    if (nextIdx >= errs.length) return problem
+    usedRuleScheduleIdx.set(problem.rule, nextIdx + 1)
+    return { ...problem, message: errs[nextIdx] }
+  })
   return {
     ...report,
-    problems: [...unpicked, ...report.problems, ...conflicts],
+    problems: [...unpicked, ...normalizedProblems, ...conflicts],
   }
 }
 

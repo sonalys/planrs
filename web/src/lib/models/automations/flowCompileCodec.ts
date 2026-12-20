@@ -93,8 +93,8 @@ const LEAF_TAG_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = {
   item: new Set(['column', 'field', 'of']),
 }
 
-const STRICT_INT_RE = /^[+-]?\d+$/
-const STRICT_FLOAT_RE = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+export const STRICT_INT_RE = /^[+-]?\d+$/
+export const STRICT_FLOAT_RE = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 
 function validIdent(raw: string | undefined): string | null {
   if (typeof raw !== 'string') return null
@@ -494,11 +494,26 @@ function unwrapExpressionInner(xml: string): string {
   const trimmed = xml.trim()
   if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
   const match = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
-  if (!match) return escapeXmlText(trimmed)
+  if (
+    !match ||
+    match[1].includes('<expression') ||
+    match[1].includes('</expression>')
+  ) {
+    return escapeXmlText(trimmed)
+  }
   const inner = match[1]
   if (inner === '<template/>') return '``'
   const tpl = /^<template>([\s\S]*)<\/template>$/.exec(inner)
-  if (tpl) return templateInnerXmlToCode(tpl[1])
+  if (
+    tpl &&
+    !tpl[1].includes('<template') &&
+    !tpl[1].includes('</template>')
+  ) {
+    return templateInnerXmlToCode(tpl[1])
+  }
+  if (inner.includes('<template') || inner.includes('</template>')) {
+    return escapeXmlText(inner)
+  }
   return inner
 }
 

@@ -24,6 +24,7 @@ import {
   type FlowProblem,
   type GuardInputRef,
   isCausalOperationNode,
+  isConditionBearingBoolNode,
   isControlFlowEdge,
   isLoopContainerNode,
   isReferenceWriteGate,
@@ -1524,23 +1525,29 @@ function compileRulesModeDag(
       ctrlIn.set(edge.toNodeId, inList)
     }
   }
+  interface BarrierAnchor {
+    nodeId: string
+    portId: string
+    key: string
+  }
   interface BarrierInfo {
-    anchors: Array<{ nodeId: string; portId: string; key: string }>
+    anchors: BarrierAnchor[]
     anchorSig: string
     subtreeIds: string[]
     consumedInFrom: Array<{ fromNodeId: string; fromPortId: string }>
+    prereqGuards: GuardInputRef[]
   }
-  const condInfoById = new Map<string, BarrierInfo>()
-
-  for (const node of Object.values(graph.nodes)) {
-    if (node.parentLoopId || node.kind !== 'condition') continue
-    const anchorMap = new Map<
-      string,
-      { nodeId: string; portId: string; key: string }
-    >()
-    const subtree = new Set<string>([node.id])
-    const visitedBack = new Set<string>([node.id])
-    const queue = [node.id]
+  const traceBackCausalAnchors = (
+    startNodeId: string,
+  ): {
+    anchors: BarrierAnchor[]
+    anchorSig: string
+    subtreeIds: string[]
+  } => {
+    const anchorMap = new Map<string, BarrierAnchor>()
+    const subtree = new Set<string>([startNodeId])
+    const visitedBack = new Set<string>([startNodeId])
+    const queue = [startNodeId]
     while (queue.length > 0) {
       const cur = queue.shift()
       if (cur === undefined) break
@@ -1568,12 +1575,220 @@ function compileRulesModeDag(
     const anchors = [...anchorMap.values()].sort((a, b) =>
       a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
     )
-    condInfoById.set(node.id, {
+    return {
       anchors,
       anchorSig: anchors.map((a) => a.key).join('|'),
       subtreeIds: [...subtree],
+    }
+  }
+  const condInfoById = new Map<string, BarrierInfo>()
+
+  for (const node of Object.values(graph.nodes)) {
+    if (node.parentLoopId || node.kind !== 'condition') continue
+    const traced = traceBackCausalAnchors(node.id)
+    condInfoById.set(node.id, {
+      ...traced,
       consumedInFrom: [],
+      prereqGuards: [],
     })
+  }
+
+  interface AnchorState {
+    anchors: BarrierAnchor[]
+    anchorSig: string
+    prereqGuards: GuardInputRef[]
+    subtreeIds: string[]
+  }
+  const anchorAncestorStates = (
+    initialAnchors: BarrierAnchor[],
+    initialSig: string,
+    initialPrereqs: GuardInputRef[],
+    initialSubtree: string[],
+  ): AnchorState[] => {
+    const states: AnchorState[] = [
+      {
+        anchors: initialAnchors,
+        anchorSig: initialSig,
+        prereqGuards: initialPrereqs,
+        subtreeIds: initialSubtree,
+      },
+    ]
+    let curAnchors = initialAnchors
+    let curPrereqs = initialPrereqs
+    let curSubtree = initialSubtree
+    const seenSigs = new Set<string>([initialSig])
+    while (curAnchors.length === 1) {
+      const a = curAnchors[0]
+      const aNode = graph.nodes[a.nodeId]
+      if (!aNode || aNode.parentLoopId) break
+      const parentInfo = condInfoById.get(a.nodeId)
+      if (!parentInfo || parentInfo.anchorSig === '') break
+      if (seenSigs.has(parentInfo.anchorSig)) break
+      seenSigs.add(parentInfo.anchorSig)
+      const liftedGuard: GuardInputRef = {
+        nodeId: a.nodeId,
+        negated: aNode.kind === 'condition' && a.portId === 'else',
+      }
+      curPrereqs = [...parentInfo.prereqGuards, liftedGuard, ...curPrereqs]
+      curSubtree = [...new Set([...curSubtree, ...parentInfo.subtreeIds])]
+      curAnchors = parentInfo.anchors
+      states.push({
+        anchors: curAnchors,
+        anchorSig: parentInfo.anchorSig,
+        prereqGuards: curPrereqs,
+        subtreeIds: curSubtree,
+      })
+    }
+    return states
+  }
+  const canReachFromAnchor = (anchor: BarrierAnchor, toId: string): boolean => {
+    if (anchor.nodeId === toId) return true
+    const seen = new Set<string>([anchor.nodeId])
+    const q: string[] = []
+    for (const e of ctrlOut.get(anchor.nodeId) ?? []) {
+      if (e.fromPortId !== anchor.portId) continue
+      if (e.toNodeId === toId) return true
+      if (!seen.has(e.toNodeId)) {
+        seen.add(e.toNodeId)
+        q.push(e.toNodeId)
+      }
+    }
+    while (q.length > 0) {
+      const cur = q.shift()
+      if (cur === undefined) break
+      for (const e of ctrlOut.get(cur) ?? []) {
+        if (e.toNodeId === toId) return true
+        if (!seen.has(e.toNodeId)) {
+          seen.add(e.toNodeId)
+          q.push(e.toNodeId)
+        }
+      }
+    }
+    return false
+  }
+  const findCommonAnchor = (
+    anchored: ReadonlyArray<{ info: BarrierInfo }>,
+  ): {
+    anchors: BarrierAnchor[]
+    anchorSig: string
+    prereqGuards: GuardInputRef[]
+    subtreeIds: string[]
+  } | null => {
+    if (anchored.length === 0) return null
+    const chains = anchored.map((r) =>
+      anchorAncestorStates(
+        r.info.anchors,
+        r.info.anchorSig,
+        r.info.prereqGuards,
+        r.info.subtreeIds,
+      ),
+    )
+    for (const candidate of chains[0]) {
+      const picked: AnchorState[] = []
+      let allMatch = true
+      for (const chain of chains) {
+        const found = chain.find((s) => s.anchorSig === candidate.anchorSig)
+        if (!found) {
+          allMatch = false
+          break
+        }
+        picked.push(found)
+      }
+      if (!allMatch) continue
+      const subtree = new Set<string>()
+      const prereqs: GuardInputRef[] = []
+      const seenPrereq = new Set<string>()
+      for (const st of picked) {
+        for (const id of st.subtreeIds) subtree.add(id)
+        for (const g of st.prereqGuards) {
+          const key = guardRefKey(g)
+          if (!seenPrereq.has(key)) {
+            seenPrereq.add(key)
+            prereqs.push(g)
+          }
+        }
+      }
+      return {
+        anchors: picked[0].anchors,
+        anchorSig: candidate.anchorSig,
+        prereqGuards: prereqs,
+        subtreeIds: [...subtree],
+      }
+    }
+    return null
+  }
+
+  const canReachUnconditionallyFromAnchor = (
+    anchor: BarrierAnchor,
+    toId: string,
+  ): boolean => {
+    if (anchor.nodeId === toId) return false
+    const seen = new Set<string>([anchor.nodeId])
+    const q: string[] = []
+    for (const e of ctrlOut.get(anchor.nodeId) ?? []) {
+      if (e.fromPortId !== anchor.portId) continue
+      if (e.toNodeId === toId) return true
+      const nextNode = graph.nodes[e.toNodeId]
+      if (
+        !seen.has(e.toNodeId) &&
+        nextNode &&
+        !nextNode.parentLoopId &&
+        (isCausalOperationNode(nextNode) ||
+          isTopLevelAction(graph, nextNode, ctx.values)) &&
+        directPureGuardEntries(graph, nextNode.id).length === 0
+      ) {
+        seen.add(e.toNodeId)
+        q.push(e.toNodeId)
+      }
+    }
+    while (q.length > 0) {
+      const cur = q.shift()
+      if (cur === undefined) break
+      for (const e of ctrlOut.get(cur) ?? []) {
+        if (e.toNodeId === toId) return true
+        const nextNode = graph.nodes[e.toNodeId]
+        if (
+          !seen.has(e.toNodeId) &&
+          nextNode &&
+          !nextNode.parentLoopId &&
+          (isCausalOperationNode(nextNode) ||
+            isTopLevelAction(graph, nextNode, ctx.values)) &&
+          directPureGuardEntries(graph, nextNode.id).length === 0
+        ) {
+          seen.add(e.toNodeId)
+          q.push(e.toNodeId)
+        }
+      }
+    }
+    return false
+  }
+  const anchorDominatesAnchor = (
+    anchor: BarrierAnchor,
+    target: BarrierAnchor,
+  ): boolean => {
+    if (anchor.nodeId === target.nodeId) {
+      return anchor.portId === target.portId
+    }
+    if (!canReachUnconditionallyFromAnchor(anchor, target.nodeId)) return false
+    const seen = new Set<string>([target.nodeId])
+    const q = [target.nodeId]
+    while (q.length > 0) {
+      const cur = q.shift()
+      if (cur === undefined) break
+      const incoming = ctrlIn.get(cur) ?? []
+      if (incoming.length === 0) return false
+      for (const e of incoming) {
+        if (e.fromNodeId === anchor.nodeId) {
+          if (e.fromPortId !== anchor.portId) return false
+          continue
+        }
+        if (!seen.has(e.fromNodeId)) {
+          seen.add(e.fromNodeId)
+          q.push(e.fromNodeId)
+        }
+      }
+    }
+    return true
   }
 
   const topLogicGates = Object.values(graph.nodes).filter(
@@ -1587,28 +1802,268 @@ function compileRulesModeDag(
       const incoming = ctrlIn.get(gate.id) ?? []
       if (incoming.length === 0) continue
       if (gate.op === 'not' && incoming.length !== 1) continue
-      const inputInfos = incoming.map((e) => condInfoById.get(e.fromNodeId))
-      if (inputInfos.some((info) => !info)) continue
-      const nonEmptySigs = new Set<string>()
-      let sharedAnchors: BarrierInfo['anchors'] = []
-      for (const info of inputInfos) {
-        if (info && info.anchorSig !== '') {
-          nonEmptySigs.add(info.anchorSig)
-          if (sharedAnchors.length === 0) sharedAnchors = info.anchors
+
+      if (gate.op === 'not') {
+        const info = condInfoById.get(incoming[0].fromNodeId)
+        if (!info || info.anchorSig === '') continue
+        condInfoById.set(gate.id, {
+          anchors: info.anchors,
+          anchorSig: info.anchorSig,
+          subtreeIds: [...new Set([gate.id, ...info.subtreeIds])],
+          consumedInFrom: incoming,
+          prereqGuards: info.prereqGuards,
+        })
+        barrierChanged = true
+        continue
+      }
+
+      if (gate.op !== 'and') {
+        const inputInfos = incoming.map((e) => condInfoById.get(e.fromNodeId))
+        if (
+          inputInfos.some((info) => !info || info.prereqGuards.length > 0)
+        ) {
+          continue
+        }
+        const nonEmptySigs = new Set<string>()
+        let sharedAnchors: BarrierAnchor[] = []
+        for (const info of inputInfos) {
+          if (info && info.anchorSig !== '') {
+            nonEmptySigs.add(info.anchorSig)
+            if (sharedAnchors.length === 0) sharedAnchors = info.anchors
+          }
+        }
+        if (nonEmptySigs.size !== 1) continue
+        const subtree = new Set<string>([gate.id])
+        for (const info of inputInfos) {
+          for (const id of info?.subtreeIds ?? []) subtree.add(id)
+        }
+        condInfoById.set(gate.id, {
+          anchors: sharedAnchors,
+          anchorSig: [...nonEmptySigs][0],
+          subtreeIds: [...subtree],
+          consumedInFrom: incoming,
+          prereqGuards: [],
+        })
+        barrierChanged = true
+        continue
+      }
+
+      if (logicGateInputEntries(graph, gate.id).length === 0) continue
+      let waitingForConditionGate = false
+      const resolvedInputs: Array<{
+        edge: { fromNodeId: string; fromPortId: string }
+        isCondition: boolean
+        info: BarrierInfo
+      }> = []
+      for (const e of incoming) {
+        if (isConditionBearingBoolNode(graph, e.fromNodeId)) {
+          const info = condInfoById.get(e.fromNodeId)
+          if (!info) {
+            waitingForConditionGate = true
+            break
+          }
+          resolvedInputs.push({ edge: e, isCondition: true, info })
+        } else {
+          const srcNode = graph.nodes[e.fromNodeId]
+          if (srcNode && !srcNode.parentLoopId && isCausalOperationNode(srcNode)) {
+            const traced = traceBackCausalAnchors(srcNode.id)
+            resolvedInputs.push({
+              edge: e,
+              isCondition: false,
+              info: {
+                ...traced,
+                consumedInFrom: [],
+                prereqGuards: [],
+              },
+            })
+          } else {
+            const anchor: BarrierAnchor = {
+              nodeId: e.fromNodeId,
+              portId: e.fromPortId,
+              key: `${e.fromNodeId}:${e.fromPortId}`,
+            }
+            resolvedInputs.push({
+              edge: e,
+              isCondition: false,
+              info: {
+                anchors: [anchor],
+                anchorSig: anchor.key,
+                subtreeIds: [],
+                consumedInFrom: [],
+                prereqGuards: [],
+              },
+            })
+          }
         }
       }
-      if (nonEmptySigs.size !== 1) continue
-      const subtree = new Set<string>([gate.id])
-      for (const info of inputInfos) {
-        for (const id of info?.subtreeIds ?? []) subtree.add(id)
+      if (waitingForConditionGate) continue
+      const anchoredInputs = resolvedInputs.filter(
+        (r) => r.info.anchorSig !== '',
+      )
+      if (anchoredInputs.length === 0) continue
+
+      const common = findCommonAnchor(anchoredInputs)
+      if (common !== null) {
+        const subtree = new Set<string>([gate.id, ...common.subtreeIds])
+        for (const r of resolvedInputs) {
+          if (r.info.anchorSig === '') {
+            for (const id of r.info.subtreeIds) subtree.add(id)
+          }
+        }
+        condInfoById.set(gate.id, {
+          anchors: common.anchors,
+          anchorSig: common.anchorSig,
+          subtreeIds: [...subtree],
+          consumedInFrom: incoming,
+          prereqGuards: common.prereqGuards,
+        })
+        barrierChanged = true
+        continue
       }
-      condInfoById.set(gate.id, {
-        anchors: sharedAnchors,
-        anchorSig: [...nonEmptySigs][0],
-        subtreeIds: [...subtree],
-        consumedInFrom: incoming,
-      })
-      barrierChanged = true
+
+      const condInputs = resolvedInputs.filter((r) => r.isCondition)
+      const flowInputs = resolvedInputs.filter((r) => !r.isCondition)
+      if (condInputs.length > 0 && flowInputs.length > 0) {
+        const condCommon = findCommonAnchor(
+          condInputs.filter((r) => r.info.anchorSig !== ''),
+        )
+        if (condCommon !== null && condCommon.anchors.length > 0) {
+          const condStates = anchorAncestorStates(
+            condCommon.anchors,
+            condCommon.anchorSig,
+            condCommon.prereqGuards,
+            condCommon.subtreeIds,
+          )
+          const rawStepAnchors: BarrierAnchor[] = flowInputs.map((fi) => ({
+            nodeId: fi.edge.fromNodeId,
+            portId: fi.edge.fromPortId,
+            key: `${fi.edge.fromNodeId}:${fi.edge.fromPortId}`,
+          }))
+          const stepAnchors = rawStepAnchors
+            .filter(
+              (a) =>
+                !rawStepAnchors.some(
+                  (other) =>
+                    other.nodeId !== a.nodeId &&
+                    canReachFromAnchor(a, other.nodeId),
+                ),
+            )
+            .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+
+          const downstreamState =
+            stepAnchors.length === 1
+              ? condStates.find((st) =>
+                  flowInputs.every((fi) =>
+                    st.anchors.every((ca) =>
+                      ca.nodeId === fi.edge.fromNodeId
+                        ? ca.portId === fi.edge.fromPortId
+                        : canReachFromAnchor(ca, fi.edge.fromNodeId),
+                    ),
+                  ),
+                )
+              : undefined
+          if (downstreamState !== undefined) {
+            const condSubtree = new Set<string>([
+              gate.id,
+              ...downstreamState.subtreeIds,
+            ])
+            for (const r of condInputs) {
+              if (r.info.anchorSig === '') {
+                for (const id of r.info.subtreeIds) condSubtree.add(id)
+              }
+            }
+            condInfoById.set(gate.id, {
+              anchors: stepAnchors,
+              anchorSig: stepAnchors[0].key,
+              subtreeIds: [...condSubtree],
+              consumedInFrom: incoming,
+              prereqGuards: downstreamState.prereqGuards,
+            })
+            barrierChanged = true
+            continue
+          }
+
+          const flowAncestorChains = flowInputs.map((fi) =>
+            fi.info.anchorSig === ''
+              ? []
+              : anchorAncestorStates(
+                  fi.info.anchors,
+                  fi.info.anchorSig,
+                  fi.info.prereqGuards,
+                  fi.info.subtreeIds,
+                ),
+          )
+          let matchedUpstream: {
+            state: AnchorState
+            extraPrereqs: GuardInputRef[]
+            extraSubtree: string[]
+          } | null = null
+          for (const st of condStates) {
+            if (st.anchors.length !== 1) continue
+            const extraPrereqs: GuardInputRef[] = []
+            const extraSubtree: string[] = []
+            let allOk = true
+            for (let fiIdx = 0; fiIdx < flowInputs.length; fiIdx += 1) {
+              const fi = flowInputs[fiIdx]
+              const matchedChain = flowAncestorChains[fiIdx].find(
+                (fs) => fs.anchorSig === st.anchorSig,
+              )
+              if (matchedChain) {
+                extraPrereqs.push(...matchedChain.prereqGuards)
+                extraSubtree.push(...matchedChain.subtreeIds)
+                continue
+              }
+              if (
+                fi.info.anchors.length > 0 &&
+                fi.info.anchors.every((fa) =>
+                  anchorDominatesAnchor(fa, st.anchors[0]),
+                )
+              ) {
+                extraSubtree.push(...fi.info.subtreeIds)
+                continue
+              }
+              allOk = false
+              break
+            }
+            if (allOk) {
+              matchedUpstream = { state: st, extraPrereqs, extraSubtree }
+              break
+            }
+          }
+          if (matchedUpstream !== null) {
+            const condSubtree = new Set<string>([
+              gate.id,
+              ...matchedUpstream.state.subtreeIds,
+              ...matchedUpstream.extraSubtree,
+            ])
+            for (const r of condInputs) {
+              if (r.info.anchorSig === '') {
+                for (const id of r.info.subtreeIds) condSubtree.add(id)
+              }
+            }
+            const mergedPrereqs: GuardInputRef[] = []
+            const seenPrereq = new Set<string>()
+            for (const g of [
+              ...matchedUpstream.state.prereqGuards,
+              ...matchedUpstream.extraPrereqs,
+            ]) {
+              const key = guardRefKey(g)
+              if (!seenPrereq.has(key)) {
+                seenPrereq.add(key)
+                mergedPrereqs.push(g)
+              }
+            }
+            condInfoById.set(gate.id, {
+              anchors: matchedUpstream.state.anchors,
+              anchorSig: matchedUpstream.state.anchorSig,
+              subtreeIds: [...condSubtree],
+              consumedInFrom: incoming,
+              prereqGuards: mergedPrereqs,
+            })
+            barrierChanged = true
+          }
+        }
+      }
     }
   }
   const activeBarriers = new Map<string, BarrierInfo>()
@@ -2691,90 +3146,179 @@ function compileRulesModeDag(
             .sort(compareNodeIds),
           graph,
         )
-        const causalDirectGuards: GuardInputRef[] = []
-        for (const causalId of causalSubIds) {
-          causalDirectGuards.push(...directPureGuardEntries(graph, causalId))
-          const causalNode = graph.nodes[causalId]
-          if (causalNode && isTopLevelPluginQuery(causalNode)) {
-            causalDirectGuards.push(
-              ...collectPluginQueryGateGuards(graph, causalId),
-            )
-            pqIds.push(causalId)
-          }
-        }
-        const prereqGuards = mergeDistinctGuards(
-          pqGuards,
-          causalDirectGuards,
+        const rawLiftedGuards = mergeDistinctGuards(
+          barrier.prereqGuards,
+          [],
           activeGuards,
         )
-        const activeAfterPrereq = new Set(activeGuards)
-        addActiveGuards(activeAfterPrereq, prereqGuards)
-
-        const barrierBound = new Map(boundNodeIds)
-        const preLets: IrAction[] = []
-        for (const causalId of causalSubIds) {
-          const causalNode = graph.nodes[causalId]
-          if (!causalNode) continue
-          const valXml = compileCausalNodeToXml(causalNode, {
-            ...ctx,
-            boundNodeIds: barrierBound,
-          })
-          if (valXml === '') continue
-          const as = letBindingNameForNode(causalId, barrierBound)
-          barrierBound.set(causalId, as)
-          preLets.push({
-            kind: 'let',
-            as,
-            valueXml: valXml,
-            nodeId: causalId,
-            trace: traceMetaForNode(causalNode, graph, ctx.values, ctx.catalog),
-            extraActiveIds: [causalId],
-          })
+        const liftedOrder = topoSortNodeIds(
+          [...new Set(rawLiftedGuards.map((g) => g.nodeId))],
+          graph,
+        )
+        const liftedGuards: GuardInputRef[] = []
+        for (const gid of liftedOrder) {
+          for (const g of rawLiftedGuards) {
+            if (g.nodeId === gid) liftedGuards.push(g)
+          }
+        }
+        const reachCache = new Map<string, Set<string>>()
+        const reachableFrom = (startId: string): Set<string> => {
+          const cached = reachCache.get(startId)
+          if (cached) return cached
+          const seen = new Set<string>()
+          const q = [startId]
+          while (q.length > 0) {
+            const cur = q.shift()
+            if (cur === undefined) break
+            for (const edge of graph.edges) {
+              if (edge.fromNodeId !== cur) continue
+              if (!seen.has(edge.toNodeId) && graph.nodes[edge.toNodeId]) {
+                seen.add(edge.toNodeId)
+                q.push(edge.toNodeId)
+              }
+            }
+          }
+          reachCache.set(startId, seen)
+          return seen
+        }
+        const slotCausalIds: string[][] = Array.from(
+          { length: liftedGuards.length + 1 },
+          () => [],
+        )
+        for (const cid of causalSubIds) {
+          let lastGuardIdx = -1
+          for (let i = 0; i < liftedGuards.length; i += 1) {
+            if (reachableFrom(liftedGuards[i].nodeId).has(cid)) {
+              lastGuardIdx = i
+            }
+          }
+          const minSlot = lastGuardIdx + 1
+          let firstConsumer = liftedGuards.length
+          const cidReach = reachableFrom(cid)
+          for (let j = 0; j < liftedGuards.length; j += 1) {
+            if (cidReach.has(liftedGuards[j].nodeId)) {
+              firstConsumer = j
+              break
+            }
+          }
+          const slotIdx = Math.max(minSlot, firstConsumer)
+          slotCausalIds[slotIdx].push(cid)
         }
 
-        const barrierGuards = mergeDistinctGuards(
-          [{ nodeId: node.id, negated: false }],
-          [],
-          activeAfterPrereq,
-        )
-        const nextActive = new Set(activeAfterPrereq)
-        addActiveGuards(nextActive, barrierGuards)
+        type BarrierStage =
+          | {
+              kind: 'guards'
+              guards: GuardInputRef[]
+              bound: ReadonlyMap<string, string>
+            }
+          | {
+              kind: 'let'
+              action: IrAction
+            }
+        const curActive = new Set(activeGuards)
+        const curBound = new Map(boundNodeIds)
+        const stages: BarrierStage[] = []
+        const pushGuardsStage = (rawGuards: readonly GuardInputRef[]): void => {
+          const next = mergeDistinctGuards(rawGuards, [], curActive)
+          if (next.length === 0) return
+          stages.push({
+            kind: 'guards',
+            guards: next,
+            bound: new Map(curBound),
+          })
+          addActiveGuards(curActive, next)
+        }
+        for (let slotIdx = 0; slotIdx <= liftedGuards.length; slotIdx += 1) {
+          for (const causalId of slotCausalIds[slotIdx]) {
+            const causalNode = graph.nodes[causalId]
+            if (!causalNode) continue
+            const causalPqInfo = collectConsumedPluginQueryGuards(
+              graph,
+              causalId,
+            )
+            pqIds.push(...causalPqInfo.pqIds)
+            const causalGuards: GuardInputRef[] = [
+              ...directPureGuardEntries(graph, causalId),
+              ...causalPqInfo.guards,
+            ]
+            if (isTopLevelPluginQuery(causalNode)) {
+              causalGuards.push(...collectPluginQueryGateGuards(graph, causalId))
+              pqIds.push(causalId)
+            }
+            pushGuardsStage(causalGuards)
+            const valXml = compileCausalNodeToXml(causalNode, {
+              ...ctx,
+              boundNodeIds: curBound,
+            })
+            if (valXml === '') continue
+            const as = letBindingNameForNode(causalId, curBound)
+            curBound.set(causalId, as)
+            stages.push({
+              kind: 'let',
+              action: {
+                kind: 'let',
+                as,
+                valueXml: valXml,
+                nodeId: causalId,
+                trace: traceMetaForNode(
+                  causalNode,
+                  graph,
+                  ctx.values,
+                  ctx.catalog,
+                ),
+                extraActiveIds: [causalId],
+              },
+            })
+          }
+          if (slotIdx < liftedGuards.length) {
+            const lg = liftedGuards[slotIdx]
+            const lgPq = collectConsumedPluginQueryGuards(graph, lg.nodeId)
+            pqIds.push(...lgPq.pqIds)
+            pushGuardsStage([
+              ...directPureGuardEntries(graph, lg.nodeId),
+              ...lgPq.guards,
+            ])
+            pushGuardsStage([lg])
+          }
+        }
+        pushGuardsStage(pqGuards)
+        pushGuardsStage([{ nodeId: node.id, negated: false }])
+
         const body = compileTargets(
           nextIds,
           nextPath,
-          nextActive,
-          barrierBound,
+          curActive,
+          curBound,
           `gate:${node.id}`,
         )
         if (body.length === 0) return []
+        let wrapped = body
+        for (let i = stages.length - 1; i >= 0; i -= 1) {
+          const stage = stages[i]
+          if (stage.kind === 'let') {
+            wrapped = [stage.action, ...wrapped]
+          } else {
+            wrapped = wrapPureGuards(
+              stage.guards,
+              wrapped,
+              node.id,
+              [],
+              stage.bound,
+            )
+            if (wrapped.length === 0) return []
+          }
+        }
         const extra = [...new Set([node.id, ...barrier.subtreeIds, ...pqIds])]
-        const barrierGuarded = wrapPureGuards(
-          barrierGuards,
-          body,
-          node.id,
-          extra,
-          barrierBound,
-        )
-        if (barrierGuarded.length === 0) return []
-        if (prereqGuards.length === 0) return [...preLets, ...barrierGuarded]
-        return wrapPureGuards(
-          prereqGuards,
-          [...preLets, ...barrierGuarded],
-          node.id,
-          extra,
-          boundNodeIds,
-        )
+        return appendExtraActive(wrapped, extra)
       }
       if (node.op === 'and') {
-        const pureInputs = mergeDistinctGuards(
-          logicGateInputEntries(graph, node.id).filter(
-            (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
-          ),
+        const gateInputs = mergeDistinctGuards(
+          logicGateInputEntries(graph, node.id),
           [],
           activeGuards,
         )
         const nextActive = new Set(activeGuards)
-        addActiveGuards(nextActive, pureInputs)
+        addActiveGuards(nextActive, gateInputs)
         const body = compileTargets(
           nextIds,
           nextPath,
@@ -2784,7 +3328,7 @@ function compileRulesModeDag(
         )
         if (body.length === 0) return []
         return wrapPureGuards(
-          pureInputs,
+          gateInputs,
           body,
           node.id,
           [node.id],

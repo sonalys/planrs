@@ -77,7 +77,11 @@ import {
   valueSourceDisplayLabel,
 } from './flowCatalog'
 import { compileFlowWithMap } from './flowCompile'
-import { countExpandedConditionNodes } from './flowCompileCodec'
+import {
+  countExpandedConditionNodes,
+  STRICT_FLOAT_RE,
+  STRICT_INT_RE,
+} from './flowCompileCodec'
 import { computeNodePorts } from './flowLayout'
 import {
   collectDirectConsumedRefs,
@@ -147,6 +151,52 @@ function validateRefIdentifiers(
   }
 }
 
+function literalSlotProblem(slot: SlotValue): string | null {
+  if (slot.kind !== 'literal') return null
+  if (slot.valueType === 'url') {
+    const raw = String(slot.value).trim()
+    if (raw !== '' && !isHttpUrl(raw)) {
+      return 'URL value must start with http:// or https://'
+    }
+    return null
+  }
+  if (slot.valueType === 'integer') {
+    if (typeof slot.value === 'number') {
+      if (!Number.isFinite(slot.value) || !Number.isInteger(slot.value)) {
+        return `Integer value "${slot.value}" must be a whole number`
+      }
+      if (!Number.isSafeInteger(slot.value)) {
+        return `Integer value "${slot.value}" exceeds safe integer range`
+      }
+      return null
+    }
+    const raw = String(slot.value).trim()
+    if (raw === '') return null
+    if (!STRICT_INT_RE.test(raw)) {
+      return `Integer value "${raw}" must be a whole number`
+    }
+    if (!Number.isSafeInteger(Number(raw))) {
+      return `Integer value "${raw}" exceeds safe integer range`
+    }
+    return null
+  }
+  if (slot.valueType === 'float') {
+    if (typeof slot.value === 'number') {
+      if (!Number.isFinite(slot.value)) {
+        return `Number value "${slot.value}" must be finite`
+      }
+      return null
+    }
+    const raw = String(slot.value).trim()
+    if (raw === '') return null
+    if (!STRICT_FLOAT_RE.test(raw) || !Number.isFinite(Number(raw))) {
+      return `Number value "${raw}" is not a valid finite number`
+    }
+    return null
+  }
+  return null
+}
+
 function validateSlotIdentifiersAndTemplates(
   slot: SlotValue | undefined,
   graph: FlowGraph,
@@ -155,6 +205,7 @@ function validateSlotIdentifiersAndTemplates(
   out: FlowProblem[],
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  checkTopLiteral = false,
 ): void {
   if (!slot) return
   const effectiveValues = values ?? EMPTY_EXPR_VALUES
@@ -181,6 +232,12 @@ function validateSlotIdentifiersAndTemplates(
     )
   }
   switch (slot.kind) {
+    case 'literal':
+      if (checkTopLiteral) {
+        const err = literalSlotProblem(slot)
+        if (err) push(err)
+      }
+      break
     case 'ref':
       validateRefIdentifiers(slot.ref, nodeId, part, out)
       break
@@ -240,6 +297,7 @@ function validateSlotIdentifiersAndTemplates(
           out,
           values,
           catalog,
+          !incomingDataEdge(graph, nodeId, `field:${k}`),
         )
       }
       break
@@ -253,6 +311,7 @@ function validateSlotIdentifiersAndTemplates(
           out,
           values,
           catalog,
+          true,
         )
       }
       break
@@ -558,12 +617,10 @@ function conditionRowMessages(
   const takesRight = operatorSpec(row.operator).takesRight
   const rightOk = !takesRight || isSlotComplete(rightSlot, graph, visited)
   if (!leftOk && !rightOk) {
-    return [
-      `${label}: connect an input value and enter or connect a comparison value`,
-    ]
+    return [`${label}: connect an input value and a comparison value`]
   }
-  if (!leftOk) return [`${label}: connect or pick an input value`]
-  if (!rightOk) return [`${label}: enter or connect a comparison value`]
+  if (!leftOk) return [`${label}: connect an input value`]
+  if (!rightOk) return [`${label}: connect a comparison value`]
   return []
 }
 
@@ -832,6 +889,7 @@ export function graphProblems(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  now: number = Date.now(),
 ): FlowProblem[] {
   const problems: FlowProblem[] = []
   const { draft, ruleNodeMap, compileProblems } = compileFlowWithMap(
@@ -1188,7 +1246,7 @@ export function graphProblems(
       } else if (graph.mode === 'rules') {
         for (const ev of node.events) {
           if (ev.kind === 'schedule') {
-            const schedErr = scheduleProblem(ev.schedule)
+            const schedErr = scheduleProblem(ev.schedule, now)
             if (schedErr) {
               problems.push({
                 part: 'header',
@@ -1508,18 +1566,14 @@ export function graphProblems(
         values,
         catalog,
       )
-      if (
-        effSlot.kind === 'literal' &&
-        effSlot.valueType === 'url' &&
-        String(effSlot.value).trim() !== '' &&
-        !isHttpUrl(String(effSlot.value))
-      ) {
+      const literalErr = literalSlotProblem(effSlot)
+      if (literalErr) {
         problems.push({
           part: 'definition',
           nodeId: node.id,
           live: true,
           incomplete: false,
-          message: 'URL value must start with http:// or https://',
+          message: literalErr,
         })
       } else if (!isSlotComplete(effSlot, graph)) {
         problems.push({
@@ -2624,7 +2678,7 @@ export function graphProblems(
           message:
             node.kind === 'append'
               ? 'Connect an item value to Item'
-              : 'Connect a value block to Value',
+              : 'Connect a value to write',
         })
       } else {
         collectConditionalSlotProblems(val, graph, node.id, problems)
@@ -3112,9 +3166,23 @@ export function graphProblems(
       }
     }
   }
+  const reportedNodeLiterals = new Set<string>()
+  const nodeLiteralRe = /^(?:Integer value|Number value) "([^"]*)" /
+  for (const p of problems) {
+    if (p.nodeId === undefined) continue
+    const m = nodeLiteralRe.exec(p.message)
+    if (m) reportedNodeLiterals.add(m[1].trim())
+  }
+  const globalLiteralRe = /^Invalid (?:integer|number) literal "([^"]*)"$/
   const deduped: FlowProblem[] = []
   const seenProblemKey = new Set<string>()
   for (const problem of problems) {
+    if (problem.nodeId === undefined) {
+      const m = globalLiteralRe.exec(problem.message)
+      if (m && reportedNodeLiterals.has(m[1].trim())) {
+        continue
+      }
+    }
     const key = `${problem.nodeId ?? ''}::${problem.message}`
     if (seenProblemKey.has(key)) continue
     seenProblemKey.add(key)

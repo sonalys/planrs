@@ -271,6 +271,40 @@ impl Checking<'_> {
         expected: Option<&Type>,
         call: bool,
     ) -> Type {
+        self.document_with_empty_hint(
+            (owner, part),
+            document,
+            (scope, item, env),
+            expected,
+            call,
+            None,
+        )
+    }
+    fn write_value_document(
+        &mut self,
+        (owner, part): (CheckOwner<'_>, Part),
+        document: &Expression,
+        (scope, item, env): (&ScopeRule, Option<&str>, &Env),
+        expected: Option<&Type>,
+    ) -> Type {
+        self.document_with_empty_hint(
+            (owner, part),
+            document,
+            (scope, item, env),
+            expected,
+            false,
+            Some("Connect a value to write"),
+        )
+    }
+    fn document_with_empty_hint(
+        &mut self,
+        (owner, part): (CheckOwner<'_>, Part),
+        document: &Expression,
+        (scope, item, env): (&ScopeRule, Option<&str>, &Env),
+        expected: Option<&Type>,
+        call: bool,
+        empty_hint: Option<&str>,
+    ) -> Type {
         let checked =
             check_rule_document_in(document, item, env, expected, self.plugins, call, scope);
         let ty = checked.ty;
@@ -279,7 +313,14 @@ impl Checking<'_> {
                 .diagnostics
                 .into_iter()
                 .filter(|diagnostic| diagnostic.severity == Severity::Error)
-                .map(|diagnostic| owner.problem(part, diagnostic.message)),
+                .map(|diagnostic| {
+                    let message = if diagnostic.message == "Write an expression" {
+                        empty_hint.map_or(diagnostic.message, str::to_owned)
+                    } else {
+                        diagnostic.message
+                    };
+                    owner.problem(part, message)
+                }),
         );
         if within_limits(document).is_ok() {
             let generated = generate(document, item);
@@ -345,7 +386,14 @@ impl Checking<'_> {
         let mut docs = Vec::new();
         condition.expressions(&mut docs);
         for doc in docs {
-            self.document((owner, part), doc, (scope, item, env), None, false);
+            self.document_with_empty_hint(
+                (owner, part),
+                doc,
+                (scope, item, env),
+                None,
+                false,
+                Some("Connect a comparison value"),
+            );
         }
     }
     fn target(&self, value: &ValueNode) -> Result<(String, Slot, bool), String> {
@@ -461,21 +509,19 @@ impl Checking<'_> {
                                             "cannot replace {target_name} wholesale: use Add item (append) to post a comment or reply"
                                         ),
                                     ));
-                                    self.document(
+                                    self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     continue;
                                 }
-                                let value_ty = self.document(
+                                let value_ty = self.write_value_document(
                                     (owner, part),
                                     value,
                                     (scope, item, &env),
                                     None,
-                                    false,
                                 );
                                 match &value_ty {
                                     Type::String | Type::Any | Type::Dict => {}
@@ -548,12 +594,11 @@ impl Checking<'_> {
                                         part,
                                         format!("{target_name} is read-only and cannot be written"),
                                     ));
-                                    self.document(
+                                    self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     continue;
                                 }
@@ -572,21 +617,19 @@ impl Checking<'_> {
                                             "cannot replace {target_name} wholesale: use Add item (append) to add a recurring task"
                                         ),
                                     ));
-                                    self.document(
+                                    self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     continue;
                                 }
-                                let value_ty = self.document(
+                                let value_ty = self.write_value_document(
                                     (owner, part),
                                     value,
                                     (scope, item, &env),
                                     None,
-                                    false,
                                 );
                                 match &value_ty {
                                     Type::String | Type::Any | Type::Dict => {}
@@ -724,12 +767,11 @@ impl Checking<'_> {
                                         "writes {target_name}, which holds several values: write one of its writable fields"
                                     ),
                                 ));
-                                self.document(
+                                self.write_value_document(
                                     (owner, part),
                                     value,
                                     (scope, item, &env),
                                     None,
-                                    false,
                                 );
                                 continue;
                             } else if let Some(handle) = self.automation.context.get(&target_name)
@@ -740,12 +782,11 @@ impl Checking<'_> {
                                         part,
                                         format!("{target_name} is read-only and cannot be written"),
                                     ));
-                                    self.document(
+                                    self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     continue;
                                 }
@@ -757,12 +798,11 @@ impl Checking<'_> {
                                         self.problems
                                             .push(owner.problem(part, block_append(&target_name)));
                                     }
-                                    let value_ty = self.document(
+                                    let value_ty = self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     if !matches!(
                                         value_ty,
@@ -808,12 +848,11 @@ impl Checking<'_> {
                                     }
                                     Err(why) => {
                                         self.problems.push(owner.problem(part, why));
-                                        self.document(
+                                        self.write_value_document(
                                             (owner, part),
                                             value,
                                             (scope, item, &env),
                                             None,
-                                            false,
                                         );
                                         continue;
                                     }
@@ -856,12 +895,11 @@ impl Checking<'_> {
                                         "{item_name}.{key} is read-only (only 'resolved' can be set on comments)"
                                     ),
                                 ));
-                                self.document(
+                                self.write_value_document(
                                     (owner, part),
                                     value,
                                     (scope, item, &env),
                                     None,
-                                    false,
                                 );
                                 continue;
                             }
@@ -873,12 +911,11 @@ impl Checking<'_> {
                                             "{item_name}.{key} is read-only (only title, schedule, schedule_mode, rotation_mode, pool_mode, assignees, rotate_after can be set)"
                                         ),
                                     ));
-                                    self.document(
+                                    self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     continue;
                                 }
@@ -888,12 +925,11 @@ impl Checking<'_> {
                                         self.problems
                                             .push(owner.problem(part, block_append(&target_label)));
                                     }
-                                    let value_ty = self.document(
+                                    let value_ty = self.write_value_document(
                                         (owner, part),
                                         value,
                                         (scope, item, &env),
                                         None,
-                                        false,
                                     );
                                     if !matches!(
                                         value_ty,
@@ -960,12 +996,11 @@ impl Checking<'_> {
                         self.problems.push(owner.problem(part, why));
                         None
                     });
-                    self.document(
+                    self.write_value_document(
                         (owner, part),
                         value,
                         (scope, item, &env),
                         expected.as_ref(),
-                        false,
                     );
                     let origin_fn = owner.origin_fn();
                     for location in location {
@@ -1167,7 +1202,14 @@ impl Checking<'_> {
                         );
                         continue;
                     }
-                    self.document((owner, part), title, (scope, item, &env), None, false);
+                    self.document_with_empty_hint(
+                        (owner, part),
+                        title,
+                        (scope, item, &env),
+                        None,
+                        false,
+                        Some("Enter or connect a notification title"),
+                    );
                     if let Some(body) = body {
                         self.document((owner, part), body, (scope, item, &env), None, false);
                     }
