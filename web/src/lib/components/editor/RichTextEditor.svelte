@@ -1681,6 +1681,7 @@
         }),
       },
       onUpdate: ({ editor: current, transaction }) => {
+        pickers.mapPositions(transaction);
         if (
           isWasmChangeOrigin(transaction) &&
           !isYrsEditorUndo(transaction)

@@ -543,7 +543,10 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     x: number
     y: number
     moved: boolean
+    rect: DOMRect | null
   } | null = null
+  let pendingPanView: Viewport | null = null
+  let panRafId: number | null = null
   const touches = new Map<number, Point>()
   let pinch: {
     ids: [number, number]
@@ -568,7 +571,58 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     } catch {}
   }
 
+  function cancelPendingMoveView(): void {
+    pendingPanView = null
+    if (panRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(panRafId)
+    }
+    panRafId = null
+  }
+
+  function flushPendingMoveView(): void {
+    const queued = pendingPanView
+    cancelPendingMoveView()
+    if (queued) {
+      host.setViewport(queued, false)
+    }
+  }
+
+  function endPan(flush = true): void {
+    if (flush) flushPendingMoveView()
+    else cancelPendingMoveView()
+    const activePointerId = panStart?.pointerId
+    panStart = null
+    if (host.getPanning()) host.setPanning(false)
+    if (activePointerId !== undefined) releasePointer(activePointerId)
+  }
+
+  function invalidatePanRect(): void {
+    if (panStart) panStart.rect = null
+  }
+
+  function scheduleMoveView(next: Viewport): void {
+    if (host.isFollowing()) host.onStopFollow?.()
+    if (typeof requestAnimationFrame !== 'function') {
+      host.setViewport(next, false)
+      return
+    }
+    if (panRafId === null) {
+      host.setViewport(next, false)
+      panRafId = requestAnimationFrame(() => {
+        panRafId = null
+        const queued = pendingPanView
+        pendingPanView = null
+        if (queued) {
+          host.setViewport(queued, false)
+        }
+      })
+      return
+    }
+    pendingPanView = next
+  }
+
   function moveView(next: Viewport, programmatic = false): void {
+    cancelPendingMoveView()
     if (host.isFollowing()) host.onStopFollow?.()
     host.setViewport(next, programmatic)
   }
@@ -600,12 +654,11 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   function startPinch(): void {
     const [a, b] = Array.from(touches.entries())
     if (!a || !b) return
+    endPan(true)
     const drag = host.getDraggingNode()
     if (drag?.moved) host.onMoveNodeEnd?.(drag.nodeId)
     host.setDraggingNode(null)
     host.setWireDrag(null)
-    host.setPanning(false)
-    panStart = null
     pinch = {
       ids: [a[0], b[0]],
       origin: host.getViewport(),
@@ -619,7 +672,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       const surface = host.getSurface()
       if (!surface) return
       event.preventDefault()
-      const viewport = host.getViewport()
+      const viewport = pendingPanView ?? host.getViewport()
       const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
       const dx = event.deltaX * scale
       const dy = event.deltaY * scale
@@ -634,7 +687,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       } else {
         const panX = event.shiftKey && dx === 0 ? dy : dx
         const panY = event.shiftKey && dx === 0 ? 0 : dy
-        moveView({
+        scheduleMoveView({
           ...viewport,
           x: viewport.x - panX,
           y: viewport.y - panY,
@@ -642,7 +695,12 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       }
     }
     node.addEventListener('wheel', listener, { passive: false })
-    return { destroy: () => node.removeEventListener('wheel', listener) }
+    return {
+      destroy: () => {
+        cancelPendingMoveView()
+        node.removeEventListener('wheel', listener)
+      },
+    }
   }
 
   function twoFingers(node: HTMLElement) {
@@ -696,6 +754,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         x: viewport.x,
         y: viewport.y,
         moved: false,
+        rect: host.getSurface()?.getBoundingClientRect() ?? null,
       }
       capturePointer(event.pointerId)
       return
@@ -719,6 +778,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       x: viewport.x,
       y: viewport.y,
       moved: false,
+      rect: host.getSurface()?.getBoundingClientRect() ?? null,
     }
     capturePointer(event.pointerId)
   }
@@ -787,6 +847,143 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         hoverTarget: null,
       })
     }
+  }
+
+  function findNodeAt(
+    layout: FlowLayout,
+    clientX: number,
+    clientY: number,
+    eventTarget?: EventTarget | null,
+  ): string | null {
+    const directEl =
+      eventTarget instanceof Element
+        ? eventTarget.closest<HTMLElement>('[data-node-id]')
+        : null
+    const domHit =
+      directEl ??
+      (typeof document !== 'undefined' &&
+      typeof document.elementFromPoint === 'function'
+        ? document
+            .elementFromPoint(clientX, clientY)
+            ?.closest<HTMLElement>('[data-node-id]')
+        : null)
+    if (domHit?.dataset.nodeId && layout.nodes[domHit.dataset.nodeId]) {
+      return domHit.dataset.nodeId
+    }
+    return null
+  }
+
+  function describePortMismatch(
+    graph: FlowGraph,
+    layout: FlowLayout,
+    fromNodeId: string,
+    fromPortId: string,
+    toNodeId: string,
+    toPortId: string,
+    rawReason: string,
+  ): string {
+    const fromPort = layout.nodes[fromNodeId]?.ports.find(
+      (p) => p.side === 'out' && p.id === fromPortId,
+    )
+    const toPort = layout.nodes[toNodeId]?.ports.find(
+      (p) => p.side === 'in' && p.id === toPortId,
+    )
+    const toNode = graph.nodes[toNodeId]
+    if (rawReason === 'Cannot wire data output to bool input') {
+      const valueType = fromPort?.valueType?.type
+      const srcLabel = valueType ? `${valueType} value` : 'data value'
+      const article = /^(?:integer|object|any)\b/i.test(srcLabel) ? 'an' : 'a'
+      const targetLabel =
+        toNode?.kind === 'logic_gate'
+          ? `${toNode.op.toUpperCase()} gate`
+          : toPort?.label
+            ? `${toPort.label} port`
+            : 'condition input'
+      return `Cannot connect ${article} ${srcLabel} directly to ${targetLabel} (expects a condition) — insert a Condition block in between.`
+    }
+    if (rawReason === 'Cannot wire bool output to data input') {
+      const targetLabel = toPort?.label ? `"${toPort.label}"` : 'this'
+      return `Cannot connect a condition wire to ${targetLabel} data input — connect a value block instead.`
+    }
+    return rawReason
+  }
+
+  function cardDropMismatchNotice(
+    graph: FlowGraph,
+    layout: FlowLayout,
+    values: ExpressionValues,
+    catalog: PluginCatalog | null,
+    drag: FlowWireDragState,
+    targetNodeId: string,
+  ): string | null {
+    if (targetNodeId === drag.anchorNodeId) return null
+    const rect = layout.nodes[targetNodeId]
+    if (!rect) return null
+    const targetSide: 'in' | 'out' = drag.direction === 'out' ? 'in' : 'out'
+    const ports = rect.ports.filter((p) => p.side === targetSide)
+    if (ports.length === 0) {
+      return drag.direction === 'out'
+        ? 'This block has no compatible input port for that wire.'
+        : 'This block has no compatible output port for that wire.'
+    }
+    let firstReason: string | null = null
+    for (const port of ports) {
+      const check =
+        drag.direction === 'out'
+          ? canConnectPorts(
+              graph,
+              drag.anchorNodeId,
+              drag.anchorPortId,
+              targetNodeId,
+              port.id,
+              values,
+              catalog,
+            )
+          : canConnectPorts(
+              graph,
+              targetNodeId,
+              port.id,
+              drag.anchorNodeId,
+              drag.anchorPortId,
+              values,
+              catalog,
+            )
+      if (check.ok) return null
+      if (firstReason === null) {
+        const raw =
+          drag.direction === 'out'
+            ? (sharedBridgeBlockReason(
+                graph,
+                values,
+                drag.anchorNodeId,
+                drag.anchorPortId,
+                targetNodeId,
+                port.id,
+              ) ?? check.reason)
+            : check.reason
+        firstReason =
+          drag.direction === 'out'
+            ? describePortMismatch(
+                graph,
+                layout,
+                drag.anchorNodeId,
+                drag.anchorPortId,
+                targetNodeId,
+                port.id,
+                raw,
+              )
+            : describePortMismatch(
+                graph,
+                layout,
+                targetNodeId,
+                port.id,
+                drag.anchorNodeId,
+                drag.anchorPortId,
+                raw,
+              )
+      }
+    }
+    return firstReason
   }
 
   function handlePortClick(
@@ -873,14 +1070,22 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         return
       }
       host.showWireNotice(
-        sharedBridgeBlockReason(
+        describePortMismatch(
           graph,
-          values,
+          host.getLayout(),
           pendingConnect.fromNodeId,
           pendingConnect.fromPortId,
           nodeId,
           port.id,
-        ) ?? check.reason,
+          sharedBridgeBlockReason(
+            graph,
+            values,
+            pendingConnect.fromNodeId,
+            pendingConnect.fromPortId,
+            nodeId,
+            port.id,
+          ) ?? check.reason,
+        ),
       )
       return
     }
@@ -899,8 +1104,11 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   function reportPointer(event: PointerEvent): void {
     const surface = host.getSurface()
     if (!host.onPointer || !surface) return
-    const rect = surface.getBoundingClientRect()
-    const point = toCanvasPoint(host.getViewport(), {
+    if (panStart && !panStart.rect) {
+      panStart.rect = surface.getBoundingClientRect()
+    }
+    const rect = panStart?.rect ?? surface.getBoundingClientRect()
+    const point = toCanvasPoint(pendingPanView ?? host.getViewport(), {
       x: event.clientX - rect.left,
       y: event.clientY - rect.top,
     })
@@ -959,11 +1167,17 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         return
       }
       if (panButtonUp && panning && panStart?.pointerId === event.pointerId) {
-        releasePointer(event.pointerId)
-        host.setPanning(false)
-        panStart = null
+        endPan(true)
         return
       }
+    } else if (
+      event.pointerType === 'pen' &&
+      event.buttons === 0 &&
+      panning &&
+      panStart?.pointerId === event.pointerId
+    ) {
+      endPan(true)
+      return
     }
 
     const surface = host.getSurface()
@@ -1024,7 +1238,22 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 ) !== null
               return {
                 ...hit,
-                check: canBridge ? ({ ok: true } as const) : directCheck,
+                check: canBridge
+                  ? ({ ok: true } as const)
+                  : directCheck.ok
+                    ? directCheck
+                    : {
+                        ok: false as const,
+                        reason: describePortMismatch(
+                          graph,
+                          layout,
+                          wireDrag.anchorNodeId,
+                          wireDrag.anchorPortId,
+                          hit.nodeId,
+                          hit.portId,
+                          directCheck.reason,
+                        ),
+                      },
               }
             })()
           : null
@@ -1040,9 +1269,8 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
           event.target,
         )
         const hoverTarget = hit
-          ? {
-              ...hit,
-              check: canConnectPorts(
+          ? (() => {
+              const directCheck = canConnectPorts(
                 graph,
                 hit.nodeId,
                 hit.portId,
@@ -1050,8 +1278,25 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 wireDrag.anchorPortId,
                 values,
                 catalog,
-              ),
-            }
+              )
+              return {
+                ...hit,
+                check: directCheck.ok
+                  ? directCheck
+                  : {
+                      ok: false as const,
+                      reason: describePortMismatch(
+                        graph,
+                        layout,
+                        hit.nodeId,
+                        hit.portId,
+                        wireDrag.anchorNodeId,
+                        wireDrag.anchorPortId,
+                        directCheck.reason,
+                      ),
+                    },
+              }
+            })()
           : null
         host.setWireDrag({ ...wireDrag, moved, currentCanvas, hoverTarget })
       }
@@ -1086,7 +1331,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         panStart.moved = true
         clearTextSelection()
       }
-      moveView({
+      scheduleMoveView({
         ...viewport,
         x: panStart.x + dx,
         y: panStart.y + dy,
@@ -1182,30 +1427,58 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 )
               } else {
                 host.showWireNotice(
-                  sharedBridgeBlockReason(
+                  describePortMismatch(
                     graph,
-                    values,
+                    layout,
                     drag.anchorNodeId,
                     drag.anchorPortId,
                     hit.nodeId,
                     hit.portId,
-                  ) ?? check.reason,
+                    sharedBridgeBlockReason(
+                      graph,
+                      values,
+                      drag.anchorNodeId,
+                      drag.anchorPortId,
+                      hit.nodeId,
+                      hit.portId,
+                    ) ?? check.reason,
+                  ),
                 )
               }
             }
-          } else if (
-            host.hasCreateDropNode() &&
-            Math.hypot(
-              event.clientX - drag.startClientX,
-              event.clientY - drag.startClientY,
-            ) >= 12
-          ) {
-            host.openWireDropPalette(drag, dropCanvas, {
-              left: event.clientX,
-              top: event.clientY,
-              bottom: event.clientY,
-              right: event.clientX,
-            })
+          } else {
+            const cardHit = findNodeAt(
+              layout,
+              event.clientX,
+              event.clientY,
+              event.target,
+            )
+            const cardNotice = cardHit
+              ? cardDropMismatchNotice(
+                  graph,
+                  layout,
+                  values,
+                  catalog,
+                  drag,
+                  cardHit,
+                )
+              : null
+            if (cardNotice) {
+              host.showWireNotice(cardNotice)
+            } else if (
+              host.hasCreateDropNode() &&
+              Math.hypot(
+                event.clientX - drag.startClientX,
+                event.clientY - drag.startClientY,
+              ) >= 12
+            ) {
+              host.openWireDropPalette(drag, dropCanvas, {
+                left: event.clientX,
+                top: event.clientY,
+                bottom: event.clientY,
+                right: event.clientX,
+              })
+            }
           }
         } else {
           const hit =
@@ -1240,48 +1513,78 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 host.announce('Connected blocks')
               }
             } else {
-              host.showWireNotice(check.reason)
-            }
-          } else if (
-            Math.hypot(
-              event.clientX - drag.startClientX,
-              event.clientY - drag.startClientY,
-            ) >= 12
-          ) {
-            if (drag.portKind === 'data') {
-              const triggerEl =
-                surface.querySelector<HTMLElement>(
-                  `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
-                ) ?? surface
-              host.openPulledValuePicker(
-                {
-                  nodeId: drag.anchorNodeId,
-                  portId: drag.anchorPortId,
-                  dropPos: snapToFlowGrid({
-                    x: dropCanvas.x - VALUE_NODE_WIDTH,
-                    y: dropCanvas.y - VALUE_NODE_HEIGHT / 2,
-                  }),
-                  anchorRect: {
-                    left: event.clientX,
-                    top: event.clientY,
-                    bottom: event.clientY,
-                    right: event.clientX,
-                  },
-                  ghostWire: {
-                    anchorCanvas: drag.anchorCanvas,
-                    dropCanvas,
-                    valueTypeName: drag.portValueTypeName,
-                  },
-                },
-                triggerEl,
+              host.showWireNotice(
+                describePortMismatch(
+                  graph,
+                  layout,
+                  hit.nodeId,
+                  hit.portId,
+                  drag.anchorNodeId,
+                  drag.anchorPortId,
+                  check.reason,
+                ),
               )
-            } else if (host.hasCreateDropNode()) {
-              host.openWireDropPalette(drag, dropCanvas, {
-                left: event.clientX,
-                top: event.clientY,
-                bottom: event.clientY,
-                right: event.clientX,
-              })
+            }
+          } else {
+            const cardHit = findNodeAt(
+              layout,
+              event.clientX,
+              event.clientY,
+              event.target,
+            )
+            const cardNotice = cardHit
+              ? cardDropMismatchNotice(
+                  graph,
+                  layout,
+                  values,
+                  catalog,
+                  drag,
+                  cardHit,
+                )
+              : null
+            if (cardNotice) {
+              host.showWireNotice(cardNotice)
+            } else if (
+              Math.hypot(
+                event.clientX - drag.startClientX,
+                event.clientY - drag.startClientY,
+              ) >= 12
+            ) {
+              if (drag.portKind === 'data') {
+                const triggerEl =
+                  surface.querySelector<HTMLElement>(
+                    `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
+                  ) ?? surface
+                host.openPulledValuePicker(
+                  {
+                    nodeId: drag.anchorNodeId,
+                    portId: drag.anchorPortId,
+                    dropPos: snapToFlowGrid({
+                      x: dropCanvas.x - VALUE_NODE_WIDTH,
+                      y: dropCanvas.y - VALUE_NODE_HEIGHT / 2,
+                    }),
+                    anchorRect: {
+                      left: event.clientX,
+                      top: event.clientY,
+                      bottom: event.clientY,
+                      right: event.clientX,
+                    },
+                    ghostWire: {
+                      anchorCanvas: drag.anchorCanvas,
+                      dropCanvas,
+                      valueTypeName: drag.portValueTypeName,
+                    },
+                  },
+                  triggerEl,
+                )
+              } else if (host.hasCreateDropNode()) {
+                host.openWireDropPalette(drag, dropCanvas, {
+                  left: event.clientX,
+                  top: event.clientY,
+                  bottom: event.clientY,
+                  right: event.clientX,
+                })
+              }
             }
           }
         }
@@ -1309,9 +1612,13 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       panStart.pointerId === event.pointerId
     ) {
       if (panStart.moved) suppressCanvasClick = true
-      host.setPanning(false)
-      panStart = null
-      releasePointer(event.pointerId)
+      endPan(true)
+    }
+  }
+
+  function handleLostPointerCapture(event: PointerEvent): void {
+    if (panStart?.pointerId === event.pointerId || host.getPanning()) {
+      endPan(true)
     }
   }
 
@@ -1521,11 +1828,17 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   }
 
   function handleWindowBlur(): void {
+    endPan(true)
     host.setSpaceHeld(false)
   }
 
   return {
     moveView,
+    cancelPendingMoveView,
+    flushPendingMoveView,
+    endPan,
+    invalidatePanRect,
+    destroy: () => endPan(false),
     zoomStep,
     resetZoom,
     wheel,
@@ -1537,6 +1850,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     handlePortClick,
     handlePointerMove,
     handlePointerUp,
+    handleLostPointerCapture,
     handlePointerLeave,
     handleSurfaceClick,
     cancelUnmovedPointer,

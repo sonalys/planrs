@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -2793,5 +2799,233 @@ describe('FlowCanvas', () => {
       }),
       'value_source',
     )
+  })
+
+  it('isolates grid custom properties on .flow-canvas-grid and updates --flow-inverse only on zoom', async () => {
+    const graph = createEmptyFlowGraph('grid-layer-perf')
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...defaultHandlers(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const grid = container.querySelector<HTMLElement>('.flow-canvas-grid')
+    const world = container.querySelector<HTMLElement>('.flow-world')
+    if (!surface || !grid || !world) {
+      throw new Error('expected surface, grid layer, and world')
+    }
+
+    expect(surface.style.getPropertyValue('--flow-grid-x')).toBe('')
+    expect(surface.style.getPropertyValue('--flow-grid-y')).toBe('')
+    expect(surface.style.getPropertyValue('--flow-grid-size')).toBe('')
+    expect(grid.style.getPropertyValue('--flow-grid-size')).not.toBe('')
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('1')
+
+    const initialGridX = grid.style.getPropertyValue('--flow-grid-x')
+    await fireEvent.pointerDown(surface, {
+      button: 0,
+      buttons: 1,
+      pointerId: 31,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 31,
+      clientX: 180,
+      clientY: 140,
+    })
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 31,
+      clientX: 180,
+      clientY: 140,
+    })
+
+    expect(grid.style.getPropertyValue('--flow-grid-x')).not.toBe(initialGridX)
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('1')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(world.style.getPropertyValue('--flow-inverse')).not.toBe('1')
+  })
+
+  it('shows an actionable mismatch notice when wiring a boolean value directly to a NOT gate', async () => {
+    let graph = createEmptyFlowGraph('mismatch-hint')
+    const valRes = addNode(graph, 'value_source', {
+      values: VALUES,
+      value: { kind: 'literal', valueType: 'boolean', value: true },
+    })
+    if (!valRes) throw new Error('expected constant value node')
+    graph = valRes.graph
+    const gateRes = addNode(graph, 'logic_gate', { values: VALUES })
+    if (!gateRes) throw new Error('expected logic gate node')
+    graph = gateRes.graph
+    const gateNode = graph.nodes[gateRes.nodeId]
+    if (gateNode?.kind !== 'logic_gate') throw new Error('expected logic_gate')
+    graph = {
+      ...graph,
+      nodes: {
+        ...graph.nodes,
+        [gateRes.nodeId]: { ...gateNode, op: 'not' },
+      },
+    }
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...defaultHandlers(),
+      },
+    })
+
+    const outPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(valRes.nodeId)}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    const notInPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(gateRes.nodeId)}"][data-port-side="in"]`,
+    )
+    if (!outPort || !notInPort) {
+      throw new Error('expected value output port and NOT input port')
+    }
+
+    await fireEvent.pointerDown(outPort, {
+      button: 0,
+      buttons: 1,
+      pointerId: 41,
+      clientX: 10,
+      clientY: 10,
+    })
+    await fireEvent.pointerMove(notInPort, {
+      buttons: 1,
+      pointerId: 41,
+      clientX: 40,
+      clientY: 40,
+    })
+    await fireEvent.pointerUp(notInPort, {
+      button: 0,
+      buttons: 0,
+      pointerId: 41,
+      clientX: 40,
+      clientY: 40,
+    })
+
+    const notice = container.querySelector<HTMLElement>('.flow-wire-notice')
+    expect(notice).not.toBeNull()
+    expect(notice?.textContent ?? '').toContain('NOT gate')
+    expect(notice?.textContent ?? '').toContain('Condition')
+  })
+
+  it('clears panning on window blur and lostpointercapture and uses grammatical articles in mismatch notices', async () => {
+    let graph = createEmptyFlowGraph('pan-reset-and-grammar')
+    const intRes = addNode(graph, 'value_source', {
+      values: VALUES,
+      value: { kind: 'literal', valueType: 'integer', value: 7 },
+    })
+    if (!intRes) throw new Error('expected integer constant')
+    graph = intRes.graph
+    const gateRes = addNode(graph, 'logic_gate', { values: VALUES })
+    if (!gateRes) throw new Error('expected logic gate')
+    graph = gateRes.graph
+    const gateNode = graph.nodes[gateRes.nodeId]
+    if (gateNode?.kind !== 'logic_gate') throw new Error('expected logic_gate')
+    graph = {
+      ...graph,
+      nodes: {
+        ...graph.nodes,
+        [gateRes.nodeId]: { ...gateNode, op: 'not' },
+      },
+    }
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...defaultHandlers(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    if (!surface) throw new Error('expected surface')
+
+    await fireEvent.pointerDown(surface, {
+      button: 0,
+      buttons: 1,
+      pointerId: 51,
+      clientX: 60,
+      clientY: 60,
+    })
+    expect(surface).toHaveClass('panning')
+    window.dispatchEvent(new Event('blur'))
+    await waitFor(() => expect(surface).not.toHaveClass('panning'))
+
+    await fireEvent.pointerDown(surface, {
+      button: 0,
+      buttons: 1,
+      pointerId: 52,
+      clientX: 60,
+      clientY: 60,
+    })
+    expect(surface).toHaveClass('panning')
+    await fireEvent(
+      surface,
+      new PointerEvent('lostpointercapture', { pointerId: 52 }),
+    )
+    expect(surface).not.toHaveClass('panning')
+
+    const outPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(intRes.nodeId)}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    const notInPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(gateRes.nodeId)}"][data-port-side="in"]`,
+    )
+    if (!outPort || !notInPort) {
+      throw new Error('expected integer out port and NOT in port')
+    }
+    await fireEvent.pointerDown(outPort, {
+      button: 0,
+      buttons: 1,
+      pointerId: 53,
+      clientX: 10,
+      clientY: 10,
+    })
+    await fireEvent.pointerMove(notInPort, {
+      buttons: 1,
+      pointerId: 53,
+      clientX: 40,
+      clientY: 40,
+    })
+    await fireEvent.pointerUp(notInPort, {
+      button: 0,
+      buttons: 0,
+      pointerId: 53,
+      clientX: 40,
+      clientY: 40,
+    })
+    const notice = container.querySelector<HTMLElement>('.flow-wire-notice')
+    expect(notice?.textContent ?? '').toContain('an integer value')
   })
 })

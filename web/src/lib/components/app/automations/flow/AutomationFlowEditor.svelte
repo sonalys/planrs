@@ -5,6 +5,7 @@
   import type { ExpressionLabels } from "@/lib/api/wasm";
   import { pageAutomationTraceSummary } from "@/lib/app/automations/automations.svelte";
   import { pageExpressionValues } from "@/lib/app/automations/automationValues";
+  import { requestConfirm } from "@/lib/app/core/dialogs.svelte";
   import { announceStatus } from "@/lib/app/core/notices.svelte";
   import {
     clearFlowAwareness,
@@ -50,10 +51,10 @@
     type FlowNode,
     type FlowProblem,
     type FlowTraceOverlay,
-    findLoopStartNode,
     graphProblems,
     isIncompleteProblem,
     isLoopContainerNode,
+    isNodeInScope,
     mapAncestorIds,
     mapProblemsToNodes,
     visibleFlowProblems,
@@ -257,58 +258,6 @@
   let expanded = $state(false);
   let following = $state<string | null>(null);
 
-  function detectMutatedScope(
-    before: FlowGraph,
-    after: FlowGraph,
-  ): string | null | undefined {
-    const touchedScopes = new Set<string | null>();
-    const addedOrRemovedMaps = new Set<string>();
-    for (const id of new Set([
-      ...Object.keys(before.nodes),
-      ...Object.keys(after.nodes),
-    ])) {
-      const b = before.nodes[id];
-      const a = after.nodes[id];
-      if ((isLoopContainerNode(b) && !a) || (isLoopContainerNode(a) && !b)) {
-        addedOrRemovedMaps.add(id);
-      }
-    }
-    const recordNode = (n: FlowNode | undefined) => {
-      if (!n) return;
-      if (n.parentLoopId && addedOrRemovedMaps.has(n.parentLoopId)) return;
-      touchedScopes.add(n.parentLoopId ?? null);
-    };
-    for (const id of new Set([
-      ...Object.keys(before.nodes),
-      ...Object.keys(after.nodes),
-    ])) {
-      const b = before.nodes[id];
-      const a = after.nodes[id];
-      if (!b && a) recordNode(a);
-      else if (b && !a) recordNode(b);
-      else if (b && a && JSON.stringify(b) !== JSON.stringify(a)) recordNode(a);
-    }
-    const beforeEdgeKeys = new Set(before.edges.map((e) => JSON.stringify(e)));
-    const afterEdgeKeys = new Set(after.edges.map((e) => JSON.stringify(e)));
-    for (const e of before.edges) {
-      if (!afterEdgeKeys.has(JSON.stringify(e))) {
-        recordNode(before.nodes[e.toNodeId] ?? before.nodes[e.fromNodeId]);
-      }
-    }
-    for (const e of after.edges) {
-      if (!beforeEdgeKeys.has(JSON.stringify(e))) {
-        recordNode(after.nodes[e.toNodeId] ?? after.nodes[e.fromNodeId]);
-      }
-    }
-    if (touchedScopes.size === 0) return undefined;
-    if (touchedScopes.has(activeScopeId)) return undefined;
-    const validScopes = [...touchedScopes].filter(
-      (s) => s === null || isLoopContainerNode(after.nodes[s]),
-    );
-    if (validScopes.length === 0) return null;
-    return validScopes[0];
-  }
-
   let preRestoreSnapshot: FlowGraph | null = null;
   let userMutated = $state(false);
   let isRestored = $state(untrack(() => restored));
@@ -321,23 +270,35 @@
     },
     canEdit: () => canEdit,
     onRestore: (restored) => {
-      if (selectedNodeId && !restored.nodes[selectedNodeId]) {
+      const validStack = resolveValidMapStack(
+        activeMapStack,
+        restored,
+        baseValues,
+        catalog,
+      );
+      const nextScopeId =
+        validStack.length > 0
+          ? (validStack[validStack.length - 1] ?? null)
+          : null;
+      if (
+        validStack.length !== activeMapStack.length ||
+        validStack.some((id, idx) => activeMapStack[idx] !== id)
+      ) {
+        activeMapStack = validStack;
+        syncRouteMapStack(validStack, false);
+        void tick().then(() => canvasRef?.restoreScopeViewport(nextScopeId));
+      }
+      const restoredSelected = selectedNodeId
+        ? restored.nodes[selectedNodeId]
+        : undefined;
+      if (!restoredSelected || !isNodeInScope(restoredSelected, nextScopeId)) {
         selectedNodeId = null;
       }
       if (preRestoreSnapshot) {
         if (restored.name !== preRestoreSnapshot.name) {
           draftName = restored.name;
         }
-        const mutated = detectMutatedScope(preRestoreSnapshot, restored);
         preRestoreSnapshot = null;
-        if (mutated !== undefined) {
-          const nextStack =
-            mutated === null
-              ? []
-              : [...mapAncestorIds(restored, mutated), mutated];
-          activeMapStack = nextStack;
-          syncRouteMapStack(nextStack, false);
-        }
       }
     },
     onAnnounce: announceStatus,
@@ -706,11 +667,11 @@
               }
             }
           } else if (direction === "open" && nextScopeId) {
-            selectedNodeId = findLoopStartNode(graph, nextScopeId)?.id ?? null;
+            selectedNodeId = null;
           } else if (heroNodeId && graph.nodes[heroNodeId]) {
             selectedNodeId = heroNodeId;
           } else if (nextScopeId) {
-            selectedNodeId = findLoopStartNode(graph, nextScopeId)?.id ?? null;
+            selectedNodeId = null;
           }
         };
         if (canvasRef) {
@@ -785,8 +746,7 @@
           }
         }
       } else {
-        const startNode = findLoopStartNode(graph, mapNodeId);
-        selectedNodeId = startNode?.id ?? null;
+        selectedNodeId = null;
       }
       syncRouteMapStack(nextStack, true);
     };
@@ -1001,12 +961,15 @@
   );
 
   const selectedLoopBlock = $derived.by(() => {
-    if (!selectedNode?.parentLoopId) return null;
-    const parent = graph.nodes[selectedNode.parentLoopId];
+    const loopId = selectedNode?.parentLoopId ?? activeScopeId;
+    if (!loopId) return null;
+    const parent = graph.nodes[loopId];
     return isLoopContainerNode(parent) ? forEachListBlock(graph, parent) : null;
   });
 
-  const inspectorValues = $derived(pageExpressionValues(selectedLoopBlock));
+  const inspectorValues = $derived(
+    selectedLoopBlock ? pageExpressionValues(selectedLoopBlock) : baseValues,
+  );
 
   function handleStopFollowing(): void {
     if (following === null) return;
@@ -1030,10 +993,21 @@
     announce: announceStatus,
     stopFollowing: handleStopFollowing,
   });
+  let lastTrackedAutomationId = untrack(() => automationId);
   $effect(() => {
     const id = automationId;
     untrack(() => {
       following = null;
+      if (id !== lastTrackedAutomationId) {
+        lastTrackedAutomationId = id;
+        triedSave = false;
+        saveFeedback = "idle";
+        saveFeedbackSignature = null;
+        if (saveFeedbackTimer) {
+          clearTimeout(saveFeedbackTimer);
+          saveFeedbackTimer = null;
+        }
+      }
     });
     return () => {
       clearFlowAwareness(id);
@@ -1211,11 +1185,26 @@
     else publishFlowPointer(automationId, point, activeScopeId);
   }
 
-  function handleCancel(): void {
+  function finishCancel(): void {
     commitDraftName();
     following = null;
     clearFlowAwareness(automationId);
     oncancel();
+  }
+
+  function handleCancel(): void {
+    if (isDirty) {
+      requestConfirm({
+        title: "Discard unsaved changes?",
+        message: "Leave this automation without saving your changes?",
+        confirmLabel: "Discard changes",
+        action: () => {
+          finishCancel();
+        },
+      });
+      return;
+    }
+    finishCancel();
   }
 
   function handleEditNode(id: string): void {
@@ -1401,9 +1390,18 @@
       announceStatus("Automation saved");
       return;
     }
-    setTemporarySaveFeedback("error", SAVE_FEEDBACK_MS, snapshotSig);
     const issueCount =
       snapshotProblems.length + (snapshot.name.trim() === "" ? 1 : 0);
+    if (issueCount > 0) {
+      if (saveFeedbackTimer) {
+        clearTimeout(saveFeedbackTimer);
+        saveFeedbackTimer = null;
+      }
+      saveFeedback = "error";
+      saveFeedbackSignature = null;
+    } else {
+      setTemporarySaveFeedback("error", SAVE_FEEDBACK_MS, snapshotSig);
+    }
     announceStatus(
       issueCount === 0
         ? "Could not save this automation"
@@ -1446,6 +1444,19 @@
   const totalSaveIssues = $derived(
     activeSaveProblems.length + (draftName.trim() === "" ? 1 : 0),
   );
+  const isCleanSave = $derived(
+    !creating && !isDirty && saveFeedback === "idle",
+  );
+  $effect(() => {
+    if (
+      saveFeedback === "error" &&
+      triedSave &&
+      saveFeedbackSignature === null &&
+      totalSaveIssues === 0
+    ) {
+      saveFeedback = "idle";
+    }
+  });
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1539,9 +1550,11 @@
           <button
             type="submit"
             class="small flow-save-btn"
+            class:clean={isCleanSave}
             class:saved={saveFeedback === "saved"}
             class:save-error={saveFeedback === "error"}
             data-save-state={saveFeedback}
+            data-clean={isCleanSave ? "true" : undefined}
             data-flow-save=""
             aria-label="Save automation"
             bind:this={saveBtnEl}
@@ -1550,25 +1563,23 @@
               : undefined}
           >
             <span class="flow-save-btn-state" bind:this={saveLabelEl}>
-              {#key saveFeedback}
-                <span class="flow-save-btn-content">
-                  {#if saveFeedback === "saved"}
-                    <Icon name="check" size={13} />
-                    <span>Saved</span>
-                  {:else if saveFeedback === "error"}
-                    <Icon name="alert-circle" size={13} />
-                    <span>
-                      {totalSaveIssues === 0
-                        ? "Could not save"
-                        : totalSaveIssues === 1
-                          ? "Fix 1 issue"
-                          : `Fix ${totalSaveIssues} issues`}
-                    </span>
-                  {:else}
-                    <span>Save</span>
-                  {/if}
-                </span>
-              {/key}
+              <span class="flow-save-btn-content">
+                {#if saveFeedback === "saved"}
+                  <Icon name="check" size={13} />
+                  <span>Saved</span>
+                {:else if saveFeedback === "error"}
+                  <Icon name="alert-circle" size={13} />
+                  <span>
+                    {totalSaveIssues === 0
+                      ? "Could not save"
+                      : totalSaveIssues === 1
+                        ? "Fix 1 issue"
+                        : `Fix ${totalSaveIssues} issues`}
+                  </span>
+                {:else}
+                  <span>Save</span>
+                {/if}
+              </span>
             </span>
           </button>
         {/if}
@@ -1674,7 +1685,7 @@
       graph={displayGraph}
       flowName={draftName}
       {layout}
-      values={baseValues}
+      values={inspectorValues}
       {catalog}
       problemsByNode={mappedProblems.byNode}
       errorNodeIds={errorHighlights.nodeIds}

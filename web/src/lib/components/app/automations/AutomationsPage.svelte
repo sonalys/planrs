@@ -144,7 +144,29 @@
   }: Props = $props();
   const uid = $props.id();
   const MAX_AUTOMATIONS = 64;
+  function compareUtf8(a: string, b: string): number {
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      const ca = a.codePointAt(i) ?? 0;
+      const cb = b.codePointAt(j) ?? 0;
+      if (ca !== cb) return ca - cb;
+      i += ca > 0xffff ? 2 : 1;
+      j += cb > 0xffff ? 2 : 1;
+    }
+    return a.length - b.length;
+  }
+  const atAutomationLimit = $derived(automations.length >= MAX_AUTOMATIONS);
+  const hasUnsavedNew = $derived(Boolean(unsaved?.("new")));
+  const newAutomationDisabled = $derived(atAutomationLimit && !hasUnsavedNew);
   const overAutomationLimit = $derived(automations.length > MAX_AUTOMATIONS);
+  const overLimitAutomationIds = $derived.by(() => {
+    if (automations.length <= MAX_AUTOMATIONS) return new Set<string>();
+    const sortedIds = automations
+      .map((entry) => entry.id)
+      .sort(compareUtf8);
+    return new Set(sortedIds.slice(MAX_AUTOMATIONS));
+  });
   const open = $derived<{ name: string } | null>(draft ?? rules);
   const flowOpen = $derived(
     Boolean(rules && analyzeRules && rulesContext && onsaverules),
@@ -338,8 +360,17 @@
       : "You can view these automations."}
   </span>
   {#if canEdit}
-    <button type="button" onclick={onnew}>
-      {unsaved?.("new") ? "Continue the new automation" : "New automation"}
+    <button
+      type="button"
+      disabled={newAutomationDisabled}
+      title={newAutomationDisabled
+        ? `Maximum of ${MAX_AUTOMATIONS} automations reached. Remove an automation to add another.`
+        : undefined}
+      onclick={() => {
+        if (!newAutomationDisabled) onnew();
+      }}
+    >
+      {hasUnsavedNew ? "Continue the new automation" : "New automation"}
     </button>
   {/if}
 {/snippet}
@@ -463,10 +494,21 @@
             projected?.errored || fallback?.failed,
           )}
           {@const unread = entry.report.unread}
+          {@const isOverLimitRow = overLimitAutomationIds.has(entry.id)}
           <li class="access-row automation-entry">
             <div class="automation-entry-text">
               <div class="automation-entry-head">
                 <strong>{entry.automation.name || "Unnamed automation"}</strong>
+                {#if isOverLimitRow}
+                  <Chip
+                    tone="warn"
+                    size="sm"
+                    icon="alert-circle"
+                    title={`Beyond the ${MAX_AUTOMATIONS}-automation limit by ID order; skipped when running or scheduling.`}
+                  >
+                    Over limit · inactive
+                  </Chip>
+                {/if}
                 {#if showFailedChip}
                   <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
                 {/if}

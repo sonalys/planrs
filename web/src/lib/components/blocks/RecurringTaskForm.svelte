@@ -71,6 +71,11 @@
 
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
+  import {
+    isFallbackSchedulePreview,
+    recurringWasmVersion,
+    waitForRecurringWasm,
+  } from "@/lib/api/recurringWasm.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import SegmentedControl, {
@@ -338,43 +343,59 @@
     })),
   ]);
 
+  function normalizeTimeValue(raw: string): string {
+    const trimmed = raw.trim();
+    if (/^([01]\d|2[0-3]):([0-5]\d):[0-5]\d$/.test(trimmed)) {
+      return trimmed.slice(0, 5);
+    }
+    return trimmed;
+  }
+
   function buildSchedule(): RecurringSchedule | null {
     if (preset === "interval") {
       const minutes = intervalMinutesFromParts(every, unit);
       return minutes > 0 ? { every_minutes: minutes } : null;
     }
+    const zone = timeZone.trim() || "UTC";
     if (preset === "cron") {
       const trimmed = cron.trim();
       if (trimmed === "" || trimmed.split(/\s+/).length !== 5) return null;
-      return { cron: trimmed, time_zone: timeZone || "UTC" };
+      return { cron: trimmed, time_zone: zone };
     }
+    const normalizedTime = normalizeTimeValue(time);
     const trigger = scheduleTrigger(
       preset === "daily"
-        ? { kind: "schedule", mode: "daily", time, time_zone: timeZone }
+        ? {
+            kind: "schedule",
+            mode: "daily",
+            time: normalizedTime,
+            time_zone: zone,
+          }
         : preset === "weekly"
           ? {
               kind: "schedule",
               mode: "weekly",
               days,
-              time,
-              time_zone: timeZone,
+              time: normalizedTime,
+              time_zone: zone,
             }
           : {
               kind: "schedule",
               mode: "monthly",
               day,
-              time,
-              time_zone: timeZone,
+              time: normalizedTime,
+              time_zone: zone,
             },
     );
     if (!trigger.cron || (preset === "weekly" && days.length === 0)) {
       return null;
     }
-    return { cron: trigger.cron, time_zone: trigger.time_zone || "UTC" };
+    return { cron: trigger.cron, time_zone: trigger.time_zone?.trim() || "UTC" };
   }
 
   function changePreset(next: RecurringSchedulePreset): void {
     if (next === preset) return;
+    interacted = true;
     if (next === "cron") {
       const current = buildSchedule();
       if (current?.cron) cron = current.cron;
@@ -385,6 +406,7 @@
   }
 
   function toggleDay(targetDay: number): void {
+    interacted = true;
     days = days.includes(targetDay)
       ? days.filter((held) => held !== targetDay)
       : [...days, targetDay];
@@ -492,12 +514,17 @@
     previewGen += 1;
   });
 
+  let cachedWasmVersion = untrack(() => recurringWasmVersion());
+
   $effect(() => {
     const ask = previewSchedule;
     const asked = previewRequest;
-    if (ask !== cachedPreviewFn) {
+    const wasmVer = recurringWasmVersion();
+    if (ask !== cachedPreviewFn || wasmVer !== cachedWasmVersion) {
       previewCache.clear();
       cachedPreviewFn = ask;
+      cachedWasmVersion = wasmVer;
+      previewAnswered = "";
     }
     if (!ask || !asked) {
       previewGen += 1;
@@ -521,16 +548,15 @@
     const timer = setTimeout(() => {
       if (gen !== previewGen) return;
       const trigger = JSON.parse(asked) as ScheduleTrigger;
-      let outcome: SchedulePreview | Promise<SchedulePreview>;
-      try {
-        outcome = ask(trigger);
-      } catch {
-        return;
-      }
       const commit = (result: SchedulePreview): void => {
         if (gen !== previewGen) return;
-        cachePreviewResult(asked, result);
-        previewAnswered = asked;
+        const fallback = isFallbackSchedulePreview(result);
+        if (!fallback) {
+          cachePreviewResult(asked, result);
+          previewAnswered = asked;
+        } else {
+          previewAnswered = "";
+        }
         if (
           previewAnswer &&
           previewAnswer.zone === trigger.time_zone &&
@@ -540,8 +566,21 @@
         }
         previewAnswer = { result, zone: trigger.time_zone };
       };
+      let outcome: SchedulePreview | Promise<SchedulePreview>;
+      try {
+        outcome = ask(trigger);
+      } catch (err) {
+        commit({
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       if (outcome instanceof Promise) {
-        void outcome.then(commit, () => {});
+        void outcome.then(commit, (err) => {
+          commit({
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
         return;
       }
       commit(outcome);
@@ -555,6 +594,13 @@
   const previewError = $derived(
     previewAnswer?.result && "error" in previewAnswer.result
       ? previewAnswer.result.error
+      : null,
+  );
+  const cronFieldCountError = $derived(
+    preset === "cron" &&
+      cron.trim() !== "" &&
+      cron.trim().split(/\s+/).length !== 5
+      ? "Enter a valid 5-field cron schedule."
       : null,
   );
 
@@ -610,6 +656,7 @@
       previewRequest &&
       previewRequest !== previewAnswered
     ) {
+      const ask = previewSchedule;
       const asked = previewRequest;
       const trigger = JSON.parse(asked) as ScheduleTrigger;
       const cached = readCachedPreview(asked);
@@ -620,23 +667,43 @@
         effectivePreviewEmpty = "next" in cached && cached.next.length === 0;
       } else {
         previewGen += 1;
-        const gen = previewGen;
         validating = true;
         let result: SchedulePreview | null = null;
         try {
-          const outcome = previewSchedule(trigger);
+          const outcome = ask(trigger);
           result = outcome instanceof Promise ? await outcome : outcome;
-        } catch {
-          result = null;
+          if (result && isFallbackSchedulePreview(result)) {
+            await waitForRecurringWasm();
+            if (
+              destroyed ||
+              asked !== previewRequest ||
+              previewSchedule !== ask
+            ) {
+              return;
+            }
+            previewGen += 1;
+            const retry = ask(trigger);
+            result = retry instanceof Promise ? await retry : retry;
+          }
+        } catch (err) {
+          result = {
+            error: err instanceof Error ? err.message : String(err),
+          };
         } finally {
           validating = false;
         }
-        if (destroyed || gen !== previewGen || asked !== previewRequest) {
+        if (destroyed || asked !== previewRequest || previewSchedule !== ask) {
           return;
         }
+        previewGen += 1;
         if (result) {
-          cachePreviewResult(asked, result);
-          previewAnswered = asked;
+          const fallback = isFallbackSchedulePreview(result);
+          if (!fallback) {
+            cachePreviewResult(asked, result);
+            previewAnswered = asked;
+          } else {
+            previewAnswered = "";
+          }
           previewAnswer = { result, zone: trigger.time_zone };
           effectivePreviewError = "error" in result ? result.error : null;
           effectivePreviewEmpty = "next" in result && result.next.length === 0;
@@ -719,7 +786,7 @@
     </button>
   </div>
 
-  {#if formError}
+  {#if formError && formErrorField !== "cron"}
     <p class="recurring-form-error" role="alert" id={`${uid}-error`}>
       {formError}
     </p>
@@ -786,6 +853,7 @@
               : undefined}
             bind:value={every}
             oninput={() => {
+              interacted = true;
               if (formErrorField === "interval") {
                 formError = "";
                 formErrorField = null;
@@ -797,6 +865,7 @@
             value={unit}
             options={INTERVAL_UNIT_OPTIONS}
             onchange={(next) => {
+              interacted = true;
               unit = next as RecurringIntervalUnit;
               if (formErrorField === "interval") {
                 formError = "";
@@ -831,12 +900,18 @@
               .join(" ")}
             bind:value={cron}
             oninput={() => {
+              interacted = true;
               if (formErrorField === "cron") {
                 formError = "";
                 formErrorField = null;
               }
             }}
           />
+          {#if formError && formErrorField === "cron"}
+            <p class="recurring-form-error" role="alert" id={`${uid}-error`}>
+              {formError}
+            </p>
+          {/if}
         </div>
       {:else}
         {#if preset === "weekly"}
@@ -884,7 +959,10 @@
               ariaLabel="Day of the month"
               value={day}
               options={MONTH_DAY_OPTIONS}
-              onchange={(next) => (day = next)}
+              onchange={(next) => {
+                interacted = true;
+                day = next;
+              }}
             />
           </div>
         {/if}
@@ -902,6 +980,7 @@
               : undefined}
             bind:value={time}
             oninput={() => {
+              interacted = true;
               if (formErrorField === "time") {
                 formError = "";
                 formErrorField = null;
@@ -913,7 +992,10 @@
             ariaLabel="Time zone"
             value={timeZone}
             options={zoneOptions}
-            onchange={(next) => (timeZone = next)}
+            onchange={(next) => {
+              interacted = true;
+              timeZone = next;
+            }}
           />
         </div>
       {/if}
@@ -928,7 +1010,10 @@
             ariaLabel="Time zone"
             value={timeZone}
             options={zoneOptions}
-            onchange={(next) => (timeZone = next)}
+            onchange={(next) => {
+              interacted = true;
+              timeZone = next;
+            }}
           />
         </div>
       {/if}
@@ -939,7 +1024,10 @@
           value={scheduleMode}
           options={SCHEDULE_MODE_OPTIONS}
           ariaLabel="When next occurrence is scheduled"
-          onchange={(next) => (scheduleMode = next)}
+          onchange={(next) => {
+            interacted = true;
+            scheduleMode = next;
+          }}
         />
         <span class="recurring-field-hint">
           {#if scheduleMode === "after_completion"}
@@ -960,7 +1048,9 @@
         >
           {#if previewError}
             <p class="recurring-preview-error">{previewError}</p>
-          {:else if previewAnswer && "next" in previewAnswer.result && previewAnswer.result.next.length === 0}
+          {:else if cronFieldCountError}
+            <p class="recurring-preview-error">{cronFieldCountError}</p>
+          {:else if previewAnswer && "next" in previewAnswer.result && previewAnswer.result.next.length === 0 && !isFallbackSchedulePreview(previewAnswer.result)}
             <span class="recurring-field-hint">No upcoming runs.</span>
           {:else if previewAnswer && "next" in previewAnswer.result && previewAnswer.result.next.length > 0}
             <ol class="recurring-preview-times">

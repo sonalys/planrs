@@ -767,10 +767,12 @@ describe('RecurringTasksBlock (browser)', () => {
       expect(onAddTask).not.toHaveBeenCalled()
       await waitFor(() => {
         expect(form.querySelector('[role="alert"]')?.textContent).toContain(
-          'no upcoming runs',
+          'never matches a calendar date',
         )
       })
-      expect(form.textContent).toContain('No upcoming runs.')
+      expect(form.querySelector('.recurring-preview-error')?.textContent).toContain(
+        'never matches a calendar date',
+      )
 
       await userEvent.fill(cronInput, '99 99 * * *')
       await userEvent.click(submitBtn)
@@ -807,6 +809,90 @@ describe('RecurringTasksBlock (browser)', () => {
         title: 'Cron check',
         schedule: { cron: '* * * * *' },
       })
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('shows inline cron error on Save task for bad cron in both schedule modes and previews monthly, ordinal weekday, and L patterns', async () => {
+    await initWasm()
+    const onUpdateTask = vi.fn()
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const existingTasks = sampleTasks()
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: existingTasks,
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          nextOccurrence: nextRecurringOccurrence,
+          previewSchedule: previewRecurringSchedule,
+          onUpdateTask,
+        },
+      })
+
+      const editBtn = container.querySelector(
+        'button[aria-label="Edit Clean litterbox"]',
+      ) as HTMLButtonElement
+      await userEvent.click(editBtn)
+      const form = container.querySelector('.recurring-form') as HTMLElement
+      const repeatsSelect = form.querySelector(
+        'select[aria-label="Repeats"]',
+      ) as HTMLSelectElement
+      const saveBtn = form.querySelector(
+        'button[type="submit"]',
+      ) as HTMLButtonElement
+
+      await waitFor(() => {
+        expect(form.querySelectorAll('ol.recurring-preview-times li').length).toBe(3)
+      })
+
+      await userEvent.selectOptions(repeatsSelect, 'cron')
+      const cronInput = await waitFor(() => {
+        const el = form.querySelector('.recurring-cron-input') as HTMLInputElement | null
+        if (!el) throw new Error('expected cron input')
+        return el
+      })
+
+      await userEvent.fill(cronInput, '0 9 * * 1#2')
+      await waitFor(() => {
+        expect(form.querySelectorAll('ol.recurring-preview-times li').length).toBe(3)
+      })
+
+      await userEvent.fill(cronInput, '0 14 L * *')
+      await waitFor(() => {
+        expect(form.querySelectorAll('ol.recurring-preview-times li').length).toBe(3)
+      })
+
+      await userEvent.fill(cronInput, 'bad cron')
+      await userEvent.click(saveBtn)
+      await waitFor(() => {
+        expect(cronInput.getAttribute('aria-invalid')).toBe('true')
+        expect(form.querySelector('[role="alert"]')?.textContent).toContain(
+          '5-field cron',
+        )
+      })
+      expect(onUpdateTask).not.toHaveBeenCalled()
+
+      const fixedBtn = [...form.querySelectorAll('button')].find(
+        (btn) => btn.textContent?.trim() === 'On schedule',
+      ) as HTMLButtonElement
+      await userEvent.click(fixedBtn)
+      await userEvent.fill(cronInput, 'bad cron')
+      await userEvent.click(saveBtn)
+      await waitFor(() => {
+        expect(cronInput.getAttribute('aria-invalid')).toBe('true')
+        expect(form.querySelector('[role="alert"]')?.textContent).toContain(
+          '5-field cron',
+        )
+      })
+      expect(onUpdateTask).not.toHaveBeenCalled()
     } finally {
       host.remove()
     }
