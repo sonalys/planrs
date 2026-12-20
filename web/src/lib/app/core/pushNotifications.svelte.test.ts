@@ -771,4 +771,60 @@ describe('pushNotifications', () => {
     expect(browser.showNotification).toHaveBeenCalledOnce()
     stop()
   })
+
+  it('resolves cleanupPushOnSignOut immediately without waiting when no service worker is active', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const getRegistration = vi.fn(async () => undefined)
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          getRegistration,
+          ready: new Promise(() => {}),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      })
+      pushState.subscribed = true
+      pushState.firstOpenPromptVisible = true
+      pushState.error = 'stale'
+      pushState.notice = 'stale'
+
+      await cleanupPushOnSignOut()
+
+      expect(getRegistration).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(pushState.subscribed).toBe(false)
+      expect(pushState.firstOpenPromptVisible).toBe(false)
+      expect(pushState.error).toBe('')
+      expect(pushState.notice).toBe('')
+
+      const getSubscription = vi.fn(async () => null)
+      const pendingGetRegistration = vi.fn(async () => ({
+        active: null,
+        installing: { state: 'installing' },
+        waiting: null,
+        pushManager: { getSubscription },
+      }))
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          getRegistration: pendingGetRegistration,
+          ready: new Promise(() => {}),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      })
+      pushState.subscribed = true
+
+      await cleanupPushOnSignOut()
+
+      expect(pendingGetRegistration).toHaveBeenCalledOnce()
+      expect(getSubscription).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(pushState.subscribed).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

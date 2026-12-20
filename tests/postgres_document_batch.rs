@@ -728,7 +728,8 @@ async fn batch_stores_documents_events_activity_and_relations() {
             json!({
                 "content_type": "checklist-item",
                 "parent": page.to_string(),
-                "title": "Milk"
+                "title": "Milk",
+                "width": "thin"
             })
         );
         assert_eq!(
@@ -737,16 +738,17 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 "content_type": "checklist-item",
                 "parent": page.to_string(),
                 "title": "Bread",
-                "done": true
+                "done": true,
+                "width": "thin"
             })
         );
         assert_eq!(
             documents[3].properties,
-            json!({ "content_type": "checklist-item", "parent": page.to_string() })
+            json!({ "content_type": "checklist-item", "parent": page.to_string(), "width": "thin" })
         );
         assert_eq!(
             documents[4].properties,
-            json!({ "content_type": "page", "folder": FOLDER, "title": "Plan (copy)" })
+            json!({ "content_type": "page", "folder": FOLDER, "title": "Plan (copy)", "width": "thin" })
         );
         assert_eq!(database.snapshot(ids[1]).await, materialized_state);
         assert_eq!(

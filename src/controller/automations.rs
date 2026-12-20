@@ -1087,7 +1087,7 @@ async fn run_and_record(
         &run.result,
         AutomationResult::Failed { message } if message == ABORTED_BY_NEWER_RUN
     );
-    let superseded_after_failure =
+    let superseded_without_write =
         !explicitly_aborted && !stored && is_cancelled(panic_cancel.as_ref());
     if explicitly_aborted {
         tracing::debug!(
@@ -1097,7 +1097,7 @@ async fn run_and_record(
         );
         return Some((false, false));
     }
-    if superseded_after_failure {
+    if superseded_without_write {
         if let AutomationResult::Failed { message } = &run.result {
             tracing::warn!(
                 document_id = %due.document_id,

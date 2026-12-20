@@ -108,7 +108,11 @@
 
   function confirmRouteKey(hash: string): string {
     const noQuery = hash.split('?')[0] ?? ''
-    return noQuery.replace(/\/b\/[^/]+$/, '')
+    const parsed = parseRoute(noQuery)
+    if (parsed?.pageId && !parsed.automations && !parsed.snapshotId) {
+      return `#/p/${parsed.pageId}`
+    }
+    return noQuery
   }
 
   const activeRouteKey = $derived(confirmRouteKey(currentRouteHash()))

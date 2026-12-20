@@ -971,16 +971,25 @@ export async function cleanupPushOnSignOut(): Promise<void> {
       }
       await syncAndroidRecurringSchedule(null)
       await dismissAndroidNotifications({ all: true })
-    } else {
-      const registration = await getActiveRegistration()
-      if (registration?.pushManager?.getSubscription) {
-        const sub = await registration.pushManager.getSubscription()
-        if (sub) {
-          await removeSubscriptionFromServer(sub.endpoint)
-          await sub.unsubscribe().catch(() => {})
+    } else if (
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      typeof navigator.serviceWorker?.getRegistration === 'function'
+    ) {
+      const rawRegistration = await navigator.serviceWorker.getRegistration()
+      const registration = isActiveRegistration(rawRegistration)
+        ? rawRegistration
+        : null
+      if (registration) {
+        if (registration.pushManager?.getSubscription) {
+          const sub = await registration.pushManager.getSubscription()
+          if (sub) {
+            await removeSubscriptionFromServer(sub.endpoint)
+            await sub.unsubscribe().catch(() => {})
+          }
         }
+        await unregisterPeriodicRecurringSync(registration)
       }
-      await unregisterPeriodicRecurringSync(registration)
     }
   } catch {}
   inMemoryNotifiedTags.clear()
