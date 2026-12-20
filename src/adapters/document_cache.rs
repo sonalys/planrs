@@ -920,7 +920,10 @@ impl<S: DocumentStore> DocumentCache<S> {
         id: DocumentId,
     ) -> RepositoryResult<Option<&'a mut Entry>> {
         if entry.is_none() {
+            tracing::debug!(document_id = %id, "document_cache.miss");
             *entry = self.inner.store.load(id).await?.map(Entry::from);
+        } else {
+            tracing::debug!(document_id = %id, "document_cache.hit");
         }
         Ok(entry.as_mut())
     }
@@ -995,6 +998,11 @@ impl<S: DocumentStore> DocumentCache<S> {
                 missing.push((*id, guard));
             }
         }
+        tracing::debug!(
+            hits = slots.len().saturating_sub(missing.len()),
+            misses = missing.len(),
+            "document_cache.load_many"
+        );
         if !cached_work.is_empty() {
             let encoded = tokio::task::spawn_blocking(move || {
                 cached_work

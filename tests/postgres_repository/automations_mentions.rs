@@ -1824,3 +1824,275 @@ async fn postgres_list_recurring_task_triggers_keyset_pagination() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn postgres_concurrent_mutual_cross_page_trigger_updates_never_deadlock() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let doc_a = database
+            .seed(
+                ann,
+                json!({
+                    "content_type": "page",
+                    "cutoff": { "type": "date", "value": "2030-01-10" }
+                }),
+            )
+            .await;
+        let doc_b = database
+            .seed(
+                ann,
+                json!({
+                    "content_type": "page",
+                    "cutoff": { "type": "date", "value": "2030-02-10" }
+                }),
+            )
+            .await;
+        let page_a = doc_a.to_string();
+        let page_b = doc_b.to_string();
+        let poll_a = "22222222-2222-4222-8222-222222222201";
+        let poll_b = "22222222-2222-4222-8222-222222222202";
+
+        let mut crdt_a = CrdtDocument::restore(&database.state(doc_a).await, &[]).unwrap();
+        crdt_a.declare_page(&page_a).unwrap();
+        crdt_a.set_page_id(&page_a);
+        let init_vec_first = crdt_a.state_vector();
+        let prop_a = crdt_a
+            .create_property(
+                &page_a,
+                "cutoff",
+                &json!({ "type": "date", "value": "2030-01-10" }),
+                1,
+            )
+            .unwrap();
+        crdt_a
+            .add_block(
+                &json!({
+                    "id": poll_a,
+                    "type": "poll",
+                    "poll": {
+                        "question": "A depends on B",
+                        "deadlineRef": { "$ref": page_b, "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        database
+            .repository
+            .append_update(doc_a, ann, &crdt_a.encode_state_since(&init_vec_first))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut crdt_b = CrdtDocument::restore(&database.state(doc_b).await, &[]).unwrap();
+        crdt_b.declare_page(&page_b).unwrap();
+        crdt_b.set_page_id(&page_b);
+        let init_vec_second = crdt_b.state_vector();
+        let prop_b = crdt_b
+            .create_property(
+                &page_b,
+                "cutoff",
+                &json!({ "type": "date", "value": "2030-02-10" }),
+                1,
+            )
+            .unwrap();
+        crdt_b
+            .add_block(
+                &json!({
+                    "id": poll_b,
+                    "type": "poll",
+                    "poll": {
+                        "question": "B depends on A",
+                        "deadlineRef": { "$ref": page_a, "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        database
+            .repository
+            .append_update(doc_b, ann, &crdt_b.encode_state_since(&init_vec_second))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let rounds = 20u32;
+        for round in 1..=rounds {
+            let day_a = format!("2031-03-{:02}", (round % 28) + 1);
+            let day_b = format!("2031-04-{:02}", (round % 28) + 1);
+
+            let first_sv = crdt_a.state_vector();
+            crdt_a
+                .set_property_value(&prop_a, &json!({ "type": "date", "value": day_a }))
+                .unwrap();
+            crdt_a
+                .patch_block(
+                    poll_a,
+                    &json!({
+                        "poll": {
+                            "question": format!("A round {round}"),
+                            "deadlineRef": { "$ref": page_b, "property": "cutoff" }
+                        }
+                    }),
+                )
+                .unwrap();
+            let first_delta = crdt_a.encode_state_since(&first_sv);
+
+            let second_sv = crdt_b.state_vector();
+            crdt_b
+                .set_property_value(&prop_b, &json!({ "type": "date", "value": day_b }))
+                .unwrap();
+            crdt_b
+                .patch_block(
+                    poll_b,
+                    &json!({
+                        "poll": {
+                            "question": format!("B round {round}"),
+                            "deadlineRef": { "$ref": page_a, "property": "cutoff" }
+                        }
+                    }),
+                )
+                .unwrap();
+            let second_delta = crdt_b.encode_state_since(&second_sv);
+
+            let (res_a, res_b) = tokio::join!(
+                database.repository.append_update(doc_a, ann, &first_delta),
+                database.repository.append_update(doc_b, ann, &second_delta),
+            );
+            res_a
+                .unwrap_or_else(|err| panic!("round {round} doc_a update failed: {err}"))
+                .unwrap();
+            res_b
+                .unwrap_or_else(|err| panic!("round {round} doc_b update failed: {err}"))
+                .unwrap();
+        }
+
+        for round in 1..=6u32 {
+            let first_rm_sv = crdt_a.state_vector();
+            crdt_a
+                .set_property_value(
+                    &prop_a,
+                    &json!({ "type": "date", "value": format!("2032-05-{:02}", round) }),
+                )
+                .unwrap();
+            crdt_a.remove_block(poll_a).unwrap();
+            let first_rm_delta = crdt_a.encode_state_since(&first_rm_sv);
+
+            let second_rm_sv = crdt_b.state_vector();
+            crdt_b
+                .set_property_value(
+                    &prop_b,
+                    &json!({ "type": "date", "value": format!("2032-06-{:02}", round) }),
+                )
+                .unwrap();
+            crdt_b.remove_block(poll_b).unwrap();
+            let second_rm_delta = crdt_b.encode_state_since(&second_rm_sv);
+
+            let (rm_a, rm_b) = tokio::join!(
+                database
+                    .repository
+                    .append_update(doc_a, ann, &first_rm_delta),
+                database
+                    .repository
+                    .append_update(doc_b, ann, &second_rm_delta),
+            );
+            rm_a.unwrap_or_else(|err| panic!("remove round {round} doc_a failed: {err}"))
+                .unwrap();
+            rm_b.unwrap_or_else(|err| panic!("remove round {round} doc_b failed: {err}"))
+                .unwrap();
+
+            let first_add_sv = crdt_a.state_vector();
+            crdt_a
+                .set_property_value(
+                    &prop_a,
+                    &json!({ "type": "date", "value": format!("2032-07-{:02}", round) }),
+                )
+                .unwrap();
+            crdt_a
+                .add_block(
+                    &json!({
+                        "id": poll_a,
+                        "type": "poll",
+                        "poll": {
+                            "question": format!("A restored {round}"),
+                            "deadlineRef": { "$ref": page_b, "property": "cutoff" }
+                        }
+                    }),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let first_add_delta = crdt_a.encode_state_since(&first_add_sv);
+
+            let second_add_sv = crdt_b.state_vector();
+            crdt_b
+                .set_property_value(
+                    &prop_b,
+                    &json!({ "type": "date", "value": format!("2032-08-{:02}", round) }),
+                )
+                .unwrap();
+            crdt_b
+                .add_block(
+                    &json!({
+                        "id": poll_b,
+                        "type": "poll",
+                        "poll": {
+                            "question": format!("B restored {round}"),
+                            "deadlineRef": { "$ref": page_a, "property": "cutoff" }
+                        }
+                    }),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let second_add_delta = crdt_b.encode_state_since(&second_add_sv);
+
+            let (add_a, add_b) = tokio::join!(
+                database
+                    .repository
+                    .append_update(doc_a, ann, &first_add_delta),
+                database
+                    .repository
+                    .append_update(doc_b, ann, &second_add_delta),
+            );
+            add_a
+                .unwrap_or_else(|err| panic!("re-add round {round} doc_a failed: {err}"))
+                .unwrap();
+            add_b
+                .unwrap_or_else(|err| panic!("re-add round {round} doc_b failed: {err}"))
+                .unwrap();
+        }
+
+        let fire_a: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT fire_at FROM document_triggers \
+             WHERE document_id = $1 AND owner_id = $2",
+        )
+        .bind(doc_a.as_uuid())
+        .bind(poll_a)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        let fire_b: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT fire_at FROM document_triggers \
+             WHERE document_id = $1 AND owner_id = $2",
+        )
+        .bind(doc_b.as_uuid())
+        .bind(poll_b)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            fire_a.unwrap().to_rfc3339(),
+            "2032-08-07T00:00:00+00:00",
+            "doc_a trigger must match doc_b's final committed cutoff without lost updates"
+        );
+        assert_eq!(
+            fire_b.unwrap().to_rfc3339(),
+            "2032-07-07T00:00:00+00:00",
+            "doc_b trigger must match doc_a's final committed cutoff without lost updates"
+        );
+    })
+    .await;
+}

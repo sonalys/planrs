@@ -1,4 +1,7 @@
-use super::access::{AccessPrincipal, document_access_by_id, document_writers};
+use super::access::{
+    AccessPrincipal, document_access_by_id, document_writers, document_writers_for_summary,
+    document_writers_for_summary_with_users,
+};
 use super::error::{INTERNAL_ERROR_MESSAGE, ServiceError, client_message, service_backend};
 use super::router::AppState;
 use super::ws_session::{Persisted, publish_outcome};
@@ -6,7 +9,8 @@ use crate::{
     crdt::{AutomationResult, AutomationRun},
     ports::repository::{
         AutomationSchedule, ClaimedTriggerDependency, DocumentId, DueAutomation,
-        RepoTriggerInvocation, RepositoryError, RepositoryResult, ScheduledRun, SubjectId,
+        RepoTriggerInvocation, RepositoryError, RepositoryResult, ScheduledRun, SubjectId, UserId,
+        UserSummary,
     },
     services::plugins::{
         CallContext, PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig,
@@ -35,11 +39,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, mpsc, watch};
 use tracing::Instrument;
 pub(super) const MAX_RUNS_PER_TICK: i64 = 64;
 pub(super) const MAX_TRIGGERED_AUTOMATIONS: i64 = 256;
 const TRIGGER_QUEUE_CAPACITY: usize = 256;
+const TICK_CACHE_MAX_AGE: Duration = Duration::from_secs(5);
+const MAX_CONSECUTIVE_DRAINS: usize = 16;
 pub(super) const STOPPED_UNEXPECTEDLY: &str = "The automation stopped unexpectedly";
 pub(super) const CONCURRENT_RUNS: usize = 8;
 pub(super) const PLUGINS_OFF: &str = "plugins are turned off on this server";
@@ -190,6 +196,123 @@ pub(super) struct Ticked {
     pub(super) stored: usize,
     pub(super) failed: usize,
 }
+type AuthorCacheCell = Arc<OnceCell<Option<AccessPrincipal>>>;
+type WritersCacheCell = Arc<OnceCell<Option<Vec<String>>>>;
+
+struct TickCache {
+    created_at: Instant,
+    permission_generation: Option<i64>,
+    authors: StdMutex<HashMap<UserId, AuthorCacheCell>>,
+    writers: StdMutex<HashMap<DocumentId, WritersCacheCell>>,
+}
+
+impl TickCache {
+    async fn new(state: &AppState) -> Self {
+        let permission_generation = state
+            .dependencies
+            .access_repository
+            .permission_generation()
+            .await
+            .ok();
+        Self {
+            created_at: Instant::now(),
+            permission_generation,
+            authors: StdMutex::new(HashMap::new()),
+            writers: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    async fn is_valid(&self, state: &AppState) -> bool {
+        if self.created_at.elapsed() >= TICK_CACHE_MAX_AGE {
+            return false;
+        }
+        let Some(cached_gen) = self.permission_generation else {
+            return false;
+        };
+        matches!(
+            state
+                .dependencies
+                .access_repository
+                .permission_generation()
+                .await,
+            Ok(current_gen) if current_gen == cached_gen
+        )
+    }
+
+    async fn author_principal(
+        &self,
+        state: &AppState,
+        author_id: UserId,
+    ) -> RepositoryResult<Option<AccessPrincipal>> {
+        let cell = {
+            let mut authors = self
+                .authors
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                authors
+                    .entry(author_id)
+                    .or_insert_with(|| Arc::new(OnceCell::new())),
+            )
+        };
+        let principal = cell
+            .get_or_try_init(|| async {
+                let Some(author) = state
+                    .dependencies
+                    .user_repository
+                    .get_user_by_id(author_id)
+                    .await?
+                else {
+                    return Ok::<_, RepositoryError>(None);
+                };
+                Ok::<_, RepositoryError>(Some(
+                    AccessPrincipal::authenticated(SubjectId::user(author.id), author.groups)
+                        .with_relations_memo(),
+                ))
+            })
+            .await?;
+        Ok(principal.clone())
+    }
+
+    async fn document_writers(
+        &self,
+        state: &AppState,
+        document_id: DocumentId,
+        users: Option<&[UserSummary]>,
+    ) -> RepositoryResult<Option<Vec<String>>> {
+        let cell = {
+            let mut writers = self
+                .writers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                writers
+                    .entry(document_id)
+                    .or_insert_with(|| Arc::new(OnceCell::new())),
+            )
+        };
+        let resolved = cell
+            .get_or_try_init(|| async {
+                let Some(summary) = state
+                    .dependencies
+                    .document_repository
+                    .get_document_summary(document_id)
+                    .await?
+                else {
+                    return Ok::<_, RepositoryError>(None);
+                };
+                let ids = if let Some(users) = users {
+                    document_writers_for_summary_with_users(state, &summary, users).await?
+                } else {
+                    document_writers_for_summary(state, &summary).await?
+                };
+                Ok::<_, RepositoryError>(Some(ids.into_iter().map(|id| id.to_string()).collect()))
+            })
+            .await?;
+        Ok(resolved.clone())
+    }
+}
+
 enum AuthorAccess {
     Writes(AccessPrincipal),
     Refused(&'static str),
@@ -199,18 +322,28 @@ async fn author_access(
     state: &AppState,
     due: &DueAutomation,
     dependency_sources: &[DocumentId],
+    tick_cache: Option<&TickCache>,
 ) -> RepositoryResult<AuthorAccess> {
-    let Some(author) = state
-        .dependencies
-        .user_repository
-        .get_user_by_id(due.author_id)
-        .await?
-    else {
-        return Ok(AuthorAccess::Refused(
-            "The member who saved this automation no longer has an account",
-        ));
+    let principal = if let Some(cache) = tick_cache {
+        let Some(principal) = cache.author_principal(state, due.author_id).await? else {
+            return Ok(AuthorAccess::Refused(
+                "The member who saved this automation no longer has an account",
+            ));
+        };
+        principal
+    } else {
+        let Some(author) = state
+            .dependencies
+            .user_repository
+            .get_user_by_id(due.author_id)
+            .await?
+        else {
+            return Ok(AuthorAccess::Refused(
+                "The member who saved this automation no longer has an account",
+            ));
+        };
+        AccessPrincipal::authenticated(SubjectId::user(author.id), author.groups)
     };
-    let principal = AccessPrincipal::authenticated(SubjectId::user(author.id), author.groups);
     match document_access_by_id(state, &principal, due.document_id).await? {
         None => return Ok(AuthorAccess::DocumentGone),
         Some(access) if access.can_write() => {}
@@ -380,12 +513,14 @@ pub(super) async fn run_one(
         catalog,
         None,
         None,
+        None,
         &authorized,
     )
     .await
 }
 
 struct AutomationDirectory {
+    users: Vec<UserSummary>,
     user_names: BTreeMap<String, String>,
     group_members: BTreeMap<String, Vec<String>>,
 }
@@ -400,16 +535,16 @@ async fn load_automation_directory(state: &AppState) -> Option<AutomationDirecto
         .map(|users| {
             let mut user_names = BTreeMap::new();
             let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for user in users {
+            for user in &users {
                 let user_id = user.id.to_string();
-                user_names.insert(user_id.clone(), user.username);
+                user_names.insert(user_id.clone(), user.username.clone());
                 group_members
                     .entry(crate::auth::MEMBER_GROUP.to_string())
                     .or_default()
                     .push(user_id.clone());
-                for group in user.groups {
+                for group in &user.groups {
                     group_members
-                        .entry(group)
+                        .entry(group.clone())
                         .or_default()
                         .push(user_id.clone());
                 }
@@ -419,6 +554,7 @@ async fn load_automation_directory(state: &AppState) -> Option<AutomationDirecto
                 members.dedup();
             }
             AutomationDirectory {
+                users,
                 user_names,
                 group_members,
             }
@@ -433,6 +569,7 @@ async fn run_one_cancellable(
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
     directory: Option<&AutomationDirectory>,
+    tick_cache: Option<&TickCache>,
     mut cancel: Option<watch::Receiver<bool>>,
     authorized: &AtomicBool,
 ) -> Option<(AutomationRun, bool)> {
@@ -451,7 +588,7 @@ async fn run_one_cancellable(
         () = wait_cancelled(&mut cancel) => {
             return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
         }
-        res = author_access(state, due, &dependency_sources) => res,
+        res = author_access(state, due, &dependency_sources, tick_cache) => res,
     };
     let author_principal = match access {
         Ok(AuthorAccess::Writes(principal)) => {
@@ -474,8 +611,21 @@ async fn run_one_cancellable(
         RunTrigger::BlockScheduled { trigger_kind, .. }
             if TriggerRegistry::global().needs_document_writers(trigger_kind) =>
         {
-            match document_writers(state, &author_principal, due.document_id).await {
-                Ok(Some(writers)) => Some(writers.into_iter().map(|id| id.to_string()).collect()),
+            let writers_result = if let Some(cache) = tick_cache {
+                cache
+                    .document_writers(
+                        state,
+                        due.document_id,
+                        directory.map(|dir| dir.users.as_slice()),
+                    )
+                    .await
+            } else {
+                document_writers(state, &author_principal, due.document_id)
+                    .await
+                    .map(|opt| opt.map(|ids| ids.into_iter().map(|id| id.to_string()).collect()))
+            };
+            match writers_result {
+                Ok(Some(writers)) => Some(writers),
                 Ok(None) => return None,
                 Err(error) => {
                     tracing::error!(
@@ -539,7 +689,7 @@ async fn run_one_cancellable(
                 () = wait_cancelled(&mut cancel) => {
                     return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
                 }
-                res = author_access(state, due, &dependency_sources) => res,
+                res = author_access(state, due, &dependency_sources, None) => res,
             };
             match recheck {
                 Ok(AuthorAccess::Writes(_)) => {}
@@ -767,6 +917,44 @@ async fn tick_catalog(state: &AppState) -> Arc<PluginCatalog> {
     }
     plugins.catalog()
 }
+async fn record_run_result(
+    state: &AppState,
+    due: &DueAutomation,
+    now: DateTime<Utc>,
+    run: &AutomationRun,
+) {
+    let result = match serde_json::to_value(run) {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to encode an automation run"
+            );
+            return;
+        }
+    };
+    if let Err(error) = state
+        .dependencies
+        .document_repository
+        .record_automation_run_if_unchanged(
+            due.document_id,
+            &due.automation_id,
+            Some(&due.definition),
+            now,
+            &result,
+        )
+        .await
+    {
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            document_id = %due.document_id,
+            automation = %due.automation_id,
+            "Failed to record an automation run"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_and_record(
     state: &AppState,
     due: DueAutomation,
@@ -774,20 +962,82 @@ async fn run_and_record(
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
     directory: Option<&AutomationDirectory>,
+    tick_cache: Option<&TickCache>,
+    semaphore: Option<&Semaphore>,
 ) -> Option<(bool, bool)> {
     let lane_lease = state
         .automation_runs
         .acquire_lane(due.document_id, &due.automation_id);
+    let mut waited_for_lane = false;
     let _serial_guard = match due.concurrency {
-        ConcurrencyPolicy::Single => Some(lane_lease.lane.serial.lock().await),
+        ConcurrencyPolicy::Single => {
+            if let Ok(guard) = lane_lease.lane.serial.try_lock() {
+                Some(guard)
+            } else {
+                waited_for_lane = true;
+                Some(lane_lease.lane.serial.lock().await)
+            }
+        }
         ConcurrencyPolicy::Parallel | ConcurrencyPolicy::AbortPrevious => None,
     };
-    let (cancel, _abort_guard) = match due.concurrency {
+    let (mut cancel, _abort_guard) = match due.concurrency {
         ConcurrencyPolicy::AbortPrevious => {
             let (rx, guard) = AutomationRunCoordinator::begin_abortable(&lane_lease.lane);
             (Some(rx), Some(guard))
         }
         ConcurrencyPolicy::Single | ConcurrencyPolicy::Parallel => (None, None),
+    };
+    let mut waited_for_semaphore = false;
+    let _permit = match semaphore {
+        Some(sem) => {
+            if is_cancelled(cancel.as_ref()) {
+                let aborted = AutomationRun {
+                    automation: due.automation_id.clone(),
+                    name: due.name.clone(),
+                    result: AutomationResult::Failed {
+                        message: ABORTED_BY_NEWER_RUN.to_owned(),
+                    },
+                };
+                record_run_result(state, &due, now, &aborted).await;
+                return Some((false, true));
+            }
+            match sem.try_acquire() {
+                Ok(permit) => Some(permit),
+                Err(tokio::sync::TryAcquireError::Closed) => return None,
+                Err(tokio::sync::TryAcquireError::NoPermits) => {
+                    waited_for_semaphore = true;
+                    let acquired = tokio::select! {
+                        biased;
+                        () = wait_cancelled(&mut cancel) => None,
+                        res = sem.acquire() => Some(res),
+                    };
+                    match acquired {
+                        None => {
+                            let aborted = AutomationRun {
+                                automation: due.automation_id.clone(),
+                                name: due.name.clone(),
+                                result: AutomationResult::Failed {
+                                    message: ABORTED_BY_NEWER_RUN.to_owned(),
+                                },
+                            };
+                            record_run_result(state, &due, now, &aborted).await;
+                            return Some((false, true));
+                        }
+                        Some(Ok(permit)) => Some(permit),
+                        Some(Err(_)) => return None,
+                    }
+                }
+            }
+        }
+        None => None,
+    };
+    let effective_cache = if !waited_for_lane && !waited_for_semaphore {
+        match tick_cache {
+            Some(cache) if cache.is_valid(state).await => Some(cache),
+            _ => None,
+        }
+    } else {
+        None
     };
     let run_started = Instant::now();
     let authorized = AtomicBool::new(false);
@@ -799,6 +1049,7 @@ async fn run_and_record(
         now,
         catalog,
         directory,
+        effective_cache,
         cancel,
         &authorized,
     ))
@@ -841,39 +1092,57 @@ async fn run_and_record(
     };
     let (run, stored) = ran?;
     let failed = matches!(run.result, AutomationResult::Failed { .. });
-    let result = match serde_json::to_value(&run) {
-        Ok(result) => result,
-        Err(error) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to encode an automation run"
-            );
-            return Some((stored, failed));
-        }
-    };
-    if let Err(error) = state
-        .dependencies
-        .document_repository
-        .record_automation_run_if_unchanged(
-            due.document_id,
-            &due.automation_id,
-            Some(&due.definition),
-            now,
-            &result,
-        )
-        .await
-    {
-        tracing::error!(
-            error = &error as &dyn std::error::Error,
-            document_id = %due.document_id,
-            automation = %due.automation_id,
-            "Failed to record an automation run"
-        );
-    }
+    record_run_result(state, &due, now, &run).await;
     Some((stored, failed))
 }
 fn should_dispatch_trigger_notification(item: &crate::ports::repository::ClaimedTrigger) -> bool {
     item.notification.is_some() || item.trigger_kind == planrs_automation::RECURRING_TASK_DUE_KIND
+}
+
+#[cfg(test)]
+pub(super) async fn run_scheduled_with_semaphore(
+    state: &AppState,
+    due: DueAutomation,
+    now: DateTime<Utc>,
+    catalog: &PluginCatalog,
+    semaphore: &Semaphore,
+) -> Option<(bool, bool)> {
+    let tick_cache = TickCache::new(state).await;
+    run_and_record(
+        state,
+        due,
+        RunTrigger::Schedule,
+        now,
+        catalog,
+        None,
+        Some(&tick_cache),
+        Some(semaphore),
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(super) async fn run_scheduled_with_shared_tick_cache(
+    state: &AppState,
+    due_items: Vec<DueAutomation>,
+    now: DateTime<Utc>,
+    catalog: &PluginCatalog,
+    semaphore: &Semaphore,
+) -> Vec<Option<(bool, bool)>> {
+    let tick_cache = TickCache::new(state).await;
+    let handles = due_items.into_iter().map(|due| {
+        run_and_record(
+            state,
+            due,
+            RunTrigger::Schedule,
+            now,
+            catalog,
+            None,
+            Some(&tick_cache),
+            Some(semaphore),
+        )
+    });
+    futures_util::future::join_all(handles).await
 }
 
 #[cfg(test)]
@@ -935,6 +1204,8 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
     };
     let catalog = catalog.as_ref();
     let directory_ref = directory.as_ref();
+    let tick_cache = TickCache::new(state).await;
+    let tick_cache_ref = Some(&tick_cache);
     let mut runs = stream::iter(due)
         .map(|due| {
             run_and_record(
@@ -944,6 +1215,8 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
                 now,
                 catalog,
                 directory_ref,
+                tick_cache_ref,
+                None,
             )
         })
         .buffer_unordered(CONCURRENT_RUNS);
@@ -969,6 +1242,8 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
                 now,
                 catalog,
                 directory_ref,
+                tick_cache_ref,
+                None,
             )
             .await
         })
@@ -1023,6 +1298,8 @@ pub(super) async fn dispatch_plugin_trigger_now(
     let directory = load_automation_directory(state).await;
     let catalog = catalog.as_ref();
     let directory_ref = directory.as_ref();
+    let tick_cache = TickCache::new(state).await;
+    let tick_cache_ref = Some(&tick_cache);
     let mut runs = stream::iter(subscribed)
         .map(|item| {
             run_and_record(
@@ -1037,6 +1314,8 @@ pub(super) async fn dispatch_plugin_trigger_now(
                 now,
                 catalog,
                 directory_ref,
+                tick_cache_ref,
+                None,
             )
         })
         .buffer_unordered(CONCURRENT_RUNS);
@@ -1084,15 +1363,18 @@ async fn dispatch_plugin_trigger(
     let now = Utc::now();
     let catalog = tick_catalog(&state).await;
     let directory = load_automation_directory(&state).await.map(Arc::new);
+    let tick_cache = Arc::new(TickCache::new(&state).await);
     let payload = Arc::new(event.payload);
     let inputs_json = Arc::new(event.inputs_json);
     let trigger_name = Arc::new(event.trigger);
     let installation_id_arc = Arc::new(installation_id_str);
+    let max_plugin_concurrent = usize::try_from(MAX_RUNS_PER_TICK).unwrap_or(64);
     stream::iter(subscribed)
-        .for_each_concurrent(CONCURRENT_RUNS, |item| {
+        .for_each_concurrent(Some(max_plugin_concurrent), |item| {
             let state = Arc::clone(&state);
             let catalog = Arc::clone(&catalog);
             let directory = directory.clone();
+            let tick_cache = Arc::clone(&tick_cache);
             let semaphore = Arc::clone(&semaphore);
             let installation_id_arc = Arc::clone(&installation_id_arc);
             let trigger_name = Arc::clone(&trigger_name);
@@ -1106,9 +1388,6 @@ async fn dispatch_plugin_trigger(
                 trigger = %trigger_name,
             );
             async move {
-                let Ok(_permit) = semaphore.acquire_owned().await else {
-                    return;
-                };
                 if let Some((_, true)) = run_and_record(
                     &state,
                     item,
@@ -1121,6 +1400,8 @@ async fn dispatch_plugin_trigger(
                     now,
                     catalog.as_ref(),
                     directory.as_deref(),
+                    Some(tick_cache.as_ref()),
+                    Some(semaphore.as_ref()),
                 )
                 .await
                 {
@@ -1189,6 +1470,148 @@ impl AutomationScheduler {
         }
     }
 }
+async fn run_scheduler_tick(
+    state: &Arc<AppState>,
+    semaphore: &Arc<Semaphore>,
+    active_runs: &mut tokio::task::JoinSet<()>,
+) -> bool {
+    while active_runs.try_join_next().is_some() {}
+    let now = Utc::now();
+    let catalog = tick_catalog(state).await;
+    let due = match state
+        .dependencies
+        .document_repository
+        .claim_due_automations(now, MAX_RUNS_PER_TICK)
+        .await
+    {
+        Ok(due) => due,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to claim due automations"
+            );
+            Vec::new()
+        }
+    };
+    let due_triggers = match state
+        .dependencies
+        .document_repository
+        .claim_due_triggers(now, MAX_RUNS_PER_TICK)
+        .await
+    {
+        Ok(due) => due,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to claim due triggers"
+            );
+            Vec::new()
+        }
+    };
+    let saturated = i64::try_from(due.len()).unwrap_or(i64::MAX) >= MAX_RUNS_PER_TICK
+        || i64::try_from(due_triggers.len()).unwrap_or(i64::MAX) >= MAX_RUNS_PER_TICK;
+    let directory = if due.is_empty() && due_triggers.is_empty() {
+        None
+    } else {
+        load_automation_directory(state).await.map(Arc::new)
+    };
+    let tick_cache = if due.is_empty() && due_triggers.is_empty() {
+        None
+    } else {
+        Some(Arc::new(TickCache::new(state).await))
+    };
+    for item in due {
+        let state = Arc::clone(state);
+        let catalog = Arc::clone(&catalog);
+        let directory = directory.clone();
+        let tick_cache = tick_cache.clone();
+        let semaphore = Arc::clone(semaphore);
+        let span = tracing::debug_span!(
+            "automations.run",
+            document_id = %item.document_id,
+            automation = %item.automation_id,
+        );
+        active_runs.spawn(
+            async move {
+                if let Some((_, true)) = run_and_record(
+                    &state,
+                    item,
+                    RunTrigger::Schedule,
+                    now,
+                    catalog.as_ref(),
+                    directory.as_deref(),
+                    tick_cache.as_deref(),
+                    Some(semaphore.as_ref()),
+                )
+                .await
+                {
+                    tracing::warn!("A scheduled automation run failed");
+                }
+            }
+            .instrument(span),
+        );
+    }
+    for item in due_triggers {
+        if should_dispatch_trigger_notification(&item) {
+            let state = Arc::clone(state);
+            let item_for_notify = item.clone();
+            active_runs.spawn(async move {
+                super::notifications::dispatch_trigger_notification(&state, &item_for_notify).await;
+            });
+        }
+        let shared = Arc::new((
+            item.owner_kind,
+            item.owner_id,
+            item.trigger_kind,
+            item.slot_key,
+            item.occurrence_key,
+            item.dependencies,
+        ));
+        for due_auto in item.automations {
+            let state = Arc::clone(state);
+            let catalog = Arc::clone(&catalog);
+            let directory = directory.clone();
+            let tick_cache = tick_cache.clone();
+            let semaphore = Arc::clone(semaphore);
+            let meta = Arc::clone(&shared);
+            let span = tracing::debug_span!(
+                "automations.trigger_run",
+                document_id = %due_auto.document_id,
+                automation = %due_auto.automation_id,
+                owner_id = %meta.1,
+                trigger_kind = %meta.2,
+            );
+            active_runs.spawn(
+                async move {
+                    if let Some((_, true)) = run_and_record(
+                        &state,
+                        due_auto,
+                        RunTrigger::BlockScheduled {
+                            owner_kind: meta.0,
+                            owner_id: &meta.1,
+                            trigger_kind: &meta.2,
+                            slot_key: &meta.3,
+                            occurrence_key: meta.4.as_deref(),
+                            dependencies: &meta.5,
+                        },
+                        now,
+                        catalog.as_ref(),
+                        directory.as_deref(),
+                        tick_cache.as_deref(),
+                        Some(semaphore.as_ref()),
+                    )
+                    .await
+                    {
+                        tracing::warn!("A trigger-driven automation run failed");
+                    }
+                }
+                .instrument(span),
+            );
+        }
+    }
+    saturated
+}
+
 pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
     let (trigger_tx, mut trigger_rx) =
         mpsc::channel::<(uuid::Uuid, EmittedTrigger)>(TRIGGER_QUEUE_CAPACITY);
@@ -1227,142 +1650,21 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
         let semaphore = Arc::new(Semaphore::new(CONCURRENT_RUNS));
         let mut active_runs: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
         let mut trigger_channel_open = true;
+        let max_queued_before_drain = usize::try_from(MAX_RUNS_PER_TICK).unwrap_or(64);
+        let mut drain_immediately = false;
+        let mut consecutive_drains: usize = 0;
         loop {
+            if *stopped.borrow() {
+                break;
+            }
             tokio::select! {
-                _ = ticks.tick() => {
-                    while active_runs.try_join_next().is_some() {}
-                    let now = Utc::now();
-                    let catalog = tick_catalog(&state).await;
-                    let due = match state
-                        .dependencies
-                        .document_repository
-                        .claim_due_automations(now, MAX_RUNS_PER_TICK)
-                        .await
-                    {
-                        Ok(due) => due,
-                        Err(error) => {
-                            tracing::error!(
-                                error = &error as &dyn std::error::Error,
-                                "Failed to claim due automations"
-                            );
-                            Vec::new()
-                        }
-                    };
-                    let due_triggers = match state
-                        .dependencies
-                        .document_repository
-                        .claim_due_triggers(now, MAX_RUNS_PER_TICK)
-                        .await
-                    {
-                        Ok(due) => due,
-                        Err(error) => {
-                            tracing::error!(
-                                error = &error as &dyn std::error::Error,
-                                "Failed to claim due triggers"
-                            );
-                            Vec::new()
-                        }
-                    };
-                    let directory = if due.is_empty() && due_triggers.is_empty() {
-                        None
-                    } else {
-                        load_automation_directory(&state).await.map(Arc::new)
-                    };
-                    for item in due {
-                        let state = Arc::clone(&state);
-                        let catalog = Arc::clone(&catalog);
-                        let directory = directory.clone();
-                        let semaphore = Arc::clone(&semaphore);
-                        let span = tracing::debug_span!(
-                            "automations.run",
-                            document_id = %item.document_id,
-                            automation = %item.automation_id,
-                        );
-                        active_runs.spawn(
-                            async move {
-                                let Ok(_permit) = semaphore.acquire_owned().await else {
-                                    return;
-                                };
-                                if let Some((_, true)) = run_and_record(
-                                    &state,
-                                    item,
-                                    RunTrigger::Schedule,
-                                    now,
-                                    catalog.as_ref(),
-                                    directory.as_deref(),
-                                )
-                                .await
-                                {
-                                    tracing::warn!("A scheduled automation run failed");
-                                }
-                            }
-                            .instrument(span),
-                        );
-                    }
-                    for item in due_triggers {
-                        if should_dispatch_trigger_notification(&item) {
-                            let state = Arc::clone(&state);
-                            let item_for_notify = item.clone();
-                            active_runs.spawn(async move {
-                                super::notifications::dispatch_trigger_notification(
-                                    &state,
-                                    &item_for_notify,
-                                )
-                                .await;
-                            });
-                        }
-                        let shared = Arc::new((
-                            item.owner_kind,
-                            item.owner_id,
-                            item.trigger_kind,
-                            item.slot_key,
-                            item.occurrence_key,
-                            item.dependencies,
-                        ));
-                        for due_auto in item.automations {
-                            let state = Arc::clone(&state);
-                            let catalog = Arc::clone(&catalog);
-                            let directory = directory.clone();
-                            let semaphore = Arc::clone(&semaphore);
-                            let meta = Arc::clone(&shared);
-                            let span = tracing::debug_span!(
-                                "automations.trigger_run",
-                                document_id = %due_auto.document_id,
-                                automation = %due_auto.automation_id,
-                                owner_id = %meta.1,
-                                trigger_kind = %meta.2,
-                            );
-                            active_runs.spawn(
-                                async move {
-                                    let Ok(_permit) = semaphore.acquire_owned().await else {
-                                        return;
-                                    };
-                                    if let Some((_, true)) = run_and_record(
-                                        &state,
-                                        due_auto,
-                                        RunTrigger::BlockScheduled {
-                                            owner_kind: meta.0,
-                                            owner_id: &meta.1,
-                                            trigger_kind: &meta.2,
-                                            slot_key: &meta.3,
-                                            occurrence_key: meta.4.as_deref(),
-                                            dependencies: &meta.5,
-                                        },
-                                        now,
-                                        catalog.as_ref(),
-                                        directory.as_deref(),
-                                    )
-                                    .await
-                                    {
-                                        tracing::warn!("A trigger-driven automation run failed");
-                                    }
-                                }
-                                .instrument(span),
-                            );
-                        }
-                    }
+                _ = stopped.changed() => {
+                    break;
                 }
-                received = trigger_rx.recv(), if trigger_channel_open => {
+                Some(_) = active_runs.join_next(), if active_runs.len() >= max_queued_before_drain => {
+                    while active_runs.try_join_next().is_some() {}
+                }
+                received = trigger_rx.recv(), if trigger_channel_open && active_runs.len() < max_queued_before_drain => {
                     while active_runs.try_join_next().is_some() {}
                     match received {
                         Some((installation_id, event)) => {
@@ -1380,22 +1682,42 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                         }
                     }
                 }
-                _ = stopped.changed() => {
-                    while let Ok((installation_id, event)) = trigger_rx.try_recv() {
-                        let state = Arc::clone(&state);
-                        let semaphore = Arc::clone(&semaphore);
-                        active_runs.spawn(dispatch_plugin_trigger(
-                            state,
-                            installation_id,
-                            event,
-                            semaphore,
-                        ));
+                () = tokio::task::yield_now(), if drain_immediately && active_runs.len() < max_queued_before_drain => {
+                    consecutive_drains += 1;
+                    let still_saturated =
+                        run_scheduler_tick(&state, &semaphore, &mut active_runs).await;
+                    if !still_saturated {
+                        drain_immediately = false;
+                        consecutive_drains = 0;
+                        ticks.reset();
+                    } else if consecutive_drains >= MAX_CONSECUTIVE_DRAINS {
+                        tracing::warn!(
+                            consecutive_drains,
+                            "Automation scheduler remained saturated after consecutive drains; deferring to next tick"
+                        );
+                        drain_immediately = false;
+                        consecutive_drains = 0;
+                        ticks.reset();
                     }
-                    while active_runs.join_next().await.is_some() {}
-                    return;
+                }
+                _ = ticks.tick(), if !drain_immediately && active_runs.len() < max_queued_before_drain => {
+                    consecutive_drains = 0;
+                    drain_immediately =
+                        run_scheduler_tick(&state, &semaphore, &mut active_runs).await;
                 }
             }
         }
+        while let Ok((installation_id, event)) = trigger_rx.try_recv() {
+            let state = Arc::clone(&state);
+            let semaphore = Arc::clone(&semaphore);
+            active_runs.spawn(dispatch_plugin_trigger(
+                state,
+                installation_id,
+                event,
+                semaphore,
+            ));
+        }
+        while active_runs.join_next().await.is_some() {}
     });
     AutomationScheduler {
         background,

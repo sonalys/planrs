@@ -14,6 +14,7 @@ mod themes;
 mod users;
 
 use std::{
+    collections::BTreeSet,
     future::Future,
     str::FromStr,
     sync::Arc,
@@ -497,13 +498,45 @@ impl PostgresRepository {
             ))?;
             let batch_len = projections.len();
             let now = whole_milliseconds(chrono::Utc::now());
+            let mut source_ids: BTreeSet<Uuid> = ids.iter().copied().collect();
+            for (_, projection) in &projections {
+                if let Some(projection) = projection {
+                    source_ids.extend(documents::unresolved_trigger_source_ids(projection));
+                }
+            }
+            let source_id_vec: Vec<Uuid> = source_ids.into_iter().collect();
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document trigger backfill",
             ))?;
+            let source_props = documents::load_trigger_source_properties_for_share(
+                &mut transaction,
+                &source_id_vec,
+            )
+            .await?;
+            sqlx::query(
+                "SELECT document_id \
+                 FROM document_triggers \
+                 WHERE document_id = ANY($1) \
+                 ORDER BY document_id, owner_kind, owner_id, trigger_kind, slot_key \
+                 FOR UPDATE",
+            )
+            .bind(&ids)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock document triggers for backfill",
+            ))?;
             for (id, projection) in &projections {
                 if let Some(projection) = projection {
-                    documents::sync_document_triggers(&mut transaction, *id, projection, now, true)
-                        .await?;
+                    documents::sync_document_triggers(
+                        &mut transaction,
+                        *id,
+                        projection,
+                        &source_props,
+                        now,
+                        true,
+                    )
+                    .await?;
                 } else {
                     documents::mark_triggers_indexed_in_tx(&mut transaction, *id, now).await?;
                 }
